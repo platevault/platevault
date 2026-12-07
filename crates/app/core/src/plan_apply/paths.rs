@@ -292,7 +292,7 @@ pub(super) fn item_row_to_executor_item(
         .or_else(|| plan_destination_root.map(Utf8Path::to_path_buf))
         .or_else(|| if destination_is_absolute { None } else { library_root.clone() });
 
-    let is_protected = row.protection == "protected";
+    let is_protected = crate::protection::is_protected(&row.protection);
 
     // T020: `requires_destructive_confirm` is derived from the EFFECTIVE
     // executor action, independent of `is_protected`. Reading `row.action`
