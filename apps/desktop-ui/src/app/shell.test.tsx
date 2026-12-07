@@ -397,6 +397,23 @@ describe("navigation", () => {
     expect(grid).toHaveAttribute("data-highlighted")
   })
 
+  it("drops a G pressed before Display opens: Escape out of the menu, then P marks the frame and stays in Review", async () => {
+    const user = userEvent.setup()
+    const host = createReviewHost()
+    mockIPC(host.handle)
+    const { history } = renderShell(["/", "/projects"], "/review", true)
+    const display = await screen.findByRole("button", { name: m.review_display() })
+    display.focus()
+    await user.keyboard("g")
+    await user.click(display)
+    await screen.findByRole("menu")
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
+    await user.keyboard("p")
+    await waitFor(() => expect(commandsSent(host, "pix_session_review_mark")).toHaveLength(1))
+    expect(history.location.pathname).toBe("/review")
+  })
+
   it("leaves G then P to a focused listbox option or combobox", async () => {
     const user = userEvent.setup()
     libraryHost()

@@ -114,9 +114,13 @@ let goPending = false
 
 let goTimer: number | undefined
 
+/** The element that had focus when `G` started the pending sequence; focus moving elsewhere drops it. */
+let goOrigin: Element | null = null
+
 /** Drops a pending `G` sequence. A screen that handles a key itself calls this, as the shell never sees that key. */
 export function cancelGoSequence() {
   goPending = false
+  goOrigin = null
   window.clearTimeout(goTimer)
 }
 
@@ -150,8 +154,7 @@ export function useGlobalShortcuts() {
       // A field, a menu, a listbox, a dialog or the palette holds the keyboard: the page's single keys wait.
       if (!shellMayHandleSingleKey(event)) return
       if (goPending) {
-        goPending = false
-        window.clearTimeout(goTimer)
+        cancelGoSequence()
         const item = goToTarget(event.key, router.routesByPath)
         if (item) {
           event.preventDefault()
@@ -161,9 +164,8 @@ export function useGlobalShortcuts() {
       }
       if (event.key === "g") {
         goPending = true
-        goTimer = window.setTimeout(() => {
-          goPending = false
-        }, GO_TO_WAIT_MS)
+        goOrigin = document.activeElement
+        goTimer = window.setTimeout(cancelGoSequence, GO_TO_WAIT_MS)
         return
       }
       if (event.key === "?") {
@@ -184,11 +186,22 @@ export function useGlobalShortcuts() {
         }
       }
     }
+    // A `G` sequence lives only across two consecutive keys: a click, or focus moving to another element (a popup
+    // opening or closing), drops it, so a later key is never read as its second key.
+    function onPointerDown() {
+      if (goPending) cancelGoSequence()
+    }
+    function onFocusIn(event: FocusEvent) {
+      if (goPending && event.target !== goOrigin) cancelGoSequence()
+    }
     window.addEventListener("keydown", onKeyDown)
+    window.addEventListener("pointerdown", onPointerDown, true)
+    window.addEventListener("focusin", onFocusIn, true)
     return () => {
       window.removeEventListener("keydown", onKeyDown)
-      window.clearTimeout(goTimer)
-      goPending = false
+      window.removeEventListener("pointerdown", onPointerDown, true)
+      window.removeEventListener("focusin", onFocusIn, true)
+      cancelGoSequence()
     }
   }, [router])
 }
