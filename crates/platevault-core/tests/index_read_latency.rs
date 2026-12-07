@@ -159,6 +159,8 @@ async fn sample(
         let started = Instant::now();
         reads.status.time(started, catalog.scan_status(scan).await.unwrap());
         let started = Instant::now();
+        // Catalog-only budget: the desktop command calls `Library::list_locations`,
+        // which also probes volume free space; that probe is not timed here.
         reads.locations.time(started, catalog.list_locations().await.unwrap());
         let started = Instant::now();
         reads.operations.time(started, catalog.list_operations(None, 0, 50).await.unwrap());
