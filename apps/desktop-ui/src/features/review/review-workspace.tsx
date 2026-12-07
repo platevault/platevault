@@ -32,7 +32,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { failureOf, type Quality, type ReviewFilter, type ReviewFrame_Serialize } from "@/api/ipc"
 import { getPreferences, useMessages } from "@/app/preferences"
 import type { SessionReviewProps } from "@/app/shell-contract"
-import { goSequenceWouldClaim, MOD_LABEL } from "@/app/shortcuts"
+import { cancelGoSequence, goSequenceWouldClaim, MOD_LABEL } from "@/app/shortcuts"
 import { ActionBar, ActionButton, actionCommand, IconButton, useAction } from "@/components/app/actions"
 import type { Action, MenuItem, PaletteCommand } from "@/components/app/contracts"
 import { DataTable, sortRows, type TableSort } from "@/components/app/data-table"
@@ -405,6 +405,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       const target = event.target instanceof Element ? event.target : null
       const key = reviewKey(event, { singleKeys: getPreferences().singleKeyShortcuts, target, zoomedPlate: handlers.current.zoomed })
       if (key && handlers.current.run(key)) {
+        cancelGoSequence()
         event.preventDefault()
         event.stopPropagation()
       }

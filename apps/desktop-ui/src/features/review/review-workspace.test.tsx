@@ -321,6 +321,7 @@ describe.each(["table", "filmstrip", "grid"] as const)("Review hotkeys in the %s
     expect(marksSent()).toEqual([])
     await userEvent.setup().click(within(dialog).getByRole("button", { name: m.store_label_mark_frames(said) }))
     await waitFor(() => expect(marksSent()).toHaveLength(6))
+    expect(new Set(marksSent().map((s) => s.quality))).toEqual(new Set(["unusable"]))
     expect(statusLine()).toContain(m.status_bar_selected({ count: 6 }))
     expect(viewShown()).toBe(view)
   })

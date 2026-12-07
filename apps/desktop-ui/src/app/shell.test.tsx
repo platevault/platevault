@@ -15,7 +15,7 @@ import type { Issue, IssueView, LocationState, NativeQuitRequest, ScanOperation,
 import { NATIVE_QUIT_CONFIRM_EVENT, SCAN_PROGRESS_EVENT } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { SessionReview } from "@/features/review/review-workspace"
-import { reviewHost as createReviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
+import { commandsSent, reviewHost as createReviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
 import { createAppRouter, createShellRouter } from "@/routes"
 import { setSingleKeyShortcuts } from "./preferences"
 import { AppRoot } from "./root"
@@ -397,11 +397,29 @@ describe("navigation", () => {
     field.remove()
   })
 
-  it("leaves Ctrl+A, Alt+2 and Escape to Review after a pending G", async () => {
+  it("clears a pending G when Review handles V, so P then marks the frame", async () => {
     const user = userEvent.setup()
-    mockIPC(createReviewHost().handle)
+    const host = createReviewHost()
+    mockIPC(host.handle)
     const { history } = renderShell(["/", "/projects"], "/review", true)
     const display = await screen.findByRole("button", { name: m.review_display() })
+    display.focus()
+    const thumbs = () => document.querySelector("[data-frame-thumbnails]")
+    const before = thumbs() !== null
+    await user.keyboard("gv")
+    await waitFor(() => expect(thumbs() !== null).not.toBe(before))
+    await user.keyboard("p")
+    await waitFor(() => expect(commandsSent(host, "pix_session_review_mark")).toHaveLength(1))
+    expect(history.location.pathname).toBe("/review")
+  })
+
+  it("leaves Ctrl+A, Alt+2 and Escape to Review after a pending G", async () => {
+    const user = userEvent.setup()
+    mockIPC(createReviewHost({ marked: 2 }).handle)
+    const { history } = renderShell(["/", "/projects"], "/review", true)
+    const display = await screen.findByRole("button", { name: m.review_display() })
+    const rows = () => document.querySelectorAll("[data-workspace-list] tbody tr[data-row], [data-workspace-list] [data-frame-item]").length
+    await waitFor(() => expect(rows()).toBe(6))
     const status = () => screen.getByRole("group", { name: m.review_status_line() }).textContent ?? ""
     display.focus()
     await user.keyboard("g{Control>}a{/Control}")
@@ -409,6 +427,7 @@ describe("navigation", () => {
     await user.keyboard("g{Escape}")
     await waitFor(() => expect(status()).not.toContain(m.status_bar_selected({ count: 6 })))
     await user.keyboard("g{Alt>}2{/Alt}")
+    await waitFor(() => expect(rows()).toBe(2))
     expect(history.location.pathname).toBe("/review")
   })
 

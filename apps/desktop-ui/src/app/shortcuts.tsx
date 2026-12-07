@@ -88,6 +88,14 @@ function goToTarget(key: string, routesByPath: Record<string, unknown>): NavItem
 /** Whether a `G` go-to sequence is waiting for its second key. */
 let goPending = false
 
+let goTimer: number | undefined
+
+/** Drops a pending `G` sequence. A screen that handles a key itself calls this, as the shell never sees that key. */
+export function cancelGoSequence() {
+  goPending = false
+  window.clearTimeout(goTimer)
+}
+
 /** The router's route table, kept for `goSequenceWouldClaim`. */
 let goRoutes: Record<string, unknown> = {}
 
@@ -103,7 +111,6 @@ export function useGlobalShortcuts() {
   const router = useRouter()
   useEffect(() => {
     goRoutes = router.routesByPath
-    let goTimer: number | undefined
     function onKeyDown(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault()
