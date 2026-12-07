@@ -8,7 +8,7 @@ import type { Quality } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale, setSingleKeyShortcuts } from "@/app/preferences"
 import { ZOOM_LABEL } from "@/components/domain/plate"
-import { DEFAULT_LOCALE, m } from "@/lib/i18n"
+import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
 import { commandsSent, type ReviewHost, reviewHost, SESSION_ID } from "./__fixtures__/review-host"
 import { type ReviewCommands, useReviewCommands } from "./commands"
 import { reloadReviewPrefs, ROWS_DEFAULT_PX, setReviewPrefs } from "./prefs"
@@ -121,6 +121,14 @@ function listed(): string[] {
   const thumbs = [...list.querySelectorAll<HTMLElement>("[data-frame-item]")].map((b) => b.getAttribute("aria-label")!.split(",")[0]!)
   if (thumbs.length > 0) return thumbs
   return [...list.querySelectorAll("tbody tr[data-row] th")].map((th) => th.textContent ?? "")
+}
+
+/** The revision each mark named, in order. */
+function revisionsSent(): { assetId: string; decisionRevision: number; quality: Quality }[] {
+  return commandsSent(host, "pix_session_review_mark").map((c) => {
+    const mark = c.args.mark as { asset: { assetId: string; decisionRevision: number }; quality: Quality }
+    return { assetId: mark.asset.assetId, decisionRevision: mark.asset.decisionRevision, quality: mark.quality }
+  })
 }
 
 function marksSent(): { assetId: string; quality: Quality }[] {
@@ -422,9 +430,125 @@ describe("Finish review (409cm.6)", () => {
     const { onFinished } = await renderReview({ marked: 6 })
     press("Enter", { mod: true })
     await waitFor(() => expect(onFinished).toHaveBeenCalledTimes(1))
-    expect(commandsSent(host, "pix_finish_review")).toEqual([
-      { command: "pix_finish_review", args: { sessionId: SESSION_ID, expectedGroupingRevision: 4 } },
+    expect(commandsSent(host, "pix_finish_review").map((c) => c.args)).toEqual([{ sessionId: SESSION_ID, expectedGroupingRevision: 4 }])
+    // Nothing of another step: no Target or Rig confirmation, no other write.
+    expect(new Set(host.calls.map((c) => c.command))).toEqual(new Set(["pix_session_review_list", "pix_open_frame", "pix_preview_tile", "pix_finish_review"]))
+  })
+
+  it("does not hand over when the grouping changed since the list was read", async () => {
+    const { onFinished } = await renderReview({ marked: 6 })
+    host.groupingRevision = 5
+    press("Enter", { mod: true })
+    expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(onFinished).not.toHaveBeenCalled()
+  })
+})
+
+describe("Review read-only while intake's Review step is locked (astro-plan-ocyuc.11)", () => {
+  it.each(LOCALES)("%s: P, X, U, their Shift variants and ⌘↩ send nothing, and every mark and Finish review names the reason", async (locale) => {
+    setLocale(locale)
+    // The reason is the host's: intake names the step to confirm first.
+    const reason = m.stepflow_finish_first({ step: m.sessions_column_target() })
+    const { onFinished } = await renderReview({ marked: 6, readOnly: { reason } })
+    for (const key of ["p", "x", "u"]) press(key)
+    press("p", { shift: true })
+    press("x", { shift: true })
+    press("Enter", { mod: true })
+    // Viewing goes on: J moves to the next frame.
+    press("j")
+    await expectCurrent(2)
+    expect(commandsSent(host, "pix_session_review_mark")).toEqual([])
+    expect(commandsSent(host, "pix_finish_review")).toEqual([])
+    expect(onFinished).not.toHaveBeenCalled()
+    const finish = m.stepflow_finish_review()
+    expect(screen.getByRole("button", { name: finish })).toHaveAccessibleDescription(`${finish} · ${reason}`)
+    // The palette carries the same reason on each mark and on Finish review.
+    const unavailable = Object.fromEntries((palette?.("Review") ?? []).map((c) => [c.label, c.unavailable]))
+    for (const label of [m.review_cmd_usable(), m.review_cmd_unusable(), m.review_cmd_unreviewed(), finish]) expect(unavailable[label]).toBe(reason)
+    expect(unavailable[m.review_cmd_next()]).toBeUndefined()
+  })
+
+  it.each(LOCALES)("%s: keeps a ⌘A selection's marks unavailable without asking, and names the lock in fullscreen, which covers the step footer", async (locale) => {
+    setLocale(locale)
+    const reason = m.stepflow_finish_first({ step: m.sessions_column_rig() })
+    await renderReview({ readOnly: { reason } })
+    press("a", { mod: true })
+    expect(statusLine()).toContain(m.status_bar_selected({ count: 6 }))
+    press("p")
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+    expect(commandsSent(host, "pix_session_review_mark")).toEqual([])
+    press("Escape")
+    press("f")
+    const bar = await screen.findByRole("dialog", { name: m.review_cmd_fullscreen() })
+    expect(within(bar).getByText(`${m.stepflow_read_only()} · ${reason}`)).toBeInTheDocument()
+    expect(within(bar).getByRole("button", { name: m.review_cmd_usable() })).toHaveAccessibleDescription(`${m.review_cmd_usable()} · ${reason}`)
+  })
+})
+
+describe("Review marks in flight", () => {
+  it("names the revision the first mark recorded when U follows P on one frame at once", async () => {
+    await renderReview()
+    act(() => setReviewPrefs({ autoAdvance: false }))
+    press("p")
+    press("u")
+    await waitFor(() => expect(revisionsSent()).toHaveLength(2))
+    expect(revisionsSent()).toEqual([
+      { assetId: "asset-1", decisionRevision: 1, quality: "usable" },
+      { assetId: "asset-1", decisionRevision: 2, quality: "unreviewed" },
     ])
+    expect(screen.queryByText(m.action_failure_conflict())).toBeNull()
+  })
+
+  it("keeps the frame the user moved to while a mark was under way", async () => {
+    await renderReview()
+    let release!: () => void
+    host.hold = new Promise((resolve) => {
+      release = resolve
+    })
+    press("p")
+    press("j")
+    press("j")
+    await expectCurrent(3)
+    act(() => release())
+    await waitFor(() => expect(marksSent()).toEqual([{ assetId: "asset-1", quality: "usable" }]))
+    await waitFor(() => expect(statusLine()).toContain(m.flow_frames_unreviewed({ count: 5 })))
+    await expectCurrent(3)
+  })
+
+  it("says how many frames a selection mark had marked when the library refused the rest", async () => {
+    await renderReview()
+    press(" ")
+    press("j")
+    press(" ")
+    // Another window marked frame 2 since this list was read.
+    host.frames[1] = { ...host.frames[1]!, asset: { ...host.frames[1]!.asset, decisionRevision: 9 } }
+    press("x")
+    expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(toasts).toHaveBeenCalledWith({ message: m.review_marked_before_refusal({ marked: "1", total: "2" }) })
+  })
+})
+
+describe("Review batch marks under a filter", () => {
+  it("advances past the batch, not to the first frame, when its answers take the marked frames out of the list", async () => {
+    await renderReview()
+    host.markDelayMs = 5
+    press("4", { alt: true, code: "Digit4" })
+    press("j")
+    press("j")
+    press(" ")
+    press("j")
+    press(" ")
+    press("k")
+    await expectCurrent(3)
+    expect(statusLine()).toContain(m.status_bar_selected({ count: 2 }))
+    press("p")
+    await waitFor(() => expect(marksSent()).toEqual([
+      { assetId: "asset-3", quality: "usable" },
+      { assetId: "asset-4", quality: "usable" },
+    ]))
+    await waitFor(() => expect(listed()).toEqual([nameOf(1), nameOf(2), nameOf(5), nameOf(6)]))
+    // Frame 5 is third in the Unreviewed list now.
+    await expectCurrent(5, 3, 4)
   })
 })
 
@@ -445,6 +569,18 @@ describe("Review command palette (FR-042)", () => {
 })
 
 describe("Review keys stay quiet where they do not belong", () => {
+  it("marks nothing when the ⌘A confirmation is cancelled, and the keys wait while it is open", async () => {
+    await renderReview()
+    press("a", { mod: true })
+    press("p")
+    const dialog = await screen.findByRole("alertdialog")
+    press("j")
+    expect(currentId()).toBe("asset-1")
+    await userEvent.setup().click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(marksSent()).toEqual([])
+  })
+
   it("leaves a text field's keys to it", async () => {
     await renderReview()
     const field = document.createElement("input")

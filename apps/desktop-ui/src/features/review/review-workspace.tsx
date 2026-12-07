@@ -32,7 +32,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { failureOf, type Quality, type ReviewFilter, type ReviewFrame_Serialize } from "@/api/ipc"
 import { getPreferences, useMessages } from "@/app/preferences"
 import type { SessionReviewProps } from "@/app/shell-contract"
-import { goSequencePending, MOD_LABEL } from "@/app/shortcuts"
+import { goSequenceWouldClaim, MOD_LABEL } from "@/app/shortcuts"
 import { ActionBar, ActionButton, actionCommand, IconButton, useAction } from "@/components/app/actions"
 import type { Action, MenuItem, PaletteCommand } from "@/components/app/contracts"
 import { DataTable, sortRows, type TableSort } from "@/components/app/data-table"
@@ -238,7 +238,10 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     announce(m.review_announce_filter({ label: filterLabel(m, next), frames: m.review_frames_count({ count: counts[next] }) }))
   }
 
+  const refocusFrame = useRef(false)
+
   function chooseView(next: ListView) {
+    if (next !== view && document.activeElement?.closest("[data-workspace-list], [data-frame-thumbnails]")) refocusFrame.current = true
     setView(next)
     if (next !== view) announce(m.review_announce_view({ view: viewLabel(m, next) }))
   }
@@ -398,7 +401,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   // ⌘↩ is Finish review.
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || isTyping(event.target) || popupOpen() || goSequencePending()) return
+      if (event.defaultPrevented || isTyping(event.target) || popupOpen() || goSequenceWouldClaim(event)) return
       const target = event.target instanceof Element ? event.target : null
       const key = reviewKey(event, { singleKeys: getPreferences().singleKeyShortcuts, target, zoomedPlate: handlers.current.zoomed })
       if (key && handlers.current.run(key)) {
@@ -420,6 +423,15 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       registerReviewCommands(null)
     }
   }, [])
+
+  // A view change keeps focus on the current frame when the old view owned it.
+  useEffect(() => {
+    if (!refocusFrame.current) return
+    refocusFrame.current = false
+    if (currentId === null) return
+    const el = document.querySelector<HTMLElement>(view === "table" ? `[data-workspace-list] tr[aria-current="true"]` : `[data-frame-thumbnails] [data-frame-id="${CSS.escape(currentId)}"]`)
+    el?.focus({ preventScroll: true })
+  }, [view, currentId])
 
   // The current row stays in view; while focus is on a row it follows the current frame.
   useEffect(() => {

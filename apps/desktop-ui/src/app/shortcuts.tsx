@@ -85,16 +85,24 @@ function goToTarget(key: string, routesByPath: Record<string, unknown>): NavItem
   return ALL_NAV_ITEMS.find((item) => item.goKey === key.toLowerCase() && isRoutable(routesByPath, item.to))
 }
 
-/** Whether a `G` go-to sequence is waiting for its second key. Screens with their own single keys leave that key to the sequence. */
+/** Whether a `G` go-to sequence is waiting for its second key. */
 let goPending = false
-export function goSequencePending(): boolean {
-  return goPending
+
+/** The router's route table, kept for `goSequenceWouldClaim`. */
+let goRoutes: Record<string, unknown> = {}
+
+/** Whether the shell would take this key as the second key of the pending `G` sequence. Screens yield their own keys only then. */
+export function goSequenceWouldClaim(event: KeyboardEvent): boolean {
+  if (!goPending || event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target)) return false
+  if (!getPreferences().singleKeyShortcuts || modalOpen()) return false
+  return goToTarget(event.key, goRoutes) !== undefined
 }
 
 /** Installs the global shortcuts. Mount once, in the root layout. */
 export function useGlobalShortcuts() {
   const router = useRouter()
   useEffect(() => {
+    goRoutes = router.routesByPath
     let goTimer: number | undefined
     function onKeyDown(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -120,8 +128,8 @@ export function useGlobalShortcuts() {
         if (item) {
           event.preventDefault()
           router.history.push(item.to)
+          event.stopPropagation()
         }
-        event.stopPropagation()
         return
       }
       if (event.key === "g") {
@@ -153,6 +161,7 @@ export function useGlobalShortcuts() {
     return () => {
       document.removeEventListener("keydown", onKeyDown, true)
       window.clearTimeout(goTimer)
+      goPending = false
     }
   }, [router])
 }
