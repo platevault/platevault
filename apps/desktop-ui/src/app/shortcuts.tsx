@@ -85,11 +85,16 @@ function goToTarget(key: string, routesByPath: Record<string, unknown>): NavItem
   return ALL_NAV_ITEMS.find((item) => item.goKey === key.toLowerCase() && isRoutable(routesByPath, item.to))
 }
 
+/** Whether a `G` go-to sequence is waiting for its second key. Screens with their own single keys leave that key to the sequence. */
+let goPending = false
+export function goSequencePending(): boolean {
+  return goPending
+}
+
 /** Installs the global shortcuts. Mount once, in the root layout. */
 export function useGlobalShortcuts() {
   const router = useRouter()
   useEffect(() => {
-    let goPending = false
     let goTimer: number | undefined
     function onKeyDown(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {

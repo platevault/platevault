@@ -32,7 +32,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { failureOf, type Quality, type ReviewFilter, type ReviewFrame_Serialize } from "@/api/ipc"
 import { getPreferences, useMessages } from "@/app/preferences"
 import type { SessionReviewProps } from "@/app/shell-contract"
-import { MOD_LABEL } from "@/app/shortcuts"
+import { goSequencePending, MOD_LABEL } from "@/app/shortcuts"
 import { ActionBar, ActionButton, actionCommand, IconButton, useAction } from "@/components/app/actions"
 import type { Action, MenuItem, PaletteCommand } from "@/components/app/contracts"
 import { DataTable, sortRows, type TableSort } from "@/components/app/data-table"
@@ -398,7 +398,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   // ⌘↩ is Finish review.
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || isTyping(event.target) || popupOpen()) return
+      if (event.defaultPrevented || isTyping(event.target) || popupOpen() || goSequencePending()) return
       const target = event.target instanceof Element ? event.target : null
       const key = reviewKey(event, { singleKeys: getPreferences().singleKeyShortcuts, target, zoomedPlate: handlers.current.zoomed })
       if (key && handlers.current.run(key)) {

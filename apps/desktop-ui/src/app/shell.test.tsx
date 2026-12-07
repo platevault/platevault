@@ -376,7 +376,7 @@ describe("navigation", () => {
     mockIPC(createReviewHost().handle)
     const { history } = renderShell(["/", "/projects"], "/review", true)
     await screen.findByRole("button", { name: m.review_display() })
-    act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "g", bubbles: true })))
+    act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "g", bubbles: true })))
     expect(history.location.pathname).toBe("/review")
     await user.keyboard("p")
     await waitFor(() => expect(history.location.pathname).toBe("/projects"))
