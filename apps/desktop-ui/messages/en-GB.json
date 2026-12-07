@@ -255,6 +255,7 @@
   "status_online": "Online",
   "status_offline": "Offline",
   "status_unreadable": "Unreadable",
+  "status_low_space": "Low space",
   "status_not_found": "Not found",
   "status_retired": "Retired",
   "status_available": "Available",
@@ -707,6 +708,7 @@
     }
   ],
   "home_import_failed": "Import failed",
+  "home_import_partial": "Import partly completed",
   "home_import_stopped": "Import stopped",
   "home_never_scanned": "Never scanned",
   "home_scan_unfinished": "Last scan didn't finish",
@@ -749,7 +751,6 @@
   "home_column_grade": "Grade",
   "home_goal_item": "{subject} · {channel}",
   "home_added_to_plan": "{name} added to tonight's plan",
-  "home_no_goals_suit": "No goals suit tonight.",
   "home_no_goals_suit_next": "No goals suit tonight. Next good night: {date}.",
   "home_no_unfinished_goals": "No unfinished goals.",
   "home_add_a_goal": "Add a Goal",
@@ -812,6 +813,13 @@
   "session_rig_confirmed": "Rig confirmed: {name}",
   "session_rig_for": "Rig for {name}",
   "session_choose_a_rig": "Choose a rig",
+  "session_other_saved_rigs": "Other saved rigs",
+  "rigs_none_saved": "No saved rigs yet.",
+  "rigs_add_in_settings": "Add one in Settings › Equipment",
+  "catalogue_f4_no_rigs_desc": "What a rig picker shows when no rig is saved: where rigs are added, linked once Settings › Equipment is registered",
+  "catalogue_f4_no_rigs_state": "No saved rig",
+  "project_subject_required": "Pick a subject",
+  "project_rig_required": "Pick a rig",
   "session_confirm_rig": "Confirm rig",
   "sessions_filter_all": "All",
   "sessions_empty_all": "No light sessions",
@@ -1150,6 +1158,8 @@
   "projects_no_subjects": "No subjects",
   "projects_col_state": "State",
   "projects_col_goals": "Goals",
+  "projects_col_next_step": "Next step",
+  "projects_none": "None",
   "wrapup_action": "Wrap up",
   "trash_title": "Trash",
   "projects_count": [
@@ -1308,7 +1318,6 @@
   "project_col_field": "Field",
   "project_camera_osc": "OSC",
   "project_camera_mono": "Mono",
-  "project_add_rig": "Add rig",
   "project_add_suggested": [
     {
       "declarations": [
@@ -1582,7 +1591,6 @@
   "targets_browse_catalogues": "Browse catalogues",
   "tonight_night": "Night",
   "tonight_criteria": "Criteria",
-  "targets_add_named": "Add {name} to targets",
   "targets_designation": "Designation",
   "targets_type": "Type",
   "tonight_no_darkness": "No darkness tonight",
@@ -2159,6 +2167,61 @@
   "location_locate_or_remap": "Locate or remap",
   "location_retire": "Retire location",
   "location_choose_folder_again": "Choose folder again",
+  "location_remap": "Remap",
+  "location_remap_root_overlaps": "{path} overlaps another registered location",
+  "location_remap_root_unverified": "PlateVault can't verify the volume of {path}",
+  "location_remap_no_proof": [
+    {
+      "declarations": [
+        "input count",
+        "input frames",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{frames} frame has no byte-for-byte proof",
+        "countPlural=*": "{frames} frames have no byte-for-byte proof"
+      }
+    }
+  ],
+  "location_remap_identity_mismatch": [
+    {
+      "declarations": [
+        "input count",
+        "input frames",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{frames} frame isn't on the folder's volume",
+        "countPlural=*": "{frames} frames aren't on the folder's volume"
+      }
+    }
+  ],
+  "location_remap_drift": [
+    {
+      "declarations": [
+        "input count",
+        "input frames",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{frames} changed since it was last indexed",
+        "countPlural=*": "{frames} changed since they were last indexed"
+      }
+    }
+  ],
+  "equipment_edit_filters": "Edit filters",
+  "equipment_filters_title": "Filters of {name}",
+  "equipment_filter_numbered": "Filter {n}",
+  "equipment_remove_filter": "Remove filter {n}",
   "settings_sections": "Settings sections",
   "settings_back_to_session": "Back to session",
   "settings_back_to_plan": "Back to Plan",
@@ -5247,6 +5310,7 @@
   "location_col_indexed": "Indexed",
   "location_col_frames": "Frames",
   "location_col_size": "Size",
+  "location_col_used": "Used",
   "location_col_free": "Free",
   "location_free_of": "{free} of {capacity}",
   "location_offline_count": [
@@ -5469,7 +5533,7 @@
   "project_apply_space": "Space needed",
   "project_apply_space_two_views": "{size} · room for two full Views while it runs",
   "project_apply_unplaced": "Files PlateVault didn't place",
-  "project_apply_waiting": "Waiting for a tool to release a file in View",
+  "project_apply_waiting": "Waiting since {time} for a tool to release a file in {path}",
   "project_change_application": "Application changed",
   "project_change_calibration": "{kind} changed for {session}",
   "project_change_fix_at_source": "Fix at source",
@@ -6011,6 +6075,9 @@
   "catalogue_f4_duplicates_counts": "one extra copy, and twelve",
   "catalogue_f4_readiness_desc": "A session's intake status on every session row: Ready or the next step. A reopened review can return a held session to Unreviewed, shown as Needs review in its Projects.",
   "catalogue_f4_readiness_states": "Ready · needs a Target · needs a rig · 1 frame unreviewed · Trashed",
+  "catalogue_f4_master_age_desc": "The Old badge on a Calibration library master row: a dark or bias master captured longer ago than the age limit in Settings › Matching.",
+  "catalogue_f4_free_space_desc": "A Location's free volume space on Home's Status and Settings › Locations, with Low space under the share set in Settings › Locations.",
+  "catalogue_f4_free_space_states": "plenty free · low · unknown while offline",
   "import_column_files": "Files",
   "import_column_state": "State",
   "import_skip_imported_before": "Imported before",
@@ -6958,6 +7025,7 @@
   "status_bar_page_in": "{area} › {page}",
   "status_bar_issue_page": "{page} ({count})",
   "action_failure_invalid_input": "PlateVault can't accept a value in this request. Check the fields.",
+  "form_field_refused": "PlateVault can't accept this value. Change it and try again.",
   "action_failure_not_found": "The record is no longer in the library.",
   "action_failure_conflict": "The record changed elsewhere. Review the current version.",
   "action_failure_identity_conflict": "Another record already has this identity.",
@@ -7039,5 +7107,597 @@
     }
   ],
   "menu_quit_work_apply": "Apply in {project}",
-  "info_tip_more_information": "More information"
+  "info_tip_more_information": "More information",
+  "history_label": "History",
+  "shell_error_doc_title": "Page not shown",
+  "shell_error_title": "PlateVault couldn't show this page",
+  "shell_error_body": "Your library and its files are unchanged.",
+  "shell_error_reload": "Reload",
+  "status_bar_issues_failed": "Couldn't read issues",
+  "status_bar_locations_failed": "Couldn't read locations",
+  "shell_not_found_search_action": "Search",
+  "status_bar_scan_finished": "Indexing {name} finished",
+  "status_bar_scans_failed": "Couldn't read running work",
+  "review_value_px": "{value} px",
+  "review_value_arcsec": "{value}″",
+  "review_value_adu": "{value} ADU",
+  "review_value_electrons": "{value} e⁻",
+  "review_empty_picked": "No Picked frames",
+  "review_empty_rejected": "No Rejected frames",
+  "review_announce_height": "Table height: {height}",
+  "review_announce_view": "View: {view}",
+  "review_announce_zoom": "Zoom: {zoom}",
+  "review_announce_fullscreen_on": "Fullscreen on",
+  "review_announce_fullscreen_off": "Fullscreen off",
+  "review_announce_compare_off": "Compare off",
+  "review_marked_before_refusal": "Marked {marked} of {total} frames before the refusal.",
+  "calibration_summary_pinned": "{kind} pinned",
+  "calibration_summary_declined": "No {kind}",
+  "import_no_results_location": "No Results location",
+  "import_layout_asiair": "ASIAIR",
+  "import_layout_nina": "N.I.N.A.",
+  "import_layout_sharpcap": "SharpCap",
+  "import_layout_ekos": "Ekos (KStars)",
+  "import_layout_sgp": "Sequence Generator Pro (SGP)",
+  "import_layout_voyager": "Voyager",
+  "import_usb_device": "USB device",
+  "import_device_found": "Found: {markers}",
+  "import_marker_autorun": "Autorun folder",
+  "import_marker_plan": "Plan folder",
+  "import_marker_live": "Live folder",
+  "import_marker_light": "LIGHT folder",
+  "import_marker_flat": "FLAT folder",
+  "import_marker_dark": "DARK folder",
+  "import_marker_bias": "BIAS folder",
+  "import_marker_darkflat": "DARKFLAT folder",
+  "import_marker_camera_settings": ".CameraSettings.txt files",
+  "import_marker_ekos_sequence": ".esq sequence files",
+  "import_marker_ekos_schedule": ".esl schedule files",
+  "import_marker_ekos_names": "Ekos frame names",
+  "import_marker_sgp_sequence": ".sgf sequence files",
+  "import_marker_voyager_names": "Voyager frame names",
+  "import_phase_ready": "Ready",
+  "import_phase_settling": "Still being written",
+  "import_phase_excluded": "Left out",
+  "import_phase_landed": "Copied, source to Trash next",
+  "import_phase_copied": "Copied",
+  "import_phase_moved": "Moved",
+  "import_phase_source_kept": "Copied, source kept",
+  "import_block_choose_location": "Choose a location for this role",
+  "import_block_same_destination": "Another file goes to the same path",
+  "import_block_naming": "The naming template can't name this file",
+  "import_block_unreadable": "The file can't be read",
+  "import_block_source_missing": "The file is no longer in the source",
+  "import_block_duplicate_unproven": "May match a library frame that couldn't be hashed",
+  "home_unavailable": "{what} isn't available yet.",
+  "home_read_failed": "Couldn't read from the library.",
+  "home_scanning": "Scanning",
+  "home_adds": "Adds",
+  "home_adds_target_subject": "Its Target as a subject, with the Project's goals",
+  "home_reading": "Reading from the library",
+  "home_next_view": "Continue in View",
+  "home_next_sessions": "Continue in Sessions",
+  "home_next_open_view": "Open the View",
+  "home_deadlines_processes": "Goal deadlines and calibration processes",
+  "home_job_scan": "Scan",
+  "home_job_measurement": "Measurement run",
+  "home_job_project": "{name} operation",
+  "home_goal_in_project": "{goal} in {project}",
+  "home_not_graded": "Not graded",
+  "home_ungraded_no_band": "The Project's rigs don't capture this channel",
+  "home_window_peak": "{range} · peak {altitude}°",
+  "home_no_gradable_goal": "No goal can be graded: none has a band and a known position.",
+  "home_no_goals_suit_within": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "No goals suit tonight or the next night.",
+        "countPlural=*": "No goals suit tonight or the next {n} nights."
+      }
+    }
+  ],
+  "calendar_moon_phase": "Moon {phase}",
+  "calendar_plan_unknown": "plan not available yet",
+  "home_planned_unavailable": "Targets in plan aren't available yet.",
+  "sessions_no_match_query": "No session matches “{query}”",
+  "sessions_first_count": "First {count} light sessions",
+  "session_replaced_title": "A regroup replaced this session",
+  "session_replaced_detail": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Its frames are now in {count} other session.",
+        "countPlural=*": "Its frames are now in {count} other sessions."
+      }
+    }
+  ],
+  "session_open_successor": "Open session {n}",
+  "session_correct_metadata": "Correct metadata",
+  "session_change_target": "Change Target",
+  "session_change_rig": "Change rig",
+  "session_matching_pending": "Calibration matching still has to run for this session.",
+  "session_evidence_alias_agrees": "Name {alias} agrees",
+  "session_evidence_alias": "Name {alias}",
+  "session_evidence_pointing": "Pointing falls in the Target",
+  "session_evidence_pointing_unqualified": "Pointing not qualified",
+  "session_evidence_unknown": "{field} unknown",
+  "session_evidence_conflict": "{field} disagrees across frames",
+  "session_no_rig_evidence": "The headers name no saved rig.",
+  "session_field_object": "OBJECT",
+  "session_field_gain": "Gain",
+  "session_field_offset": "Offset",
+  "session_field_number": "Enter a number, or leave it blank to clear the value.",
+  "session_apply_correction": "Apply correction",
+  "session_correction_value": "Value",
+  "session_correction_blank_clears": "Blank clears the value. Source files stay unchanged.",
+  "session_correction_cleared": "Cleared",
+  "session_correction_sessions_after": "Sessions after",
+  "session_correction_replaced": "Sessions replaced",
+  "session_correction_targets_pending": "Correction applied. Target suggestions will refresh at the next scan.",
+  "session_edit_value": "Edit value",
+  "session_correct_metadata_of": "Correct metadata of {name}",
+  "import_reason_trash_unsupported": "The volume has no OS Trash; the source was kept",
+  "import_reason_trash_failed": "The OS refused the move to its Trash; the source is still in place",
+  "import_reason_source_drift": "The source changed since it was checked",
+  "import_reason_source_unavailable": "The source is missing or can't be read",
+  "import_reason_kept_copy_unproven": "A kept copy no longer holds its checked bytes",
+  "import_reason_destination_occupied": "Another file already has the destination name",
+  "import_reason_destination_mismatch": "The written copy differs from the source",
+  "import_reason_destination_changed": "The destination folder changed during the import",
+  "import_reason_write_failed": "The destination couldn't be written",
+  "import_reason_interrupted": "Interrupted before its outcome was recorded",
+  "import_reason_protected": "Protected: PlateVault never touches it",
+  "import_duplicate_same_import": "Same as {path} in this import",
+  "import_duplicate_at_destination": "The destination already holds these bytes",
+  "import_device_reads_as": "Reads as",
+  "import_device_note": "Found",
+  "import_column_last": "Last import",
+  "import_removable_devices": "Removable devices",
+  "import_saved_sources": "Saved sources",
+  "import_no_saved_sources": "No saved sources",
+  "import_name_needed": "Name the source first",
+  "import_copy_effect": "Copy: every source stays where it is; each copy is checked by SHA-256.",
+  "import_move_effect": "Move: each source goes to the OS Trash once its copy and the source check out by SHA-256. A source on a volume without a Trash is kept.",
+  "import_source_offline": "The source isn't connected",
+  "import_source_offline_detail": "Connect it again to preview or import; nothing on it was changed.",
+  "import_use_location": "Use location",
+  "import_target_recommended": "Unclassified · nearest {name}",
+  "import_use_named_target": "File under {name}",
+  "import_merge_two": "Select two or more sessions",
+  "import_no_lights": "No light frames",
+  "import_take_back": "Take back in",
+  "import_leave_out": "Leave out",
+  "import_interrupted": "Import interrupted",
+  "import_interrupted_detail": "Verified files keep their state and the rest wait. Retry resumes once the source is back, without copying verified files again.",
+  "import_failed_verification": "Failed verification",
+  "import_sources_trashed": "Sources in the OS Trash",
+  "import_sources_kept": "Sources kept",
+  "import_missing": "This import is not in the catalogue",
+  "home_import_ellipsis": "Import…",
+  "home_no_criteria_yet": "Set the criteria to see tonight's goals and windows.",
+  "home_set_criteria": "Set criteria",
+  "home_edit_criteria": "Edit criteria",
+  "home_save_criteria": "Save criteria",
+  "home_criteria_title": "Tonight and calendar criteria",
+  "criteria_min_altitude": "Minimum altitude",
+  "criteria_darkness": "Darkness",
+  "criteria_darkness_civil": "Civil (Sun below −6°)",
+  "criteria_darkness_nautical": "Nautical (Sun below −12°)",
+  "criteria_darkness_astronomical": "Astronomical (Sun below −18°)",
+  "criteria_moon": "Moon",
+  "criteria_moon_note": "Target windows use this limit. Goal grades use each filter's Moon curve from Settings.",
+  "criteria_moon_none": "No limit",
+  "criteria_moon_below_horizon": "Below the horizon",
+  "criteria_moon_min_separation": "At least a separation",
+  "criteria_min_separation": "Separation from the Moon",
+  "criteria_min_duration": "Shortest window",
+  "criteria_error_altitude": "Enter an altitude from 0° to below 90°.",
+  "criteria_error_choose": "Choose one.",
+  "criteria_error_separation": "Enter an angle above 0° and below 180°.",
+  "criteria_error_duration": "Enter whole minutes from 1 to 1440.",
+  "criteria_unit_degrees": "°",
+  "criteria_unit_minutes": "min",
+  "status_closing": "Closing",
+  "reason_trash_unsupported": "This volume has no Trash",
+  "reason_trash_failed": "The system refused to move it to the Trash",
+  "reason_source_drift": "It changed since the review",
+  "reason_source_unavailable": "It is missing or can't be read",
+  "reason_kept_copy_unproven": "The kept copy no longer holds its reviewed bytes",
+  "reason_destination_occupied": "Another file is already at the destination",
+  "reason_destination_mismatch": "The destination copy doesn't match the source",
+  "reason_destination_changed": "The destination changed",
+  "reason_interrupted": "Interrupted: what happened can't be proven",
+  "reason_protected": "Protected: PlateVault never moves it",
+  "project_record_unavailable": "The Project's details can't be read yet",
+  "projects_read_failed": "Couldn't read Projects",
+  "wrapup_step_trash": "Trash",
+  "apply_blocker_operation_running": "{operation} is running on this Project",
+  "apply_blocker_location_unavailable": "Can't use the processing location {path}: choose another",
+  "apply_blocker_folder_occupied": "{path} already holds files PlateVault didn't make",
+  "apply_blocker_input_write_risk": "The application may change its inputs: use Copies for this Project",
+  "apply_blocker_original_offline": "Original offline: {path}",
+  "apply_blocker_original_changed": "Original changed: {path}",
+  "apply_blocker_folder_clash": "Two groups would use the same folder: rename one",
+  "apply_blocker_entry_name": "{name} can't be used as a file name",
+  "apply_blocker_building_occupied": "View (building)/ holds files PlateVault didn't place: {path}",
+  "apply_blocker_correction": "A corrected {field} can't be written to {path}",
+  "apply_blocker_view_unreadable": "Can't read View/: {path}",
+  "apply_stop_canceled": "Cancelled: the old View stays",
+  "apply_stop_interrupted": "PlateVault closed before the new View was in place: the old View was put back",
+  "apply_stop_catalog_moved": "The Project or the Library changed during the build: review and apply again",
+  "apply_stop_originals_unverified": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} original couldn't be verified",
+        "countPlural=*": "{count} originals couldn't be verified"
+      }
+    }
+  ],
+  "apply_stop_building_not_cleared": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "View (building)/ still holds {count} file PlateVault didn't place",
+        "countPlural=*": "View (building)/ still holds {count} files PlateVault didn't place"
+      }
+    }
+  ],
+  "apply_stop_entry_not_placed": "An entry couldn't be placed in View (building)/",
+  "apply_stop_build_unverified": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} entry changed between the build and the swap",
+        "countPlural=*": "{count} entries changed between the build and the swap"
+      }
+    }
+  ],
+  "apply_stop_view_unreadable": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} entry in View/ can't be read",
+        "countPlural=*": "{count} entries in View/ can't be read"
+      }
+    }
+  ],
+  "apply_stop_previous_unreadable": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} entry in View (previous)/ can't be read",
+        "countPlural=*": "{count} entries in View (previous)/ can't be read"
+      }
+    }
+  ],
+  "apply_stop_kept_not_moved": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} kept file couldn't be moved to View (kept)/",
+        "countPlural=*": "{count} kept files couldn't be moved to View (kept)/"
+      }
+    }
+  ],
+  "apply_stop_project_folder_replaced": "The Project folder is no longer the one reviewed",
+  "apply_stop_view_replaced": "View/ is no longer the folder reviewed",
+  "apply_stop_previous_appeared": "View (previous)/ appeared during the build",
+  "apply_stop_aside_failed": "The system refused to move the old View aside",
+  "apply_stop_not_installed": "The system refused to put the new View in place: the old View was put back",
+  "pending_session_added": "Added {session} to {group}",
+  "pending_group_added": "Added group {name}",
+  "pending_group_removed": "Removed group {name}",
+  "pending_group_panel": "Marked {name} as a mosaic panel",
+  "pending_group_not_panel": "{name} is no longer a mosaic panel",
+  "pending_calibration_unsettled": "{kind} of {session} needs choosing again",
+  "pending_session_regrouped": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{session} was re-split: {count} session takes its place",
+        "countPlural=*": "{session} was re-split: {count} sessions take its place"
+      }
+    }
+  ],
+  "view_apply_run_title": "Apply",
+  "view_apply_cancel_not_yet": "Cancel is available once the build has started",
+  "view_apply_canceling": "Cancelling",
+  "view_apply_running": "Applying the View",
+  "view_apply_review_again": "Review again",
+  "view_apply_applied": "View applied",
+  "view_apply_canceled": "Apply cancelled",
+  "view_apply_unsettled": "PlateVault closed during Apply: the next start settles it",
+  "view_apply_broke_off": "Apply stopped on an error: the next start settles it",
+  "view_apply_status_unread": "Apply goes on, but its progress couldn't be read. Reading it again.",
+  "view_apply_foreign_moved": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} file moved into the new View",
+        "countPlural=*": "{count} files moved into the new View"
+      }
+    }
+  ],
+  "view_apply_foreign_failed": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} ticked file stayed in View (previous)/",
+        "countPlural=*": "{count} ticked files stayed in View (previous)/"
+      }
+    }
+  ],
+  "view_apply_failures": "Files the build names",
+  "view_previous_unverified_link": "Link not verified",
+  "apply_sheet_blocker": "Blocks Apply",
+  "apply_sheet_where": "Where",
+  "apply_sheet_blockers": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} thing blocks Apply",
+        "countPlural=*": "{count} things block Apply"
+      }
+    }
+  ],
+  "apply_sheet_foreign_hint": "Ticked files move into the new View; the rest stay in View (previous)/.",
+  "wrapup_recorded_at": "Recorded",
+  "wrapup_archive_resumes": "The archive stopped before it finished: PlateVault resumes it at the next start",
+  "wrapup_kept_in_place": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} item stayed in place",
+        "countPlural=*": "{count} items stayed in place"
+      }
+    }
+  ],
+  "wrapup_cleanup_done": "Cleaned up: {deleted} links deleted, {trashed} files moved to the Trash, {kept} kept",
+  "wrapup_trash_done": "Moved {moved} files to the Trash · {refused} stayed",
+  "wrapup_protected_masters": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} master in Processing stays protected: add it to the calibration library first",
+        "countPlural=*": "{count} masters in Processing stay protected: add them to the calibration library first"
+      }
+    }
+  ],
+  "wrapup_moves": "Moves",
+  "wrapup_choose_destination": "Choose a destination",
+  "wrapup_close_without_archive": "Close without archiving",
+  "wrapup_stop_archive": "Stop archiving",
+  "wrapup_closing": "Closing the Project and archiving its sessions",
+  "wrapup_move_pending": "Not moved yet",
+  "wrapup_move_kept": "Archived · the original stays",
+  "wrapup_archive_settled": "Archive finished",
+  "project_new_group_one_rig": "Select sessions of one rig",
+  "project_follow_library": "Follow the Library",
+  "project_blocker_superseded": "Re-split since: pick its successor",
+  "project_blocker_not_ready": "Not Ready in the Library",
+  "project_blocker_rig_mismatch": "Another rig",
+  "project_in_project": "In project",
+  "project_captured": "Captured",
+  "project_goal_unknown_for_bar": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} frame can't be judged",
+        "countPlural=*": "{count} frames can't be judged"
+      }
+    }
+  ],
+  "project_name_required": "Enter a name",
+  "output_kind_master": "{kind} master",
+  "output_rescan": "Rescan",
+  "output_origin": "Origin",
+  "output_origin_copied": "Copied and verified",
+  "output_origin_observed": "Saved by a tool",
+  "output_locked": "A closed Project's Output stays as it was",
+  "output_choose_file": "Choose the file to copy",
+  "output_source": "File to copy",
+  "calibrate_master_revision": "Master (revision {revision})",
+  "calibrate_declined": "None: declined",
+  "calibrate_source": "Source",
+  "calibrate_none_placed": "No calibration files in the next View",
+  "calibrate_frozen_title": "Calibration used at Close",
+  "newproject_subjects_hint": "Search your Targets, the catalogues or SIMBAD",
+  "output_name_preview": "Output/{name}",
+  "project_leave_out_frames": "Leave out frames",
+  "project_use_unusable": "Use Unusable frames",
+  "view_open_unavailable": "PlateVault can't open the View in an application yet",
+  "wrapup_closing_state": "Closing: the archive finishes, or resumes when PlateVault next starts",
+  "project_edit_unavailable": "Editing this isn't available yet",
+  "project_reason_write_failed": "Couldn't write it there: nothing was replaced",
+  "project_record_failed": "The Project's details couldn't be read",
+  "targets_reason_no_site": "No planning site",
+  "targets_reason_unsupported_frame": "Coordinates in an unsupported frame",
+  "targets_img_time_zero": "{hours} · {reason}",
+  "targets_fit_panels": "{count} panels",
+  "targets_recommend_broadband": "Broadband OK",
+  "targets_recommend_narrowband": "Narrowband only",
+  "targets_recommend_avoid": "Avoid tonight",
+  "targets_curve_distance_range": "Enter an angle from 0° to 180°.",
+  "targets_curve_width_range": "Enter a width from 0.5 to 30 days.",
+  "targets_rename_preset": "Rename preset",
+  "targets_project_rigs_plain": "This Project's rigs",
+  "targets_count_partial": "{shown} of {total} targets",
+  "targets_add_failed": "{name} wasn't added to My targets",
+  "targets_preset_failed": "The preset change wasn't saved",
+  "targets_simbad_not_searched": "SIMBAD wasn't searched; results come from My targets, the library and the bundled catalogues",
+  "targets_needs_criteria": "Set planning criteria on Home to see tonight's values for your targets",
+  "targets_reason_no_criteria": "No planning criteria",
+  "targets_max_alt": "Max alt",
+  "tonight_spark_peak": "Max {altitude}° at {time}",
+  "targets_source_simbad": "SIMBAD",
+  "targets_not_in_library": "This Target isn't in the library",
+  "targets_goal_grades": "Goals tonight",
+  "targets_no_window_never_dark": "Never dark enough",
+  "targets_no_window_too_low": "Never above the altitude limit",
+  "targets_no_window_moon": "The Moon rules it out",
+  "targets_no_window_short": "Shorter than the shortest window",
+  "targets_no_window_no_overlap": "Darkness and altitude never overlap",
+  "targets_still_needed": "Still needed",
+  "targets_no_open_goals": "No open Project has a goal for this Target",
+  "targets_permission_granted": "Allowed",
+  "targets_permission_denied": "Not allowed",
+  "targets_permission_ask": "PlateVault asks when you enable them",
+  "targets_permission_unavailable": "Notifications aren't available on this system",
+  "targets_enable_notifications": "Enable notifications",
+  "targets_enable_notifications_title": "Notify me of this Target's windows",
+  "targets_reminders_need_default_site": "Reminders use the default site. Set one in Settings first.",
+  "targets_review_failed": "The review couldn't be read",
+  "targets_permission": "Permission",
+  "targets_app_closed": "While PlateVault is closed",
+  "targets_app_closed_yes": "Reminders still arrive",
+  "targets_disable_notifications": "Turn off notifications",
+  "targets_notifications_on": "Notifications on: {summary}",
+  "targets_notifications_reconfirm": "Confirm notifications again: {summary}",
+  "targets_notification_settings": "Notification settings",
+  "targets_notifications_blocked": "Notifications blocked: {reason}",
+  "targets_settings_not_opened": "The system settings didn't open. Open them from the system menu.",
+  "targets_block_undecided": "permission not decided yet",
+  "targets_export_calendar_title": "Export calendar for {name}",
+  "targets_rig_none": "No rig selected",
+  "activity_adopt_master": "Adopt a calibration master",
+  "catalogue_planning_fields_desc": "The planning criteria fields and the Moon limits dialog that Home, setup, Settings and Targets share.",
+  "catalogue_planning_fields_empty": "Criteria, nothing set yet",
+  "catalogue_planning_fields_moon": "Moon limits over one settings document",
+  "catalogue_planning_fields_set": "Criteria with a Moon separation",
+  "settings_about_version_unknown": "Shown in the installed app",
+  "settings_add_rig": "Add rig",
+  "settings_app_kind_seti": "SETI Astro Suite Pro",
+  "settings_app_kind_siril": "Siril",
+  "settings_app_kind_wbpp": "PixInsight WBPP",
+  "settings_gap_location_footprint": "The library doesn't report frame counts or footprint per location yet.",
+  "settings_gap_refusals": "The library keeps no history of refusals or failed saves yet, so Activity lists operations only.",
+  "settings_gap_refusals_paged": "The library keeps no history of refusals or failed saves yet, so Activity lists operations only: the newest {n} of each kind.",
+  "settings_gap_target_lookup": "The library has no command to read or change the online lookup setting yet. Target search still asks the provider.",
+  "settings_joined": "{first} · {second}",
+  "settings_locale_status": "{name}: {status}",
+  "settings_location_footprint_title": "Frames and footprint",
+  "settings_low_space_help": "A location shows Low space when its volume's free space is under this share of the volume's capacity.",
+  "settings_low_space_below": "Low space below",
+  "settings_low_space_range": "Enter a whole percentage from 1 to 50",
+  "settings_locations_one": "Showing {name}",
+  "settings_locations_with_issues": "Showing the locations that need attention",
+  "settings_old_master_after": "Mark darks and bias old after",
+  "settings_restore_naming_title": "Restore the default folder templates?",
+  "settings_retire_files": "Files on disk",
+  "settings_symlinks_in": "Symlinks in {name}",
+  "settings_symlinks_note": "Symlinks Views need Developer Mode on Windows. Copies always work, so setup never waits for it.",
+  "settings_template_required": "Enter a template",
+  "settings_unit_arcmin": "′",
+  "settings_unit_percent": "%",
+  "settings_use_default": "Use default",
+  "settings_value_arcmin": "{value}′",
+  "settings_value_days": [{"declarations": ["input count", "input n", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{n} day", "countPlural=*": "{n} days"}}],
+  "settings_value_minutes": "{value} min",
+  "settings_value_nights": [{"declarations": ["input count", "input n", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{n} night", "countPlural=*": "{n} nights"}}],
+  "settings_value_percent": "{value}%",
+  "settings_volume_local": "Internal disk",
+  "settings_volume_network": "Network share",
+  "settings_volume_removable": "Removable disk",
+  "setup_criteria_needed": "Set the planning criteria",
+  "setup_criteria_note": "Home's Tonight and calendar use these values. PlateVault fills in none of them.",
+  "walk_stop_activity": "Activity lists the scans, measurements and adoptions PlateVault ran.",
+  "walk_stop_calibration": "Calibration keeps your darks, flats, bias and masters.",
+  "walk_stop_home": "Home shows what needs you, tonight's plan and what came in.",
+  "walk_stop_import": "Import copies or moves new frames from a card, a device or a folder.",
+  "walk_stop_projects": "Projects hold the sessions, goals and Views of each image you build.",
+  "walk_stop_sessions": "Sessions lists every night's frames by filter, exposure and rig.",
+  "walk_stop_settings": "Settings holds locations, equipment, sites, naming and appearance.",
+  "walk_stop_targets": "Targets lists what you shoot and what is good tonight from your site."
 }

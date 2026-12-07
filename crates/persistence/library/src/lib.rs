@@ -100,10 +100,18 @@ const SCHEMA: &str = schema_modules![
 /// Version 23 journals each ticked foreign file's claim
 /// (`apply_foreign_items.claimed`) and each kept file's move
 /// (`apply_kept_moves`) before the move starts; version 22 has neither.
+/// Version 24 adds the calibration settings and the per-band Moon-avoidance
+/// curves to the `workflow_settings` JSON, which a version 23 row lacks.
+/// Version 25 lets `reminder_subscriptions.lead_minutes` run from 31 minutes
+/// to 7 days (PLAN-FR-06), where version 24's CHECK took 1 to 1440, and adds
+/// `reminder_lead_time`.
+/// Version 26 records an Apply's wait for a tool (`apply_operations.waiting_held`,
+/// `waiting_since`) and the report it settled with (`apply_operations.report`),
+/// which version 25 has neither of.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 23;
+pub const SCHEMA_VERSION: i64 = 26;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 const READER_CONNECTIONS: u32 = 4;
 const MAX_PAGE: u32 = 1000;
@@ -164,7 +172,10 @@ macro_rules! asset_sql {
 mod naming;
 mod planning;
 mod rigs;
-pub use planning::{DeliveryClaim, DeliveryOutcome, SubscriptionWrite, PLANNING_SETTINGS_ID};
+pub use planning::{
+    DeliveryClaim, DeliveryOutcome, SubscriptionWrite, HOME_CRITERIA_ID, PLANNING_SETTINGS_ID,
+    REMINDER_LEAD_TIME_ID,
+};
 mod calibration;
 use calibration::pinned_calibration_kinds;
 
@@ -212,7 +223,8 @@ mod project_operations;
 // leftovers (project_view.sql).
 mod project_view;
 pub use project_view::{
-    ApplyInputs, ApplyReservation, ApplyReserved, CorrectedSource, KeptMove, SourcePath,
+    ApplyInputs, ApplyRecord, ApplyReservation, ApplyReserved, CorrectedSource, KeptMove,
+    SourcePath,
 };
 // Issue dismissals and the issue sources core reads in one snapshot (issues.sql).
 mod issues;
@@ -3374,6 +3386,9 @@ fn location_from_row(row: &SqliteRow) -> Result<Location> {
         identity: from_json(&row.try_get::<String, _>("identity")?)?,
         decision_revision: revision(row.try_get("decision_revision")?)?,
         availability: from_text(&row.try_get::<String, _>("availability")?)?,
+        free_bytes: None,
+        used_bytes: None,
+        low_space: None,
         last_observed_at: row.try_get("last_observed_at")?,
         lifecycle: from_text(&row.try_get::<String, _>("lifecycle")?)?,
         volume_kind: from_text(&row.try_get::<String, _>("volume_kind")?)?,
@@ -5669,21 +5684,26 @@ fn next_revision(
 
 fn validate_target(candidate: &TargetCandidate) -> Result<()> {
     if candidate.designation.trim().is_empty() {
-        return Err(LibraryError::InvalidInput("target designation is empty".into()));
+        return Err(LibraryError::invalid_field("designation", "target designation is empty"));
     }
     if let Some(coordinates) = &candidate.coordinates {
-        let valid = (0.0..360.0).contains(&coordinates.ra_deg)
-            && (-90.0..=90.0).contains(&coordinates.dec_deg)
-            && !coordinates.frame.trim().is_empty();
-        if !valid {
-            return Err(LibraryError::InvalidInput("invalid target coordinates".into()));
+        let invalid = |field| Err(LibraryError::invalid_field(field, "invalid target coordinates"));
+        if !(0.0..360.0).contains(&coordinates.ra_deg) {
+            return invalid("coordinates.raDeg");
+        }
+        if !(-90.0..=90.0).contains(&coordinates.dec_deg) {
+            return invalid("coordinates.decDeg");
+        }
+        if coordinates.frame.trim().is_empty() {
+            return invalid("coordinates.frame");
         }
     }
     let mut keys = BTreeSet::new();
-    for alias in &candidate.aliases {
+    for (index, alias) in candidate.aliases.iter().enumerate() {
         if alias.normalized.is_empty() || !keys.insert(alias.normalized.as_str()) {
-            return Err(LibraryError::InvalidInput(
-                "alias keys must be non-empty and unique".into(),
+            return Err(LibraryError::invalid_field(
+                &format!("aliases.{index}.normalized"),
+                "alias keys must be non-empty and unique",
             ));
         }
     }
@@ -5821,14 +5841,26 @@ fn within_cone(cone: &TargetCone, ra_deg: f64, dec_deg: f64) -> bool {
 
 fn validate_equipment(equipment: &Equipment) -> Result<()> {
     if equipment.name.trim().is_empty() {
-        return Err(LibraryError::InvalidInput("equipment name is empty".into()));
+        return Err(LibraryError::invalid_field("name", "equipment name is empty"));
     }
     let positive = |value: Option<f64>| value.is_none_or(|value| value.is_finite() && value > 0.0);
-    if !positive(equipment.focal_length_mm) || !positive(equipment.pixel_size_um) {
-        return Err(LibraryError::InvalidInput("equipment dimensions must be positive".into()));
+    for (field, value) in
+        [("focalLengthMm", equipment.focal_length_mm), ("pixelSizeUm", equipment.pixel_size_um)]
+    {
+        if !positive(value) {
+            return Err(LibraryError::invalid_field(
+                field,
+                "equipment dimensions must be positive",
+            ));
+        }
     }
-    if equipment.sensor_width_px == Some(0) || equipment.sensor_height_px == Some(0) {
-        return Err(LibraryError::InvalidInput("sensor size must be positive".into()));
+    for (field, value) in [
+        ("sensorWidthPx", equipment.sensor_width_px),
+        ("sensorHeightPx", equipment.sensor_height_px),
+    ] {
+        if value == Some(0) {
+            return Err(LibraryError::invalid_field(field, "sensor size must be positive"));
+        }
     }
     Ok(())
 }
@@ -5875,8 +5907,19 @@ async fn load_equipment(conn: &mut SqliteConnection, id: Uuid) -> Result<Equipme
         .fetch_optional(&mut *conn)
         .await?
         .ok_or_else(|| LibraryError::NotFound(format!("equipment {id}")))?;
+    equipment_from_row(&row)
+}
+
+/// Every saved rig, by name and then id.
+async fn load_all_equipment(conn: &mut SqliteConnection) -> Result<Vec<Equipment>> {
+    let rows =
+        sqlx::query("SELECT * FROM equipment ORDER BY name, id").fetch_all(&mut *conn).await?;
+    rows.iter().map(equipment_from_row).collect()
+}
+
+fn equipment_from_row(row: &SqliteRow) -> Result<Equipment> {
     Ok(Equipment {
-        id,
+        id: parse_uuid(&row.try_get::<String, _>("id")?)?,
         name: row.try_get("name")?,
         camera: row.try_get("camera")?,
         telescope: row.try_get("telescope")?,

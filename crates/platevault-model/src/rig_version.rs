@@ -18,13 +18,10 @@ use uuid::Uuid;
 
 use crate::{canonical_decimal, comparison_key, LibraryError, Revision};
 
-fn invalid(message: String) -> LibraryError {
-    LibraryError::InvalidInput(message)
-}
-
 /// One physical camera body.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct Camera {
     pub id: Uuid,
     pub model: String,
@@ -54,46 +51,82 @@ impl Camera {
     /// `InvalidInput` naming the camera.
     pub fn validate(&self) -> Result<(), LibraryError> {
         if self.model_key().is_empty() {
-            return Err(invalid(format!("camera {}: the model is blank", self.id)));
+            return Err(LibraryError::invalid_field(
+                "model",
+                format!("camera {}: the model is blank", self.id),
+            ));
         }
         if self.alias_key().is_some_and(|alias| alias.is_empty()) {
-            return Err(invalid(format!("camera {}: the alias is blank", self.id)));
+            return Err(LibraryError::invalid_field(
+                "alias",
+                format!("camera {}: the alias is blank", self.id),
+            ));
         }
         Ok(())
     }
 
-    /// Every camera of the rigs: each valid and once, aliases unique, and an
-    /// alias on every camera of a model two or more cameras share.
+    /// The request cameras together with the cameras already stored, whose
+    /// ids are not being saved: each request is valid, aliases are unique,
+    /// and every camera of a shared model has an alias.
     ///
     /// # Errors
-    /// `InvalidInput` naming the camera or alias.
-    pub fn validate_all(cameras: &[Self]) -> Result<(), LibraryError> {
-        let mut ids = BTreeSet::new();
-        let mut aliases = BTreeSet::new();
-        let mut models: BTreeMap<String, u32> = BTreeMap::new();
-        for camera in cameras {
-            camera.validate()?;
-            if !ids.insert(camera.id) {
-                return Err(invalid(format!("camera {} is listed twice", camera.id)));
-            }
-            if let Some(alias) = camera.alias_key() {
-                if !aliases.insert(alias) {
-                    return Err(invalid(format!(
-                        "two cameras share the alias {}",
-                        camera.alias.as_deref().unwrap_or_default().trim()
-                    )));
-                }
-            }
+    /// `InvalidInput` names the request camera's field and identity. Fields
+    /// are relative to the request position; a clash with a stored camera
+    /// names the request camera involved in that clash.
+    pub fn validate_all(request: &[Self], stored: &[Self]) -> Result<(), LibraryError> {
+        let mut ids: BTreeSet<_> = stored.iter().map(|camera| camera.id).collect();
+        let mut aliases: BTreeSet<_> = stored.iter().filter_map(Self::alias_key).collect();
+        let mut models: BTreeMap<String, usize> = BTreeMap::new();
+        for camera in request.iter().chain(stored) {
             *models.entry(camera.model_key()).or_default() += 1;
         }
-        if let Some(camera) = cameras.iter().find(|camera| {
-            camera.alias.is_none()
-                && models.get(&camera.model_key()).is_some_and(|count| *count > 1)
-        }) {
-            return Err(invalid(format!(
-                "several cameras are a {}: each needs a unique alias",
-                camera.model.trim()
-            )));
+
+        for (index, camera) in request.iter().enumerate() {
+            if !ids.insert(camera.id) {
+                return Err(LibraryError::invalid_field(
+                    &format!("{index}.id"),
+                    format!("camera {} is listed twice", camera.id),
+                )
+                .concerning(camera.id));
+            }
+            camera
+                .validate()
+                .map_err(|error| error.concerning(camera.id).within_field(&index.to_string()))?;
+            if let Some(alias) = camera.alias_key() {
+                if !aliases.insert(alias) {
+                    return Err(LibraryError::invalid_field(
+                        &format!("{index}.alias"),
+                        format!(
+                            "two cameras share the alias {}",
+                            camera.alias.as_deref().unwrap_or_default().trim()
+                        ),
+                    )
+                    .concerning(camera.id));
+                }
+            }
+        }
+
+        let missing_alias = request
+            .iter()
+            .enumerate()
+            .find(|(_, camera)| {
+                camera.alias.is_none()
+                    && models.get(&camera.model_key()).is_some_and(|count| *count > 1)
+            })
+            .or_else(|| {
+                request.iter().enumerate().find(|(_, camera)| {
+                    models.get(&camera.model_key()).is_some_and(|count| *count > 1)
+                        && request.iter().chain(stored).any(|peer| {
+                            peer.alias.is_none() && peer.model_key() == camera.model_key()
+                        })
+                })
+            });
+        if let Some((index, camera)) = missing_alias {
+            return Err(LibraryError::invalid_field(
+                &format!("{index}.alias"),
+                format!("several cameras are a {}: each needs a unique alias", camera.model.trim()),
+            )
+            .concerning(camera.id));
         }
         Ok(())
     }
@@ -223,12 +256,15 @@ impl OpticsSignature {
                 .filter(|value| value.is_finite() && *value > 0.0)
                 .is_some_and(|value| canonical_decimal(value) == *text);
             if !canonical {
-                return Err(invalid(format!("focal length {text} mm is not a positive length")));
+                return Err(LibraryError::invalid_field(
+                    "focalLengthMm",
+                    format!("focal length {text} mm is not a positive length"),
+                ));
             }
         }
         if let Some(reducer) = &self.reducer {
             if reducer.is_empty() || reducer.trim() != reducer {
-                return Err(invalid("the reducer is blank".into()));
+                return Err(LibraryError::invalid_field("reducer", "the reducer is blank"));
             }
         }
         Ok(())
@@ -280,6 +316,6 @@ impl RigVersion {
     /// # Errors
     /// `InvalidInput` for an invalid optics signature.
     pub fn validate(&self) -> Result<(), LibraryError> {
-        self.optics.validate()
+        self.optics.validate().map_err(|error| error.within_field("optics"))
     }
 }

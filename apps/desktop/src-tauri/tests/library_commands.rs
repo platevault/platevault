@@ -16,13 +16,15 @@ mod support;
 use std::path::Path;
 use std::sync::Arc;
 
+use desktop_shell::commands::library_dialogs::DataDirectory;
 use desktop_shell::commands::project_wrap_up::WrapUpTrash;
 use platevault_core::custody::trash::OsTrash;
 use platevault_core::library::Library;
 use platevault_core::targets::TargetQuery;
 use platevault_core::{
-    AssociationState, ColorKind, Equipment, LibraryErrorCode, LocationRole, NativePath,
-    ProjectInput, Provenance, SubjectInput, TrashSupport, TrashUnsupported,
+    AssociationState, ColorKind, Equipment, LibraryErrorCode, LocationRole, MeasurementMethod,
+    NativePath, ProjectInput, ProjectLifecycle, Provenance, SubjectInput, TrashSupport,
+    TrashUnsupported, WrapUpOutcome, WrapUpStep,
 };
 use serde_json::{json, Value};
 use support::{Ipc, NOT_FOUND};
@@ -51,7 +53,7 @@ impl OsTrash for NoTrash {
 struct Shell {
     webview: WebviewWindow<MockRuntime>,
     _app: tauri::App<MockRuntime>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Shell {
@@ -64,6 +66,8 @@ impl Shell {
                 .expect("open library");
         let app = mock_builder()
             .invoke_handler(tauri::generate_handler![
+                desktop_shell::commands::project_goals::project_get,
+                desktop_shell::commands::project_goals::project_rows,
                 desktop_shell::commands::project_inputs::project_inputs,
                 desktop_shell::commands::project_inputs::project_add_sessions,
                 desktop_shell::commands::project_inputs::project_remove_sessions,
@@ -75,9 +79,14 @@ impl Shell {
                 desktop_shell::commands::project_inputs::project_set_frames,
                 desktop_shell::commands::project_apply::project_apply_preview,
                 desktop_shell::commands::project_apply::project_apply,
+                desktop_shell::commands::project_apply::project_apply_status,
+                desktop_shell::commands::project_apply::project_apply_cancel,
                 desktop_shell::commands::project_apply::library_check_symlinks,
+                desktop_shell::commands::library_dialogs::library_data_location,
                 desktop_shell::commands::project_output::project_copy_to_output,
+                desktop_shell::commands::project_output::project_output_list,
                 desktop_shell::commands::project_wrap_up::project_wrap_up_status,
+                desktop_shell::commands::project_wrap_up::project_close_status,
                 desktop_shell::commands::project_wrap_up::project_close,
                 desktop_shell::commands::project_wrap_up::project_duplicate,
                 desktop_shell::commands::frame_review::pix_session_intake,
@@ -102,16 +111,23 @@ impl Shell {
                 desktop_shell::commands::project_wrap_up::project_trash_review,
                 desktop_shell::commands::project_wrap_up::project_wrap_up_trash,
                 desktop_shell::commands::project_wrap_up::project_wrap_up_archive_review,
+                desktop_shell::commands::workflow_settings::workflow_settings_get,
+                desktop_shell::commands::workflow_settings::workflow_settings_save,
+                desktop_shell::commands::rigs::library_save_camera,
+                desktop_shell::commands::targets_list::targets_get,
+                desktop_shell::commands::targets_list::targets_presets_list,
+                desktop_shell::commands::library::library_list_locations,
             ])
             .build(mock_context(noop_assets()))
             .expect("build mock app");
         app.manage(library);
+        app.manage(shared_data_directory(dir.path()));
         app.manage(WrapUpTrash::new(Arc::new(NoTrash)));
         support::manage_runs(&app);
         let webview = WebviewWindowBuilder::new(&app, "library", WebviewUrl::default())
             .build()
             .expect("library window");
-        Self { webview, _app: app, _dir: dir }
+        Self { webview, _app: app, dir }
     }
 
     /// The library the handlers run on, to arrange what a test calls on.
@@ -120,7 +136,7 @@ impl Shell {
     }
 
     /// An open Project on a saved seed Target and rig, holding no session.
-    fn open_project(&self) -> Uuid {
+    fn open_project_details(&self) -> (Uuid, Uuid, Uuid) {
         let library = self.library();
         tauri::async_runtime::block_on(async move {
             let rig = Equipment {
@@ -137,7 +153,7 @@ impl Shell {
                 state: AssociationState::Confirmed,
                 provenance: Provenance::User,
             };
-            let rig = library.catalog().save_equipment(&rig, None).await.expect("rig").id;
+            let rig_id = library.catalog().save_equipment(&rig, None).await.expect("rig").id;
             let query = TargetQuery { text: Some("NGC 7000".into()), cone: None, limit: 1 };
             let target =
                 library.search_targets(&query).await.expect("seed search").remove(0).candidate;
@@ -146,11 +162,17 @@ impl Shell {
                 name: "NGC 7000 HOO".into(),
                 notes: None,
                 subjects: vec![SubjectInput { target_id: target.id, name: None }],
-                rig_ids: vec![rig],
+                rig_ids: vec![rig_id],
                 goals: Vec::new(),
             };
-            library.catalog().create_project(&input).await.expect("create the Project").id
+            let project =
+                library.catalog().create_project(&input).await.expect("create the Project");
+            (project.id, target.id, rig_id)
         })
+    }
+
+    fn open_project(&self) -> Uuid {
+        self.open_project_details().0
     }
 
     /// `root` registered as an active Captures location, an archive destination.
@@ -171,6 +193,10 @@ impl Ipc for Shell {
     fn webview(&self) -> &WebviewWindow<MockRuntime> {
         &self.webview
     }
+}
+
+fn shared_data_directory(path: &Path) -> DataDirectory {
+    desktop_shell::library_shell::managed_data_directory(path)
 }
 
 fn unix_path(path: &str) -> Value {
@@ -295,6 +321,102 @@ fn apply_family_takes_its_arguments() {
         NOT_FOUND,
         project,
     );
+    // The durable operations contract: an unknown Apply is NotFound, and
+    // Cancel never acknowledges one it can't find.
+    let operation = Uuid::new_v4();
+    let by_id = json!({ "operationId": operation });
+    shell.refuses("project_apply_status", &by_id, NOT_FOUND, operation);
+    shell.refuses("project_apply_cancel", &by_id, NOT_FOUND, operation);
+}
+
+#[test]
+fn project_get_returns_the_current_revision_after_a_write() {
+    let shell = Shell::new();
+    let (project, target, rig) = shell.open_project_details();
+    let library = shell.library();
+    tauri::async_runtime::block_on(library.catalog().update_project(
+        project,
+        1,
+        "Updated",
+        Some("Current notes"),
+    ))
+    .expect("update the Project");
+    let actual = shell.call("project_get", &json!({ "projectId": project }));
+
+    assert_eq!(actual["name"], json!("Updated"));
+    assert_eq!(actual["notes"], json!("Current notes"));
+    assert_eq!(actual["revision"], json!(2));
+    assert_eq!(actual["subjects"][0]["targetId"], json!(target));
+    assert_eq!(actual["rigIds"], json!([rig]));
+}
+
+#[test]
+fn project_get_refuses_an_unknown_project_scoped_to_its_id() {
+    let shell = Shell::new();
+    let project = Uuid::new_v4();
+
+    shell.refuses("project_get", &json!({ "projectId": project }), NOT_FOUND, project);
+}
+
+#[test]
+fn project_get_reports_a_closed_project_lifecycle() {
+    let shell = Shell::new();
+    let project = shell.open_project();
+    let library = shell.library();
+    tauri::async_runtime::block_on(async {
+        let revision = library
+            .catalog()
+            .wrap_up_status(project)
+            .await
+            .expect("Wrap up status")
+            .desired_revision;
+        for step in [WrapUpStep::CleanUp, WrapUpStep::Trash] {
+            library
+                .catalog()
+                .record_wrap_up_step(project, revision, step, WrapUpOutcome::Skipped)
+                .await
+                .expect("record skipped Wrap up step");
+        }
+        library
+            .catalog()
+            .close_project(project, revision, &MeasurementMethod::new("platevault.stars", 1), &[])
+            .await
+            .expect("close Project without an archive");
+    });
+
+    let actual = shell.call("project_get", &json!({ "projectId": project }));
+
+    assert_eq!(actual["lifecycle"], json!(ProjectLifecycle::Closed));
+    assert!(actual["closedAt"].is_string(), "{actual}");
+}
+
+/// `project_rows` returns each Project's summary with the open Project's
+/// pending changes and Next action beside it.
+#[test]
+fn project_rows_return_the_next_action_and_pending_changes() {
+    let shell = Shell::new();
+    let project = shell.open_project();
+    let listed = shell.call(
+        "project_rows",
+        &json!({ "targetId": null, "includeClosed": null, "offset": 0, "limit": 20 }),
+    );
+    let [row] = listed.as_array().expect("Projects").as_slice() else {
+        panic!("one Project: {listed:#}")
+    };
+    assert_eq!(row["id"], json!(project));
+    assert_eq!(row["work"], json!({ "pendingChanges": 0, "next": { "kind": "add_sessions" } }));
+}
+
+/// The Output listing IPC reads catalog records even when Output is absent.
+#[test]
+fn project_output_list_returns_recorded_observations_without_scanning() {
+    let shell = Shell::new();
+    let project = shell.open_project();
+    let listed = shell.call("project_output_list", &json!({ "projectId": project }));
+    assert_eq!(listed, json!([]));
+
+    let unknown = Uuid::new_v4();
+    shell.refuses("project_output_list", &json!({ "projectId": unknown }), NOT_FOUND, unknown);
 }
 
 /// PREP-FR-15 (J18 S1, J41 S16a): setup and Settings check a chosen folder
@@ -403,6 +525,7 @@ fn output_family_takes_its_arguments() {
         NOT_FOUND,
         project,
     );
+    shell.refuses("project_output_list", &json!({ "projectId": project }), NOT_FOUND, project);
 }
 
 #[test]
@@ -410,6 +533,7 @@ fn wrap_up_family_takes_its_arguments() {
     let shell = Shell::new();
     let project = Uuid::new_v4();
     shell.refuses("project_wrap_up_status", &json!({ "projectId": project }), NOT_FOUND, project);
+    shell.refuses("project_close_status", &json!({ "projectId": project }), NOT_FOUND, project);
     shell.refuses(
         "project_close",
         &json!({ "request": { "projectId": project, "desiredRevision": 1, "archive": null } }),
@@ -429,6 +553,14 @@ fn wrap_up_family_takes_its_arguments() {
         NOT_FOUND,
         project,
     );
+}
+/// Close status IPC accepts the Project argument and reports no archive before one is started.
+#[test]
+fn project_close_status_ipc_reads_an_open_project() {
+    let shell = Shell::new();
+    let project = shell.open_project();
+
+    assert_eq!(shell.call("project_close_status", &json!({ "projectId": project })), Value::Null);
 }
 
 #[test]
@@ -641,4 +773,261 @@ fn wrap_up_archive_review_family_lays_out_for_a_destination() {
     );
     assert_eq!(review["sessions"], json!([]), "the Project holds no session: {review}");
     assert!(review["digest"].as_str().is_some_and(|digest| digest.len() == 64), "{review}");
+}
+
+/// The library's workflow settings (D-W114; CAL-FR-15, J36 S8, PLAN-FR-02):
+/// the defaults at revision 0, a save of non-defaults with its expected
+/// revision, a stale save refused naming the settings, and an invalid one
+/// refused naming the settings and the field that failed.
+#[test]
+fn workflow_settings_family_reads_and_saves_with_revisions() {
+    let shell = Shell::new();
+    let settings = persistence_library::WORKFLOW_SETTINGS_ID;
+    let read = shell.call("workflow_settings_get", &json!({}));
+    assert_eq!(read["revision"], json!(0), "{read}");
+    assert_eq!(read["settings"]["viewMode"], json!("symlinks"));
+    assert_eq!(read["settings"]["calibration"]["keepRawFrames"], json!(false));
+    assert_eq!(read["settings"]["calibration"]["oldMasterAfterDays"], json!(90));
+    assert_eq!(read["settings"]["moonAvoidance"]["OIII"]["distanceDeg"], json!(110.0));
+
+    let mut changed = read["settings"].clone();
+    changed["viewMode"] = json!("copies");
+    changed["calibration"] = json!({"keepRawFrames": true, "oldMasterAfterDays": 30});
+    changed["moonAvoidance"]["Ha"] = json!({"distanceDeg": 45.0, "widthDays": 5.0});
+    let saved =
+        shell.call("workflow_settings_save", &json!({"settings": changed, "expectedRevision": 0}));
+    assert_eq!(saved, json!({"settings": changed, "revision": 1}));
+    assert_eq!(shell.call("workflow_settings_get", &json!({})), saved);
+
+    shell.refuses(
+        "workflow_settings_save",
+        &json!({"settings": changed, "expectedRevision": 0}),
+        LibraryErrorCode::Conflict,
+        settings,
+    );
+    let mut invalid = changed.clone();
+    invalid["moonAvoidance"]["SII"] = json!({"distanceDeg": 60.0, "widthDays": 0.0});
+    let refused = shell.refusal(
+        "workflow_settings_save",
+        &json!({"settings": invalid, "expectedRevision": 1}),
+        LibraryErrorCode::InvalidInput,
+        settings,
+    );
+    assert_eq!(refused["field"], json!("moonAvoidance.SII.widthDays"), "{refused}");
+    assert_eq!(shell.call("workflow_settings_get", &json!({})), saved, "nothing else stored");
+}
+
+/// Camera IPC accepts one create, one revision-checked edit and refuses stale or invalid saves.
+#[test]
+fn library_save_camera_uses_camera_revisions_and_validation() {
+    let shell = Shell::new();
+    let camera = Uuid::new_v4();
+    let args = |id: Option<Uuid>, model: &str, expected_revision: Option<u64>| {
+        json!({
+            "input": {
+                "id": id,
+                "model": model,
+                "alias": null,
+                "noDarks": false,
+                "noBias": false,
+            },
+            "expectedRevision": expected_revision,
+        })
+    };
+
+    let created = shell.call("library_save_camera", &args(Some(camera), "ASI533MC", None));
+    assert_eq!(created["id"], json!(camera));
+    assert_eq!(created["revision"], json!(1));
+
+    let edited = shell.call("library_save_camera", &args(Some(camera), "ASI533MC Pro", Some(1)));
+    assert_eq!(edited["model"], json!("ASI533MC Pro"));
+    assert_eq!(edited["revision"], json!(2));
+    shell.refuses(
+        "library_save_camera",
+        &args(Some(camera), "Stale Model", Some(1)),
+        LibraryErrorCode::Conflict,
+        camera,
+    );
+    let invalid_id = Uuid::new_v4();
+    let invalid_model = shell.refusal(
+        "library_save_camera",
+        &args(Some(invalid_id), "  ", None),
+        LibraryErrorCode::InvalidInput,
+        invalid_id,
+    );
+    assert_eq!(invalid_model["field"], json!("model"), "{invalid_model}");
+    let blank_alias_id = Uuid::new_v4();
+    let mut blank_alias = args(Some(blank_alias_id), "ASI2600MM", None);
+    blank_alias["input"]["alias"] = json!("  ");
+    let blank_alias = shell.refusal(
+        "library_save_camera",
+        &blank_alias,
+        LibraryErrorCode::InvalidInput,
+        blank_alias_id,
+    );
+    assert_eq!(blank_alias["field"], json!("alias"), "{blank_alias}");
+    let missing_id = shell
+        .invoke("library_save_camera", &args(None, "Missing id", Some(1)))
+        .expect_err("an edit without an id is refused");
+    assert_eq!(missing_id["code"], json!(LibraryErrorCode::InvalidInput));
+    assert_eq!(missing_id["identity"], Value::Null);
+    let saved = shell.call("library_save_camera", &args(Some(camera), "ASI533MC Pro", Some(2)));
+    assert_eq!(saved["model"], json!("ASI533MC Pro"));
+    assert_eq!(saved["revision"], json!(3));
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let mut first_args = args(Some(first), "ASI2600MM", None);
+    first_args["input"]["alias"] = json!("Shared alias");
+    shell.call("library_save_camera", &first_args);
+    let mut second_args = args(Some(second), "ASI533MC", None);
+    second_args["input"]["alias"] = json!("shared ALIAS");
+    let refusal =
+        shell.refusal("library_save_camera", &second_args, LibraryErrorCode::InvalidInput, second);
+    assert_eq!(refusal["field"], json!("alias"), "{refusal}");
+    assert_eq!(refusal["identity"], json!(second), "{refusal}");
+
+    let stored_without_alias = Uuid::new_v4();
+    shell.call("library_save_camera", &args(Some(stored_without_alias), "ASI6200MM", None));
+    let aliased_request = Uuid::new_v4();
+    let mut aliased_args = args(Some(aliased_request), "ASI6200MM", None);
+    aliased_args["input"]["alias"] = json!("Mono");
+    let refusal = shell.refusal(
+        "library_save_camera",
+        &aliased_args,
+        LibraryErrorCode::InvalidInput,
+        aliased_request,
+    );
+    assert_eq!(refusal["field"], json!("alias"), "{refusal}");
+    assert_eq!(refusal["identity"], json!(aliased_request), "{refusal}");
+}
+#[test]
+fn library_data_location_returns_the_native_catalog_directory() {
+    let shell = Shell::new();
+    let actual = shell.call("library_data_location", &json!({}));
+    assert_eq!(actual, native_path(shell.dir.path()));
+}
+
+/// Home Status (PRJ-FR-17 section 4): an online location carries its
+/// volume's free and used space and low-space flag; an offline one reads
+/// unknown.
+#[test]
+fn library_list_locations_carries_the_volume_free_space_until_offline() {
+    let shell = Shell::new();
+    let root = shell.dir.path().join("Captures");
+    std::fs::create_dir_all(&root).expect("captures root");
+    let id = shell.destination(&root);
+    let location = |listed: &Value| {
+        let state = listed
+            .as_array()
+            .and_then(|states| states.iter().find(|state| state["location"]["id"] == json!(id)))
+            .unwrap_or_else(|| panic!("the location is listed: {listed}"));
+        let location = &state["location"];
+        (location["freeBytes"].clone(), location["usedBytes"].clone(), location["lowSpace"].clone())
+    };
+    let (free, used, low) = location(&shell.call("library_list_locations", &json!({})));
+    assert!(free.is_u64() && used.is_u64() && low.is_boolean(), "online: {free} {used} {low}");
+
+    let library = shell.library();
+    tauri::async_runtime::block_on(library.catalog().mark_location_unavailable(
+        id,
+        platevault_core::Availability::Offline,
+        "ejected",
+    ))
+    .expect("mark offline");
+    let (free, used, low) = location(&shell.call("library_list_locations", &json!({})));
+    assert_eq!(
+        (free, used, low),
+        (Value::Null, Value::Null, Value::Null),
+        "offline is unknown, never zero"
+    );
+}
+
+/// PRJ-FR-17 item 4: the low-space share is `storage.lowSpacePercent` of the
+/// workflow settings, 10 by default, and `library_list_locations` probes with
+/// the saved one (core's tests pin the boundary against the volume); a share
+/// outside 1 to 50 is refused naming the field with nothing stored.
+#[test]
+fn the_low_space_share_is_a_workflow_setting_library_list_locations_reads() {
+    let shell = Shell::new();
+    let root = shell.dir.path().join("Captures");
+    std::fs::create_dir_all(&root).expect("captures root");
+    let id = shell.destination(&root);
+    let low = || {
+        let listed = shell.call("library_list_locations", &json!({}));
+        let state = listed
+            .as_array()
+            .and_then(|states| states.iter().find(|state| state["location"]["id"] == json!(id)))
+            .unwrap_or_else(|| panic!("the location is listed: {listed}"))
+            .clone();
+        state["location"]["lowSpace"].as_bool().expect("an online location is probed")
+    };
+    let read = shell.call("workflow_settings_get", &json!({}));
+    assert_eq!(read["settings"]["storage"], json!({"lowSpacePercent": 10}), "{read}");
+
+    let mut settings = read["settings"].clone();
+    let mut flags = Vec::new();
+    for (revision, percent) in [(0, 1), (1, 50)] {
+        settings["storage"]["lowSpacePercent"] = json!(percent);
+        let saved = shell.call(
+            "workflow_settings_save",
+            &json!({"settings": settings, "expectedRevision": revision}),
+        );
+        assert_eq!(saved["settings"]["storage"]["lowSpacePercent"], json!(percent), "{saved}");
+        flags.push(low());
+    }
+    // A volume low under 1% of its capacity is also low under 50%.
+    assert!(!flags[0] || flags[1], "low at 1% and at 50%: {flags:?}");
+
+    let mut invalid = settings.clone();
+    invalid["storage"]["lowSpacePercent"] = json!(51);
+    let refused = shell.refusal(
+        "workflow_settings_save",
+        &json!({"settings": invalid, "expectedRevision": 2}),
+        LibraryErrorCode::InvalidInput,
+        persistence_library::WORKFLOW_SETTINGS_ID,
+    );
+    assert_eq!(refused["field"], json!("storage.lowSpacePercent"), "{refused}");
+    let kept = shell.call("workflow_settings_get", &json!({}));
+    assert_eq!(
+        (kept["settings"]["storage"]["lowSpacePercent"].clone(), kept["revision"].clone()),
+        (json!(50), json!(2))
+    );
+}
+
+/// PLAN-TGT-FR-01/14: `targets_get` takes the Target and an optional list
+/// context. An unsaved Target is refused scoped to its id; a saved one's row
+/// says whether it is in My targets, and its context's rig gives it a Fit.
+/// Built-in presets cross IPC as ids, with no English name or definition.
+#[test]
+fn targets_get_reads_one_saved_target_and_presets_cross_as_ids() {
+    let shell = Shell::new();
+    let unknown = Uuid::new_v4();
+    shell.refuses("targets_get", &json!({ "targetId": unknown }), NOT_FOUND, unknown);
+
+    let (_, target, rig) = shell.open_project_details();
+    let detail = shell.call("targets_get", &json!({ "targetId": target, "context": null }));
+    let row = &detail["row"];
+    assert_eq!(row["target"]["id"], json!(target), "{detail}");
+    assert_eq!((&row["inMyTargets"], &row["favourite"]), (&json!(true), &json!(false)), "{row}");
+    assert_eq!(row["fit"], json!([]), "no rig by default: {row}");
+    assert_eq!(detail["planningUnavailable"], "no_site", "{detail}");
+
+    let context = json!({ "night": "2026-10-10", "rigs": { "kind": "rig", "equipmentId": rig } });
+    let fitted = shell.call("targets_get", &json!({ "targetId": target, "context": context }));
+    assert_eq!(fitted["row"]["fit"].as_array().map(Vec::len), Some(1), "{fitted}");
+    let unknown_rig = json!({ "rigs": { "kind": "rig", "equipmentId": unknown } });
+    shell.refuses(
+        "targets_get",
+        &json!({ "targetId": target, "context": unknown_rig }),
+        NOT_FOUND,
+        unknown,
+    );
+
+    let presets = shell.call("targets_presets_list", &json!({ "rigs": null }));
+    let builtin = presets["builtin"].as_array().expect("built-in presets");
+    assert!(!builtin.is_empty(), "{presets}");
+    for info in builtin {
+        let keys: Vec<&String> = info.as_object().expect("an object").keys().collect();
+        assert_eq!(keys, ["preset"], "ids only: {info}");
+    }
 }

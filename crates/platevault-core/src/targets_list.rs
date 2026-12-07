@@ -5,9 +5,12 @@
 //! facade: My targets (★ favourites, qualifying current session Targets, and
 //! the subjects of open Projects, with their badges, D-W60/D-W125), Browse
 //! catalogues, unified search over My targets, the bundled catalogues and
-//! SIMBAD, tonight's planning columns, Sessions and Captured per channel over
-//! frames outside the Trash, built-in and saved presets, and rig-dependent Fit,
-//! Filters and presets. Planning values come from [`planning::target_night`].
+//! SIMBAD, the night's planning columns under Home's stored criteria (the
+//! one source, [`Library::home_criteria`]), Sessions and Captured per channel
+//! over frames outside the Trash, built-in and saved presets, and
+//! rig-dependent Fit, Filters and presets. Planning values and the altitude
+//! samples come from [`planning::target_night`]; each Filters band is graded
+//! by [`band_grade`], the rule Home's Tonight grades goals with.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -16,17 +19,19 @@ use std::num::NonZeroUsize;
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
+use crate::goal_grades::{band_grade, MoonKey};
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext, TargetNight};
 use crate::targets::TargetQuery;
 use crate::{
-    AddTarget, AngularSize, Band, BandState, BuiltinPreset, BuiltinPresetInfo, Catalogue,
-    FieldOfView, Fit, FitUnknownReason, LibraryError, MyTargetMarks, ObservingSite,
+    AngularSize, Band, BandState, BuiltinPreset, BuiltinPresetInfo, Catalogue, DarknessWindow,
+    FieldOfView, Fit, FitUnknownReason, HomeCriteria, LibraryError, MoonAvoidanceCurve,
+    MoonCriterion, MyTargetMarks, NightMoon, ObservingSite, ObservingWindow, PlanCriteria,
     PlanningUnknownReason, PresetFilters, PresetRef, Recommendation, Revision, RigFit,
-    RigSelection, SavedPreset, SimbadSearch, TargetActivity, TargetRecord, TargetRow, TargetsBasis,
-    TargetsColumn, TargetsPage, TargetsPresets, TargetsQuery, TargetsRig, TargetsSearchResult,
-    TargetsSearchResults, TargetsSearchSource, TargetsShow, TargetsSort, WindowUnavailableReason,
-    FIT_MIN_COVERAGE,
+    RigSelection, SavedPreset, SimbadSearch, TargetActivity, TargetDetail, TargetRecord, TargetRow,
+    TargetsBasis, TargetsColumn, TargetsPage, TargetsPresets, TargetsQuery, TargetsRig,
+    TargetsSearchAction, TargetsSearchResult, TargetsSearchResults, TargetsSearchSource,
+    TargetsShow, TargetsSort, WindowUnavailableReason, FIT_MIN_COVERAGE,
 };
 
 /// Local search results listed before the SIMBAD result.
@@ -35,20 +40,77 @@ const SEARCH_LIMIT: usize = 50;
 const TARGET_PAGE: u32 = 1000;
 
 impl Library {
+    /// One saved Target's row under a list's planning context: its site,
+    /// night and rig selection (PLAN-TGT-FR-14), so a Target page shows what
+    /// its list row shows. The context's other fields, its filters and page
+    /// do not apply; `TargetsQuery::default()` is the list's default context.
+    ///
+    /// # Errors
+    /// `NotFound` for an unsaved Target or an unknown site, rig or Project;
+    /// `PersistenceFailure` when a required catalog read fails.
+    pub async fn targets_get(
+        &self,
+        target_id: Uuid,
+        context: &TargetsQuery,
+    ) -> Result<TargetDetail, LibraryError> {
+        let record = self.with_facts(self.catalog().target(target_id).await?);
+        let rigs = self.targets_rigs(context.rigs).await.map_err(|error| match context.rigs {
+            RigSelection::Rig { equipment_id } => error.concerning(equipment_id),
+            RigSelection::Project { project_id } => error.concerning(project_id),
+            RigSelection::None => error,
+        })?;
+        let (rigs, strip) = rigs;
+        let planning =
+            self.targets_planning(context.site_id).await.map_err(|error| {
+                match context.site_id {
+                    Some(site_id) => error.concerning(site_id),
+                    None => error,
+                }
+            })?;
+        let planning_unavailable = planning.as_ref().err().copied();
+        let marks = self.catalog().my_target_marks().await?;
+        let activity = self.catalog().target_activity().await?;
+        let avoidance = self.catalog().workflow_settings().await?.0.moon_avoidance;
+        let curves: Vec<(Band, MoonAvoidanceCurve)> =
+            strip.iter().map(|band| (*band, avoidance.curve(*band))).collect();
+        let night = context.night;
+        let (sky, (record, planned)) = blocking(move || {
+            let (site, criteria) = match planning {
+                Ok(planning) => planning,
+                Err(reason) => return Ok((None, (record, Err(reason)))),
+            };
+            let (context, sky) = night_plan(&site, night, criteria)?;
+            let planned = graded_night(&context, &record, &site, &curves)?;
+            Ok((Some(sky), (record, planned)))
+        })
+        .await?;
+        let row = listed(record, planned, &marks, &activity, &rigs, true).row;
+        let (basis, moon, darkness) = match sky {
+            Some((basis, moon, darkness)) => (Some(basis), Some(moon), darkness),
+            None => (None, None, None),
+        };
+        Ok(TargetDetail { row, basis, moon, darkness, planning_unavailable })
+    }
+
     /// One Targets list page: the rows of the Show mode, catalogues and preset
-    /// with tonight's planning values at the planning site (the query's, else
-    /// the default site), sorted with unknown values last, and the Moon once
-    /// for the toolbar. With rigs selected each row carries one Fit per rig and
-    /// the Filters strip is the union of their bands. Read-only.
+    /// with the night's planning values at the planning site (the query's,
+    /// else the default site) under Home's stored criteria, sorted with
+    /// unknown values last, and the Moon and darkness window once for the
+    /// toolbar. Without a site or the criteria the rows still list, their
+    /// planning values unknown with the reason, the site first. With rigs
+    /// selected each row carries one Fit per rig and the Filters strip is the
+    /// union of their bands. Read-only.
     ///
     /// # Errors
     /// `InvalidInput` for an invalid query or a preset the selected rigs do
-    /// not offer; `NotFound` for an unknown site, rig or Project.
+    /// not offer; `NotFound` for an unknown site, rig or Project;
+    /// `PersistenceFailure` when Home's recorded criteria cannot be read.
     pub async fn target_rows(&self, query: &TargetsQuery) -> Result<TargetsPage, LibraryError> {
         query.validate()?;
         let (rigs, strip) = self.targets_rigs(query.rigs).await?;
         query.preset.map_or(Ok(()), |preset| offer(preset, &rigs, &strip))?;
-        let site = self.planning_site(query.site_id).await?;
+        let planning = self.targets_planning(query.site_id).await?;
+        let planning_unavailable = planning.as_ref().err().copied();
         if query.show == TargetsShow::Browse
             && query.catalogues.is_empty()
             && query.preset.is_none()
@@ -56,7 +118,8 @@ impl Library {
             return Ok(TargetsPage {
                 basis: None,
                 moon: None,
-                planning_unavailable: site.is_none().then_some(PlanningUnknownReason::NoSite),
+                darkness: None,
+                planning_unavailable,
                 needs_catalogue_or_preset: true,
                 total: 0,
                 rows: Vec::new(),
@@ -66,73 +129,75 @@ impl Library {
         }
         let marks = self.catalog().my_target_marks().await?;
         let saved = self.saved_records().await?;
-        let records = match query.show {
-            TargetsShow::MyTargets => marks
-                .ids()
-                .into_iter()
-                .filter_map(|id| saved.get(&id).cloned())
-                .map(|record| self.with_facts(record))
-                .collect(),
-            TargetsShow::Browse => {
-                let catalogues = if query.catalogues.is_empty() {
-                    &Catalogue::ALL[..]
-                } else {
-                    &query.catalogues
-                };
-                self.target_index()
-                    .browse(catalogues)
-                    .into_iter()
-                    .map(|candidate| match saved.get(&candidate.id) {
-                        Some(record) => self.with_facts(record.clone()),
-                        None => TargetRecord { candidate, decision_revision: 0 },
-                    })
-                    .collect::<Vec<_>>()
-            }
-        };
+        let records = self.shown_records(query, &marks, &saved);
         let activity = self.catalog().target_activity().await?;
-        let criteria = query.criteria;
+        let avoidance = self.catalog().workflow_settings().await?.0.moon_avoidance;
+        let curves: Vec<(Band, MoonAvoidanceCurve)> =
+            strip.iter().map(|band| (*band, avoidance.curve(*band))).collect();
         let night = query.night;
-        let computed = blocking(move || {
-            let Some(site) = site else {
-                return Ok((None, None, records.into_iter().map(|r| (r, None)).collect()));
+        let (sky, computed) = blocking(move || {
+            let (site, criteria) = match planning {
+                Ok(planning) => planning,
+                Err(reason) => {
+                    let rows: Vec<Computed> =
+                        records.into_iter().map(|r| (r, Err(reason))).collect();
+                    return Ok((None, rows));
+                }
             };
-            let night = match night {
-                Some(night) => night,
-                None => planning::night_of(OffsetDateTime::now_utc(), &site)?,
-            };
-            let context = NightContext::new(&site, night, &criteria)?;
-            let moon = planning::night_sky(&site, night, criteria.darkness)?.moon;
-            let nights = nights_of(&context, &records, &site)?;
-            let basis = TargetsBasis {
-                site: site.basis(),
-                time_zone: site.time_zone,
-                night,
-                criteria,
-                method: planning::METHOD.into(),
-            };
-            let age = context.moon_age_days();
-            let rows: Vec<Computed> =
-                records.into_iter().zip(nights).map(|(r, n)| (r, Some((n, age)))).collect();
-            Ok((Some(basis), Some(moon), rows))
+            let (context, sky) = night_plan(&site, night, criteria)?;
+            let nights = nights_of(&context, &records, &site, &curves)?;
+            let rows: Vec<Computed> = records.into_iter().zip(nights).collect();
+            Ok((Some(sky), rows))
         })
         .await?;
-        let (basis, moon, computed) = computed;
         let mut rows: Vec<Listed> = computed
             .into_iter()
-            .map(|(record, night)| listed(record, night, &marks, &saved, &activity, &rigs, &strip))
+            .map(|(record, night)| {
+                let saved = saved.contains_key(&record.candidate.id);
+                listed(record, night, &marks, &activity, &rigs, saved)
+            })
             .collect();
+        if let Some(favourite) = query.favourite {
+            rows.retain(|row| row.row.favourite == favourite);
+        }
+        if let Some(project_id) = query.project_id {
+            rows.retain(|row| row.row.projects.iter().any(|badge| badge.project_id == project_id));
+        }
+        if !query.suitable_bands.is_empty() {
+            rows.retain(|row| suits(&row.row, |band| query.suitable_bands.contains(&band)));
+        }
         if let Some(preset) = query.preset {
             rows.retain(|row| admits(preset, row));
         }
         sort_rows(&mut rows, query.effective_sort());
+        if query.sort.is_none() && !query.suitable_bands.is_empty() {
+            // PLAN-TGT-FR-15: the longest clear time among the chosen bands,
+            // descending; the stable sort keeps the order above for ties.
+            let clear_minutes = |listed: &Listed| {
+                listed
+                    .row
+                    .bands
+                    .iter()
+                    .filter(|state| query.suitable_bands.contains(&state.band))
+                    .map(|state| state.clear_minutes)
+                    .max()
+                    .unwrap_or_default()
+            };
+            rows.sort_by_key(|listed| std::cmp::Reverse(clear_minutes(listed)));
+        }
         let total = u32::try_from(rows.len()).unwrap_or(u32::MAX);
         let offset = usize::try_from(query.offset).unwrap_or(usize::MAX);
         let limit =
             query.limit.map_or(usize::MAX, |limit| usize::try_from(limit).unwrap_or(usize::MAX));
+        let (basis, moon, darkness) = match sky {
+            Some((basis, moon, darkness)) => (Some(basis), Some(moon), darkness),
+            None => (None, None, None),
+        };
         Ok(TargetsPage {
-            planning_unavailable: basis.is_none().then_some(PlanningUnknownReason::NoSite),
             basis,
             moon,
+            darkness,
+            planning_unavailable,
             needs_catalogue_or_preset: false,
             total,
             rows: rows.into_iter().skip(offset).take(limit).map(|listed| listed.row).collect(),
@@ -203,6 +268,7 @@ impl Library {
                 TargetsSearchResult {
                     target: hit.candidate,
                     source,
+                    favourite: marks.favourites.contains(&id),
                     in_my_targets: marks.contains(id),
                     matched_alias: hit.matched_alias,
                 }
@@ -212,6 +278,7 @@ impl Library {
             Ok(candidate) => {
                 if !results.iter().any(|result| result.target.id == candidate.id) {
                     results.push(TargetsSearchResult {
+                        favourite: marks.favourites.contains(&candidate.id),
                         in_my_targets: marks.contains(candidate.id),
                         source: TargetsSearchSource::Simbad,
                         matched_alias: None,
@@ -228,26 +295,51 @@ impl Library {
         Ok(TargetsSearchResults { results, simbad })
     }
 
-    /// Add to targets: write the Target into the library when it is not
-    /// saved yet and mark it ★, in one transaction. A SIMBAD result is resolved
-    /// again from its query.
+    /// Act on a result against current library state, not the search snapshot.
+    /// A result that has entered My targets opens the live record unchanged;
+    /// otherwise its stable id is re-resolved from the trusted saved library,
+    /// bundled seed or provider before the atomic add-and-favourite write.
     ///
     /// # Errors
-    /// `NotFound` for an unknown saved or seed Target; the provider's errors
-    /// for a SIMBAD result; `InvalidInput` for an invalid candidate.
-    pub async fn add_to_my_targets(
+    /// `NotFound` when neither the current library nor a canonical seed/provider
+    /// source can resolve the candidate; provider and persistence errors pass
+    /// through unchanged.
+    pub async fn targets_search_result_action(
         &self,
-        target: &AddTarget,
-    ) -> Result<TargetRecord, LibraryError> {
-        let candidate = match target {
-            AddTarget::Saved { id } => self.catalog().target(*id).await?.candidate,
-            AddTarget::Seed { id } => self
-                .seed_target(*id)
-                .ok_or_else(|| LibraryError::NotFound(format!("seed target {id}")))?,
-            AddTarget::Simbad { query } => self.resolve_target(query).await?,
+        result: &TargetsSearchResult,
+    ) -> Result<TargetsSearchAction, LibraryError> {
+        let saved = match self.catalog().target(result.target.id).await {
+            Ok(record) => Some(record),
+            Err(LibraryError::NotFound(_)) => None,
+            Err(error) => return Err(error),
         };
-        let record = self.catalog().add_to_my_targets(&candidate).await?;
-        Ok(self.with_facts(record))
+        let (candidate, may_restore) = match saved {
+            Some(record) => (record.candidate, false),
+            None => match self.seed_target(result.target.id) {
+                Some(seed) => (seed, true),
+                None if matches!(result.source, TargetsSearchSource::Simbad)
+                    || matches!(result.target.provenance, crate::Provenance::Provider { .. }) =>
+                {
+                    let candidate = self.resolve_target(&result.target.designation).await?;
+                    if candidate.id != result.target.id {
+                        return Err(LibraryError::NotFound(format!(
+                            "target {} no longer resolves",
+                            result.target.id
+                        )));
+                    }
+                    (candidate, true)
+                }
+                None => return Err(LibraryError::NotFound(format!("target {}", result.target.id))),
+            },
+        };
+        Ok(match self.catalog().act_on_target_search_result(&candidate, may_restore).await? {
+            TargetsSearchAction::Open { target } => {
+                TargetsSearchAction::Open { target: self.with_facts(target) }
+            }
+            TargetsSearchAction::Added { target } => {
+                TargetsSearchAction::Added { target: self.with_facts(target) }
+            }
+        })
     }
 
     /// Add or remove a saved Target's ★; a subject of an open Project stays in
@@ -263,8 +355,8 @@ impl Library {
         self.catalog().set_favourite(target_id, favourite).await
     }
 
-    /// The built-in presets offered for the selected rigs, with their
-    /// definitions, then the saved presets. Mosaic candidates and Fits nicely
+    /// The built-in presets offered for the selected rigs, by id, then the
+    /// saved presets. Mosaic candidates and Fits nicely
     /// need a rig; the narrowband presets are hidden when the selected rigs
     /// pass no Ha, SII or OIII (PLAN-TGT-FR-12/13).
     ///
@@ -279,11 +371,7 @@ impl Library {
         let builtin = BuiltinPreset::ALL
             .into_iter()
             .filter(|preset| preset.offered(!rigs.is_empty(), &strip))
-            .map(|preset| BuiltinPresetInfo {
-                preset,
-                name: preset.name().to_owned(),
-                definition: preset.definition().to_owned(),
-            })
+            .map(|preset| BuiltinPresetInfo { preset })
             .collect();
         Ok(TargetsPresets { builtin, saved: self.catalog().saved_presets().await? })
     }
@@ -360,6 +448,56 @@ impl Library {
         self.target_index().attach_catalogue_facts(&mut record.candidate);
         record
     }
+
+    /// The planning site (the query's, else the default site) with Home's
+    /// stored criteria, or why the night's planning values are unknown, the
+    /// site first.
+    async fn targets_planning(
+        &self,
+        site_id: Option<Uuid>,
+    ) -> Result<Result<(ObservingSite, PlanCriteria), PlanningUnknownReason>, LibraryError> {
+        Ok(match (self.planning_site(site_id).await?, self.home_criteria().await?) {
+            (None, _) => Err(PlanningUnknownReason::NoSite),
+            (Some(_), HomeCriteria { criteria: None, .. }) => {
+                Err(PlanningUnknownReason::NoCriteria)
+            }
+            (Some(site), HomeCriteria { criteria: Some(criteria), .. }) => Ok((site, criteria)),
+        })
+    }
+
+    /// The Show mode's records: My targets' saved records, else the chosen
+    /// catalogues' candidates (every catalogue when none is chosen), a saved
+    /// record in place of its candidate.
+    fn shown_records(
+        &self,
+        query: &TargetsQuery,
+        marks: &MyTargetMarks,
+        saved: &HashMap<Uuid, TargetRecord>,
+    ) -> Vec<TargetRecord> {
+        match query.show {
+            TargetsShow::MyTargets => marks
+                .ids()
+                .into_iter()
+                .filter_map(|id| saved.get(&id).cloned())
+                .map(|record| self.with_facts(record))
+                .collect(),
+            TargetsShow::Browse => {
+                let catalogues = if query.catalogues.is_empty() {
+                    &Catalogue::ALL[..]
+                } else {
+                    &query.catalogues
+                };
+                self.target_index()
+                    .browse(catalogues)
+                    .into_iter()
+                    .map(|candidate| match saved.get(&candidate.id) {
+                        Some(record) => self.with_facts(record.clone()),
+                        None => TargetRecord { candidate, decision_revision: 0 },
+                    })
+                    .collect()
+            }
+        }
+    }
 }
 
 fn saved_preset(preset: PresetRef, verb: &str) -> Result<Uuid, LibraryError> {
@@ -378,7 +516,8 @@ fn nights_of(
     context: &NightContext,
     records: &[TargetRecord],
     site: &ObservingSite,
-) -> Result<Vec<Result<TargetNight, WindowUnavailableReason>>, LibraryError> {
+    curves: &[(Band, MoonAvoidanceCurve)],
+) -> Result<Vec<Planned>, LibraryError> {
     if records.is_empty() {
         return Ok(Vec::new());
     }
@@ -390,7 +529,7 @@ fn nights_of(
             .map(|part| {
                 scope.spawn(move || {
                     part.iter()
-                        .map(|record| planning::target_night(context, record, site))
+                        .map(|record| graded_night(context, record, site, curves))
                         .collect::<Result<Vec<_>, _>>()
                 })
             })
@@ -406,8 +545,65 @@ fn nights_of(
     })
 }
 
-/// A record and its night with the night's Moon age, or none without a site.
-type Computed = (TargetRecord, Option<(Result<TargetNight, WindowUnavailableReason>, f64)>);
+/// The basis, the Moon and the darkness window a page carries once.
+type Sky = (TargetsBasis, NightMoon, Option<DarknessWindow>);
+
+/// The planning night (the request's, else tonight at the site), its
+/// context under the criteria, and its sky.
+fn night_plan(
+    site: &ObservingSite,
+    night: Option<Date>,
+    criteria: PlanCriteria,
+) -> Result<(NightContext, Sky), LibraryError> {
+    let night = match night {
+        Some(night) => night,
+        None => planning::night_of(OffsetDateTime::now_utc(), site)?,
+    };
+    let context = NightContext::new(site, night, &criteria)?;
+    let sky = planning::night_sky(site, night, criteria.darkness)?;
+    let bounds = context.bounds();
+    let basis = TargetsBasis {
+        site: site.basis(),
+        time_zone: site.time_zone.clone(),
+        night,
+        night_start_utc: bounds.start,
+        night_end_utc: bounds.end,
+        criteria,
+        method: planning::METHOD.into(),
+    };
+    Ok((context, (basis, sky.moon, sky.darkness)))
+}
+
+/// A Target's night with each strip band graded, or why it has none.
+type Planned = Result<GradedNight, PlanningUnknownReason>;
+
+/// A Target's night and its strip bands, graded under their curves.
+struct GradedNight {
+    night: TargetNight,
+    bands: Vec<BandState>,
+}
+
+fn graded_night(
+    context: &NightContext,
+    record: &TargetRecord,
+    site: &ObservingSite,
+    curves: &[(Band, MoonAvoidanceCurve)],
+) -> Result<Planned, LibraryError> {
+    let night = match planning::target_night(context, record, site)? {
+        Ok(night) => night,
+        Err(WindowUnavailableReason::TargetCoordinatesUnknown) => {
+            return Ok(Err(PlanningUnknownReason::TargetCoordinatesUnknown));
+        }
+        Err(WindowUnavailableReason::UnsupportedCoordinateFrame) => {
+            return Ok(Err(PlanningUnknownReason::UnsupportedCoordinateFrame));
+        }
+    };
+    let bands = graded_bands(context, record, site, curves)?;
+    Ok(Ok(GradedNight { night, bands }))
+}
+
+/// A record and its graded night, or why it has none.
+type Computed = (TargetRecord, Planned);
 
 /// A row with the values its preset filters read that no column shows.
 struct Listed {
@@ -417,24 +613,25 @@ struct Listed {
 
 fn listed(
     record: TargetRecord,
-    night: Option<(Result<TargetNight, WindowUnavailableReason>, f64)>,
+    night: Planned,
     marks: &MyTargetMarks,
-    saved: &HashMap<Uuid, TargetRecord>,
     activity: &std::collections::BTreeMap<Uuid, TargetActivity>,
     rigs: &[TargetsRig],
-    strip: &[Band],
+    saved: bool,
 ) -> Listed {
     let id = record.candidate.id;
     let TargetActivity { sessions, captured } = activity.get(&id).cloned().unwrap_or_default();
     let mut row = TargetRow {
-        saved: saved.contains_key(&id),
+        saved,
         favourite: marks.favourites.contains(&id),
+        in_my_targets: marks.contains(id),
         projects: marks.badges.get(&id).cloned().unwrap_or_default(),
         max_altitude_deg: None,
         lunar_separation_deg: None,
         img_time_minutes: None,
         img_time_zero_reason: None,
         bands: Vec::new(),
+        altitude_samples_deg: Vec::new(),
         recommendation: None,
         next_opposition: None,
         unknown_reason: None,
@@ -452,22 +649,11 @@ fn listed(
     };
     let mut moon_up_window_minutes = 0;
     match night {
-        None => row.unknown_reason = Some(PlanningUnknownReason::NoSite),
-        Some((Err(reason), _)) => {
-            row.unknown_reason = Some(match reason {
-                WindowUnavailableReason::TargetCoordinatesUnknown => {
-                    PlanningUnknownReason::TargetCoordinatesUnknown
-                }
-                WindowUnavailableReason::UnsupportedCoordinateFrame => {
-                    PlanningUnknownReason::UnsupportedCoordinateFrame
-                }
-            });
-        }
-        Some((Ok(night), moon_age_days)) => {
-            let moon_free = night.img_time_minutes > 0 && night.moon_up_window_minutes == 0;
-            let bands = band_states(strip, night.lunar_separation_deg, moon_age_days, moon_free);
+        Err(reason) => row.unknown_reason = Some(reason),
+        Ok(GradedNight { night, bands }) => {
             row.recommendation = Some(recommendation(&bands));
             row.bands = bands;
+            row.altitude_samples_deg = night.altitude_samples_deg;
             row.max_altitude_deg = night.peak_dark_altitude_deg;
             row.lunar_separation_deg = Some(night.lunar_separation_deg);
             row.img_time_minutes = Some(night.img_time_minutes);
@@ -536,36 +722,44 @@ fn offer(preset: BuiltinPreset, rigs: &[TargetsRig], strip: &[Band]) -> Result<(
     Err(LibraryError::InvalidInput(format!("the preset {:?} needs {needs}", preset.name())))
 }
 
-/// The Moon-avoidance rule of spec 047 D4: a band is viable when the Target's
-/// separation from the Moon is at least the band's Lorentzian minimum,
-/// `distance / (1 + (age / width)^2)` with `age` in days from full Moon. The
-/// parameters are its shipped defaults: LRGB 120°/14 d, Ha and SII 60°/7 d,
-/// OIII 110°/10 d.
-const fn band_params(band: Band) -> (f64, f64) {
-    match band {
-        Band::L | Band::R | Band::G | Band::B => (120.0, 14.0),
-        Band::Ha | Band::Sii => (60.0, 7.0),
-        Band::Oiii => (110.0, 10.0),
+/// Each strip band graded for the context's night under its Moon-avoidance
+/// curve (PLAN-FR-02, PLAN-TGT-FR-06), by the rule Home's Tonight grades
+/// goals with ([`band_grade`]): the Plan area windows under the curve's Moon
+/// criterion at the night's Moon age against the Moon-free windows, the
+/// band's clear minutes their total. Bands whose curves set the same Moon
+/// criterion share one computation, and a Target without a Moon-free window
+/// has none under any curve. `record` has a usable position. Blocking.
+fn graded_bands(
+    context: &NightContext,
+    record: &TargetRecord,
+    site: &ObservingSite,
+    curves: &[(Band, MoonAvoidanceCurve)],
+) -> Result<Vec<BandState>, LibraryError> {
+    // A position target_night accepted always yields windows.
+    let windows = |moon| -> Result<Vec<ObservingWindow>, LibraryError> {
+        Ok(planning::night_windows(&context.with_moon(moon), record, site)?.unwrap_or_default())
+    };
+    let longest = |windows: &[ObservingWindow]| windows.iter().map(|w| w.duration_minutes).max();
+    let free = longest(&windows(MoonCriterion::None)?);
+    let age = context.moon_age_days();
+    let mut computed: Vec<(MoonKey, Option<u32>, u32)> = Vec::new();
+    let mut bands = Vec::with_capacity(curves.len());
+    for (band, curve) in curves {
+        let moon = planning::curve_criterion(*curve, age);
+        let key = MoonKey::of(moon);
+        let (under_moon, clear_minutes) = match computed.iter().find(|(known, ..)| *known == key) {
+            Some((_, longest_under_moon, clear)) => (*longest_under_moon, *clear),
+            None if free.is_none() => (None, 0),
+            None => {
+                let found = windows(moon)?;
+                let clear = found.iter().map(|w| w.duration_minutes).sum();
+                computed.push((key, longest(&found), clear));
+                (longest(&found), clear)
+            }
+        };
+        bands.push(BandState { band: *band, grade: band_grade(under_moon, free), clear_minutes });
     }
-}
-
-/// Each strip band viable or limited by the Moon tonight. A Target whose
-/// windows all fall while the Moon is down is limited in no band.
-fn band_states(
-    strip: &[Band],
-    separation_deg: f64,
-    moon_age_days: f64,
-    moon_free: bool,
-) -> Vec<BandState> {
-    strip
-        .iter()
-        .map(|band| {
-            let (distance, width) = band_params(*band);
-            let ratio = moon_age_days.max(0.0) / width;
-            let minimum = distance / ratio.mul_add(ratio, 1.0);
-            BandState { band: *band, viable: moon_free || separation_deg >= minimum }
-        })
-        .collect()
+    Ok(bands)
 }
 
 const fn broadband(band: Band) -> bool {
@@ -573,17 +767,17 @@ const fn broadband(band: Band) -> bool {
 }
 
 fn recommendation(bands: &[BandState]) -> Recommendation {
-    if bands.iter().any(|state| state.viable && broadband(state.band)) {
+    if bands.iter().any(|state| state.suits() && broadband(state.band)) {
         Recommendation::BroadbandOk
-    } else if bands.iter().any(|state| state.viable) {
+    } else if bands.iter().any(BandState::suits) {
         Recommendation::NarrowbandOnly
     } else {
         Recommendation::AvoidTonight
     }
 }
 
-fn viable(row: &TargetRow, admit: impl Fn(Band) -> bool) -> bool {
-    row.bands.iter().any(|state| state.viable && admit(state.band))
+fn suits(row: &TargetRow, admit: impl Fn(Band) -> bool) -> bool {
+    row.bands.iter().any(|state| state.suits() && admit(state.band))
 }
 
 // ---------------------------------------------------------------------------
@@ -597,16 +791,16 @@ fn admits(preset: BuiltinPreset, listed: &Listed) -> bool {
     let img = row.img_time_minutes.unwrap_or(0);
     let kind = row.target.object_type.as_str();
     match preset {
-        BuiltinPreset::BestTonightBroadband => img > 0 && viable(row, broadband),
+        BuiltinPreset::BestTonightBroadband => img > 0 && suits(row, broadband),
         BuiltinPreset::NarrowbandMoonUp => {
-            img > 0 && listed.moon_up_window_minutes > 0 && viable(row, |band| !broadband(band))
+            img > 0 && listed.moon_up_window_minutes > 0 && suits(row, |band| !broadband(band))
         }
         BuiltinPreset::EmissionNebulaeHa => {
-            kind == "emission_nebula" && viable(row, |band| band == Band::Ha)
+            kind == "emission_nebula" && suits(row, |band| band == Band::Ha)
         }
         BuiltinPreset::GalaxiesDarkSky => kind == "galaxy" && img > listed.moon_up_window_minutes,
         BuiltinPreset::PlanetaryNebulaeOiii => {
-            kind == "planetary_nebula" && viable(row, |band| band == Band::Oiii)
+            kind == "planetary_nebula" && suits(row, |band| band == Band::Oiii)
         }
         BuiltinPreset::MosaicCandidates => row.fit.iter().any(|rig| rig.fit.is_mosaic_candidate()),
         BuiltinPreset::FitsNicely => row.fit.iter().any(|rig| rig.fit.fits_nicely()),
@@ -631,7 +825,7 @@ fn key(row: &TargetRow, column: TargetsColumn) -> Option<Key<'_>> {
         }
         TargetsColumn::Filters => (!row.bands.is_empty()).then(|| {
             Key::Number(f64::from(
-                u8::try_from(row.bands.iter().filter(|state| state.viable).count())
+                u8::try_from(row.bands.iter().filter(|state| state.suits()).count())
                     .unwrap_or(u8::MAX),
             ))
         }),
@@ -720,6 +914,7 @@ fn digits(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::BandGrade;
 
     #[test]
     fn natural_order_compares_digit_runs_by_value() {
@@ -728,15 +923,18 @@ mod tests {
         assert_eq!(names, ["IC 1396", "M 1", "m 2", "M 02x", "M 10", "NGC 224"]);
     }
 
+    /// A suited broadband band recommends broadband; otherwise a suited
+    /// narrowband band, even a marginal one, recommends narrowband only.
     #[test]
-    fn full_moon_limits_broadband_before_narrowband() {
-        let bands = band_states(&BANDS, 80.0, 0.0, false);
-        let viable: Vec<Band> = bands.iter().filter(|s| s.viable).map(|s| s.band).collect();
-        assert_eq!(viable, [Band::Ha, Band::Sii]);
+    fn recommendation_follows_the_suited_bands() {
+        let state = |band, grade| BandState { band, grade, clear_minutes: 0 };
+        let mut bands = vec![state(Band::L, BandGrade::Poor), state(Band::Ha, BandGrade::Marginal)];
         assert_eq!(recommendation(&bands), Recommendation::NarrowbandOnly);
-        assert!(band_states(&BANDS, 60.0, 14.7, false).iter().all(|state| state.viable));
-        assert!(band_states(&BANDS, 1.0, 0.0, true).iter().all(|state| state.viable));
-        let none = band_states(&BANDS, 1.0, 0.0, false);
-        assert_eq!(recommendation(&none), Recommendation::AvoidTonight);
+        bands[0].grade = BandGrade::Marginal;
+        assert_eq!(recommendation(&bands), Recommendation::BroadbandOk);
+        for band in &mut bands {
+            band.grade = BandGrade::Poor;
+        }
+        assert_eq!(recommendation(&bands), Recommendation::AvoidTonight);
     }
 }

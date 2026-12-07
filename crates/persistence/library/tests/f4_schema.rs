@@ -320,8 +320,8 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(version, 23);
-    assert_eq!(persistence_library::SCHEMA_VERSION, 23);
+    assert_eq!(version, 26);
+    assert_eq!(persistence_library::SCHEMA_VERSION, 26);
     let tables: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             .fetch_all(&mut conn)
@@ -818,7 +818,7 @@ async fn manifests_entries_and_the_apply_journal_hold_their_invariants() {
     ok(
         &mut f4.conn,
         "UPDATE apply_operations SET phase = 'settled', outcome = 'applied', \
-         settled_from = phase WHERE operation_id = ?1",
+         settled_from = phase, report = '{}' WHERE operation_id = ?1",
         &[&apply],
     )
     .await;
@@ -861,6 +861,8 @@ async fn manifests_entries_and_the_apply_journal_hold_their_invariants() {
 /// A settled Failed or Canceled journal records one of the `ApplyStop` codes,
 /// `canceled` exactly when the outcome is Canceled; an unknown code, a stop
 /// without a code and a code that disagrees with the outcome are refused.
+/// A wait for a tool is recorded only at `build_verified`, with when it
+/// began, and a journal settles only with its report.
 #[tokio::test]
 async fn an_apply_journal_stops_with_a_known_code_that_agrees_with_its_outcome() {
     let mut f4 = F4::new().await;
@@ -873,8 +875,27 @@ async fn an_apply_journal_stops_with_a_known_code_that_agrees_with_its_outcome()
         &[&apply, &f4.project, AT],
     )
     .await;
+    let wait = "UPDATE apply_operations SET waiting_held = ?2, waiting_since = ?3 \
+         WHERE operation_id = ?1";
+    let held = r#"{"unix":"/p/View"}"#;
+    refused(&mut f4.conn, wait, &[&apply, held, AT], "CHECK").await;
+    ok(
+        &mut f4.conn,
+        "UPDATE apply_operations SET phase = 'build_verified' WHERE operation_id = ?1",
+        &[&apply],
+    )
+    .await;
+    refused(
+        &mut f4.conn,
+        "UPDATE apply_operations SET waiting_held = ?2 WHERE operation_id = ?1",
+        &[&apply, held],
+        "CHECK",
+    )
+    .await;
+    ok(&mut f4.conn, wait, &[&apply, held, AT]).await;
     let settle = "UPDATE apply_operations SET phase = 'settled', settled_from = phase, \
-         outcome = ?2, stop = ?3 WHERE operation_id = ?1";
+         outcome = ?2, stop = ?3, report = '{}', waiting_held = NULL, waiting_since = NULL \
+         WHERE operation_id = ?1";
     for (outcome, stop) in [
         ("failed", r#"{"code":"made_up"}"#),
         ("failed", r#"{"count":2}"#),
@@ -883,6 +904,16 @@ async fn an_apply_journal_stops_with_a_known_code_that_agrees_with_its_outcome()
     ] {
         refused(&mut f4.conn, settle, &[&apply, outcome, stop], "CHECK").await;
     }
+    let unreported = "UPDATE apply_operations SET phase = 'settled', settled_from = phase, \
+         outcome = 'failed', stop = ?2, waiting_held = NULL, waiting_since = NULL \
+         WHERE operation_id = ?1";
+    refused(
+        &mut f4.conn,
+        unreported,
+        &[&apply, r#"{"code":"view_unreadable","count":2}"#],
+        "CHECK",
+    )
+    .await;
     ok(&mut f4.conn, settle, &[&apply, "failed", r#"{"code":"view_unreadable","count":2}"#]).await;
 }
 
@@ -1108,4 +1139,50 @@ async fn output_paths_panels_and_master_offers_hold_once() {
         "UNIQUE",
     )
     .await;
+}
+/// The Output catalog read remains available for a closed Project and a missing
+/// Output folder and returns records sorted by their relative path.
+#[tokio::test]
+async fn project_outputs_reads_recorded_rows_after_close_without_walking() {
+    use platevault_model::{NativePath, OutputObservation, OutputOrigin, OutputState};
+
+    let mut f4 = F4::new().await;
+    let make = |name: &str| OutputObservation {
+        path: NativePath::from_path(Path::new(name)),
+        kind: None,
+        channel: None,
+        panel_group_id: None,
+        state: OutputState::Settled,
+        size_bytes: 0,
+        fingerprint: None,
+        sha256: None,
+        origin: OutputOrigin::Observed,
+    };
+    let z = make("z.fit");
+    let a = make("a.fit");
+    for observation in [&z, &a] {
+        let mut key = vec![0];
+        key.extend_from_slice(observation.path.display().as_bytes());
+        sqlx::query(
+            "INSERT INTO project_outputs (project_id, path_key, observation, state, origin, \
+             panel_group_id, sha256, first_seen_at, last_observed_at) \
+             VALUES (?1, ?2, ?3, 'settled', 'observed', NULL, NULL, ?4, ?4)",
+        )
+        .bind(&f4.project)
+        .bind(key)
+        .bind(serde_json::to_string(observation).unwrap())
+        .bind(AT)
+        .execute(&mut f4.conn)
+        .await
+        .unwrap();
+    }
+    let id = f4.project.parse().unwrap();
+    for step in ["clean_up", "trash", "archive"] {
+        f4.wrap_up(step, "skipped").await.unwrap();
+    }
+    f4.snapshot().await;
+    f4.close("closed").await.unwrap();
+    let listed = f4.world.catalog.project_outputs(id).await.unwrap();
+    assert_eq!(listed, [a, z]);
+    f4.conn.close().await.unwrap();
 }

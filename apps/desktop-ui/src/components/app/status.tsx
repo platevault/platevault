@@ -84,6 +84,10 @@ export const STATUS = {
     retired: s(m.status_retired, "muted", Archive),
     available: s(m.status_available, "success", Check),
   },
+  /** A volume's free space under the library's low-space share (PRJ-FR-17 section 4). */
+  space: {
+    low: s(m.status_low_space, "warning", TriangleAlert),
+  },
   access: {
     ok: s(m.status_readable, "success", Check),
     denied: s(m.status_access_denied, "danger", Lock),
@@ -138,9 +142,10 @@ export const STATUS = {
     skipped: s(m.status_skipped, "muted", CircleSlash),
     uncertain: s(m.status_uncertain, "warning", CircleHelp),
   },
-  /** A Project's lifecycle (PRJ-FR-14, PRJ-FR-25): `ProjectState`, so a badge takes `project.state`. */
+  /** A Project's lifecycle (PRJ-FR-14, PRJ-FR-25, PRJ-FR-32): the library's `ProjectLifecycle`. Closing: Close was confirmed and its archive runs. */
   project: {
     open: s(m.status_open, "info", CircleDot),
+    closing: s(m.status_closing, "warning", Hourglass),
     closed: s(m.status_closed, "success", ShieldCheck),
     archived: s(m.status_archived, "neutral", Archive),
   },

@@ -284,6 +284,76 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, (String, SystemTime)> {
 }
 
 // ── The watcher ──────────────────────────────────────────────────────────────
+/// Reading the recorded listing does not consult disk, preserves catalog order,
+/// and remains available after Close even when the Output folder is missing.
+#[tokio::test]
+async fn project_output_list_reads_catalog_without_filesystem_access() {
+    let world = World::new().await;
+    let watch = world.watch();
+    write(&world.output().join("z.fit"), b"z");
+    write(&world.output().join("a.fit"), b"a");
+    let recorded = world.settled(&watch).await;
+    assert_eq!(paths(&recorded), ["a.fit", "z.fit"]);
+
+    watch.shutdown().await;
+    fs::remove_dir_all(world.output()).unwrap();
+    let read = world.library.project_output_list(world.project).await.unwrap();
+    assert_eq!(read, recorded, "the catalog preserves full observation contents and order");
+
+    world.close().await;
+    assert_eq!(world.library.project_output_list(world.project).await.unwrap(), recorded);
+}
+
+/// An empty Output reads as an empty catalog listing without walking its folder.
+#[tokio::test]
+async fn project_output_list_returns_an_empty_recorded_listing() {
+    let world = World::new().await;
+    assert_eq!(world.library.project_output_list(world.project).await.unwrap(), []);
+}
+
+/// A recorded Output listing remains available after the Project is Archived.
+#[tokio::test]
+async fn project_output_list_remains_available_after_archive() {
+    let world = World::new().await;
+    let watch = world.watch();
+    write(&world.output().join("result.fit"), b"result");
+    let recorded = world.settled(&watch).await;
+    watch.shutdown().await;
+
+    let project = world.project.to_string();
+    for (step, outcome) in [("clean_up", "skipped"), ("trash", "skipped"), ("archive", "finished")]
+    {
+        world
+            .sql(
+                "INSERT INTO project_wrap_up_steps (project_id, step, outcome, recorded_at) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                &[&project, step, outcome, AT],
+            )
+            .await
+            .unwrap();
+    }
+    world
+        .sql(
+            "INSERT INTO project_snapshots (project_id, applied_generation, snapshot, taken_at) \
+             VALUES (?1, NULL, json_object('projectId', ?1, 'appliedGeneration', NULL), ?2)",
+            &[&project, AT],
+        )
+        .await
+        .unwrap();
+    world
+        .sql(
+            "UPDATE projects SET lifecycle = 'closing', closed_at = ?2 WHERE id = ?1",
+            &[&project, AT],
+        )
+        .await
+        .unwrap();
+    world
+        .sql("UPDATE projects SET lifecycle = 'archived' WHERE id = ?1", &[&project])
+        .await
+        .unwrap();
+
+    assert_eq!(world.library.project_output_list(world.project).await.unwrap(), recorded);
+}
 
 /// RES-AC-01, RES-AC-23, RES-AC-27: a file saved into `Output/` appears
 /// without a scan, reads "Still being written" while it grows and Settled
@@ -671,6 +741,136 @@ async fn a_generated_master_is_offered_once_per_digest() {
         .unwrap();
     assert_eq!(copied.kind, Some(OutputKind::CalibrationMaster { input: InputKind::Dark }));
     watch.shutdown().await;
+}
+
+/// RES-FR-11, CAL-FR-06: Hide on a generated master offer and its Restore
+/// change only the catalog decision; the source keeps its bytes and digest.
+/// A digest or id the offer does not have is refused.
+#[tokio::test]
+async fn a_hidden_master_offer_is_restored_while_its_source_is_unchanged() {
+    let world = World::new().await;
+    let source = world.processing().join("WBPP/master/masterDark_300s.fit");
+    stack(&source, &MASTER_DARK);
+    let watch = world.watch();
+    world.settled(&watch).await;
+    watch.shutdown().await;
+    let [offer] = <[_; 1]>::try_from(world.offers().await).unwrap();
+    let before = (fs::read(&source).unwrap(), digest(&source));
+
+    let hidden = world.library.dismiss_processing_master(offer.id, &offer.sha256).await.unwrap();
+    assert_eq!(hidden.state, MasterOfferState::Dismissed);
+    let restored = world.library.restore_processing_master(offer.id, &offer.sha256).await.unwrap();
+    assert_eq!(restored.state, MasterOfferState::Offered);
+    assert_eq!(restored.sha256, before.1);
+    assert_eq!((fs::read(&source).unwrap(), digest(&source)), before, "the source stays put");
+
+    let stale = "0".repeat(64);
+    assert_eq!(
+        world.library.dismiss_processing_master(offer.id, &stale).await.unwrap_err().code(),
+        LibraryErrorCode::InvalidInput
+    );
+    assert_eq!(
+        world
+            .library
+            .dismiss_processing_master(Uuid::new_v4(), &offer.sha256)
+            .await
+            .unwrap_err()
+            .code(),
+        LibraryErrorCode::NotFound
+    );
+    world.library.dismiss_processing_master(offer.id, &offer.sha256).await.unwrap();
+    assert_eq!(
+        world.library.restore_processing_master(offer.id, &stale).await.unwrap_err().code(),
+        LibraryErrorCode::InvalidInput
+    );
+    assert_eq!(world.offers().await[0].state, MasterOfferState::Dismissed);
+}
+/// RES-FR-07, CAL-FR-06: Hide and Restore refuse a Closed or Archived
+/// Project's read-only Output step and leave its offer unchanged.
+#[tokio::test]
+async fn a_master_offer_cannot_be_hidden_or_restored_on_a_closed_or_archived_project() {
+    for lifecycle in ["closed", "archived"] {
+        let world = World::new().await;
+        let source = world.processing().join("WBPP/master/masterDark_300s.fit");
+        stack(&source, &MASTER_DARK);
+        let watch = world.watch();
+        world.settled(&watch).await;
+        watch.shutdown().await;
+        let [offer] = <[_; 1]>::try_from(world.offers().await).unwrap();
+        world.library.dismiss_processing_master(offer.id, &offer.sha256).await.unwrap();
+
+        if lifecycle == "closed" {
+            world.close().await;
+        } else {
+            for (step, outcome) in
+                [("clean_up", "skipped"), ("trash", "skipped"), ("archive", "finished")]
+            {
+                world
+                    .sql(
+                        "INSERT INTO project_wrap_up_steps (project_id, step, outcome, recorded_at) \
+                         VALUES (?1, ?2, ?3, ?4)",
+                        &[&world.project.to_string(), step, outcome, AT],
+                    )
+                    .await
+                    .unwrap();
+            }
+            world
+                .sql(
+                    "INSERT INTO project_snapshots (project_id, applied_generation, snapshot, taken_at) \
+                     VALUES (?1, NULL, json_object('projectId', ?1, 'appliedGeneration', NULL), ?2)",
+                    &[&world.project.to_string(), AT],
+                )
+                .await
+                .unwrap();
+            world
+                .sql(
+                    "UPDATE projects SET lifecycle = 'closing', closed_at = ?2 WHERE id = ?1",
+                    &[&world.project.to_string(), AT],
+                )
+                .await
+                .unwrap();
+            world
+                .sql(
+                    "UPDATE projects SET lifecycle = 'archived' WHERE id = ?1",
+                    &[&world.project.to_string()],
+                )
+                .await
+                .unwrap();
+        }
+
+        let hidden = world.library.dismiss_processing_master(offer.id, &offer.sha256).await;
+        refused(&hidden.unwrap_err(), "read-only");
+        let restored = world.library.restore_processing_master(offer.id, &offer.sha256).await;
+        refused(&restored.unwrap_err(), "read-only");
+        assert_eq!(world.offers().await[0].state, MasterOfferState::Dismissed);
+    }
+}
+
+/// A hidden offer is not restored once its source changed or is gone: the
+/// offer names those bytes; changed bytes are offered afresh by the next pass.
+#[tokio::test]
+async fn a_hidden_master_offer_is_not_restored_after_its_source_changed() {
+    let world = World::new().await;
+    let source = world.processing().join("WBPP/master/masterDark_300s.fit");
+    stack(&source, &MASTER_DARK);
+    let watch = world.watch();
+    world.settled(&watch).await;
+    watch.shutdown().await;
+    let [offer] = <[_; 1]>::try_from(world.offers().await).unwrap();
+    world.library.dismiss_processing_master(offer.id, &offer.sha256).await.unwrap();
+
+    stack(&source, &[("IMAGETYP", "'Dark'"), ("STACKCNT", "21")]);
+    let rewritten = world.library.restore_processing_master(offer.id, &offer.sha256).await;
+    assert_eq!(rewritten.unwrap_err().code(), LibraryErrorCode::InvalidInput);
+
+    fs::remove_file(&source).unwrap();
+    let removed = world.library.restore_processing_master(offer.id, &offer.sha256).await;
+    assert_eq!(removed.unwrap_err().code(), LibraryErrorCode::InvalidInput);
+
+    fs::remove_dir_all(world.processing().join("WBPP/master")).unwrap();
+    let folder_gone = world.library.restore_processing_master(offer.id, &offer.sha256).await;
+    assert_eq!(folder_gone.unwrap_err().code(), LibraryErrorCode::InvalidInput);
+    assert_eq!(world.offers().await[0].state, MasterOfferState::Dismissed);
 }
 
 /// RES-FR-06, CAL-FR-06: Clean up, Trash and Close never take anything in

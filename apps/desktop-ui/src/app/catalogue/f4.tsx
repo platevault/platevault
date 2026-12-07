@@ -1,9 +1,11 @@
 /**
  * Catalogue entry (R9-COMPOSITION-PLAN §8.3; F4 prototype plan, unit V): the
  * shared F4 patterns. CalibrationDiagram, CalibrationChoices with its
- * CalibrationChoiceBadge, ViewFolderTree, PlaceLink and the session-row
- * badges (DuplicatesBadge, ReadinessBadge), on the sample calibration
- * library (fixtures/calibration.ts, fixtures/view-tree.ts) and on a what-if
+ * CalibrationChoiceBadge, ViewFolderTree, PlaceLink, the session-row
+ * badges (DuplicatesBadge, ReadinessBadge), the Calibration library's
+ * master-row MasterAgeBadge, a Location's LocationFreeSpace and the rig
+ * pickers' NoSavedRigs, on the sample
+ * calibration library (fixtures/calibration.ts, fixtures/view-tree.ts) and on a what-if
  * of it: a RedCat session pins the older dark version (mixed versions, darks
  * in the nights), a second flat set gets `NIGHT_…-2`, a session is set to No
  * bias and a pinned flat file changed on disk. The working CalibrationChoices
@@ -18,7 +20,10 @@ import { CalibrationChoices, type CalibrationChoiceRow, type CalibrationChoicesP
 import { CalibrationDiagram } from "@/components/domain/calibration-diagram"
 import type { CalibrationChoice } from "@/components/domain/calibration-model"
 import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
+import { LocationFreeSpace } from "@/components/domain/location-space"
+import { MasterAgeBadge } from "@/components/domain/master-age-badge"
 import { ReadinessBadge } from "@/components/domain/readiness-badge"
+import { NoSavedRigs } from "@/components/domain/saved-rigs"
 import { ViewFolderTree } from "@/components/domain/view-folder-tree"
 import { Button } from "@/components/ui/button"
 import { CHOICE_ROWS, DIAGRAM_GROUPS, DIAGRAM_MIXED, DIAGRAM_ONE_GROUP, DIAGRAM_PANELS, ONE_SESSION_ROWS, READ_ONLY_ROWS } from "./fixtures/calibration"
@@ -221,6 +226,44 @@ function Readiness() {
   )
 }
 
+/** A Calibration library master, detected or adopted, past the configured age threshold. */
+function MasterAge() {
+  const m = useMessages()
+  return (
+    <ComponentSection components={["MasterAgeBadge"]} description={m.catalogue_f4_master_age_desc()} level={3}>
+      <Specimen caption={m.flow_master_old({ n: 165 })}>
+        <MasterAgeBadge ageDays={165} />
+      </Specimen>
+    </ComponentSection>
+  )
+}
+
+/** A Location's free space on Home's Status and Settings › Locations: plenty, low under the saved share, and unknown. */
+function FreeSpace() {
+  const m = useMessages()
+  return (
+    <ComponentSection components={["LocationFreeSpace"]} description={m.catalogue_f4_free_space_desc()} level={3}>
+      <Specimen caption={m.catalogue_f4_free_space_states()}>
+        <LocationFreeSpace location={{ freeBytes: 900_000_000_000, lowSpace: false }} />
+        <LocationFreeSpace location={{ freeBytes: 40_000_000_000, lowSpace: true }} />
+        <LocationFreeSpace location={{ freeBytes: null, lowSpace: null }} />
+      </Specimen>
+    </ComponentSection>
+  )
+}
+
+/** A rig picker with no saved rig: where rigs are added, as text until Settings › Equipment is registered. */
+function NoRigs() {
+  const m = useMessages()
+  return (
+    <ComponentSection components={["NoSavedRigs"]} description={m.catalogue_f4_no_rigs_desc()} level={3}>
+      <Specimen caption={m.catalogue_f4_no_rigs_state()}>
+        <NoSavedRigs />
+      </Specimen>
+    </ComponentSection>
+  )
+}
+
 export function F4Catalogue() {
   const m = useMessages()
   return (
@@ -230,6 +273,9 @@ export function F4Catalogue() {
       <Trees />
       <Duplicates />
       <Readiness />
+      <MasterAge />
+      <FreeSpace />
+      <NoRigs />
     </Section>
   )
 }

@@ -9,12 +9,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use time::Date;
+use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
-    Band, Catalogue, FieldOfView, LibraryError, NightMoon, PlanCriteria, Revision, SiteBasis,
-    TargetCandidate,
+    Band, BandGrade, Catalogue, DarknessWindow, FieldOfView, LibraryError, NightMoon, PlanCriteria,
+    Revision, SiteBasis, TargetCandidate, TargetRecord,
 };
 
 time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
@@ -22,9 +22,10 @@ time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
 /// Longest saved preset name, in characters.
 pub const MAX_PRESET_NAME: usize = 80;
 
-fn invalid(message: String) -> LibraryError {
-    LibraryError::InvalidInput(message)
-}
+/// Altitude samples each row's sparkline plots (PLAN-TGT-FR-04): about one
+/// every half hour of the night, both ends included; a night spans 23 to 25
+/// hours across a clock change.
+pub const ALTITUDE_SAMPLES: usize = 49;
 
 // ---------------------------------------------------------------------------
 // Query
@@ -98,7 +99,8 @@ impl BuiltinPreset {
             && !bands.iter().any(|band| matches!(band, Band::Ha | Band::Sii | Band::Oiii)))
     }
 
-    /// The menu name.
+    /// The English name for error text and the reserved saved-preset names;
+    /// it never crosses IPC, where the frontend words the id.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -109,26 +111,6 @@ impl BuiltinPreset {
             Self::PlanetaryNebulaeOiii => "Planetary nebulae OIII",
             Self::MosaicCandidates => "Mosaic candidates",
             Self::FitsNicely => "Fits nicely",
-        }
-    }
-
-    /// The definition shown with the preset.
-    #[must_use]
-    pub const fn definition(self) -> &'static str {
-        match self {
-            Self::BestTonightBroadband => {
-                "Img time above zero with a broadband band viable, sorted by Img time descending."
-            }
-            Self::NarrowbandMoonUp => {
-                "Img time above zero with Ha, SII or OIII viable while the Moon is up."
-            }
-            Self::EmissionNebulaeHa => "Emission nebulae with Ha viable.",
-            Self::GalaxiesDarkSky => {
-                "Galaxies with Img time above zero while the Moon is below the horizon."
-            }
-            Self::PlanetaryNebulaeOiii => "Planetary nebulae with OIII viable.",
-            Self::MosaicCandidates => "Targets that need 2 or more panels on a selected rig.",
-            Self::FitsNicely => "Targets covering 25% to 90% of a selected rig's field.",
         }
     }
 
@@ -179,9 +161,12 @@ pub struct TargetsSort {
 
 /// One Targets list request: the Show mode, the chosen catalogues and preset,
 /// the planning site (absent: the default site), the night by its site-local
-/// evening date (absent: tonight), the planning criteria, the sort (absent: the
-/// preset's sort, else Designation ascending) and an optional page.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// evening date (absent: tonight), the sort (absent: the preset's sort, else
+/// Designation ascending), the row filters and an optional page. The filters
+/// apply before the page, so a long list filters whole (PLAN-TGT-FR-15). The
+/// criteria are Home's stored ones, the one source every planning read
+/// shares. The default is the list request with every field absent.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct TargetsQuery {
@@ -196,7 +181,6 @@ pub struct TargetsQuery {
     #[cfg_attr(feature = "wire", specta(type = Option<String>), schemars(with = "Option<String>"))]
     #[serde(default, with = "iso_date::option")]
     pub night: Option<Date>,
-    pub criteria: PlanCriteria,
     #[serde(default)]
     pub sort: Option<TargetsSort>,
     #[serde(default)]
@@ -207,6 +191,18 @@ pub struct TargetsQuery {
     /// The rigs Fit and the Filters strip are for (absent: no rig).
     #[serde(default)]
     pub rigs: RigSelection,
+    /// The Favourite filter, `?fav=` (PLAN-TGT-FR-17; absent: all).
+    #[serde(default)]
+    pub favourite: Option<bool>,
+    /// Suitable filters (PLAN-TGT-FR-15): a row qualifies when any chosen
+    /// band is good or marginal for the night; without `sort` the list
+    /// orders by the longest clear time among the chosen bands, descending.
+    #[serde(default)]
+    pub suitable_bands: Vec<Band>,
+    /// Only the subjects of this open Project, by their badge, in either
+    /// Show mode (PLAN-FR-10).
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
 }
 
 /// The toolbar's rig selector (PLAN-TGT-FR-11): no rig (the default), one rig
@@ -227,14 +223,16 @@ pub enum RigSelection {
 
 impl TargetsQuery {
     /// # Errors
-    /// `InvalidInput` for invalid criteria or a zero limit.
+    /// `InvalidInput` for a zero limit.
     pub fn validate(&self) -> Result<(), LibraryError> {
         if self.limit == Some(0) {
-            return Err(invalid("limit must be at least 1 when given".into()));
+            return Err(LibraryError::invalid_field(
+                "limit",
+                "limit must be at least 1 when given",
+            ));
         }
-        self.criteria.validate()
+        Ok(())
     }
-
     /// The sort in effect.
     #[must_use]
     pub fn effective_sort(&self) -> TargetsSort {
@@ -295,6 +293,8 @@ impl MyTargetMarks {
 pub enum PlanningUnknownReason {
     /// "Add an observing site in Settings".
     NoSite,
+    /// Home's criteria are not set yet; the planning values wait for them.
+    NoCriteria,
     /// "This target has no catalogued coordinates, so visibility can't be computed."
     TargetCoordinatesUnknown,
     UnsupportedCoordinateFrame,
@@ -313,13 +313,26 @@ pub enum ImgTimeZeroReason {
     Darkness,
 }
 
-/// One band of the Filters strip: viable tonight, or limited by the Moon.
+/// One band of the Filters strip graded for the night under its
+/// Moon-avoidance curve (PLAN-TGT-FR-06), by the rule Home's Tonight grades
+/// goals with: `clearMinutes` is the total of the Plan area windows the
+/// curve leaves, zero for a poor band.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct BandState {
     pub band: Band,
-    pub viable: bool,
+    pub grade: BandGrade,
+    pub clear_minutes: u32,
+}
+
+impl BandState {
+    /// Whether the band suits the night: good or marginal, as Suitable
+    /// filters admits it (PLAN-TGT-FR-15).
+    #[must_use]
+    pub const fn suits(&self) -> bool {
+        matches!(self.grade, BandGrade::Good | BandGrade::Marginal)
+    }
 }
 
 /// The Filters strip's recommendation label.
@@ -372,6 +385,9 @@ pub struct TargetRow {
     /// Whether the Target is a saved library record.
     pub saved: bool,
     pub favourite: bool,
+    /// In My targets (PLAN-TGT-FR-01): a favourite, an open-Project subject
+    /// or a Target with a session, the rule search results use.
+    pub in_my_targets: bool,
     /// Open Projects that have the Target as a subject.
     pub projects: Vec<ProjectBadge>,
     /// Peak geometric altitude within tonight's dark interval.
@@ -382,6 +398,9 @@ pub struct TargetRow {
     pub img_time_zero_reason: Option<ImgTimeZeroReason>,
     /// The Filters strip's bands (the page's `bands`); empty when unknown.
     pub bands: Vec<BandState>,
+    /// Geometric altitude at [`ALTITUDE_SAMPLES`] instants evenly spaced from
+    /// the basis's `nightStartUtc` to its `nightEndUtc`; empty when unknown.
+    pub altitude_samples_deg: Vec<f64>,
     pub recommendation: Option<Recommendation>,
     #[cfg_attr(feature = "wire", specta(type = Option<String>), schemars(with = "Option<String>"))]
     #[serde(with = "iso_date::option")]
@@ -497,7 +516,9 @@ pub struct RigFit {
     pub fit: Fit,
 }
 
-/// What a page's planning values were computed for.
+/// What a page's planning values were computed for: the site, the night by
+/// its site-local evening date and its bounds, local noon to the next local
+/// noon, which the altitude samples span, and Home's stored criteria.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -507,19 +528,29 @@ pub struct TargetsBasis {
     #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
     #[serde(with = "iso_date")]
     pub night: Date,
+    #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
+    #[serde(with = "time::serde::rfc3339")]
+    pub night_start_utc: OffsetDateTime,
+    #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
+    #[serde(with = "time::serde::rfc3339")]
+    pub night_end_utc: OffsetDateTime,
     pub criteria: PlanCriteria,
     pub method: String,
 }
 
-/// One Targets list page. The Moon appears here once, for the toolbar, and in
-/// no row. With no planning site, `basis` and `moon` are absent and
-/// `planningUnavailable` names the reason.
+/// One Targets list page. The Moon and the darkness window appear here once,
+/// for the toolbar and the sparklines, and in no row. Without a planning
+/// site, or without Home's criteria, `basis`, `moon` and `darkness` are
+/// absent and `planningUnavailable` names what is missing, the site first;
+/// the rows still list. `darkness` is also absent on a night never dark at
+/// the criteria's level.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct TargetsPage {
     pub basis: Option<TargetsBasis>,
     pub moon: Option<NightMoon>,
+    pub darkness: Option<DarknessWindow>,
     pub planning_unavailable: Option<PlanningUnknownReason>,
     /// Browse catalogues with neither a catalogue nor a preset: no rows.
     pub needs_catalogue_or_preset: bool,
@@ -531,6 +562,20 @@ pub struct TargetsPage {
     /// The Filters strip: all seven bands with no rig, else the union of the
     /// bands the selected rigs capture, in [`Band`] order.
     pub bands: Vec<Band>,
+}
+
+/// One saved Target's row (`targets_get`) with the night it is planned for,
+/// as a list page under the same context carries them: the basis, the Moon,
+/// the darkness window, or what is missing to plan, the site first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct TargetDetail {
+    pub row: TargetRow,
+    pub basis: Option<TargetsBasis>,
+    pub moon: Option<NightMoon>,
+    pub darkness: Option<DarknessWindow>,
+    pub planning_unavailable: Option<PlanningUnknownReason>,
 }
 
 // ---------------------------------------------------------------------------
@@ -550,12 +595,14 @@ pub enum TargetsSearchSource {
     Simbad,
 }
 
-/// One search result. A result outside My targets offers "Add to targets".
+/// One search result. A result outside My targets is added as a favourite.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct TargetsSearchResult {
     pub target: TargetCandidate,
+    /// The search table's Favourite column (PLAN-TGT-FR-17).
+    pub favourite: bool,
     pub source: TargetsSearchSource,
     pub in_my_targets: bool,
     pub matched_alias: Option<String>,
@@ -579,17 +626,16 @@ pub struct TargetsSearchResults {
     pub simbad: SimbadSearch,
 }
 
-/// The Target "Add to targets" writes into the library and My targets.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "source", rename_all = "snake_case")]
+/// The action to take when a search result is clicked. Opening a Target is
+/// distinct from adding one: My-target membership must not implicitly star it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
-pub enum AddTarget {
-    /// A saved library Target.
-    Saved { id: Uuid },
-    /// A bundled catalogue object.
-    Seed { id: Uuid },
-    /// A SIMBAD result, resolved again from its query.
-    Simbad { query: String },
+pub enum TargetsSearchAction {
+    /// Open the current saved Target unchanged.
+    Open { target: TargetRecord },
+    /// Add the Target to My targets and favourite it.
+    Added { target: TargetRecord },
 }
 
 // ---------------------------------------------------------------------------
@@ -607,18 +653,28 @@ pub struct PresetFilters {
     pub catalogues: Vec<Catalogue>,
     #[serde(default)]
     pub preset: Option<BuiltinPreset>,
+    /// The Favourite filter, `?fav=` (PLAN-TGT-FR-17; absent: all).
+    #[serde(default)]
+    pub favourite: Option<bool>,
+    /// Suitable filters (PLAN-TGT-FR-15): the chosen bands, any of which
+    /// must be good or marginal for a Target.
+    #[serde(default)]
+    pub suitable_bands: Vec<Band>,
+    /// The Fit filter's rig (PLAN-TGT-FR-10): one rig, or none. "This
+    /// Project's rigs" is a Project context, not a saved filter.
+    #[serde(default)]
+    pub rig_id: Option<Uuid>,
     #[serde(default)]
     pub sort: TargetsSort,
 }
 
-/// A built-in preset with its name and definition.
+/// A built-in preset by its id; the frontend words its name and definition
+/// from its message catalogue, so no English crosses IPC.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct BuiltinPresetInfo {
     pub preset: BuiltinPreset,
-    pub name: String,
-    pub definition: String,
 }
 
 /// A saved preset at its revision, starting at 1.
@@ -657,15 +713,19 @@ pub enum PresetRef {
 pub fn validate_preset_name(name: &str) -> Result<(), LibraryError> {
     let name = name.trim();
     if name.is_empty() {
-        return Err(invalid("name: a preset needs a name".into()));
+        return Err(LibraryError::invalid_field("name", "name: a preset needs a name"));
     }
     if name.chars().count() > MAX_PRESET_NAME {
-        return Err(invalid(format!(
-            "name: a preset name has at most {MAX_PRESET_NAME} characters"
-        )));
+        return Err(LibraryError::invalid_field(
+            "name",
+            format!("name: a preset name has at most {MAX_PRESET_NAME} characters"),
+        ));
     }
     if BuiltinPreset::ALL.iter().any(|preset| preset.name().eq_ignore_ascii_case(name)) {
-        return Err(invalid(format!("name: {name:?} is a built-in preset")));
+        return Err(LibraryError::invalid_field(
+            "name",
+            format!("name: {name:?} is a built-in preset"),
+        ));
     }
     Ok(())
 }

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The Targets list records (spec 072 PLAN-TGT-FR-01/03/08/10): ★ favourites
-//! and the open-Project subjects that together make My targets, "Add to
-//! targets", Sessions and Captured per channel over frames outside the Trash,
+//! and the open-Project subjects that together make My targets, search-result
+//! actions, Sessions and Captured per channel over frames outside the Trash,
 //! and saved presets. Fixture files are real and only read.
 #![cfg(unix)]
 
@@ -13,11 +13,11 @@ use std::path::Path;
 
 use persistence_library::{Catalog, SessionQuery, SuggestedAssociation};
 use platevault_model::{
-    AssociationKind, AssociationState, Availability, BuiltinPreset, Catalogue, ChannelIntegration,
-    Equipment, EvidenceItem, LibraryError, Location, MeasurementMethod, PresetFilters,
-    ProjectBadge, ProjectInput, Provenance, ScanFile, ScanObservation, ScanProgress, ScanState,
-    Session, SubjectInput, TargetActivity, TargetRecord, TargetsColumn, TargetsShow, TargetsSort,
-    WrapUpOutcome, WrapUpStep,
+    AssociationKind, AssociationState, Availability, Band, BuiltinPreset, Catalogue,
+    ChannelIntegration, Equipment, EvidenceItem, FieldPath, LibraryError, Location,
+    MeasurementMethod, PresetFilters, ProjectBadge, ProjectInput, Provenance, ScanFile,
+    ScanObservation, ScanProgress, ScanState, Session, SubjectInput, TargetActivity, TargetRecord,
+    TargetsColumn, TargetsSearchAction, TargetsShow, TargetsSort, WrapUpOutcome, WrapUpStep,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
@@ -60,6 +60,24 @@ fn project(name: &str, subjects: &[&TargetRecord], rig: &Equipment) -> ProjectIn
 
 async fn save(catalog: &Catalog, designation: &str) -> TargetRecord {
     catalog.save_target(&target(designation, &designation.to_lowercase()), None).await.unwrap()
+}
+
+/// PLAN-TGT-FR-01/14: a Target read is scoped to saved records, `NotFound`
+/// otherwise, and the favourite moves a Target in and out of My targets.
+#[tokio::test]
+async fn target_read_returns_not_found_and_tracks_my_target_membership() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let target = save(&catalog, "IC 1396").await;
+    let missing = catalog.target(Uuid::new_v4()).await.unwrap_err();
+    assert!(matches!(missing, LibraryError::NotFound(_)), "{missing:?}");
+    assert!(!catalog.my_target_marks().await.unwrap().contains(target.candidate.id));
+
+    catalog.set_favourite(target.candidate.id, true).await.unwrap();
+    assert!(catalog.my_target_marks().await.unwrap().contains(target.candidate.id));
+    catalog.set_favourite(target.candidate.id, false).await.unwrap();
+    assert!(!catalog.my_target_marks().await.unwrap().contains(target.candidate.id));
+    catalog.close().await.unwrap();
 }
 
 /// D-W60, PLAN-TGT-FR-01: My targets includes ★ favourites, every subject of
@@ -214,16 +232,20 @@ async fn my_targets_include_confirmed_sessions_but_not_unqualified_suggestions()
     assert!(saved.iter().any(|record| record.candidate.id == confirmed_target.candidate.id));
 }
 
-/// PLAN-TGT-FR-03: Add to targets writes an unsaved Target into the library
-/// and My targets in one transaction; a saved Target keeps its record.
+/// PLAN-TGT-FR-03: acting on a result outside My targets saves the Target and
+/// marks it ★ in one transaction; acting again opens the kept record.
 #[tokio::test]
-async fn add_to_my_targets_saves_once_and_marks_the_favourite() {
+async fn act_on_target_search_result_adds_once_then_opens_the_kept_record() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let candidate = target("NGC 7000", "ngc 7000");
     let generation = catalog.target_generation().await.unwrap();
 
-    let added = catalog.add_to_my_targets(&candidate).await.unwrap();
+    let TargetsSearchAction::Added { target: added } =
+        catalog.act_on_target_search_result(&candidate, true).await.unwrap()
+    else {
+        panic!("a Target outside My targets is added");
+    };
     assert_eq!(added.candidate.id, candidate.id);
     assert_eq!(added.decision_revision, 1);
     assert_eq!(catalog.target_generation().await.unwrap(), generation + 1);
@@ -232,18 +254,19 @@ async fn add_to_my_targets_saves_once_and_marks_the_favourite() {
     let mut edited = added.candidate.clone();
     edited.common_name = Some("North America Nebula".into());
     let saved = catalog.save_target(&edited, Some(1)).await.unwrap();
-    catalog.set_favourite(candidate.id, false).await.unwrap();
-    let again = catalog.add_to_my_targets(&candidate).await.unwrap();
-    assert_eq!(again, saved, "an existing record is kept, not overwritten");
-    assert_eq!(catalog.target_generation().await.unwrap(), generation + 2);
-    assert!(catalog.my_target_marks().await.unwrap().favourites.contains(&candidate.id));
+    let generation = catalog.target_generation().await.unwrap();
+    let opened = catalog.act_on_target_search_result(&candidate, true).await.unwrap();
+    assert_eq!(
+        opened,
+        TargetsSearchAction::Open { target: saved },
+        "the edited record is kept, not overwritten"
+    );
+    assert_eq!(catalog.target_generation().await.unwrap(), generation, "opening writes nothing");
 
     let mut blank = target("x", "x");
     blank.designation = "  ".into();
-    assert!(matches!(
-        catalog.add_to_my_targets(&blank).await.unwrap_err(),
-        LibraryError::InvalidInput(_)
-    ));
+    let refused = catalog.act_on_target_search_result(&blank, true).await.unwrap_err();
+    assert_eq!(refused.field().map(FieldPath::as_str), Some("designation"), "{refused:?}");
     assert!(!catalog.my_target_marks().await.unwrap().favourites.contains(&blank.id));
 }
 
@@ -445,11 +468,17 @@ async fn target_activity_counts_evidence_qualified_suggested_target() {
 // Saved presets
 // ---------------------------------------------------------------------------
 
+/// Every saved filter set, so a round trip shows each one persists
+/// (PLAN-TGT-FR-10/15/17): the Favourite filter, Suitable filters and the
+/// Fit filter's rig.
 fn autumn() -> PresetFilters {
     PresetFilters {
         show: TargetsShow::Browse,
         catalogues: vec![Catalogue::Ngc, Catalogue::Messier],
         preset: Some(BuiltinPreset::GalaxiesDarkSky),
+        favourite: Some(false),
+        suitable_bands: vec![Band::Ha, Band::Oiii],
+        rig_id: Some(Uuid::from_u128(0x0072_0010)),
         sort: TargetsSort { column: TargetsColumn::ImgTime, descending: true },
     }
 }
@@ -468,7 +497,7 @@ async fn saved_presets_persist_rename_and_delete_at_their_revision() {
     let duplicate = catalog.create_preset("autumn GALAXIES", &autumn()).await.unwrap_err();
     assert!(matches!(duplicate, LibraryError::Conflict { .. }), "{duplicate:?}");
     let builtin = catalog.create_preset("Galaxies dark sky", &autumn()).await.unwrap_err();
-    assert!(matches!(builtin, LibraryError::InvalidInput(_)), "{builtin:?}");
+    assert_eq!(builtin.field().map(FieldPath::as_str), Some("name"), "{builtin:?}");
     catalog.close().await.unwrap();
 
     let catalog = Catalog::open(&fx.db).await.unwrap();

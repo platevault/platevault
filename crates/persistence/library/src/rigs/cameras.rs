@@ -70,7 +70,10 @@ impl Catalog {
                 all.insert(camera.id, camera.clone());
                 saved.push(camera);
             }
-            Camera::validate_all(&all.into_values().collect::<Vec<_>>())?;
+            let saved_ids: BTreeSet<_> = saved.iter().map(|camera| camera.id).collect();
+            all.retain(|id, _| !saved_ids.contains(id));
+            let stored: Vec<_> = all.into_values().collect();
+            Camera::validate_all(&saved, &stored)?;
             write_cameras(conn, &saved).await?;
             saved
         });
@@ -159,19 +162,20 @@ fn normalized(cameras: &[Camera]) -> Result<Vec<Camera>> {
     let mut ids = BTreeSet::new();
     cameras
         .iter()
-        .map(|camera| {
+        .enumerate()
+        .map(|(index, camera)| {
             if !ids.insert(camera.id) {
-                return Err(LibraryError::InvalidInput(format!(
-                    "camera {} is listed twice",
-                    camera.id
-                )));
+                return Err(LibraryError::invalid_field(
+                    &format!("{index}.id"),
+                    format!("camera {} is listed twice", camera.id),
+                ));
             }
             let normalized = Camera {
                 model: camera.model.trim().to_owned(),
                 alias: camera.alias.as_deref().map(|alias| alias.trim().to_owned()),
                 ..camera.clone()
             };
-            normalized.validate()?;
+            normalized.validate().map_err(|error| error.within_field(&index.to_string()))?;
             Ok(normalized)
         })
         .collect()

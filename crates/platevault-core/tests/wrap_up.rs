@@ -17,8 +17,10 @@ mod cleanup_support;
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 use apply_support::{corrected, world, World, HA, OIII, OIII_FLATS, PROJECT, SEP24, SEP28};
 use cleanup_support::ScopedTrash;
@@ -72,6 +74,23 @@ impl ArchiveControl for StopAfter {
         let left = self.0.load(Ordering::SeqCst);
         self.0.store(left.saturating_sub(1), Ordering::SeqCst);
         left == 0
+    }
+}
+
+/// Pause an active archive at its next durable-step boundary so status can be read concurrently.
+struct GatedArchive {
+    entered: mpsc::Sender<()>,
+    resume: Mutex<mpsc::Receiver<()>>,
+    pause: AtomicBool,
+}
+
+impl ArchiveControl for GatedArchive {
+    fn interrupted(&self) -> bool {
+        if self.pause.swap(false, Ordering::SeqCst) {
+            self.entered.send(()).unwrap();
+            self.resume.lock().unwrap().recv().unwrap();
+        }
+        false
     }
 }
 
@@ -296,14 +315,14 @@ async fn trash_moves_a_row_only_when_it_is_ticked() {
     assert!(assets.iter().all(|asset| asset.availability != Availability::Trashed));
 }
 
-/// A Project at the Trash step whose `Processing/WBPP/master/` holds a
-/// generated flat master the user adopted into the calibration library
-/// (`masters/masterFlat_Ha.fit`). Returns the source in `Processing/`.
+/// A Project whose `Processing/WBPP/master/` holds a generated flat master
+/// the user adopted into the calibration library (`masters/masterFlat_Ha.fit`).
+/// Returns the source in `Processing/` and its offer, read adopted.
 /// Unix only, as are the tests that use it: master adoption refuses on any
 /// other platform (`contained_write::require_supported`), since only Unix
 /// syncs the folder after a no-replace install.
 #[cfg(unix)]
-async fn adopted_master_at_trash() -> (World, std::path::PathBuf) {
+async fn adopted_master() -> (World, std::path::PathBuf, ProcessingMasterOffer) {
     let world = world(ViewMode::Symlinks).await;
     world.apply().await;
     let processing_root = world.folder().join("Processing");
@@ -383,7 +402,15 @@ async fn adopted_master_at_trash() -> (World, std::path::PathBuf) {
     let adopted = world.library.calibration_adopt(adoption.id, adoption.revision).await.unwrap();
     assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
     assert_eq!(offer.sha256, digest);
+    let offer = world.catalog().processing_master_offer(offer.id).await.unwrap();
+    assert_eq!(offer.state, MasterOfferState::Adopted);
+    (world, source, offer)
+}
 
+/// [`adopted_master`] at the Trash step.
+#[cfg(unix)]
+async fn adopted_master_at_trash() -> (World, std::path::PathBuf) {
+    let (world, source, _) = Box::pin(adopted_master()).await;
     let cleanup = world.library.clean_up_review(world.project).await.unwrap();
     world
         .library
@@ -399,6 +426,22 @@ async fn adopted_master_at_trash() -> (World, std::path::PathBuf) {
         .await
         .unwrap();
     (world, source)
+}
+
+/// CAL-FR-06: the Output step's Hide and Restore are for a generated offer
+/// only; an adopted master's offer is neither hidden nor restored, and stays
+/// adopted.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_adopted_master_offer_is_neither_hidden_nor_restored() {
+    let (world, _, offer) = Box::pin(adopted_master()).await;
+
+    let hidden = world.library.dismiss_processing_master(offer.id, &offer.sha256).await;
+    assert_eq!(hidden.unwrap_err().code(), LibraryErrorCode::InvalidInput);
+    let restored = world.library.restore_processing_master(offer.id, &offer.sha256).await;
+    assert_eq!(restored.unwrap_err().code(), LibraryErrorCode::InvalidInput);
+    let offer = world.catalog().processing_master_offer(offer.id).await.unwrap();
+    assert_eq!(offer.state, MasterOfferState::Adopted);
 }
 
 /// The kept library copy of [`adopted_master_at_trash`].
@@ -596,6 +639,12 @@ async fn a_stopped_close_resumes_to_archived_with_its_kept_view_repointed() {
     let report = world.library.close_project(&request, trash.dyn_trash(), &stop).await.unwrap();
     assert_eq!(report.lifecycle, ProjectLifecycle::Closing, "{report:#?}");
     assert!(!report.archive.as_ref().unwrap().settled);
+    let query = ProjectQuery { include_closed: true, ..ProjectQuery::default() };
+    let id = world.project;
+    let row = move |rows: Vec<ProjectRow>| rows.into_iter().find(|row| row.project.id == id);
+    let closing = row(world.library.project_rows(&query).await.unwrap()).unwrap();
+    assert_eq!(closing.project.lifecycle, ProjectLifecycle::Closing);
+    assert_eq!(closing.work, None);
     let status = world.library.wrap_up_status(world.project).await.unwrap();
     assert_eq!(
         status.blocker,
@@ -603,6 +652,8 @@ async fn a_stopped_close_resumes_to_archived_with_its_kept_view_repointed() {
     );
 
     world.reopen().await;
+    let stopped = world.library.project_close_status(world.project).await.unwrap().unwrap();
+    assert_eq!(stopped, ProjectCloseStatus::Stopped { progress: report.archive.clone().unwrap() });
     let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
     assert_eq!(settled.len(), 1);
     let progress = &settled[0];
@@ -611,6 +662,9 @@ async fn a_stopped_close_resumes_to_archived_with_its_kept_view_repointed() {
     assert_eq!(progress.repointed_links.len(), 4);
     let status = world.library.wrap_up_status(world.project).await.unwrap();
     assert_eq!(status.lifecycle, ProjectLifecycle::Archived);
+    let archived = row(world.library.project_rows(&query).await.unwrap()).unwrap();
+    assert_eq!(archived.project.lifecycle, ProjectLifecycle::Archived);
+    assert_eq!(archived.work, None);
     let steps: Vec<_> = status.records.iter().map(|record| (record.step, record.outcome)).collect();
     assert_eq!(steps[2], (WrapUpStep::Archive, WrapUpOutcome::Finished));
 
@@ -812,6 +866,57 @@ fn links_read_originals(world: &World, review: &ArchiveReview) {
         let path = link.link.to_path_buf().unwrap();
         assert!(reads_below(&path, &captures), "{} reads outside captures", path.display());
     }
+}
+
+/// A Close/archive's read state is durable and includes its per-file report.
+#[tokio::test]
+async fn close_status_reads_durable_archive_progress_before_and_after_restart() {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let request = close_all(&world, &archive, &review).await;
+
+    let (entered, wait_for_release) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let gated = Arc::new(GatedArchive {
+        entered,
+        resume: Mutex::new(resume),
+        pause: AtomicBool::new(true),
+    });
+    let library = Arc::clone(&world.library);
+    let worker_trash = trash.clone();
+    let worker_control = gated.clone();
+    drop(gated);
+    let close = thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(
+            library.close_project(&request, worker_trash.dyn_trash(), worker_control.as_ref()),
+        )
+    });
+    wait_for_release.recv().expect("archive reached its first durable step");
+
+    let running = world.library.project_close_status(world.project).await.unwrap().unwrap();
+    let ProjectCloseStatus::Running { progress } = running else { panic!("{running:#?}") };
+    assert!(!progress.settled);
+    assert_eq!(progress.moves.len(), 4);
+    assert!(progress.moves.iter().all(|step| step.outcome.is_none()));
+
+    release.send(()).unwrap();
+    let report = close.join().unwrap().unwrap();
+    assert_eq!(report.lifecycle, ProjectLifecycle::Archived);
+    let settled = world.library.project_close_status(world.project).await.unwrap().unwrap();
+    let ProjectCloseStatus::Settled { report } = settled else { panic!("{settled:#?}") };
+    assert!(report.settled);
+    assert_eq!(report.moves.len(), 4);
+    assert!(report.moves.iter().all(|step| step.outcome == Some(ArchiveMoveOutcome::Archived)));
+
+    // Reopening the Library must recover this report from the catalog/journal,
+    // rather than the process-local archive run registry.
+    world.reopen().await;
+    let reopened = world.library.project_close_status(world.project).await.unwrap().unwrap();
+    assert_eq!(reopened, ProjectCloseStatus::Settled { report });
 }
 
 /// Whether the link at `path` reads an entry below `root`, compared in the

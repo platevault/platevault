@@ -21,6 +21,7 @@ import { OperationCatalogue } from "./operation"
 import { PageCatalogue } from "./page"
 import { PaletteCatalogue } from "./palette"
 import { PickersCatalogue } from "./pickers"
+import { PlanningFieldsCatalogue } from "./planning-fields"
 import { PreviewsCatalogue } from "./previews"
 import { PrimitivesCatalogue } from "./primitives"
 import { ShellPartsCatalogue } from "./shell-parts"
@@ -62,8 +63,9 @@ export const CATALOGUE: CatalogueEntry[] = [
     components: ["Plate", "Histogram", "MoonLine", "DarkLine", "AltitudeSpark", "NightCalendar", "MoonPhase", "MosaicField", "SiteMap", "CornerGrid", "FrameThumbnails", "SessionPlots", "StarCutouts"],
     Entry: DomainCatalogue,
   },
-  { id: "f4", components: ["CalibrationDiagram", "CalibrationChoices", "CalibrationChoiceBadge", "ViewFolderTree", "PlaceLink", "DuplicatesBadge", "ReadinessBadge"], Entry: F4Catalogue },
+  { id: "f4", components: ["CalibrationDiagram", "CalibrationChoices", "CalibrationChoiceBadge", "ViewFolderTree", "PlaceLink", "DuplicatesBadge", "ReadinessBadge", "MasterAgeBadge", "LocationFreeSpace", "NoSavedRigs"], Entry: F4Catalogue },
   { id: "goal-fields", components: ["GoalKindsFields", "GoalValuesEditor"], Entry: GoalFieldsCatalogue },
+  { id: "planning-fields", components: ["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog"], Entry: PlanningFieldsCatalogue },
   { id: "step-flow", components: ["StepStrip", "StepFooter", "CurrentLink"], Entry: StepFlowCatalogue },
   {
     id: "data-table",

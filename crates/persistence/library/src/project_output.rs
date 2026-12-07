@@ -168,11 +168,13 @@ impl Catalog {
         Ok(OutputBasis { project_id, lifecycle, name, parent, copies, copying, panels, recorded })
     }
 
-    /// The Project's Output step: every file recorded in its `Output/`, by
-    /// path. Read-only.
+    /// The Project's Output step as last recorded, by path. Reads only the catalog;
+    /// no filesystem access occurs. Closed and Archived Projects retain their
+    /// recorded Output and are readable.
     ///
     /// # Errors
-    /// `NotFound` for an unknown Project.
+    /// `NotFound` for an unknown Project; `PersistenceFailure` for a corrupt
+    /// record.
     pub async fn project_outputs(&self, project_id: Uuid) -> Result<Vec<OutputObservation>> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
@@ -456,7 +458,7 @@ async fn lifecycle(conn: &mut SqliteConnection, project_id: Uuid) -> Result<Proj
     from_text(&lifecycle.ok_or_else(|| LibraryError::NotFound(format!("project {project_id}")))?)
 }
 
-async fn require_open(conn: &mut SqliteConnection, project_id: Uuid) -> Result<()> {
+pub async fn require_open(conn: &mut SqliteConnection, project_id: Uuid) -> Result<()> {
     let lifecycle = lifecycle(conn, project_id).await?;
     if lifecycle.is_open() {
         Ok(())

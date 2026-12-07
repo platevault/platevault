@@ -1,7 +1,8 @@
 {
   "database": "dolt",
   "backend": "dolt",
-  "dolt_mode": "embedded",
+  "dolt_mode": "server",
   "dolt_database": "astro_plan",
-  "project_id": "fe0d53fc-d1bb-4f39-b270-f0911d33a502"
+  "project_id": "fe0d53fc-d1bb-4f39-b270-f0911d33a502",
+  "dolt_server_host": "10.15.104.57"
 }

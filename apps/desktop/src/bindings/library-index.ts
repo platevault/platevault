@@ -13,7 +13,8 @@ export const commands = {
 	 */
 	libraryRegisterLocation: (path: NativePathWire, displayName: string, role: LocationRole) => typedError<Location, ErrorResponse>(__TAURI_INVOKE("library_register_location", { path, displayName, role })),
 	/**
-	 *  Registered locations with availability, last observation and access failure.
+	 *  Registered locations with availability, last observation, access failure
+	 *  and, while online, the free space and low-space flag of their volume.
 	 * 
 	 *  # Errors
 	 *  `PersistenceFailure` when the catalog cannot be read.
@@ -159,6 +160,23 @@ export const commands = {
 	 */
 	librarySaveEquipment: (equipment: EquipmentInput, expectedRevision: number | null) => typedError<Equipment, ErrorResponse>(__TAURI_INVOKE("library_save_equipment", { equipment, expectedRevision })),
 	/**
+	 *  Every saved rig, by name: the rig pickers' list (id, name and the
+	 *  revision a later save or delete expects).
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListEquipment: () => typedError<Equipment[], ErrorResponse>(__TAURI_INVOKE("library_list_equipment")),
+	/**
+	 *  Delete a rig nothing refers to, with its filter list; nothing cascades.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` while a session, Project or rig version uses the rig, and
+	 *  then nothing changes; `Conflict` for a stale revision; `NotFound` for
+	 *  unknown equipment.
+	 */
+	libraryDeleteEquipment: (equipmentId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_delete_equipment", { equipmentId, expectedRevision })),
+	/**
 	 *  Explicitly confirm saved equipment for sessions; source evidence stays inspectable.
 	 * 
 	 *  # Errors
@@ -248,6 +266,20 @@ export const commands = {
 	 */
 	libraryNewCaptures: () => __TAURI_INVOKE<NewCaptures>("library_new_captures"),
 	/**
+	 *  The native data directory holding `catalog.sqlite` and its SQLite journals.
+	 * 
+	 *  # Errors
+	 *  This read has no runtime failure after the library shell starts.
+	 */
+	libraryDataLocation: () => typedError<NativePathWire, ErrorResponse>(__TAURI_INVOKE("library_data_location")),
+	/**
+	 *  Open Windows' Developer Mode settings page from Setup (J18 S1).
+	 * 
+	 *  # Errors
+	 *  `SourceUnavailable` if the platform is not Windows or the opener refuses.
+	 */
+	libraryOpenDeveloperSettings: () => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_open_developer_settings")),
+	/**
 	 *  The "Needs a Target", "Not in any Project" and "Needs calibration" list
 	 *  lengths, which Home's top line reports. Read-only.
 	 * 
@@ -308,6 +340,13 @@ export const commands = {
 	 */
 	projectCreate: (name: string, notes: string | null, subjects: SubjectInput[], rigIds: string[], goals: GoalInput[]) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_create", { name, notes, subjects, rigIds, goals })),
 	/**
+	 *  Read a Project, including its subjects, rigs, goals and current lifecycle.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; catalog errors.
+	 */
+	projectGet: (projectId: string) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_get", { projectId })),
+	/**
 	 *  Replace the Project's name and notes.
 	 * 
 	 *  # Errors
@@ -365,6 +404,17 @@ export const commands = {
 	 *  `PersistenceFailure` when the catalog cannot be read.
 	 */
 	projectList: (targetId: string | null, includeClosed: boolean | null, offset: number, limit: number) => typedError<ProjectSummary[], ErrorResponse>(__TAURI_INVOKE("project_list", { targetId, includeClosed, offset, limit })),
+	/**
+	 *  The Projects list's rows (PRJ-FR-32): [`project_list`]'s Projects, each
+	 *  open one with its pending changes and its Next action (PRJ-FR-18), read
+	 *  as Home reads them. Only the Projects list reads it; a surface that needs
+	 *  the Projects alone reads [`project_list`].
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an unbundled zone or a night outside the supported
+	 *  calendar; `PersistenceFailure` when the catalog cannot be read.
+	 */
+	projectRows: (targetId: string | null, includeClosed: boolean | null, offset: number, limit: number) => typedError<ProjectRow[], ErrorResponse>(__TAURI_INVOKE("project_rows", { targetId, includeClosed, offset, limit })),
 	/**
 	 *  The Project's candidates, derived now: every current session whose
 	 *  confirmed Target is a subject's and whose confirmed rig is a Project rig,
@@ -521,9 +571,11 @@ export const commands = {
 	 */
 	projectApplyPreview: (projectId: string) => typedError<ApplyPreview_Serialize, ErrorResponse>(__TAURI_INVOKE("project_apply_preview", { projectId })),
 	/**
-	 *  Apply the reviewed sheet: the request echoes the sheet's Project revision
-	 *  and basis digest, and names the foreign files that move into the new View.
-	 *  A build that fails or is canceled reports that outcome in the report.
+	 *  Start the reviewed sheet's Apply: the request echoes the sheet's Project
+	 *  revision and basis digest, and names the foreign files that move into the
+	 *  new View. Returns as soon as it reserved the Project, Running with its
+	 *  operation id; `project_apply_status` reads how it goes on and ends, a
+	 *  build that fails or is canceled settling with that outcome.
 	 * 
 	 *  # Errors
 	 *  `Conflict` when the Project or the Library moved since the sheet;
@@ -531,19 +583,30 @@ export const commands = {
 	 *  `SymlinksUnavailable` when Windows Developer Mode is off and
 	 *  `LinksUnsupported` when the processing location holds no links, for a
 	 *  Symlinks View;
-	 *  `InvalidInput` naming every other blocker; `IdentityConflict` when both the
-	 *  install and restoring the old View failed; catalog errors.
+	 *  `InvalidInput` naming every other blocker; catalog errors.
 	 */
-	projectApply: (request: ApplyRequest) => typedError<ApplyReport_Serialize, ErrorResponse>(__TAURI_INVOKE("project_apply", { request })),
+	projectApply: (request: ApplyRequest) => typedError<ApplyStatus_Serialize, ErrorResponse>(__TAURI_INVOKE("project_apply", { request })),
 	/**
-	 *  Cancel the running Apply `operation_id`: it stops where it is safe and
-	 *  keeps the old View, or, once the new View is being installed, finishes.
-	 *  `project_apply` reports how it ended.
+	 *  The durable state of Apply `operation_id`: Running in this shell, with
+	 *  where its journal stands, which folder a tool holds and since when, and
+	 *  whether Cancel asked it to stop; Stopped when nothing runs it (the next
+	 *  start settles it), with the error its run broke off with in this shell;
+	 *  Settled with its report.
 	 * 
 	 *  # Errors
-	 *  `NotFound` when no Apply with that operation runs in this shell.
+	 *  `NotFound` for an unknown Apply; catalog errors.
 	 */
-	projectApplyCancel: (operationId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("project_apply_cancel", { operationId })),
+	projectApplyStatus: (operationId: string) => typedError<ApplyStatus_Serialize, ErrorResponse>(__TAURI_INVOKE("project_apply_status", { operationId })),
+	/**
+	 *  Ask the running Apply `operation_id` to stop where it is safe: it keeps
+	 *  the old View, or, once the new View is being installed, finishes. Returns
+	 *  its status, never an outcome of its own: Running with Cancel requested
+	 *  until it stopped, then Settled with the report that says how it ended.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Apply; catalog errors.
+	 */
+	projectApplyCancel: (operationId: string) => typedError<ApplyStatus_Serialize, ErrorResponse>(__TAURI_INVOKE("project_apply_cancel", { operationId })),
 	/**
 	 *  Whether `folder` can hold the symlinks of a Symlinks View (PREP-FR-15):
 	 *  on Windows whether Developer Mode is on, elsewhere whether its
@@ -569,6 +632,15 @@ export const commands = {
 	 */
 	projectCopyToOutput: (projectId: string, source: NativePathWire, name: NativePathWire) => typedError<OutputObservation_Serialize, ErrorResponse>(__TAURI_INVOKE("project_copy_to_output", { projectId, source, name })),
 	/**
+	 *  Read the Project's Output as last recorded by the watcher. This catalog read
+	 *  does not access the filesystem; Rescan remains explicit via
+	 *  [`project_output_rescan`].
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; catalog errors.
+	 */
+	projectOutputList: (projectId: string) => typedError<OutputObservation_Serialize[], ErrorResponse>(__TAURI_INVOKE("project_output_list", { projectId })),
+	/**
 	 *  Rescan, in the Output step's More menu: walk the Project's `Output/` now
 	 *  and return its Output step as recorded, a file saved since included.
 	 * 
@@ -579,6 +651,29 @@ export const commands = {
 	 */
 	projectOutputRescan: (projectId: string) => typedError<OutputObservation_Serialize[], ErrorResponse>(__TAURI_INVOKE("project_output_rescan", { projectId })),
 	/**
+	 *  Hide, on a generated calibration master offer in the Output step
+	 *  (RES-FR-11, CAL-FR-06): decline the offer of the bytes with
+	 *  `expected_sha256`, the digest the step showed. The master stays a candidate
+	 *  in Calibration and its source file is untouched.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown offer; `InvalidInput` for a Project that is not
+	 *  open, has no processing location, a digest the offer does not have or an
+	 *  adopted master.
+	 */
+	projectDismissProcessingMaster: (offerId: string, expectedSha256: string) => typedError<ProcessingMasterOffer, ErrorResponse>(__TAURI_INVOKE("project_dismiss_processing_master", { offerId, expectedSha256 })),
+	/**
+	 *  Restore, on a hidden generated master offer: offer it again while its
+	 *  source in `Processing/` still holds the bytes with `expected_sha256`.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown offer; `InvalidInput` for a Project that is not
+	 *  open, has no processing location, a digest the offer does not have, a source
+	 *  that changed or is gone, an offer that is not hidden or an adopted master;
+	 *  access errors reading the source.
+	 */
+	projectRestoreProcessingMaster: (offerId: string, expectedSha256: string) => typedError<ProcessingMasterOffer, ErrorResponse>(__TAURI_INVOKE("project_restore_processing_master", { offerId, expectedSha256 })),
+	/**
 	 *  Where the Project's Wrap up stands: its recorded steps, the current one,
 	 *  and why it doesn't open (pending changes, a running operation or a locked
 	 *  Project). Read-only.
@@ -587,6 +682,19 @@ export const commands = {
 	 *  `NotFound` for an unknown Project; catalog errors.
 	 */
 	projectWrapUpStatus: (projectId: string) => typedError<WrapUpStatus, ErrorResponse>(__TAURI_INVOKE("project_wrap_up_status", { projectId })),
+	/**
+	 *  The durable status and report of a Project's Close/archive, including after a remount or restart.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; catalog or journal errors.
+	 */
+	projectCloseStatus: (projectId: string) => typedError<
+/**  The Project's archive operation is active; `progress` is its durable journal view. */
+{ state: "running"; progress: ArchiveProgress } | 
+/**  The operation was stopped before it settled; recovery resumes from `progress`. */
+{ state: "stopped"; progress: ArchiveProgress } | 
+/**  The archive settled, with one outcome per reviewed file. */
+{ state: "settled"; report: ArchiveProgress } | null, ErrorResponse>(__TAURI_INVOKE("project_close_status", { projectId })),
 	/**
 	 *  Close project…, Archive's Proceed: with no session selected the Project
 	 *  closes with no archive. Returns the lifecycle it reached, its Closed
@@ -1200,6 +1308,23 @@ export const commands = {
 	 */
 	importStatus: (id: string) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_status", { id })),
 	/**
+	 *  Every started import in `states`, most recently updated first, with its
+	 *  durable state and summary.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` for an unreadable catalog.
+	 */
+	importList: (states: ImportListState[]) => typedError<ImportListEntry[], ErrorResponse>(__TAURI_INVOKE("import_list", { states })),
+	/**
+	 *  Dismiss a settled import that failed or only partly completed, so
+	 *  `import_list` no longer lists it (Home Pending ingestions).
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown import; `InvalidInput` for a preview, a running
+	 *  or interrupted import and one that settled cleanly.
+	 */
+	importDismiss: (id: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("import_dismiss", { id })),
+	/**
 	 *  Merge the sessions holding `seqs` (an item of each) into one before the
 	 *  import starts; only sessions that differ in framing alone merge.
 	 * 
@@ -1251,6 +1376,11 @@ export const commands = {
 	 */
 	importChooseTarget: (id: string, expectedRevision: number, seq: number, targetId: string | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_target", { id, expectedRevision, seq, targetId })),
 	/**
+	 *  The connected removable devices, by name. A device whose layout no rule
+	 *  recognised has no `layout`: a generic device.
+	 */
+	importDevicesList: () => __TAURI_INVOKE<RemovableDevice[]>("import_devices_list"),
+	/**
 	 *  A rig with its filter list, the bands it captures and its field of view.
 	 * 
 	 *  # Errors
@@ -1274,6 +1404,38 @@ export const commands = {
 	 *  `NotFound` for an unknown `equipment_id`.
 	 */
 	rigUnknownFilters: (equipmentId: string | null) => typedError<RigFilterValues[], ErrorResponse>(__TAURI_INVOKE("rig_unknown_filters", { equipmentId })),
+	/**
+	 *  Every saved rig as [`rig_filters_get`] reads one, by name.
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListRigFilters: () => typedError<Rig[], ErrorResponse>(__TAURI_INVOKE("library_list_rig_filters")),
+	/**
+	 *  Every camera of the rigs, by model and then alias.
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListCameras: () => typedError<Camera[], ErrorResponse>(__TAURI_INVOKE("library_list_cameras")),
+	/**
+	 *  Create a camera or edit it at its expected revision, leaving every rig version and calibration link unchanged.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for invalid camera fields, an alias/model collision or an edit without an id;
+	 *  `Conflict` for a stale revision or a new id already in use;
+	 *  `NotFound` for an edit of an unknown camera.
+	 */
+	librarySaveCamera: (input: CameraSaveInput, expectedRevision: number | null) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision })),
+	/**
+	 *  Delete a camera nothing refers to; nothing cascades.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` while a rig version, a session's camera link, an adopted
+	 *  master or a Project group uses the camera, and then nothing changes;
+	 *  `Conflict` for a stale revision; `NotFound` for an unknown camera.
+	 */
+	libraryDeleteCamera: (cameraId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_delete_camera", { cameraId, expectedRevision })),
 	/**
 	 *  Every saved site with its revision, the default site or null, and the
 	 *  settings revision.
@@ -1299,6 +1461,40 @@ export const commands = {
 	 *  `Conflict` for a stale settings revision; `NotFound` for an unknown site.
 	 */
 	planningSetDefaultSite: (siteId: string | null, expectedRevision: number) => typedError<DefaultSiteSaved, ErrorResponse>(__TAURI_INVOKE("planning_set_default_site", { siteId, expectedRevision })),
+	/**
+	 *  Home's stored criteria at their revision: none at revision 0 until the
+	 *  user sets them, because no criterion has a default.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog or the recorded criteria can't be
+	 *  read.
+	 */
+	planningHomeCriteria: () => typedError<HomeCriteria, ErrorResponse>(__TAURI_INVOKE("planning_home_criteria")),
+	/**
+	 *  Save Home's criteria over `expected_revision` (0 when never saved).
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` naming an invalid criterion and `Conflict` for a stale
+	 *  revision; nothing is stored on either.
+	 */
+	planningSaveHomeCriteria: (criteria: PlanCriteria, expectedRevision: number) => typedError<HomeCriteria, ErrorResponse>(__TAURI_INVOKE("planning_save_home_criteria", { criteria, expectedRevision })),
+	/**
+	 *  The default reminder lead time a new reminder starts from, at its
+	 *  revision: 12 hours at revision 0 until the user changes it.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog can't be read.
+	 */
+	planningReminderLeadTime: () => typedError<ReminderLeadTime, ErrorResponse>(__TAURI_INVOKE("planning_reminder_lead_time")),
+	/**
+	 *  Save the default reminder lead time, in minutes, over `expected_revision`
+	 *  (0 when never saved). Existing reminders keep their own lead times.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` naming `leadMinutes` for 30 minutes or less, or more than
+	 *  7 days, and `Conflict` for a stale revision; nothing is stored on either.
+	 */
+	planningSaveReminderLeadTime: (leadMinutes: number, expectedRevision: number) => typedError<ReminderLeadTime, ErrorResponse>(__TAURI_INVOKE("planning_save_reminder_lead_time", { leadMinutes, expectedRevision })),
 	/**
 	 *  The window set with its basis and one entry per night. Read-only: writes
 	 *  nothing and starts nothing.
@@ -1377,16 +1573,31 @@ export const commands = {
 	 */
 	planningExportCalendar: (selection: ExportSelection_Deserialize, snapshotDigest: string) => typedError<CalendarExportOutcome, ErrorResponse>(__TAURI_INVOKE("planning_export_calendar", { selection, snapshotDigest })),
 	/**
-	 *  Home's Tonight at the default site: the best window tonight of each Target
-	 *  in My targets that has one, the Moon and the darkness window, each naming
-	 *  the site and time zone. Without a default site it lists no windows and
-	 *  names the reason. Read-only.
+	 *  Home's Tonight at the default site under Home's stored criteria: every
+	 *  unfinished goal of an open Project graded for tonight under its band's
+	 *  Moon-avoidance curve, best first, with when they are next suited; the
+	 *  best window tonight of each Target in My targets that has one; the Moon
+	 *  and the darkness window, each naming the site and time zone. Without a
+	 *  default site or Home's criteria it computes nothing and names the reason
+	 *  (`no_site`, `no_criteria`). Read-only.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for invalid criteria or a night outside the supported
-	 *  calendar.
+	 *  `InvalidInput` for a night outside the supported calendar;
+	 *  `PersistenceFailure` when Home's recorded criteria cannot be read.
 	 */
 	planningTonight: (query: TonightQuery_Deserialize) => typedError<Tonight_Serialize, ErrorResponse>(__TAURI_INVOKE("planning_tonight", { query })),
+	/**
+	 *  Home's calendar: `query.nights` nights from `query.firstNight` at the
+	 *  default site under Home's stored criteria, each with the Moon, its
+	 *  darkness and dark seconds, the unfinished goals it suits and the goals
+	 *  the Moon rules out. Without a default site or Home's criteria it lists
+	 *  no night and names the reason. Read-only.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for `nights` outside 1 to 366 or a night outside the
+	 *  supported calendar.
+	 */
+	planningCalendar: (query: CalendarQuery_Deserialize) => typedError<PlanningCalendar_Serialize, ErrorResponse>(__TAURI_INVOKE("planning_calendar", { query })),
 	/**
 	 *  A Project page's planning: the windows of its own subjects at the planning
 	 *  site, each subject's and mosaic panel's goal gaps, and the "Open in
@@ -1406,6 +1617,43 @@ export const commands = {
 	 *  its reads.
 	 */
 	planningTargetGaps: (targetId: string) => typedError<ProjectGaps[], ErrorResponse>(__TAURI_INVOKE("planning_target_gaps", { targetId })),
+	/**
+	 *  One saved Target's row (PLAN-TGT-FR-14) under a list's planning context:
+	 *  `context`'s site, night and rig selection, so the Target page shows what
+	 *  its list row shows; null is the list's default context. The context's
+	 *  filters and page do not apply. Read-only.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unsaved Target or an unknown context site, rig or
+	 *  Project naming that missing entity; `PersistenceFailure` when a required
+	 *  catalog read fails.
+	 */
+	targetsGet: (targetId: string, context: {
+	show?: TargetsShow,
+	catalogues?: Catalogue[],
+	preset?: BuiltinPreset | null,
+	siteId?: string | null,
+	night?: string | null,
+	sort?: TargetsSort | null,
+	offset?: number,
+	/**  Rows after `offset`; absent lists every remaining row. */
+	limit?: number | null,
+	/**  The rigs Fit and the Filters strip are for (absent: no rig). */
+	rigs?: RigSelection,
+	/**  The Favourite filter, `?fav=` (PLAN-TGT-FR-17; absent: all). */
+	favourite?: boolean | null,
+	/**
+	 *  Suitable filters (PLAN-TGT-FR-15): a row qualifies when any chosen
+	 *  band is good or marginal for the night; without `sort` the list
+	 *  orders by the longest clear time among the chosen bands, descending.
+	 */
+	suitableBands?: Band[],
+	/**
+	 *  Only the subjects of this open Project, by their badge, in either
+	 *  Show mode (PLAN-FR-10).
+	 */
+	projectId?: string | null,
+} | null) => typedError<TargetDetail_Serialize, ErrorResponse>(__TAURI_INVOKE("targets_get", { targetId, context })),
 	/**
 	 *  One Targets list page: My targets or Browse catalogues with tonight's
 	 *  planning columns, the Moon once for the toolbar, sorted with unknown
@@ -1429,12 +1677,15 @@ export const commands = {
 	 */
 	targetsSearch: (text: string) => typedError<TargetsSearchResults, ErrorResponse>(__TAURI_INVOKE("targets_search", { text })),
 	/**
-	 *  Add to targets: save the Target when it is not saved yet and mark it ★.
+	 *  The action for clicking a search result. Existing My targets open unchanged;
+	 *  other results are added as favourites. The search remains a separate,
+	 *  read-only operation.
 	 * 
 	 *  # Errors
-	 *  `NotFound` for an unknown Target; provider errors for a SIMBAD result.
+	 *  `NotFound` when the candidate no longer resolves; provider or persistence
+	 *  errors when the target cannot be added.
 	 */
-	targetsAdd: (target: AddTarget) => typedError<TargetRecord, ErrorResponse>(__TAURI_INVOKE("targets_add", { target })),
+	targetsSearchResultAction: (result: TargetsSearchResult) => typedError<TargetsSearchAction, ErrorResponse>(__TAURI_INVOKE("targets_search_result_action", { result })),
 	/**
 	 *  Add or remove a saved Target's ★; returns the new state.
 	 * 
@@ -1444,7 +1695,7 @@ export const commands = {
 	targetsSetFavourite: (targetId: string, favourite: boolean) => typedError<boolean, ErrorResponse>(__TAURI_INVOKE("targets_set_favourite", { targetId, favourite })),
 	/**
 	 *  The built-in presets offered for the rig selector's rigs (absent: no
-	 *  rig), with their definitions, then the saved presets. Mosaic candidates
+	 *  rig), by id with no English, then the saved presets. Mosaic candidates
 	 *  and Fits nicely need a rig; the narrowband presets are hidden when the
 	 *  selected rigs pass no Ha, SII or OIII.
 	 * 
@@ -1480,12 +1731,12 @@ export const commands = {
 	/**
 	 *  Home: the top line "N sessions need a Target · M not in any Project",
 	 *  then Actions, the open Projects with goals, pending changes and one Next
-	 *  action, New sessions, Tonight for `tonight`, Target status and Running
-	 *  work.
+	 *  action, New sessions, Tonight for `tonight` under Home's stored criteria,
+	 *  Target status and Running work.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for invalid Tonight criteria; `PersistenceFailure` when the
-	 *  catalog cannot be read.
+	 *  `InvalidInput` for a night outside the supported calendar;
+	 *  `PersistenceFailure` when the catalog cannot be read.
 	 */
 	homeDashboard: (tonight: TonightQuery_Deserialize) => typedError<HomeDashboard_Serialize, ErrorResponse>(__TAURI_INVOKE("home_dashboard", { tonight })),
 	/**
@@ -1536,6 +1787,24 @@ export const commands = {
 	 */
 	libraryRestoreDefaultPreferences: () => typedError<PreferencesView, ErrorResponse>(__TAURI_INVOKE("library_restore_default_preferences")),
 	/**
+	 *  The workflow settings at their revision; the defaults at revision 0
+	 *  while none are saved.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog or its recorded settings can't be
+	 *  read.
+	 */
+	workflowSettingsGet: () => typedError<WorkflowSettingsRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("workflow_settings_get")),
+	/**
+	 *  Save the whole settings document over `expected_revision`.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an invalid setting, `Conflict` for a stale revision and
+	 *  a retryable `PersistenceFailure` when the save did not commit; nothing is
+	 *  stored on any of them.
+	 */
+	workflowSettingsSave: (settings: WorkflowSettings_Deserialize, expectedRevision: number) => typedError<WorkflowSettingsRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("workflow_settings_save", { settings, expectedRevision })),
+	/**
 	 *  Pick a folder.
 	 * 
 	 *  # Errors
@@ -1551,6 +1820,17 @@ export const commands = {
 	 *  answered something other than a local path.
 	 */
 	libraryPickFile: () => typedError<{ encoding: "unix-bytes"; payload: number[]; display: string } | { encoding: "windows-utf16"; payload: number[]; display: string } | null, ErrorResponse>(__TAURI_INVOKE("library_pick_file")),
+	/**
+	 *  Show `path` in the file manager with it selected (`target`) or, on Linux
+	 *  when that fails, its folder opened (`directory_only`). The same reveal as
+	 *  the legacy shell's; the library catalog keeps no legacy audit events.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for a missing path; `SourceUnavailable` when it cannot be read
+	 *  or the file manager could not show it; `InvalidInput` for a path that is
+	 *  not an absolute local path.
+	 */
+	libraryReveal: (path: NativePathWire) => typedError<RevealSelection, ErrorResponse>(__TAURI_INVOKE("library_reveal", { path })),
 	/**
 	 *  Relabel the menu bar and the tray in the UI's active locale.
 	 * 
@@ -1571,6 +1851,8 @@ export const commands = {
 /* Constants */
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 
+export const IMPORT_DEVICES_EVENT = "import_devices" as const;
+
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
 
 export const NATIVE_QUIT_CONFIRM_EVENT = "native_quit_confirm" as const;
@@ -1580,15 +1862,6 @@ export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
 
 /* Types */
-/**  The Target "Add to targets" writes into the library and My targets. */
-export type AddTarget = 
-/**  A saved library Target. */
-{ source: "saved"; id: string } | 
-/**  A bundled catalogue object. */
-{ source: "seed"; id: string } | 
-/**  A SIMBAD result, resolved again from its query. */
-{ source: "simbad"; query: string };
-
 /**  The session's rig that Add to Project adds because the Project lacks it. */
 export type AddedRig = {
 	id: string,
@@ -1921,6 +2194,16 @@ export type ApplyFailure = {
  */
 export type ApplyOutcome = "applied" | "failed" | "canceled";
 
+/**
+ *  The durable phases of one Apply, in order. Each is recorded before the
+ *  effect it names, so a restart restores the old View or installs the
+ *  verified new one, never a partial one. Phases may be skipped (the first
+ *  Apply moves no old View, a build with no held file waits for nothing).
+ */
+export type ApplyPhase = "reserved" | "sources_verified" | "building" | "build_verified" | 
+/**  Windows: a tool holds a file in View; Apply continues once released. */
+"waiting_for_release" | "old_moved" | "new_installed" | "manifest_committed" | "foreign_transferred" | "retiring_previous" | "settled";
+
 /**  The Apply sheet's backend part, read-only. */
 export type ApplyPreview = ApplyPreview_Serialize | ApplyPreview_Deserialize;
 
@@ -1982,6 +2265,16 @@ export type ApplyPreview_Serialize = {
 	/**  What `View (previous)/` still holds, with its review. */
 	leftovers: PreviousItem_Serialize[],
 	blockers: ApplyBlocker[],
+};
+
+/**  Where an unsettled Apply stands, as its journal records it. */
+export type ApplyProgress = {
+	operationId: string,
+	projectId: string,
+	phase: ApplyPhase,
+	/**  When the Apply reserved the Project (RFC 3339, UTC). */
+	startedAt: string,
+	waiting: ApplyWait | null,
 };
 
 /**
@@ -2092,6 +2385,52 @@ export type ApplyRequest = {
 };
 
 /**
+ *  The durable state of one Apply (PREP-FR-09): what `project_apply`
+ *  returns as it starts, its status read and what Cancel returns. Cancel
+ *  never reads as an outcome of its own: a canceled Apply reads `Settled`
+ *  with its report's `canceled` outcome once it stopped.
+ */
+export type ApplyStatus = ApplyStatus_Serialize | ApplyStatus_Deserialize;
+
+/**
+ *  The durable state of one Apply (PREP-FR-09): what `project_apply`
+ *  returns as it starts, its status read and what Cancel returns. Cancel
+ *  never reads as an outcome of its own: a canceled Apply reads `Settled`
+ *  with its report's `canceled` outcome once it stopped.
+ */
+export type ApplyStatus_Deserialize = 
+/**  This process runs it; `cancel_requested` once Cancel asked it to stop. */
+({ state: "running"; progress: ApplyProgress; cancelRequested: boolean }) & { error?: never; report?: never } | 
+/**
+ *  Unsettled with nothing running it, so the Project stays reserved
+ *  until the next start restores the old View or finishes it. `error`
+ *  is why its run broke off in this process; `None` when no run in this
+ *  process reported one, as when `PlateVault` closed during it.
+ */
+({ state: "stopped"; progress: ApplyProgress; error: ErrorResponse | null }) & { cancelRequested?: never; report?: never } | 
+/**  It ended, with the report it settled with. */
+({ state: "settled"; report: ApplyReport_Deserialize }) & { cancelRequested?: never; error?: never; progress?: never };
+
+/**
+ *  The durable state of one Apply (PREP-FR-09): what `project_apply`
+ *  returns as it starts, its status read and what Cancel returns. Cancel
+ *  never reads as an outcome of its own: a canceled Apply reads `Settled`
+ *  with its report's `canceled` outcome once it stopped.
+ */
+export type ApplyStatus_Serialize = 
+/**  This process runs it; `cancel_requested` once Cancel asked it to stop. */
+({ state: "running"; progress: ApplyProgress; cancelRequested: boolean }) & { error?: never; report?: never } | 
+/**
+ *  Unsettled with nothing running it, so the Project stays reserved
+ *  until the next start restores the old View or finishes it. `error`
+ *  is why its run broke off in this process; `None` when no run in this
+ *  process reported one, as when `PlateVault` closed during it.
+ */
+({ state: "stopped"; progress: ApplyProgress; error: ErrorResponse | null }) & { cancelRequested?: never; report?: never } | 
+/**  It ended, with the report it settled with. */
+({ state: "settled"; report: ApplyReport_Serialize }) & { cancelRequested?: never; error?: never; progress?: never };
+
+/**
  *  Why an Apply ended Failed or Canceled, with the old View in place. The
  *  catalogues word each code as `apply_stop_<code>`; a `count` is what the
  *  copy names. What the code doesn't say (paths, an OS error's text) goes
@@ -2148,10 +2487,22 @@ export type ApplyStop =
 { code: "not_installed" };
 
 /**
+ *  Apply's wait for a tool (PREP-FR-18): "Waiting for a tool to release a
+ *  file in View", with the folder a tool holds a file in and when the wait
+ *  began (RFC 3339, UTC). Recorded by the journal while it is
+ *  `BuildVerified`, and cleared in the write that moves it on.
+ */
+export type ApplyWait = {
+	held: NativePathWire,
+	since: string,
+};
+
+/**
  *  The `project_apply_waiting` event: Apply `operationId` of `projectId`
  *  waits for a tool that holds a file in `held`, its `View/` folder, or with
  *  `held` null no longer waits. It continues by itself once the file is
- *  released; `project_apply_cancel` keeps the old View.
+ *  released; `project_apply_cancel` keeps the old View. `project_apply_status`
+ *  reads the same wait durably, with when it began.
  */
 export type ApplyWaiting = {
 	operationId: string,
@@ -2342,10 +2693,25 @@ export type Availability = "available" | "offline" | "missing" | "unreadable" | 
 /**  A band a filter passes, in the order the Targets Filters strip lists them. */
 export type Band = "L" | "R" | "G" | "B" | "Ha" | "SII" | "OIII";
 
-/**  One band of the Filters strip: viable tonight, or limited by the Moon. */
+/**
+ *  How well a night suits a band under its Moon-avoidance curve
+ *  (PLAN-FR-02, PLAN-FR-11, PLAN-TGT-FR-06), by R10-MOON-MODEL.md §3: good
+ *  when the curve leaves a window whose longest keeps at least 75% of the
+ *  longest Moon-free window, marginal when it leaves a shorter one, poor
+ *  when it leaves none.
+ */
+export type BandGrade = "good" | "marginal" | "poor";
+
+/**
+ *  One band of the Filters strip graded for the night under its
+ *  Moon-avoidance curve (PLAN-TGT-FR-06), by the rule Home's Tonight grades
+ *  goals with: `clearMinutes` is the total of the Plan area windows the
+ *  curve leaves, zero for a poor band.
+ */
 export type BandState = {
 	band: Band,
-	viable: boolean,
+	grade: BandGrade,
+	clearMinutes: number,
 };
 
 /**
@@ -2478,11 +2844,12 @@ export type BuiltinPreset = "best_tonight_broadband" | "narrowband_moon_up" | "e
 /**  Offered only with a rig selected. */
 "fits_nicely";
 
-/**  A built-in preset with its name and definition. */
+/**
+ *  A built-in preset by its id; the frontend words its name and definition
+ *  from its message catalogue, so no English crosses IPC.
+ */
 export type BuiltinPresetInfo = {
 	preset: BuiltinPreset,
-	name: string,
-	definition: string,
 };
 
 /**
@@ -2514,6 +2881,72 @@ export type CalendarFile = {
 	byteCount: number,
 	sha256: string,
 	windowCount: number,
+};
+
+/**  One night of Home's calendar. */
+export type CalendarNight = CalendarNight_Serialize | CalendarNight_Deserialize;
+
+/**  One night of Home's calendar. */
+export type CalendarNight_Deserialize = {
+	/**  The site-local evening date. */
+	night: string,
+	moon: NightMoon_Deserialize,
+	/**  Absent on a night never dark at the criteria's level. */
+	darkness: DarknessWindow_Deserialize | null,
+	/**  Seconds of darkness at the criteria's level. */
+	darkSeconds: number,
+	/**  The unfinished goals the night suits (good or marginal), best first. */
+	suitedGoals: GoalGrade_Deserialize[],
+	/**
+	 *  The goals graded poor that the Moon-free criteria would leave a
+	 *  window: only the Moon rules them out.
+	 */
+	moonRuledOutGoals: GoalGrade_Deserialize[],
+};
+
+/**  One night of Home's calendar. */
+export type CalendarNight_Serialize = {
+	/**  The site-local evening date. */
+	night: string,
+	moon: NightMoon_Serialize,
+	/**  Absent on a night never dark at the criteria's level. */
+	darkness: DarknessWindow_Serialize | null,
+	/**  Seconds of darkness at the criteria's level. */
+	darkSeconds: number,
+	/**  The unfinished goals the night suits (good or marginal), best first. */
+	suitedGoals: GoalGrade_Serialize[],
+	/**
+	 *  The goals graded poor that the Moon-free criteria would leave a
+	 *  window: only the Moon rules them out.
+	 */
+	moonRuledOutGoals: GoalGrade_Serialize[],
+};
+
+/**
+ *  What Home asks the calendar for: the first night by its site-local
+ *  evening date and the number of nights, five weeks from the start of the
+ *  request's week on Home.
+ */
+export type CalendarQuery = CalendarQuery_Serialize | CalendarQuery_Deserialize;
+
+/**
+ *  What Home asks the calendar for: the first night by its site-local
+ *  evening date and the number of nights, five weeks from the start of the
+ *  request's week on Home.
+ */
+export type CalendarQuery_Deserialize = {
+	firstNight: string,
+	nights: number,
+};
+
+/**
+ *  What Home asks the calendar for: the first night by its site-local
+ *  evening date and the number of nights, five weeks from the start of the
+ *  request's week on Home.
+ */
+export type CalendarQuery_Serialize = {
+	firstNight: string,
+	nights: number,
 };
 
 /**
@@ -2605,6 +3038,10 @@ export type CalibrationInputSummary_Deserialize = {
 	locationIds: string[],
 	/**  Every copy of the included members. */
 	memberAssets: string[],
+	/**  Whole-day age; populated only for dark/bias masters and candidates with capture dates. */
+	ageDays: number | null,
+	/**  Whether this dark/bias master or candidate exceeds the configured CAL-FR-15 threshold. */
+	old: boolean,
 };
 
 /**  One listed input: a raw set, an adopted master or a detected candidate. */
@@ -2627,6 +3064,10 @@ export type CalibrationInputSummary_Serialize = {
 	locationIds: string[],
 	/**  Every copy of the included members. */
 	memberAssets: string[],
+	/**  Whole-day age; populated only for dark/bias masters and candidates with capture dates. */
+	ageDays: number | null,
+	/**  Whether this dark/bias master or candidate exceeds the configured CAL-FR-15 threshold. */
+	old: boolean,
 };
 
 /**
@@ -2638,6 +3079,44 @@ export type CalibrationNeed =
 { need: "unsettled"; kind: InputKind } | 
 /**  The pin stays, but its file changed or went missing. */
 { need: "pin_drift"; kind: InputKind; health: PinHealth };
+
+/**  The Settings › Calibration values that are not matching thresholds. */
+export type CalibrationSettings = {
+	/**
+	 *  Keep a raw calibration set where it is once its master registers;
+	 *  off, the default, moves the raws to the OS Trash (J36 P1/S8, P-CAL3).
+	 */
+	keepRawFrames: boolean,
+	/**
+	 *  A dark or bias master whose newest version is older than this many
+	 *  days carries the "Old · {n} d" badge; flats are exempt (CAL-FR-15,
+	 *  D-W103). It decides only the badge, not the matching window of
+	 *  [`DarkBiasRules`].
+	 */
+	oldMasterAfterDays: number,
+};
+
+/**  One physical camera body. */
+export type Camera = {
+	id: string,
+	model: string,
+	/**  The user's unique label; required once two cameras share a model. */
+	alias: string | null,
+	/**  "Don't use darks": its sessions start settled as No darks. */
+	noDarks: boolean,
+	/**  "Don't use bias": its sessions start settled as No bias. */
+	noBias: boolean,
+	revision: number,
+};
+
+/**  Editable fields for one camera create or update. */
+export type CameraSaveInput = {
+	id: string | null,
+	model: string,
+	alias: string | null,
+	noDarks: boolean,
+	noBias: boolean,
+};
 
 /**  Any listed input, reusable or not. */
 export type CandidateRef = { form: "raw_set"; sessionId: string; groupingRevision: number } | { form: "master"; masterId: string; revision: number } | { form: "candidate"; assetId: string };
@@ -2689,6 +3168,36 @@ export type CaptureEvidence = {
 export type CaptureInclusion = { state: "included"; basis: InclusionBasis } | { state: "excluded"; basis: ExclusionBasis };
 
 export type CaptureKey = string;
+
+/**
+ *  A capture application whose default folder layout Import recognises
+ *  on a removable device, so Import names the device by it (STO-IMP-FR-10).
+ */
+export type CaptureLayout = 
+/**
+ *  ZWO ASIAIR: `Autorun/`, `Plan/` or `Live/` at the volume root, or in
+ *  an `ASIAIR/` folder there.
+ */
+"asiair" | 
+/**
+ *  N.I.N.A.: frame-type folders in capitals (`LIGHT/`, `FLAT/`, `DARK/`,
+ *  `BIAS/`, `DARKFLAT/`), as its default `$$IMAGETYPE$$` path writes them.
+ */
+"nina" | 
+/**
+ *  `SharpCap`: a `SharpCap Captures/` folder or `*.CameraSettings.txt`
+ *  sidecars.
+ */
+"sharpcap" | 
+/**
+ *  Ekos in `KStars`: `*.esq` sequence or `*.esl` schedule files, or frame
+ *  names such as `M31_Light_Ha_300_secs_2026-10-02T21-30-12_001.fits`.
+ */
+"ekos" | 
+/**  Sequence Generator Pro: `*.sgf` sequence files. */
+"sgp" | 
+/**  Voyager: frame names such as `M31_LIGHT_Ha_300s_BIN1_-10C_….fit`. */
+"voyager";
 
 /**
  *  Serialization adapter over the canonical `metadata_core` extractor contract.
@@ -3153,6 +3662,11 @@ export type CustodyFact_Serialize = {
 
 export type CustodyKind = "candidate_master" | "adopted_master" | "generated_source";
 
+/**  The dark and bias age window in days from capture time (CAL-FR-21). */
+export type DarkBiasRules = {
+	windowDays: number,
+};
+
 /**  How dark the sky must be: the Sun below -6, -12 or -18 degrees. */
 export type Darkness = "civil" | "nautical" | "astronomical";
 
@@ -3372,7 +3886,9 @@ export type ErrorResponse = {
 	successors: string[],
 	/**
 	 *  The selected window a `conflict` found missing from the windows
-	 *  recomputed at its site; the key names the Target and the site.
+	 *  recomputed at its site; the key names the Target and the site. Boxed,
+	 *  like `correction`, so the response stays below the workspace's
+	 *  `large-error-threshold`.
 	 */
 	window: string | null,
 	/**
@@ -3381,6 +3897,11 @@ export type ErrorResponse = {
 	 *  below the workspace's `large-error-threshold`.
 	 */
 	correction: UndeliverableCorrection | null,
+	/**
+	 *  The input field an `invalid_input` refusal names, when its validator
+	 *  knows which one failed; the client shows the refusal on that field.
+	 */
+	field: FieldPath | null,
 };
 
 /**
@@ -3480,6 +4001,14 @@ export type FieldOfView = {
 	heightDeg: number | null,
 };
 
+/**
+ *  The stable machine path of the input field a refusal names: the wire
+ *  (camelCase) names from the validated value down to the field, joined by
+ *  `.`, such as `minAltitudeDeg` or `moonAvoidance.Ha.distanceDeg`. Never
+ *  English text; the client maps it onto the form field holding the value.
+ */
+export type FieldPath = string;
+
 export type FileIdentity = {
 	volume: VolumeIdentity,
 	fileId: string | null,
@@ -3505,6 +4034,19 @@ export type FitUnknownReason =
 "size_unknown" | 
 /**  The rig's field of view is unknown. */
 "field_of_view_unknown";
+
+/**
+ *  Flat matching thresholds (CAL-FR-20): the rotation that is fine, the
+ *  rotation still offered with a warning, and the age window in nights
+ *  between flats and lights, in either direction.
+ */
+export type FlatRules = {
+	fineWithinDeg: number | null,
+	/**  Over this a flat is not offered. */
+	offeredWithinDeg: number | null,
+	/**  0 is the same night only; the default 1 is the same or the next. */
+	windowNights: number,
+};
 
 /**
  *  A file in the current View that `PlateVault` didn't place (VSEL-FR-20),
@@ -3790,6 +4332,18 @@ export type FramingEvidence = {
 	field?: FieldOfView | null,
 };
 
+/**
+ *  When two framings are the same and when they are panels of one mosaic
+ *  (PRJ-FR-29/31). Intake splits sessions with the same centre and rotation
+ *  limits (LIB-FR-04).
+ */
+export type FramingMargins = {
+	/**  Least coverage, in percent, of the same framing. */
+	minOverlapPercent: number | null,
+	/**  The overlap range, in percent, that offers two framings as panels. */
+	panelOverlapPercent: [number | null, number | null],
+} & SplitLimits;
+
 /**  One labelled amount of a goal. */
 export type GapAmount = {
 	label: GapLabel,
@@ -3820,6 +4374,57 @@ export type GoalGap = {
 	remaining: GapRemaining,
 	/**  Read from "in project" only. */
 	met: boolean,
+};
+
+/**  One unfinished goal graded for one night. */
+export type GoalGrade = GoalGrade_Serialize | GoalGrade_Deserialize;
+
+/**  One unfinished goal graded for one night. */
+export type GoalGrade_Deserialize = {
+	projectId: string,
+	projectName: string,
+	goalId: string,
+	subjectId: string,
+	/**  The mosaic panel group of a panel goal. */
+	groupId: string | null,
+	targetId: string,
+	designation: string,
+	/**  The goal's trimmed channel; `None` for frames without a FILTER. */
+	channel: string | null,
+	/**  The band whose curve grades the goal; absent when it is ungraded. */
+	band: Band | null,
+	/**  Absent exactly when `ungraded` is set. */
+	grade: BandGrade | null,
+	ungraded: Ungraded | null,
+	/**
+	 *  The best window under the band's curve, as the Plan area lists it;
+	 *  absent when the goal is not good or marginal.
+	 */
+	window: ObservingWindow_Deserialize | null,
+};
+
+/**  One unfinished goal graded for one night. */
+export type GoalGrade_Serialize = {
+	projectId: string,
+	projectName: string,
+	goalId: string,
+	subjectId: string,
+	/**  The mosaic panel group of a panel goal. */
+	groupId: string | null,
+	targetId: string,
+	designation: string,
+	/**  The goal's trimmed channel; `None` for frames without a FILTER. */
+	channel: string | null,
+	/**  The band whose curve grades the goal; absent when it is ungraded. */
+	band: Band | null,
+	/**  Absent exactly when `ungraded` is set. */
+	grade: BandGrade | null,
+	ungraded: Ungraded | null,
+	/**
+	 *  The best window under the band's curve, as the Plan area lists it;
+	 *  absent when the goal is not good or marginal.
+	 */
+	window: ObservingWindow_Serialize | null,
 };
 
 /**
@@ -3950,6 +4555,19 @@ export type GroupOrigin = "framing" | "user";
 export type HomeAction = "import" | "new_project" | "plan_tonight";
 
 /**
+ *  Home's stored planning criteria (PLAN-FR-11/12, PRJ-FR-17): what Home's
+ *  Tonight and calendar compute under. No spec gives a value for every field
+ *  and [`PlanCriteria`] has no defaults, so a catalog that never saved them
+ *  reads none at revision 0 and Home asks the user to set them. The revision
+ *  is their own, so saving them never stales a reminder review's planning
+ *  settings revision.
+ */
+export type HomeCriteria = {
+	criteria: PlanCriteria | null,
+	revision: number,
+};
+
+/**
  *  Home (PRJ-FR-17, root FR-020): the top line, then its six sections in
  *  order.
  */
@@ -4004,6 +4622,13 @@ export type HomeDashboard_Serialize = {
 	 */
 	runningWork: RunningWork[],
 };
+
+/**  Why Home's Tonight or calendar computes nothing. */
+export type HomePlanningUnavailable = 
+/**  "Add an observing site in Settings". */
+"no_site" | 
+/**  Home's criteria are not set yet; Home asks for them. */
+"no_criteria";
 
 /**  One open Project on Home (PRJ-FR-17 section 3, PRJ-FR-32). */
 export type HomeProject = {
@@ -4223,6 +4848,24 @@ export type ImportItemPhase =
 "failed" | 
 /**  An interruption left a state the recorded evidence cannot prove. */
 "uncertain";
+
+/**  One started import with its durable state and exact counts. */
+export type ImportListEntry = {
+	id: string,
+	sourcePath: NativePathWire,
+	state: ImportListState,
+	summary: ImportSummary,
+	updatedAt: string,
+};
+
+/**
+ *  Where a started import stands, as its list reads it. A settled import
+ *  falls short when an item Failed, stayed Uncertain, or kept its source
+ *  because the source or its kept copy failed verification (the run page's
+ *  partial rule, [`ImportSummary::falls_short`]). It is then Failed when
+ *  nothing came across and Partial when something did, otherwise Settled.
+ */
+export type ImportListState = "running" | "interrupted" | "failed" | "partial" | "settled";
 
 /**  Copy keeps every source; Move sends each re-verified source to the OS Trash. */
 export type ImportMode = "copy" | "move";
@@ -4748,7 +5391,10 @@ export type IssueKind =
 "location-denied" | 
 /**  A location that is offline or whose root is missing. */
 "location-offline" | 
-/**  A scan, measurement run or Apply that failed. */
+/**
+ *  A scan, measurement run or Apply that failed, or an import that
+ *  settled failed or partial (its Home row only; see [`Self::of_import`]).
+ */
 "work-failed" | 
 /**  An import or measurement run left unfinished. */
 "work-interrupted" | 
@@ -4843,6 +5489,52 @@ export type Language =
 "pt-BR";
 
 /**
+ *  One marker of a capture layout that recognition found on a device; the
+ *  device's "How it was recognised" note names each one.
+ */
+export type LayoutMarker = 
+/**  ASIAIR's `Autorun/` folder. */
+"autorun_folder" | 
+/**  ASIAIR's `Plan/` folder. */
+"plan_folder" | 
+/**  ASIAIR's `Live/` folder. */
+"live_folder" | 
+/**  N.I.N.A.'s `LIGHT/` folder. */
+"light_folder" | 
+/**  N.I.N.A.'s `FLAT/` folder. */
+"flat_folder" | 
+/**  N.I.N.A.'s `DARK/` folder. */
+"dark_folder" | 
+/**  N.I.N.A.'s `BIAS/` folder. */
+"bias_folder" | 
+/**  N.I.N.A.'s `DARKFLAT/` folder. */
+"darkflat_folder" | 
+/**  The `SharpCap Captures/` folder. */
+"sharpcap_captures_folder" | 
+/**  `SharpCap`'s `*.CameraSettings.txt` sidecars. */
+"camera_settings_files" | 
+/**  Ekos `*.esq` sequence files. */
+"ekos_sequence_files" | 
+/**  Ekos `*.esl` schedule files. */
+"ekos_schedule_files" | 
+/**  Ekos frame names (`…_Light_Ha_300_secs_…`). */
+"ekos_frame_names" | 
+/**  SGP `*.sgf` sequence files. */
+"sgp_sequence_files" | 
+/**  Voyager frame names (`…_LIGHT_Ha_300s_BIN1_…`). */
+"voyager_frame_names";
+
+/**  How a removable device's layout was recognised. */
+export type LayoutRecognition = {
+	layout: CaptureLayout,
+	/**
+	 *  Every marker of `layout` found on the device, in [`LayoutMarker`]
+	 *  order, such as `[autorun_folder, plan_folder]`; never empty.
+	 */
+	matched: LayoutMarker[],
+};
+
+/**
  *  The stable machine code of a [`LibraryError`]: what the client switches on
  *  and the key of its user-facing message. The desktop catalogues
  *  (`apps/desktop/messages/<locale>.json`) word each code as
@@ -4887,6 +5579,23 @@ export type Location = {
 	decisionRevision: number,
 	/**  Last-observed access state; a retired location keeps the one it had. */
 	availability: Availability,
+	/**
+	 *  Free bytes on the location's volume when the list was read; `None`
+	 *  when unknown: offline, or its root or volume cannot be probed. Records
+	 *  the catalog returns without a probe report `None` too.
+	 */
+	freeBytes: number | null,
+	/**
+	 *  Used bytes on the location's volume (its capacity less its free
+	 *  blocks) when the list was read; `None` exactly when
+	 *  [`Self::free_bytes`] is.
+	 */
+	usedBytes: number | null,
+	/**
+	 *  Free space is under the low-space share of the volume's capacity;
+	 *  `None` exactly when [`Self::free_bytes`] is.
+	 */
+	lowSpace: boolean | null,
 	lastObservedAt: string | null,
 	lifecycle: LocationLifecycle,
 	/**
@@ -4970,6 +5679,14 @@ export type MasterKeptCopy_Serialize = {
 	relativePath: NativePathWire,
 	fingerprint: ObservationFingerprint_Serialize,
 };
+
+/**  The state of the once-only Add to calibration library offer (CAL-FR-06). */
+export type MasterOfferState = "offered" | 
+/**
+ *  Declined for this file and digest: the offer does not return, and the
+ *  master stays listed as a candidate in Calibration.
+ */
+"dismissed" | "adopted";
 
 /**  Where a master came from (R17): an indexed file, its location and path. */
 export type MasterOrigin = { kind: "location"; locationId: string; locationName: string; relativePath: NativePathWire };
@@ -5088,6 +5805,34 @@ export type MetricValue = {
 	state: MetricState,
 	reason: string | null,
 	source: ValueSource,
+};
+
+/**
+ *  The Moon-avoidance curve of every band the Filters strip grades
+ *  (PLAN-FR-02, PLAN-TGT-FR-06), keyed by the band's wire name. The
+ *  defaults are spec 047 D4's: LRGB 120°/14 d, Ha and SII 60°/7 d, OIII
+ *  110°/10 d.
+ */
+export type MoonAvoidance = {
+	L: MoonAvoidanceCurve,
+	R: MoonAvoidanceCurve,
+	G: MoonAvoidanceCurve,
+	B: MoonAvoidanceCurve,
+	Ha: MoonAvoidanceCurve,
+	SII: MoonAvoidanceCurve,
+	OIII: MoonAvoidanceCurve,
+};
+
+/**
+ *  One band's Moon-avoidance curve (PLAN-FR-02, D-W88): the Lorentzian of
+ *  ACP and Target Scheduler, so the separation it requires from the Moon is
+ *  `distance` at full Moon and shrinks with `width` as the Moon dims.
+ */
+export type MoonAvoidanceCurve = {
+	/**  The separation required at full Moon, in [0, 180] degrees. */
+	distanceDeg: number | null,
+	/**  The half width in days from full Moon, in [0.5, 30]. */
+	widthDays: number | null,
 };
 
 /**
@@ -5242,6 +5987,43 @@ export type NextAction =
 { kind: "open_view" } | 
 /**  Rule 4, "Add sessions" before the first Apply (provisional copy). */
 { kind: "add_sessions" };
+
+/**  When Tonight's goals are next suited. */
+export type NextGoodNight = NextGoodNight_Serialize | NextGoodNight_Deserialize;
+
+/**  When Tonight's goals are next suited. */
+export type NextGoodNight_Deserialize = 
+/**  A goal suits tonight. */
+({ state: "tonight" }) & { night?: never; nights?: never } | 
+/**
+ *  No goal can be graded: there is no unfinished goal, or none has a
+ *  band and a Target with a usable position.
+ */
+({ state: "no_gradable_goal" }) & { night?: never; nights?: never } | 
+/**
+ *  No goal suits tonight; this later night, by its site-local evening
+ *  date, is the first that suits one.
+ */
+({ state: "night"; night: string }) & { nights?: never } | 
+/**  No goal suits tonight or any of the next `nights` nights. */
+({ state: "none_within"; nights: number }) & { night?: never };
+
+/**  When Tonight's goals are next suited. */
+export type NextGoodNight_Serialize = 
+/**  A goal suits tonight. */
+({ state: "tonight" }) & { night?: never; nights?: never } | 
+/**
+ *  No goal can be graded: there is no unfinished goal, or none has a
+ *  band and a Target with a usable position.
+ */
+({ state: "no_gradable_goal" }) & { night?: never; nights?: never } | 
+/**
+ *  No goal suits tonight; this later night, by its site-local evening
+ *  date, is the first that suits one.
+ */
+({ state: "night"; night: string }) & { nights?: never } | 
+/**  No goal suits tonight or any of the next `nights` nights. */
+({ state: "none_within"; nights: number }) & { night?: never };
 
 /**
  *  The Moon on one night at one site. Illumination and phase are taken at the
@@ -5768,6 +6550,41 @@ export type PlannerContext = {
 };
 
 /**
+ *  Home's calendar at the default site under Home's criteria. Without
+ *  either nothing is computed: `nights` is empty and `unavailableReason`
+ *  names what is missing, the site first.
+ */
+export type PlanningCalendar = PlanningCalendar_Serialize | PlanningCalendar_Deserialize;
+
+/**
+ *  Home's calendar at the default site under Home's criteria. Without
+ *  either nothing is computed: `nights` is empty and `unavailableReason`
+ *  names what is missing, the site first.
+ */
+export type PlanningCalendar_Deserialize = {
+	site: SiteBasis | null,
+	timeZone: string | null,
+	criteria: PlanCriteria | null,
+	nights: CalendarNight_Deserialize[],
+	method: string,
+	unavailableReason: HomePlanningUnavailable | null,
+};
+
+/**
+ *  Home's calendar at the default site under Home's criteria. Without
+ *  either nothing is computed: `nights` is empty and `unavailableReason`
+ *  names what is missing, the site first.
+ */
+export type PlanningCalendar_Serialize = {
+	site: SiteBasis | null,
+	timeZone: string | null,
+	criteria: PlanCriteria | null,
+	nights: CalendarNight_Serialize[],
+	method: string,
+	unavailableReason: HomePlanningUnavailable | null,
+};
+
+/**
  *  The one stored planning setting: the default site, or explicitly none. A
  *  catalog that never saved it reads no default at revision 0.
  */
@@ -5787,6 +6604,8 @@ export type PlanningSites = {
 export type PlanningUnknownReason = 
 /**  "Add an observing site in Settings". */
 "no_site" | 
+/**  Home's criteria are not set yet; the planning values wait for them. */
+"no_criteria" | 
 /**  "This target has no catalogued coordinates, so visibility can't be computed." */
 "target_coordinates_unknown" | "unsupported_coordinate_frame";
 
@@ -5826,6 +6645,18 @@ export type PresetFilters = {
 	show?: TargetsShow,
 	catalogues?: Catalogue[],
 	preset?: BuiltinPreset | null,
+	/**  The Favourite filter, `?fav=` (PLAN-TGT-FR-17; absent: all). */
+	favourite?: boolean | null,
+	/**
+	 *  Suitable filters (PLAN-TGT-FR-15): the chosen bands, any of which
+	 *  must be good or marginal for a Target.
+	 */
+	suitableBands?: Band[],
+	/**
+	 *  The Fit filter's rig (PLAN-TGT-FR-10): one rig, or none. "This
+	 *  Project's rigs" is a Project context, not a saved filter.
+	 */
+	rigId?: string | null,
 	sort?: TargetsSort,
 };
 
@@ -5908,6 +6739,23 @@ export type PreviousItem_Serialize = {
 	reason: PreviousItemReason,
 	evidence: EntryEvidence_Serialize,
 	review: PreviousItemReview,
+};
+
+/**
+ *  CAL's once-only offer of a generated master found in `Processing/`
+ *  (RES-FR-11, CAL-FR-06): one per Project and digest, with its own
+ *  Processing path, never a Result.
+ */
+export type ProcessingMasterOffer = {
+	id: string,
+	projectId: string,
+	/**  Relative to the Project's `Processing/`. */
+	path: NativePathWire,
+	sha256: string,
+	classification: Classification,
+	state: MasterOfferState,
+	offeredAt: string,
+	decidedAt: string | null,
 };
 
 export type Profile = {
@@ -6081,6 +6929,15 @@ export type ProjectCapture_Serialize = {
 	inclusion: CaptureInclusion,
 	qualityWhenAdded: ApplicableQuality,
 };
+
+/**  The durable state of a Project's Close/archive run. */
+export type ProjectCloseStatus = 
+/**  The Project's archive operation is active; `progress` is its durable journal view. */
+{ state: "running"; progress: ArchiveProgress } | 
+/**  The operation was stopped before it settled; recovery resumes from `progress`. */
+{ state: "stopped"; progress: ArchiveProgress } | 
+/**  The archive settled, with one outcome per reviewed file. */
+{ state: "settled"; report: ArchiveProgress };
 
 /**  Everything a Project holds as its intent, read in one snapshot. */
 export type ProjectDesired = ProjectDesired_Serialize | ProjectDesired_Deserialize;
@@ -6312,6 +7169,19 @@ export type ProjectProgress = {
 };
 
 /**
+ *  One row of the Projects list (PRJ-FR-32): the Project's summary and, for
+ *  an open Project, its pending changes and Next action, which Home reads
+ *  the same way.
+ */
+export type ProjectRow = {
+	/**
+	 *  Absent for a Closing, Closed or Archived Project, which carries
+	 *  neither.
+	 */
+	work: ProjectWork | null,
+} & ProjectSummary;
+
+/**
  *  One whole session the Project holds, with the admission basis it was
  *  added on and the confirmed Target it joined on: the session keeps
  *  counting toward that Target's subject after the Library re-confirms it as
@@ -6423,6 +7293,13 @@ export type ProjectWarning =
  *  canonical decimal seconds, ascending.
  */
 { kind: "exposure_mismatch"; subjectId: string; rigId: string; channel: string | null; lightExposures: string[]; darkExposures: string[] };
+
+/**  An open Project's pending changes and Next action. */
+export type ProjectWork = {
+	/**  How many changes wait for the next Apply. */
+	pendingChanges: number,
+	next: NextAction,
+};
 
 export type Provenance = { source: "seed"; dataset: string } | { source: "user" } | { source: "provider"; name: string; id: string | null } | { source: "observed"; fields: string[] } | { source: "inferred"; rule: string };
 
@@ -6623,6 +7500,18 @@ export type ReminderInput = {
 	leadMinutes: number,
 };
 
+/**
+ *  The stored default reminder lead time (PLAN-FR-06), set in Settings, at
+ *  its own revision, within [`validate_lead_minutes`]'s range so a new
+ *  reminder can start from it. A catalog that never saved it reads
+ *  [`DEFAULT_REMINDER_LEAD_MINUTES`] at revision 0. Its revision is its own,
+ *  so saving it stales no reminder review and no other planning setting.
+ */
+export type ReminderLeadTime = {
+	leadMinutes: number,
+	revision: number,
+};
+
 /**  A read-only review of reminder activation against the default site. */
 export type ReminderReview = ReminderReview_Serialize | ReminderReview_Deserialize;
 
@@ -6701,6 +7590,22 @@ export type ReminderSubscription = {
 	updatedAt: string,
 };
 
+/**
+ *  A connected removable volume (USB or SD) that Import lists under
+ *  Removable devices without a folder pick (STO-IMP-FR-10).
+ */
+export type RemovableDevice = {
+	/**  The volume's mount point; preview it as `ImportSourceSpec::Folder`. */
+	root: NativePathWire,
+	/**
+	 *  The volume's name: its mount folder (`Card-1`), or its drive (`E:`)
+	 *  on Windows.
+	 */
+	name: string,
+	/**  The recognised capture layout; absent (`null`) for a generic device. */
+	layout: LayoutRecognition | null,
+};
+
 /**  A recorded copy of a location under a Retire location review. */
 export type RetireAsset = {
 	assetId: string,
@@ -6762,6 +7667,15 @@ export type RetireSession = {
 };
 
 export type RetryAction = "retry" | "review" | "none";
+
+/**  How the target was highlighted in the OS file browser after a reveal. */
+export type RevealSelection = 
+/**  The item was selected in the file browser (macOS, Windows, Linux freedesktop). */
+"target" | 
+/**  Only the parent directory opened (Linux xdg-open fallback). */
+"directory_only" | 
+/**  No UI hint was applied. */
+"none";
 
 /**
  *  Where Review frames opened (PIX-FR-17, PIX-FR-18). A session's own intake
@@ -7716,6 +8630,16 @@ export type StorageOperationKind =
  */
 "move";
 
+/**  The Settings › Locations storage values (PRJ-FR-17 item 4). */
+export type StorageSettings = {
+	/**
+	 *  A Location is low on space when its volume's free space is under
+	 *  this percentage of the volume's capacity, from 1 to 50; 10 by
+	 *  default (owner's answer, 2026-11-02).
+	 */
+	lowSpacePercent: number,
+};
+
 /**  A display stretch in plane units (linear) or normalized units (MTF). */
 export type Stretch = { kind: "linear"; black: number | null; white: number | null } | { kind: "mtf"; shadows: number | null; midtones: number | null; highlights: number | null } | { kind: "auto" };
 
@@ -7857,6 +8781,39 @@ export type TargetCoverage = {
 };
 
 /**
+ *  One saved Target's row (`targets_get`) with the night it is planned for,
+ *  as a list page under the same context carries them: the basis, the Moon,
+ *  the darkness window, or what is missing to plan, the site first.
+ */
+export type TargetDetail = TargetDetail_Serialize | TargetDetail_Deserialize;
+
+/**
+ *  One saved Target's row (`targets_get`) with the night it is planned for,
+ *  as a list page under the same context carries them: the basis, the Moon,
+ *  the darkness window, or what is missing to plan, the site first.
+ */
+export type TargetDetail_Deserialize = {
+	row: TargetRow_Deserialize,
+	basis: TargetsBasis_Deserialize | null,
+	moon: NightMoon_Deserialize | null,
+	darkness: DarknessWindow_Deserialize | null,
+	planningUnavailable: PlanningUnknownReason | null,
+};
+
+/**
+ *  One saved Target's row (`targets_get`) with the night it is planned for,
+ *  as a list page under the same context carries them: the basis, the Moon,
+ *  the darkness window, or what is missing to plan, the site first.
+ */
+export type TargetDetail_Serialize = {
+	row: TargetRow_Serialize,
+	basis: TargetsBasis_Serialize | null,
+	moon: NightMoon_Serialize | null,
+	darkness: DarknessWindow_Serialize | null,
+	planningUnavailable: PlanningUnknownReason | null,
+};
+
+/**
  *  Source of an explicitly saved target. Provenance is never client-asserted:
  *  seed candidates come from the bundled dataset, provider candidates from a
  *  fresh resolve, user candidates from the shared user-target rules.
@@ -7898,6 +8855,11 @@ export type TargetRow_Deserialize = {
 	/**  Whether the Target is a saved library record. */
 	saved: boolean,
 	favourite: boolean,
+	/**
+	 *  In My targets (PLAN-TGT-FR-01): a favourite, an open-Project subject
+	 *  or a Target with a session, the rule search results use.
+	 */
+	inMyTargets: boolean,
 	/**  Open Projects that have the Target as a subject. */
 	projects: ProjectBadge[],
 	/**  Peak geometric altitude within tonight's dark interval. */
@@ -7908,6 +8870,11 @@ export type TargetRow_Deserialize = {
 	imgTimeZeroReason: ImgTimeZeroReason | null,
 	/**  The Filters strip's bands (the page's `bands`); empty when unknown. */
 	bands: BandState[],
+	/**
+	 *  Geometric altitude at [`ALTITUDE_SAMPLES`] instants evenly spaced from
+	 *  the basis's `nightStartUtc` to its `nightEndUtc`; empty when unknown.
+	 */
+	altitudeSamplesDeg: (number | null)[],
 	recommendation: Recommendation | null,
 	nextOpposition: string | null,
 	unknownReason: PlanningUnknownReason | null,
@@ -7927,6 +8894,11 @@ export type TargetRow_Serialize = {
 	/**  Whether the Target is a saved library record. */
 	saved: boolean,
 	favourite: boolean,
+	/**
+	 *  In My targets (PLAN-TGT-FR-01): a favourite, an open-Project subject
+	 *  or a Target with a session, the rule search results use.
+	 */
+	inMyTargets: boolean,
 	/**  Open Projects that have the Target as a subject. */
 	projects: ProjectBadge[],
 	/**  Peak geometric altitude within tonight's dark interval. */
@@ -7937,6 +8909,11 @@ export type TargetRow_Serialize = {
 	imgTimeZeroReason: ImgTimeZeroReason | null,
 	/**  The Filters strip's bands (the page's `bands`); empty when unknown. */
 	bands: BandState[],
+	/**
+	 *  Geometric altitude at [`ALTITUDE_SAMPLES`] instants evenly spaced from
+	 *  the basis's `nightStartUtc` to its `nightEndUtc`; empty when unknown.
+	 */
+	altitudeSamplesDeg: (number | null)[],
 	recommendation: Recommendation | null,
 	nextOpposition: string | null,
 	unknownReason: PlanningUnknownReason | null,
@@ -7965,23 +8942,39 @@ export type TargetStatus = {
 	goals: UnmetGoal[],
 };
 
-/**  What a page's planning values were computed for. */
+/**
+ *  What a page's planning values were computed for: the site, the night by
+ *  its site-local evening date and its bounds, local noon to the next local
+ *  noon, which the altitude samples span, and Home's stored criteria.
+ */
 export type TargetsBasis = TargetsBasis_Serialize | TargetsBasis_Deserialize;
 
-/**  What a page's planning values were computed for. */
+/**
+ *  What a page's planning values were computed for: the site, the night by
+ *  its site-local evening date and its bounds, local noon to the next local
+ *  noon, which the altitude samples span, and Home's stored criteria.
+ */
 export type TargetsBasis_Deserialize = {
 	site: SiteBasis,
 	timeZone: string,
 	night: string,
+	nightStartUtc: string,
+	nightEndUtc: string,
 	criteria: PlanCriteria,
 	method: string,
 };
 
-/**  What a page's planning values were computed for. */
+/**
+ *  What a page's planning values were computed for: the site, the night by
+ *  its site-local evening date and its bounds, local noon to the next local
+ *  noon, which the altitude samples span, and Home's stored criteria.
+ */
 export type TargetsBasis_Serialize = {
 	site: SiteBasis,
 	timeZone: string,
 	night: string,
+	nightStartUtc: string,
+	nightEndUtc: string,
 	criteria: PlanCriteria,
 	method: string,
 };
@@ -7990,20 +8983,27 @@ export type TargetsBasis_Serialize = {
 export type TargetsColumn = "designation" | "type" | "max_alt" | "lunar" | "img_time" | "filters" | "opposition" | "sessions" | "captured";
 
 /**
- *  One Targets list page. The Moon appears here once, for the toolbar, and in
- *  no row. With no planning site, `basis` and `moon` are absent and
- *  `planningUnavailable` names the reason.
+ *  One Targets list page. The Moon and the darkness window appear here once,
+ *  for the toolbar and the sparklines, and in no row. Without a planning
+ *  site, or without Home's criteria, `basis`, `moon` and `darkness` are
+ *  absent and `planningUnavailable` names what is missing, the site first;
+ *  the rows still list. `darkness` is also absent on a night never dark at
+ *  the criteria's level.
  */
 export type TargetsPage = TargetsPage_Serialize | TargetsPage_Deserialize;
 
 /**
- *  One Targets list page. The Moon appears here once, for the toolbar, and in
- *  no row. With no planning site, `basis` and `moon` are absent and
- *  `planningUnavailable` names the reason.
+ *  One Targets list page. The Moon and the darkness window appear here once,
+ *  for the toolbar and the sparklines, and in no row. Without a planning
+ *  site, or without Home's criteria, `basis`, `moon` and `darkness` are
+ *  absent and `planningUnavailable` names what is missing, the site first;
+ *  the rows still list. `darkness` is also absent on a night never dark at
+ *  the criteria's level.
  */
 export type TargetsPage_Deserialize = {
 	basis: TargetsBasis_Deserialize | null,
 	moon: NightMoon_Deserialize | null,
+	darkness: DarknessWindow_Deserialize | null,
 	planningUnavailable: PlanningUnknownReason | null,
 	/**  Browse catalogues with neither a catalogue nor a preset: no rows. */
 	needsCatalogueOrPreset: boolean,
@@ -8020,13 +9020,17 @@ export type TargetsPage_Deserialize = {
 };
 
 /**
- *  One Targets list page. The Moon appears here once, for the toolbar, and in
- *  no row. With no planning site, `basis` and `moon` are absent and
- *  `planningUnavailable` names the reason.
+ *  One Targets list page. The Moon and the darkness window appear here once,
+ *  for the toolbar and the sparklines, and in no row. Without a planning
+ *  site, or without Home's criteria, `basis`, `moon` and `darkness` are
+ *  absent and `planningUnavailable` names what is missing, the site first;
+ *  the rows still list. `darkness` is also absent on a night never dark at
+ *  the criteria's level.
  */
 export type TargetsPage_Serialize = {
 	basis: TargetsBasis_Serialize | null,
 	moon: NightMoon_Serialize | null,
+	darkness: DarknessWindow_Serialize | null,
 	planningUnavailable: PlanningUnknownReason | null,
 	/**  Browse catalogues with neither a catalogue nor a preset: no rows. */
 	needsCatalogueOrPreset: boolean,
@@ -8051,16 +9055,22 @@ export type TargetsPresets = {
 /**
  *  One Targets list request: the Show mode, the chosen catalogues and preset,
  *  the planning site (absent: the default site), the night by its site-local
- *  evening date (absent: tonight), the planning criteria, the sort (absent: the
- *  preset's sort, else Designation ascending) and an optional page.
+ *  evening date (absent: tonight), the sort (absent: the preset's sort, else
+ *  Designation ascending), the row filters and an optional page. The filters
+ *  apply before the page, so a long list filters whole (PLAN-TGT-FR-15). The
+ *  criteria are Home's stored ones, the one source every planning read
+ *  shares. The default is the list request with every field absent.
  */
 export type TargetsQuery = TargetsQuery_Serialize | TargetsQuery_Deserialize;
 
 /**
  *  One Targets list request: the Show mode, the chosen catalogues and preset,
  *  the planning site (absent: the default site), the night by its site-local
- *  evening date (absent: tonight), the planning criteria, the sort (absent: the
- *  preset's sort, else Designation ascending) and an optional page.
+ *  evening date (absent: tonight), the sort (absent: the preset's sort, else
+ *  Designation ascending), the row filters and an optional page. The filters
+ *  apply before the page, so a long list filters whole (PLAN-TGT-FR-15). The
+ *  criteria are Home's stored ones, the one source every planning read
+ *  shares. The default is the list request with every field absent.
  */
 export type TargetsQuery_Deserialize = {
 	show?: TargetsShow,
@@ -8068,20 +9078,35 @@ export type TargetsQuery_Deserialize = {
 	preset?: BuiltinPreset | null,
 	siteId?: string | null,
 	night?: string | null,
-	criteria: PlanCriteria,
 	sort?: TargetsSort | null,
 	offset?: number,
 	/**  Rows after `offset`; absent lists every remaining row. */
 	limit?: number | null,
 	/**  The rigs Fit and the Filters strip are for (absent: no rig). */
 	rigs?: RigSelection,
+	/**  The Favourite filter, `?fav=` (PLAN-TGT-FR-17; absent: all). */
+	favourite?: boolean | null,
+	/**
+	 *  Suitable filters (PLAN-TGT-FR-15): a row qualifies when any chosen
+	 *  band is good or marginal for the night; without `sort` the list
+	 *  orders by the longest clear time among the chosen bands, descending.
+	 */
+	suitableBands?: Band[],
+	/**
+	 *  Only the subjects of this open Project, by their badge, in either
+	 *  Show mode (PLAN-FR-10).
+	 */
+	projectId?: string | null,
 };
 
 /**
  *  One Targets list request: the Show mode, the chosen catalogues and preset,
  *  the planning site (absent: the default site), the night by its site-local
- *  evening date (absent: tonight), the planning criteria, the sort (absent: the
- *  preset's sort, else Designation ascending) and an optional page.
+ *  evening date (absent: tonight), the sort (absent: the preset's sort, else
+ *  Designation ascending), the row filters and an optional page. The filters
+ *  apply before the page, so a long list filters whole (PLAN-TGT-FR-15). The
+ *  criteria are Home's stored ones, the one source every planning read
+ *  shares. The default is the list request with every field absent.
  */
 export type TargetsQuery_Serialize = {
 	show: TargetsShow,
@@ -8089,13 +9114,25 @@ export type TargetsQuery_Serialize = {
 	preset: BuiltinPreset | null,
 	siteId: string | null,
 	night: string | null,
-	criteria: PlanCriteria,
 	sort: TargetsSort | null,
 	offset: number,
 	/**  Rows after `offset`; absent lists every remaining row. */
 	limit: number | null,
 	/**  The rigs Fit and the Filters strip are for (absent: no rig). */
 	rigs: RigSelection,
+	/**  The Favourite filter, `?fav=` (PLAN-TGT-FR-17; absent: all). */
+	favourite: boolean | null,
+	/**
+	 *  Suitable filters (PLAN-TGT-FR-15): a row qualifies when any chosen
+	 *  band is good or marginal for the night; without `sort` the list
+	 *  orders by the longest clear time among the chosen bands, descending.
+	 */
+	suitableBands: Band[],
+	/**
+	 *  Only the subjects of this open Project, by their badge, in either
+	 *  Show mode (PLAN-FR-10).
+	 */
+	projectId: string | null,
 };
 
 /**  A selected rig as the Targets page plans for it. */
@@ -8108,9 +9145,21 @@ export type TargetsRig = {
 	fieldOfView: FieldOfView | null,
 };
 
-/**  One search result. A result outside My targets offers "Add to targets". */
+/**
+ *  The action to take when a search result is clicked. Opening a Target is
+ *  distinct from adding one: My-target membership must not implicitly star it.
+ */
+export type TargetsSearchAction = 
+/**  Open the current saved Target unchanged. */
+{ action: "open"; target: TargetRecord } | 
+/**  Add the Target to My targets and favourite it. */
+{ action: "added"; target: TargetRecord };
+
+/**  One search result. A result outside My targets is added as a favourite. */
 export type TargetsSearchResult = {
 	target: TargetCandidate,
+	/**  The search table's Favourite column (PLAN-TGT-FR-17). */
+	favourite: boolean,
 	source: TargetsSearchSource,
 	inMyTargets: boolean,
 	matchedAlias: string | null,
@@ -8204,37 +9253,37 @@ export type ThumbnailState_Serialize =
 export type Tolerance = "none";
 
 /**
- *  Home's Tonight section. Without a default site nothing is computed:
- *  `site`, `night`, `moon` and `darkness` are absent, `windows` is empty and
- *  `unavailableReason` reads "Add an observing site in Settings".
+ *  Home's Tonight section. Without a default site, or with one but without
+ *  Home's criteria, nothing is computed: `night`, `moon`, `darkness` and
+ *  `nextGoodNight` are absent, `goals` and `windows` are empty and
+ *  `unavailableReason` names what is missing, the site first; `site` and
+ *  `timeZone` name the default site when there is one.
  */
 export type Tonight = Tonight_Serialize | Tonight_Deserialize;
 
 /**
- *  What Home asks Tonight for: explicit criteria and, for a fixed night, its
- *  site-local evening date; absent, the night that holds now at the default
- *  site.
+ *  What Home asks Tonight for: for a fixed night, its site-local evening
+ *  date; absent, the night that holds now at the default site. The criteria
+ *  are Home's stored ones.
  */
 export type TonightQuery = TonightQuery_Serialize | TonightQuery_Deserialize;
 
 /**
- *  What Home asks Tonight for: explicit criteria and, for a fixed night, its
- *  site-local evening date; absent, the night that holds now at the default
- *  site.
+ *  What Home asks Tonight for: for a fixed night, its site-local evening
+ *  date; absent, the night that holds now at the default site. The criteria
+ *  are Home's stored ones.
  */
 export type TonightQuery_Deserialize = {
 	night?: string | null,
-	criteria: PlanCriteria,
 };
 
 /**
- *  What Home asks Tonight for: explicit criteria and, for a fixed night, its
- *  site-local evening date; absent, the night that holds now at the default
- *  site.
+ *  What Home asks Tonight for: for a fixed night, its site-local evening
+ *  date; absent, the night that holds now at the default site. The criteria
+ *  are Home's stored ones.
  */
 export type TonightQuery_Serialize = {
 	night: string | null,
-	criteria: PlanCriteria,
 };
 
 /**  One Target's best window tonight, with why it is in My targets. */
@@ -8271,15 +9320,28 @@ export type TonightWindow_Serialize = {
 };
 
 /**
- *  Home's Tonight section. Without a default site nothing is computed:
- *  `site`, `night`, `moon` and `darkness` are absent, `windows` is empty and
- *  `unavailableReason` reads "Add an observing site in Settings".
+ *  Home's Tonight section. Without a default site, or with one but without
+ *  Home's criteria, nothing is computed: `night`, `moon`, `darkness` and
+ *  `nextGoodNight` are absent, `goals` and `windows` are empty and
+ *  `unavailableReason` names what is missing, the site first; `site` and
+ *  `timeZone` name the default site when there is one.
  */
 export type Tonight_Deserialize = {
 	site: SiteBasis | null,
 	timeZone: string | null,
 	night?: string | null,
-	criteria: PlanCriteria,
+	/**  Home's stored criteria, as computed under. */
+	criteria: PlanCriteria | null,
+	/**
+	 *  Every unfinished goal of an open Project graded for tonight, best
+	 *  first; the criteria's Moon limit gives way to each band's curve.
+	 */
+	goals: GoalGrade_Deserialize[],
+	/**
+	 *  Whether a goal suits tonight and, when none does, the next night
+	 *  that suits one, no gradable goal, or none in the searched span.
+	 */
+	nextGoodNight: NextGoodNight_Deserialize | null,
 	/**  One per Target with a window tonight, by start, then designation. */
 	windows: TonightWindow_Deserialize[],
 	moon: NightMoon_Deserialize | null,
@@ -8289,19 +9351,32 @@ export type Tonight_Deserialize = {
 	 */
 	darkness: DarknessWindow_Deserialize | null,
 	method: string,
-	unavailableReason: PlanningUnknownReason | null,
+	unavailableReason: HomePlanningUnavailable | null,
 };
 
 /**
- *  Home's Tonight section. Without a default site nothing is computed:
- *  `site`, `night`, `moon` and `darkness` are absent, `windows` is empty and
- *  `unavailableReason` reads "Add an observing site in Settings".
+ *  Home's Tonight section. Without a default site, or with one but without
+ *  Home's criteria, nothing is computed: `night`, `moon`, `darkness` and
+ *  `nextGoodNight` are absent, `goals` and `windows` are empty and
+ *  `unavailableReason` names what is missing, the site first; `site` and
+ *  `timeZone` name the default site when there is one.
  */
 export type Tonight_Serialize = {
 	site: SiteBasis | null,
 	timeZone: string | null,
 	night: string | null,
-	criteria: PlanCriteria,
+	/**  Home's stored criteria, as computed under. */
+	criteria: PlanCriteria | null,
+	/**
+	 *  Every unfinished goal of an open Project graded for tonight, best
+	 *  first; the criteria's Moon limit gives way to each band's curve.
+	 */
+	goals: GoalGrade_Serialize[],
+	/**
+	 *  Whether a goal suits tonight and, when none does, the next night
+	 *  that suits one, no gradable goal, or none in the searched span.
+	 */
+	nextGoodNight: NextGoodNight_Serialize | null,
 	/**  One per Target with a window tonight, by start, then designation. */
 	windows: TonightWindow_Serialize[],
 	moon: NightMoon_Serialize | null,
@@ -8311,7 +9386,7 @@ export type Tonight_Serialize = {
 	 */
 	darkness: DarknessWindow_Serialize | null,
 	method: string,
-	unavailableReason: PlanningUnknownReason | null,
+	unavailableReason: HomePlanningUnavailable | null,
 };
 
 /**  One item a Trash row moves under its approval. */
@@ -8436,6 +9511,16 @@ export type UndeliverableCorrection = {
 	field: string,
 	refusal: PatchRefusal,
 };
+
+/**  Why a goal has no grade. */
+export type Ungraded = 
+/**
+ *  The channel captures no band on the Project's rigs: its FILTER value
+ *  names no filter on them, or it has none and no rig is one-shot colour.
+ */
+{ kind: "no_band" } | 
+/**  The subject Target has no usable position, so it has no window. */
+{ kind: "no_position"; reason: WindowUnavailableReason };
 
 /**  Units as declared; values are never converted. */
 export type Units = "count" | "px" | "dimensionless" | "deg" | "dn" | "normalized" | "data_unit" | "arcsec" | "e-";
@@ -8659,6 +9744,69 @@ export type WindowUnavailableReason = "target_coordinates_unknown" | "unsupporte
  *  of a non-finite value. Exists only for the IPC type derives.
  */
 export type Wire = number | null | NonFinite;
+
+/**  The library's F4 workflow settings: one document under one revision. */
+export type WorkflowSettings = WorkflowSettings_Serialize | WorkflowSettings_Deserialize;
+
+/**
+ *  The workflow settings at their revision, 0 while none are recorded; a
+ *  save names the revision it replaces.
+ */
+export type WorkflowSettingsRecord = WorkflowSettingsRecord_Serialize | WorkflowSettingsRecord_Deserialize;
+
+/**
+ *  The workflow settings at their revision, 0 while none are recorded; a
+ *  save names the revision it replaces.
+ */
+export type WorkflowSettingsRecord_Deserialize = {
+	settings: WorkflowSettings_Deserialize,
+	revision: number,
+};
+
+/**
+ *  The workflow settings at their revision, 0 while none are recorded; a
+ *  save names the revision it replaces.
+ */
+export type WorkflowSettingsRecord_Serialize = {
+	settings: WorkflowSettings_Serialize,
+	revision: number,
+};
+
+/**  The library's F4 workflow settings: one document under one revision. */
+export type WorkflowSettings_Deserialize = {
+	framing: FramingMargins,
+	flats: FlatRules,
+	darkBias: DarkBiasRules,
+	/**  The GROUP and PANEL keyword names; a Project may override them. */
+	keywords: GroupKeywords_Deserialize,
+	/**  The input mode a new Project starts with. */
+	viewMode: ViewMode,
+	calibration: CalibrationSettings,
+	moonAvoidance: MoonAvoidance,
+	/**
+	 *  The Settings › Locations storage values. A catalog row saved before
+	 *  they existed reads them as the defaults rather than being refused.
+	 */
+	storage?: StorageSettings,
+};
+
+/**  The library's F4 workflow settings: one document under one revision. */
+export type WorkflowSettings_Serialize = {
+	framing: FramingMargins,
+	flats: FlatRules,
+	darkBias: DarkBiasRules,
+	/**  The GROUP and PANEL keyword names; a Project may override them. */
+	keywords: GroupKeywords_Serialize,
+	/**  The input mode a new Project starts with. */
+	viewMode: ViewMode,
+	calibration: CalibrationSettings,
+	moonAvoidance: MoonAvoidance,
+	/**
+	 *  The Settings › Locations storage values. A catalog row saved before
+	 *  they existed reads them as the defaults rather than being refused.
+	 */
+	storage: StorageSettings,
+};
 
 /**  Why Wrap up doesn't open, or one of its steps can't run now. */
 export type WrapUpBlocker = 

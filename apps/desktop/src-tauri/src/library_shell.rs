@@ -12,11 +12,15 @@
 //! double in an `e2e` build), starts the Output watcher, which Rescan reaches
 //! as managed state, and starts [`CaptureWatch`], which counts new captures in
 //! every online Captures location (a start-up walk and a live folder watcher
-//! each). It manages the running Applies, which Cancel stops and whose waits
-//! for a tool it emits as `project_apply_waiting`, and the running Closes,
-//! which Stop interrupts. Both watchers stop in the exit step. On Windows the
-//! removal notices of each watched volume that is not a network share reach
-//! the capture watcher, so the drive can eject, and they end after it stops.
+//! each). It manages where the Applies' waits for a tool go, emitted as
+//! `project_apply_waiting` (the library runs and cancels each Apply), and
+//! the running Closes, which Stop interrupts. It also starts
+//! [`DeviceWatch`], which lists the connected removable devices for Import
+//! (071 STO-IMP-FR-10) and emits `import_devices` on each change. The
+//! watchers stop in the exit step. On
+//! Windows the removal notices of each watched volume that is not a network
+//! share reach the capture watcher, so the drive can eject, and they end
+//! after it stops.
 //! The one window is labelled `library`, so it holds
 //! `capabilities/library.json` (plus the dev bridge grant with `dev-tools`) and
 //! none of the legacy `default.json`.
@@ -63,6 +67,7 @@ use std::sync::Arc;
 use contracts_core::captures::NEW_CAPTURES_EVENT;
 use desktop_services::captures::NewCapturesFeed;
 use desktop_services::jobs::{MeasurementProgressFeed, ScanProgressFeed};
+use platevault_core::import::devices::DeviceWatch;
 use platevault_core::library::Library;
 use platevault_core::new_captures::CaptureWatch;
 use platevault_core::preferences::{PreferenceStore, PREFERENCES_FILE};
@@ -71,7 +76,8 @@ use platevault_core::targets::SimbadConfig;
 use tauri::{Manager, RunEvent};
 
 use crate::commands::library as ipc;
-use crate::commands::project_apply::ApplyRuns;
+use crate::commands::library_dialogs::DataDirectory;
+use crate::commands::project_apply::ApplyEvents;
 use crate::commands::project_wrap_up::{CloseRuns, WrapUpTrash};
 
 /// Catalog and settings-store directory override, used verbatim. An `e2e`
@@ -133,6 +139,8 @@ macro_rules! library_commands {
             ipc::library_save_target,
             ipc::library_associate_target,
             ipc::library_save_equipment,
+            ipc::library_list_equipment,
+            ipc::library_delete_equipment,
             ipc::library_confirm_equipment,
             ipc::library_target_coverage,
             ipc::library_review_remap,
@@ -144,6 +152,9 @@ macro_rules! library_commands {
             ipc::library_retire_location,
             ipc::library_list_operations,
             ipc::library_new_captures,
+            // Shell data directory and Windows Developer Mode settings.
+            crate::commands::library_dialogs::library_data_location,
+            crate::commands::library_dialogs::library_open_developer_settings,
             // session filters (064 LIB-FR-17, 065 PRJ-FR-19)
             crate::commands::session_filters::library_session_filter_counts,
             crate::commands::session_filters::project_prefill_from_session,
@@ -152,12 +163,14 @@ macro_rules! library_commands {
             crate::commands::session_filters::project_add_session,
             // projects
             crate::commands::project_goals::project_create,
+            crate::commands::project_goals::project_get,
             crate::commands::project_goals::project_update,
             crate::commands::project_goals::project_set_subjects,
             crate::commands::project_goals::project_set_rigs,
             crate::commands::project_goals::project_set_goals,
             crate::commands::project_goals::project_apply_goal_template,
             crate::commands::project_goals::project_list,
+            crate::commands::project_goals::project_rows,
             crate::commands::project_goals::project_candidates,
             crate::commands::project_goals::goal_template_list,
             crate::commands::project_goals::goal_template_save,
@@ -178,13 +191,18 @@ macro_rules! library_commands {
             // apply (066 VSEL-FR-14, 069 PREP-FR-18)
             crate::commands::project_apply::project_apply_preview,
             crate::commands::project_apply::project_apply,
+            crate::commands::project_apply::project_apply_status,
             crate::commands::project_apply::project_apply_cancel,
             crate::commands::project_apply::library_check_symlinks,
             // output (070 RES-FR-01/02)
             crate::commands::project_output::project_copy_to_output,
+            crate::commands::project_output::project_output_list,
             crate::commands::project_output::project_output_rescan,
+            crate::commands::project_output::project_dismiss_processing_master,
+            crate::commands::project_output::project_restore_processing_master,
             // wrap up (065 PRJ-FR-14/25/30, 071)
             crate::commands::project_wrap_up::project_wrap_up_status,
+            crate::commands::project_wrap_up::project_close_status,
             crate::commands::project_wrap_up::project_close,
             crate::commands::project_wrap_up::project_close_stop,
             crate::commands::project_wrap_up::project_duplicate,
@@ -258,18 +276,30 @@ macro_rules! library_commands {
             crate::commands::import::import_start,
             crate::commands::import::import_retry,
             crate::commands::import::import_status,
+            crate::commands::import::import_list,
+            crate::commands::import::import_dismiss,
             crate::commands::import::import_merge_sessions,
             crate::commands::import::import_resplit_session,
             crate::commands::import::import_split_preview,
             crate::commands::import::import_set_split_limits,
             crate::commands::import::import_choose_target,
+            // removable import devices (071 STO-IMP-FR-10)
+            crate::commands::import_devices::import_devices_list,
             // planning
             crate::commands::rigs::rig_filters_get,
             crate::commands::rigs::rig_filters_save,
             crate::commands::rigs::rig_unknown_filters,
+            crate::commands::rigs::library_list_rig_filters,
+            crate::commands::rigs::library_list_cameras,
+            crate::commands::rigs::library_save_camera,
+            crate::commands::rigs::library_delete_camera,
             crate::commands::observing_plans::planning_list_sites,
             crate::commands::observing_plans::planning_save_site,
             crate::commands::observing_plans::planning_set_default_site,
+            crate::commands::observing_plans::planning_home_criteria,
+            crate::commands::observing_plans::planning_save_home_criteria,
+            crate::commands::observing_plans::planning_reminder_lead_time,
+            crate::commands::observing_plans::planning_save_reminder_lead_time,
             crate::commands::observing_plans::planning_compute_windows,
             crate::commands::observing_plans::planning_set_planned,
             crate::commands::observing_plans::planning_review_reminders,
@@ -280,12 +310,14 @@ macro_rules! library_commands {
             crate::commands::observing_plans::planning_review_calendar_export,
             crate::commands::observing_plans::planning_export_calendar,
             crate::commands::observing_plans::planning_tonight,
+            crate::commands::observing_plans::planning_calendar,
             crate::commands::observing_plans::planning_project_windows,
             crate::commands::observing_plans::planning_target_gaps,
             // targets
+            crate::commands::targets_list::targets_get,
             crate::commands::targets_list::planning_target_rows,
             crate::commands::targets_list::targets_search,
-            crate::commands::targets_list::targets_add,
+            crate::commands::targets_list::targets_search_result_action,
             crate::commands::targets_list::targets_set_favourite,
             crate::commands::targets_list::targets_presets_list,
             crate::commands::targets_list::targets_preset_save,
@@ -301,9 +333,14 @@ macro_rules! library_commands {
             crate::commands::appearance::library_preferences,
             crate::commands::appearance::library_change_preference,
             crate::commands::appearance::library_restore_default_preferences,
+            // workflow settings: matching, View mode, calibration, Moon curves
+            // (D-W114; 068 CAL-FR-15/20/21, J36 S8, 072 PLAN-FR-02)
+            crate::commands::workflow_settings::workflow_settings_get,
+            crate::commands::workflow_settings::workflow_settings_save,
             // native shell (menu bar, tray, OS pickers)
             crate::commands::library_dialogs::library_pick_folder,
             crate::commands::library_dialogs::library_pick_file,
+            crate::commands::library_dialogs::library_reveal,
             crate::native_shell_surfaces::library_native_menu_set_labels,
             crate::native_shell_surfaces::library_native_quit_answer,
         ]
@@ -341,6 +378,7 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::native_shell_surfaces::NATIVE_QUIT_CONFIRM_EVENT,
         )
         .typ::<crate::native_shell_surfaces::NativeQuitRequest>()
+        .constant("IMPORT_DEVICES_EVENT", crate::commands::import_devices::IMPORT_DEVICES_EVENT)
         .commands(library_commands!(collect_commands))
 }
 
@@ -369,6 +407,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // library. It is managed before any window opens, and each window's first
     // frame paints with it (`FirstFrame`).
     app.manage(Arc::new(PreferenceStore::open(preferences_path(&app)?)));
+    app.manage(managed_data_directory(&data_dir));
     let catalog = data_dir.join(CATALOG_FILE);
     let library = tauri::async_runtime::block_on(Library::open(&catalog, provider.as_ref()))
         .map_err(|error| format!("cannot open library catalog {}: {error}", catalog.display()))?;
@@ -381,30 +420,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let clock = Arc::new(platevault_core::notifier::SystemClock);
     tauri::async_runtime::block_on(library.attach_notifier(notifier, clock))
         .map_err(|error| format!("cannot attach the reminder notifier: {error}"))?;
-    tauri::async_runtime::spawn(crate::bootstrap::feeds::forward(
-        app.handle().clone(),
-        SCAN_PROGRESS_EVENT,
-        ScanProgressFeed::subscribe(Arc::clone(&library)),
-        |event, error| {
-            tracing::error!(
-                operation = %event.operation_id(),
-                %error,
-                "scan progress event not delivered"
-            );
-        },
-    ));
-    tauri::async_runtime::spawn(crate::bootstrap::feeds::forward(
-        app.handle().clone(),
-        crate::commands::frame_review::MEASUREMENT_PROGRESS_EVENT,
-        MeasurementProgressFeed::subscribe(Arc::clone(&library)),
-        |progress, error| {
-            tracing::error!(
-                run = %progress.operation_id,
-                %error,
-                "measurement progress event not delivered"
-            );
-        },
-    ));
+    forward_progress(&app, &library);
     // CLOSE (071): settle what a stop left of Wrap up (an interrupted Clean
     // up, a Trash step, every unsettled archive) through the host Trash (the
     // headless double in an `e2e` build). It can move whole archives, so it
@@ -438,13 +454,23 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         NewCapturesFeed::subscribe(&captures),
         |_, error| tracing::error!(%error, "new captures event not delivered"),
     ));
+    // Removable import devices (071 STO-IMP-FR-10): a poll of the OS mount
+    // table on the async runtime, so it starts inside it; each change of the
+    // list is emitted, and the exit step below stops it.
+    let devices = tauri::async_runtime::block_on(async { DeviceWatch::start() });
+    tauri::async_runtime::spawn(crate::bootstrap::feeds::forward(
+        app.handle().clone(),
+        crate::commands::import_devices::IMPORT_DEVICES_EVENT,
+        desktop_services::channels::Latest::new(devices.subscribe()),
+        |_, error| tracing::error!(%error, "import devices event not delivered"),
+    ));
     app.manage(library);
     app.manage(trash);
     app.manage(output_watch);
     app.manage(captures);
-    // Apply's Cancel and its waiting event, and Close's Stop (069 PREP-FR-18,
-    // 071 STO-FR-08).
-    app.manage(ApplyRuns::emitting(app.handle().clone()));
+    app.manage(devices);
+    // Apply's waiting event and Close's Stop (069 PREP-FR-18, 071 STO-FR-08).
+    app.manage(ApplyEvents::emitting(app.handle().clone()));
     app.manage(CloseRuns::default());
     // The menu bar and tray; Quit asks first while work runs (D-W157).
     crate::native_shell_surfaces::install(app.handle())?;
@@ -467,6 +493,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         if let RunEvent::Exit = event {
             tauri::async_runtime::block_on(handle.state::<OutputWatch>().shutdown());
             tauri::async_runtime::block_on(handle.state::<CaptureWatch>().shutdown());
+            tauri::async_runtime::block_on(handle.state::<DeviceWatch>().shutdown());
             // Once discovery is stopping, a removal request that waited on it
             // has returned, so dropping the notices never waits on one.
             #[cfg(windows)]
@@ -474,6 +501,35 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         }
     });
     Ok(())
+}
+
+/// Forward scan and measurement progress from `library` to the webview as
+/// events; a delivery failure is logged, not returned.
+fn forward_progress(app: &tauri::App, library: &Arc<Library>) {
+    tauri::async_runtime::spawn(crate::bootstrap::feeds::forward(
+        app.handle().clone(),
+        SCAN_PROGRESS_EVENT,
+        ScanProgressFeed::subscribe(Arc::clone(library)),
+        |event, error| {
+            tracing::error!(
+                operation = %event.operation_id(),
+                %error,
+                "scan progress event not delivered"
+            );
+        },
+    ));
+    tauri::async_runtime::spawn(crate::bootstrap::feeds::forward(
+        app.handle().clone(),
+        crate::commands::frame_review::MEASUREMENT_PROGRESS_EVENT,
+        MeasurementProgressFeed::subscribe(Arc::clone(library)),
+        |progress, error| {
+            tracing::error!(
+                run = %progress.operation_id,
+                %error,
+                "measurement progress event not delivered"
+            );
+        },
+    ));
 }
 
 /// The shell's commands, native menu routing and plugins.
@@ -536,6 +592,13 @@ fn data_dir(app: &tauri::App) -> Result<PathBuf, Box<dyn Error>> {
         format!("cannot create library data directory {}: {error}", dir.display())
     })?;
     Ok(dir)
+}
+
+/// The data directory state `run` manages for `library_data_location`; the
+/// IPC tests manage the same value.
+#[must_use]
+pub fn managed_data_directory(path: &std::path::Path) -> DataDirectory {
+    DataDirectory::from_path(path)
 }
 
 /// The settings store's file: beside the catalog when [`DATA_DIR_ENV`]
@@ -833,6 +896,13 @@ mod registry {
             unregistered.is_empty() && uncalled.is_empty(),
             "the client invokes unregistered {unregistered:?}; no client call for {uncalled:?}"
         );
+        for exposed in [
+            "library_reveal",
+            "project_dismiss_processing_master",
+            "project_restore_processing_master",
+        ] {
+            assert!(registered.contains(exposed), "the library client lacks {exposed}");
+        }
     }
 }
 

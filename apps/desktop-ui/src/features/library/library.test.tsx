@@ -1,0 +1,791 @@
+/**
+ * The Library area (Home, Sessions, intake, Import) against the library IPC
+ * as the webview sees it: every answer comes from a mocked
+ * `__TAURI_INTERNALS__` host, so these cover the consumer-visible contract
+ * (stale revisions, refusals, restart progress, the bytes a path carries,
+ * removable devices), not the library itself.
+ */
+import { QueryClientProvider } from "@tanstack/react-query"
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router"
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
+import type {
+  Equipment,
+  HomeDashboard_Serialize,
+  ImportOperation_Serialize,
+  LibrarySession_Serialize,
+  NativePathWire,
+  PlanCriteria,
+  RemovableDevice,
+  SessionAdmission_Serialize,
+  Tonight_Serialize,
+} from "@/api/ipc"
+import { createQueryClient } from "@/api/query"
+import type { SessionReviewProps } from "@/app/shell-contract"
+import { setLocale } from "@/app/preferences"
+import { formatBytes, formatList } from "@/lib/format"
+import { LOCALES, m } from "@/lib/i18n"
+import { AddToProjectDialog } from "./add-to-project"
+import { HomePage } from "./home-page"
+import { ImportPage } from "./import-page"
+import { locationIngestion } from "./ingestions"
+import { SessionPage } from "./session-page"
+import { SessionsPage } from "./sessions-page"
+import { deviceKind, deviceNote } from "./words"
+
+const encode = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
+/** A mount point whose name is not UTF-8: the display text cannot rebuild these bytes. */
+const RAW_ROOT: NativePathWire = { encoding: "unix-bytes", payload: [0x2f, 0x56, 0x6f, 0x6c, 0x2f, 0xff, 0xfe, 0x31], display: "/Vol/\ufffd\ufffd1" }
+
+const CARD: RemovableDevice = { root: encode("/Volumes/Card-1"), name: "Card-1", layout: { layout: "asiair", matched: ["autorun_folder", "plan_folder"] } }
+const NINA: RemovableDevice = { root: encode("/Volumes/NINA"), name: "NINA", layout: { layout: "nina", matched: ["light_folder", "flat_folder"] } }
+const STICK: RemovableDevice = { root: RAW_ROOT, name: "STICK", layout: null }
+
+function importOp(over: Partial<ImportOperation_Serialize> = {}): ImportOperation_Serialize {
+  return {
+    id: "imp-1",
+    sourceId: null,
+    sourcePath: encode("/Volumes/Card-1"),
+    sourceAvailability: "available",
+    mode: null,
+    state: "previewed",
+    revision: 3,
+    items: [],
+    destinations: [{ role: "captures", locationId: "loc-1", name: "Captures", path: encode("/Astro/Captures"), chosen: true, items: 2, bytes: 2048, freeBytes: 1 << 30, writability: { state: "writable" } }],
+    summary: { ready: 2, imported: 0, duplicates: 0, unclassified: 0, settling: 0, blocked: 0, excluded: 0, pending: 0, failed: 0, failedVerification: 0, sourcesTrashed: 0, sourcesKept: 0, uncertain: 0 },
+    sessions: [],
+    splitLimits: { maxCentreOffsetArcmin: null, maxRotationDeg: null },
+    splitOverridden: false,
+    createdAt: "2026-10-29T10:00:00Z",
+    updatedAt: "2026-10-29T10:00:00Z",
+    settledAt: null,
+    ...over,
+  }
+}
+
+const SESSION_ID = "11111111-1111-1111-1111-111111111111"
+const FINGERPRINT = { identity: { volume: { kind: "unix", device: 1 } as never, fileId: "7" }, sizeBytes: 100, modifiedNs: "1", contentSha256: null }
+
+function librarySession(): LibrarySession_Serialize {
+  const session = { id: SESSION_ID, key: "capture-v1|type=light|night=2026-09-12@date-loc-noon|filter=Ha|exposure_s=300", groupingRevision: 4, decisionRevision: 7, assetIds: ["a1"], provisional: [], dateBasis: "date-loc-noon" }
+  const candidate = { id: "t-ngc7000", designation: "NGC 7000", aliases: [], commonName: "North America Nebula", objectType: "HII", coordinates: null, provenance: { source: "user" as const }, providerId: null }
+  return {
+    detail: {
+      summary: { session, locationIds: ["loc-1"], assetCount: 1, captureCount: 1, availability: "available", lastObservedAt: null, provisional: false, successors: [] },
+      assets: [],
+      members: [],
+      associations: [],
+      lineage: [],
+    },
+    targetAssessments: [{ candidate, state: "suggested", evidence: [{ kind: "alias", normalized: "ngc7000", agrees: true }], provenance: { source: "user" } }],
+  } as unknown as LibrarySession_Serialize
+}
+
+function admission(over: Partial<SessionAdmission_Serialize["intake"]> = {}): SessionAdmission_Serialize {
+  const unresolved = { state: "unresolved" } as const
+  return {
+    intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed: false, rigId: null, reviewFinished: false, unreviewedFrames: 3, changedFrames: 0, ...over },
+    calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
+    health: { bias: "intact", dark: "intact", flat: "intact" },
+    blockers: [{ blocker: "not_ready", readiness: over.targetConfirmed ? "needs_review" : "needs_target" }],
+  } as SessionAdmission_Serialize
+}
+
+/** A stand-in review body: the router injects the real one (features/review) at integration. */
+function StandInReview({ sessionId, onFinished }: SessionReviewProps) {
+  return (
+    <button type="button" onClick={onFinished}>
+      stand-in review of {sessionId}
+    </button>
+  )
+}
+
+const loose = (search: Record<string, unknown>) => search as Record<string, string>
+
+function renderAt(path: string) {
+  const root = createRootRoute()
+  const tree = root.addChildren([
+    createRoute({ getParentRoute: () => root, path: "/", component: HomePage, validateSearch: loose }),
+    createRoute({ getParentRoute: () => root, path: "/import", component: ImportPage, validateSearch: loose }),
+    createRoute({ getParentRoute: () => root, path: "/sessions", component: SessionsPage, validateSearch: loose }),
+    createRoute({ getParentRoute: () => root, path: "/sessions/$sessionId", component: () => <SessionPage review={StandInReview} />, validateSearch: loose }),
+  ])
+  const router = createRouter({ routeTree: tree, history: createMemoryHistory({ initialEntries: [path] }) })
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  )
+  return { router, user: userEvent.setup() }
+}
+
+const conflict = { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: 4, successors: [], window: null, correction: null }
+
+const savedRig = (id: string, name: string): Equipment => ({
+  id,
+  name,
+  camera: null,
+  telescope: null,
+  focalLengthMm: null,
+  pixelSizeUm: null,
+  sensorWidthPx: null,
+  sensorHeightPx: null,
+  colorKind: null,
+  decisionRevision: 1,
+  state: "confirmed",
+  provenance: { source: "user" },
+})
+/** `library_list_equipment` answers by name. */
+const SAVED_RIGS = [savedRig("rig-esprit", "Esprit 100"), savedRig("rig-redcat", "RedCat 51")]
+
+/** A session whose headers suggest RedCat 51, read at `decisionRevision`. */
+function rigSession(decisionRevision = 7): LibrarySession_Serialize {
+  const read = librarySession()
+  read.detail.summary.session.decisionRevision = decisionRevision
+  read.detail.associations = [{ sessionId: SESSION_ID, kind: "equipment", subjectId: "rig-redcat", state: "suggested" } as never]
+  return read
+}
+
+/** Intake with its Target confirmed and its rig still to confirm. */
+function rigStep(): SessionAdmission_Serialize {
+  return { ...admission({ targetConfirmed: true }), blockers: [{ blocker: "not_ready", readiness: "needs_rig" }] } as SessionAdmission_Serialize
+}
+
+/** Opens the rig picker and picks `name`. */
+async function pickRig(user: ReturnType<typeof userEvent.setup>, name: string) {
+  const input = await screen.findByRole("combobox", { name: m.session_choose_a_rig() })
+  await waitFor(() => expect(input).toHaveValue("RedCat 51"))
+  await user.click(input)
+  await user.keyboard("{ArrowDown}")
+  const listbox = await screen.findByRole("listbox")
+  // The headers' rig comes first, as Suggested; every other saved rig follows.
+  expect(within(listbox).getAllByRole("option").map((o) => o.textContent)).toEqual(["RedCat 51", "Esprit 100"])
+  await user.click(within(listbox).getByRole("option", { name }))
+  await waitFor(() => expect(input).toHaveValue(name))
+}
+
+const confirmRigButton = () => screen.getByRole("button", { name: new RegExp(`^(${m.session_confirm_rig()}|${m.verb_retry()})$`) })
+
+const original = globalThis.ResizeObserver
+beforeAll(() => {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+})
+afterAll(() => {
+  globalThis.ResizeObserver = original
+})
+afterEach(() => {
+  cleanup()
+  clearMocks()
+  act(() => setLocale("en-GB"))
+})
+
+/** A mocked host that also records event listeners, so a test can emit what the library host emits. */
+function eventHost(answer: (command: string, args: Record<string, unknown>) => unknown) {
+  const listeners = new Map<number, string>()
+  const calls: string[] = []
+  mockIPC((command, args) => {
+    const fields = (args ?? {}) as Record<string, unknown>
+    if (command === "plugin:event|listen") {
+      listeners.set(fields.handler as number, fields.event as string)
+      return fields.handler
+    }
+    if (command === "plugin:event|unlisten") return null
+    calls.push(command)
+    return answer(command, fields)
+  })
+  const internals = () => (window as unknown as { __TAURI_INTERNALS__: { runCallback: (id: number, data: unknown) => void } }).__TAURI_INTERNALS__
+  return {
+    calls,
+    listening: (event: string) => [...listeners.values()].includes(event),
+    emit(event: string, payload: unknown) {
+      for (const [id, name] of listeners) if (name === event) internals().runCallback(id, { event, id, payload })
+    },
+  }
+}
+
+const PERSISTENCE = { ...conflict, code: "persistence_failure", retry: "retry", currentRevision: null }
+
+describe("Removable devices (STO-IMP-FR-10)", () => {
+  it.each(LOCALES)("names each recognised layout with every marker found, and a generic device as USB device, in %s", (locale) => {
+    act(() => setLocale(locale))
+    expect(deviceKind(m, CARD)).toBe(m.import_layout_asiair())
+    expect(deviceNote(m, CARD)).toBe(m.import_device_found({ markers: formatList([m.import_marker_autorun(), m.import_marker_plan()]) }))
+    expect(deviceKind(m, NINA)).toBe(m.import_layout_nina())
+    expect(deviceKind(m, STICK)).toBe(m.import_usb_device())
+    expect(deviceNote(m, STICK)).toBeNull()
+    expect(m.import_usb_device()).toBe(locale === "en-GB" ? "USB device" : "Dispositivo USB")
+  })
+
+  it("lists connected devices without a folder pick and drops one when the import_devices event reports it removed", async () => {
+    let devices: RemovableDevice[] = [CARD, STICK]
+    const listeners = new Map<number, string>()
+    mockIPC((command, args) => {
+      const fields = (args ?? {}) as { handler?: number; event?: string }
+      if (command === "plugin:event|listen") {
+        listeners.set(fields.handler!, fields.event!)
+        return fields.handler
+      }
+      if (command === "import_devices_list") return devices
+      if (command === "import_sources_list") return []
+      return null
+    })
+    const emit = (event: string, payload: unknown) => {
+      const internals = (window as unknown as { __TAURI_INTERNALS__: { runCallback: (id: number, data: unknown) => void } }).__TAURI_INTERNALS__
+      for (const [id, name] of listeners) if (name === event) internals.runCallback(id, { event, id, payload })
+    }
+    renderAt("/import")
+    expect(await screen.findByText("Card-1")).toBeInTheDocument()
+    expect(screen.getByText(m.import_layout_asiair())).toBeInTheDocument()
+    expect(screen.getByText(deviceNote(m, CARD)!)).toBeInTheDocument()
+    expect(screen.getByText(m.import_usb_device())).toBeInTheDocument()
+    await waitFor(() => expect([...listeners.values()]).toContain("import_devices"))
+    devices = [STICK]
+    act(() => emit("import_devices", devices))
+    await waitFor(() => expect(screen.queryByText("Card-1")).toBeNull())
+    expect(screen.getByText("STICK")).toBeInTheDocument()
+  })
+
+  it("previews a device at its root's exact bytes, never a path rebuilt from its display text", async () => {
+    const previewed: unknown[] = []
+    mockIPC((command, args) => {
+      if (command === "import_devices_list") return [STICK]
+      if (command === "import_sources_list") return []
+      if (command === "import_preview") {
+        previewed.push((args as { source: unknown }).source)
+        return importOp({ sourcePath: RAW_ROOT })
+      }
+      if (command === "import_status") return importOp({ sourcePath: RAW_ROOT })
+      return null
+    })
+    const { user } = renderAt("/import")
+    const row = (await screen.findByText("STICK")).closest("tr")!
+    await user.click(within(row).getByRole("button", { name: m.import_use_source() }))
+    await user.click(screen.getByRole("button", { name: m.import_preview() }))
+    await waitFor(() => expect(previewed).toHaveLength(1))
+    expect(previewed[0]).toEqual({ kind: "folder", path: RAW_ROOT })
+    expect((previewed[0] as { path: NativePathWire }).path.payload).toEqual([0x2f, 0x56, 0x6f, 0x6c, 0x2f, 0xff, 0xfe, 0x31])
+  })
+
+  it("reads a saved source on a pulled card as Offline and blocks Preview, then Online again once it is back (STO-IMP-AC-15)", async () => {
+    let mounted = true
+    const saved = () => [{ id: "src-1", name: "Card-1 source", path: encode("/Volumes/Card-1"), lastImportedAt: null, createdAt: "2026-10-01T00:00:00Z", availability: mounted ? "available" : "offline" }]
+    const host = eventHost((command) => {
+      if (command === "import_devices_list") return mounted ? [CARD] : []
+      if (command === "import_sources_list") return saved()
+      return null
+    })
+    const { user } = renderAt("/import")
+    const row = (await screen.findByText("Card-1 source")).closest("tr")!
+    await user.click(within(row).getByRole("button", { name: m.import_use_source() }))
+    const preview = () => screen.getByRole("button", { name: m.import_preview() })
+    await waitFor(() => expect(preview()).not.toHaveAttribute("aria-disabled", "true"))
+    await waitFor(() => expect(host.listening("import_devices")).toBe(true))
+    mounted = false
+    act(() => host.emit("import_devices", []))
+    expect(await within(screen.getByText("Card-1 source").closest("tr")!).findByText(m.status_offline())).toBeInTheDocument()
+    await waitFor(() => expect(preview()).toHaveAttribute("aria-disabled", "true"))
+    mounted = true
+    act(() => host.emit("import_devices", [CARD]))
+    expect(await within(screen.getByText("Card-1 source").closest("tr")!).findByText(m.status_online())).toBeInTheDocument()
+    await waitFor(() => expect(preview()).not.toHaveAttribute("aria-disabled", "true"))
+  })
+})
+
+describe("Import", () => {
+  it("refuses a start on a stale preview, re-reads the import and keeps the chosen mode", async () => {
+    let reads = 0
+    const started: unknown[] = []
+    mockIPC((command, args) => {
+      if (command === "import_status") {
+        reads += 1
+        return importOp({ revision: reads === 1 ? 3 : 4 })
+      }
+      if (command === "import_start") {
+        started.push(args)
+        throw conflict
+      }
+      return null
+    })
+    const { user } = renderAt("/import?import=imp-1&step=review")
+    await user.click(await screen.findByRole("button", { name: m.import_move() }))
+    await user.click(screen.getByRole("button", { name: new RegExp(`^${m.import_import_frames({ count: 2, frames: "2" })}`) }))
+    const dialog = await screen.findByRole("alertdialog")
+    await user.click(within(dialog).getByRole("button", { name: m.import_move() }))
+    expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(started).toEqual([{ id: "imp-1", expectedRevision: 3, mode: "move" }])
+    await waitFor(() => expect(reads).toBeGreaterThan(1))
+    expect(screen.getByRole("button", { name: m.import_move() })).toHaveAttribute("aria-pressed", "true")
+  })
+
+  it("keeps the flow and the chosen mode when a re-read fails, with Retry beside it", async () => {
+    let reads = 0
+    mockIPC((command) => {
+      if (command === "import_status") {
+        reads += 1
+        if (reads > 1) throw PERSISTENCE
+        return importOp()
+      }
+      if (command === "import_start") throw conflict
+      return null
+    })
+    const { user } = renderAt("/import?import=imp-1&step=review")
+    await user.click(await screen.findByRole("button", { name: m.import_move() }))
+    await user.click(screen.getByRole("button", { name: new RegExp(`^${m.import_import_frames({ count: 2, frames: "2" })}`) }))
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: m.import_move() }))
+    expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: m.import_move() })).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByRole("button", { name: new RegExp(`^${m.import_import_frames({ count: 2, frames: "2" })}`) })).toBeInTheDocument()
+  })
+
+  it("after a restart reads where the running import stands, then settles from its durable status", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      let reads = 0
+      mockIPC((command) => {
+        if (command !== "import_status") return null
+        reads += 1
+        const running = importOp({ state: "running", mode: "copy", summary: { ...importOp().summary, ready: 0, imported: 1, pending: 3 } })
+        return reads === 1 ? running : importOp({ state: "settled", mode: "copy", summary: { ...importOp().summary, ready: 0, imported: 4 } })
+      })
+      renderAt("/import?import=imp-1&step=run")
+      expect(await screen.findByText(m.home_percent({ percent: 25 }))).toBeInTheDocument()
+      // The running import is re-read every second; the next read finds it settled.
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      expect(await screen.findByRole("button", { name: m.import_show_in_sessions() })).toBeInTheDocument()
+      expect(screen.queryByText(m.home_percent({ percent: 25 }))).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe("Session intake", () => {
+  it("confirms the chosen Target at the session's revisions; a stale one is refused and the choice stays", async () => {
+    const associated: unknown[] = []
+    let sessionReads = 0
+    mockIPC((command, args) => {
+      if (command === "library_session") {
+        sessionReads += 1
+        return librarySession()
+      }
+      if (command === "pix_session_intake") return admission()
+      if (command === "library_associate_target") {
+        associated.push(args)
+        throw conflict
+      }
+      return null
+    })
+    const { user } = renderAt(`/sessions/${SESSION_ID}?step=target`)
+    const button = await screen.findByRole("button", { name: m.session_confirm_target() })
+    const before = sessionReads
+    await user.click(button)
+    expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(associated).toEqual([{ expected: [{ sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 7 }], targetId: "t-ngc7000" }])
+    // The refusal re-read the session; the user's choice is still the chosen Target.
+    await waitFor(() => expect(sessionReads).toBeGreaterThan(before))
+    const chosen = screen.getByText(m.session_chosen_target()).closest("section")!
+    expect(within(chosen).getByText("NGC 7000")).toBeInTheDocument()
+    expect(screen.queryByText(m.session_no_target_chosen())).toBeNull()
+  })
+
+  it("confirms a saved rig the headers don't name, at the session's revisions as read", async () => {
+    const confirmed: unknown[] = []
+    mockIPC((command, args) => {
+      if (command === "library_session") return rigSession()
+      if (command === "pix_session_intake") return rigStep()
+      if (command === "library_list_equipment") return SAVED_RIGS
+      if (command === "library_confirm_equipment") {
+        confirmed.push(args)
+        return []
+      }
+      return null
+    })
+    const { user } = renderAt(`/sessions/${SESSION_ID}?step=rig`)
+    await pickRig(user, "Esprit 100")
+    await user.click(confirmRigButton())
+    await waitFor(() => expect(confirmed).toHaveLength(1))
+    expect(confirmed[0]).toEqual({ expected: [{ sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 7 }], equipmentId: "rig-esprit" })
+  })
+
+  it("re-reads the session after a stale rig confirmation and confirms the same pick at the new revision", async () => {
+    let decisionRevision = 7
+    const confirmed: unknown[] = []
+    mockIPC((command, args) => {
+      if (command === "library_session") return rigSession(decisionRevision)
+      if (command === "pix_session_intake") return rigStep()
+      if (command === "library_list_equipment") return SAVED_RIGS
+      if (command === "library_confirm_equipment") {
+        confirmed.push(args)
+        if (confirmed.length === 1) {
+          decisionRevision = 8
+          throw conflict
+        }
+        return []
+      }
+      return null
+    })
+    const { user } = renderAt(`/sessions/${SESSION_ID}?step=rig`)
+    await pickRig(user, "Esprit 100")
+    await user.click(confirmRigButton())
+    expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(screen.getByRole("combobox", { name: m.session_choose_a_rig() })).toHaveValue("Esprit 100")
+    await user.click(confirmRigButton())
+    await waitFor(() => expect(confirmed).toHaveLength(2))
+    expect(confirmed[1]).toEqual({ expected: [{ sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 8 }], equipmentId: "rig-esprit" })
+  })
+
+  it.each(LOCALES)("says where rigs are added when none is saved, and confirms nothing (%s)", async (locale) => {
+    act(() => setLocale(locale))
+    mockIPC((command) => {
+      if (command === "library_session") return rigSession()
+      if (command === "pix_session_intake") return rigStep()
+      if (command === "library_list_equipment") return []
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=rig`)
+    expect(await screen.findByText(m.rigs_none_saved())).toBeInTheDocument()
+    // Settings › Equipment is not registered here, so the line names it without linking.
+    expect(screen.getByText(m.rigs_add_in_settings())).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: m.rigs_add_in_settings() })).toBeNull()
+    expect(screen.queryByRole("combobox", { name: m.session_choose_a_rig() })).toBeNull()
+    expect(screen.getByRole("button", { name: m.session_confirm_rig() })).toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("words a failed rig read with Retry, and offers the saved rigs once a retry reads them", async () => {
+    let reads = 0
+    mockIPC((command) => {
+      if (command === "library_session") return rigSession()
+      if (command === "pix_session_intake") return rigStep()
+      if (command === "library_list_equipment") {
+        reads += 1
+        if (reads === 1) throw { ...conflict, code: "persistence_failure", retry: "retry", currentRevision: null }
+        return SAVED_RIGS
+      }
+      return null
+    })
+    const { user } = renderAt(`/sessions/${SESSION_ID}?step=rig`)
+    expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+    expect(screen.queryByRole("combobox", { name: m.session_choose_a_rig() })).toBeNull()
+    await user.click(screen.getByRole("button", { name: m.verb_retry() }))
+    await pickRig(user, "Esprit 100")
+    expect(screen.queryByText(m.action_failure_persistence_failure())).toBeNull()
+  })
+
+  it("hosts the injected review body on Review and opens the session once it reports Finish", async () => {
+    mockIPC((command) => {
+      if (command === "library_session") return librarySession()
+      if (command === "pix_session_intake") return admission({ targetConfirmed: true, rigId: "rig-1" })
+      if (command === "rig_filters_get") return null
+      return null
+    })
+    const { user, router } = renderAt(`/sessions/${SESSION_ID}?step=review`)
+    await user.click(await screen.findByRole("button", { name: `stand-in review of ${SESSION_ID}` }))
+    await waitFor(() => expect(router.state.location.search).toEqual({}))
+    expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("12 Sep · Ha")
+  })
+
+  it("adds to a Project at the revisions read again after a conflict", async () => {
+    let revision = 4
+    const added: unknown[] = []
+    mockIPC((command, args) => {
+      if (command === "project_list") return [{ id: "p1", name: "Cygnus HOO", lifecycle: "open", revision, subjects: [], rigCount: 1, goalCount: 0 }]
+      if (command === "project_preview_session_addition")
+        return { projectId: "p1", projectRevision: revision, session: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: revision + 3 }, targetId: "t-ngc7000", addsSubject: true, addedRig: null, note: null }
+      if (command === "project_add_session") {
+        added.push(args)
+        if (added.length === 1) {
+          revision = 5
+          throw conflict
+        }
+        return { project: {}, addition: {} }
+      }
+      return null
+    })
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <AddToProjectDialog session={{ sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 7 }} sessionName="12 Sep · Ha" open onOpenChange={() => undefined} />
+      </QueryClientProvider>,
+    )
+    const user = userEvent.setup()
+    const add = () => screen.getByRole("button", { name: new RegExp(`^(${m.session_add_session()}|${m.verb_retry()})$`) })
+    await waitFor(() => expect(add()).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(add())
+    expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    await user.click(add())
+    await waitFor(() => expect(added).toHaveLength(2))
+    expect(added[1]).toEqual({ session: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 8 }, projectId: "p1", expectedRevision: 5 })
+  })
+})
+
+const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 30 }
+
+/** Tonight at Backyard under CRITERIA, with M 31's window. */
+function tonight(): Tonight_Serialize {
+  const window = {
+    key: "t-m31/site-1/2026-10-29T19:00Z",
+    startUtc: "2026-10-29T19:00:00Z",
+    endUtc: "2026-10-29T23:00:00Z",
+    startLocal: "2026-10-29T20:00:00+01:00",
+    endLocal: "2026-10-30T00:00:00+01:00",
+    timeZone: "Europe/Amsterdam",
+    durationMinutes: 240,
+    night: "2026-10-29",
+    siteName: "Backyard",
+    peakAltitudeDeg: 70,
+  }
+  return {
+    site: { id: "site-1", name: "Backyard", revision: 1, latitudeDeg: 52.09, longitudeDeg: 5.12, elevationM: null },
+    timeZone: "Europe/Amsterdam",
+    night: "2026-10-29",
+    criteria: CRITERIA,
+    goals: [],
+    nextGoodNight: { state: "no_gradable_goal" },
+    windows: [{ targetId: "t-m31", designation: "M 31", favourite: true, projects: [], window }],
+    moon: null,
+    darkness: null,
+    method: "skymath",
+    unavailableReason: null,
+  }
+}
+
+function dashboard(tonight: Tonight_Serialize): HomeDashboard_Serialize {
+  return {
+    topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 },
+    actions: ["import", "new_project", "plan_tonight"],
+    projects: [],
+    newSessions: { needsTarget: [], notInProject: [], unreviewed: [], readyToAdd: [] },
+    tonight,
+    targetStatus: [],
+    runningWork: [],
+  }
+}
+
+/** The reads of a Home with no location, no capture and no issue. */
+function emptyHome(command: string): unknown {
+  if (command === "library_list_locations") return []
+  if (command === "library_new_captures") return { locations: [] }
+  if (command === "library_list_operations") return []
+  if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+  if (command === "library_list_sessions") return []
+  if (command === "import_list") return []
+  return null
+}
+
+describe("Home", () => {
+  it("keeps an offline Captures location as offline, never as everything imported", () => {
+    const location = { id: "loc-1", name: "NAS captures", path: encode("/Volumes/NAS"), role: "captures", identity: FINGERPRINT.identity, decisionRevision: 1, availability: "offline", freeBytes: null, usedBytes: null, lowSpace: null, lastObservedAt: null, lifecycle: "active", volumeKind: "network" } as const
+    expect(locationIngestion(location, undefined, 0)).toEqual({ kind: "location", location, state: { kind: "offline" } })
+    expect(locationIngestion({ ...location, availability: "available" }, undefined, 0)).toMatchObject({ state: { kind: "never-scanned" } })
+  })
+
+  it.each(LOCALES)("asks for Home's criteria when none are stored, reading the dashboard for tonight only, in %s", async (locale) => {
+    act(() => setLocale(locale))
+    const asked: unknown[] = []
+    const host = eventHost((command, args) => {
+      if (command === "home_dashboard") {
+        asked.push(args)
+        return dashboard({ ...tonight(), night: null, criteria: null, windows: [], nextGoodNight: null, unavailableReason: "no_criteria" })
+      }
+      if (command === "planning_home_criteria") return { criteria: null, revision: 0 }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/")
+    // Tonight and the calendar both name the gap; only Tonight offers to set the criteria, and the calendar is not read.
+    expect(await screen.findAllByText(m.home_no_criteria_yet())).toHaveLength(2)
+    expect(host.calls).not.toContain("planning_calendar")
+    expect(asked).toEqual([{ tonight: {} }])
+    expect(host.calls).toContain("planning_home_criteria")
+    // Pending work and Open work come from the same read, criteria or not.
+    expect(screen.queryByText(m.home_unavailable({ what: m.home_pending_work() }))).toBeNull()
+    expect(screen.queryByText(m.home_unavailable({ what: m.home_open_work() }))).toBeNull()
+    await user.click(await screen.findByRole("button", { name: m.home_set_criteria() }))
+    const dialog = await screen.findByRole("dialog", { name: m.home_criteria_title() })
+    const altitude = within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_altitude(), unit: m.criteria_unit_degrees() }))
+    await user.type(altitude, "95")
+    expect(await within(dialog).findByText(m.criteria_error_altitude())).toBeInTheDocument()
+    expect(host.calls).not.toContain("planning_save_home_criteria")
+  })
+
+  it("saves the criteria at the revision read; a conflict reads them again and the next save names the new revision", async () => {
+    let revision = 2
+    const saved: { criteria: unknown; expectedRevision: unknown }[] = []
+    const host = eventHost((command, args) => {
+      if (command === "home_dashboard") return dashboard(tonight())
+      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision }
+      if (command === "planning_save_home_criteria") {
+        saved.push({ criteria: args.criteria, expectedRevision: args.expectedRevision })
+        if (saved.length === 1) {
+          revision = 3
+          throw { ...conflict, currentRevision: 3 }
+        }
+        return { criteria: args.criteria, revision: 4 }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/")
+    await user.click(await screen.findByRole("button", { name: m.home_edit_criteria() }))
+    const dialog = await screen.findByRole("dialog", { name: m.home_criteria_title() })
+    const altitude = within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_altitude(), unit: m.criteria_unit_degrees() }))
+    await user.clear(altitude)
+    await user.type(altitude, "35")
+    const save = within(dialog).getByRole("button", { name: m.home_save_criteria() })
+    await user.click(save)
+    await waitFor(() => expect(saved).toHaveLength(1))
+    expect(saved[0]).toEqual({ criteria: { ...CRITERIA, minAltitudeDeg: 35 }, expectedRevision: 2 })
+    // The conflict keeps the dialog and the user's value, and the criteria are read again.
+    await waitFor(() => expect(host.calls.filter((c) => c === "planning_home_criteria").length).toBeGreaterThan(1))
+    expect(altitude).toHaveValue(35)
+    await user.click(save)
+    await waitFor(() => expect(saved).toHaveLength(2))
+    expect(saved[1]).toEqual({ criteria: { ...CRITERIA, minAltitudeDeg: 35 }, expectedRevision: 3 })
+  })
+
+  it("shows a library refusal that names a field on that field, until the user changes it", async () => {
+    let saves = 0
+    eventHost((command) => {
+      if (command === "home_dashboard") return dashboard(tonight())
+      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 2 }
+      if (command === "planning_save_home_criteria") {
+        saves += 1
+        throw { ...conflict, code: "invalid_input", retry: "retry", currentRevision: null, field: "minDurationMinutes" }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/")
+    await user.click(await screen.findByRole("button", { name: m.home_edit_criteria() }))
+    const dialog = await screen.findByRole("dialog", { name: m.home_criteria_title() })
+    const duration = within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_duration(), unit: m.criteria_unit_minutes() }))
+    const altitude = within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_altitude(), unit: m.criteria_unit_degrees() }))
+    await user.click(within(dialog).getByRole("button", { name: m.home_save_criteria() }))
+    await waitFor(() => expect(saves).toBe(1))
+    expect(await within(dialog).findByText(m.form_field_refused())).toBeInTheDocument()
+    expect(duration).toHaveAttribute("aria-invalid", "true")
+    expect(duration).toHaveAccessibleDescription(expect.stringContaining(m.form_field_refused()))
+    expect(altitude).not.toHaveAttribute("aria-invalid", "true")
+    await user.type(duration, "5")
+    expect(within(dialog).queryByText(m.form_field_refused())).toBeNull()
+  })
+
+  it("renders the dashboard's sections once the criteria are set", async () => {
+    eventHost((command) => {
+      if (command === "home_dashboard") return dashboard(tonight())
+      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 1 }
+      return emptyHome(command)
+    })
+    renderAt("/")
+    expect(await screen.findByText(m.home_no_unfinished_goals())).toBeInTheDocument()
+    expect(screen.getByText(m.home_tonight_at({ site: "Backyard" }))).toBeInTheDocument()
+    expect(screen.queryByText(m.home_no_criteria_yet())).toBeNull()
+    for (const what of [m.home_pending_work(), m.home_open_work(), m.home_tonight(), m.home_jobs()]) {
+      expect(screen.queryByText(m.home_unavailable({ what }))).toBeNull()
+    }
+    expect(screen.getByRole("button", { name: m.home_edit_criteria() })).toBeInTheDocument()
+  })
+
+  const homeLocation = (id: string, name: string, over: object = {}) => ({ location: { id, name, path: encode(`/Astro/${name}`), role: "captures", identity: FINGERPRINT.identity, decisionRevision: 1, availability: "available", freeBytes: null, usedBytes: null, lowSpace: null, lastObservedAt: null, lifecycle: "active", volumeKind: "local", ...over }, failure: null })
+  const completedScan = { id: "scan-1", locationId: "loc-1", state: "completed", progress: {}, issues: [], completeScopes: [], incompleteScopes: [], startedAt: "2026-10-29T10:00:00Z", finishedAt: "2026-10-29T10:01:00Z" }
+  const counts = (over: object) => ({ ready: 0, imported: 0, duplicates: 0, unclassified: 0, settling: 0, blocked: 0, excluded: 0, pending: 0, failed: 0, failedVerification: 0, sourcesTrashed: 0, sourcesKept: 0, uncertain: 0, ...over })
+  const importEntry = (id: string, state: string, summary: object) => ({ id, sourcePath: encode(`/Volumes/${id}`), state, summary: counts(summary), updatedAt: "2026-10-31T10:00:00Z" })
+
+  it("says everything is imported once the locations and the import list answer with nothing waiting", async () => {
+    const asked: unknown[] = []
+    mockIPC((command, args) => {
+      if (command === "import_list") {
+        asked.push(args)
+        return []
+      }
+      if (command === "library_list_locations") return [homeLocation("loc-1", "Captures")]
+      if (command === "library_new_captures") return { locations: [{ locationId: "loc-1", newFiles: 0, live: true }] }
+      if (command === "library_list_operations") return [completedScan]
+      return null
+    })
+    renderAt("/")
+    expect(await screen.findByText(m.home_everything_imported())).toBeInTheDocument()
+    expect(asked).toContainEqual({ states: ["running", "interrupted", "failed", "partial"] })
+  })
+
+  it("never says everything is imported while the import list can't be read", async () => {
+    mockIPC((command) => {
+      if (command === "import_list") throw { ...conflict, code: "persistence_failure", retry: "retry", currentRevision: null }
+      if (command === "library_list_locations") return [homeLocation("loc-1", "Captures")]
+      if (command === "library_new_captures") return { locations: [{ locationId: "loc-1", newFiles: 0, live: true }] }
+      if (command === "library_list_operations") return [completedScan]
+      return null
+    })
+    renderAt("/")
+    const section = await screen.findByRole("table", { name: m.home_ingestions() })
+    expect(await within(section).findByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+    expect(screen.queryByText(m.home_everything_imported())).toBeNull()
+  })
+
+  it("lists running, stopped, failed and partial imports from the import list, with Retry on the stopped one and Dismiss on the settled ones", async () => {
+    mockIPC((command) => {
+      if (command === "import_list")
+        return [
+          importEntry("RUN", "running", { imported: 2, pending: 2 }),
+          importEntry("STOP", "interrupted", { imported: 1, pending: 3 }),
+          importEntry("FAIL", "failed", { failed: 2 }),
+          importEntry("PART", "partial", { imported: 1, failed: 1 }),
+        ]
+      return emptyHome(command)
+    })
+    renderAt("/")
+    expect(await screen.findByText(m.home_importing({ count: 4, files: "4", percent: 50 }))).toBeInTheDocument()
+    expect(screen.getByText(m.home_import_stopped())).toBeInTheDocument()
+    expect(screen.getByText(m.home_import_failed())).toBeInTheDocument()
+    expect(screen.getByText(m.home_import_partial())).toBeInTheDocument()
+    expect(screen.getAllByRole("button", { name: m.verb_retry() })).toHaveLength(1)
+    expect(screen.getAllByRole("button", { name: m.verb_dismiss() })).toHaveLength(2)
+    expect(screen.queryByText(m.home_everything_imported())).toBeNull()
+  })
+
+  it("drops a failed import's row on Dismiss, which brings back the location rows it pushed out", async () => {
+    let imports = ["F1", "F2", "F3", "F4", "P5"].map((id) => importEntry(id, id.startsWith("P") ? "partial" : "failed", id.startsWith("P") ? { imported: 1, failed: 1 } : { failed: 1 }))
+    const dismissed: unknown[] = []
+    mockIPC((command, args) => {
+      if (command === "import_list") return imports
+      if (command === "import_dismiss") {
+        const { id } = args as { id: string }
+        dismissed.push(id)
+        imports = imports.filter((entry) => entry.id !== id)
+        return null
+      }
+      if (command === "library_list_locations") return [homeLocation("loc-1", "Captures")]
+      if (command === "library_new_captures") return { locations: [{ locationId: "loc-1", newFiles: 0, live: true }] }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/")
+    const section = await screen.findByRole("table", { name: m.home_ingestions() })
+    expect(await within(section).findAllByRole("button", { name: m.verb_dismiss() })).toHaveLength(5)
+    expect(within(section).queryByText(m.home_never_scanned())).toBeNull()
+    await user.click(within(section).getAllByRole("button", { name: m.verb_dismiss() })[0] as HTMLElement)
+    expect(await within(section).findByText(m.home_never_scanned())).toBeInTheDocument()
+    expect(dismissed).toEqual(["F1"])
+    expect(within(section).getAllByRole("button", { name: m.verb_dismiss() })).toHaveLength(4)
+  })
+
+  it("shows each location's free space with the low-space flag, and unknown, never zero, while offline", async () => {
+    mockIPC((command) => {
+      if (command === "library_list_locations")
+        return [
+          homeLocation("loc-1", "Archive", { freeBytes: 40_000_000_000, lowSpace: true }),
+          homeLocation("loc-2", "Captures", { freeBytes: 900_000_000_000, lowSpace: false }),
+          homeLocation("loc-3", "NAS", { availability: "offline" }),
+        ]
+      return emptyHome(command)
+    })
+    renderAt("/")
+    const status = await screen.findByRole("table", { name: m.home_locations() })
+    expect(await within(status).findByText(m.import_free({ size: formatBytes(40_000_000_000) }))).toBeInTheDocument()
+    expect(within(status).getByText(m.import_free({ size: formatBytes(900_000_000_000) }))).toBeInTheDocument()
+    expect(within(status).getAllByText(m.status_low_space())).toHaveLength(1)
+    expect(within(status).getByText(m.status_unknown())).toBeInTheDocument()
+  })
+})

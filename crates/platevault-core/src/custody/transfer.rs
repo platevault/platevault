@@ -686,16 +686,30 @@ fn set_xattr(file: &fs::File, name: &[u8], value: &[u8]) -> std::io::Result<()> 
 /// copy, which keeps its source.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn carry_xattrs(source: &fs::File, copy: &fs::File, set: SetXattr) -> std::io::Result<()> {
-    use rustix::fs::{fgetxattr, flistxattr};
+    use rustix::fs::{fgetxattr, fgetxattr_query, flistxattr, flistxattr_query};
     use rustix::io::Errno;
 
-    let names = match sized(|buffer| flistxattr(source, buffer)) {
+    // rustix 1.1.6 no longer reads an empty buffer as a size query: it returns
+    // 0 without asking the kernel, so the size comes from the `_query` calls.
+    let names = match sized(|buffer| {
+        if buffer.is_empty() {
+            flistxattr_query(source)
+        } else {
+            flistxattr(source, buffer)
+        }
+    }) {
         Ok(names) => names,
         Err(errno) if [Errno::NOTSUP, Errno::OPNOTSUPP].contains(&errno) => return Ok(()),
         Err(errno) => return Err(errno.into()),
     };
     for name in names.split(|&byte| byte == 0).filter(|name| !name.is_empty() && carries(name)) {
-        let value = sized(|buffer| fgetxattr(source, name, buffer))?;
+        let value = sized(|buffer| {
+            if buffer.is_empty() {
+                fgetxattr_query(source, name)
+            } else {
+                fgetxattr(source, name, buffer)
+            }
+        })?;
         set(copy, name, &value)?;
     }
     Ok(())
@@ -1876,10 +1890,8 @@ mod tests {
     /// empty folder took after the swap checked it was free.
     #[tokio::test]
     async fn the_swap_reports_the_refusal_and_keeps_the_old_view() {
-        use crate::apply::files::{move_aside, Aside, Rename};
-        use crate::apply::Unattended;
+        use crate::apply::files::{move_aside, Aside, Attempt, Rename};
 
-        let poll = std::time::Duration::from_millis(1);
         for rename in [
             rename_noreplace as Rename,
             #[cfg(unix)]
@@ -1888,8 +1900,8 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             let (view, previous) = view_in(&temp);
             fs::create_dir(&previous).unwrap();
-            let moved = move_aside(rename, poll, &view, &previous, &Unattended).await;
-            assert!(matches!(moved, Aside::Failed), "not refused: {moved:?}");
+            let moved = move_aside(rename, &view, &previous).await;
+            assert!(matches!(moved, Attempt::Ended(Aside::Failed)), "not refused: {moved:?}");
             kept(&view);
             assert_eq!(fs::read_dir(&previous).unwrap().count(), 0, "the empty folder stays");
         }

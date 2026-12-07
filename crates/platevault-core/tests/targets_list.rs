@@ -3,10 +3,9 @@
 
 //! The Targets list over the library facade (spec 072 PLAN-TGT-FR-01..05/07..10,
 //! PLAN-TGT-AC-01..10/15/16, PV-PLAN-SC-04/05): My targets with Project badges,
-//! Browse catalogues, unified search with its sources and "SIMBAD not
-//! searched", tonight's planning columns against the Plan area windows, the
-//! zero-Img-time reasons, unknown values sorting last, no-site rows, and the
-//! built-in and saved presets.
+//! Browse catalogues, unified search with its sources and "SIMBAD not searched",
+//! tonight's planning columns against the Plan area windows, zero-Img-time
+//! reasons, unknown values sorting last, no-site rows, and saved presets.
 
 #[path = "support/scan.rs"]
 mod scan_support;
@@ -111,6 +110,7 @@ async fn my_targets_page_includes_a_target_with_an_indexed_session() {
     let target = row(&page, candidate.id);
     assert!(target.saved, "an indexed session's Target record remains saved");
     assert!(!target.favourite, "a session does not make its Target a favourite");
+    assert!(target.in_my_targets, "an indexed session makes it a My targets member");
     assert_eq!(target.sessions, 1);
     assert_eq!(library.catalog().target_generation().await.unwrap(), generation);
 }
@@ -142,6 +142,12 @@ fn criteria(moon: MoonCriterion) -> PlanCriteria {
     }
 }
 
+/// Store `criteria` as Home's criteria, the one source the Targets list reads.
+async fn store_criteria(library: &Library, criteria: PlanCriteria) {
+    let current = library.home_criteria().await.unwrap().revision;
+    library.save_home_criteria(current, &criteria).await.unwrap();
+}
+
 fn query(show: TargetsShow, site: Option<Uuid>, night: Date) -> TargetsQuery {
     TargetsQuery {
         show,
@@ -149,11 +155,11 @@ fn query(show: TargetsShow, site: Option<Uuid>, night: Date) -> TargetsQuery {
         preset: None,
         site_id: site,
         night: Some(night),
-        criteria: criteria(MoonCriterion::None),
         sort: None,
         offset: 0,
         limit: None,
         rigs: RigSelection::None,
+        ..TargetsQuery::default()
     }
 }
 
@@ -177,7 +183,8 @@ async fn mine(library: &Library, designation: &str, at: Option<(f64, f64)>) -> T
     })
     .unwrap();
     library.catalog().save_target(&candidate, None).await.unwrap();
-    library.add_to_my_targets(&AddTarget::Saved { id: candidate.id }).await.unwrap()
+    library.catalog().set_favourite(candidate.id, true).await.unwrap();
+    library.catalog().target(candidate.id).await.unwrap()
 }
 
 fn designations(page: &TargetsPage) -> Vec<&str> {
@@ -186,6 +193,25 @@ fn designations(page: &TargetsPage) -> Vec<&str> {
 
 fn row(page: &TargetsPage, id: Uuid) -> &TargetRow {
     page.rows.iter().find(|row| row.target.id == id).unwrap()
+}
+
+/// A saved mono rig, so a Project can be created.
+async fn rig(library: &Library) -> Uuid {
+    let rig = Equipment {
+        id: Uuid::new_v4(),
+        name: "Esprit 100 + ASI2600MM".into(),
+        camera: Some("ASI2600MM".into()),
+        telescope: Some("Esprit 100".into()),
+        focal_length_mm: Some(550.0),
+        pixel_size_um: Some(3.76),
+        sensor_width_px: Some(6248),
+        sensor_height_px: Some(4176),
+        color_kind: Some(ColorKind::Mono),
+        decision_revision: 0,
+        state: AssociationState::Confirmed,
+        provenance: Provenance::User,
+    };
+    library.catalog().save_equipment(&rig, None).await.unwrap().id
 }
 
 // ---------------------------------------------------------------------------
@@ -202,31 +228,17 @@ async fn my_targets_is_favourites_plus_open_project_subjects_with_badge() {
     let m31 = seed(&library, "M 31").await;
     let ic1396 = seed(&library, "IC 1396").await;
     let ngc7000 = seed(&library, "NGC 7000").await;
-    library.add_to_my_targets(&AddTarget::Seed { id: m31.id }).await.unwrap();
+    library.catalog().record_seed_target(&m31).await.unwrap();
+    library.catalog().set_favourite(m31.id, true).await.unwrap();
     library.catalog().record_seed_target(&ic1396).await.unwrap();
     library.catalog().record_seed_target(&ngc7000).await.unwrap();
-    let rig = Equipment {
-        id: Uuid::new_v4(),
-        name: "Esprit 100 + ASI2600MM".into(),
-        camera: Some("ASI2600MM".into()),
-        telescope: Some("Esprit 100".into()),
-        focal_length_mm: Some(550.0),
-        pixel_size_um: Some(3.76),
-        sensor_width_px: Some(6248),
-        sensor_height_px: Some(4176),
-        color_kind: Some(ColorKind::Mono),
-        decision_revision: 0,
-        state: AssociationState::Confirmed,
-        provenance: Provenance::User,
-    };
-    let rig = library.catalog().save_equipment(&rig, None).await.unwrap();
     let summer = library
         .catalog()
         .create_project(&ProjectInput {
             name: "Summer nebulae".into(),
             notes: None,
             subjects: vec![SubjectInput { target_id: ic1396.id, name: None }],
-            rig_ids: vec![rig.id],
+            rig_ids: vec![rig(&library).await],
             goals: Vec::new(),
         })
         .await
@@ -235,9 +247,10 @@ async fn my_targets_is_favourites_plus_open_project_subjects_with_badge() {
     let page =
         library.target_rows(&query(TargetsShow::MyTargets, None, date!(2026 - 10 - 10))).await;
     let page = page.unwrap();
-    assert_eq!(designations(&page), ["IC 1396", "M 31"], "NGC 7000 is saved but not listed");
+    assert_eq!(designations(&page), ["IC 1396", "M 31"], "NGC 7000 is recorded but not listed");
     let ic = row(&page, ic1396.id);
     assert!(!ic.favourite);
+    assert!(ic.in_my_targets, "an open-Project subject is in My targets");
     assert_eq!(
         ic.projects,
         [ProjectBadge { project_id: summer.id, name: "Summer nebulae".into() }]
@@ -258,6 +271,148 @@ async fn my_targets_is_favourites_plus_open_project_subjects_with_badge() {
         assert_eq!(row(&page, ic1396.id).favourite, favourite);
         assert_eq!(row(&page, ic1396.id).projects.len(), 1);
     }
+}
+
+/// PLAN-TGT-FR-01/14: one saved Target's row under a list's planning context
+/// is its list row, and says whether it is in My targets as the favourite
+/// goes on and off; an unsaved catalogue Target or an unknown id is `NotFound`.
+#[tokio::test]
+async fn targets_get_reads_one_saved_row_under_the_list_context() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
+    let m31 = seed(&library, "M 31").await;
+    let m33 = seed(&library, "M 33").await;
+    library.catalog().record_seed_target(&m31).await.unwrap();
+    let mut context = query(TargetsShow::Browse, Some(backyard), date!(2026 - 10 - 10));
+    context.catalogues = vec![Catalogue::Messier];
+
+    let detail = library.targets_get(m31.id, &context).await.unwrap();
+    let outside = &detail.row;
+    assert!(outside.saved && !outside.favourite && !outside.in_my_targets);
+    assert!(outside.img_time_minutes.is_some(), "planned at the context's site and night");
+    let page = library.target_rows(&context).await.unwrap();
+    assert_eq!(outside, row(&page, m31.id), "the Target page shows its list row");
+    assert_eq!(
+        (&detail.basis, &detail.moon, &detail.darkness, detail.planning_unavailable),
+        (&page.basis, &page.moon, &page.darkness, None),
+        "and the night its list plans for"
+    );
+
+    library.set_favourite(m31.id, true).await.unwrap();
+    let inside = library.targets_get(m31.id, &context).await.unwrap().row;
+    assert!(inside.favourite && inside.in_my_targets);
+    library.set_favourite(m31.id, false).await.unwrap();
+    let left = library.targets_get(m31.id, &TargetsQuery::default()).await.unwrap();
+    assert!(left.row.saved && !left.row.in_my_targets, "the record stays, out of My targets");
+    let default = library.target_rows(&TargetsQuery::default()).await.unwrap();
+    assert_eq!(
+        (&left.basis, left.planning_unavailable),
+        (&default.basis, default.planning_unavailable),
+        "the default context is the list's default"
+    );
+
+    for unsaved in [m33.id, Uuid::new_v4()] {
+        let missing = library.targets_get(unsaved, &context).await.unwrap_err();
+        assert!(matches!(missing, LibraryError::NotFound(_)), "{missing:?}");
+    }
+}
+
+/// PLAN-TGT-FR-15/17, PLAN-FR-10: the Favourite and Project filters apply
+/// before the page, so `total` counts every match and a list longer than one
+/// page filters whole; a search result carries its Favourite state.
+#[tokio::test]
+async fn favourite_and_project_filters_apply_before_the_page() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let m31 = seed(&library, "M 31").await;
+    let m33 = seed(&library, "M 33").await;
+    for candidate in [&m31, &m33] {
+        library.catalog().record_seed_target(candidate).await.unwrap();
+    }
+    library.set_favourite(m33.id, true).await.unwrap();
+    let autumn = library
+        .catalog()
+        .create_project(&ProjectInput {
+            name: "Autumn galaxies".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: m31.id, name: None }],
+            rig_ids: vec![rig(&library).await],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    let mut browse = query(TargetsShow::Browse, None, date!(2026 - 10 - 10));
+    browse.catalogues = vec![Catalogue::Messier];
+    let all = library.target_rows(&browse).await.unwrap().total;
+    browse.limit = Some(1);
+    let first = library.target_rows(&browse).await.unwrap();
+    assert!(first.rows[0].target.id != m33.id, "unfiltered, M 33 is past the first page");
+
+    browse.favourite = Some(true);
+    let page = library.target_rows(&browse).await.unwrap();
+    assert_eq!((page.total, page.rows[0].target.id), (1, m33.id));
+    browse.favourite = Some(false);
+    let page = library.target_rows(&browse).await.unwrap();
+    assert_eq!(page.total, all - 1);
+
+    browse.favourite = None;
+    browse.project_id = Some(autumn.id);
+    let page = library.target_rows(&browse).await.unwrap();
+    assert_eq!((page.total, page.rows[0].target.id), (1, m31.id));
+
+    let search = library.targets_search("M33").await.unwrap();
+    let result = search.results.iter().find(|result| result.target.id == m33.id).unwrap();
+    assert!(result.favourite && result.in_my_targets);
+    let search = library.targets_search("M31").await.unwrap();
+    let result = search.results.iter().find(|result| result.target.id == m31.id).unwrap();
+    assert!(!result.favourite && result.in_my_targets, "a Project subject, not a favourite");
+}
+
+/// PLAN-TGT-FR-15: Suitable filters keep the rows where a chosen band is good
+/// or marginal and, without a sort, order them by the longest clear time
+/// among the chosen bands, descending; a header sort still applies.
+#[tokio::test]
+async fn suitable_filters_keep_suited_rows_by_clear_time() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
+    let alcyone = mine(&library, "Alcyone", Some((56.75, 24.116_667))).await.candidate.id;
+    mine(&library, "Unplaced", None).await;
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
+    // Under a curve asking 180° no band suits; one asking nothing suits.
+    let mut settings = library.workflow_settings().await.unwrap().settings;
+    let never = MoonAvoidanceCurve { distance_deg: 180.0, width_days: 30.0 };
+    for band in [Band::L, Band::R, Band::G, Band::B, Band::Ha, Band::Sii] {
+        settings.moon_avoidance.set(band, never);
+    }
+    let always = MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 };
+    settings.moon_avoidance.set(Band::Oiii, always);
+    library.save_workflow_settings(0, &settings).await.unwrap();
+
+    let mut request = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25));
+    let all = library.target_rows(&request).await.unwrap();
+    assert_eq!(all.total, 3);
+    request.suitable_bands = vec![Band::Ha];
+    assert_eq!(library.target_rows(&request).await.unwrap().total, 0, "Ha suits no Target");
+
+    request.suitable_bands = vec![Band::Ha, Band::Oiii];
+    let oiii = |id: Uuid| {
+        row(&all, id).bands.iter().find(|state| state.band == Band::Oiii).unwrap().clear_minutes
+    };
+    let mut expected = vec![alcyone, andromeda];
+    expected.sort_by_key(|id| std::cmp::Reverse(oiii(*id)));
+    let page = library.target_rows(&request).await.unwrap();
+    let ids: Vec<Uuid> = page.rows.iter().map(|row| row.target.id).collect();
+    assert_eq!(ids, expected, "Unplaced has no grades; the longest clear time leads");
+    assert_ne!(oiii(alcyone), oiii(andromeda), "the clear times differ, so the order says so");
+
+    request.sort = Some(TargetsSort { column: TargetsColumn::Designation, descending: false });
+    let page = library.target_rows(&request).await.unwrap();
+    assert_eq!(designations(&page), ["Alcyone", "Andromeda"], "a header sort wins");
 }
 
 /// PLAN-TGT-AC-02, PV-PLAN-SC-05: Browse with no catalogue and no preset lists
@@ -328,11 +483,10 @@ fn serve_tap(basic: &'static str, ident: &'static str) -> String {
     endpoint
 }
 
-/// PLAN-TGT-FR-03, PLAN-TGT-AC-03: "M31", "M 31", "m31" and " m 31 " find the
-/// same Target; every result names its source; searching writes nothing; Add
-/// to targets puts a catalogue result into the library and My targets.
+/// PLAN-TGT-AC-03/15, PLAN-TGT-FR-03: search is read-only; clicking resolves
+/// current library state, opening an existing member unchanged or adding it as a favourite.
 #[tokio::test]
-async fn search_ignores_case_whitespace_and_names_source() {
+async fn search_is_read_only_and_result_action_uses_current_membership() {
     let endpoint = serve_tap(
         "oid\tmain_id\tra\tdec\totype_txt\tV\n\
          9001\t\"PVQ  Nebula\"\t300.0\t40.0\t\"HII\"\t12.0\n",
@@ -342,26 +496,57 @@ async fn search_ignores_case_whitespace_and_names_source() {
     let config = SimbadConfig::from_settings(endpoint, 5);
     let library = Library::open(&temp.path().join("library.sqlite"), Some(&config)).await.unwrap();
     let m31 = seed(&library, "M 31").await;
-    library.add_to_my_targets(&AddTarget::Seed { id: m31.id }).await.unwrap();
-    let generation = library.catalog().target_generation().await.unwrap();
 
+    let generation = library.catalog().target_generation().await.unwrap();
+    let stale_unmarked = library.targets_search("M31").await.unwrap().results.remove(0);
+    assert_eq!(stale_unmarked.source, TargetsSearchSource::Catalogue);
+    assert_eq!(
+        library.catalog().target_generation().await.unwrap(),
+        generation,
+        "search alone writes nothing"
+    );
+    library.catalog().record_seed_target(&m31).await.unwrap();
+    library.catalog().set_favourite(m31.id, true).await.unwrap();
+    let existing = library.targets_search_result_action(&stale_unmarked).await.unwrap();
+    let current = library.catalog().target(m31.id).await.unwrap();
+    let mine = library
+        .target_rows(&query(TargetsShow::MyTargets, None, date!(2026 - 10 - 10)))
+        .await
+        .unwrap();
+    let with_facts = TargetRecord { candidate: row(&mine, m31.id).target.clone(), ..current };
+    assert!(with_facts.candidate.angular_size.is_some(), "Open carries the catalogue facts");
+    assert_eq!(existing, TargetsSearchAction::Open { target: with_facts });
+    assert_eq!(library.catalog().target_generation().await.unwrap(), generation + 1);
+    assert!(library.catalog().my_target_marks().await.unwrap().favourites.contains(&m31.id));
+
+    let stale_marked = library.targets_search("M31").await.unwrap().results.remove(0);
+    library.set_favourite(m31.id, false).await.unwrap();
+    let readded = library.targets_search_result_action(&stale_marked).await.unwrap();
+    assert!(
+        matches!(readded, TargetsSearchAction::Added { target } if target.candidate.id == m31.id)
+    );
+    assert!(library.catalog().my_target_marks().await.unwrap().favourites.contains(&m31.id));
+
+    let generation = library.catalog().target_generation().await.unwrap();
     for text in ["M31", "M 31", "m31", " m 31 "] {
         let found = library.targets_search(text).await.unwrap();
         let first = &found.results[0];
         assert_eq!(first.target.id, m31.id, "{text:?}");
         assert_eq!(first.source, TargetsSearchSource::MyTargets, "{text:?}");
-        assert!(first.in_my_targets);
+        assert!(first.in_my_targets, "{text:?}");
         assert_eq!(found.results.iter().filter(|r| r.target.id == m31.id).count(), 1);
     }
 
     let found = library.targets_search("ngc 7000").await.unwrap();
-    let ngc = found.results.iter().find(|r| r.target.designation == "NGC 7000").unwrap();
-    assert_eq!(ngc.source, TargetsSearchSource::Catalogue);
-    assert!(!ngc.in_my_targets);
+    let catalogue = found.results.iter().find(|r| r.target.designation == "NGC 7000").unwrap();
+    let catalogue = catalogue.clone();
+    assert_eq!(catalogue.source, TargetsSearchSource::Catalogue);
+    assert!(!catalogue.in_my_targets);
     assert_eq!(found.simbad, SimbadSearch::Searched);
 
     let found = library.targets_search("PVQ Nebula").await.unwrap();
     let simbad = found.results.iter().find(|r| r.source == TargetsSearchSource::Simbad).unwrap();
+    let simbad = simbad.clone();
     assert_eq!(simbad.target.designation, "PVQ Nebula");
     assert!(!simbad.in_my_targets);
     assert_eq!(
@@ -370,17 +555,81 @@ async fn search_ignores_case_whitespace_and_names_source() {
         "search writes nothing"
     );
 
-    let added = library.add_to_my_targets(&AddTarget::Seed { id: ngc.target.id }).await.unwrap();
-    assert_eq!(added.candidate.id, ngc.target.id);
+    let added = library.targets_search_result_action(&catalogue).await.unwrap();
+    assert!(matches!(
+        added,
+        TargetsSearchAction::Added { target } if target.candidate.id == catalogue.target.id
+    ));
     let again = library.targets_search("NGC7000").await.unwrap();
-    let ngc = again.results.iter().find(|r| r.target.id == added.candidate.id).unwrap();
+    let ngc = again.results.iter().find(|r| r.target.id == catalogue.target.id).unwrap();
     assert_eq!(ngc.source, TargetsSearchSource::MyTargets);
-    let added = library.add_to_my_targets(&AddTarget::Simbad { query: "PVQ Nebula".into() }).await;
-    let added = added.unwrap();
-    assert!(matches!(added.candidate.provenance, Provenance::Provider { .. }));
+
+    let TargetsSearchAction::Added { target } =
+        library.targets_search_result_action(&simbad).await.unwrap()
+    else {
+        panic!("a SIMBAD result outside My targets is added");
+    };
+    assert!(matches!(target.candidate.provenance, Provenance::Provider { .. }));
     let mine =
         library.target_rows(&query(TargetsShow::MyTargets, None, date!(2026 - 10 - 10))).await;
     assert_eq!(designations(&mine.unwrap()), ["M 31", "NGC 7000", "PVQ Nebula"]);
+}
+
+/// A stale candidate that no longer resolves through the live library, seed or
+/// provider cannot use its client-supplied Target fields to create a record.
+#[tokio::test]
+async fn stale_search_result_without_canonical_target_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let missing = TargetsSearchResult {
+        target: user_target(&UserTargetInput {
+            designation: "Gone custom target".into(),
+            aliases: Vec::new(),
+            common_name: None,
+            object_type: ObjectType::Galaxy,
+            coordinates: None,
+        })
+        .unwrap(),
+        source: TargetsSearchSource::Catalogue,
+        favourite: false,
+        in_my_targets: false,
+        matched_alias: None,
+    };
+    assert!(matches!(
+        library.targets_search_result_action(&missing).await,
+        Err(LibraryError::NotFound(_))
+    ));
+}
+
+/// PLAN-TGT-AC-19: clicking an open Project's subject that is not a favourite
+/// opens it; being in My targets through the Project does not star it.
+#[tokio::test]
+async fn result_action_opens_open_project_subject_without_starring() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let ic1396 = seed(&library, "IC 1396").await;
+    library.catalog().record_seed_target(&ic1396).await.unwrap();
+    library
+        .catalog()
+        .create_project(&ProjectInput {
+            name: "Summer nebulae".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: ic1396.id, name: None }],
+            rig_ids: vec![rig(&library).await],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let generation = library.catalog().target_generation().await.unwrap();
+
+    let found = library.targets_search("IC 1396").await.unwrap();
+    let result = found.results.iter().find(|r| r.target.id == ic1396.id).unwrap();
+    assert!(matches!(
+        library.targets_search_result_action(result).await.unwrap(),
+        TargetsSearchAction::Open { target } if target.candidate.id == ic1396.id
+    ));
+    assert!(!library.catalog().my_target_marks().await.unwrap().favourites.contains(&ic1396.id));
+    assert_eq!(library.catalog().target_generation().await.unwrap(), generation);
 }
 
 /// PLAN-TGT-AC-04: with SIMBAD unreachable, or no provider at all, the local
@@ -434,6 +683,7 @@ async fn img_time_zero_names_altitude_moon_or_darkness() {
     let tromso = site(&library, "Tromsø", TROMSO, "Europe/Oslo").await;
     let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
     let southern = mine(&library, "Southern", Some((84.0, -69.0))).await.candidate.id;
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
 
     // A moonless autumn night: Andromeda is up, the southern Target never clears 30°.
     let night = date!(2026 - 10 - 10);
@@ -448,9 +698,12 @@ async fn img_time_zero_names_altitude_moon_or_darkness() {
     assert_eq!(page.basis.as_ref().unwrap().night, night);
 
     // Full Moon with the Moon required below the horizon.
-    let mut full = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25));
-    full.criteria = criteria(MoonCriterion::BelowHorizon);
-    let page = library.target_rows(&full).await.unwrap();
+    let full = criteria(MoonCriterion::BelowHorizon);
+    store_criteria(&library, full).await;
+    let page = library
+        .target_rows(&query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25)))
+        .await
+        .unwrap();
     assert!(page.moon.as_ref().unwrap().illumination > 0.95);
     let moonlit = row(&page, andromeda);
     assert_eq!(moonlit.img_time_minutes, Some(0));
@@ -469,18 +722,19 @@ async fn img_time_zero_names_altitude_moon_or_darkness() {
     // PV-PLAN-SC-04: Img time is the Plan area total; Max alt is no lower than
     // any window's peak.
     for (site, night, criteria) in [
-        (backyard, night, full.criteria),
-        (backyard, night, query(TargetsShow::MyTargets, None, night).criteria),
+        (backyard, night, full),
+        (backyard, night, criteria(MoonCriterion::None)),
         (
             backyard,
             date!(2026 - 10 - 20),
             criteria(MoonCriterion::MinSeparation { min_separation_deg: 60.0 }),
         ),
-        (tromso, date!(2026 - 12 - 01), full.criteria),
+        (tromso, date!(2026 - 12 - 01), full),
     ] {
-        let mut request = query(TargetsShow::MyTargets, Some(site), night);
-        request.criteria = criteria;
-        let page = library.target_rows(&request).await.unwrap();
+        store_criteria(&library, criteria).await;
+        let page =
+            library.target_rows(&query(TargetsShow::MyTargets, Some(site), night)).await.unwrap();
+        assert_eq!(page.basis.as_ref().unwrap().criteria, criteria, "the stored criteria");
         for id in [andromeda, southern] {
             let windows = plan_area(&library, id, site, night, criteria).await;
             let total: u32 = windows.windows().map(|window| window.duration_minutes).sum();
@@ -495,6 +749,201 @@ async fn img_time_zero_names_altitude_moon_or_darkness() {
     }
 }
 
+/// PLAN-FR-02, PLAN-TGT-FR-06 (D-W88): each band of the Filters strip is
+/// graded under its own saved Moon-avoidance curve, saved through the
+/// library's revision-checked workflow settings.
+#[tokio::test]
+async fn bands_are_graded_under_the_saved_moon_avoidance_curves() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
+    // Full Moon, up all night, with no Moon criterion: Img time is above zero
+    // and every band is judged by its curve.
+    let full = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25));
+    let suited = |page: &TargetsPage| -> Vec<Band> {
+        let row = row(page, andromeda);
+        let img = row.img_time_minutes.unwrap();
+        assert!(img > 0);
+        for state in &row.bands {
+            // A curve asking 180° leaves only the Moon below the horizon, which
+            // it never is tonight; a curve asking nothing leaves the Img time.
+            let expected =
+                if state.suits() { (BandGrade::Good, img) } else { (BandGrade::Poor, 0) };
+            assert_eq!((state.grade, state.clear_minutes), expected, "{:?}", state.band);
+        }
+        row.bands.iter().filter(|state| state.suits()).map(|state| state.band).collect()
+    };
+
+    let record = library.workflow_settings().await.unwrap();
+    assert_eq!((record.settings.clone(), record.revision), (WorkflowSettings::default(), 0));
+    let mut settings = record.settings;
+    let never = MoonAvoidanceCurve { distance_deg: 180.0, width_days: 30.0 };
+    for band in [Band::L, Band::R, Band::G, Band::B, Band::Sii, Band::Oiii] {
+        settings.moon_avoidance.set(band, never);
+    }
+    settings
+        .moon_avoidance
+        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
+    let saved = library.save_workflow_settings(0, &settings).await.unwrap();
+    assert_eq!((saved.settings.clone(), saved.revision), (settings.clone(), 1));
+    assert_eq!(suited(&library.target_rows(&full).await.unwrap()), [Band::Ha]);
+
+    settings.moon_avoidance.set(Band::Ha, never);
+    settings
+        .moon_avoidance
+        .set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
+    let stale = library.save_workflow_settings(0, &settings).await.unwrap_err();
+    assert!(matches!(stale, LibraryError::Conflict { current: 1, .. }), "{stale:?}");
+    assert_eq!(suited(&library.target_rows(&full).await.unwrap()), [Band::Ha], "stale: unchanged");
+    library.save_workflow_settings(1, &settings).await.unwrap();
+    assert_eq!(suited(&library.target_rows(&full).await.unwrap()), [Band::Oiii]);
+}
+
+/// PLAN-TGT-FR-06/15, PLAN-TGT-AC-18 (D-W88): each band's clear minutes are
+/// the Plan area total under its curve's Moon criterion at the night's Moon
+/// age, and its grade follows R10-MOON-MODEL §3 from the longest of those
+/// windows against the longest Moon-free window: good from 75%, marginal
+/// below, poor with none.
+#[tokio::test]
+async fn band_grades_and_clear_minutes_follow_the_plan_area_under_each_curve() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
+    let pleiades = mine(&library, "Pleiades", Some((56.75, 24.116_667))).await.candidate.id;
+    let stored = criteria(MoonCriterion::MinSeparation { min_separation_deg: 20.0 });
+    store_criteria(&library, stored).await;
+    let avoidance = library.workflow_settings().await.unwrap().settings.moon_avoidance;
+    let site_record = library.catalog().site(backyard).await.unwrap();
+    let mut grades = Vec::new();
+    for night in [date!(2026 - 10 - 10), date!(2026 - 10 - 18), date!(2026 - 10 - 25)] {
+        let page = library.target_rows(&query(TargetsShow::MyTargets, Some(backyard), night)).await;
+        let page = page.unwrap();
+        let age =
+            planning::NightContext::new(&site_record, night, &stored).unwrap().moon_age_days();
+        for id in [andromeda, pleiades] {
+            let free =
+                plan_area(&library, id, backyard, night, criteria(MoonCriterion::None)).await;
+            let free_longest = free.windows().map(|window| window.duration_minutes).max();
+            let listed = row(&page, id);
+            assert_eq!(listed.bands.len(), 7);
+            for state in &listed.bands {
+                let moon = planning::curve_criterion(avoidance.curve(state.band), age);
+                let curved =
+                    plan_area(&library, id, backyard, night, PlanCriteria { moon, ..stored }).await;
+                let total: u32 = curved.windows().map(|window| window.duration_minutes).sum();
+                let longest = curved.windows().map(|window| window.duration_minutes).max();
+                let grade = match (longest, free_longest) {
+                    (None, _) => BandGrade::Poor,
+                    (Some(curved), Some(free)) if 4 * curved < 3 * free => BandGrade::Marginal,
+                    (Some(_), _) => BandGrade::Good,
+                };
+                assert_eq!(
+                    (state.grade, state.clear_minutes),
+                    (grade, total),
+                    "{night} {id} {:?}",
+                    state.band
+                );
+                grades.push(grade);
+            }
+        }
+    }
+    for grade in [BandGrade::Good, BandGrade::Marginal, BandGrade::Poor] {
+        assert!(grades.contains(&grade), "the sweep grades a band {grade:?}");
+    }
+}
+
+/// PLAN-TGT-FR-04/18, PLAN-TGT-AC-24: each row carries its altitude across
+/// the night for the sparkline, at [`ALTITUDE_SAMPLES`] instants evenly
+/// spaced from the night's start to its end, which the basis names; a
+/// Target without coordinates has none.
+#[tokio::test]
+async fn rows_carry_altitude_samples_across_the_night() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
+    let unknown = mine(&library, "Unknown", None).await.candidate.id;
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
+    let night = date!(2026 - 10 - 10);
+    let page = library.target_rows(&query(TargetsShow::MyTargets, Some(backyard), night)).await;
+    let page = page.unwrap();
+
+    // The night runs from local noon (CEST, UTC+2) to the next local noon.
+    let basis = page.basis.as_ref().unwrap();
+    assert_eq!(basis.night_start_utc, time::macros::datetime!(2026-10-10 10:00 UTC));
+    assert_eq!(basis.night_end_utc, time::macros::datetime!(2026-10-11 10:00 UTC));
+
+    // Andromeda is circumpolar at 52.09° N: geometric altitude peaks at
+    // 90° - (52.09° - 41.27°) = 79.18° and bottoms at 41.27° + 52.09° - 90° =
+    // 3.36°, each culmination within 15 minutes of a sample.
+    let samples = &row(&page, andromeda).altitude_samples_deg;
+    assert_eq!(samples.len(), ALTITUDE_SAMPLES);
+    let highest = samples.iter().copied().fold(f64::MIN, f64::max);
+    let lowest = samples.iter().copied().fold(f64::MAX, f64::min);
+    // J2000 coordinates precessed to 2026 move the declination by under 0.5°.
+    assert!((78.6..=79.7).contains(&highest), "{highest}");
+    assert!((2.8..=3.9).contains(&lowest), "{lowest}");
+    assert!(row(&page, andromeda).max_altitude_deg.unwrap() <= highest + 0.1);
+    assert_eq!(row(&page, unknown).altitude_samples_deg, Vec::<f64>::new());
+}
+
+/// PLAN-TGT-FR-07: the page carries the night's darkness window at the
+/// planning site, at the stored criteria's level, as the night sky gives it;
+/// a night never that dark has none.
+#[tokio::test]
+async fn the_page_carries_the_darkness_window_of_its_night_and_site() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let tromso = site(&library, "Tromsø", TROMSO, "Europe/Oslo").await;
+    mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await;
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
+    let night = date!(2026 - 10 - 10);
+    let page = library.target_rows(&query(TargetsShow::MyTargets, Some(backyard), night)).await;
+    let darkness = page.unwrap().darkness.expect("an autumn night is astronomically dark");
+    let sky = library.night_sky(backyard, night, Darkness::Astronomical).await.unwrap();
+    assert_eq!(Some(darkness), sky.darkness);
+
+    let summer = query(TargetsShow::MyTargets, Some(tromso), date!(2026 - 06 - 21));
+    let page = library.target_rows(&summer).await.unwrap();
+    assert!(page.basis.is_some() && page.darkness.is_none());
+}
+
+/// PLAN-TGT-FR-01: the Targets list reads Home's stored criteria, which have
+/// no defaults. Without them My targets still lists, every planning value is
+/// unavailable with the reason, and the page computes no night; the site is
+/// named first when both are missing.
+#[tokio::test]
+async fn without_stored_criteria_rows_list_with_planning_unavailable() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
+    let night = date!(2026 - 10 - 10);
+    let page = library.target_rows(&query(TargetsShow::MyTargets, None, night)).await.unwrap();
+    assert_eq!(page.planning_unavailable, Some(PlanningUnknownReason::NoSite));
+
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let request = query(TargetsShow::MyTargets, Some(backyard), night);
+    let page = library.target_rows(&request).await.unwrap();
+    assert_eq!(page.planning_unavailable, Some(PlanningUnknownReason::NoCriteria));
+    assert!(page.basis.is_none() && page.moon.is_none() && page.darkness.is_none());
+    assert_eq!((page.total, designations(&page)), (1, vec!["Andromeda"]));
+    let listed = row(&page, andromeda);
+    assert_eq!(listed.unknown_reason, Some(PlanningUnknownReason::NoCriteria));
+    assert!(listed.max_altitude_deg.is_none() && listed.img_time_minutes.is_none());
+    assert!(listed.bands.is_empty() && listed.altitude_samples_deg.is_empty());
+    assert!(listed.favourite);
+
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
+    let page = library.target_rows(&request).await.unwrap();
+    assert_eq!(page.planning_unavailable, None);
+    assert_eq!(page.basis.as_ref().unwrap().criteria, criteria(MoonCriterion::None));
+    assert!(row(&page, andromeda).img_time_minutes.is_some());
+}
+
 /// PLAN-TGT-AC-07, PLAN-TGT-FR-04: unknown values sort last in either
 /// direction, and a Target without catalogued coordinates names the reason.
 #[tokio::test]
@@ -505,7 +954,7 @@ async fn unknown_sorts_last() {
     let high = mine(&library, "B high", Some((10.684_708, 41.268_75))).await.candidate.id;
     let unknown = mine(&library, "A unknown", None).await.candidate.id;
     let low = mine(&library, "C low", Some((300.0, 5.0))).await.candidate.id;
-
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
     let mut request = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 10));
     let page = library.target_rows(&request).await.unwrap();
     assert_eq!(designations(&page), ["A unknown", "B high", "C low"]);
@@ -514,6 +963,7 @@ async fn unknown_sorts_last() {
     assert!(blank.max_altitude_deg.is_none() && blank.lunar_separation_deg.is_none());
     assert!(blank.img_time_minutes.is_none() && blank.next_opposition.is_none());
     assert!(blank.bands.is_empty() && blank.recommendation.is_none());
+    assert_eq!(blank.altitude_samples_deg, Vec::<f64>::new());
 
     for column in [
         TargetsColumn::MaxAlt,
@@ -538,14 +988,15 @@ async fn unknown_sorts_last() {
 }
 
 /// PLAN-TGT-AC-15: with no saved planning site the planning columns read "-"
-/// with "Add an observing site in Settings"; ★, Sessions, search and Add to
-/// targets still work, and the toolbar has no Moon.
+/// with "Add an observing site in Settings"; ★, Sessions and search still work,
+/// and the toolbar has no Moon.
 #[tokio::test]
 async fn no_site_shows_dash_and_add_site_reason() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
     let m31 = seed(&library, "M 31").await;
-    library.add_to_my_targets(&AddTarget::Seed { id: m31.id }).await.unwrap();
+    library.catalog().record_seed_target(&m31).await.unwrap();
+    library.catalog().set_favourite(m31.id, true).await.unwrap();
 
     let page =
         library.target_rows(&query(TargetsShow::MyTargets, None, date!(2026 - 10 - 10))).await;
@@ -565,15 +1016,16 @@ async fn no_site_shows_dash_and_add_site_reason() {
     assert_eq!(page.unwrap().rows, [] as [platevault_core::TargetRow; 0]);
 
     // A saved default site becomes the planning site when the query names none.
-    library.add_to_my_targets(&AddTarget::Saved { id: m31.id }).await.unwrap();
+    library.catalog().set_favourite(m31.id, true).await.unwrap();
     let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
     let settings = library.catalog().list_sites().await.unwrap().settings_revision;
     library.set_default_site(Some(backyard), settings).await.unwrap();
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
     let page =
         library.target_rows(&query(TargetsShow::MyTargets, None, date!(2026 - 10 - 10))).await;
     let page = page.unwrap();
     assert_eq!(page.basis.as_ref().unwrap().site.id, backyard);
-    assert!(page.moon.is_some() && page.planning_unavailable.is_none());
+    assert!(page.moon.is_some() && page.darkness.is_some() && page.planning_unavailable.is_none());
     assert!(row(&page, m31.id).img_time_minutes.is_some());
 
     let unknown = query(TargetsShow::MyTargets, Some(Uuid::new_v4()), date!(2026 - 10 - 10));
@@ -585,33 +1037,36 @@ async fn no_site_shows_dash_and_add_site_reason() {
 // Presets
 // ---------------------------------------------------------------------------
 
-/// PLAN-TGT-AC-09/10, PLAN-TGT-FR-09/10: exactly the five built-ins, no "Avoid
-/// tonight"; a saved preset survives a restart with its filters, is renamed
-/// and deleted, and a built-in cannot be.
+/// PLAN-TGT-AC-09/10, PLAN-TGT-FR-09/10/17: exactly the five built-ins by id,
+/// no "Avoid tonight"; a saved preset survives a restart with its filters,
+/// the Favourite filter, Suitable filters and the Fit filter's rig among
+/// them, is renamed and deleted, and a built-in cannot be.
 #[tokio::test]
 async fn saved_preset_persists_rename_delete_builtin_immutable() {
     let temp = tempfile::tempdir().unwrap();
     let database = temp.path().join("library.sqlite");
     let library = open(&database).await;
     let presets = library.targets_presets(RigSelection::None).await.unwrap();
-    let names: Vec<&str> = presets.builtin.iter().map(|info| info.name.as_str()).collect();
+    let ids: Vec<BuiltinPreset> = presets.builtin.iter().map(|info| info.preset).collect();
     assert_eq!(
-        names,
+        ids,
         [
-            "Best tonight (broadband)",
-            "Narrowband (Moon up)",
-            "Emission nebulae Ha",
-            "Galaxies dark sky",
-            "Planetary nebulae OIII",
+            BuiltinPreset::BestTonightBroadband,
+            BuiltinPreset::NarrowbandMoonUp,
+            BuiltinPreset::EmissionNebulaeHa,
+            BuiltinPreset::GalaxiesDarkSky,
+            BuiltinPreset::PlanetaryNebulaeOiii,
         ]
     );
-    assert!(presets.builtin.iter().all(|info| !info.definition.is_empty()));
     assert_eq!(presets.saved, [] as [platevault_core::SavedPreset; 0]);
 
     let filters = PresetFilters {
         show: TargetsShow::Browse,
         catalogues: vec![Catalogue::Ngc],
         preset: Some(BuiltinPreset::GalaxiesDarkSky),
+        favourite: Some(true),
+        suitable_bands: vec![Band::Ha],
+        rig_id: Some(rig(&library).await),
         sort: TargetsSort { column: TargetsColumn::ImgTime, descending: true },
     };
     let saved = library.save_targets_preset("Autumn galaxies", &filters).await.unwrap();
@@ -653,12 +1108,13 @@ async fn builtin_presets_follow_their_definitions() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
     let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
     let mut request = query(TargetsShow::Browse, Some(backyard), date!(2026 - 10 - 20));
     request.catalogues = vec![Catalogue::Messier];
     let all = library.target_rows(&request).await.unwrap();
 
     let viable = |row: &TargetRow, bands: &[Band]| {
-        row.bands.iter().any(|state| state.viable && bands.contains(&state.band))
+        row.bands.iter().any(|state| state.suits() && bands.contains(&state.band))
     };
     let menu = library.targets_presets(RigSelection::None).await.unwrap().builtin;
     for preset in menu.into_iter().map(|info| info.preset) {
