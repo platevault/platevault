@@ -14,11 +14,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { Issue, IssueView, LocationState, NativeQuitRequest, ScanOperation, ScanProgressEvent } from "@/api/ipc"
 import { NATIVE_QUIT_CONFIRM_EVENT, SCAN_PROGRESS_EVENT } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
-import { m } from "@/lib/i18n"
+import { SessionReview } from "@/features/review/review-workspace"
+import { commandsSent, reviewHost as createReviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
 import { createAppRouter, createShellRouter } from "@/routes"
 import { setSingleKeyShortcuts } from "./preferences"
 import { AppRoot } from "./root"
 import { closePanel } from "./ui-state"
+import { m } from "@/lib/i18n"
 
 // DataTable (the keyboard help) measures its room and keeps rows in view; jsdom has neither.
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
@@ -144,10 +146,11 @@ function testPage(path: string) {
   )
 }
 
-/** The shell's own router over test pages at `paths`, plus one that fails to render. */
-function renderShell(paths: string[], at: string) {
+/** The shell's own router over test pages and, optionally, a live Review surface. */
+function renderShell(paths: string[], at: string, review = false) {
   const history = createMemoryHistory({ initialEntries: [at] })
   const pages = (appWindow: AnyRoute): AnyRoute[] => [
+    ...(review ? [createRoute({ getParentRoute: () => appWindow, path: "/review", component: () => <SessionReview sessionId={SESSION_ID} onFinished={() => {}} readOnly={null} /> })] : []),
     ...paths.map((path) => createRoute({ getParentRoute: () => appWindow, path, component: testPage(path) })),
     createRoute({
       getParentRoute: () => appWindow,
@@ -366,6 +369,131 @@ describe("navigation", () => {
     await user.keyboard("gp")
     await waitFor(() => expect(history.location.pathname).toBe("/projects"))
     expect(await screen.findByRole("heading", { level: 1, name: "page /projects" })).toBeInTheDocument()
+  })
+
+  it("lets G then P reach Projects while the real Review capture handler is mounted", async () => {
+    const user = userEvent.setup()
+    mockIPC(createReviewHost().handle)
+    const { history } = renderShell(["/", "/projects"], "/review", true)
+    const display = await screen.findByRole("button", { name: m.review_display() })
+    display.focus()
+    await user.keyboard("gp")
+    await waitFor(() => expect(history.location.pathname).toBe("/projects"))
+    expect(await screen.findByRole("heading", { level: 1, name: "page /projects" })).toBeInTheDocument()
+  })
+
+  it("keeps G then P in Review's open Display menu for its typeahead: the menu moves to Grid and nothing navigates", async () => {
+    const user = userEvent.setup()
+    mockIPC(createReviewHost().handle)
+    const { history } = renderShell(["/", "/projects"], "/review", true)
+    await user.click(await screen.findByRole("button", { name: m.review_display() }))
+    const menu = await screen.findByRole("menu")
+    const grid = screen.getByRole("menuitemradio", { name: m.review_view_grid() })
+    await user.keyboard("g")
+    await waitFor(() => expect(grid).toHaveAttribute("data-highlighted"))
+    await user.keyboard("p")
+    expect(history.location.pathname).toBe("/review")
+    expect(menu).toBeInTheDocument()
+    expect(grid).toHaveAttribute("data-highlighted")
+  })
+
+  it("drops a G pressed before Display opens: Escape out of the menu, then P marks the frame and stays in Review", async () => {
+    const user = userEvent.setup()
+    const host = createReviewHost()
+    mockIPC(host.handle)
+    const { history } = renderShell(["/", "/projects"], "/review", true)
+    const display = await screen.findByRole("button", { name: m.review_display() })
+    display.focus()
+    await user.keyboard("g")
+    await user.click(display)
+    await screen.findByRole("menu")
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
+    await user.keyboard("p")
+    await waitFor(() => expect(commandsSent(host, "pix_session_review_mark")).toHaveLength(1))
+    expect(history.location.pathname).toBe("/review")
+  })
+
+  it("leaves G then P to a focused listbox option or combobox", async () => {
+    const user = userEvent.setup()
+    libraryHost()
+    const { history } = renderShell(["/", "/projects"], "/")
+    await screen.findByRole("heading", { level: 1, name: "page /" })
+    const listbox = document.createElement("div")
+    listbox.setAttribute("role", "listbox")
+    listbox.setAttribute("aria-label", "Choices")
+    const option = document.createElement("div")
+    option.setAttribute("role", "option")
+    option.tabIndex = 0
+    option.textContent = "Projects"
+    listbox.append(option)
+    const combobox = document.createElement("div")
+    combobox.setAttribute("role", "combobox")
+    combobox.setAttribute("aria-label", "Pick")
+    combobox.tabIndex = 0
+    document.body.append(listbox, combobox)
+    try {
+      act(() => option.focus())
+      await user.keyboard("gp")
+      expect(history.location.pathname).toBe("/")
+      // With the listbox gone, a combobox that is not a text field still keeps its keys.
+      listbox.remove()
+      act(() => combobox.focus())
+      await user.keyboard("gp")
+      expect(history.location.pathname).toBe("/")
+    } finally {
+      listbox.remove()
+      combobox.remove()
+    }
+  })
+
+  it("keeps Review's V for typing: gpv in a field neither navigates nor changes the view", async () => {
+    const user = userEvent.setup()
+    mockIPC(createReviewHost().handle)
+    const { history } = renderShell(["/", "/projects"], "/review", true)
+    await screen.findByRole("button", { name: m.review_display() })
+    const field = document.createElement("input")
+    document.body.append(field)
+    await user.click(field)
+    await user.keyboard("gpv")
+    expect(field).toHaveValue("gpv")
+    expect(history.location.pathname).toBe("/review")
+    expect(document.querySelector("[data-frame-thumbnails]")).toBeNull()
+    field.remove()
+  })
+
+  it("clears a pending G when Review handles V, so P then marks the frame", async () => {
+    const user = userEvent.setup()
+    const host = createReviewHost()
+    mockIPC(host.handle)
+    const { history } = renderShell(["/", "/projects"], "/review", true)
+    const display = await screen.findByRole("button", { name: m.review_display() })
+    display.focus()
+    const thumbs = () => document.querySelector("[data-frame-thumbnails]")
+    const before = thumbs() !== null
+    await user.keyboard("gv")
+    await waitFor(() => expect(thumbs() !== null).not.toBe(before))
+    await user.keyboard("p")
+    await waitFor(() => expect(commandsSent(host, "pix_session_review_mark")).toHaveLength(1))
+    expect(history.location.pathname).toBe("/review")
+  })
+
+  it("leaves Ctrl+A, Alt+2 and Escape to Review after a pending G", async () => {
+    const user = userEvent.setup()
+    mockIPC(createReviewHost({ marked: 2 }).handle)
+    const { history } = renderShell(["/", "/projects"], "/review", true)
+    const display = await screen.findByRole("button", { name: m.review_display() })
+    const rows = () => document.querySelectorAll("[data-workspace-list] tbody tr[data-row], [data-workspace-list] [data-frame-item]").length
+    await waitFor(() => expect(rows()).toBe(6))
+    const status = () => screen.getByRole("group", { name: m.review_status_line() }).textContent ?? ""
+    display.focus()
+    await user.keyboard("g{Control>}a{/Control}")
+    await waitFor(() => expect(status()).toContain(m.status_bar_selected({ count: 6 })))
+    await user.keyboard("g{Escape}")
+    await waitFor(() => expect(status()).not.toContain(m.status_bar_selected({ count: 6 })))
+    await user.keyboard("g{Alt>}2{/Alt}")
+    await waitFor(() => expect(rows()).toBe(2))
+    expect(history.location.pathname).toBe("/review")
   })
 
   it("fires no single-key shortcut while the setting is off", async () => {

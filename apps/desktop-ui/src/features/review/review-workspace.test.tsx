@@ -213,6 +213,24 @@ describe.each(["table", "filmstrip", "grid"] as const)("Review hotkeys in the %s
     await chooseView(view)
   })
 
+  it("cycles table, filmstrip and grid with V from every view", async () => {
+    const cycle = { table: "filmstrip", filmstrip: "grid", grid: "table" } as const
+    let expected: typeof view = view
+    for (let count = 0; count < 3; count += 1) {
+      expected = cycle[expected]
+      press("v")
+      await waitFor(() => expect(viewShown()).toBe(expected))
+      await expectCurrent(1)
+      expect(listed()).toHaveLength(6)
+    }
+  })
+
+  it("does not handle G so the shell may start its go-to sequence", () => {
+    const event = new KeyboardEvent("keydown", { key: "g", bubbles: true, cancelable: true })
+    document.activeElement?.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+  })
+
   it("steps with J, K and the arrows", async () => {
     press("j")
     await expectCurrent(2)
@@ -304,6 +322,8 @@ describe.each(["table", "filmstrip", "grid"] as const)("Review hotkeys in the %s
     await userEvent.setup().click(within(dialog).getByRole("button", { name: m.store_label_mark_frames(said) }))
     await waitFor(() => expect(marksSent()).toHaveLength(6))
     expect(new Set(marksSent().map((s) => s.quality))).toEqual(new Set(["unusable"]))
+    expect(statusLine()).toContain(m.status_bar_selected({ count: 6 }))
+    expect(viewShown()).toBe(view)
   })
 
   it("filters with ⌥4 and keeps the view", async () => {
@@ -316,6 +336,25 @@ describe.each(["table", "filmstrip", "grid"] as const)("Review hotkeys in the %s
 })
 
 describe("Review views share one list (PIX-FR-11, PIX-AC-16)", () => {
+  it("keeps focus on the current frame when V cycles away from a focused thumbnail or row", async () => {
+    await renderReview()
+    press("j")
+    press("j")
+    press("v")
+    press("v")
+    await waitFor(() => expect(viewShown()).toBe("grid"))
+    const thumb = document.querySelector<HTMLElement>('[data-frame-thumbnails] [data-frame-id="asset-3"]')!
+    expect(thumb).toHaveAttribute("aria-current", "true")
+    act(() => thumb.focus())
+    press("v")
+    await waitFor(() => expect(viewShown()).toBe("table"))
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector('[data-workspace-list] tr[aria-current="true"]')))
+    expect(document.activeElement?.textContent).toContain(nameOf(3))
+    press("v")
+    await waitFor(() => expect(viewShown()).toBe("filmstrip"))
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector('[data-frame-thumbnails] [data-frame-id="asset-3"]')))
+  })
+
   it("keeps the selection, current frame, filter and sort across the table, filmstrip and grid", async () => {
     await renderReview()
     press("j")
@@ -330,13 +369,11 @@ describe("Review views share one list (PIX-FR-11, PIX-AC-16)", () => {
     const order = listed()
     expect(order[0]).toBe(nameOf(6))
 
-    press("g")
+    press("v")
+    press("v")
     await waitFor(() => expect(viewShown()).toBe("grid"))
     expect(listed()).toEqual(order)
-    // Frame 3 is fourth in the descending order.
-    await expectCurrent(3, 4)
     expect(document.querySelector('[data-frame-id="asset-2"]')).toHaveAttribute("aria-pressed", "true")
-    expect(document.querySelector('[data-frame-id="asset-3"]')).toHaveAttribute("aria-pressed", "true")
     expect(document.querySelector('[data-frame-id="asset-3"]')).toHaveAttribute("aria-current", "true")
 
     // A mark on the two selected frames, from the grid.
@@ -348,13 +385,15 @@ describe("Review views share one list (PIX-FR-11, PIX-AC-16)", () => {
       ]),
     )
 
-    await chooseView("filmstrip")
+    expect(listed()).toEqual(order)
+    press("v")
+    await waitFor(() => expect(viewShown()).toBe("table"))
+    press("v")
+    await waitFor(() => expect(viewShown()).toBe("filmstrip"))
+    press("v")
+    await waitFor(() => expect(viewShown()).toBe("grid"))
     expect(listed()).toEqual(order)
     expect(document.querySelector('[data-frame-id="asset-2"]')).toHaveAttribute("aria-pressed", "true")
-    press("g")
-    press("g")
-    await chooseView("table")
-    expect(listed()).toEqual(order)
     expect(statusLine()).toContain(m.status_bar_selected({ count: 2 }))
   })
 })
@@ -386,7 +425,7 @@ describe("Review refusals and sources", () => {
     await waitFor(() => expect(caption()).toContain(nameOf(1)))
     expect(within(document.querySelector<HTMLElement>("[data-workspace-pane='current']")!).getByText(m.status_offline(), { exact: false })).toBeInTheDocument()
     expect(commandsSent(host, "pix_open_frame")).toEqual([])
-    press("g")
+    press("v")
     expect(await screen.findByRole("button", { name: `${nameOf(1)}, ${m.status_unreviewed()}, ${m.status_offline()}` })).toBeInTheDocument()
   })
 
@@ -533,6 +572,22 @@ describe("Review batch marks under a filter", () => {
   })
 })
 
+describe("Review command palette (FR-042)", () => {
+  it("lists the open Review's commands with the same keys and unavailable reasons", async () => {
+    await renderReview({ count: 2, marked: 2 })
+    const commands = palette!("Review")
+    expect(commands.map((command) => [command.label, command.shortcut])).toEqual(
+      expect.arrayContaining([
+        [m.review_cmd_next(), "J"],
+        [m.review_cmd_previous(), "K"],
+        [m.review_cmd_view(), "V"],
+        [m.review_cmd_height(), "T"],
+        [m.review_cmd_fullscreen(), "F"],
+      ]),
+    )
+  })
+})
+
 describe("Review keys stay quiet where they do not belong", () => {
   it("marks nothing when the ⌘A confirmation is cancelled, and the keys wait while it is open", async () => {
     await renderReview()
@@ -586,7 +641,7 @@ describe("Review keys stay quiet where they do not belong", () => {
 describe("Review thumbnails", () => {
   it("keeps the thumbnails already read when the filter or sort changes", async () => {
     await renderReview({ marked: 2 })
-    press("g")
+    press("v")
     await waitFor(() => expect(document.querySelectorAll("[data-frame-item] img")).toHaveLength(6))
     const reads = commandsSent(host, "pix_thumbnails").length
     press("2", { alt: true, code: "Digit2" })
