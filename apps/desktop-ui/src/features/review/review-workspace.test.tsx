@@ -336,6 +336,25 @@ describe.each(["table", "filmstrip", "grid"] as const)("Review hotkeys in the %s
 })
 
 describe("Review views share one list (PIX-FR-11, PIX-AC-16)", () => {
+  it("keeps focus on the current frame when V cycles away from a focused thumbnail or row", async () => {
+    await renderReview()
+    press("j")
+    press("j")
+    press("v")
+    press("v")
+    await waitFor(() => expect(viewShown()).toBe("grid"))
+    const thumb = document.querySelector<HTMLElement>('[data-frame-thumbnails] [data-frame-id="asset-3"]')!
+    expect(thumb).toHaveAttribute("aria-current", "true")
+    act(() => thumb.focus())
+    press("v")
+    await waitFor(() => expect(viewShown()).toBe("table"))
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector('[data-workspace-list] tr[aria-current="true"]')))
+    expect(document.activeElement?.textContent).toContain(nameOf(3))
+    press("v")
+    await waitFor(() => expect(viewShown()).toBe("filmstrip"))
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector('[data-frame-thumbnails] [data-frame-id="asset-3"]')))
+  })
+
   it("keeps the selection, current frame, filter and sort across the table, filmstrip and grid", async () => {
     await renderReview()
     press("j")

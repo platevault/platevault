@@ -382,6 +382,54 @@ describe("navigation", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "page /projects" })).toBeInTheDocument()
   })
 
+  it("keeps G then P in Review's open Display menu for its typeahead: the menu moves to Grid and nothing navigates", async () => {
+    const user = userEvent.setup()
+    mockIPC(createReviewHost().handle)
+    const { history } = renderShell(["/", "/projects"], "/review", true)
+    await user.click(await screen.findByRole("button", { name: m.review_display() }))
+    const menu = await screen.findByRole("menu")
+    const grid = screen.getByRole("menuitemradio", { name: m.review_view_grid() })
+    await user.keyboard("g")
+    await waitFor(() => expect(grid).toHaveAttribute("data-highlighted"))
+    await user.keyboard("p")
+    expect(history.location.pathname).toBe("/review")
+    expect(menu).toBeInTheDocument()
+    expect(grid).toHaveAttribute("data-highlighted")
+  })
+
+  it("leaves G then P to a focused listbox option or combobox", async () => {
+    const user = userEvent.setup()
+    libraryHost()
+    const { history } = renderShell(["/", "/projects"], "/")
+    await screen.findByRole("heading", { level: 1, name: "page /" })
+    const listbox = document.createElement("div")
+    listbox.setAttribute("role", "listbox")
+    listbox.setAttribute("aria-label", "Choices")
+    const option = document.createElement("div")
+    option.setAttribute("role", "option")
+    option.tabIndex = 0
+    option.textContent = "Projects"
+    listbox.append(option)
+    const combobox = document.createElement("div")
+    combobox.setAttribute("role", "combobox")
+    combobox.setAttribute("aria-label", "Pick")
+    combobox.tabIndex = 0
+    document.body.append(listbox, combobox)
+    try {
+      act(() => option.focus())
+      await user.keyboard("gp")
+      expect(history.location.pathname).toBe("/")
+      // With the listbox gone, a combobox that is not a text field still keeps its keys.
+      listbox.remove()
+      act(() => combobox.focus())
+      await user.keyboard("gp")
+      expect(history.location.pathname).toBe("/")
+    } finally {
+      listbox.remove()
+      combobox.remove()
+    }
+  })
+
   it("keeps Review's V for typing: gpv in a field neither navigates nor changes the view", async () => {
     const user = userEvent.setup()
     mockIPC(createReviewHost().handle)

@@ -32,7 +32,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { failureOf, type Quality, type ReviewFilter, type ReviewFrame_Serialize } from "@/api/ipc"
 import { getPreferences, useMessages } from "@/app/preferences"
 import type { SessionReviewProps } from "@/app/shell-contract"
-import { cancelGoSequence, goSequenceWouldClaim, MOD_LABEL } from "@/app/shortcuts"
+import { cancelGoSequence, goSequenceWouldClaim, isTyping, MOD_LABEL } from "@/app/shortcuts"
 import { ActionBar, ActionButton, actionCommand, IconButton, useAction } from "@/components/app/actions"
 import type { Action, MenuItem, PaletteCommand } from "@/components/app/contracts"
 import { DataTable, sortRows, type TableSort } from "@/components/app/data-table"
@@ -58,14 +58,6 @@ import { grayBmpUrl, grayTile } from "./pixels"
 import { useReviewWrites, useSessionReview, useThumbnails } from "./queries"
 
 type Frame = ReviewFrame_Serialize
-
-/**
- * Text entry only: a Select trigger is not typing. The same rule as the
- * shell's own (app/shortcuts.tsx), which does not export it.
- */
-function isTyping(target: EventTarget | null): boolean {
-  return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.getAttribute("role") === "combobox")
-}
 
 /**
  * An open dialog, menu or list owns the keyboard. The shell waits on any

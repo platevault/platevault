@@ -44,14 +44,38 @@ export const PALETTE_SHORTCUT = `${MOD_LABEL} K`
 /** How long the `G` of a go-to sequence waits for its second key. */
 const GO_TO_WAIT_MS = 1200
 
-function isTyping(target: EventTarget | null): boolean {
+/** Whether a key on `target` is text entry: a field, an editable region, or a text-taking widget role. */
+export function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
-  return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.getAttribute("role") === "combobox"
+  if (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return true
+  return ["combobox", "textbox", "searchbox", "spinbutton"].includes(target.getAttribute("role") ?? "")
 }
+
+/** Widgets that own their letter keys (typeahead, item keys): a key inside one is theirs. */
+const KEY_OWNING_WIDGETS = "[role=menu], [role=menubar], [role=listbox], [role=dialog], [role=alertdialog]"
 
 /** Whether a modal surface (a dialog, the palette) holds the keyboard: the page's shortcuts then wait. */
 function modalOpen(): boolean {
   return document.querySelector('[aria-modal="true"]') !== null
+}
+
+/** Whether an open menu or listbox (a menu, select or combobox popup) is on screen; it owns the keyboard while open. */
+function popupOpen(): boolean {
+  return [...document.querySelectorAll("[role=menu], [role=listbox]")].some((el) => el.checkVisibility?.() ?? true)
+}
+
+/**
+ * The one test for whether the shell may act on an unmodified single key:
+ * single keys are on, nothing handled the key, no modifier is held, the key is
+ * not text entry, it does not come from inside a menu, listbox or dialog, and
+ * no modal surface or menu or listbox popup is open. The shell's dispatch and
+ * `goSequenceWouldClaim` both use it.
+ */
+function shellMayHandleSingleKey(event: KeyboardEvent): boolean {
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return false
+  if (!getPreferences().singleKeyShortcuts || isTyping(event.target)) return false
+  if (event.target instanceof Element && event.target.closest(KEY_OWNING_WIDGETS)) return false
+  return !modalOpen() && !popupOpen()
 }
 
 /**
@@ -101,9 +125,7 @@ let goRoutes: Record<string, unknown> = {}
 
 /** Whether the shell would take this key as the second key of the pending `G` sequence. Screens yield their own keys only then. */
 export function goSequenceWouldClaim(event: KeyboardEvent): boolean {
-  if (!goPending || event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target)) return false
-  if (!getPreferences().singleKeyShortcuts || modalOpen()) return false
-  return goToTarget(event.key, goRoutes) !== undefined
+  return goPending && shellMayHandleSingleKey(event) && goToTarget(event.key, goRoutes) !== undefined
 }
 
 /** Installs the global shortcuts. Mount once, in the root layout. */
@@ -125,9 +147,8 @@ export function useGlobalShortcuts() {
         if (!modalOpen() && openStep(Number(event.key))) event.preventDefault()
         return
       }
-      if (event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target)) return
-      // A dialog, menu or the palette holds the keyboard: the page's single keys wait, as ⌘↩ does.
-      if (!getPreferences().singleKeyShortcuts || modalOpen()) return
+      // A field, a menu, a listbox, a dialog or the palette holds the keyboard: the page's single keys wait.
+      if (!shellMayHandleSingleKey(event)) return
       if (goPending) {
         goPending = false
         window.clearTimeout(goTimer)
@@ -135,7 +156,6 @@ export function useGlobalShortcuts() {
         if (item) {
           event.preventDefault()
           router.history.push(item.to)
-          event.stopPropagation()
         }
         return
       }
@@ -164,9 +184,9 @@ export function useGlobalShortcuts() {
         }
       }
     }
-    document.addEventListener("keydown", onKeyDown, true)
+    window.addEventListener("keydown", onKeyDown)
     return () => {
-      document.removeEventListener("keydown", onKeyDown, true)
+      window.removeEventListener("keydown", onKeyDown)
       window.clearTimeout(goTimer)
       goPending = false
     }
