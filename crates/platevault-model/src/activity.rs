@@ -1,0 +1,509 @@
+//! One status vocabulary for Activity across operation kinds (astro-plan-4l7du).
+//!
+//! A source maps into it only when the source records the fact. Nothing here
+//! invents an item result: scans record their unreadable scopes, Project
+//! operations record no outcome once settled, so a settled Project operation
+//! has no unified status.
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{
+    NativePath, ProjectOperation, ProjectOperationKind, ProjectOperationState, ScanOperation,
+    ScanProgress, ScanState,
+};
+
+/// What one recorded scan issue is. The catalog stores it beside the issue
+/// where the issue is written, so the mapper never guesses from position or text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanIssueKind {
+    /// A file or folder inside the scope that could not be read.
+    Item,
+    /// Why the operation stopped or was limited: a cancel or failure reason, a
+    /// lost root, an unverified identity. Not an item.
+    Note,
+    /// The note a restart writes on a scan it found still running.
+    Interrupted,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum OperationStatus {
+    Running,
+    Paused,
+    Succeeded,
+    Partial,
+    Failed,
+    Canceled,
+    Interrupted,
+}
+
+impl OperationStatus {
+    /// Whether the operation has settled.
+    #[must_use]
+    pub const fn is_terminal(self) -> bool {
+        !matches!(self, Self::Running | Self::Paused)
+    }
+}
+
+/// The status of a scan, total over its state and whether a restart
+/// interrupted it. Restart recovery settles a scan as Partial, so only a Partial
+/// scan can read as Interrupted.
+#[must_use]
+pub const fn scan_status(state: ScanState, interrupted: bool) -> OperationStatus {
+    match (state, interrupted) {
+        (ScanState::Running, _) => OperationStatus::Running,
+        (ScanState::Completed, _) => OperationStatus::Succeeded,
+        (ScanState::Partial, true) => OperationStatus::Interrupted,
+        (ScanState::Partial, false) => OperationStatus::Partial,
+        (ScanState::Failed, _) => OperationStatus::Failed,
+        (ScanState::Canceled, _) => OperationStatus::Canceled,
+    }
+}
+
+// What an operation records about one item it touched.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ActivityItemOutcomeKind {
+    Succeeded,
+    Failed,
+    Skipped,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ActivityItemOutcome {
+    // Display text only; never parse it back into a path.
+    pub item: String,
+    // The lossless path, relative to the scan location's root.
+    pub path: NativePath,
+    // The location the path belongs to, as a retry needs both.
+    pub location_id: Uuid,
+    pub outcome: ActivityItemOutcomeKind,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ActivityKind {
+    Scan,
+    ProjectApply,
+    ProjectCopyToOutput,
+    ProjectCleanUp,
+    ProjectTrash,
+    ProjectArchive,
+}
+
+impl From<ProjectOperationKind> for ActivityKind {
+    fn from(kind: ProjectOperationKind) -> Self {
+        match kind {
+            ProjectOperationKind::Apply => Self::ProjectApply,
+            ProjectOperationKind::CopyToOutput => Self::ProjectCopyToOutput,
+            ProjectOperationKind::CleanUp => Self::ProjectCleanUp,
+            ProjectOperationKind::Trash => Self::ProjectTrash,
+            ProjectOperationKind::Archive => Self::ProjectArchive,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ActivityOperation {
+    pub id: Uuid,
+    pub kind: ActivityKind,
+    pub status: OperationStatus,
+    pub started_at: String,
+    // Set exactly when the status is terminal.
+    pub settled_at: Option<String>,
+    // Only outcomes the source recorded; empty when it records none.
+    pub item_outcomes: Vec<ActivityItemOutcome>,
+    // Counters the source recorded; `None` when it records none.
+    pub progress: Option<ScanProgress>,
+    // Operation-level reasons the source recorded, oldest first. Never items.
+    pub reasons: Vec<String>,
+}
+
+impl ActivityOperation {
+    /// A scan row. `kinds[i]` is what `scan.issues[i]` is; an issue without a
+    /// kind is read as a note, so a missing kind never invents a failed item.
+    #[must_use]
+    pub fn from_scan(scan: &ScanOperation, kinds: &[ScanIssueKind]) -> Self {
+        let kind_of = |index: usize| kinds.get(index).copied().unwrap_or(ScanIssueKind::Note);
+        let interrupted =
+            (0..scan.issues.len()).any(|index| kind_of(index) == ScanIssueKind::Interrupted);
+        let mut item_outcomes = Vec::new();
+        let mut reasons = Vec::new();
+        for (index, issue) in scan.issues.iter().enumerate() {
+            match kind_of(index) {
+                // A scan records its failures, not a result per readable file.
+                ScanIssueKind::Item => item_outcomes.push(ActivityItemOutcome {
+                    item: issue.relative_path.display(),
+                    path: issue.relative_path.clone(),
+                    location_id: scan.location_id,
+                    outcome: ActivityItemOutcomeKind::Failed,
+                    reason: Some(issue.reason.clone()),
+                }),
+                ScanIssueKind::Note | ScanIssueKind::Interrupted => {
+                    reasons.push(issue.reason.clone());
+                }
+            }
+        }
+        Self {
+            id: scan.id,
+            kind: ActivityKind::Scan,
+            status: scan_status(scan.state, interrupted),
+            started_at: scan.started_at.clone(),
+            settled_at: scan.finished_at.clone(),
+            item_outcomes,
+            progress: Some(scan.progress.clone()),
+            reasons,
+        }
+    }
+
+    /// A Project operation that holds its Project. `None` once settled: the
+    /// record keeps no outcome, so no status is claimed.
+    #[must_use]
+    pub fn from_project(operation: &ProjectOperation) -> Option<Self> {
+        (operation.state == ProjectOperationState::Active).then(|| Self {
+            id: operation.id,
+            kind: operation.kind.into(),
+            status: OperationStatus::Running,
+            started_at: operation.reserved_at.clone(),
+            settled_at: None,
+            item_outcomes: Vec::new(),
+            progress: None,
+            reasons: Vec::new(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_names_round_trip() {
+        let json = serde_json::to_string(&OperationStatus::Interrupted).unwrap();
+        assert_eq!(json, "\"interrupted\"");
+        let back: OperationStatus = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, OperationStatus::Interrupted);
+        let item = ActivityItemOutcome {
+            item: "a".into(),
+            path: NativePath::from_path(std::path::Path::new("a")),
+            location_id: Uuid::nil(),
+            outcome: ActivityItemOutcomeKind::Skipped,
+            reason: None,
+        };
+        let back: ActivityItemOutcome =
+            serde_json::from_str(&serde_json::to_string(&item).unwrap()).unwrap();
+        assert_eq!(back, item);
+    }
+
+    #[test]
+    fn settled_project_operation_claims_no_status() {
+        let mut op = ProjectOperation {
+            id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            kind: ProjectOperationKind::Trash,
+            state: ProjectOperationState::Active,
+            reserved_at: "t0".into(),
+            settled_at: None,
+        };
+        let running = ActivityOperation::from_project(&op).unwrap();
+        assert_eq!(running.status, OperationStatus::Running);
+        assert_eq!(running.kind, ActivityKind::ProjectTrash);
+        assert_eq!(running.item_outcomes.len(), 0);
+        op.state = ProjectOperationState::Settled;
+        op.settled_at = Some("t1".into());
+        assert!(ActivityOperation::from_project(&op).is_none());
+    }
+
+    fn issue(path: &str, reason: &str) -> crate::ScanIssue {
+        crate::ScanIssue {
+            relative_path: NativePath::from_path(std::path::Path::new(path)),
+            reason: reason.into(),
+            availability: crate::Availability::Unreadable,
+        }
+    }
+
+    fn scan(state: ScanState, issues: Vec<crate::ScanIssue>) -> ScanOperation {
+        ScanOperation {
+            id: Uuid::from_u128(1),
+            revision: crate::Revision::default(),
+            location_id: Uuid::from_u128(7),
+            state,
+            progress: ScanProgress {
+                discovered: 9,
+                metadata_read: 5,
+                unreadable: 2,
+                ..ScanProgress::default()
+            },
+            issues,
+            complete_scopes: Vec::new(),
+            incomplete_scopes: Vec::new(),
+            started_at: "t0".into(),
+            finished_at: (state != ScanState::Running).then(|| "t1".into()),
+        }
+    }
+
+    // The scan outcome matrix (astro-plan-4l7du). Each row is one way a scan
+    // settles, with the issues its source records, and the Activity row it
+    // must read as. I = item failure, N = operation note, X = restart note.
+    use ScanIssueKind::{Interrupted as X, Item as I, Note as N};
+
+    const ROOT_LOST: &str = "location root became unavailable during the scan";
+
+    fn check(
+        state: ScanState,
+        issues: &[(&str, &str, ScanIssueKind)],
+        status: OperationStatus,
+        items: &[(&str, &str)],
+        reasons: &[&str],
+    ) {
+        let op = scan(state, issues.iter().map(|(path, reason, _)| issue(path, reason)).collect());
+        let kinds: Vec<_> = issues.iter().map(|(_, _, kind)| *kind).collect();
+        let row = ActivityOperation::from_scan(&op, &kinds);
+        assert_eq!(row.status, status, "status");
+        assert_eq!(row.settled_at.is_some(), status.is_terminal(), "settled exactly when terminal");
+        assert_eq!(row.progress.as_ref(), Some(&op.progress), "recorded progress");
+        let got: Vec<_> = row
+            .item_outcomes
+            .iter()
+            .map(|o| {
+                assert_eq!(o.location_id, op.location_id, "item keeps its location");
+                assert_eq!(
+                    o.outcome,
+                    ActivityItemOutcomeKind::Failed,
+                    "scans record failures only"
+                );
+                assert_eq!(o.item, o.path.display(), "display text follows the path");
+                (o.path.clone(), o.reason.clone())
+            })
+            .collect();
+        let want: Vec<_> = items
+            .iter()
+            .map(|(path, reason)| (issue(path, "").relative_path, Some((*reason).to_string())))
+            .collect();
+        assert_eq!(got, want, "item rows");
+        assert_eq!(row.reasons, reasons.to_vec(), "operation reasons");
+    }
+
+    #[test]
+    fn r01_running_clean() {
+        check(ScanState::Running, &[], OperationStatus::Running, &[], &[]);
+    }
+
+    #[test]
+    fn r02_running_with_a_failed_item_and_an_offline_note() {
+        check(
+            ScanState::Running,
+            &[("a", "denied", I), ("", "offline", N)],
+            OperationStatus::Running,
+            &[("a", "denied")],
+            &["offline"],
+        );
+    }
+
+    #[test]
+    fn r03_completed_clean() {
+        check(ScanState::Completed, &[], OperationStatus::Succeeded, &[], &[]);
+    }
+
+    #[test]
+    fn r04_partial_with_failed_items() {
+        check(
+            ScanState::Partial,
+            &[("a/b", "denied", I), ("c", "gone", I)],
+            OperationStatus::Partial,
+            &[("a/b", "denied"), ("c", "gone")],
+            &[],
+        );
+    }
+
+    #[test]
+    fn r05_partial_unverified_identity_with_a_failed_item() {
+        check(
+            ScanState::Partial,
+            &[("a", "denied", I), ("", "identity changed", N)],
+            OperationStatus::Partial,
+            &[("a", "denied")],
+            &["identity changed"],
+        );
+    }
+
+    #[test]
+    fn r06_recovered_without_failures_reads_interrupted() {
+        check(
+            ScanState::Partial,
+            &[("", "restarted", X)],
+            OperationStatus::Interrupted,
+            &[],
+            &["restarted"],
+        );
+    }
+
+    #[test]
+    fn r07_recovered_after_a_failure_reads_interrupted_and_keeps_it() {
+        check(
+            ScanState::Partial,
+            &[("a", "denied", I), ("", "restarted", X)],
+            OperationStatus::Interrupted,
+            &[("a", "denied")],
+            &["restarted"],
+        );
+    }
+
+    #[test]
+    fn r08_canceled_by_the_walker_clean() {
+        check(ScanState::Canceled, &[], OperationStatus::Canceled, &[], &[]);
+    }
+
+    #[test]
+    fn r09_canceled_by_the_walker_keeps_its_last_failure() {
+        check(
+            ScanState::Canceled,
+            &[("a", "denied", I)],
+            OperationStatus::Canceled,
+            &[("a", "denied")],
+            &[],
+        );
+    }
+
+    #[test]
+    fn r10_canceled_by_abort_keeps_the_reason_not_an_item() {
+        check(
+            ScanState::Canceled,
+            &[("", "canceled by user", N)],
+            OperationStatus::Canceled,
+            &[],
+            &["canceled by user"],
+        );
+    }
+
+    #[test]
+    fn r11_canceled_by_abort_after_a_failure() {
+        check(
+            ScanState::Canceled,
+            &[("a", "denied", I), ("", "canceled by user", N)],
+            OperationStatus::Canceled,
+            &[("a", "denied")],
+            &["canceled by user"],
+        );
+    }
+
+    #[test]
+    fn r12_failed_by_abort_invents_no_item() {
+        check(
+            ScanState::Failed,
+            &[("", "volume gone", N)],
+            OperationStatus::Failed,
+            &[],
+            &["volume gone"],
+        );
+    }
+
+    #[test]
+    fn r13_failed_by_abort_after_a_failure() {
+        check(
+            ScanState::Failed,
+            &[("a", "denied", I), ("", "volume gone", N)],
+            OperationStatus::Failed,
+            &[("a", "denied")],
+            &["volume gone"],
+        );
+    }
+
+    #[test]
+    fn r14_failed_by_a_lost_root_after_a_failure() {
+        check(
+            ScanState::Failed,
+            &[("a", "denied", I), ("", ROOT_LOST, N)],
+            OperationStatus::Failed,
+            &[("a", "denied")],
+            &[ROOT_LOST],
+        );
+    }
+
+    #[test]
+    fn r15_a_restart_note_outside_partial_keeps_the_state() {
+        check(
+            ScanState::Failed,
+            &[("", "restarted", X)],
+            OperationStatus::Failed,
+            &[],
+            &["restarted"],
+        );
+    }
+
+    #[test]
+    fn r16_an_issue_without_a_kind_is_never_an_item() {
+        let op = scan(ScanState::Partial, vec![issue("a", "denied")]);
+        let row = ActivityOperation::from_scan(&op, &[]);
+        assert_eq!(row.item_outcomes.len(), 0);
+        assert_eq!(row.reasons, vec!["denied".to_string()]);
+    }
+
+    #[test]
+    fn scan_status_is_total_and_only_partial_reads_interrupted() {
+        let states = [
+            ScanState::Running,
+            ScanState::Completed,
+            ScanState::Partial,
+            ScanState::Failed,
+            ScanState::Canceled,
+        ];
+        for state in states {
+            for interrupted in [false, true] {
+                let got = scan_status(state, interrupted);
+                assert_eq!(got.is_terminal(), state != ScanState::Running);
+                assert_eq!(
+                    got == OperationStatus::Interrupted,
+                    state == ScanState::Partial && interrupted
+                );
+            }
+        }
+        assert_ne!(OperationStatus::Paused, scan_status(ScanState::Running, false));
+    }
+
+    #[test]
+    fn a_full_scan_row_round_trips() {
+        let op = scan(ScanState::Partial, vec![issue("a/b", "denied"), issue("", "restarted")]);
+        let row = ActivityOperation::from_scan(&op, &[I, X]);
+        let json = serde_json::to_value(&row).unwrap();
+        assert_eq!(json["status"], "interrupted");
+        assert_eq!(json["reasons"], serde_json::json!(["restarted"]));
+        assert_eq!(json["itemOutcomes"][0]["locationId"], Uuid::from_u128(7).to_string());
+        let back: ActivityOperation = serde_json::from_value(json).unwrap();
+        assert_eq!(back, row);
+    }
+
+    #[test]
+    fn paused_and_interrupted_are_the_only_open_or_terminal_edges() {
+        assert!(!OperationStatus::Paused.is_terminal());
+        assert!(OperationStatus::Interrupted.is_terminal());
+        assert!(!OperationStatus::Running.is_terminal());
+    }
+
+    #[test]
+    fn project_row_has_no_progress_and_no_outcomes() {
+        let op = ProjectOperation {
+            id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            kind: ProjectOperationKind::Apply,
+            state: ProjectOperationState::Active,
+            reserved_at: "t0".into(),
+            settled_at: None,
+        };
+        let row = ActivityOperation::from_project(&op).unwrap();
+        assert_eq!(row.progress, None);
+        let back: ActivityOperation =
+            serde_json::from_str(&serde_json::to_string(&row).unwrap()).unwrap();
+        assert_eq!(back, row);
+    }
+}

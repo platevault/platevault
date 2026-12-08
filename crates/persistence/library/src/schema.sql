@@ -74,7 +74,10 @@ CREATE TABLE IF NOT EXISTS scan_issues (
     operation_id TEXT NOT NULL REFERENCES scan_operations (id),
     path_key BLOB NOT NULL,
     reason TEXT NOT NULL,
-    availability TEXT NOT NULL
+    availability TEXT NOT NULL,
+    -- item: a file or folder that could not be read; note: why the operation
+    -- stopped or was limited; interrupted: the note a restart writes.
+    kind TEXT NOT NULL CHECK (kind IN ('item', 'note', 'interrupted'))
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS scan_issues_operation ON scan_issues (operation_id, id);

@@ -27,9 +27,9 @@ use platevault_model::{
     LocationLifecycle, LocationRole, NativePath, ObservationFingerprint, PathSensitivity,
     Provenance, Quality, ReferenceKind, RemapBlock, RemapBlockReason, RemapItem, RemapReview,
     RetireAsset, RetireBlock, RetirePinProject, RetireReview, RetireSession, Revision, ScanBatch,
-    ScanFile, ScanIssue, ScanObservation, ScanOperation, ScanProgress, ScanState, Session,
-    SessionCandidate, SessionFraming, SessionLineage, StandingSession, TargetCandidate, TargetCone,
-    TargetCoverage, TargetRecord, VolumeIdentity, VolumeKind, NETWORK_ADDRESS_REFUSED,
+    ScanFile, ScanIssue, ScanIssueKind, ScanObservation, ScanOperation, ScanProgress, ScanState,
+    Session, SessionCandidate, SessionFraming, SessionLineage, StandingSession, TargetCandidate,
+    TargetCone, TargetCoverage, TargetRecord, VolumeIdentity, VolumeKind, NETWORK_ADDRESS_REFUSED,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -821,7 +821,7 @@ impl Catalog {
             if let Some(operation) = running_operation(conn, id).await? {
                 let op = load_operation_row(conn, operation).await?;
                 let root = root_scope(&current.path);
-                add_issue(conn, op.id, &root, reason, availability).await?;
+                add_issue(conn, op.id, &root, reason, availability, ScanIssueKind::Note).await?;
                 mark_scope_incomplete(conn, op.id, &root).await?;
             }
             load_location(conn, id).await?
@@ -835,22 +835,7 @@ impl Catalog {
     /// `NotFound` for an unknown location.
     pub async fn location_failure(&self, id: Uuid) -> Result<Option<LocationFailure>> {
         let mut conn = self.reader().await?;
-        let row = sqlx::query(
-            "SELECT availability, unavailable_reason, unavailable_at FROM locations WHERE id = ?1",
-        )
-        .bind(id.to_string())
-        .fetch_optional(&mut *conn)
-        .await?
-        .ok_or_else(|| LibraryError::NotFound(format!("location {id}")))?;
-        let availability: Availability = from_text(&row.try_get::<String, _>("availability")?)?;
-        let reason: Option<String> = row.try_get("unavailable_reason")?;
-        let recorded_at: Option<String> = row.try_get("unavailable_at")?;
-        Ok(match (availability, reason, recorded_at) {
-            (Availability::Available, _, _) | (_, None, _) | (_, _, None) => None,
-            (availability, Some(reason), Some(recorded_at)) => {
-                Some(LocationFailure { availability, reason, recorded_at })
-            }
-        })
+        read_location_failure(&mut conn, id).await
     }
 
     /// # Errors
@@ -869,6 +854,63 @@ impl Catalog {
             .await?;
         rows.iter().map(location_from_row).collect()
     }
+
+    /// Every location with its last access failure, each pair read from one
+    /// location row, so availability and reason never come from different states.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn list_locations_with_failures(
+        &self,
+    ) -> Result<Vec<(Location, Option<LocationFailure>)>> {
+        let mut conn = self.reader().await?;
+        read_locations_with_failures(&mut conn, || async {}).await
+    }
+}
+
+// Locations with their failures, both read from the same row. `between` runs after
+// the rows are read; production passes a no-op.
+async fn read_locations_with_failures<F, Fut>(
+    conn: &mut SqliteConnection,
+    mut between: F,
+) -> Result<Vec<(Location, Option<LocationFailure>)>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let rows = sqlx::query("SELECT * FROM locations ORDER BY created_at, id")
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut states = Vec::with_capacity(rows.len());
+    for row in &rows {
+        between().await;
+        states.push((location_from_row(row)?, location_failure_from_row(row)?));
+    }
+    Ok(states)
+}
+
+async fn read_location_failure(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+) -> Result<Option<LocationFailure>> {
+    let row = sqlx::query("SELECT * FROM locations WHERE id = ?1")
+        .bind(id.to_string())
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or_else(|| LibraryError::NotFound(format!("location {id}")))?;
+    location_failure_from_row(&row)
+}
+
+fn location_failure_from_row(row: &SqliteRow) -> Result<Option<LocationFailure>> {
+    let availability: Availability = from_text(&row.try_get::<String, _>("availability")?)?;
+    let reason: Option<String> = row.try_get("unavailable_reason")?;
+    let recorded_at: Option<String> = row.try_get("unavailable_at")?;
+    Ok(match (availability, reason, recorded_at) {
+        (Availability::Available, _, _) | (_, None, _) | (_, _, None) => None,
+        (availability, Some(reason), Some(recorded_at)) => {
+            Some(LocationFailure { availability, reason, recorded_at })
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1056,7 +1098,7 @@ impl Catalog {
                 (ScanState::Failed, Availability::Available) => Availability::Unreadable,
                 (_, availability) => availability,
             };
-            add_issue(conn, op.id, &op.scope, reason, availability).await?;
+            add_issue(conn, op.id, &op.scope, reason, availability, ScanIssueKind::Note).await?;
             let mut incomplete = op.incomplete.clone();
             push_unique(&mut incomplete, op.scope.clone());
             finalize_operation(conn, op.id, state, &op.progress, &[], &incomplete).await?;
@@ -1069,7 +1111,22 @@ impl Catalog {
     /// `NotFound` for an unknown operation.
     pub async fn scan_status(&self, operation_id: Uuid) -> Result<ScanOperation> {
         let mut conn = self.reader().await?;
-        load_operation(&mut conn, operation_id).await
+        read_operation(&mut conn, operation_id, || async {}).await
+    }
+
+    /// Durable scans in Activity's common vocabulary, newest first: item failures
+    /// as item rows, cancel, failure and restart notes as operation reasons.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn activity_operations(
+        &self,
+        location_id: Option<Uuid>,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<platevault_model::ActivityOperation>> {
+        let mut conn = self.reader().await?;
+        read_activity_page(&mut conn, location_id, offset, limit, || async {}).await
     }
 
     /// Durable Activity operations, newest first, including interrupted scans.
@@ -1083,20 +1140,7 @@ impl Catalog {
         limit: u32,
     ) -> Result<Vec<ScanOperation>> {
         let mut conn = self.reader().await?;
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM scan_operations WHERE (?1 IS NULL OR location_id = ?1) \
-             ORDER BY sequence DESC LIMIT ?2 OFFSET ?3",
-        )
-        .bind(location_id.map(|id| id.to_string()))
-        .bind(i64::from(limit.min(MAX_PAGE)))
-        .bind(i64::from(offset))
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut operations = Vec::with_capacity(ids.len());
-        for id in ids {
-            operations.push(load_operation(&mut conn, parse_uuid(&id)?).await?);
-        }
-        Ok(operations)
+        read_operations(&mut conn, location_id, offset, limit, || async {}).await
     }
 
     /// Hash reviewed frames of a batch off the writer lock, bound to their observation,
@@ -2667,7 +2711,15 @@ async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
         let op = load_operation_row(&mut txn, parse_uuid(&id)?).await?;
         let location = load_location(&mut txn, op.location_id).await?;
         let reason = "interrupted before completion; rescan before absence reconciliation";
-        add_issue(&mut txn, op.id, &op.scope, reason, location.availability).await?;
+        add_issue(
+            &mut txn,
+            op.id,
+            &op.scope,
+            reason,
+            location.availability,
+            ScanIssueKind::Interrupted,
+        )
+        .await?;
         let mut incomplete = op.incomplete.clone();
         push_unique(&mut incomplete, op.scope.clone());
         finalize_operation(&mut txn, op.id, ScanState::Partial, &op.progress, &[], &incomplete)
@@ -3673,7 +3725,7 @@ async fn downgrade(
     .bind(op.id.to_string())
     .execute(&mut *conn)
     .await?;
-    add_issue(conn, op.id, &op.scope, &reason, availability).await?;
+    add_issue(conn, op.id, &op.scope, &reason, availability, ScanIssueKind::Note).await?;
     mark_scope_incomplete(conn, op.id, &op.scope).await?;
     set_location_unavailable(conn, location.id, availability, &reason).await
 }
@@ -4269,7 +4321,11 @@ async fn record_issue(
             Some(op.location_id),
         ));
     };
-    add_issue(conn, op.id, &issue.relative_path, &issue.reason, issue.availability).await?;
+    // The location root is the location itself, not an item inside it: a
+    // walker reports a lost root there, and that is why the scan stopped.
+    let kind =
+        if is_root(&issue.relative_path) { ScanIssueKind::Note } else { ScanIssueKind::Item };
+    add_issue(conn, op.id, &issue.relative_path, &issue.reason, issue.availability, kind).await?;
     mark_scope_incomplete(conn, op.id, &scope).await?;
     let key = path_key(&scope);
     let rows = sqlx::query(
@@ -4301,15 +4357,17 @@ async fn add_issue(
     path: &NativePath,
     reason: &str,
     availability: Availability,
+    kind: ScanIssueKind,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO scan_issues (operation_id, path_key, reason, availability) \
-         VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO scan_issues (operation_id, path_key, reason, availability, kind) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
     )
     .bind(operation_id.to_string())
     .bind(path_key(path))
     .bind(reason)
     .bind(to_text(&availability)?)
+    .bind(to_text(&kind)?)
     .execute(&mut *conn)
     .await?;
     sqlx::query("UPDATE scan_operations SET revision = revision + 1 WHERE id = ?1")
@@ -4433,6 +4491,15 @@ async fn load_operation_row(conn: &mut SqliteConnection, id: Uuid) -> Result<Ope
 
 async fn load_operation(conn: &mut SqliteConnection, id: Uuid) -> Result<ScanOperation> {
     let row = load_operation_row(conn, id).await?;
+    load_operation_issues(conn, row).await
+}
+
+// The issue half of `load_operation`, for a row already read.
+async fn load_operation_issues(
+    conn: &mut SqliteConnection,
+    row: OperationRow,
+) -> Result<ScanOperation> {
+    let id = row.id;
     let rows = sqlx::query(
         "SELECT path_key, reason, availability FROM scan_issues WHERE operation_id = ?1 ORDER BY id",
     )
@@ -4461,6 +4528,110 @@ async fn load_operation(conn: &mut SqliteConnection, id: Uuid) -> Result<ScanOpe
         started_at: row.started_at,
         finished_at: row.finished_at,
     })
+}
+
+// One scan, its state and issues read in one read transaction, so a commit
+// between the two reads cannot mix them. `between` runs after the row is read;
+// production passes a no-op.
+async fn read_operation<F, Fut>(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    between: F,
+) -> Result<ScanOperation>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let row = load_operation_row(&mut tx, id).await?;
+    between().await;
+    let operation = load_operation_issues(&mut tx, row).await?;
+    tx.commit().await?;
+    Ok(operation)
+}
+
+// One page of scans, newest first, in one read transaction started before the
+// id query (see `read_operation`).
+async fn read_operations<F, Fut>(
+    conn: &mut SqliteConnection,
+    location_id: Option<Uuid>,
+    offset: u32,
+    limit: u32,
+    mut between: F,
+) -> Result<Vec<ScanOperation>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let mut operations = Vec::new();
+    for id in operation_ids(&mut tx, location_id, offset, limit).await? {
+        let row = load_operation_row(&mut tx, id).await?;
+        between().await;
+        operations.push(load_operation_issues(&mut tx, row).await?);
+    }
+    tx.commit().await?;
+    Ok(operations)
+}
+
+// One read transaction for the whole Activity page: a scan's state, issues and
+// reasons come from one snapshot, so a commit between the reads (an abort adding
+// its note and failing the scan) cannot yield a row that never existed. `between`
+// runs after each scan row is read; production passes a no-op.
+async fn read_activity_page<F, Fut>(
+    conn: &mut SqliteConnection,
+    location_id: Option<Uuid>,
+    offset: u32,
+    limit: u32,
+    mut between: F,
+) -> Result<Vec<platevault_model::ActivityOperation>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let mut rows = Vec::new();
+    for id in operation_ids(&mut tx, location_id, offset, limit).await? {
+        let row = load_operation_row(&mut tx, id).await?;
+        between().await;
+        let scan = load_operation_issues(&mut tx, row).await?;
+        let kinds = load_issue_kinds(&mut tx, id).await?;
+        rows.push(platevault_model::ActivityOperation::from_scan(&scan, &kinds));
+    }
+    tx.commit().await?;
+    Ok(rows)
+}
+
+// One page of scan operation ids, newest first.
+async fn operation_ids(
+    conn: &mut SqliteConnection,
+    location_id: Option<Uuid>,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<Uuid>> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM scan_operations WHERE (?1 IS NULL OR location_id = ?1) \
+         ORDER BY sequence DESC LIMIT ?2 OFFSET ?3",
+    )
+    .bind(location_id.map(|id| id.to_string()))
+    .bind(i64::from(limit.min(MAX_PAGE)))
+    .bind(i64::from(offset))
+    .fetch_all(&mut *conn)
+    .await?;
+    ids.iter().map(|id| parse_uuid(id)).collect()
+}
+
+// The kind of each issue, in the order `load_operation` returns the issues.
+async fn load_issue_kinds(
+    conn: &mut SqliteConnection,
+    operation_id: Uuid,
+) -> Result<Vec<ScanIssueKind>> {
+    let kinds: Vec<String> =
+        sqlx::query_scalar("SELECT kind FROM scan_issues WHERE operation_id = ?1 ORDER BY id")
+            .bind(operation_id.to_string())
+            .fetch_all(&mut *conn)
+            .await?;
+    kinds.iter().map(|kind| from_text(kind)).collect()
 }
 
 async fn load_issue_paths(
@@ -7665,6 +7836,13 @@ fn path_from_key(key: &[u8]) -> Result<NativePath> {
     }
 }
 
+fn is_root(path: &NativePath) -> bool {
+    match path {
+        NativePath::UnixBytes(bytes) => bytes.is_empty(),
+        NativePath::WindowsUtf16(units) => units.is_empty(),
+    }
+}
+
 const fn root_scope(location_path: &NativePath) -> NativePath {
     match location_path {
         NativePath::UnixBytes(_) => NativePath::UnixBytes(Vec::new()),
@@ -7892,6 +8070,121 @@ mod tests {
             listed.iter().map(|record| record.candidate.id).collect::<BTreeSet<_>>(),
             committed
         );
+    }
+
+    /// An abort that commits between Activity's reads must not show: the row is
+    /// the running scan without its note, or the failed scan with it.
+    #[tokio::test]
+    async fn activity_page_reads_one_snapshot_across_a_concurrent_abort() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let location = catalog
+            .register_location(&LocationRegistration {
+                name: "root".into(),
+                path: NativePath::from_path(&root),
+                role: LocationRole::Captures,
+                identity: FileIdentity { volume: plan_volume("vol-skew"), file_id: None },
+                volume_kind: VolumeKind::Local,
+            })
+            .await
+            .unwrap();
+        let operation = catalog.begin_scan(location.id, None).await.unwrap();
+        let mut conn = catalog.reader().await.unwrap();
+        let rows = read_activity_page(&mut conn, Some(location.id), 0, 10, || async {
+            catalog.abort_scan(operation.id, ScanState::Failed, "volume gone").await.unwrap();
+        })
+        .await
+        .unwrap();
+        let row = rows.into_iter().find(|row| row.id == operation.id).unwrap();
+        assert!(
+            row.reasons.is_empty(),
+            "a running scan must not carry its later abort reason: {row:?}"
+        );
+        drop(conn);
+        let after = catalog.activity_operations(Some(location.id), 0, 10).await.unwrap();
+        assert_eq!(after[0].reasons, vec!["volume gone".to_string()]);
+        catalog.close().await.unwrap();
+    }
+
+    /// A location's availability and failure reason must come from one row: an
+    /// offline mark that commits between the reads must not show an available
+    /// location with the later reason.
+    #[tokio::test]
+    async fn location_list_reads_availability_and_failure_from_one_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let location = catalog
+            .register_location(&LocationRegistration {
+                name: "root".into(),
+                path: NativePath::from_path(&root),
+                role: LocationRole::Captures,
+                identity: FileIdentity { volume: plan_volume("vol-skew-loc"), file_id: None },
+                volume_kind: VolumeKind::Local,
+            })
+            .await
+            .unwrap();
+        let mut conn = catalog.reader().await.unwrap();
+        let states = read_locations_with_failures(&mut conn, || async {
+            catalog
+                .mark_location_unavailable(location.id, Availability::Offline, "volume gone")
+                .await
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        let (listed, failure) = &states[0];
+        assert!(
+            failure.is_none() || listed.availability != Availability::Available,
+            "an available location carries a later failure: {listed:?} {failure:?}"
+        );
+        drop(conn);
+        catalog.close().await.unwrap();
+    }
+
+    /// A scan's state and issues must come from one snapshot: an abort that
+    /// commits between the two reads must not show a Running scan with its note.
+    #[tokio::test]
+    async fn scan_history_and_status_read_one_snapshot_across_a_concurrent_abort() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let location = catalog
+            .register_location(&LocationRegistration {
+                name: "root".into(),
+                path: NativePath::from_path(&root),
+                role: LocationRole::Captures,
+                identity: FileIdentity { volume: plan_volume("vol-skew-list"), file_id: None },
+                volume_kind: VolumeKind::Local,
+            })
+            .await
+            .unwrap();
+        let operation = catalog.begin_scan(location.id, None).await.unwrap();
+        let mut conn = catalog.reader().await.unwrap();
+        let listed = read_operations(&mut conn, Some(location.id), 0, 10, || async {
+            catalog.abort_scan(operation.id, ScanState::Failed, "volume gone").await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(listed[0].state, ScanState::Running);
+        assert!(listed[0].issues.is_empty(), "running scan carries a later note: {:?}", listed[0]);
+        drop(conn);
+
+        let second = catalog.begin_scan(location.id, None).await.unwrap();
+        let mut conn = catalog.reader().await.unwrap();
+        let status = read_operation(&mut conn, second.id, || async {
+            catalog.abort_scan(second.id, ScanState::Failed, "volume gone").await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(status.state, ScanState::Running);
+        assert!(status.issues.is_empty(), "running scan carries a later note: {status:?}");
+        drop(conn);
+        catalog.close().await.unwrap();
     }
 
     use platevault_model::ImageFormat;
