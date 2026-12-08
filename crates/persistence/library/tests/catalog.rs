@@ -3217,3 +3217,24 @@ async fn a_trashed_asset_reads_trashed_in_an_offline_or_retired_location() {
     assert_eq!(catalog.asset(siblings[1]).await.unwrap().availability, Availability::Retired);
     catalog.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn activity_row_for_a_canceled_scan_drops_the_note_and_keeps_identity() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    let operation = catalog.begin_scan(location.id, None).await.unwrap();
+    let canceled =
+        catalog.abort_scan(operation.id, ScanState::Canceled, "canceled by user").await.unwrap();
+    assert_eq!(canceled.issues.len(), 1, "the catalog records the cancellation as one issue");
+    let row = platevault_model::ActivityOperation::from(&canceled);
+    assert_eq!(row.status, platevault_model::OperationStatus::Canceled);
+    assert_eq!(row.item_outcomes.len(), 0, "a cancellation note is not a failed item");
+    assert_eq!(row.progress, Some(canceled.progress.clone()));
+
+    let operation = catalog.begin_scan(location.id, None).await.unwrap();
+    let failed = catalog.abort_scan(operation.id, ScanState::Failed, "volume gone").await.unwrap();
+    let row = platevault_model::ActivityOperation::from(&failed);
+    assert_eq!(row.item_outcomes.len(), 1);
+    assert_eq!(row.item_outcomes[0].location_id, location.id);
+}

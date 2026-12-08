@@ -2665,7 +2665,7 @@ async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
     for id in ids {
         let op = load_operation_row(&mut txn, parse_uuid(&id)?).await?;
         let location = load_location(&mut txn, op.location_id).await?;
-        let reason = "interrupted before completion; rescan before absence reconciliation";
+        let reason = platevault_model::INTERRUPTED_SCOPE_NOTE;
         add_issue(&mut txn, op.id, &op.scope, reason, location.availability).await?;
         let mut incomplete = op.incomplete.clone();
         push_unique(&mut incomplete, op.scope.clone());

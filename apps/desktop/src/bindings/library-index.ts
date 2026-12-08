@@ -1871,6 +1871,8 @@ export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
 /* Types */
 export type ActivityItemOutcome = {
 	item: string,
+	path: NativePathWire,
+	locationId: string,
 	outcome: ActivityItemOutcomeKind,
 	reason: string | null,
 };
@@ -1886,6 +1888,7 @@ export type ActivityOperation = {
 	startedAt: string,
 	settledAt: string | null,
 	itemOutcomes: ActivityItemOutcome[],
+	progress: ScanProgress | null,
 };
 
 /**  The session's rig that Add to Project adds because the Project lacks it. */

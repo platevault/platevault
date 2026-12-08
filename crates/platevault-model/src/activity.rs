@@ -9,8 +9,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    ProjectOperation, ProjectOperationKind, ProjectOperationState, ScanOperation, ScanState,
+    NativePath, ProjectOperation, ProjectOperationKind, ProjectOperationState, ScanOperation,
+    ScanProgress, ScanState,
 };
+
+/// Reason a restart records on a scan it found still running. The catalog
+/// writes it and the mapper reads it, so both name one string.
+pub const INTERRUPTED_SCOPE_NOTE: &str =
+    "interrupted before completion; rescan before absence reconciliation";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,8 +65,12 @@ pub enum ActivityItemOutcomeKind {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct ActivityItemOutcome {
-    // The item as the source names it (a scan's scope path).
+    // Display text only; never parse it back into a path.
     pub item: String,
+    // The lossless path, relative to the scan location's root.
+    pub path: NativePath,
+    // The location the path belongs to, as a retry needs both.
+    pub location_id: Uuid,
     pub outcome: ActivityItemOutcomeKind,
     pub reason: Option<String>,
 }
@@ -101,6 +111,8 @@ pub struct ActivityOperation {
     pub settled_at: Option<String>,
     // Only outcomes the source recorded; empty when it records none.
     pub item_outcomes: Vec<ActivityItemOutcome>,
+    // Counters the source recorded; `None` when it records none.
+    pub progress: Option<ScanProgress>,
 }
 
 impl From<&ScanOperation> for ActivityOperation {
@@ -112,16 +124,33 @@ impl From<&ScanOperation> for ActivityOperation {
             started_at: scan.started_at.clone(),
             settled_at: scan.finished_at.clone(),
             // A scan records its failures, not a result per readable file.
+            // Cancellation and restart recovery also leave a note on the scan
+            // scope; that note is not a failed item.
             item_outcomes: scan
                 .issues
                 .iter()
-                .map(|issue| ActivityItemOutcome {
+                .enumerate()
+                .filter(|(index, issue)| !is_scope_note(scan, *index, issue.reason.as_str()))
+                .map(|(_, issue)| ActivityItemOutcome {
                     item: issue.relative_path.display(),
+                    path: issue.relative_path.clone(),
+                    location_id: scan.location_id,
                     outcome: ActivityItemOutcomeKind::Failed,
                     reason: Some(issue.reason.clone()),
                 })
                 .collect(),
+            progress: Some(scan.progress.clone()),
         }
+    }
+}
+
+// The catalog appends the cancellation note last, so earlier issues are real
+// failures. Recovery's note has a fixed reason.
+fn is_scope_note(scan: &ScanOperation, index: usize, reason: &str) -> bool {
+    match scan.state {
+        ScanState::Canceled => index + 1 == scan.issues.len(),
+        ScanState::Partial => reason == INTERRUPTED_SCOPE_NOTE,
+        _ => false,
     }
 }
 
@@ -137,6 +166,7 @@ impl ActivityOperation {
             started_at: operation.reserved_at.clone(),
             settled_at: None,
             item_outcomes: Vec::new(),
+            progress: None,
         })
     }
 }
@@ -168,6 +198,8 @@ mod tests {
         assert_eq!(back, OperationStatus::Interrupted);
         let item = ActivityItemOutcome {
             item: "a".into(),
+            path: NativePath::from_path(std::path::Path::new("a")),
+            location_id: Uuid::nil(),
             outcome: ActivityItemOutcomeKind::Skipped,
             reason: None,
         };
@@ -193,5 +225,121 @@ mod tests {
         op.state = ProjectOperationState::Settled;
         op.settled_at = Some("t1".into());
         assert!(ActivityOperation::from_project(&op).is_none());
+    }
+
+    fn issue(path: &str, reason: &str) -> crate::ScanIssue {
+        crate::ScanIssue {
+            relative_path: NativePath::from_path(std::path::Path::new(path)),
+            reason: reason.into(),
+            availability: crate::Availability::Unreadable,
+        }
+    }
+
+    fn scan(state: ScanState, issues: Vec<crate::ScanIssue>) -> ScanOperation {
+        ScanOperation {
+            id: Uuid::from_u128(1),
+            revision: crate::Revision::default(),
+            location_id: Uuid::from_u128(7),
+            state,
+            progress: ScanProgress {
+                discovered: 9,
+                metadata_read: 5,
+                unreadable: 2,
+                ..ScanProgress::default()
+            },
+            issues,
+            complete_scopes: Vec::new(),
+            incomplete_scopes: Vec::new(),
+            started_at: "t0".into(),
+            finished_at: (state != ScanState::Running).then(|| "t1".into()),
+        }
+    }
+
+    #[test]
+    fn partial_scan_keeps_failures_identity_and_progress_through_a_full_row() {
+        let op = scan(ScanState::Partial, vec![issue("a/b", "denied"), issue("c", "gone")]);
+        let row = ActivityOperation::from(&op);
+        assert_eq!(row.status, OperationStatus::Partial);
+        assert_eq!(row.settled_at.as_deref(), Some("t1"));
+        assert_eq!(row.progress, Some(op.progress));
+        let got: Vec<_> = row
+            .item_outcomes
+            .iter()
+            .map(|o| (o.path.clone(), o.location_id, o.outcome, o.reason.clone().unwrap()))
+            .collect();
+        let want = vec![
+            (
+                issue("a/b", "").relative_path,
+                Uuid::from_u128(7),
+                ActivityItemOutcomeKind::Failed,
+                "denied".to_string(),
+            ),
+            (
+                issue("c", "").relative_path,
+                Uuid::from_u128(7),
+                ActivityItemOutcomeKind::Failed,
+                "gone".to_string(),
+            ),
+        ];
+        assert_eq!(got, want);
+        let back: ActivityOperation =
+            serde_json::from_str(&serde_json::to_string(&row).unwrap()).unwrap();
+        assert_eq!(back, row);
+    }
+
+    #[test]
+    fn cancellation_note_is_not_a_failure_but_earlier_failures_stay() {
+        let op =
+            scan(ScanState::Canceled, vec![issue("a", "denied"), issue("", "canceled by user")]);
+        let row = ActivityOperation::from(&op);
+        assert_eq!(row.status, OperationStatus::Canceled);
+        assert_eq!(row.item_outcomes.len(), 1);
+        assert_eq!(row.item_outcomes[0].reason.as_deref(), Some("denied"));
+        let bare = ActivityOperation::from(&scan(
+            ScanState::Canceled,
+            vec![issue("", "canceled by user")],
+        ));
+        assert_eq!(bare.item_outcomes.len(), 0);
+    }
+
+    #[test]
+    fn recovery_note_is_not_a_failure_but_real_failures_stay() {
+        let op =
+            scan(ScanState::Partial, vec![issue("a", "denied"), issue("", INTERRUPTED_SCOPE_NOTE)]);
+        let row = ActivityOperation::from(&op);
+        assert_eq!(row.status, OperationStatus::Partial);
+        assert_eq!(row.item_outcomes.len(), 1);
+        assert_eq!(row.item_outcomes[0].reason.as_deref(), Some("denied"));
+    }
+
+    #[test]
+    fn failed_scan_reason_stays_a_failure() {
+        let row = ActivityOperation::from(&scan(ScanState::Failed, vec![issue("", "volume gone")]));
+        assert_eq!(row.status, OperationStatus::Failed);
+        assert_eq!(row.item_outcomes.len(), 1);
+    }
+
+    #[test]
+    fn paused_and_interrupted_are_the_only_open_or_terminal_edges() {
+        assert!(!OperationStatus::Paused.is_terminal());
+        assert!(OperationStatus::Interrupted.is_terminal());
+        assert!(!OperationStatus::Running.is_terminal());
+    }
+
+    #[test]
+    fn project_row_has_no_progress_and_no_outcomes() {
+        let op = ProjectOperation {
+            id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            kind: ProjectOperationKind::Apply,
+            state: ProjectOperationState::Active,
+            reserved_at: "t0".into(),
+            settled_at: None,
+        };
+        let row = ActivityOperation::from_project(&op).unwrap();
+        assert_eq!(row.progress, None);
+        let back: ActivityOperation =
+            serde_json::from_str(&serde_json::to_string(&row).unwrap()).unwrap();
+        assert_eq!(back, row);
     }
 }
