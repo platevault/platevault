@@ -830,11 +830,19 @@ export const commands = {
 	 */
 	sessionsArchive: (selection: ArchiveSelection) => typedError<ArchiveProgress, ErrorResponse>(__TAURI_INVOKE("sessions_archive", { selection })),
 	/**
-	 *  Both library clean-ups (Sessions > Duplicates and the Unusable
-	 *  clean-up) as they open. Read-only.
+	 *  Both library clean-ups as they open. Read-only.
+	 * 
+	 *  # Errors
+	 *  Catalog failures.
 	 */
 	libraryCleanupReview: () => typedError<LibraryCleanupReview, ErrorResponse>(__TAURI_INVOKE("library_cleanup_review")),
-	/**  Move the ticked items of the review whose digest the request echoes. */
+	/**
+	 *  Move the ticked items of the review whose digest the request echoes.
+	 * 
+	 *  # Errors
+	 *  `Conflict` when the review moved since the user saw it; `InvalidInput`
+	 *  for an item the review did not offer; journal and catalog failures.
+	 */
 	libraryCleanup: (request: LibraryCleanupRequest) => typedError<LibraryCleanupReport, ErrorResponse>(__TAURI_INVOKE("library_cleanup", { request })),
 	/**
 	 *  What `View (previous)/` holds that still waits for review or was kept,
