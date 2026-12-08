@@ -6197,12 +6197,12 @@ export type ObservingWindow_Serialize = {
 	peakAltitudeDeg: number | null,
 };
 
+export type OperationStatus = "running" | "paused" | "succeeded" | "partial" | "failed" | "canceled" | "interrupted";
+
 /**
  *  What makes two rig versions one optical setup: camera, focal length and
  *  reducer. Focal length is canonical decimal text, compared exactly.
  */
-export type OperationStatus = "running" | "paused" | "succeeded" | "partial" | "failed" | "canceled" | "interrupted";
-
 export type OpticsSignature = {
 	cameraId: string | null,
 	focalLengthMm: string | null,
