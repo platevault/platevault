@@ -332,7 +332,7 @@ impl Catalog {
     /// `NotFound` for an unknown run.
     pub async fn measurement_run(&self, run: Uuid) -> Result<MeasurementRun> {
         let mut conn = self.reader().await?;
-        load_run(&mut conn, run).await
+        read_run(&mut conn, run, || async {}).await
     }
 
     /// Runs newest first, including Interrupted runs after restart.
@@ -345,18 +345,7 @@ impl Catalog {
         limit: u32,
     ) -> Result<Vec<MeasurementRun>> {
         let mut conn = self.reader().await?;
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM measurement_runs ORDER BY sequence DESC LIMIT ?1 OFFSET ?2",
-        )
-        .bind(i64::from(if limit == 0 { MAX_PAGE } else { limit.min(MAX_PAGE) }))
-        .bind(i64::from(offset))
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut runs = Vec::with_capacity(ids.len());
-        for id in ids {
-            runs.push(load_run(&mut conn, parse_uuid(&id)?).await?);
-        }
-        Ok(runs)
+        read_runs(&mut conn, offset, limit, || async {}).await
     }
 
     /// # Errors
@@ -455,8 +444,53 @@ async fn running_run(conn: &mut SqliteConnection) -> Result<Option<MeasurementRu
     }
 }
 
+// One run, its counters and issues read apart. `between` runs after the row is
+// read; production passes a no-op.
+async fn read_run<F, Fut>(conn: &mut SqliteConnection, id: Uuid, between: F) -> Result<MeasurementRun>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let row = load_run_row(conn, id).await?;
+    between().await;
+    load_run_issues(conn, id, &row).await
+}
+
+// One page of runs, newest first, read apart (see `read_run`).
+async fn read_runs<F, Fut>(
+    conn: &mut SqliteConnection,
+    offset: u32,
+    limit: u32,
+    mut between: F,
+) -> Result<Vec<MeasurementRun>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM measurement_runs ORDER BY sequence DESC LIMIT ?1 OFFSET ?2",
+    )
+    .bind(i64::from(if limit == 0 { MAX_PAGE } else { limit.min(MAX_PAGE) }))
+    .bind(i64::from(offset))
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut runs = Vec::with_capacity(ids.len());
+    for id in ids {
+        let id = parse_uuid(&id)?;
+        let row = load_run_row(conn, id).await?;
+        between().await;
+        runs.push(load_run_issues(conn, id, &row).await?);
+    }
+    Ok(runs)
+}
+
 async fn load_run(conn: &mut SqliteConnection, id: Uuid) -> Result<MeasurementRun> {
-    let row = sqlx::query(
+    let row = load_run_row(conn, id).await?;
+    load_run_issues(conn, id, &row).await
+}
+
+async fn load_run_row(conn: &mut SqliteConnection, id: Uuid) -> Result<SqliteRow> {
+    sqlx::query(
         "SELECT r.method_name, r.method_version, r.state, r.revision, r.requested, \
          r.already_cached, r.measured, r.failed, r.unavailable, r.started_at, r.finished_at, \
          (SELECT COUNT(*) FROM measurement_run_queue q WHERE q.run_id = r.id AND q.settled = 0) \
@@ -465,7 +499,15 @@ async fn load_run(conn: &mut SqliteConnection, id: Uuid) -> Result<MeasurementRu
     .bind(id.to_string())
     .fetch_optional(&mut *conn)
     .await?
-    .ok_or_else(|| LibraryError::NotFound(format!("measurement run {id}")))?;
+    .ok_or_else(|| LibraryError::NotFound(format!("measurement run {id}")))
+}
+
+// The issue half of `load_run`, for a row already read.
+async fn load_run_issues(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    row: &SqliteRow,
+) -> Result<MeasurementRun> {
     let issues = sqlx::query(
         "SELECT asset_id, kind, parameters FROM measurement_run_issues WHERE run_id = ?1 \
          ORDER BY position",
@@ -1298,6 +1340,49 @@ mod tests {
             .unwrap();
         let assets = catalog.location_assets(location.id).await.unwrap();
         (catalog, assets)
+    }
+
+    /// A run's counters and issues must come from one snapshot: an issue that
+    /// commits between the two reads must not show without its count.
+    #[tokio::test]
+    async fn measurement_run_reads_one_snapshot_across_a_concurrent_issue() {
+        let dir = tempfile::tempdir().unwrap();
+        let (catalog, assets) = indexed(dir.path()).await;
+        let ids: Vec<Uuid> = assets.iter().take(2).map(|asset| asset.id).collect();
+        let run = catalog.begin_measurement_run(&method(), &ids, 0).await.unwrap();
+        let issue = RunIssue {
+            asset_id: ids[0],
+            kind: platevault_model::LibraryErrorCode::SourceUnavailable,
+            parameters: BTreeMap::new(),
+        };
+        let mut conn = catalog.reader().await.unwrap();
+        let single = read_run(&mut conn, run.operation_id, || async {
+            catalog.record_run_issue(run.operation_id, &issue).await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            single.issues.len() as u64,
+            u64::from(single.counters.unavailable),
+            "issues and unavailable count must agree: {single:?}"
+        );
+        drop(conn);
+
+        let issue = RunIssue { asset_id: ids[1], ..issue };
+        let mut conn = catalog.reader().await.unwrap();
+        let listed = read_runs(&mut conn, 0, 10, || async {
+            catalog.record_run_issue(run.operation_id, &issue).await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            listed[0].issues.len() as u64,
+            u64::from(listed[0].counters.unavailable),
+            "issues and unavailable count must agree: {:?}",
+            listed[0]
+        );
+        drop(conn);
+        catalog.close().await.unwrap();
     }
 
     /// A measured record with 2000 fitted stars.
