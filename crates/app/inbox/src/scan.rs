@@ -1404,6 +1404,30 @@ mod tests {
         );
     }
 
+    /// The old scan read `a\b.fits` as a master and stored a row at
+    /// `a/b.fits`. The file is now an ordinary frame (no stack count) and
+    /// `a/b.fits` is a folder this scan stores, so the old master row is
+    /// listed as one at a folder (astro-plan-8dlkn).
+    #[cfg(unix)]
+    #[test]
+    fn scan_lists_an_old_master_row_of_a_file_that_is_no_longer_a_master() {
+        let tmp = tmpdir();
+        let root = tmp.path();
+        write_realistic_fits(root, "a\\b.fits", Some("LIGHT"), None);
+        let nested = root.join("a").join("b.fits");
+        fs::create_dir_all(&nested).unwrap();
+        write_realistic_fits(&nested, "x.fits", Some("LIGHT"), None);
+
+        let scanned = scan_root(root, &ScanOptions::default()).unwrap();
+        assert_eq!(
+            scanned.legacy_rows,
+            crate::legacy_rows::LegacyRows {
+                masters_at_folders: vec!["a/b.fits".to_owned()],
+                ..Default::default()
+            }
+        );
+    }
+
     /// Constitution §I regression: a symlinked subdirectory reachable from the
     /// scan root must not be traversed unless `follow_symlinks` is enabled.
     #[cfg(unix)]
