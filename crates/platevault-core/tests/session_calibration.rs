@@ -689,6 +689,10 @@ async fn a_strictly_closer_dark_is_a_better_match_and_never_replaces_the_pin() {
     let closer_set = world.raw_set(CLOSER_DARKS[0]).await;
     let light = world.light().await.id;
     assert_eq!(better.len(), 1, "{better:#?}");
+    for offer in &better[0].better {
+        offer.target.validate().expect("a hint carries a target a pin could record");
+        assert!(offer.target.files.iter().all(|file| file.sha256.len() == 64), "{offer:#?}");
+    }
     assert_eq!((better[0].session_id, better[0].kind), (light, InputKind::Dark));
     assert_eq!(better[0].pinned, world.raw_set(DARKS[0]).await);
     assert_eq!(

@@ -754,15 +754,22 @@ async fn hiding_a_master_keeps_its_file_releases_sessions_and_restore_matches_ag
     let flat = input_holding(&lib, destination.id).await;
     pin(&lib, light, InputKind::Flat, flat).await;
     let before = sources(lib.fx.temp.path());
-    let listed = || async {
-        let rows = catalog.calibration_inputs(&InputQuery::default(), &rules()).await.unwrap();
-        rows.iter().find(|row| row.member_assets.contains(&destination.id)).unwrap().state.hidden
+    // The master's row: `Some(hidden)` when listed under `show_hidden`.
+    let listed = |show_hidden: bool| async move {
+        let query = InputQuery { show_hidden, ..InputQuery::default() };
+        let rows = catalog.calibration_inputs(&query, &rules()).await.unwrap();
+        rows.iter().find(|row| row.member_assets.contains(&destination.id)).map(|row| row.state.hidden)
     };
-    assert!(!listed().await);
+    assert_eq!(listed(false).await, Some(false));
+    assert_eq!(listed(true).await, Some(false));
 
     assert_eq!(catalog.hide_master(master.id).await.unwrap(), [light], "the pinned session");
     assert_eq!(sources(lib.fx.temp.path()), before, "Hide leaves the file where it is");
-    assert!(listed().await, "still listed, as hidden");
+    assert_eq!(listed(false).await, None, "out of the default listing");
+    assert_eq!(listed(true).await, Some(true), "Show hidden lists it, as hidden");
+    let first_page = InputQuery { limit: 1, show_hidden: false, ..InputQuery::default() };
+    let page = catalog.calibration_inputs(&first_page, &rules()).await.unwrap();
+    assert!(page.iter().all(|row| !row.state.hidden), "hidden rows leave before the page is cut");
     let released = catalog.session_calibration(light).await.unwrap().calibration;
     assert_eq!(released.flat, platevault_model::PinState::Unresolved);
     assert!(released.matching_pending);
@@ -780,7 +787,7 @@ async fn hiding_a_master_keeps_its_file_releases_sessions_and_restore_matches_ag
     assert_eq!(kind(&unknown), "not_found", "{unknown}");
 
     catalog.restore_master(master.id).await.unwrap();
-    assert!(!listed().await);
+    assert_eq!(listed(false).await, Some(false));
     assert_eq!(sources(lib.fx.temp.path()), before);
     assert!(catalog.session_calibration(light).await.unwrap().calibration.matching_pending);
     catalog.match_pending_calibration(&rules(), DiskProbe).await.unwrap();
@@ -788,4 +795,33 @@ async fn hiding_a_master_keeps_its_file_releases_sessions_and_restore_matches_ag
     assert_ne!(rematched.flat, platevault_model::PinState::Unresolved, "offered again");
     let twice = catalog.restore_master(master.id).await.unwrap_err();
     assert_eq!(kind(&twice), "invalid_input", "{twice}");
+}
+
+/// 1dhpb review, CAL-FR-16/19: Hide and Restore reconcile in the same call,
+/// without a later scan or a separate matcher call: Hide matches the sessions
+/// it released again (never to the hidden master), Restore offers the master
+/// to the sessions that wait.
+#[tokio::test]
+async fn hide_and_restore_match_the_waiting_sessions_themselves() {
+    let lib = library().await;
+    let catalog = &lib.catalog;
+    let master = adopt(&lib).await;
+    let destination = index_destination(&lib).await;
+    let light = light_session(&lib).await;
+    let flat = input_holding(&lib, destination.id).await;
+    pin(&lib, light, InputKind::Flat, flat).await;
+
+    let (released, matched) =
+        catalog.hide_master_and_match(master.id, &rules(), DiskProbe).await.unwrap();
+    assert_eq!(released, [light]);
+    matched.expect("matching ran");
+    let after_hide = catalog.session_calibration(light).await.unwrap().calibration;
+    assert_eq!(after_hide.flat, platevault_model::PinState::Unresolved, "not while hidden");
+
+    let ((), matched) =
+        catalog.restore_master_and_match(master.id, &rules(), DiskProbe).await.unwrap();
+    assert_eq!(matched.expect("matching ran"), [light]);
+    let after = catalog.session_calibration(light).await.unwrap().calibration;
+    assert_ne!(after.flat, platevault_model::PinState::Unresolved, "offered again");
+    assert!(!after.matching_pending, "nothing is left pending");
 }
