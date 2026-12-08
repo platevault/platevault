@@ -108,11 +108,12 @@ const SCHEMA: &str = schema_modules![
 /// Version 26 records an Apply's wait for a tool (`apply_operations.waiting_held`,
 /// `waiting_since`) and the report it settled with (`apply_operations.report`),
 /// which version 25 has neither of.
-/// Version 27 adds `adopted_masters.hidden_at` (Hide and Restore of a master).
+/// Version 28 adds `adopted_masters.hidden_at` (Hide and Restore of a master);
+/// a version 27 catalog lacks the column and is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 28;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 const READER_CONNECTIONS: u32 = 4;
 const MAX_PAGE: u32 = 1000;

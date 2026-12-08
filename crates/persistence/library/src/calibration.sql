@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS adopted_masters (
     -- by model while the rigs hold one camera of it, or confirmed at import.
     camera_id TEXT REFERENCES cameras (id),
     camera_basis TEXT CHECK (camera_basis IN ('model', 'confirmed')),
-    -- Version 27 (CAL-FR-16): when the user hid the master; NULL while it is in use.
+    -- Version 28 (CAL-FR-16): when the user hid the master; NULL while it is in use.
     hidden_at TEXT,
     UNIQUE (location_id, path_key),
     CHECK ((camera_id IS NULL) = (camera_basis IS NULL))
