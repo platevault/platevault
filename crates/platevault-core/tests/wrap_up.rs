@@ -517,6 +517,47 @@ async fn trash_offers_an_adopted_master_source_as_a_duplicate_and_never_output()
     assert!(adopted_copy(&world).to_path_buf().unwrap().exists(), "the adopted copy stays");
 }
 
+/// wre19.5 review: two byte-identical copies of an offered master are both
+/// kept out of Trash, wherever the single offer points.
+#[tokio::test]
+async fn trash_keeps_every_copy_of_an_offered_master() {
+    let world = world(ViewMode::Copies).await;
+    let first = write(&world, "Processing/WBPP/master/masterFlat_Ha.fit");
+    let second = world.folder().join("Processing/WBPP/rerun/masterFlat_Ha.fit");
+    fs::create_dir_all(second.parent().unwrap()).unwrap();
+    fs::copy(&first, &second).unwrap();
+    let classification = Classification {
+        kind: InputKind::Flat,
+        master: Some(MasterEvidence {
+            basis: MasterBasis::HeaderStackCount,
+            stack_count: Some(30),
+            detector: "test".into(),
+        }),
+    };
+    let digest = apply_support::digest(&first);
+    for relative in ["WBPP/master/masterFlat_Ha.fit", "WBPP/rerun/masterFlat_Ha.fit"] {
+        world
+            .catalog()
+            .offer_processing_master(
+                world.project,
+                &NativePath::from_path(Path::new(relative)),
+                &digest,
+                &classification,
+            )
+            .await
+            .unwrap();
+    }
+    let review = world.library.trash_review(world.project, bin(&world).dyn_trash()).await.unwrap();
+    for path in [&first, &second] {
+        let native = NativePath::from_path(path);
+        assert!(review.protected_masters.contains(&native), "{native:?}: {review:#?}");
+        assert!(
+            !review.groups.iter().any(|group| group.items.iter().any(|i| i.files.contains(&native))),
+            "{native:?} is listed: {review:#?}"
+        );
+    }
+}
+
 /// PRJ-AC-28's verified duplicate is checked against the source's bytes: a
 /// source rewritten after its master was adopted no longer duplicates the
 /// kept copy, so it is refused by name, never offered without one.

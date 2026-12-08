@@ -743,6 +743,51 @@ async fn a_generated_master_is_offered_once_per_digest() {
     watch.shutdown().await;
 }
 
+/// wre19.5 review: a copy of an offered master leaves the offer on the file
+/// it named, so deleting the copy leaves Restore reading a file that exists.
+#[tokio::test]
+async fn a_copy_of_an_offered_master_leaves_the_offer_where_it_was() {
+    let world = World::new().await;
+    let source = world.processing().join("WBPP/master/masterDark_300s.fit");
+    stack(&source, &MASTER_DARK);
+    let watch = world.watch();
+    world.settled(&watch).await;
+    let copy = world.processing().join("WBPP/master-2/masterDark_300s.fit");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::copy(&source, &copy).unwrap();
+    world.settled(&watch).await;
+    let [offer] = <[_; 1]>::try_from(world.offers().await).unwrap();
+    assert_eq!(offer.path, native("WBPP/master/masterDark_300s.fit"), "the original still exists");
+
+    fs::remove_file(&copy).unwrap();
+    world.settled(&watch).await;
+    watch.shutdown().await;
+    world.library.dismiss_processing_master(offer.id, &offer.sha256).await.unwrap();
+    let restored = world.library.restore_processing_master(offer.id, &offer.sha256).await.unwrap();
+    assert_eq!(restored.state, MasterOfferState::Offered);
+}
+
+/// wre19.5 review: a master moved (the old file gone) takes its offer along,
+/// and Restore then reads the new path.
+#[tokio::test]
+async fn a_moved_master_takes_its_offer_and_restore_reads_the_new_path() {
+    let world = World::new().await;
+    let source = world.processing().join("WBPP/master/masterDark_300s.fit");
+    stack(&source, &MASTER_DARK);
+    let watch = world.watch();
+    world.settled(&watch).await;
+    let [offer] = <[_; 1]>::try_from(world.offers().await).unwrap();
+    let moved = world.processing().join("WBPP/rerun/masterDark_300s.fit");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::rename(&source, &moved).unwrap();
+    world.settled(&watch).await;
+    watch.shutdown().await;
+    let [after] = <[_; 1]>::try_from(world.offers().await).unwrap();
+    assert_eq!((after.id, &after.path), (offer.id, &native("WBPP/rerun/masterDark_300s.fit")));
+    world.library.dismiss_processing_master(offer.id, &offer.sha256).await.unwrap();
+    world.library.restore_processing_master(offer.id, &offer.sha256).await.unwrap();
+}
+
 /// RES-FR-11, CAL-FR-06: Hide on a generated master offer and its Restore
 /// change only the catalog decision; the source keeps its bytes and digest.
 /// A digest or id the offer does not have is refused.

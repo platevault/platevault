@@ -343,7 +343,7 @@ async fn closed_project_refuses_master_offer_catalog_operations() {
     let hidden = world.catalog.dismiss_processing_master(offer.id, &sha256).await.unwrap_err();
     assert_eq!(kind(&hidden), "invalid_input", "{hidden}");
     assert_eq!(hidden.to_string(), "invalid input: a closed Project's Output is read-only");
-    let restored = world.catalog.restore_processing_master(offer.id, &sha256).await;
+    let restored = world.catalog.restore_processing_master(offer.id, &sha256, &path).await;
     assert_eq!(
         restored.unwrap_err().to_string(),
         "invalid input: a closed Project's Output is read-only"
@@ -408,9 +408,41 @@ async fn moved_master_bytes_move_the_offer_path_and_keep_its_state() {
     assert_eq!(hidden.path, first);
     assert_eq!(hidden.state, MasterOfferState::Dismissed);
     assert!(hidden.decided_at.is_some());
-    let restored = world.catalog.restore_processing_master(offer.id, &sha256).await.unwrap();
+    let restored = world.catalog.restore_processing_master(offer.id, &sha256, &first).await.unwrap();
     assert_eq!(restored.path, first);
     assert_eq!(restored.state, MasterOfferState::Offered);
+    world.catalog.close().await.unwrap();
+}
+
+/// wre19.5 review: Restore commits only for the path it hashed. An offer that
+/// moved meanwhile is refused, still hidden.
+#[tokio::test]
+async fn restore_refuses_an_offer_that_moved_since_it_was_read() {
+    let world = world().await;
+    let project = world.project("NGC 7000 Ha", vec![ha_frames(world.ngc.candidate.id, 2)]).await;
+    let first = NativePath::from_path(std::path::Path::new("WBPP/master/masterDark_300s.fit"));
+    let second = NativePath::from_path(std::path::Path::new("WBPP/rerun/masterDark_300s.fit"));
+    let sha256 = "a".repeat(64);
+    let classification = dark_classification();
+    let offer = world
+        .catalog
+        .offer_processing_master(project.id, &first, &sha256, &classification)
+        .await
+        .unwrap()
+        .unwrap();
+    world.catalog.dismiss_processing_master(offer.id, &sha256).await.unwrap();
+    world
+        .catalog
+        .offer_processing_master(project.id, &second, &sha256, &classification)
+        .await
+        .unwrap();
+    let refused = world.catalog.restore_processing_master(offer.id, &sha256, &first).await;
+    assert_eq!(kind(&refused.unwrap_err()), "invalid_input");
+    assert_eq!(
+        world.catalog.processing_master_offer(offer.id).await.unwrap().state,
+        MasterOfferState::Dismissed
+    );
+    world.catalog.restore_processing_master(offer.id, &sha256, &second).await.unwrap();
     world.catalog.close().await.unwrap();
 }
 
