@@ -828,6 +828,13 @@ export const commands = {
 	 *  a session that can't move or that an open Project now keeps; journal and
 	 *  catalog failures.
 	 */
+	/**
+	 *  Both library clean-ups (Sessions > Duplicates and the Unusable
+	 *  clean-up) as they open. Read-only.
+	 */
+	libraryCleanupReview: () => typedError<LibraryCleanupReview, ErrorResponse>(__TAURI_INVOKE("library_cleanup_review")),
+	/**  Move the ticked items of the review whose digest the request echoes. */
+	libraryCleanup: (request: LibraryCleanupRequest) => typedError<LibraryCleanupReport, ErrorResponse>(__TAURI_INVOKE("library_cleanup", { request })),
 	sessionsArchive: (selection: ArchiveSelection) => typedError<ArchiveProgress, ErrorResponse>(__TAURI_INVOKE("sessions_archive", { selection })),
 	/**
 	 *  What `View (previous)/` holds that still waits for review or was kept,
@@ -9412,6 +9419,40 @@ export type TrashEpisode = {
 	trashedAt: string,
 	/**  When a rescan found the recorded path again and the record left Trashed. */
 	putBackAt: string | null,
+};
+
+/**
+ *  One ticked item: a rejected frame's or an extra copy's
+ *  `TrashCandidate::id` in its row. The row keeps a frame's key apart from a
+ *  copy's id.
+ */
+export type LibraryCleanupPick = {
+	group: TrashGroup,
+	id: string,
+};
+
+export type LibraryCleanupReport = {
+	/**  The files that reached the OS Trash. */
+	moved: NativePathWire[],
+	/**  Every approved item that stayed, with its reason. */
+	refused: TrashRefusal[],
+};
+
+/**  The items the user ticked in a review. */
+export type LibraryCleanupRequest = {
+	digest: string,
+	selected: LibraryCleanupPick[],
+};
+
+/**
+ *  The library's two clean-ups outside any Project: Unusable frames and
+ *  extra byte-identical copies, as they open (STO-FR-18, D-W156).
+ */
+export type LibraryCleanupReview = {
+	/**  Names the review; the confirmation echoes it. */
+	digest: string,
+	/**  `RejectedFrames` then `DuplicateCopies`. Nothing is preselected. */
+	groups: TrashGroupOffer[],
 };
 
 /**  The three rows of the Trash step (PRJ-FR-15). */
