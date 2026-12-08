@@ -26,10 +26,10 @@ use platevault_core::library::{ConfirmedCorrection, InventoryProbe, Library, Lib
 use platevault_core::new_captures::CaptureWatch;
 use platevault_core::targets::{user_target, TargetQuery, TargetSearchHit, UserTargetInput};
 use platevault_core::{
-    Asset, Association, AssociationState, ColorKind, CorrectionInput, Equipment, ErrorResponse,
-    ExpectedAsset, ExpectedSession, LibraryError, Location, LocationRole, NativePath, Provenance,
-    Quality, RemapReview, RetireReview, Revision, ScanOperation, TargetCandidate, TargetCone,
-    TargetCoverage, TargetRecord,
+    ActivityOperation, Asset, Association, AssociationState, ColorKind, CorrectionInput, Equipment,
+    ErrorResponse, ExpectedAsset, ExpectedSession, LibraryError, Location, LocationRole,
+    NativePath, Provenance, Quality, RemapReview, RetireReview, Revision, ScanOperation,
+    TargetCandidate, TargetCone, TargetCoverage, TargetRecord,
 };
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -630,4 +630,24 @@ pub async fn library_list_operations(
     limit: u32,
 ) -> Reply<Vec<ScanOperation>> {
     library.catalog().list_operations(location_id, offset, limit).await.map_err(fail(location_id))
+}
+
+/// Durable scan operations in Activity's common status vocabulary, newest first.
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be read.
+#[tauri::command]
+#[specta::specta]
+pub async fn activity_list_operations(
+    library: State<'_, Arc<Library>>,
+    location_id: Option<Uuid>,
+    offset: u32,
+    limit: u32,
+) -> Reply<Vec<ActivityOperation>> {
+    let scans = library
+        .catalog()
+        .list_operations(location_id, offset, limit)
+        .await
+        .map_err(fail(location_id))?;
+    Ok(scans.iter().map(ActivityOperation::from).collect())
 }

@@ -37,6 +37,8 @@ macro_rules! wire_as {
     };
 }
 
+mod activity;
+pub use activity::*;
 pub mod naming;
 pub use naming::*;
 pub mod rig;

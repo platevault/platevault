@@ -261,6 +261,13 @@ export const commands = {
 	 */
 	libraryListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ScanOperation[], ErrorResponse>(__TAURI_INVOKE("library_list_operations", { locationId, offset, limit })),
 	/**
+	 *  Durable scan operations in Activity's common status vocabulary, newest first.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	activityListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit })),
+	/**
 	 *  New files per online Captures location, the same payload the
 	 *  `library_new_captures` event carries after every change.
 	 */
@@ -1862,6 +1869,17 @@ export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
 
 /* Types */
+export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" | "project_clean_up" | "project_trash" | "project_archive";
+
+export type ActivityOperation = {
+	id: string,
+	kind: ActivityKind,
+	status: OperationStatus,
+	startedAt: string,
+	settledAt: string | null,
+	itemOutcomes: ItemOutcome[],
+};
+
 /**  The session's rig that Add to Project adds because the Project lacks it. */
 export type AddedRig = {
 	id: string,
@@ -5449,6 +5467,14 @@ export type IssueView = {
  *  English `detail` that is diagnostic text for logs and tests, never
  *  user-facing copy.
  */
+export type ItemOutcome = {
+	item: string,
+	outcome: ItemOutcomeKind,
+	reason: string | null,
+};
+
+export type ItemOutcomeKind = "succeeded" | "failed" | "skipped";
+
 export type ItemReason = {
 	code: ReasonCode,
 	/**  Diagnostic text, not user-facing: the client words `code`. */
@@ -6175,6 +6201,8 @@ export type ObservingWindow_Serialize = {
  *  What makes two rig versions one optical setup: camera, focal length and
  *  reducer. Focal length is canonical decimal text, compared exactly.
  */
+export type OperationStatus = "running" | "paused" | "succeeded" | "partial" | "failed" | "canceled" | "interrupted";
+
 export type OpticsSignature = {
 	cameraId: string | null,
 	focalLengthMm: string | null,
