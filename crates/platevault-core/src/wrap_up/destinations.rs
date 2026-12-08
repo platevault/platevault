@@ -8,7 +8,16 @@
 use uuid::Uuid;
 
 use crate::library::Library;
-use crate::{ArchiveDestination, LibraryError, Revision, WorkflowSettingsRecord};
+use crate::{
+    ArchiveDestination, LibraryError, Location, LocationLifecycle, LocationRole, Revision,
+    WorkflowSettingsRecord,
+};
+
+/// What Archive may write to: Archive has always taken an Active Captures
+/// location (a Calibration or Results one is another library's folder).
+fn is_destination(location: &Location) -> bool {
+    location.lifecycle == LocationLifecycle::Active && location.role == LocationRole::Captures
+}
 
 impl Library {
     /// Every location an archive can go to, the Default marked.
@@ -16,7 +25,18 @@ impl Library {
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog.
     pub async fn archive_destinations(&self) -> Result<Vec<ArchiveDestination>, LibraryError> {
-        Err(LibraryError::InvalidInput("not implemented".into()))
+        let default = self.catalog().workflow_settings().await?.0.storage.default_archive;
+        Ok(self
+            .catalog()
+            .list_locations()
+            .await?
+            .into_iter()
+            .filter(is_destination)
+            .map(|location| ArchiveDestination {
+                is_default: default == Some(location.id),
+                location,
+            })
+            .collect())
     }
 
     /// Make `location` the Default archive destination over settings revision
@@ -30,7 +50,17 @@ impl Library {
         location: Option<Uuid>,
         expected: Revision,
     ) -> Result<WorkflowSettingsRecord, LibraryError> {
-        let _ = (location, expected);
-        Err(LibraryError::InvalidInput("not implemented".into()))
+        if let Some(id) = location {
+            let chosen = self.catalog().location(id).await?;
+            if !is_destination(&chosen) {
+                return Err(LibraryError::InvalidInput(format!(
+                    "location '{}' is not an active archive location",
+                    chosen.name
+                )));
+            }
+        }
+        let (mut settings, _) = self.catalog().workflow_settings().await?;
+        settings.storage.default_archive = location;
+        self.save_workflow_settings(expected, &settings).await
     }
 }

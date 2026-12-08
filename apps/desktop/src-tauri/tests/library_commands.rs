@@ -102,6 +102,8 @@ impl Shell {
                 desktop_shell::commands::project_inputs::project_set_view_settings,
                 desktop_shell::commands::project_wrap_up::project_reopen_wrap_up_step,
                 desktop_shell::commands::project_wrap_up::project_closed_snapshot,
+                desktop_shell::commands::archive_destinations::archive_destinations,
+                desktop_shell::commands::archive_destinations::archive_default_set,
                 desktop_shell::commands::sessions_archive::sessions_archive_review,
                 desktop_shell::commands::sessions_archive::sessions_archive,
                 desktop_shell::commands::view_previous::project_previous_items,
@@ -632,6 +634,32 @@ fn wrap_up_record_family_reopens_a_step_and_reads_the_closed_snapshot() {
         Ok(Value::Null),
         "a Project that never closed has no snapshot"
     );
+}
+
+/// The archive destinations and their Default (STO-FR-06, J28 S1a): no
+/// Default at first, a refused change names what it refused and leaves the
+/// settings untouched.
+#[test]
+fn archive_destinations_family_takes_its_arguments() {
+    let shell = Shell::new();
+    assert_eq!(shell.call("archive_destinations", &json!({})), json!([]));
+    let unknown = Uuid::new_v4();
+    shell.refuses(
+        "archive_default_set",
+        &json!({ "location": unknown, "expectedRevision": 0 }),
+        NOT_FOUND,
+        unknown,
+    );
+    shell.refuses(
+        "archive_default_set",
+        &json!({ "location": null, "expectedRevision": 3 }),
+        LibraryErrorCode::Conflict,
+        persistence_library::WORKFLOW_SETTINGS_ID,
+    );
+    let cleared =
+        shell.call("archive_default_set", &json!({ "location": null, "expectedRevision": 0 }));
+    assert_eq!(cleared["revision"], json!(1), "{cleared}");
+    assert_eq!(cleared["settings"]["storage"]["defaultArchive"], Value::Null, "{cleared}");
 }
 
 #[test]

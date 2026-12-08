@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    ClosedSnapshot, EntryPlacement, ItemReason, Location, NativePath, PreviousItemReason, ProjectLifecycle,
-    ProjectOperationKind, Revision, WrapUpRecord, WrapUpStep,
+    ClosedSnapshot, EntryPlacement, ItemReason, Location, NativePath, PreviousItemReason,
+    ProjectLifecycle, ProjectOperationKind, Revision, WrapUpRecord, WrapUpStep,
 };
 
 /// Why Wrap up doesn't open, or one of its steps can't run now.

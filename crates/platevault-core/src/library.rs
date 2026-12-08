@@ -1223,11 +1223,14 @@ mod tests {
         let between = capacity / 100 * 15;
         assert!(!default.is_low(between, capacity), "15% free is not low at 10%");
         assert!(
-            StorageSettings { low_space_percent: 25, default_archive: None }.is_low(between, capacity),
+            StorageSettings { low_space_percent: 25, default_archive: None }
+                .is_low(between, capacity),
             "but is at 25%"
         );
-        let widest =
-            StorageSettings { low_space_percent: *StorageSettings::LOW_SPACE_PERCENT.end(), default_archive: None };
+        let widest = StorageSettings {
+            low_space_percent: *StorageSettings::LOW_SPACE_PERCENT.end(),
+            default_archive: None,
+        };
         assert!(!widest.is_low(u64::MAX, u64::MAX), "no overflow at the largest volume");
     }
 

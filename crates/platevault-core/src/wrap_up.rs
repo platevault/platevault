@@ -22,8 +22,8 @@
 //! archive, so no Project stays half-closed. The shell calls it at start.
 
 mod archive;
-mod destinations;
 mod clean_up;
+mod destinations;
 mod trash;
 
 use std::path::PathBuf;

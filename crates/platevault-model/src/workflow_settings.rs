@@ -234,7 +234,8 @@ pub struct StorageSettings {
     /// The Archive location a review preselects when the user has not picked
     /// one (STO-FR-06, J28 S1a); `None` until chosen. It names an Active
     /// location only while it is one: a retired location reads as no default.
-    #[serde(default)]
+    /// A catalog row saved before it existed reads `None` (serde's rule for a
+    /// missing `Option`), so the type stays one wire shape.
     pub default_archive: Option<uuid::Uuid>,
 }
 
