@@ -105,6 +105,9 @@ pub struct ApplyInputs {
     pub running: Option<ProjectOperation>,
     /// The identity of the `View (building)/` the last failed Apply left.
     pub failed_building: Option<FileIdentity>,
+    /// The identity of the `View/` folder the installed generation's Apply
+    /// built and installed; `None` with no installed View.
+    pub installed_view: Option<FileIdentity>,
 }
 
 /// What reserving an Apply records before any file effect.
@@ -877,6 +880,27 @@ async fn resolve_sources(
     Ok((sources, locations))
 }
 
+/// The identity of the folder the Apply that built generation `generation`
+/// installed as `View/`, from its journal.
+async fn installed_view(
+    conn: &mut SqliteConnection,
+    project_id: Uuid,
+    generation: Revision,
+) -> Result<Option<FileIdentity>> {
+    let expected: Option<String> = sqlx::query_scalar(
+        "SELECT expected FROM apply_operations WHERE project_id = ?1 AND generation = ?2 \
+         AND outcome = 'applied' ORDER BY updated_at DESC LIMIT 1",
+    )
+    .bind(project_id.to_string())
+    .bind(generation_value(generation)?)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(expected
+        .map(|text| from_json::<ExpectedTree>(&text))
+        .transpose()?
+        .and_then(|expected| expected.building))
+}
+
 /// The `View (building)/` identity the Project's last failed Apply recorded.
 async fn failed_building(
     conn: &mut SqliteConnection,
@@ -913,6 +937,10 @@ pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Resul
     }
     let (sources, locations) = resolve_sources(conn, relative).await?;
     let names = read_names(conn, project_id).await?;
+    let installed_view = match &installed {
+        Some(manifest) => installed_view(conn, project_id, manifest.generation).await?,
+        None => None,
+    };
     let basis_digest = digest(&Digested {
         desired_revision: project.desired_revision,
         applied_generation: installed.as_ref().map(|manifest| manifest.generation),
@@ -944,6 +972,7 @@ pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Resul
         leftovers: read_leftovers(conn, project_id).await?,
         running: project_operations::active_operation(conn, project_id).await?,
         failed_building: failed_building(conn, project_id).await?,
+        installed_view,
     })
 }
 

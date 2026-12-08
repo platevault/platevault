@@ -1188,7 +1188,13 @@ async fn a_repointed_link_is_checked_against_the_archive_record_not_the_apply_di
 
     let digest = format!("{:x}", Sha256::digest(&bytes));
     world.sql("DROP TRIGGER view_entry_repoints_kept_update", &[]).await;
-    world.sql("UPDATE view_entry_repoints SET sha256 = ?1", &[&digest]).await;
+    let seq = review.links[0].seq.to_string();
+    world
+        .sql(
+            "UPDATE view_entry_repoints SET sha256 = ?1 WHERE seq = CAST(?2 AS INTEGER)",
+            &[&digest, &seq],
+        )
+        .await;
     world.library.open_view(world.project, &launches).await.unwrap();
     assert_eq!(*launches.0.lock().unwrap(), 2, "the record's digest, not Apply's, decides");
 }

@@ -119,13 +119,18 @@ struct ProcessLauncher;
 
 impl ViewLauncher for ProcessLauncher {
     fn launch(&self, launch: &ViewLaunch) -> Result<(), String> {
-        std::process::Command::new(&launch.executable)
+        let mut child = std::process::Command::new(&launch.executable)
             .args(&launch.args)
             .current_dir(&launch.view)
             .stdin(std::process::Stdio::null())
             .spawn()
-            .map(drop)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        // Reap it when it ends, off the Open request: an exited child left
+        // unwaited is a zombie until PlateVault exits.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
     }
 }
 

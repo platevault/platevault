@@ -173,7 +173,9 @@ pub fn reveal_path(
     opener: &impl RevealOpener,
     path: &Path,
 ) -> Result<RevealSelection, ContractError> {
-    if let Err(error) = std::fs::metadata(path) {
+    // The entry itself, not what it points to: a link whose original is
+    // offline is still there to select.
+    if let Err(error) = std::fs::symlink_metadata(path) {
         let code = if error.kind() == std::io::ErrorKind::NotFound {
             ErrorCode::PathNotExists
         } else {

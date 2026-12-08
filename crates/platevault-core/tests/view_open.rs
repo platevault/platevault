@@ -484,10 +484,8 @@ async fn a_changed_launch_configuration_drops_the_old_input_proof() {
         },
         ..profile_input("Siril", Some(&other))
     };
-    let proven = catalog
-        .update_profile(other_program.id, other_program.revision, &fresh)
-        .await
-        .unwrap();
+    let proven =
+        catalog.update_profile(other_program.id, other_program.revision, &fresh).await.unwrap();
     assert!(proven.capability_evidence.inputs_read_only());
 
     let more_args = ProfileInput {
@@ -551,8 +549,8 @@ async fn an_entry_with_an_unreadable_path_stops_open() {
     let bin = tempfile::tempdir().unwrap();
     let (world, _) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
     let launcher = Recorder::default();
-    let escaping = serde_json::to_string(&NativePath::from_path(Path::new("../escape.fits")))
-        .unwrap();
+    let escaping =
+        serde_json::to_string(&NativePath::from_path(Path::new("../escape.fits"))).unwrap();
     world.sql("DROP TRIGGER view_manifest_entries_built_update", &[]).await;
     world
         .sql(
@@ -620,7 +618,10 @@ async fn a_name_differing_in_non_ascii_case_is_a_duplicate() {
 async fn an_executable_that_is_not_a_path_on_this_system_is_refused_at_save() {
     let world = world(ViewMode::Copies).await;
     let catalog = world.catalog();
-    for bad in [NativePath::UnixBytes(b"/usr/bin/a\0b".to_vec()), NativePath::WindowsUtf16(vec![67, 58, 92, 97])] {
+    for bad in [
+        NativePath::UnixBytes(b"/usr/bin/a\0b".to_vec()),
+        NativePath::WindowsUtf16(vec![67, 58, 92, 97]),
+    ] {
         let input = ProfileInput { executable: Some(bad.clone()), ..profile_input("Odd", None) };
         let refused = catalog.create_profile(&input).await.unwrap_err();
         assert_eq!(

@@ -151,12 +151,21 @@ impl native::RevealOpener for TauriRevealOpener {
     /// D-Bus (`FileManager1.ShowItems`) with the unresolved `file://` URI.
     fn reveal_link(&self, path: &Path) -> Result<(), String> {
         if cfg!(target_os = "macos") {
-            return std::process::Command::new("open")
+            // `open -R` returns once Finder has been asked: its status is the
+            // helper's answer, not Finder's lifetime.
+            let shown = std::process::Command::new("open")
                 .arg("-R")
                 .arg(path)
-                .spawn()
-                .map(drop)
-                .map_err(|error| error.to_string());
+                .output()
+                .map_err(|error| error.to_string())?;
+            return if shown.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Finder did not select the link: {}",
+                    String::from_utf8_lossy(&shown.stderr).trim()
+                ))
+            };
         }
         if cfg!(windows) {
             let mut arg = std::ffi::OsString::from("/select,");

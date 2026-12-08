@@ -11,15 +11,18 @@
 //! application. A launch is never a success signal for processing and changes
 //! no Project state, so a failed launch leaves the Project as it was.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use persistence_library::ApplyInputs;
+use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
 use crate::apply::files;
 use crate::custody::{link_reads, observe_entry, observe_source, same_identity};
+use crate::inventory::observe_folder_identity;
 use crate::layout::{self, VIEW_FOLDER};
 use crate::library::{blocking, Library};
 use crate::{
@@ -46,6 +49,42 @@ pub trait ViewLauncher: Send + Sync {
     fn launch(&self, launch: &ViewLaunch) -> Result<(), String>;
 }
 
+/// One lock per Project that an Open holds from its verification through the
+/// start of the application's process, and that an Apply holds while it
+/// reserves the Project: an Apply can't swap `View/` under a verified Open,
+/// and an Open that starts later sees the reservation.
+static VIEW_SWAPS: LazyLock<Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(Mutex::default);
+
+/// Wait for the Project's View to be free of an Open or an Apply's reservation.
+pub(crate) async fn view_swap_guard(project_id: Uuid) -> OwnedMutexGuard<()> {
+    let lock = Arc::clone(
+        VIEW_SWAPS.lock().unwrap_or_else(PoisonError::into_inner).entry(project_id).or_default(),
+    );
+    lock.lock_owned().await
+}
+
+/// What an Open's verification stands on; a launch is made only while the
+/// catalog still says the same.
+#[derive(Debug, Eq, PartialEq)]
+struct Stamp {
+    desired_revision: crate::Revision,
+    generation: Option<crate::Revision>,
+    installed_view: Option<FileIdentity>,
+    profile: Option<(Uuid, crate::Revision)>,
+}
+
+impl Stamp {
+    fn of(inputs: &ApplyInputs) -> Self {
+        Self {
+            desired_revision: inputs.desired_revision,
+            generation: inputs.installed.as_ref().map(|manifest| manifest.generation),
+            installed_view: inputs.installed_view.clone(),
+            profile: inputs.profile.as_ref().map(|profile| (profile.id, profile.revision)),
+        }
+    }
+}
+
 /// How many changed entries a refusal names; the rest are counted.
 const NAMED: usize = 5;
 
@@ -61,21 +100,30 @@ fn executable_status(executable: Option<&NativePath>) -> ExecutableStatus {
     match fs::metadata(&path) {
         Err(_) => ExecutableStatus::Missing,
         Ok(meta) if !meta.is_file() => ExecutableStatus::NotAFile,
-        Ok(meta) if !runnable(&meta) => ExecutableStatus::NotExecutable,
+        Ok(meta) if !runnable(&path, &meta) => ExecutableStatus::NotExecutable,
         Ok(_) => ExecutableStatus::Ready,
     }
 }
 
+/// Whether this process may execute `path`: the kernel's answer for its
+/// effective user and groups, not just whether any execute bit is set.
 #[cfg(unix)]
-fn runnable(meta: &fs::Metadata) -> bool {
+fn runnable(path: &Path, meta: &fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
     meta.permissions().mode() & 0o111 != 0
+        && rustix::fs::accessat(
+            rustix::fs::CWD,
+            path,
+            rustix::fs::Access::EXEC_OK,
+            rustix::fs::AtFlags::EACCESS,
+        )
+        .is_ok()
 }
 
 // shortcut: Windows has no execute bit; a file there is taken as runnable and
 // a failed start surfaces at launch. Upgrade when Open needs a pre-flight.
 #[cfg(not(unix))]
-fn runnable(_meta: &fs::Metadata) -> bool {
+fn runnable(_path: &Path, _meta: &fs::Metadata) -> bool {
     true
 }
 
@@ -112,7 +160,18 @@ impl Library {
     /// can't run; `IdentityConflict` naming the entries that changed or whose
     /// original is offline, with nothing launched.
     pub async fn verify_view_launch(&self, project_id: Uuid) -> Result<ViewLaunch, LibraryError> {
+        self.verified(project_id).await.map(|(launch, _)| launch)
+    }
+
+    async fn verified(&self, project_id: Uuid) -> Result<(ViewLaunch, Stamp), LibraryError> {
         let inputs = self.catalog().apply_inputs(project_id).await?;
+        if inputs.running.is_some() {
+            return Err(LibraryError::IdentityConflict(
+                "an Apply is changing the View; open it when that has finished".into(),
+            )
+            .concerning(project_id));
+        }
+        let stamp = Stamp::of(&inputs);
         let Some(installed) = inputs.installed.clone() else {
             return Err(LibraryError::NotFound("the Project has no applied View".into())
                 .concerning(project_id));
@@ -132,6 +191,32 @@ impl Library {
                 profile.name, profile.capability_evidence.input_behavior
             ))
             .concerning(profile.id));
+        }
+        let view = layout::project_folder(
+            &inputs
+                .parent
+                .as_ref()
+                .ok_or_else(|| {
+                    LibraryError::InvalidInput("no processing location is chosen".into())
+                })?
+                .to_path_buf()?,
+            &inputs.name,
+        )?
+        .join(VIEW_FOLDER);
+        // The application is handed the whole `View/`, not only the entries
+        // the manifest names: a link anywhere in it reaches an original.
+        if !profile.capability_evidence.inputs_read_only() {
+            let tree = view.clone();
+            if let Some(link) = blocking(move || Ok(first_link(&tree))).await? {
+                return Err(LibraryError::InputWriteRisk(format!(
+                    "{}'s input behaviour is {}, not evidenced read-only, and the View holds a \
+                     link at {}; remove it to open the View there",
+                    profile.name,
+                    profile.capability_evidence.input_behavior,
+                    link.display()
+                ))
+                .concerning(profile.id));
+            }
         }
         let status = executable_status(profile.executable.as_ref());
         let Some(executable) =
@@ -160,17 +245,6 @@ impl Library {
             .concerning(profile.id));
         };
         let executable = executable.to_path_buf()?;
-        let view = layout::project_folder(
-            &inputs
-                .parent
-                .as_ref()
-                .ok_or_else(|| {
-                    LibraryError::InvalidInput("no processing location is chosen".into())
-                })?
-                .to_path_buf()?,
-            &inputs.name,
-        )?
-        .join(VIEW_FOLDER);
 
         let originals = self.originals(project_id, &inputs, &installed).await?;
         let entries = installed.entries.clone();
@@ -187,7 +261,7 @@ impl Library {
             .concerning(project_id));
         }
         let args = view_args(&profile, &view).map_err(|error| error.concerning(project_id))?;
-        Ok(ViewLaunch { profile_id: profile.id, executable, args, view })
+        Ok((ViewLaunch { profile_id: profile.id, executable, args, view }, stamp))
     }
 
     /// Verify the applied View, then hand it to the profile's application.
@@ -202,7 +276,18 @@ impl Library {
         project_id: Uuid,
         launcher: &dyn ViewLauncher,
     ) -> Result<(), LibraryError> {
-        let launch = self.verify_view_launch(project_id).await?;
+        // Held until the process has started: no Apply swaps the View between
+        // what was verified and what the application is handed.
+        let _swaps = view_swap_guard(project_id).await;
+        let (launch, stamp) = self.verified(project_id).await?;
+        let now = self.catalog().apply_inputs(project_id).await?;
+        if now.running.is_some() || Stamp::of(&now) != stamp {
+            return Err(LibraryError::IdentityConflict(
+                "the View or its application changed while it was being checked; open it again"
+                    .into(),
+            )
+            .concerning(project_id));
+        }
         launcher.launch(&launch).map_err(|error| {
             LibraryError::SourceUnavailable(format!(
                 "{} did not start: {error}",
@@ -228,7 +313,15 @@ impl Library {
             .as_ref()
             .ok_or_else(|| LibraryError::NotFound("no processing location is chosen".into()))?;
         let view = layout::project_folder(&parent.to_path_buf()?, &inputs.name)?.join(VIEW_FOLDER);
-        if !view.is_dir() {
+        // The folder Apply installed, not whatever is at its name now.
+        let (folder, installed_view) = (view.clone(), inputs.installed_view.clone());
+        let installed = blocking(move || {
+            Ok(observe_folder_identity(&folder).is_ok_and(|now| {
+                installed_view.as_ref().is_none_or(|installed| same_identity(&now, installed))
+            }))
+        })
+        .await?;
+        if !installed {
             return Err(LibraryError::NotFound("the Project has no View on disk".into())
                 .concerning(project_id));
         }
@@ -253,13 +346,16 @@ impl Library {
             .filter(|entry| entry.placement == EntryPlacement::Symlink)
             .map(|entry| source_id(&entry.source))
             .collect();
-        let repoints: BTreeMap<u32, Repointed> = self
+        let repoints: BTreeMap<u32, (Repointed, String)> = self
             .catalog()
             .kept_view_links(Some(project_id), &linked)
             .await?
             .into_iter()
             .filter(|record| record.link.generation == installed.generation)
-            .filter_map(|record| record.repointed.map(|r| (record.link.seq, r)))
+            .filter_map(|record| {
+                let digest = record.repointed_sha256?;
+                record.repointed.map(|r| (record.link.seq, (r, digest)))
+            })
             .collect();
         let originals: Vec<_> = installed
             .entries
@@ -274,7 +370,10 @@ impl Library {
                 let path = source.and_then(|source| source.path.to_path_buf().ok());
                 // A repoint names where the link reads now; the catalog must
                 // agree with it, or the record and the link have diverged.
-                let repoint = repoints.get(&entry.seq).cloned();
+                let (repoint, repoint_sha256) = match repoints.get(&entry.seq).cloned() {
+                    Some((repoint, digest)) => (Some(repoint), Some(digest)),
+                    None => (None, None),
+                };
                 let agrees = repoint.as_ref().is_none_or(|(location, target, _)| {
                     let (Some(source), Some(root)) = (source, &root) else { return false };
                     let (Ok(now), Ok(target)) = (source.path.to_path_buf(), target.to_path_buf())
@@ -283,7 +382,7 @@ impl Library {
                     };
                     source.location_id == *location && root.join(now) == root.join(target)
                 });
-                Original { id, root, path, entry: entry.clone(), repoint, agrees }
+                Original { id, root, path, entry: entry.clone(), repoint, repoint_sha256, agrees }
             })
             .collect();
         Ok(originals)
@@ -302,6 +401,8 @@ struct Original {
     path: Option<PathBuf>,
     entry: crate::ManifestEntry,
     repoint: Option<Repointed>,
+    /// What the archive recorded the repoint's target to hold.
+    repoint_sha256: Option<String>,
     /// The catalog's path is the repoint's target, if there is a repoint.
     agrees: bool,
 }
@@ -327,19 +428,46 @@ impl Original {
             })
     }
 
+    /// The digest the link's target must hold: the archive's record for a
+    /// repointed link, else what Apply proved.
+    fn expected_sha256(&self) -> &str {
+        self.repoint_sha256.as_deref().unwrap_or(&self.entry.source_sha256)
+    }
+
     /// The original still holds what Apply proved. A repointed link reads
-    /// the archive's verified copy: same digest, its own file and time.
+    /// the archive's copy, which must hold the digest the archive recorded
+    /// for it (STO-FR-06), in its own file and time.
     fn original_holds(&self) -> bool {
         let (Some(root), Some(path)) = (&self.root, &self.path) else { return false };
         if self.repoint.is_some() {
             return observe_source(root, path).is_ok_and(|now| {
-                now.kind == EntryKind::File
-                    && now.sha256.as_deref() == Some(self.entry.source_sha256.as_str())
+                now.kind == EntryKind::File && now.sha256.as_deref() == Some(self.expected_sha256())
             });
         }
         files::snapshot(root, path, &self.entry.source_fingerprint, Some(&self.entry.source_sha256))
             .is_ok()
     }
+}
+
+/// The first link or junction below `root`, found without following any.
+/// A folder that can't be read counts as one: nothing there is proven safe.
+fn first_link(root: &Path) -> Option<PathBuf> {
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        let Ok(children) = fs::read_dir(&folder) else { return Some(folder) };
+        for child in children {
+            let Ok(child) = child else { return Some(folder) };
+            let path = child.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else { return Some(path) };
+            if fs_pathsafe::is_link_or_junction_metadata(&meta) {
+                return Some(path);
+            }
+            if meta.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    None
 }
 
 /// `{view}` is one argument of text: a path that isn't valid text would be
@@ -362,15 +490,22 @@ fn view_args(profile: &crate::Profile, view: &Path) -> Result<Vec<String>, Libra
 /// snapshot, by View-relative path.
 fn drift(view: &Path, entries: &[crate::ManifestEntry], originals: &[Original]) -> Vec<String> {
     let mut changed = Vec::new();
-    let mut proven: BTreeMap<Uuid, bool> = BTreeMap::new();
+    let mut proven: BTreeMap<(Uuid, String), bool> = BTreeMap::new();
     for entry in entries {
-        let Ok(relative) = entry.path.relative_path() else { continue };
+        // An entry that can't be read as a path inside the View can't be
+        // checked, so the View isn't proven: refuse, don't skip it.
+        let Ok(relative) = entry.path.relative_path() else {
+            changed.push(format!("{} (not a path inside the View)", entry.path.display()));
+            continue;
+        };
         let path = view.join(&relative);
         let holds = match entry.placement {
             EntryPlacement::Symlink => {
                 originals.iter().find(|o| o.entry.seq == entry.seq).is_some_and(|original| {
                     original.link_holds(&path)
-                        && *proven.entry(original.id).or_insert_with(|| original.original_holds())
+                        && *proven
+                            .entry((original.id, original.expected_sha256().to_owned()))
+                            .or_insert_with(|| original.original_holds())
                 })
             }
             EntryPlacement::Copy | EntryPlacement::Clone => files::holds_placed_copy(&path, entry),
@@ -471,7 +606,7 @@ fn detect_in(
         let fixed = app.fixed.iter().map(PathBuf::from);
         let path = fixed.chain(registered(app)).find(|path| {
             path.is_absolute()
-                && fs::metadata(path).is_ok_and(|meta| meta.is_file() && runnable(&meta))
+                && fs::metadata(path).is_ok_and(|meta| meta.is_file() && runnable(path, &meta))
         });
         if let Some(path) = path {
             found.push(DetectedApplication {

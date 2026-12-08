@@ -6,7 +6,7 @@
 //! capability evidence. A Project names its profile (`projects.profile_id`).
 //! Every write is one `BEGIN IMMEDIATE` transaction.
 
-use platevault_model::{LibraryError, Profile, ProfileInput, Revision};
+use platevault_model::{CapabilityEvidence, LibraryError, Profile, ProfileInput, Revision};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
 use uuid::Uuid;
@@ -60,6 +60,17 @@ impl Catalog {
             let current = load_profile(conn, id).await?;
             require_revision(id, current.revision, expected)?;
             refuse_duplicate(conn, id, input).await?;
+            // The input proof qualifies the launch it was observed on: another
+            // executable or other arguments keep none unless this update brings
+            // evidence of its own.
+            let launch_changed =
+                current.executable != input.executable || current.args != input.args;
+            let evidence =
+                if launch_changed && input.capability_evidence == current.capability_evidence {
+                    CapabilityEvidence::default()
+                } else {
+                    input.capability_evidence.clone()
+                };
             sqlx::query(
                 "UPDATE profiles SET name = ?2, kind = ?3, executable = ?4, args = ?5, \
                  capability_evidence = ?6, revision = revision + 1, updated_at = ?7 WHERE id = ?1",
@@ -69,7 +80,7 @@ impl Catalog {
             .bind(to_text(&input.kind)?)
             .bind(input.executable.as_ref().map(to_json).transpose()?)
             .bind(to_json(&input.args)?)
-            .bind(to_json(&input.capability_evidence)?)
+            .bind(to_json(&evidence)?)
             .bind(&at)
             .execute(&mut *conn)
             .await?;
@@ -133,14 +144,14 @@ async fn refuse_duplicate(
     id: Uuid,
     input: &ProfileInput,
 ) -> Result<()> {
-    let named: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM profiles WHERE id <> ?1 AND lower(name) = lower(?2)",
-    )
-    .bind(id.to_string())
-    .bind(input.name.trim())
-    .fetch_one(&mut *conn)
-    .await?;
-    if named > 0 {
+    // SQLite's lower() folds ASCII only; compare as Unicode, as create and
+    // update both must.
+    let wanted = input.name.trim().to_lowercase();
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM profiles WHERE id <> ?1")
+        .bind(id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
+    if names.iter().any(|name| name.trim().to_lowercase() == wanted) {
         return Err(LibraryError::invalid_field("name", "another application has this name"));
     }
     if let Some(executable) = &input.executable {

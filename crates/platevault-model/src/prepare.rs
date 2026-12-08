@@ -169,11 +169,23 @@ impl ProfileInput {
         if let Some(executable) = &self.executable {
             // The check runs in the caller's directory and the launch in the
             // View: only a full path names one program for both.
-            if executable.to_path_buf().is_ok_and(|path| !path.is_absolute()) {
-                return Err(LibraryError::invalid_field(
-                    "executable",
-                    "give the full path of the application",
-                ));
+            match executable.to_path_buf() {
+                Ok(path)
+                    if path.is_absolute() && !path.as_os_str().as_encoded_bytes().contains(&0) => {}
+                Ok(_) => {
+                    return Err(LibraryError::invalid_field(
+                        "executable",
+                        "give the full path of the application",
+                    ));
+                }
+                // A path of another system, or one this system can't hold,
+                // would be saved and read as missing later.
+                Err(_) => {
+                    return Err(LibraryError::invalid_field(
+                        "executable",
+                        "this isn't a path on this system",
+                    ));
+                }
             }
         }
         for (index, arg) in self.args.iter().enumerate() {

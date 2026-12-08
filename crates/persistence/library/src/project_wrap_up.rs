@@ -841,6 +841,8 @@ pub struct KeptLinkRecord {
     pub entry: ManifestEntry,
     /// The entry's latest repoint: the target it now reads and its identity.
     pub repointed: Option<(Uuid, NativePath, FileIdentity)>,
+    /// The digest the archive recorded for that repoint's target.
+    pub repointed_sha256: Option<String>,
 }
 
 /// One file of a confirmed archive, as journaled.
@@ -1078,7 +1080,7 @@ impl Catalog {
                 .map(|parent| from_json::<NativePath>(&parent))
                 .transpose()?;
             let latest = sqlx::query(
-                "SELECT target_location_id, target_path, link_identity FROM view_entry_repoints \
+                "SELECT target_location_id, target_path, link_identity, sha256 FROM view_entry_repoints \
                  WHERE project_id = ?1 AND generation = ?2 AND seq = ?3 \
                  ORDER BY repointed_at DESC, rowid DESC LIMIT 1",
             )
@@ -1087,6 +1089,8 @@ impl Catalog {
             .bind(i64::from(seq))
             .fetch_optional(&mut *conn)
             .await?;
+            let repointed_sha256 =
+                latest.as_ref().map(|latest| latest.try_get::<String, _>("sha256")).transpose()?;
             let repointed = latest
                 .map(|latest| -> Result<_> {
                     Ok((
@@ -1110,6 +1114,7 @@ impl Catalog {
                 project_name,
                 entry,
                 repointed,
+                repointed_sha256,
             });
         }
         Ok(links)
