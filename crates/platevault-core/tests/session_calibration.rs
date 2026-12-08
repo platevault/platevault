@@ -31,6 +31,8 @@ const DARKS: [&str; 2] =
     ["darks/2026-09-20/Dark_300s_001.fits", "darks/2026-09-20/Dark_300s_002.fits"];
 const CLOSER_DARKS: [&str; 2] =
     ["darks/2026-09-30/Dark_300s_001.fits", "darks/2026-09-30/Dark_300s_002.fits"];
+const FARTHER_DARKS: [&str; 2] =
+    ["darks/2026-08-01/Dark_300s_001.fits", "darks/2026-08-01/Dark_300s_002.fits"];
 const BIAS: [&str; 2] = ["bias/2026-09-20/Bias_001.fits", "bias/2026-09-20/Bias_002.fits"];
 
 /// ASI2600MM, gain 100, offset 50, 6248 x 4176, binning 1, -10 C, on the
@@ -658,4 +660,50 @@ async fn a_processing_master_offer_hidden_once_stays_a_candidate() {
     assert_eq!(restored.state, MasterOfferState::Offered);
     assert_eq!(catalog.processing_master_candidates().await.unwrap(), [restored]);
     assert!(catalog.restore_processing_master(offer.id, &"00".repeat(32)).await.is_err());
+}
+
+/// CAL-FR-25, LIB-FR-29: a calibration that ranks strictly above a session's
+/// pin is a better match, however it arrived; a farther one and a tie are not.
+/// Reading it never repins, and the session never waits in Needs calibration.
+#[tokio::test]
+async fn a_strictly_closer_dark_is_a_better_match_and_never_replaces_the_pin() {
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    let pin = world.status().await.calibration;
+    assert_eq!(world.library.better_matches().await.unwrap(), [], "nothing else offered yet");
+
+    let mut farther = calibration();
+    farther.extend(frames(&FARTHER_DARKS, "DARK", None, 300.0, "2026-08-01"));
+    world.ingest(true, &farther).await;
+    world.library.match_pending_calibration().await.unwrap();
+    assert_eq!(world.library.better_matches().await.unwrap(), [], "a farther dark is not better");
+
+    let mut closer = farther.clone();
+    closer.extend(frames(&CLOSER_DARKS, "DARK", None, 300.0, "2026-09-30"));
+    world.ingest(true, &closer).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let better = world.library.better_matches().await.unwrap();
+    let closer_set = world.raw_set(CLOSER_DARKS[0]).await;
+    let light = world.light().await.id;
+    assert_eq!(better.len(), 1, "{better:#?}");
+    assert_eq!((better[0].session_id, better[0].kind), (light, InputKind::Dark));
+    assert_eq!(better[0].pinned, world.raw_set(DARKS[0]).await);
+    assert_eq!(
+        better[0].better.iter().map(|offer| offer.target.input).collect::<Vec<_>>(),
+        [closer_set]
+    );
+    let after = world.status().await;
+    assert_eq!(after.calibration.dark, pin.dark, "the pin stays");
+    assert_eq!(world.catalog().needs_calibration().await.unwrap(), [], "no Needs calibration");
+
+    // Reassign takes it; then nothing is better.
+    world
+        .library
+        .reassign_calibration(light, InputKind::Dark, closer_set, after.calibration.generation)
+        .await
+        .unwrap();
+    assert_eq!(world.library.better_matches().await.unwrap(), []);
 }
