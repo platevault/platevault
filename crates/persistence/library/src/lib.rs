@@ -1083,13 +1083,7 @@ impl Catalog {
         limit: u32,
     ) -> Result<Vec<platevault_model::ActivityOperation>> {
         let mut conn = self.reader().await?;
-        let mut rows = Vec::new();
-        for id in operation_ids(&mut conn, location_id, offset, limit).await? {
-            let scan = load_operation(&mut conn, id).await?;
-            let kinds = load_issue_kinds(&mut conn, id).await?;
-            rows.push(platevault_model::ActivityOperation::from_scan(&scan, &kinds));
-        }
-        Ok(rows)
+        read_activity_page(&mut conn, location_id, offset, limit, || async {}).await
     }
 
     /// Durable Activity operations, newest first, including interrupted scans.
@@ -4458,6 +4452,15 @@ async fn load_operation_row(conn: &mut SqliteConnection, id: Uuid) -> Result<Ope
 
 async fn load_operation(conn: &mut SqliteConnection, id: Uuid) -> Result<ScanOperation> {
     let row = load_operation_row(conn, id).await?;
+    load_operation_issues(conn, row).await
+}
+
+// The issue half of `load_operation`, for a row already read.
+async fn load_operation_issues(
+    conn: &mut SqliteConnection,
+    row: OperationRow,
+) -> Result<ScanOperation> {
+    let id = row.id;
     let rows = sqlx::query(
         "SELECT path_key, reason, availability FROM scan_issues WHERE operation_id = ?1 ORDER BY id",
     )
@@ -4486,6 +4489,33 @@ async fn load_operation(conn: &mut SqliteConnection, id: Uuid) -> Result<ScanOpe
         started_at: row.started_at,
         finished_at: row.finished_at,
     })
+}
+
+// One read transaction for the whole Activity page: a scan's state, issues and
+// reasons come from one snapshot, so a commit between the reads (an abort adding
+// its note and failing the scan) cannot yield a row that never existed. `between`
+// runs after each scan row is read; production passes a no-op.
+async fn read_activity_page<F, Fut>(
+    conn: &mut SqliteConnection,
+    location_id: Option<Uuid>,
+    offset: u32,
+    limit: u32,
+    mut between: F,
+) -> Result<Vec<platevault_model::ActivityOperation>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let tx = &mut *conn;
+    let mut rows = Vec::new();
+    for id in operation_ids(tx, location_id, offset, limit).await? {
+        let row = load_operation_row(tx, id).await?;
+        between().await;
+        let scan = load_operation_issues(tx, row).await?;
+        let kinds = load_issue_kinds(tx, id).await?;
+        rows.push(platevault_model::ActivityOperation::from_scan(&scan, &kinds));
+    }
+    Ok(rows)
 }
 
 // One page of scan operation ids, newest first.
@@ -7956,6 +7986,42 @@ mod tests {
             listed.iter().map(|record| record.candidate.id).collect::<BTreeSet<_>>(),
             committed
         );
+    }
+
+    /// An abort that commits between Activity's reads must not show: the row is
+    /// the running scan without its note, or the failed scan with it.
+    #[tokio::test]
+    async fn activity_page_reads_one_snapshot_across_a_concurrent_abort() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let location = catalog
+            .register_location(&LocationRegistration {
+                name: "root".into(),
+                path: NativePath::from_path(&root),
+                role: LocationRole::Captures,
+                identity: FileIdentity { volume: plan_volume("vol-skew"), file_id: None },
+                volume_kind: VolumeKind::Local,
+            })
+            .await
+            .unwrap();
+        let operation = catalog.begin_scan(location.id, None).await.unwrap();
+        let mut conn = catalog.reader().await.unwrap();
+        let rows = read_activity_page(&mut conn, Some(location.id), 0, 10, || async {
+            catalog.abort_scan(operation.id, ScanState::Failed, "volume gone").await.unwrap();
+        })
+        .await
+        .unwrap();
+        let row = rows.into_iter().find(|row| row.id == operation.id).unwrap();
+        assert!(
+            row.reasons.is_empty(),
+            "a running scan must not carry its later abort reason: {row:?}"
+        );
+        drop(conn);
+        let after = catalog.activity_operations(Some(location.id), 0, 10).await.unwrap();
+        assert_eq!(after[0].reasons, vec!["volume gone".to_string()]);
+        catalog.close().await.unwrap();
     }
 
     use platevault_model::ImageFormat;
