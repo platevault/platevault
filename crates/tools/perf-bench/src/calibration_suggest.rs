@@ -21,7 +21,7 @@ use persistence_calibration::test_support::{
 };
 use persistence_core::Database;
 
-use crate::support::{env_size, print_result};
+use crate::support::{env_size, fill_pool, print_result};
 
 const SESSION_ID: &str = "perf-light-session";
 const OPTIC_TRAIN: &str = "ASI2600MM+Esprit100";
@@ -82,6 +82,9 @@ pub async fn run(counter: &Arc<AtomicU64>) {
         calibration_types: None,
     };
 
+    // Fill the pool so no connect-time PRAGMA lands inside the counted window
+    // (astro-plan-c7enh, astro-plan-z0nry).
+    fill_pool(&db).await;
     counter.store(0, Ordering::Relaxed);
     let t0 = Instant::now();
     let resp = suggest(db.pool(), req).await.expect("suggest");

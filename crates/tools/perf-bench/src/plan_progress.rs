@@ -26,7 +26,7 @@ use contracts_core::OperationEventType;
 use persistence_core::Database;
 use persistence_plans::repositories::plans as plans_repo;
 
-use crate::support::{env_size, print_result};
+use crate::support::{env_size, fill_pool, print_result};
 
 const PLAN_ID: &str = "perf-plan-progress";
 const APPROVAL_TOKEN: &str = "perf-token";
@@ -53,6 +53,9 @@ pub async fn run(counter: &Arc<AtomicU64>) {
 
     let bus = EventBus::with_pool(db.pool().clone());
 
+    // Fill the pool so no connect-time PRAGMA lands inside the counted window
+    // (astro-plan-c7enh, astro-plan-z0nry).
+    fill_pool(&db).await;
     counter.store(0, Ordering::Relaxed);
     let t0 = Instant::now();
     apply_plan(db.pool(), &bus, PLAN_ID, APPROVAL_TOKEN, Some(sink)).await.expect("apply_plan");
