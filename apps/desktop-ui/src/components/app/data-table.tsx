@@ -94,6 +94,7 @@ import {
   type MouseEvent,
   type PointerEvent,
   type ReactNode,
+  type TouchEvent,
   useCallback,
   useContext,
   useId,
@@ -848,12 +849,27 @@ export function DataTable<T>({
   // The row under the pointer (or the focused row for Shift+F10) picks the
   // menu's items; outside a row, and in a nested table's rows, the browser's
   // own menu (or the nested table's) stays.
-  const onContextMenu = (event: MouseEvent<HTMLTableElement>) => {
+  // `actionless`: the row has no action, so it has no menu.
+  const menuRowFor = (event: MouseEvent<HTMLTableElement> | TouchEvent<HTMLTableElement>) => {
     const own = event.target instanceof Element && event.target.closest("table") === event.currentTarget
     const found = own ? menuRowAt(event.target, "data-row-id") : null
-    // A row with no action has no menu to open: the same rule as its hidden ⋯.
     const row = found === null ? undefined : rows.find((r) => getRowId(r) === found.key)
-    if (found === null || (row !== undefined && rowActions && !hasAction(rowActions(row)))) event.stopPropagation()
+    const actionless = row !== undefined && rowActions !== undefined && !hasAction(rowActions(row))
+    return { found, actionless }
+  }
+  const onContextMenu = (event: MouseEvent<HTMLTableElement>) => {
+    const { found, actionless } = menuRowFor(event)
+    if (found === null) event.stopPropagation()
+    else if (actionless) {
+      // Stopped before Base UI's document listener, so cancel the native menu here too.
+      event.preventDefault()
+      event.stopPropagation()
+    } else setMenuTarget(found)
+  }
+  // A long press opens the frame's menu without a `contextmenu` event: pick its row (or none) first.
+  const onTouchStart = (event: TouchEvent<HTMLTableElement>) => {
+    const { found, actionless } = menuRowFor(event)
+    if (found === null || actionless) event.stopPropagation()
     else setMenuTarget(found)
   }
   const menuRow = menuEnabled && menuTarget !== null ? rows.find((row) => getRowId(row) === menuTarget.key) : undefined
@@ -912,6 +928,7 @@ export function DataTable<T>({
       ref={tableRef}
       aria-rowcount={rowsShown ? lines.list.length + 1 : undefined}
       onContextMenu={menuEnabled ? onContextMenu : undefined}
+      onTouchStart={menuEnabled ? onTouchStart : undefined}
       onKeyDown={menuEnabled ? (event) => !event.defaultPrevented && openMenuFromKeyboard(event, "data-row-id") : undefined}
     >
       <TableCaption>{loading ? m.table_loading({ name: label }) : label}</TableCaption>

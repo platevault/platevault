@@ -125,6 +125,40 @@ describe("DataTable", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument()
   })
 
+  it("cancels the native right-click menu on an action-less row, and a long press on it opens nothing", async () => {
+    render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} rowLabel={(row) => row.name} rowActions={(row) => (row.id === "a" ? [] : ITEMS)} />)
+    const cell = (name: string) => within(screen.getByRole("row", { name: new RegExp(name) })).getByRole("rowheader")
+    // fireEvent returns false when a handler cancelled the event.
+    expect(fireEvent.contextMenu(cell("Vega"))).toBe(false)
+
+    vi.useFakeTimers()
+    try {
+      fireEvent.touchStart(cell("Vega"), { touches: [{ clientX: 5, clientY: 5 }] })
+      act(() => vi.advanceTimersByTime(1000))
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument()
+      // A row with items still opens on a long press, for its own row.
+      fireEvent.touchStart(cell("Altair"), { touches: [{ clientX: 5, clientY: 5 }] })
+      act(() => vi.advanceTimersByTime(1000))
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(await screen.findByRole("menu", { name: "Altair" })).toBeInTheDocument()
+  })
+
+  it("shows a dash on a partly selected header, a check on the selected row and nothing on the others", () => {
+    render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} selection={{ selected: ["b"], onChange: vi.fn(), rowLabel: (row) => row.name }} />)
+    const all = screen.getByRole("checkbox", { name: m.table_select_all({ count: 3 }) })
+    expect(all).toHaveAttribute("aria-checked", "mixed")
+    expect(all.querySelector("[data-slot=checkbox-mixed]")).not.toBeNull()
+    expect(all.querySelector("[data-slot=checkbox-check]")).toBeNull()
+    const picked = screen.getByRole("checkbox", { name: m.table_select_row({ name: "Altair" }) })
+    expect(picked).toBeChecked()
+    expect(picked.querySelector("[data-slot=checkbox-check]")).not.toBeNull()
+    const other = screen.getByRole("checkbox", { name: m.table_select_row({ name: "Vega" }) })
+    expect(other).not.toBeChecked()
+    expect(other.querySelector("[data-slot=checkbox-check],[data-slot=checkbox-mixed]")).toBeNull()
+  })
+
   it('scroll="fill": the frame takes the rest of a flex-column parent, with no height cap; the toolbar row stays fixed', () => {
     render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} scroll="fill" toolbar={{ search: { label: "Search", value: "", onChange: vi.fn() } }} />)
     const frame = screen.getByRole("table", { name: "Frames" }).parentElement!
