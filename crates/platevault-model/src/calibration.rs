@@ -820,4 +820,17 @@ pub trait CalibrationRules: Send + Sync {
         inputs: &[crate::SessionInput],
         settings: &crate::WorkflowSettings,
     ) -> crate::KindMatch;
+    /// The offers of `candidates` the ranking places strictly above `pinned`
+    /// for one light session (CAL-FR-25), best first; empty when `pinned`
+    /// fails a hard check itself. The default offers none.
+    fn better_than(
+        &self,
+        _kind: InputKind,
+        _light: &crate::SessionLight,
+        _pinned: &crate::SessionInput,
+        _candidates: &[crate::SessionInput],
+        _settings: &crate::WorkflowSettings,
+    ) -> Vec<crate::MatchOffer> {
+        Vec::new()
+    }
 }

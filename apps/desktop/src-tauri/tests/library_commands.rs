@@ -99,6 +99,7 @@ impl Shell {
                 desktop_shell::commands::session_calibration::calibration_confirm,
                 desktop_shell::commands::session_calibration::calibration_decline,
                 desktop_shell::commands::session_calibration::calibration_hide_master,
+                desktop_shell::commands::session_calibration::calibration_better_matches,
                 desktop_shell::commands::session_calibration::calibration_restore_master,
                 desktop_shell::commands::project_inputs::project_remove_group,
                 desktop_shell::commands::project_inputs::project_set_view_settings,

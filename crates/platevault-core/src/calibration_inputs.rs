@@ -13,7 +13,8 @@ use crate::calibration::Rules;
 use crate::library::{InventoryProbe, Library};
 use crate::{
     AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource, AdoptionState,
-    CandidateRef, CustodyFact, InputKind, InputRef, LibraryError, Revision, SessionCalibration,
+    BetterMatch, CandidateRef, CustodyFact, InputKind, InputRef, LibraryError, Revision,
+    SessionCalibration,
 };
 
 impl Library {
@@ -82,6 +83,15 @@ impl Library {
     /// See [`persistence_library::Catalog::calibration_custody_facts`].
     pub async fn calibration_custody_facts(&self) -> Result<Vec<CustodyFact>, LibraryError> {
         self.catalog().calibration_custody_facts(&Rules).await
+    }
+
+    /// The inputs ranked strictly above a session's pin (CAL-FR-25,
+    /// LIB-FR-29). A hint only; nothing is repinned.
+    ///
+    /// # Errors
+    /// See [`persistence_library::Catalog::better_matches`].
+    pub async fn better_matches(&self) -> Result<Vec<BetterMatch>, LibraryError> {
+        self.catalog().better_matches(&Rules).await
     }
 
     /// Match the calibration of every session whose matching is pending

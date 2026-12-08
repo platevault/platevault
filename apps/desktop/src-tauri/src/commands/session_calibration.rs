@@ -18,7 +18,9 @@
 use std::sync::Arc;
 
 use platevault_core::library::Library;
-use platevault_core::{InputKind, InputRef, Revision, SessionCalibration, SessionNeeds};
+use platevault_core::{
+    BetterMatch, InputKind, InputRef, Revision, SessionCalibration, SessionNeeds,
+};
 use tauri::State;
 use uuid::Uuid;
 
@@ -128,4 +130,19 @@ pub async fn calibration_restore_master(
     master_id: Uuid,
 ) -> Reply<()> {
     library.catalog().restore_master(master_id).await.map_err(fail(Some(master_id)))
+}
+
+/// Inputs the ranking places strictly above a session's pin, per session and
+/// kind (CAL-FR-25, LIB-FR-29): the passive "Better match available" hint and
+/// the import review's unticked "Better for" choice. Read-only; nothing is
+/// repinned and no session waits for it.
+///
+/// # Errors
+/// `PersistenceFailure` for an unreadable or corrupt catalog.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_better_matches(
+    library: State<'_, Arc<Library>>,
+) -> Reply<Vec<BetterMatch>> {
+    library.better_matches().await.map_err(fail(None))
 }

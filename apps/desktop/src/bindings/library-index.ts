@@ -1189,6 +1189,16 @@ export const commands = {
 	 */
 	calibrationRestoreMaster: (masterId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("calibration_restore_master", { masterId })),
 	/**
+	 *  Inputs the ranking places strictly above a session's pin, per session and
+	 *  kind (CAL-FR-25, LIB-FR-29): the passive "Better match available" hint and
+	 *  the import review's unticked "Better for" choice. Read-only; nothing is
+	 *  repinned and no session waits for it.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` for an unreadable or corrupt catalog.
+	 */
+	calibrationBetterMatches: () => typedError<BetterMatch[], ErrorResponse>(__TAURI_INVOKE("calibration_better_matches")),
+	/**
 	 *  Every handoff profile by name.
 	 * 
 	 *  # Errors
@@ -2855,6 +2865,29 @@ export type BasisSession_Serialize = {
 	targetId: string,
 	captures: BasisCapture_Serialize[],
 	calibration: SettledCalibration_Serialize,
+};
+
+/**
+ *  Inputs the ranking places strictly above a session's current pin for one
+ *  kind (CAL-FR-25, LIB-FR-29), best first. A tie is not better. A hint only:
+ *  no issue, no Update notice, and the pin stays until the user reassigns.
+ */
+export type BetterMatch = BetterMatch_Serialize | BetterMatch_Deserialize;
+
+export type BetterMatch_Deserialize = {
+	sessionId: string,
+	kind: InputKind,
+	/**  The input the session is pinned to. */
+	pinned: InputRef,
+	better: MatchOffer_Deserialize[],
+};
+
+export type BetterMatch_Serialize = {
+	sessionId: string,
+	kind: InputKind,
+	/**  The input the session is pinned to. */
+	pinned: InputRef,
+	better: MatchOffer_Serialize[],
 };
 
 /**  Why a subscription is blocked. */
@@ -5733,6 +5766,44 @@ export type MasterProvenance_Serialize = {
 	source: ReviewedSource_Serialize,
 	origin: MasterOrigin,
 	adoptedAt: string,
+};
+
+/**  Why an offered input is not pinned automatically. */
+export type MatchCaution = 
+/**  Criteria neither side's evidence settles. */
+{ caution: "criterion_unknown"; criteria: CriterionId[] } | 
+/**
+ *  Taken `days` from the lights, outside the `window` in days (nights
+ *  for flats), before or after.
+ */
+{ caution: "outside_window"; days: number; window: number } | 
+/**  A capture date is unknown on either side. */
+{ caution: "age_unknown" } | 
+/**
+ *  The rotation differs by more than the fine angle and no more than the
+ *  offered one, in canonical decimal degrees.
+ */
+{ caution: "rotation_warning"; degrees: string } | 
+/**  A file is not readable now. */
+{ caution: "unavailable" } | 
+/**  Another input ranks the same: no single top input. */
+{ caution: "ranking_tie" };
+
+/**  One input offered for a kind: the target a pin or suggestion records. */
+export type MatchOffer = MatchOffer_Serialize | MatchOffer_Deserialize;
+
+/**  One input offered for a kind: the target a pin or suggestion records. */
+export type MatchOffer_Deserialize = {
+	target: PinTarget_Deserialize,
+	/**  Empty when every check passed inside the window. */
+	cautions: MatchCaution[],
+};
+
+/**  One input offered for a kind: the target a pin or suggestion records. */
+export type MatchOffer_Serialize = {
+	target: PinTarget_Serialize,
+	/**  Empty when every check passed inside the window. */
+	cautions: MatchCaution[],
 };
 
 /**  A stable category for a failed frame measurement. */

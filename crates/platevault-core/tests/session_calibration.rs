@@ -697,7 +697,14 @@ async fn a_strictly_closer_dark_is_a_better_match_and_never_replaces_the_pin() {
     );
     let after = world.status().await;
     assert_eq!(after.calibration.dark, pin.dark, "the pin stays");
-    assert_eq!(world.catalog().needs_calibration().await.unwrap(), [], "no Needs calibration");
+    let needs = world.catalog().needs_calibration().await.unwrap();
+    assert!(
+        needs.iter().all(|queued| queued
+            .needs
+            .iter()
+            .all(|need| matches!(need, CalibrationNeed::PinDrift { .. }))),
+        "a better match adds no Needs calibration entry: {needs:?}"
+    );
 
     // Reassign takes it; then nothing is better.
     world

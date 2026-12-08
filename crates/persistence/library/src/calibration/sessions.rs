@@ -343,6 +343,56 @@ impl Catalog {
         Ok(released)
     }
 
+    /// Better matches (CAL-FR-25, LIB-FR-29): for each current session and
+    /// kind that is pinned, the inputs the ranking places strictly above the
+    /// pin. Read-only; it never repins, and the session keeps its place.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable or corrupt catalog.
+    pub async fn better_matches<R: CalibrationRules + ?Sized>(
+        &self,
+        rules: &R,
+    ) -> Result<Vec<platevault_model::BetterMatch>> {
+        let mut conn = self.reader().await?;
+        let mut snapshot = conn.begin().await?;
+        let facts = Facts::read(&mut snapshot, rules, &Digests::new()).await?;
+        let sessions: Vec<String> = sqlx::query_scalar(
+            "SELECT session_id FROM session_calibration_kinds WHERE state = 'pinned' \
+             AND session_id IN (SELECT id FROM sessions WHERE superseded_by IS NULL) \
+             GROUP BY session_id ORDER BY session_id",
+        )
+        .fetch_all(&mut *snapshot)
+        .await?;
+        let mut found = Vec::new();
+        for session_id in sessions {
+            let session_id = parse_uuid(&session_id)?;
+            let Some(light) = session_light(&mut snapshot, session_id, &facts.cameras).await?
+            else {
+                continue;
+            };
+            let calibration = read_calibration(&mut snapshot, session_id).await?;
+            for kind in KINDS {
+                let PinState::Pinned { target, .. } = calibration.kind(kind) else { continue };
+                let Some(pinned) = facts.inputs.iter().find(|input| input.input == target.input)
+                else {
+                    continue;
+                };
+                let better =
+                    rules.better_than(kind, &light, pinned, &facts.inputs, &facts.settings);
+                if !better.is_empty() {
+                    found.push(platevault_model::BetterMatch {
+                        session_id,
+                        kind,
+                        pinned: target.input,
+                        better,
+                    });
+                }
+            }
+        }
+        snapshot.rollback().await?;
+        Ok(found)
+    }
+
     /// Hide an adopted master (CAL-FR-16): refused while a Project uses it;
     /// otherwise every session pinned to it, or offered it as a suggestion,
     /// needs calibration again and is matched again, without it. The file and

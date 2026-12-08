@@ -57,6 +57,17 @@ impl CalibrationRules for Rules {
     ) -> KindMatch {
         match_session(kind, light, inputs, settings)
     }
+
+    fn better_than(
+        &self,
+        kind: InputKind,
+        light: &SessionLight,
+        pinned: &SessionInput,
+        candidates: &[SessionInput],
+        settings: &WorkflowSettings,
+    ) -> Vec<MatchOffer> {
+        better_than(kind, light, pinned, candidates, settings)
+    }
 }
 
 // ── Classification (R2, R3, R4) ──────────────────────────────────────────────
@@ -382,6 +393,28 @@ fn match_session(
         }
     }
     KindMatch { kind, offers: ranked.into_iter().map(|ranked| ranked.offer).collect() }
+}
+
+/// The candidates whose rank is strictly above the pinned input's.
+fn better_than(
+    kind: InputKind,
+    light: &SessionLight,
+    pinned: &SessionInput,
+    candidates: &[SessionInput],
+    settings: &WorkflowSettings,
+) -> Vec<MatchOffer> {
+    let Some(current) = session_offer(kind, light, pinned, settings) else { return Vec::new() };
+    let mut better: Vec<Ranked> = candidates
+        .iter()
+        .filter(|input| input.kind == kind && input.input != pinned.input)
+        .filter_map(|input| session_offer(kind, light, input, settings))
+        .filter(|candidate| session_rank(candidate, &current) == Ordering::Less)
+        .collect();
+    better.sort_by(|left, right| {
+        session_rank(left, right)
+            .then_with(|| left.offer.target.input.id().cmp(&right.offer.target.input.id()))
+    });
+    better.into_iter().map(|ranked| ranked.offer).collect()
 }
 
 fn session_rank(left: &Ranked, right: &Ranked) -> Ordering {
