@@ -1937,7 +1937,8 @@ export type AdoptedMaster_Deserialize = {
 	provenance: MasterProvenance_Deserialize,
 	/**  The indexed destination asset, once a scan indexed the copy. */
 	assetId?: string | null,
-	/**  Hidden by the user (CAL-FR-16): kept on disk and listed, but never
+	/**
+	 *  Hidden by the user (CAL-FR-16): kept on disk and listed, but never
 	 *  matched, suggested or assigned until restored.
 	 */
 	hidden?: boolean,
@@ -1959,7 +1960,8 @@ export type AdoptedMaster_Serialize = {
 	provenance: MasterProvenance_Serialize,
 	/**  The indexed destination asset, once a scan indexed the copy. */
 	assetId: string | null,
-	/**  Hidden by the user (CAL-FR-16): kept on disk and listed, but never
+	/**
+	 *  Hidden by the user (CAL-FR-16): kept on disk and listed, but never
 	 *  matched, suggested or assigned until restored.
 	 */
 	hidden: boolean,
