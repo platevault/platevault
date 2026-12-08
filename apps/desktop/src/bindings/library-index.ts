@@ -1194,6 +1194,48 @@ export const commands = {
 	 */
 	prepareProfileUpdate: (profileId: string, expectedRevision: number, input: ProfileInput) => typedError<Profile, ErrorResponse>(__TAURI_INVOKE("prepare_profile_update", { profileId, expectedRevision, input })),
 	/**
+	 *  Delete a profile no Project names (PREP-FR-02).
+	 * 
+	 *  # Errors
+	 *  `NotFound`; `Conflict` for a stale revision; `InvalidInput` on `profile`
+	 *  while a Project's View still opens in it.
+	 */
+	prepareProfileDelete: (profileId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("prepare_profile_delete", { profileId, expectedRevision })),
+	/**
+	 *  Whether a profile's executable can be started (PREP-AC-10).
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown profile.
+	 */
+	prepareProfileCheck: (profileId: string) => typedError<ProfileCheck, ErrorResponse>(__TAURI_INVOKE("prepare_profile_check", { profileId })),
+	/**
+	 *  Applications installed in the standard places (PREP-FR-01). Records
+	 *  nothing; the user adds one as a profile.
+	 * 
+	 *  # Errors
+	 *  None at runtime; the lookup reads the file system only.
+	 */
+	prepareProfileDetect: () => typedError<DetectedApplication[], ErrorResponse>(__TAURI_INVOKE("prepare_profile_detect")),
+	/**
+	 *  Re-verify the applied View, then open it in the Project's application
+	 *  (PREP-FR-10). Success means the application started; nothing about the
+	 *  Project changes either way (RES-FR-07).
+	 * 
+	 *  # Errors
+	 *  `NotFound` without an applied View; `InvalidInput` on `profile` with no
+	 *  application chosen; `SourceUnavailable` for an executable that can't
+	 *  start; `IdentityConflict` naming the entries that changed since Apply.
+	 */
+	projectViewOpen: (projectId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("project_view_open", { projectId })),
+	/**
+	 *  Show the Project's `View/` in the file manager (PREP-FR-10).
+	 * 
+	 *  # Errors
+	 *  `NotFound` when the Project has no View on disk; `SourceUnavailable` when
+	 *  the file manager could not show it.
+	 */
+	projectViewReveal: (projectId: string) => typedError<RevealSelection, ErrorResponse>(__TAURI_INVOKE("project_view_reveal", { projectId })),
+	/**
 	 *  Every frame type's effective template beside its default.
 	 * 
 	 *  # Errors
@@ -3739,6 +3781,16 @@ export type DeliveryState =
 /**  Left `sending` by an interrupted run; never sent again. */
 "uncertain";
 
+/**
+ *  An installed application found in a standard place (PREP-FR-01). Nothing
+ *  is recorded until the user adds it as a profile.
+ */
+export type DetectedApplication = {
+	name: string,
+	kind: ProfileKind,
+	executable: NativePathWire,
+};
+
 export type DigestEvidence = DigestEvidence_Serialize | DigestEvidence_Deserialize;
 
 export type DigestEvidence_Deserialize = {
@@ -3935,6 +3987,17 @@ export type ExclusionBasis =
 "unusable" | 
 /**  The user excluded it, in this Project only. */
 "user";
+
+/**  What a profile's configured executable is on this machine. */
+export type ExecutableStatus = 
+/**  The profile names no executable yet. */
+"not_configured" | 
+/**  The path is gone. */
+"missing" | 
+/**  The path is a folder, or a link to nothing. */
+"not_a_file" | 
+/**  A file this user may not run. */
+"not_executable" | "ready";
 
 export type ExpectedAsset = ExpectedAsset_Serialize | ExpectedAsset_Deserialize;
 
@@ -6768,6 +6831,15 @@ export type Profile = {
 	revision: number,
 	createdAt: string,
 	updatedAt: string,
+};
+
+/**
+ *  The result of checking a profile's executable (PREP-AC-10): Open is
+ *  offered only for `Ready`; otherwise Choose application or Reveal View.
+ */
+export type ProfileCheck = {
+	profileId: string,
+	executable: ExecutableStatus,
 };
 
 /**  What the user enters for a profile. */

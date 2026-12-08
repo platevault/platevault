@@ -15,6 +15,7 @@ pub mod custody;
 pub mod frame_review;
 pub mod goal_grades;
 pub mod grouping;
+pub mod handoff;
 pub mod home;
 pub mod import;
 pub mod inventory;

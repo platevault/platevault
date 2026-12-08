@@ -205,6 +205,53 @@ pub struct Profile {
     pub updated_at: String,
 }
 
+impl Profile {
+    /// The arguments a launch hands the application: every launch argument
+    /// stays one argument (never re-split on spaces) with `{view}` replaced
+    /// by the Project's View folder (PREP-FR-02, PREP-FR-13).
+    #[must_use]
+    pub fn launch_args(&self, view: &str) -> Vec<String> {
+        self.args.iter().map(|arg| arg.replace("{view}", view)).collect()
+    }
+}
+
+/// What a profile's configured executable is on this machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ExecutableStatus {
+    /// The profile names no executable yet.
+    NotConfigured,
+    /// The path is gone.
+    Missing,
+    /// The path is a folder, or a link to nothing.
+    NotAFile,
+    /// A file this user may not run.
+    NotExecutable,
+    Ready,
+}
+
+/// The result of checking a profile's executable (PREP-AC-10): Open is
+/// offered only for `Ready`; otherwise Choose application or Reveal View.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ProfileCheck {
+    pub profile_id: Uuid,
+    pub executable: ExecutableStatus,
+}
+
+/// An installed application found in a standard place (PREP-FR-01). Nothing
+/// is recorded until the user adds it as a profile.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct DetectedApplication {
+    pub name: String,
+    pub kind: ProfileKind,
+    pub executable: NativePath,
+}
+
 /// One corrected field of an input: the catalog value next to the header
 /// value the application reads unless a patched copy carries the catalog one.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

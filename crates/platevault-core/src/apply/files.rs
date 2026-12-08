@@ -361,7 +361,7 @@ pub fn verify_built(
 
 /// Whether `path` is still the link written as `identity`, never following
 /// it. A link's target can't change in place, so its identity proves it.
-fn holds_link(path: &Path, identity: &FileIdentity) -> bool {
+pub fn holds_link(path: &Path, identity: &FileIdentity) -> bool {
     observe_entry(path).is_ok_and(|link| {
         matches!(link.kind, EntryKind::Link { .. })
             && same_identity(&link.fingerprint.identity, identity)

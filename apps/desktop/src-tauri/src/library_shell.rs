@@ -261,6 +261,11 @@ macro_rules! library_commands {
             crate::commands::profiles::prepare_profiles,
             crate::commands::profiles::prepare_profile_create,
             crate::commands::profiles::prepare_profile_update,
+            crate::commands::profiles::prepare_profile_delete,
+            crate::commands::profiles::prepare_profile_check,
+            crate::commands::profiles::prepare_profile_detect,
+            crate::commands::profiles::project_view_open,
+            crate::commands::profiles::project_view_reveal,
             // import
             crate::commands::naming::naming_get,
             crate::commands::naming::naming_save,
