@@ -76,8 +76,20 @@ export function DialogFooter({ confirm, onConfirm, form, cancel, skip, onSkip, b
   const Icon = confirm?.icon
   // The marker sits on Cancel for a destructive action, or with no action, so Enter on open never runs a destructive one.
   const defaultMark = { [DIALOG_DEFAULT_ATTR]: "" }
+  // The action keeps the width it had before the commit, whichever label (Retry or the action's) it shows while busy, so Cancel stays put.
+  const actionRef = useRef<HTMLButtonElement>(null)
+  const idleWidth = useRef(0)
+  useLayoutEffect(() => {
+    const el = actionRef.current
+    if (!el) return
+    if (!busy) {
+      el.style.width = ""
+      idleWidth.current = el.getBoundingClientRect().width
+    } else if (idleWidth.current > 0) el.style.width = `${idleWidth.current}px`
+  })
   const action = confirm ? (
     <Button
+      ref={actionRef}
       variant={destructive ? "destructive" : "default"}
       type={submits ? "submit" : "button"}
       form={submits ? form : undefined}
@@ -87,6 +99,7 @@ export function DialogFooter({ confirm, onConfirm, form, cancel, skip, onSkip, b
       className="relative"
       aria-busy={busy || undefined}
       data-action={confirm.id}
+      data-dialog-action=""
       {...(destructive ? {} : defaultMark)}
       onClick={submits || busy ? undefined : (onConfirm ?? (() => void confirm.run()))}
     >
@@ -315,7 +328,7 @@ const FOCUSABLE = "input:not([disabled]), select:not([disabled]), textarea:not([
 function DialogFrame({ trigger, title, size = "md", confirm, cancel, strip, skip, closeOnConfirm = true, actionsKey, children, ...options }: DialogFrameProps) {
   const formId = useId()
   const form = useRef<HTMLFormElement>(null)
-  const { isOpen, setOpen, commit, busy, error, finalFocus } = useDialogCommit(options)
+  const { isOpen, setOpen, commit: startCommit, busy, error, finalFocus } = useDialogCommit(options)
   const [reviewing, setReviewing] = useState(false)
   /** Runs the action, or opens its ConfirmDialog first when it has one. */
   const act = (action: Action) => (action.confirm ? setReviewing(true) : commit(action.run, closeOnConfirm))
@@ -335,14 +348,17 @@ function DialogFrame({ trigger, title, size = "md", confirm, cancel, strip, skip
     act(confirm)
   }
 
-  // A commit disables the fields and Skip: focus on one of them moves to the action (still focusable, aria-busy) rather than falling to the page.
-  useLayoutEffect(() => {
-    if (!busy) return
+  /**
+   * A commit disables the fields, Skip and Cancel, and a browser drops focus from a control the moment it is disabled.
+   * Focus therefore moves to the action (still focusable while busy) before the commit starts, if it is on one of them.
+   */
+  const commit = (run: DialogCommit, close = true) => {
     const popup = form.current?.closest<HTMLElement>("[data-slot=dialog-content]")
     const active = document.activeElement
-    if (!popup || !(active instanceof HTMLElement) || active === popup || !popup.contains(active) || !active.matches(":disabled, fieldset:disabled *")) return
-    popup.querySelector<HTMLElement>("[data-slot=dialog-footer] button[aria-busy=true]")?.focus()
-  }, [busy])
+    const disabledByCommit = active instanceof HTMLElement && popup?.contains(active) && active.matches("fieldset *, [data-slot=dialog-footer] button:not([data-dialog-action])")
+    if (disabledByCommit) popup?.querySelector<HTMLElement>("[data-dialog-action]")?.focus()
+    startCommit(run, close)
+  }
 
   // Under a strip, focus starts on the step's first field rather than on the strip.
   const initialFocus = strip ? () => form.current?.querySelector<HTMLElement>(FOCUSABLE) ?? true : undefined

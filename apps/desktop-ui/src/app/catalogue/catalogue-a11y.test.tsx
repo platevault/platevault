@@ -1,7 +1,7 @@
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router"
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { m } from "@/lib/i18n"
 import { DomainCatalogue } from "./domain"
 import { WorkspaceCatalogue } from "./workspace"
@@ -24,18 +24,31 @@ afterAll(() => {
 async function renderPage(page: () => React.ReactNode) {
   const router = createRouter({ routeTree: createRootRoute({ component: () => <>{page()}</> }), history: createMemoryHistory({ initialEntries: ["/"] }) })
   render(<RouterProvider router={router} />)
-  await screen.findAllByRole("list", { name: m.review_frame_grid() }).catch(() => undefined)
 }
 
 describe("catalogue workspace specimens (astro-plan-3s4fl)", () => {
-  it("mounts with no inspector open, and opens one only when the user asks", async () => {
+  it("mounts with no inspector open and focus on the page, then opens and closes one by keyboard and tabs on", async () => {
     const user = userEvent.setup()
     await renderPage(() => <WorkspaceCatalogue />)
+    const show = (await screen.findAllByRole("button", { name: m.review_show_inspector() }))[0]!
     expect(screen.queryAllByRole("complementary", { name: m.review_frame_inspector() })).toHaveLength(0)
     expect(screen.queryByRole("button", { name: m.review_close_inspector() })).toBeNull()
-    const show = (await screen.findAllByRole("button", { name: m.review_show_inspector() }))[0]!
-    await user.click(show)
-    expect(await screen.findAllByRole("button", { name: m.review_close_inspector() })).not.toHaveLength(0)
+    expect(document.body).toHaveFocus()
+
+    show.focus()
+    await user.keyboard("{Enter}")
+    const close = (await screen.findAllByRole("button", { name: m.review_close_inspector() }))[0]!
+    expect(screen.getAllByRole("complementary", { name: m.review_frame_inspector() }).length).toBeGreaterThan(0)
+
+    close.focus()
+    await user.keyboard("{Enter}")
+    await vi.waitFor(() => expect(screen.queryByRole("button", { name: m.review_close_inspector() })).toBeNull())
+    // Closing takes the focused control with it: focus stays on the page, never on the body, and Tab moves on.
+    expect(document.body).not.toHaveFocus()
+    const before = document.activeElement
+    await user.tab()
+    expect(document.activeElement).not.toBe(before)
+    expect(document.body).not.toHaveFocus()
   })
 })
 

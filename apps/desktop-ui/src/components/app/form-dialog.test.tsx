@@ -231,15 +231,54 @@ describe("busy dialog (astro-plan-u9k3r)", () => {
     expect(within(busy).getByText("Save")).toHaveClass("opacity-0")
   })
 
-  it("moves focus off a field the commit disables, onto the busy action", async () => {
-    const user = userEvent.setup()
-    render(<Busy />)
-    const name = await screen.findByRole("textbox", { name: "Name" })
-    await user.click(name)
-    expect(name).toHaveFocus()
-    await user.keyboard("{Enter}")
-    const action = await screen.findByRole("button", { name: "Save" })
-    await vi.waitFor(() => expect(action).toHaveFocus())
-    expect(document.body).not.toHaveFocus()
+  it("keeps focus in the dialog when the commit disables the focused field, as Chromium blurs it on disabling", async () => {
+    // jsdom keeps focus on a control that becomes disabled; Chromium drops it to the body. Model that on the fieldset.
+    const original = Object.getOwnPropertyDescriptor(HTMLFieldSetElement.prototype, "disabled")!
+    Object.defineProperty(HTMLFieldSetElement.prototype, "disabled", {
+      ...original,
+      set(this: HTMLFieldSetElement, value: boolean) {
+        if (value && document.activeElement instanceof HTMLElement && this.contains(document.activeElement)) document.activeElement.blur()
+        original.set!.call(this, value)
+      },
+    })
+    try {
+      const user = userEvent.setup()
+      render(<Busy />)
+      const name = await screen.findByRole("textbox", { name: "Name" })
+      await user.click(name)
+      await user.keyboard("{Enter}")
+      const action = await screen.findByRole("button", { name: "Save" })
+      expect(action).toHaveAttribute("aria-busy", "true")
+      expect(action).toHaveFocus()
+      expect(screen.getByRole("dialog")).toContainElement(document.activeElement as HTMLElement)
+    } finally {
+      Object.defineProperty(HTMLFieldSetElement.prototype, "disabled", original)
+    }
+  })
+
+  it("keeps the action's width through a failed run's Retry and the next attempt, so Cancel does not move", async () => {
+    // jsdom has no layout: a button is as wide as its label, ten pixels a letter.
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return { width: this.tagName === "BUTTON" ? (this.textContent?.length ?? 0) * 10 : 0 } as DOMRect
+    })
+    try {
+      const user = userEvent.setup()
+      const run = vi.fn().mockRejectedValueOnce(new Error("offline")).mockImplementation(() => new Promise<void>(() => {}))
+      render(
+        <FormDialog open onOpenChange={() => {}} title="Rename run" confirm={{ id: "save", label: "Save changes now", kind: "primary", run }}>
+          <TextField label="Name" value="M 31" onChange={() => {}} />
+        </FormDialog>,
+      )
+      await user.click(await screen.findByRole("button", { name: "Save changes now" }))
+      const retry = await screen.findByRole("button", { name: m.verb_retry() })
+      await vi.waitFor(() => expect(retry).not.toHaveAttribute("aria-busy"))
+      await user.click(retry)
+      const busy = await screen.findByRole("button", { name: "Save changes now" })
+      expect(busy).toHaveAttribute("aria-busy", "true")
+      // Retry was on screen before the attempt: the busy button keeps its width, not the longer label's.
+      expect(busy.style.width).toBe(`${m.verb_retry().length * 10}px`)
+    } finally {
+      rect.mockRestore()
+    }
   })
 })
