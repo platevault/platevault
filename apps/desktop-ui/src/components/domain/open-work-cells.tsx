@@ -63,7 +63,8 @@ export function GoalsCell({ project }: { project: HomeProject }) {
     <div className="flex min-w-0 flex-col gap-1" data-goal-bar="">
       <div aria-hidden="true" className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted ring-1 ring-inset ring-border">
         <span data-segment="in-project" className="h-full bg-info" style={{ width: `${split.inProject}%` }} />
-        <span data-segment="waiting" className="h-full bg-warning" style={{ width: `${split.waiting}%` }} />
+        {/* Waiting reads apart from in project without colour: a hatch in the card colour and a foreground divider. */}
+        {split.waiting > 0 ? <span data-segment="waiting" className="h-full border-l border-foreground bg-warning bg-[repeating-linear-gradient(135deg,transparent_0_2px,var(--card)_2px_4px)]" style={{ width: `${split.waiting}%` }} /> : null}
       </div>
       <span className="text-xs text-muted-foreground">{label}</span>
     </div>

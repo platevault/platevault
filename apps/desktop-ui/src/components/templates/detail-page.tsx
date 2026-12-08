@@ -92,9 +92,9 @@ export function DetailPage({ path, title, level = 1, status, statusFeedback, act
               <div className="space-y-4 px-5 py-4">{sections.map(box)}</div>
             ) : (
               <div className="grid gap-4 px-5 py-4 xl:grid-cols-2 xl:items-start" data-detail-columns="">
-                <div className="order-1 min-w-0 space-y-4 xl:order-none">{sections.filter((s) => !s.wide).map(box)}</div>
-                <div className="order-3 min-w-0 space-y-4 xl:order-none">{aside.map(box)}</div>
-                {wide.length > 0 ? <div className="order-2 min-w-0 space-y-4 xl:order-none xl:col-span-2">{wide.map(box)}</div> : null}
+                <div className="min-w-0 space-y-4 xl:col-start-1 xl:row-start-1">{sections.filter((s) => !s.wide).map(box)}</div>
+                {wide.length > 0 ? <div className="min-w-0 space-y-4 xl:col-span-2 xl:row-start-2">{wide.map(box)}</div> : null}
+                <div className="min-w-0 space-y-4 xl:col-start-2 xl:row-start-1">{aside.map(box)}</div>
               </div>
             )}
           </div>

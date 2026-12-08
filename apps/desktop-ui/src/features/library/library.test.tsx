@@ -635,6 +635,8 @@ describe("Home", () => {
     expect(within(cygnus).getByText(/80 \/ 120 frames · \+15 frames waiting/)).toBeInTheDocument()
     expect(cygnus.querySelector("[data-segment=in-project]")).toHaveStyle({ width: "66.66666666666666%" })
     expect(cygnus.querySelector("[data-segment=waiting]")).toBeInTheDocument()
+    expect(cygnus.querySelector("[data-segment=waiting]")?.className).toContain("border-foreground")
+    expect(within(cygnus).queryByText(/Flats/)).toBeNull()
     expect(within(veil).getByText(m.home_goals_none())).toBeInTheDocument()
     expect(within(cygnus).getByText(m.home_wait_calibration())).toBeInTheDocument()
     expect(within(veil).getByRole("button", { name: m.project_add_sessions() })).toBeInTheDocument()

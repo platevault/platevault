@@ -7710,7 +7710,7 @@
   "home_goal_waiting": "+{amount} aguardando",
   "home_goal_met_of": "{met}/{total} cumpridas",
   "home_goal_line": "{channel}: {text}",
-  "home_wait_calibration": "Flats necessários",
+  "home_wait_calibration": "Calibração necessária",
   "home_wait_apply": "Apply não concluído",
   "home_wait_view": "View antiga a conferir",
   "home_deadlines_processes": "Prazos de metas e processos de calibração",

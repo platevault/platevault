@@ -7196,7 +7196,7 @@
   "home_goal_waiting": "+{amount} waiting",
   "home_goal_met_of": "{met}/{total} met",
   "home_goal_line": "{channel}: {text}",
-  "home_wait_calibration": "Flats needed",
+  "home_wait_calibration": "Calibration needed",
   "home_wait_apply": "Apply not finished",
   "home_wait_view": "Old View to check",
   "home_deadlines_processes": "Goal deadlines and calibration processes",
