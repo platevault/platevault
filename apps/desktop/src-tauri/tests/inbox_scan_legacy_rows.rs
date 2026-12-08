@@ -1023,7 +1023,8 @@ async fn an_old_master_row_of_a_file_that_is_no_longer_a_master_goes_and_the_fol
         .into_iter()
         .map(|group| group.relative_path)
         .collect();
-    assert_eq!(unclassified, ["a/b.fits"], "the folder stays, ready to classify");
+    // The root group holds the file `a\b.fits`, now an ordinary frame.
+    assert_eq!(unclassified, ["", "a/b.fits"], "the folder stays, ready to classify");
     let overrides: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inbox_file_overrides")
         .fetch_one(&pool)
         .await
