@@ -261,12 +261,22 @@ export const commands = {
 	 */
 	libraryListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ScanOperation[], ErrorResponse>(__TAURI_INVOKE("library_list_operations", { locationId, offset, limit })),
 	/**
-	 *  Durable scan operations in Activity's common status vocabulary, newest first.
+	 *  Durable Activity in one common status vocabulary, newest first: scans, measurement
+	 *  runs, Imports, transfers, refusals and failed saves, read in one snapshot. A
+	 *  location filter lists that location's scans only.
 	 * 
 	 *  # Errors
 	 *  `PersistenceFailure` when the catalog cannot be read.
 	 */
 	activityListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit })),
+	/**
+	 *  Record a refusal or failed save the UI saw, so Activity lists it with its
+	 *  identity and retry. Returns the row Activity will list.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a blank action, subject kind or reason.
+	 */
+	activityRecord: (input: ActivityRecordInput) => typedError<ActivityOperation, ErrorResponse>(__TAURI_INVOKE("activity_record", { input })),
 	/**
 	 *  New files per online Captures location, the same payload the
 	 *  `library_new_captures` event carries after every change.
@@ -1879,7 +1889,7 @@ export type ActivityItemOutcome = {
 
 export type ActivityItemOutcomeKind = "succeeded" | "failed" | "skipped";
 
-export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" | "project_clean_up" | "project_trash" | "project_archive";
+export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" | "project_clean_up" | "project_trash" | "project_archive" | "measurement_run" | "import" | "transfer" | "refusal" | "failed_save";
 
 export type ActivityOperation = {
 	id: string,
@@ -1890,6 +1900,38 @@ export type ActivityOperation = {
 	itemOutcomes: ActivityItemOutcome[],
 	progress: ScanProgress | null,
 	reasons: string[],
+	action: string | null,
+	subject: ActivitySubject | null,
+	retry: ActivityRetry | null,
+};
+
+/**  A refusal or failed save to record. `operation` names what was attempted. */
+export type ActivityRecordInput = {
+	kind: ActivityRecordKind,
+	operation: string,
+	subject: ActivitySubject,
+	reason: string,
+	retry: ActivityRetry | null,
+};
+
+export type ActivityRecordKind = "refusal" | "failed_save";
+
+/**
+ *  The command that repeats a refused or failed action, with its arguments as
+ *  the JSON text the caller sent.
+ */
+export type ActivityRetry = {
+	command: string,
+	payload: string,
+};
+
+/**  The identity a refusal or failed save affected. */
+export type ActivitySubject = {
+	/**  What the identity names, such as `project` or `target`. */
+	kind: string,
+	id: string | null,
+	/**  Display text only. */
+	label: string,
 };
 
 /**  The session's rig that Add to Project adds because the Project lacks it. */

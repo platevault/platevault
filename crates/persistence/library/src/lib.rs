@@ -73,6 +73,7 @@ const SCHEMA: &str = schema_modules![
     "frame_thumbnails.sql",
     "storage.sql",
     "import.sql",
+    "activity.sql",
     "targets_list.sql",
     "profiles.sql",
     "workflow_settings.sql",
@@ -194,6 +195,7 @@ pub use frame_thumbnails::{StoredThumbnail, ThumbnailBasis};
 pub use measurements::{FrameRecordBasis, ImportReviewInput};
 mod review_lists;
 pub use review_lists::{CorrectionEntryAsset, ReviewAsset, ReviewBasis, ReviewCapture};
+mod activity_feed;
 mod import;
 mod session_filters;
 mod storage;
@@ -1111,32 +1113,6 @@ impl Catalog {
     pub async fn scan_status(&self, operation_id: Uuid) -> Result<ScanOperation> {
         let mut conn = self.reader().await?;
         read_operation(&mut conn, operation_id, || async {}).await
-    }
-
-    /// Durable scans in Activity's common vocabulary, newest first: item failures
-    /// as item rows, cancel, failure and restart notes as operation reasons.
-    ///
-    /// # Errors
-    /// `PersistenceFailure` when the catalog cannot be read.
-    pub async fn activity_operations(
-        &self,
-        location_id: Option<Uuid>,
-        offset: u32,
-        limit: u32,
-    ) -> Result<Vec<platevault_model::ActivityOperation>> {
-        let mut conn = self.reader().await?;
-        read_activity_page(&mut conn, location_id, offset, limit, || async {}).await
-    }
-
-    /// Record a refusal or failed save. Scaffold: records nothing yet.
-    ///
-    /// # Errors
-    /// Always, until implemented.
-    pub async fn record_activity(
-        &self,
-        _input: &platevault_model::ActivityRecordInput,
-    ) -> Result<platevault_model::ActivityOperation> {
-        Err(LibraryError::PersistenceFailure("not implemented".into()))
     }
 
     /// Durable Activity operations, newest first, including interrupted scans.

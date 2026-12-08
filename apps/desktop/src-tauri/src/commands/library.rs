@@ -26,10 +26,10 @@ use platevault_core::library::{ConfirmedCorrection, InventoryProbe, Library, Lib
 use platevault_core::new_captures::CaptureWatch;
 use platevault_core::targets::{user_target, TargetQuery, TargetSearchHit, UserTargetInput};
 use platevault_core::{
-    ActivityOperation, Asset, Association, AssociationState, ColorKind, CorrectionInput, Equipment,
-    ErrorResponse, ExpectedAsset, ExpectedSession, LibraryError, Location, LocationRole,
-    NativePath, Provenance, Quality, RemapReview, RetireReview, Revision, ScanOperation,
-    TargetCandidate, TargetCone, TargetCoverage, TargetRecord,
+    ActivityOperation, ActivityRecordInput, Asset, Association, AssociationState, ColorKind,
+    CorrectionInput, Equipment, ErrorResponse, ExpectedAsset, ExpectedSession, LibraryError,
+    Location, LocationRole, NativePath, Provenance, Quality, RemapReview, RetireReview, Revision,
+    ScanOperation, TargetCandidate, TargetCone, TargetCoverage, TargetRecord,
 };
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -625,7 +625,9 @@ pub async fn library_list_operations(
     library.catalog().list_operations(location_id, offset, limit).await.map_err(fail(location_id))
 }
 
-/// Durable scan operations in Activity's common status vocabulary, newest first.
+/// Durable Activity in one common status vocabulary, newest first: scans, measurement
+/// runs, Imports, transfers, refusals and failed saves, read in one snapshot. A
+/// location filter lists that location's scans only.
 ///
 /// # Errors
 /// `PersistenceFailure` when the catalog cannot be read.
@@ -642,4 +644,18 @@ pub async fn activity_list_operations(
         .activity_operations(location_id, offset, limit)
         .await
         .map_err(fail(location_id))
+}
+
+/// Record a refusal or failed save the UI saw, so Activity lists it with its
+/// identity and retry. Returns the row Activity will list.
+///
+/// # Errors
+/// `InvalidInput` for a blank action, subject kind or reason.
+#[tauri::command]
+#[specta::specta]
+pub async fn activity_record(
+    library: State<'_, Arc<Library>>,
+    input: ActivityRecordInput,
+) -> Reply<ActivityOperation> {
+    library.catalog().record_activity(&input).await.map_err(fail(input.subject.id))
 }

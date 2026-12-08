@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    NativePath, ProjectOperation, ProjectOperationKind, ProjectOperationState, ScanOperation,
-    ScanProgress, ScanState,
+    NativePath, ProjectOperation, ProjectOperationKind, ProjectOperationState, RunState,
+    ScanOperation, ScanProgress, ScanState,
 };
 
 /// What one recorded scan issue is. The catalog stores it beside the issue
@@ -134,10 +134,27 @@ pub struct ActivityOperation {
     pub progress: Option<ScanProgress>,
     // Operation-level reasons the source recorded, oldest first. Never items.
     pub reasons: Vec<String>,
+    // The action a refusal or failed save belongs to; `None` for operations.
+    pub action: Option<String>,
     // What a refusal or failed save affected; `None` for operations.
     pub subject: Option<ActivitySubject>,
     // How to try a refusal or failed save again; `None` when it has no retry.
     pub retry: Option<ActivityRetry>,
+}
+
+/// Where an Import or transfer stands.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CountedState {
+    Running,
+    Interrupted,
+    Settled,
+}
+
+/// How many items of an Import or transfer landed and did not.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LandCounts {
+    pub landed: u64,
+    pub not_landed: u64,
 }
 
 /// The identity a refusal or failed save affected.
@@ -216,6 +233,119 @@ impl ActivityOperation {
             item_outcomes,
             progress: Some(scan.progress.clone()),
             reasons,
+            action: None,
+            subject: None,
+            retry: None,
+        }
+    }
+
+    /// A measurement run, from the fields the run records. A Completed run
+    /// with failed or unavailable frames is Partial, so a clean Succeeded
+    /// never hides a frame that was not measured.
+    #[must_use]
+    pub fn from_measurement_run(
+        id: Uuid,
+        state: RunState,
+        failed: u64,
+        unavailable: u64,
+        started_at: String,
+        finished_at: Option<String>,
+    ) -> Self {
+        let status = match state {
+            RunState::Running => OperationStatus::Running,
+            RunState::Completed if failed + unavailable > 0 => OperationStatus::Partial,
+            RunState::Completed => OperationStatus::Succeeded,
+            RunState::Canceled => OperationStatus::Canceled,
+            RunState::Interrupted => OperationStatus::Interrupted,
+            RunState::Failed => OperationStatus::Failed,
+        };
+        let reasons = if status == OperationStatus::Partial {
+            vec![format!("{failed} failed, {unavailable} unavailable")]
+        } else {
+            Vec::new()
+        };
+        Self::settled_row(
+            id,
+            ActivityKind::MeasurementRun,
+            status,
+            started_at,
+            finished_at,
+            reasons,
+        )
+    }
+
+    /// An Import or transfer, from its state and how many of its items did and
+    /// did not land. Only a settled operation is judged by its items: `landed`
+    /// and `not_landed` leave out items that never reached a transfer.
+    #[must_use]
+    pub fn from_counted(
+        id: Uuid,
+        kind: ActivityKind,
+        state: CountedState,
+        counts: LandCounts,
+        started_at: String,
+        finished_at: Option<String>,
+    ) -> Self {
+        let status = match state {
+            CountedState::Running => OperationStatus::Running,
+            CountedState::Interrupted => OperationStatus::Interrupted,
+            CountedState::Settled if counts.not_landed == 0 => OperationStatus::Succeeded,
+            CountedState::Settled if counts.landed == 0 => OperationStatus::Failed,
+            CountedState::Settled => OperationStatus::Partial,
+        };
+        let reasons = if state == CountedState::Settled && counts.not_landed > 0 {
+            vec![format!(
+                "{} of {} items did not land",
+                counts.not_landed,
+                counts.landed + counts.not_landed
+            )]
+        } else {
+            Vec::new()
+        };
+        Self::settled_row(id, kind, status, started_at, finished_at, reasons)
+    }
+
+    /// A refusal or failed save: it ended where it began, Failed.
+    #[must_use]
+    pub fn from_record(id: Uuid, input: &ActivityRecordInput, recorded_at: String) -> Self {
+        Self {
+            id,
+            kind: match input.kind {
+                ActivityRecordKind::Refusal => ActivityKind::Refusal,
+                ActivityRecordKind::FailedSave => ActivityKind::FailedSave,
+            },
+            status: OperationStatus::Failed,
+            started_at: recorded_at.clone(),
+            settled_at: Some(recorded_at),
+            item_outcomes: Vec::new(),
+            progress: None,
+            reasons: vec![input.reason.clone()],
+            action: Some(input.operation.clone()),
+            subject: Some(input.subject.clone()),
+            retry: input.retry.clone(),
+        }
+    }
+
+    // A row with no items, counters, subject or retry; `settled_at` is kept only
+    // when the status is terminal.
+    fn settled_row(
+        id: Uuid,
+        kind: ActivityKind,
+        status: OperationStatus,
+        started_at: String,
+        finished_at: Option<String>,
+        reasons: Vec<String>,
+    ) -> Self {
+        Self {
+            id,
+            kind,
+            status,
+            started_at,
+            settled_at: finished_at.filter(|_| status.is_terminal()),
+            item_outcomes: Vec::new(),
+            progress: None,
+            reasons,
+            action: None,
             subject: None,
             retry: None,
         }
@@ -234,6 +364,7 @@ impl ActivityOperation {
             item_outcomes: Vec::new(),
             progress: None,
             reasons: Vec::new(),
+            action: None,
             subject: None,
             retry: None,
         })

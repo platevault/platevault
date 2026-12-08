@@ -165,7 +165,7 @@ async fn measurement_run_rows_read_as_their_outcome() {
         assert_eq!(found.settled_at.is_some(), status.is_terminal(), "{id}");
     }
     assert_eq!(row(&rows, partial).reasons, vec!["1 failed, 0 unavailable".to_string()]);
-    assert!(row(&rows, clean).reasons.is_empty());
+    assert_eq!(row(&rows, clean).reasons.len(), 0);
 }
 
 #[tokio::test]
@@ -291,6 +291,7 @@ async fn refusals_and_failed_saves_are_durable_and_listed_with_identity_and_retr
     let found = row(&rows, saved.id);
     assert_eq!(found.status, OperationStatus::Failed);
     assert_eq!(found.settled_at, Some(found.started_at.clone()));
+    assert_eq!(found.action.as_deref(), Some("project_save"));
     assert_eq!(found.subject.as_ref(), Some(&save.subject));
     assert_eq!(found.retry.as_ref(), save.retry.as_ref());
     assert_eq!(found.reasons, vec!["the catalog was busy".to_string()]);
@@ -311,7 +312,7 @@ async fn a_record_with_a_blank_reason_or_operation_is_refused_and_nothing_is_sto
     ] {
         assert!(catalog.record_activity(&bad).await.is_err());
     }
-    assert!(feed(&catalog).await.is_empty());
+    assert_eq!(feed(&catalog).await.len(), 0);
 }
 
 #[tokio::test]
@@ -322,5 +323,5 @@ async fn a_location_filter_lists_scans_only() {
     measurement_run(&mut conn, 1, "completed", 0, 0, "2026-12-01T10:00:00Z").await;
     catalog.record_activity(&failed_save()).await.unwrap();
     let rows = catalog.activity_operations(Some(Uuid::new_v4()), 0, 10).await.unwrap();
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 0);
 }
