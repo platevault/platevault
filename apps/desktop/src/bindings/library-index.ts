@@ -1869,6 +1869,14 @@ export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
 
 /* Types */
+export type ActivityItemOutcome = {
+	item: string,
+	outcome: ActivityItemOutcomeKind,
+	reason: string | null,
+};
+
+export type ActivityItemOutcomeKind = "succeeded" | "failed" | "skipped";
+
 export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" | "project_clean_up" | "project_trash" | "project_archive";
 
 export type ActivityOperation = {
@@ -1877,7 +1885,7 @@ export type ActivityOperation = {
 	status: OperationStatus,
 	startedAt: string,
 	settledAt: string | null,
-	itemOutcomes: ItemOutcome[],
+	itemOutcomes: ActivityItemOutcome[],
 };
 
 /**  The session's rig that Add to Project adds because the Project lacks it. */
@@ -5467,14 +5475,6 @@ export type IssueView = {
  *  English `detail` that is diagnostic text for logs and tests, never
  *  user-facing copy.
  */
-export type ItemOutcome = {
-	item: string,
-	outcome: ItemOutcomeKind,
-	reason: string | null,
-};
-
-export type ItemOutcomeKind = "succeeded" | "failed" | "skipped";
-
 export type ItemReason = {
 	code: ReasonCode,
 	/**  Diagnostic text, not user-facing: the client words `code`. */

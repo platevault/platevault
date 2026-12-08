@@ -49,7 +49,7 @@ impl From<ScanState> for OperationStatus {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
-pub enum ItemOutcomeKind {
+pub enum ActivityItemOutcomeKind {
     Succeeded,
     Failed,
     Skipped,
@@ -58,10 +58,10 @@ pub enum ItemOutcomeKind {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
-pub struct ItemOutcome {
+pub struct ActivityItemOutcome {
     // The item as the source names it (a scan's scope path).
     pub item: String,
-    pub outcome: ItemOutcomeKind,
+    pub outcome: ActivityItemOutcomeKind,
     pub reason: Option<String>,
 }
 
@@ -100,7 +100,7 @@ pub struct ActivityOperation {
     // Set exactly when the status is terminal.
     pub settled_at: Option<String>,
     // Only outcomes the source recorded; empty when it records none.
-    pub item_outcomes: Vec<ItemOutcome>,
+    pub item_outcomes: Vec<ActivityItemOutcome>,
 }
 
 impl From<&ScanOperation> for ActivityOperation {
@@ -115,9 +115,9 @@ impl From<&ScanOperation> for ActivityOperation {
             item_outcomes: scan
                 .issues
                 .iter()
-                .map(|issue| ItemOutcome {
+                .map(|issue| ActivityItemOutcome {
                     item: issue.relative_path.display(),
-                    outcome: ItemOutcomeKind::Failed,
+                    outcome: ActivityItemOutcomeKind::Failed,
                     reason: Some(issue.reason.clone()),
                 })
                 .collect(),
@@ -166,9 +166,12 @@ mod tests {
         assert_eq!(json, "\"interrupted\"");
         let back: OperationStatus = serde_json::from_str(&json).unwrap();
         assert_eq!(back, OperationStatus::Interrupted);
-        let item =
-            ItemOutcome { item: "a".into(), outcome: ItemOutcomeKind::Skipped, reason: None };
-        let back: ItemOutcome =
+        let item = ActivityItemOutcome {
+            item: "a".into(),
+            outcome: ActivityItemOutcomeKind::Skipped,
+            reason: None,
+        };
+        let back: ActivityItemOutcome =
             serde_json::from_str(&serde_json::to_string(&item).unwrap()).unwrap();
         assert_eq!(back, item);
     }
