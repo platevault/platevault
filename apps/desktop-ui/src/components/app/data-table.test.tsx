@@ -46,6 +46,17 @@ describe("DataTable", () => {
     vi.unstubAllGlobals()
   })
 
+  it("pins only the leading columns, so the actions column never paints over a value", () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
+    render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} rowLabel={(row) => row.name} rowActions={() => ITEMS} stickyFirstColumn />)
+    // jsdom measures no layout, so this pins the cause of the 1280 px overlap: a right-pinned actions cell.
+    const actions = [...document.querySelectorAll('th[data-column-kind="action"], td:last-child')]
+    expect(actions.length).toBeGreaterThan(1)
+    for (const cell of actions) expect(cell.className).not.toMatch(/\bsticky\b/)
+    expect(screen.getByRole("rowheader", { name: "Vega" }).className).toMatch(/\bsticky\b/)
+    vi.unstubAllGlobals()
+  })
+
   it("leaves an unpinned table's frame a plain container", () => {
     render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} />)
     expect(screen.queryByRole("region", { name: m.table_scroll_region({ name: "Frames" }) })).not.toBeInTheDocument()
