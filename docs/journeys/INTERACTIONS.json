@@ -204,10 +204,10 @@
     {
       "flowStep": "E2",
       "owner": "068-calibration-inputs",
-      "journeyStep": "J23/S5, J23/S6, J23/S7, J23/S7d",
-      "spec": "068-calibration-inputs CAL-FR-05, CAL-FR-19, CAL-FR-20, CAL-FR-21, CAL-FR-25; 064-library-inventory LIB-FR-23, LIB-FR-25, LIB-FR-29, LIB-AC-40, LIB-AC-41; D-W101, D-W102, D-W103, D-W105, D-W106, D-W165",
+      "journeyStep": "J23/S5, J23/S6, J23/S7, J23/S7d, J23/S7e, J23/S7f",
+      "spec": "068-calibration-inputs CAL-FR-05, CAL-FR-19, CAL-FR-20, CAL-FR-21, CAL-FR-25; 064-library-inventory LIB-FR-23, LIB-FR-25, LIB-FR-29, LIB-AC-40, LIB-AC-41, LIB-AC-42; D-W101, D-W102, D-W103, D-W105, D-W106, D-W165",
       "action": "Review a suggested flat for a light session, confirm or reassign it, and inspect that session's pinned assignment after calibration arrives later, including a closer dark for sessions that already have one.",
-      "expect": "The session shows the chosen flat and its evidence. Calibration imported later fills only sessions still waiting, never replaces a pin, and a user's reassignment is retained. Calibration that outranks a session's pin is offered in the import review as an unticked \"Better for: …\" choice, and that session's details show \"Better match available\" beside Reassign….",
+      "expect": "The session shows the chosen flat and its evidence. Calibration imported later fills only sessions still waiting, never replaces a pin, and a user's reassignment is retained. Calibration that outranks a session's pin is offered in the import review as an unticked \"Better for: …\" choice, and that session's details show \"Better match available\" beside Reassign…. The hint shows the same when the better master was restored from Show hidden or adopted, with no import review.",
       "negative": "A suggestion remains unpinned until confirmed. Reassignment does not rewrite calibration evidence or silently change another session or a Closed or Archived Project. An unticked \"Better for: …\" choice changes no pin, and the hint is no issue, isn't counted and doesn't put the session in Needs calibration."
     },
     {

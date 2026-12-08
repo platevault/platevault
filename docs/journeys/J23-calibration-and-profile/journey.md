@@ -1,7 +1,7 @@
 ---
 id: J23
 title: Review Project calibration and configure its View
-version: 11
+version: 12
 status: draft
 last_reviewed: 2026-10-29
 actors: [primary-user]
@@ -35,6 +35,7 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 - P3: The library also holds the two other masters J36/S9 and J36/S9a imported: a master dark from a second camera (ZWO ASI294MM Pro) and an OIII master flat from a second optical train (Esprit 100). Neither is part of rig RedCat. The bias master also holds the 15 Jun version that J36/S9a added, which is never the closest version for these sessions.
 - P4: Siril is installed at a known path and not yet configured in PlateVault.
 - P5: The J19/P5 manifest is available.
+- P8: J26/S9 can adopt a generated RedCat master dark taken on 27 Sep, `MasterDark_2026-09-27.xisf`, with the camera, dimensions, binning, gain, offset, 300 s exposure and temperature of `MasterDark_2026-09-20.xisf`. It is not in the library until S7f.
 - P7: Outside the library, `Astro-T7/Incoming/MasterDark_2026-09-25.xisf` is a RedCat master dark taken on 25 Sep, with the camera, dimensions, binning, gain, offset, 300 s exposure and temperature of `MasterDark_2026-09-20.xisf`, so it passes every dark check for the five sessions.
 
 ## Steps
@@ -116,6 +117,20 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 - **Expect (negative):** Every session keeps `MasterDark_2026-09-20.xisf` pinned. No session enters Needs calibration, no issue or counter changes, and Project `NGC 7000 HOO` gets no pending change.
 - **Trace:** LIB-FR-25, LIB-FR-29, LIB-AC-41 · CAL-FR-21, CAL-FR-25 · D-W106, D-W165
 
+### S7e — Restore a hidden closer dark {#S7e}
+
+- **Do:** After S7d, choose **Hide** on `MasterDark_2026-09-25.xisf`, which is pinned on no session, and open the 24 Sep session's details. Open **Show hidden** and choose **Restore** on it, then open the 24 Sep session's details again.
+- **Expect:** While the master is hidden, the 24 Sep darks row shows no **Better match available** hint. After Restore the hint returns beside **Reassign…**, with no import review and no **Better for: …** choice.
+- **Expect (negative):** Every session keeps `MasterDark_2026-09-20.xisf` pinned. No session enters Needs calibration, no issue or counter changes, and Project `NGC 7000 HOO` gets no pending change.
+- **Trace:** CAL-FR-16 · LIB-FR-29, LIB-AC-42 · D-W106, D-W165
+
+### S7f — Adopt a closer generated dark {#S7f}
+
+- **Do:** In J26/S9, adopt `MasterDark_2026-09-27.xisf` (P8) into the library. Open the 24 Sep session's details.
+- **Expect:** The 24 Sep darks row shows **Better match available** beside **Reassign…** for the adopted master, as for an imported one. Adoption shows no **Better for: …** choice.
+- **Expect (negative):** Every session keeps its pinned dark. No session enters Needs calibration, no issue or counter changes, and Project `NGC 7000 HOO` gets no pending change.
+- **Trace:** CAL-FR-07 · LIB-FR-29, LIB-AC-42 · D-W119, D-W165
+
 ### S8 — Choose Siril in the Project's View {#S8}
 
 - **Do:** Open Project `NGC 7000 HOO`'s **View** step and choose **Siril** under Application. If its executable is not found, locate it in Settings › Applications and return to View.
@@ -155,6 +170,7 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 - SC7: Apply patches all 20 corrected 24 Sep FITS lights with `OBJECT = 'NGC 7000'`. PlateVault's FITS reader returns that object value from every patched copy, and all 20 original digests remain unchanged (S10, S11).
 - SC8: Apply patches all 56 corrected 28 Sep FITS lights with the RedCat rig values from J19/P2 and J15/S3. PlateVault's reader returns `TELESCOP = 'RedCat 51'`, `INSTRUME = 'ZWO ASI2600MM Pro'` and `FOCALLEN = 250 mm` from every patched copy. Where a source frame contains `FOCAL`, the patched value is 250 mm; where it contains `FLENGTH`, the patched value is 0.25 m. All 56 original digests remain unchanged (S10, S11).
 - SC9: Importing a closer dark lists exactly the four sessions it outranks under an unticked **Better for: …** choice. While unticked, it changes no pin, adds no pending change, and shows **Better match available** only on those sessions' darks rows (S7d).
+- SC10: A better master that reaches the library by restore (S7e) or adoption (S7f) shows **Better match available** on the sessions it outranks, with no import review, no **Better for: …** choice, and no change to any pin, issue or Project.
 
 ## Known gaps
 
@@ -202,3 +218,6 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 - **Δ11** 2026-10-29 · S7c · behavior-change
   PlateVault refuses Hide and Restore of a generated master offer that belongs to a Closed or Archived Project, and J26/S8 exercises it. S7c's Hide and Restore of an unused adopted master stay unchanged.
   Evidence: D-W168, CAL-FR-16, RES-FR-07, RES-AC-29 · owner's answer, 2026-10-29, astro-plan-0v2o0.4 · by: Amend5Fix (intent-gated)
+- **Δ12** 2026-12-08 · +P8, +S7e, +S7f · behavior-change
+  LIB-FR-29 and LIB-AC-42 (D-W165): the passive **Better match available** hint shows however the better master reached the library. S7e hides and restores the closer 25 Sep dark and asserts the hint and the absence of an import review; S7f adopts a generated 27 Sep dark (J26/S9) and asserts the same. SC10 is new.
+  Evidence: specs/064-library-inventory LIB-FR-29, LIB-AC-42; specs/068-calibration-inputs CAL-FR-07, CAL-FR-16; astro-plan-0vep6 · by: w2-feature-3 (intent-gated)
