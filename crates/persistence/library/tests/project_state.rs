@@ -355,3 +355,91 @@ async fn closed_project_refuses_master_offer_catalog_operations() {
     );
     world.catalog.close().await.unwrap();
 }
+
+fn dark_classification() -> Classification {
+    Classification {
+        kind: InputKind::Dark,
+        master: Some(MasterEvidence {
+            basis: MasterBasis::HeaderStackCount,
+            stack_count: Some(30),
+            detector: "test".into(),
+        }),
+    }
+}
+
+/// wre19.5: a rerun that writes the same master bytes to another path in
+/// `Processing/` moves the recorded path of an offered or hidden offer, keeps
+/// its state and id, and makes no second offer. Restore then reads the new path.
+#[tokio::test]
+async fn moved_master_bytes_move_the_offer_path_and_keep_its_state() {
+    let world = world().await;
+    let project = world.project("NGC 7000 Ha", vec![ha_frames(world.ngc.candidate.id, 2)]).await;
+    let first = NativePath::from_path(std::path::Path::new("WBPP/master/masterDark_300s.fit"));
+    let second = NativePath::from_path(std::path::Path::new("WBPP/rerun/masterDark_300s.fit"));
+    let sha256 = "a".repeat(64);
+    let classification = dark_classification();
+    let offer = world
+        .catalog
+        .offer_processing_master(project.id, &first, &sha256, &classification)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Offered, moved.
+    let again = world
+        .catalog
+        .offer_processing_master(project.id, &second, &sha256, &classification)
+        .await
+        .unwrap();
+    assert!(again.is_none(), "the digest was offered before: no second offer");
+    let moved = world.catalog.processing_master_offer(offer.id).await.unwrap();
+    assert_eq!(moved.path, second);
+    assert_eq!(moved.state, MasterOfferState::Offered);
+    assert_eq!(world.catalog.processing_master_offers(project.id).await.unwrap().len(), 1);
+
+    // Hidden, moved back: still hidden, path follows, Restore succeeds.
+    world.catalog.dismiss_processing_master(offer.id, &sha256).await.unwrap();
+    world
+        .catalog
+        .offer_processing_master(project.id, &first, &sha256, &classification)
+        .await
+        .unwrap();
+    let hidden = world.catalog.processing_master_offer(offer.id).await.unwrap();
+    assert_eq!(hidden.path, first);
+    assert_eq!(hidden.state, MasterOfferState::Dismissed);
+    assert!(hidden.decided_at.is_some());
+    let restored = world.catalog.restore_processing_master(offer.id, &sha256).await.unwrap();
+    assert_eq!(restored.path, first);
+    assert_eq!(restored.state, MasterOfferState::Offered);
+    world.catalog.close().await.unwrap();
+}
+
+/// wre19.5: a moved file whose bytes changed is a new offer; the old digest's
+/// offer keeps its path.
+#[tokio::test]
+async fn changed_bytes_at_a_new_path_are_a_new_offer() {
+    let world = world().await;
+    let project = world.project("NGC 7000 Ha", vec![ha_frames(world.ngc.candidate.id, 2)]).await;
+    let first = NativePath::from_path(std::path::Path::new("WBPP/master/masterDark_300s.fit"));
+    let second = NativePath::from_path(std::path::Path::new("WBPP/rerun/masterDark_300s.fit"));
+    let old = "a".repeat(64);
+    let new = "b".repeat(64);
+    let classification = dark_classification();
+    let offer = world
+        .catalog
+        .offer_processing_master(project.id, &first, &old, &classification)
+        .await
+        .unwrap()
+        .unwrap();
+    let fresh = world
+        .catalog
+        .offer_processing_master(project.id, &second, &new, &classification)
+        .await
+        .unwrap()
+        .expect("different bytes are a new offer");
+    assert_ne!(fresh.id, offer.id);
+    assert_eq!(world.catalog.processing_master_offer(offer.id).await.unwrap().path, first);
+    assert_eq!(world.catalog.processing_master_offers(project.id).await.unwrap().len(), 2);
+
+    world.catalog.close().await.unwrap();
+}
