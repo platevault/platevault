@@ -644,5 +644,9 @@ pub async fn activity_list_operations(
     offset: u32,
     limit: u32,
 ) -> Reply<Vec<ActivityOperation>> {
-    library.catalog().activity_operations(location_id, offset, limit).await.map_err(fail(location_id))
+    library
+        .catalog()
+        .activity_operations(location_id, offset, limit)
+        .await
+        .map_err(fail(location_id))
 }
