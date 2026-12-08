@@ -443,6 +443,25 @@ mod tests {
 
     /// Linux falls back to opening the parent folder when the reveal fails.
     #[cfg(target_os = "linux")]
+    /// A link whose original is offline is still an entry to select: only the
+    /// entry itself being missing refuses the reveal.
+    #[cfg(unix)]
+    #[test]
+    fn reveal_selects_a_link_whose_original_is_offline() {
+        let scratch = tempfile::tempdir().unwrap();
+        let link = scratch.path().join("link.fit");
+        std::os::unix::fs::symlink(scratch.path().join("offline").join("target.fit"), &link)
+            .unwrap();
+        let opener = FakeOpener::default();
+
+        assert_eq!(reveal_path(&opener, &link).unwrap(), RevealSelection::Target);
+        assert_eq!(*opener.linked.borrow(), vec![link]);
+        assert_eq!(
+            reveal_path(&opener, &scratch.path().join("gone")).unwrap_err().code,
+            ErrorCode::PathNotExists
+        );
+    }
+
     #[test]
     fn a_failed_reveal_opens_the_parent_folder_on_linux() {
         let scratch = tempfile::tempdir().unwrap();
