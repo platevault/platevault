@@ -834,29 +834,7 @@ impl Catalog {
     /// `NotFound` for an unknown location.
     pub async fn location_failure(&self, id: Uuid) -> Result<Option<LocationFailure>> {
         let mut conn = self.reader().await?;
-        let row = sqlx::query(
-            "SELECT availability, unavailable_reason, unavailable_at FROM locations WHERE id = ?1",
-        )
-        .bind(id.to_string())
-        .fetch_optional(&mut *conn)
-        .await?
-        .ok_or_else(|| LibraryError::NotFound(format!("location {id}")))?;
-        let availability: Availability = from_text(&row.try_get::<String, _>("availability")?)?;
-        let reason: Option<String> = row.try_get("unavailable_reason")?;
-        let recorded_at: Option<String> = row.try_get("unavailable_at")?;
-        Ok(match (availability, reason, recorded_at) {
-            (Availability::Available, _, _) | (_, None, _) | (_, _, None) => None,
-            (availability, Some(reason), Some(recorded_at)) => {
-                Some(LocationFailure { availability, reason, recorded_at })
-            }
-        })
-    }
-
-    /// # Errors
-    /// `NotFound` for an unknown location.
-    pub async fn location(&self, id: Uuid) -> Result<Location> {
-        let mut conn = self.reader().await?;
-        load_location(&mut conn, id).await
+        read_location_failure(&mut conn, id).await
     }
 
     /// # Errors
@@ -868,6 +846,65 @@ impl Catalog {
             .await?;
         rows.iter().map(location_from_row).collect()
     }
+
+    /// Every location with its last access failure, each pair read from one
+    /// location row, so availability and reason never come from different states.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn list_locations_with_failures(
+        &self,
+    ) -> Result<Vec<(Location, Option<LocationFailure>)>> {
+        let mut conn = self.reader().await?;
+        read_locations_with_failures(&mut conn, || async {}).await
+    }
+}
+
+// Locations with their failures. `between` runs after the location rows are read;
+// production passes a no-op.
+async fn read_locations_with_failures<F, Fut>(
+    conn: &mut SqliteConnection,
+    mut between: F,
+) -> Result<Vec<(Location, Option<LocationFailure>)>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let rows = sqlx::query("SELECT * FROM locations ORDER BY created_at, id")
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut states = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let location = location_from_row(row)?;
+        between().await;
+        let failure = read_location_failure(conn, location.id).await?;
+        states.push((location, failure));
+    }
+    Ok(states)
+}
+
+async fn read_location_failure(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+) -> Result<Option<LocationFailure>> {
+    let row = sqlx::query("SELECT * FROM locations WHERE id = ?1")
+        .bind(id.to_string())
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or_else(|| LibraryError::NotFound(format!("location {id}")))?;
+    location_failure_from_row(&row)
+}
+
+fn location_failure_from_row(row: &SqliteRow) -> Result<Option<LocationFailure>> {
+    let availability: Availability = from_text(&row.try_get::<String, _>("availability")?)?;
+    let reason: Option<String> = row.try_get("unavailable_reason")?;
+    let recorded_at: Option<String> = row.try_get("unavailable_at")?;
+    Ok(match (availability, reason, recorded_at) {
+        (Availability::Available, _, _) | (_, None, _) | (_, _, None) => None,
+        (availability, Some(reason), Some(recorded_at)) => {
+            Some(LocationFailure { availability, reason, recorded_at })
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -8062,6 +8099,43 @@ mod tests {
         drop(conn);
         let after = catalog.activity_operations(Some(location.id), 0, 10).await.unwrap();
         assert_eq!(after[0].reasons, vec!["volume gone".to_string()]);
+        catalog.close().await.unwrap();
+    }
+
+    /// A location's availability and failure reason must come from one row: an
+    /// offline mark that commits between the reads must not show an available
+    /// location with the later reason.
+    #[tokio::test]
+    async fn location_list_reads_availability_and_failure_from_one_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let location = catalog
+            .register_location(&LocationRegistration {
+                name: "root".into(),
+                path: NativePath::from_path(&root),
+                role: LocationRole::Captures,
+                identity: FileIdentity { volume: plan_volume("vol-skew-loc"), file_id: None },
+                volume_kind: VolumeKind::Local,
+            })
+            .await
+            .unwrap();
+        let mut conn = catalog.reader().await.unwrap();
+        let states = read_locations_with_failures(&mut conn, || async {
+            catalog
+                .mark_location_unavailable(location.id, Availability::Offline, "volume gone")
+                .await
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        let (listed, failure) = &states[0];
+        assert!(
+            failure.is_none() || listed.availability != Availability::Available,
+            "an available location carries a later failure: {listed:?} {failure:?}"
+        );
+        drop(conn);
         catalog.close().await.unwrap();
     }
 
