@@ -3107,6 +3107,28 @@ async fn schema_version_mismatch_is_refused() {
     conn.close().await.unwrap();
 }
 
+/// A version-27 catalog, as main wrote it, has no `adopted_masters.hidden_at`:
+/// opening it is refused before any DDL, so a read of the column never meets it.
+#[tokio::test]
+async fn a_version_27_catalog_without_hidden_at_is_refused() {
+    let fx = Fixture::new();
+    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
+    let mut conn = raw_connection(&fx.db).await;
+    sqlx::query("ALTER TABLE adopted_masters DROP COLUMN hidden_at")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE catalog_meta SET value = 27 WHERE key = 'schema_version'")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let before = schema_objects(&mut conn).await;
+    let error = Catalog::open(&fx.db).await.err().expect("a version-27 catalog is refused");
+    assert_eq!(error.to_string(), "invalid input: unsupported catalog schema version 27");
+    assert_eq!(schema_objects(&mut conn).await, before, "no schema DDL ran");
+    conn.close().await.unwrap();
+}
+
 /// `live_assets` is the one predicate that keeps Trashed frames out of queries
 /// and totals (LIB-FR-18): every `assets` row and column except rows whose
 /// stored availability is the model's `Trashed` encoding. A Trashed row still
