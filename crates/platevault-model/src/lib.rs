@@ -976,6 +976,17 @@ pub struct Location {
     pub volume_kind: VolumeKind,
 }
 
+impl Location {
+    /// Whether an archive may write here (STO-FR-06): an Active Captures
+    /// location. A Calibration or Results location is another library's
+    /// folder. The one rule the picker, both archive reviews, the Default
+    /// setter and the settings save share.
+    #[must_use]
+    pub fn is_archive_destination(&self) -> bool {
+        self.lifecycle == LocationLifecycle::Active && self.role == LocationRole::Captures
+    }
+}
+
 /// Serialization adapter over the canonical `metadata_core` extractor contract.
 /// Raw values survive separately; non-finite/invalid scalars remain unknown.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

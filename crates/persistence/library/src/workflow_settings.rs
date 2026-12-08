@@ -18,7 +18,8 @@ use sqlx::{Connection, Row};
 use uuid::Uuid;
 
 use super::{
-    conflict, db_revision, from_json, location_from_row, now, revision, to_json, Catalog, Result,
+    conflict, db_revision, from_json, load_location, location_from_row, now, revision, to_json,
+    Catalog, Result,
 };
 
 /// The settings row's id: there is one at most.
@@ -69,6 +70,9 @@ impl Catalog {
             if current != expected {
                 return Err(conflict(WORKFLOW_SETTINGS_ID, current));
             }
+            if let Some(id) = settings.storage.default_archive {
+                require_archive_destination(conn, id).await?;
+            }
             let next = current + 1;
             sqlx::query(
                 "INSERT INTO workflow_settings (id, settings, revision, updated_at) \
@@ -111,7 +115,7 @@ pub async fn read_workflow_settings(
 
 // The Default and the locations for [`Catalog::archive_destinations`].
 // `between` runs after the settings are read; production passes a no-op.
-pub(crate) async fn read_archive_destinations<F, Fut>(
+pub async fn read_archive_destinations<F, Fut>(
     conn: &mut SqliteConnection,
     between: F,
 ) -> Result<(Option<Uuid>, Vec<Location>)>
@@ -119,11 +123,55 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let (settings, _) = read_workflow_settings(conn).await?;
+    let mut snapshot = conn.begin().await?;
+    let (settings, _) = read_workflow_settings(&mut snapshot).await?;
     between().await;
     let rows = sqlx::query("SELECT * FROM locations ORDER BY created_at, id")
-        .fetch_all(&mut *conn)
+        .fetch_all(&mut *snapshot)
         .await?;
     let locations = rows.iter().map(location_from_row).collect::<Result<Vec<_>>>()?;
+    snapshot.commit().await?;
     Ok((settings.storage.default_archive, locations))
+}
+
+// The saved Default must be an archive destination when it is written: the
+// same rule as the picker and both reviews ([`Location::is_archive_destination`]).
+async fn require_archive_destination(conn: &mut SqliteConnection, id: Uuid) -> Result<()> {
+    let location = load_location(conn, id).await?;
+    if !location.is_archive_destination() {
+        return Err(LibraryError::InvalidInput(format!(
+            "location '{}' is not an active archive location",
+            location.name
+        )));
+    }
+    Ok(())
+}
+
+/// Clear the Default archive when `location` is it, moving the settings
+/// revision, in the caller's write transaction (a retirement).
+///
+/// # Errors
+/// `PersistenceFailure` for unreadable settings.
+pub async fn clear_default_archive(
+    conn: &mut SqliteConnection,
+    location: Uuid,
+) -> Result<()> {
+    let (mut settings, current) = read_workflow_settings(conn).await?;
+    if settings.storage.default_archive != Some(location) {
+        return Ok(());
+    }
+    settings.storage.default_archive = None;
+    sqlx::query(
+        "INSERT INTO workflow_settings (id, settings, revision, updated_at) \
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO UPDATE SET \
+         settings = excluded.settings, revision = excluded.revision, \
+         updated_at = excluded.updated_at",
+    )
+    .bind(SETTINGS_ROW)
+    .bind(to_json(&settings)?)
+    .bind(db_revision(current + 1)?)
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }

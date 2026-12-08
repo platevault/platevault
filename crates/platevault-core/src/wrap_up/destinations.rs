@@ -8,16 +8,7 @@
 use uuid::Uuid;
 
 use crate::library::Library;
-use crate::{
-    ArchiveDestination, LibraryError, Location, LocationLifecycle, LocationRole, Revision,
-    WorkflowSettingsRecord,
-};
-
-/// What Archive may write to: Archive has always taken an Active Captures
-/// location (a Calibration or Results one is another library's folder).
-fn is_destination(location: &Location) -> bool {
-    location.lifecycle == LocationLifecycle::Active && location.role == LocationRole::Captures
-}
+use crate::{ArchiveDestination, LibraryError, Location, Revision, WorkflowSettingsRecord};
 
 impl Library {
     /// Every location an archive can go to, the Default marked.
@@ -25,13 +16,10 @@ impl Library {
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog.
     pub async fn archive_destinations(&self) -> Result<Vec<ArchiveDestination>, LibraryError> {
-        let default = self.catalog().workflow_settings().await?.0.storage.default_archive;
-        Ok(self
-            .catalog()
-            .list_locations()
-            .await?
+        let (default, locations) = self.catalog().archive_destinations().await?;
+        Ok(locations
             .into_iter()
-            .filter(is_destination)
+            .filter(Location::is_archive_destination)
             .map(|location| ArchiveDestination {
                 is_default: default == Some(location.id),
                 location,
@@ -52,7 +40,7 @@ impl Library {
     ) -> Result<WorkflowSettingsRecord, LibraryError> {
         if let Some(id) = location {
             let chosen = self.catalog().location(id).await?;
-            if !is_destination(&chosen) {
+            if !chosen.is_archive_destination() {
                 return Err(LibraryError::InvalidInput(format!(
                     "location '{}' is not an active archive location",
                     chosen.name

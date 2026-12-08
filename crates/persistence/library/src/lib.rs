@@ -2523,6 +2523,7 @@ impl Catalog {
             .bind(location_id.to_string())
             .execute(&mut *conn)
             .await?;
+            workflow_settings::clear_default_archive(conn, location_id).await?;
             sqlx::query(
                 "UPDATE retire_reviews SET state = 'applied', applied_at = ?1 WHERE id = ?2",
             )
@@ -8223,10 +8224,9 @@ mod tests {
                 let mut moved = settings.clone();
                 moved.storage.default_archive = Some(b);
                 catalog.save_workflow_settings(revision, &moved).await.unwrap();
-                let mut writer = catalog.writer().await.unwrap();
                 sqlx::query("UPDATE locations SET lifecycle = 'retired' WHERE id = ?1")
                     .bind(a.to_string())
-                    .execute(&mut *writer)
+                    .execute(&mut *catalog.writer().await.unwrap())
                     .await
                     .unwrap();
             })
