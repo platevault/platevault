@@ -349,6 +349,46 @@ describe("Targets list", () => {
   )
 
   it(
+    "saves the current sort with a preset, and a saved sort comes back in the URL",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        targets_preset_save: (args) => ({ id: "p9", name: args.name, filters: args.filters, revision: 1 }),
+      })
+      renderAt("/targets?mode=browse&sort=-img_time")
+      await screen.findByRole("table", { name: m.nav_targets() })
+      await user.click(screen.getByRole("button", { name: m.filter_bar_presets() }))
+      await user.click(await screen.findByRole("menuitem", { name: m.filter_bar_preset_save_ellipsis() }))
+      await user.type(await screen.findByRole("textbox", { name: m.filter_bar_preset_name() }), "Longest first")
+      await user.click(screen.getByRole("button", { name: m.filter_bar_preset_create() }))
+      await waitFor(() => expect(lib.sent("targets_preset_save")).toHaveLength(1))
+      expect(lib.sent("targets_preset_save")[0]?.args.filters).toMatchObject({ sort: { column: "img_time", descending: true } })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "applies a saved preset's sort: from another sort, choosing it puts its sort back in the URL",
+    async () => {
+      const user = userEvent.setup()
+      host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        targets_presets_list: () => ({ builtin: [], saved: [{ id: "p1", name: "Longest first", filters: { show: "browse", catalogues: [], suitableBands: [], sort: { column: "img_time", descending: true } }, revision: 1 }] }),
+      })
+      const { history } = renderAt("/targets?mode=browse&sort=max_alt")
+      await screen.findByRole("table", { name: m.nav_targets() })
+      expect(history.location.search).toContain("sort=max_alt")
+      await user.click(screen.getByRole("button", { name: m.filter_bar_presets() }))
+      await user.click(await screen.findByRole("menuitemradio", { name: "Longest first" }))
+      await waitFor(() => expect(history.location.search).toContain("saved=p1"))
+      expect(history.location.search).toContain("sort=-img_time")
+      expect(history.location.search).not.toContain("max_alt")
+    },
+    TEST_MS,
+  )
+
+  it(
     "renames a saved preset at its revision, and a stale revision reads the presets again",
     async () => {
       const user = userEvent.setup()

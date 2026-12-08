@@ -1,6 +1,6 @@
 import { Checkbox as CheckboxPrimitive } from "@base-ui/react/checkbox"
 import { cn } from "cn"
-import { CheckIcon } from "lucide-react"
+import { CheckIcon, MinusIcon } from "lucide-react"
 
 /**
  * The 16 px box takes clicks on a 38 × 24 px area: its `::after`, inset from the 14 px padding box. That is the
@@ -21,8 +21,7 @@ function Checkbox({ className, ...props }: CheckboxPrimitive.Root.Props) {
         data-slot="checkbox-indicator"
         className="grid place-content-center text-current transition-none [&>svg]:size-3.5"
       >
-        <CheckIcon
-        />
+        {props.indeterminate ? <MinusIcon data-slot="checkbox-mixed" /> : <CheckIcon data-slot="checkbox-check" />}
       </CheckboxPrimitive.Indicator>
     </CheckboxPrimitive.Root>
   )
