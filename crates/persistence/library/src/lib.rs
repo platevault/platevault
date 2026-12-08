@@ -838,6 +838,13 @@ impl Catalog {
     }
 
     /// # Errors
+    /// `NotFound` for an unknown location.
+    pub async fn location(&self, id: Uuid) -> Result<Location> {
+        let mut conn = self.reader().await?;
+        load_location(&mut conn, id).await
+    }
+
+    /// # Errors
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn list_locations(&self) -> Result<Vec<Location>> {
         let mut conn = self.reader().await?;

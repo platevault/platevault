@@ -126,15 +126,8 @@ pub async fn library_register_location(
 #[tauri::command]
 #[specta::specta]
 pub async fn library_list_locations(library: State<'_, Arc<Library>>) -> Reply<Vec<LocationState>> {
-    let catalog = library.catalog();
-    let locations = library.list_locations().await.map_err(fail(None))?;
-    let mut states = Vec::with_capacity(locations.len());
-    for location in locations {
-        let failure =
-            catalog.location_failure(location.id).await.map_err(fail(Some(location.id)))?;
-        states.push(LocationState { location, failure });
-    }
-    Ok(states)
+    let states = library.list_location_states().await.map_err(fail(None))?;
+    Ok(states.into_iter().map(|(location, failure)| LocationState { location, failure }).collect())
 }
 
 /// Durably record a Running scan of the whole location and start it off the UI thread.

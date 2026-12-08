@@ -447,7 +447,11 @@ async fn running_run(conn: &mut SqliteConnection) -> Result<Option<MeasurementRu
 // One run, its counters and issues read in one read transaction, so a commit
 // between the reads cannot mix them. `between` runs after the row is read;
 // production passes a no-op.
-async fn read_run<F, Fut>(conn: &mut SqliteConnection, id: Uuid, between: F) -> Result<MeasurementRun>
+async fn read_run<F, Fut>(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    between: F,
+) -> Result<MeasurementRun>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = ()>,
@@ -1370,7 +1374,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             single.issues.len() as u64,
-            u64::from(single.counters.unavailable),
+            single.counters.unavailable,
             "issues and unavailable count must agree: {single:?}"
         );
         drop(conn);
@@ -1384,7 +1388,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             listed[0].issues.len() as u64,
-            u64::from(listed[0].counters.unavailable),
+            listed[0].counters.unavailable,
             "issues and unavailable count must agree: {:?}",
             listed[0]
         );
