@@ -377,7 +377,7 @@ async fn history_past_one_thousand_scans_is_still_reachable() {
     sqlx::query(
         "INSERT INTO locations (id, name, path_key, role, identity, volume_filesystem, \
          volume_stable_id, decision_revision, availability, volume_kind, created_at) \
-         VALUES ('11111111-1111-4111-8111-111111111111', 'l', x'2f', 'captures', '{}', 'f', 's', \
+         VALUES ('11111111-1111-4111-8111-111111111111', 'l', x'002f', 'captures', '{}', 'f', 's', \
          1, 'available', 'local', '2026-12-01T00:00:00Z')",
     )
     .execute(&mut conn)
@@ -389,8 +389,8 @@ async fn history_past_one_thousand_scans_is_still_reachable() {
          location_revision, progress, complete_scopes, incomplete_scopes, identity_verified, \
          sequence, started_at, finished_at) \
          SELECT printf('00000000-0000-4000-8000-%012d', i), \
-         '11111111-1111-4111-8111-111111111111', x'2f', 'completed', '{}', 1, \
-         '{\"discovered\":0,\"classified\":0,\"unreadable\":0,\"complete\":true}', '[]', '[]', 1, \
+         '11111111-1111-4111-8111-111111111111', x'002f', 'completed', '{\"volume\":{\"filesystem\":\"f\",\"stableId\":\"s\",\"fileIdsStable\":true,\"case\":\"sensitive\",\"normalization\":\"sensitive\"},\"fileId\":null}', 1, \
+         '{\"discovered\":0,\"metadataRead\":0,\"unsupported\":0,\"unreadable\":0,\"completeDirectories\":0}', '[]', '[]', 1, \
          i, '2026-12-01T10:00:00Z', '2026-12-01T10:00:01Z' FROM n",
     )
     .execute(&mut conn)
@@ -399,23 +399,28 @@ async fn history_past_one_thousand_scans_is_still_reachable() {
     let last = catalog.activity_operations(None, 1000, 1).await.unwrap();
     assert_eq!(last.len(), 1, "the oldest of 1,001 scans");
     let by_location = catalog
-        .activity_operations(Some(Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap()), 1000, 1)
+        .activity_operations(
+            Some(Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap()),
+            1000,
+            1,
+        )
         .await
         .unwrap();
     assert_eq!(by_location.len(), 1);
 }
 
-async fn set_reason(conn: &mut SqliteConnection, table: &str, key: &str, id: Uuid, code: &str) {
-    sqlx::query(&format!(
-        "UPDATE {table} SET reason = ?1 WHERE {key} = ?2 AND reason IS NULL \
-         AND {phase} IN ('source_kept')",
-        phase = if table == "import_items" { "phase" } else { "outcome" },
-    ))
-    .bind(format!(r#"{{"code":"{code}"}}"#))
-    .bind(id.to_string())
-    .execute(conn)
-    .await
-    .unwrap();
+async fn set_reason(conn: &mut SqliteConnection, import_item: bool, id: Uuid, code: &str) {
+    let sql = if import_item {
+        "UPDATE import_items SET reason = ?1 WHERE op_id = ?2 AND phase = 'source_kept'"
+    } else {
+        "UPDATE storage_items SET reason = ?1 WHERE op_id = ?2 AND outcome = 'source_kept'"
+    };
+    sqlx::query(sql)
+        .bind(format!(r#"{{"code":"{code}"}}"#))
+        .bind(id.to_string())
+        .execute(conn)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -425,11 +430,11 @@ async fn a_verified_copy_with_the_source_kept_is_not_a_failure() {
     let mut conn = raw(&fx).await;
     let at = "2026-12-01T13:00:00Z";
     let no_trash = import(&mut conn, "settled", &["source_kept"], at).await;
-    set_reason(&mut conn, "import_items", "op_id", no_trash, "trash_unsupported").await;
+    set_reason(&mut conn, true, no_trash, "trash_unsupported").await;
     let unproven = import(&mut conn, "settled", &["source_kept"], at).await;
-    set_reason(&mut conn, "import_items", "op_id", unproven, "kept_copy_unproven").await;
+    set_reason(&mut conn, true, unproven, "kept_copy_unproven").await;
     let moved = transfer(&mut conn, "settled", &[Some("source_kept")], at).await;
-    set_reason(&mut conn, "storage_items", "op_id", moved, "trash_unsupported").await;
+    set_reason(&mut conn, false, moved, "trash_unsupported").await;
     let rows = feed(&catalog).await;
     assert_eq!(row(&rows, no_trash).status, OperationStatus::Succeeded);
     assert_eq!(row(&rows, moved).status, OperationStatus::Succeeded);
@@ -457,7 +462,11 @@ async fn a_record_without_a_subject_identity_or_with_a_broken_retry_is_refused()
     }
     assert_eq!(feed(&catalog).await.len(), 0);
     let id_only = ActivityRecordInput {
-        subject: ActivitySubject { kind: "project".into(), id: Some(Uuid::new_v4()), label: String::new() },
+        subject: ActivitySubject {
+            kind: "project".into(),
+            id: Some(Uuid::new_v4()),
+            label: String::new(),
+        },
         retry: None,
         ..failed_save()
     };
