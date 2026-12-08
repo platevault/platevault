@@ -12,11 +12,14 @@
 //! revision-checked write; nothing already split, grouped or pinned changes
 //! by itself.
 
-use platevault_model::{LibraryError, Revision, WorkflowSettings};
+use platevault_model::{LibraryError, Location, Revision, WorkflowSettings};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
+use uuid::Uuid;
 
-use super::{conflict, db_revision, from_json, now, revision, to_json, Catalog, Result};
+use super::{
+    conflict, db_revision, from_json, location_from_row, now, revision, to_json, Catalog, Result,
+};
 
 /// The settings row's id: there is one at most.
 const SETTINGS_ROW: i64 = 1;
@@ -35,6 +38,17 @@ impl Catalog {
     pub async fn workflow_settings(&self) -> Result<(WorkflowSettings, Revision)> {
         let mut conn = self.reader().await?;
         read_workflow_settings(&mut conn).await
+    }
+
+    /// The saved Default archive location and every location, both read
+    /// from one snapshot so a Default change and a retirement that commit
+    /// between the reads cannot mix (J28 S1a).
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn archive_destinations(&self) -> Result<(Option<Uuid>, Vec<Location>)> {
+        let mut conn = self.reader().await?;
+        read_archive_destinations(&mut conn, || async {}).await
     }
 
     /// Save the workflow settings over revision `expected` (0 while none
@@ -93,4 +107,23 @@ pub async fn read_workflow_settings(
         LibraryError::PersistenceFailure(format!("recorded workflow settings: {error}"))
     })?;
     Ok((settings, revision(row.try_get("revision")?)?))
+}
+
+// The Default and the locations for [`Catalog::archive_destinations`].
+// `between` runs after the settings are read; production passes a no-op.
+pub(crate) async fn read_archive_destinations<F, Fut>(
+    conn: &mut SqliteConnection,
+    between: F,
+) -> Result<(Option<Uuid>, Vec<Location>)>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let (settings, _) = read_workflow_settings(conn).await?;
+    between().await;
+    let rows = sqlx::query("SELECT * FROM locations ORDER BY created_at, id")
+        .fetch_all(&mut *conn)
+        .await?;
+    let locations = rows.iter().map(location_from_row).collect::<Result<Vec<_>>>()?;
+    Ok((settings.storage.default_archive, locations))
 }

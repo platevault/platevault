@@ -169,3 +169,101 @@ async fn both_reviews_follow_the_chosen_destination_not_the_default() {
     assert_eq!(default_of(&world).await, [b.id], "choosing a destination keeps the Default");
     assert!(world.light(OIII[0]).exists(), "a review moves nothing");
 }
+
+/// A Results location (a library's processed output) registered beside the
+/// Captures ones.
+async fn results(world: &World, name: &str) -> Location {
+    let root = world.temp.path().join(name);
+    fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
+    world
+        .library
+        .register_location(NativePath::from_path(&root), name.into(), LocationRole::Results)
+        .await
+        .unwrap()
+}
+
+/// STO-FR-06: the reviews take only what the picker lists. An active
+/// Calibration or Results location is refused by UUID in both the Wrap up
+/// and the Sessions review, as the Default setter refuses it.
+#[tokio::test]
+async fn both_reviews_refuse_a_destination_the_picker_does_not_list() {
+    let world = world(ViewMode::Symlinks).await;
+    let output = results(&world, "Astro-T7/Results").await;
+    let oiii = world.session_of(&world.captures, OIII[0]).await.id;
+    let listed: Vec<Uuid> = world
+        .library
+        .archive_destinations()
+        .await
+        .unwrap()
+        .iter()
+        .map(|destination| destination.location.id)
+        .collect();
+
+    for refused in [world.calibration.id, output.id] {
+        assert!(!listed.contains(&refused), "the picker lists {refused}");
+        let wrap_up =
+            world.library.wrap_up_archive_review(world.project, refused).await.unwrap_err();
+        assert_eq!(kind(&wrap_up), "invalid_input", "{wrap_up}");
+        let sessions = world.library.sessions_archive_review(&[oiii], refused).await.unwrap_err();
+        assert_eq!(kind(&sessions), "invalid_input", "{sessions}");
+        let setter = world
+            .library
+            .set_default_archive(Some(refused), settings_revision(&world).await)
+            .await
+            .unwrap_err();
+        assert_eq!(kind(&setter), "invalid_input", "{setter}");
+    }
+}
+
+/// The whole-settings save is a write boundary too: it refuses a Default that
+/// is unknown, retired or not an archive location, and stores nothing.
+#[tokio::test]
+async fn the_whole_settings_save_refuses_a_default_the_setter_refuses() {
+    let world = world(ViewMode::Symlinks).await;
+    let (a, _) = archive(&world, "Archive/NGC7000").await;
+    let (retired, _) = archive(&world, "Archive/Cold").await;
+    let output = results(&world, "Astro-T7/Results").await;
+    let review = world.library.review_retire_location(retired.id).await.unwrap();
+    world.library.retire_location(review.id, retired.id, review.expected_revision).await.unwrap();
+    world.library.set_default_archive(Some(a.id), settings_revision(&world).await).await.unwrap();
+    let held = world.library.workflow_settings().await.unwrap();
+
+    for (refused, expected) in [
+        (Uuid::new_v4(), "not_found"),
+        (world.calibration.id, "invalid_input"),
+        (output.id, "invalid_input"),
+        (retired.id, "invalid_input"),
+    ] {
+        let mut settings = held.settings.clone();
+        settings.storage.default_archive = Some(refused);
+        let error =
+            world.library.save_workflow_settings(held.revision, &settings).await.unwrap_err();
+        assert_eq!(kind(&error), expected, "{refused}: {error}");
+    }
+    let after = world.library.workflow_settings().await.unwrap();
+    assert_eq!(after.revision, held.revision, "no refused save stored anything");
+    assert_eq!(after.settings.storage.default_archive, Some(a.id));
+    assert_eq!(default_of(&world).await, [a.id]);
+}
+
+/// Retiring the Default clears it in the same write: the settings read and
+/// the destinations read agree there is none, and the settings revision moves
+/// so a save over the old revision is a Conflict.
+#[tokio::test]
+async fn retiring_the_default_clears_it_for_both_reads() {
+    let world = world(ViewMode::Symlinks).await;
+    let (a, _) = archive(&world, "Archive/NGC7000").await;
+    world.library.set_default_archive(Some(a.id), settings_revision(&world).await).await.unwrap();
+    let before = world.library.workflow_settings().await.unwrap();
+    let review = world.library.review_retire_location(a.id).await.unwrap();
+    world.library.retire_location(review.id, a.id, review.expected_revision).await.unwrap();
+
+    let after = world.library.workflow_settings().await.unwrap();
+    assert_eq!(after.settings.storage.default_archive, None, "the settings still name it");
+    assert_eq!(default_of(&world).await, Vec::<Uuid>::new());
+    assert!(after.revision > before.revision, "retiring the Default moved no revision");
+    let stale =
+        world.library.save_workflow_settings(before.revision, &before.settings).await.unwrap_err();
+    assert_eq!(kind(&stale), "conflict", "{stale}");
+}
