@@ -767,6 +767,59 @@ async fn a_copy_of_an_offered_master_leaves_the_offer_where_it_was() {
     assert_eq!(restored.state, MasterOfferState::Offered);
 }
 
+/// wre19.5 round 2: copy A to B, both settle, then delete A. The one watcher
+/// declined B before; it must revisit B, so the offer (same id) follows B and
+/// Restore succeeds.
+#[tokio::test]
+async fn deleting_the_named_original_of_a_copy_moves_the_offer_to_the_copy() {
+    let world = World::new().await;
+    let source = world.processing().join("WBPP/master/masterDark_300s.fit");
+    stack(&source, &MASTER_DARK);
+    let watch = world.watch();
+    world.settled(&watch).await;
+    let copy = world.processing().join("WBPP/master-2/masterDark_300s.fit");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::copy(&source, &copy).unwrap();
+    world.settled(&watch).await;
+    let [offer] = <[_; 1]>::try_from(world.offers().await).unwrap();
+    assert_eq!(offer.path, native("WBPP/master/masterDark_300s.fit"));
+
+    fs::remove_file(&source).unwrap();
+    world.settled(&watch).await;
+    world.settled(&watch).await;
+    let [after] = <[_; 1]>::try_from(world.offers().await).unwrap();
+    assert_eq!((after.id, &after.path), (offer.id, &native("WBPP/master-2/masterDark_300s.fit")));
+    world.library.dismiss_processing_master(offer.id, &offer.sha256).await.unwrap();
+    world.library.restore_processing_master(offer.id, &offer.sha256).await.unwrap();
+    watch.shutdown().await;
+}
+
+/// wre19.5 round 2: replacing the named original with different bytes does not
+/// leave the offer on bytes it never had; the copy still holds them.
+#[tokio::test]
+async fn replacing_the_named_original_of_a_copy_moves_the_offer_to_the_copy() {
+    let world = World::new().await;
+    let source = world.processing().join("WBPP/master/masterDark_300s.fit");
+    stack(&source, &MASTER_DARK);
+    let watch = world.watch();
+    world.settled(&watch).await;
+    let copy = world.processing().join("WBPP/master-2/masterDark_300s.fit");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::copy(&source, &copy).unwrap();
+    world.settled(&watch).await;
+    let [offer] = <[_; 1]>::try_from(world.offers().await).unwrap();
+
+    stack(&source, &[("IMAGETYP", "'Dark'"), ("STACKCNT", "35")]);
+    world.settled(&watch).await;
+    world.settled(&watch).await;
+    let offers = world.offers().await;
+    let named = offers.iter().find(|candidate| candidate.id == offer.id).unwrap();
+    assert_eq!(named.path, native("WBPP/master-2/masterDark_300s.fit"));
+    world.library.dismiss_processing_master(offer.id, &offer.sha256).await.unwrap();
+    world.library.restore_processing_master(offer.id, &offer.sha256).await.unwrap();
+    watch.shutdown().await;
+}
+
 /// wre19.5 review: a master moved (the old file gone) takes its offer along,
 /// and Restore then reads the new path.
 #[tokio::test]
