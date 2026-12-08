@@ -775,4 +775,20 @@ mod tests {
         let elsewhere = |_: &Known| vec![program.clone(), PathBuf::from("relative/siril")];
         assert_eq!(detect_in(&[siril], &elsewhere).len(), 1);
     }
+
+    /// Registry and bundle searches run only when the standard places miss.
+    #[cfg(unix)]
+    #[test]
+    fn a_working_standard_place_skips_the_system_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = script(dir.path(), "siril", 0o755);
+        let siril = app("Siril", "siril", &[program.to_str().unwrap()]);
+        let asked = std::cell::Cell::new(0);
+        let found = detect_in(&[siril], &|_| {
+            asked.set(asked.get() + 1);
+            Vec::new()
+        });
+        assert_eq!(found.len(), 1);
+        assert_eq!(asked.get(), 0, "the system was searched although the fixed path works");
+    }
 }

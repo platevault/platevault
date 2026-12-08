@@ -538,7 +538,7 @@ async fn apply_waits_until_a_pending_open_has_started_its_process() {
 
     release_tx.send(()).unwrap();
     open.await.unwrap().unwrap();
-    let _ = apply.await.unwrap();
+    apply.await.unwrap().unwrap();
 }
 
 /// An entry the catalog can't read as a path inside the View is refused, not
@@ -652,4 +652,114 @@ async fn an_executable_only_another_user_may_run_is_not_ready() {
         world.library.profile_check(profile.id).await.unwrap().executable,
         ExecutableStatus::NotExecutable
     );
+}
+
+/// The application is handed the whole `View/`: a hard link to an original
+/// looks like an ordinary file but writes through to it. A write-prone
+/// application is refused it; an independent copy is an ordinary extra file.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_write_prone_application_is_not_handed_a_hard_link_to_an_original() {
+    let bin = tempfile::tempdir().unwrap();
+    let launcher = Recorder::default();
+    let (world, profile) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
+    lose_read_only_evidence(&world, &profile).await;
+    fs::copy(original(&world), world.view().join("independent.fits")).unwrap();
+    world.library.open_view(world.project, &launcher).await.unwrap();
+    assert_eq!(launcher.count(), 1, "an independent copy is an ordinary extra file");
+
+    let hard = world.view().join("hard.fits");
+    fs::hard_link(original(&world), &hard).unwrap();
+    let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
+
+    assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
+    assert_eq!(launcher.count(), 1, "nothing launched with the hard link");
+}
+
+/// A `View` that is a link to the installed folder is not the installed
+/// folder, whatever the application's evidence.
+#[cfg(unix)]
+#[tokio::test]
+async fn open_refuses_a_view_that_is_a_link_to_the_installed_folder() {
+    let bin = tempfile::tempdir().unwrap();
+    let launcher = Recorder::default();
+    let (world, profile) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
+    lose_read_only_evidence(&world, &profile).await;
+    let aside = world.folder().join("View aside");
+    fs::rename(world.view(), &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, world.view()).unwrap();
+
+    let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
+
+    assert_eq!(launcher.count(), 0, "{refused:?}");
+}
+
+/// The input proof qualifies the launch it was observed on: changing the
+/// launch while only other evidence changes keeps no Input proof, and an
+/// unrelated proof edit or a reordered list on the same launch keeps it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_changed_launch_with_other_evidence_edits_does_not_renew_the_input_proof() {
+    let bin = tempfile::tempdir().unwrap();
+    let program = executable(bin.path());
+    let (world, profile) = opened(ViewMode::Symlinks, Some(&program)).await;
+    let catalog = world.catalog();
+    let layout = CapabilityProof { capability: Capability::Layout, evidence: "loads View/".into() };
+    let input = read_only().proofs[0].clone();
+    let with = |proofs: Vec<CapabilityProof>, args: &[&str]| ProfileInput {
+        args: args.iter().map(|a| (*a).to_owned()).collect(),
+        capability_evidence: CapabilityEvidence { input_behavior: InputBehavior::ReadOnly, proofs },
+        ..profile_input("Siril", Some(&program))
+    };
+
+    let same_launch = catalog
+        .update_profile(
+            profile.id,
+            profile.revision,
+            &with(vec![layout.clone(), input.clone()], &["--dir", "{view}", "two words"]),
+        )
+        .await
+        .unwrap();
+    assert!(same_launch.capability_evidence.inputs_read_only(), "same launch keeps its proof");
+
+    let moved = catalog
+        .update_profile(
+            same_launch.id,
+            same_launch.revision,
+            &with(
+                vec![
+                    input,
+                    layout,
+                    CapabilityProof {
+                        capability: Capability::Configuration,
+                        evidence: "set".into(),
+                    },
+                ],
+                &["--other", "{view}"],
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(!moved.capability_evidence.inputs_read_only(), "{moved:?}");
+    assert!(
+        moved.capability_evidence.proofs.iter().any(|p| p.capability == Capability::Layout),
+        "other evidence the user gave stays"
+    );
+}
+
+/// Reveal needs positive evidence of the installed folder: with no journal
+/// record of what Apply installed, the View is unavailable.
+#[cfg(unix)]
+#[tokio::test]
+async fn reveal_is_unavailable_without_the_installed_folder_identity() {
+    let bin = tempfile::tempdir().unwrap();
+    let (world, _) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
+    world.library.view_folder(world.project).await.unwrap();
+    world
+        .sql("DELETE FROM apply_operations WHERE project_id = ?1", &[&world.project.to_string()])
+        .await;
+
+    let refused = world.library.view_folder(world.project).await.unwrap_err();
+
+    assert_eq!(refused.code(), LibraryErrorCode::NotFound, "{refused:?}");
 }
