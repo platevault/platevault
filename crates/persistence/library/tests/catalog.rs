@@ -18,12 +18,13 @@ use persistence_library::{
     SuggestedAssociation, SCHEMA_VERSION,
 };
 use platevault_model::{
-    ApplicableQuality, Asset, AssetReference, Association, AssociationKind, AssociationState,
-    Availability, CorrectionInput, EvidenceItem, ExpectedSession, FileIdentity, GroupingResult,
-    ImageFormat, LibraryError, Location, LocationLifecycle, LocationRole, NativePath,
-    ObservationFingerprint, PathSensitivity, Provenance, Quality, ReferenceKind, RemapBlockReason,
-    RemapReview, RetryAction, Revision, ScanBatch, ScanFile, ScanIssue, ScanObservation,
-    ScanOperation, ScanProgress, ScanState, Session, VolumeIdentity, VolumeKind,
+    ActivityOperation, ApplicableQuality, Asset, AssetReference, Association, AssociationKind,
+    AssociationState, Availability, CorrectionInput, EvidenceItem, ExpectedSession, FileIdentity,
+    GroupingResult, ImageFormat, LibraryError, Location, LocationLifecycle, LocationRole,
+    NativePath, ObservationFingerprint, OperationStatus, PathSensitivity, Provenance, Quality,
+    ReferenceKind, RemapBlockReason, RemapReview, RetryAction, Revision, ScanBatch, ScanFile,
+    ScanIssue, ScanObservation, ScanOperation, ScanProgress, ScanState, Session, VolumeIdentity,
+    VolumeKind,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{Column, Connection, Row};
@@ -3216,4 +3217,164 @@ async fn a_trashed_asset_reads_trashed_in_an_offline_or_retired_location() {
     assert_eq!(catalog.asset(siblings[0]).await.unwrap().availability, Availability::Offline);
     assert_eq!(catalog.asset(siblings[1]).await.unwrap().availability, Availability::Retired);
     catalog.close().await.unwrap();
+}
+
+// The scan outcome matrix through the catalog's real settle paths: what each
+// path records, and the Activity row it reads as (astro-plan-4l7du).
+
+fn denied_folder() -> ScanIssue {
+    ScanIssue {
+        relative_path: NativePath::from_path(Path::new("night1")),
+        reason: "access denied".into(),
+        availability: Availability::Unreadable,
+    }
+}
+
+async fn activity_row(catalog: &Catalog, operation: &ScanOperation) -> ActivityOperation {
+    let rows = catalog.activity_operations(Some(operation.location_id), 0, 50).await.unwrap();
+    rows.into_iter().find(|row| row.id == operation.id).unwrap()
+}
+
+// A running scan that has recorded one unreadable folder.
+async fn running_with_a_failure(catalog: &Catalog, location: &Location) -> ScanOperation {
+    let operation = catalog.begin_scan(location.id, None).await.unwrap();
+    let root = DiskProbe.root_identity(location).unwrap();
+    let batch = ScanBatch { issues: vec![denied_folder()], ..ScanBatch::default() };
+    catalog.apply_scan_batch(operation.id, &root, &batch, group).await.unwrap()
+}
+
+fn item_reasons(row: &ActivityOperation) -> Vec<(NativePath, Uuid, Option<String>)> {
+    row.item_outcomes
+        .iter()
+        .map(|item| (item.path.clone(), item.location_id, item.reason.clone()))
+        .collect()
+}
+
+fn one_denied(location: &Location) -> Vec<(NativePath, Uuid, Option<String>)> {
+    vec![(denied_folder().relative_path, location.id, Some("access denied".into()))]
+}
+
+async fn matrix_fixture() -> (Fixture, Catalog, Location) {
+    let fx = Fixture::new();
+    fx.write("night1/Ha_001.fits", b"a");
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    (fx, catalog, location)
+}
+
+#[tokio::test]
+async fn activity_completed_scan_reads_succeeded_with_no_items() {
+    let (fx, catalog, location) = matrix_fixture().await;
+    let done = scan(&catalog, &fx, &location, &["night1/Ha_001.fits"]).await;
+    let row = activity_row(&catalog, &done).await;
+    assert_eq!(row.status, OperationStatus::Succeeded);
+    assert_eq!((row.item_outcomes.len(), row.reasons.len()), (0, 0));
+    assert_eq!(row.progress, Some(done.progress.clone()));
+}
+
+#[tokio::test]
+async fn activity_partial_scan_reads_partial_with_its_failure() {
+    let (fx, catalog, location) = matrix_fixture().await;
+    let partial =
+        scan_with(&catalog, &fx, &location, &[], vec![denied_folder()], ScanState::Partial).await;
+    let row = activity_row(&catalog, &partial).await;
+    assert_eq!(row.status, OperationStatus::Partial);
+    assert_eq!(item_reasons(&row), one_denied(&location));
+    assert_eq!(row.reasons.len(), 0);
+}
+
+#[tokio::test]
+async fn activity_walker_cancel_after_a_failure_keeps_the_failure() {
+    let (fx, catalog, location) = matrix_fixture().await;
+    let canceled =
+        scan_with(&catalog, &fx, &location, &[], vec![denied_folder()], ScanState::Canceled).await;
+    assert_eq!(canceled.state, ScanState::Canceled);
+    let row = activity_row(&catalog, &canceled).await;
+    assert_eq!(row.status, OperationStatus::Canceled);
+    assert_eq!(item_reasons(&row), one_denied(&location));
+    assert_eq!(row.reasons.len(), 0);
+}
+
+#[tokio::test]
+async fn activity_abort_cancel_records_a_reason_and_keeps_earlier_failures() {
+    let (_fx, catalog, location) = matrix_fixture().await;
+    let bare = catalog.begin_scan(location.id, None).await.unwrap();
+    let bare = catalog.abort_scan(bare.id, ScanState::Canceled, "canceled by user").await.unwrap();
+    let row = activity_row(&catalog, &bare).await;
+    assert_eq!(row.status, OperationStatus::Canceled);
+    assert_eq!(row.item_outcomes.len(), 0);
+    assert_eq!(row.reasons, vec!["canceled by user".to_string()]);
+
+    let running = running_with_a_failure(&catalog, &location).await;
+    let canceled =
+        catalog.abort_scan(running.id, ScanState::Canceled, "canceled by user").await.unwrap();
+    let row = activity_row(&catalog, &canceled).await;
+    assert_eq!(item_reasons(&row), one_denied(&location));
+    assert_eq!(row.reasons, vec!["canceled by user".to_string()]);
+}
+
+#[tokio::test]
+async fn activity_abort_failure_invents_no_item() {
+    let (_fx, catalog, location) = matrix_fixture().await;
+    let operation = catalog.begin_scan(location.id, None).await.unwrap();
+    let failed = catalog.abort_scan(operation.id, ScanState::Failed, "volume gone").await.unwrap();
+    let row = activity_row(&catalog, &failed).await;
+    assert_eq!(row.status, OperationStatus::Failed);
+    assert_eq!(row.item_outcomes.len(), 0, "the reason is not a failed item");
+    assert_eq!(row.reasons, vec!["volume gone".to_string()]);
+
+    let running = running_with_a_failure(&catalog, &location).await;
+    let failed = catalog.abort_scan(running.id, ScanState::Failed, "volume gone").await.unwrap();
+    let row = activity_row(&catalog, &failed).await;
+    assert_eq!(item_reasons(&row), one_denied(&location));
+    assert_eq!(row.reasons, vec!["volume gone".to_string()]);
+}
+
+#[tokio::test]
+async fn activity_lost_root_is_a_reason_not_an_item() {
+    let (fx, catalog, location) = matrix_fixture().await;
+    let lost = ScanIssue {
+        relative_path: root_scope(),
+        reason: "location root became unavailable during the scan".into(),
+        availability: Availability::Offline,
+    };
+    let failed =
+        scan_with(&catalog, &fx, &location, &[], vec![denied_folder(), lost], ScanState::Failed)
+            .await;
+    let row = activity_row(&catalog, &failed).await;
+    assert_eq!(row.status, OperationStatus::Failed);
+    assert_eq!(item_reasons(&row), one_denied(&location));
+    assert_eq!(row.reasons, vec!["location root became unavailable during the scan".to_string()]);
+}
+
+#[tokio::test]
+async fn activity_recovered_scan_reads_interrupted_and_keeps_its_failure() {
+    let (fx, catalog, location) = matrix_fixture().await;
+    let clean = catalog.begin_scan(location.id, None).await.unwrap();
+    catalog.close().await.unwrap();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let row = activity_row(&catalog, &clean).await;
+    assert_eq!(catalog.scan_status(clean.id).await.unwrap().state, ScanState::Partial);
+    assert_eq!(row.status, OperationStatus::Interrupted);
+    assert_eq!(row.item_outcomes.len(), 0);
+    assert_eq!(row.reasons.len(), 1);
+
+    let running = running_with_a_failure(&catalog, &location).await;
+    catalog.close().await.unwrap();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let row = activity_row(&catalog, &running).await;
+    assert_eq!(row.status, OperationStatus::Interrupted);
+    assert_eq!(item_reasons(&row), one_denied(&location));
+    assert_eq!(row.reasons.len(), 1);
+    catalog.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn activity_running_scan_reads_running_with_its_failure() {
+    let (_fx, catalog, location) = matrix_fixture().await;
+    let running = running_with_a_failure(&catalog, &location).await;
+    let row = activity_row(&catalog, &running).await;
+    assert_eq!(row.status, OperationStatus::Running);
+    assert_eq!(row.settled_at, None);
+    assert_eq!(item_reasons(&row), one_denied(&location));
 }
