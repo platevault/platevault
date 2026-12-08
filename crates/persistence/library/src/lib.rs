@@ -1068,7 +1068,7 @@ impl Catalog {
     /// `NotFound` for an unknown operation.
     pub async fn scan_status(&self, operation_id: Uuid) -> Result<ScanOperation> {
         let mut conn = self.reader().await?;
-        load_operation(&mut conn, operation_id).await
+        read_operation(&mut conn, operation_id, || async {}).await
     }
 
     /// Durable scans in Activity's common vocabulary, newest first: item failures
@@ -1097,11 +1097,7 @@ impl Catalog {
         limit: u32,
     ) -> Result<Vec<ScanOperation>> {
         let mut conn = self.reader().await?;
-        let mut operations = Vec::new();
-        for id in operation_ids(&mut conn, location_id, offset, limit).await? {
-            operations.push(load_operation(&mut conn, id).await?);
-        }
-        Ok(operations)
+        read_operations(&mut conn, location_id, offset, limit, || async {}).await
     }
 
     /// Hash reviewed frames of a batch off the writer lock, bound to their observation,
@@ -4489,6 +4485,43 @@ async fn load_operation_issues(
         started_at: row.started_at,
         finished_at: row.finished_at,
     })
+}
+
+// One scan, its state and issues read apart. `between` runs after the row is
+// read; production passes a no-op.
+async fn read_operation<F, Fut>(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    between: F,
+) -> Result<ScanOperation>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let row = load_operation_row(conn, id).await?;
+    between().await;
+    load_operation_issues(conn, row).await
+}
+
+// One page of scans, newest first, read apart (see `read_operation`).
+async fn read_operations<F, Fut>(
+    conn: &mut SqliteConnection,
+    location_id: Option<Uuid>,
+    offset: u32,
+    limit: u32,
+    mut between: F,
+) -> Result<Vec<ScanOperation>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut operations = Vec::new();
+    for id in operation_ids(conn, location_id, offset, limit).await? {
+        let row = load_operation_row(conn, id).await?;
+        between().await;
+        operations.push(load_operation_issues(conn, row).await?);
+    }
+    Ok(operations)
 }
 
 // One read transaction for the whole Activity page: a scan's state, issues and
@@ -8022,6 +8055,48 @@ mod tests {
         drop(conn);
         let after = catalog.activity_operations(Some(location.id), 0, 10).await.unwrap();
         assert_eq!(after[0].reasons, vec!["volume gone".to_string()]);
+        catalog.close().await.unwrap();
+    }
+
+    /// A scan's state and issues must come from one snapshot: an abort that
+    /// commits between the two reads must not show a Running scan with its note.
+    #[tokio::test]
+    async fn scan_history_and_status_read_one_snapshot_across_a_concurrent_abort() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let location = catalog
+            .register_location(&LocationRegistration {
+                name: "root".into(),
+                path: NativePath::from_path(&root),
+                role: LocationRole::Captures,
+                identity: FileIdentity { volume: plan_volume("vol-skew-list"), file_id: None },
+                volume_kind: VolumeKind::Local,
+            })
+            .await
+            .unwrap();
+        let operation = catalog.begin_scan(location.id, None).await.unwrap();
+        let mut conn = catalog.reader().await.unwrap();
+        let listed = read_operations(&mut conn, Some(location.id), 0, 10, || async {
+            catalog.abort_scan(operation.id, ScanState::Failed, "volume gone").await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(listed[0].state, ScanState::Running);
+        assert!(listed[0].issues.is_empty(), "running scan carries a later note: {:?}", listed[0]);
+        drop(conn);
+
+        let second = catalog.begin_scan(location.id, None).await.unwrap();
+        let mut conn = catalog.reader().await.unwrap();
+        let status = read_operation(&mut conn, second.id, || async {
+            catalog.abort_scan(second.id, ScanState::Failed, "volume gone").await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(status.state, ScanState::Running);
+        assert!(status.issues.is_empty(), "running scan carries a later note: {status:?}");
+        drop(conn);
         catalog.close().await.unwrap();
     }
 
