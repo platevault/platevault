@@ -109,6 +109,16 @@ pub trait RevealOpener {
     /// Returns the OS failure message.
     fn reveal_item(&self, path: &Path) -> Result<(), String>;
 
+    /// Show the symlink `path` itself, selected, in the OS file manager.
+    ///
+    /// [`Self::reveal_item`] may resolve the link first (tauri-plugin-opener
+    /// canonicalizes), which shows the target; a Project View is made of such
+    /// links and the user must see the path they know.
+    ///
+    /// # Errors
+    /// Returns the OS failure message.
+    fn reveal_link(&self, path: &Path) -> Result<(), String>;
+
     /// Open `directory` in the file manager without selecting anything: the
     /// Linux fallback when [`Self::reveal_item`] fails.
     ///
@@ -145,7 +155,9 @@ pub fn reveal_path(
             false,
         ));
     }
-    let Err(reveal_error) = opener.reveal_item(path) else {
+    let is_link = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+    let revealed = if is_link { opener.reveal_link(path) } else { opener.reveal_item(path) };
+    let Err(reveal_error) = revealed else {
         return Ok(RevealSelection::Target);
     };
     if cfg!(target_os = "linux") {
@@ -280,6 +292,7 @@ mod tests {
         reveal_fails: bool,
         open_fails: bool,
         revealed: std::cell::RefCell<Vec<std::path::PathBuf>>,
+        linked: std::cell::RefCell<Vec<std::path::PathBuf>>,
         opened: std::cell::RefCell<Vec<std::path::PathBuf>>,
     }
 
@@ -301,6 +314,11 @@ mod tests {
     impl RevealOpener for FakeOpener {
         fn reveal_item(&self, path: &Path) -> Result<(), String> {
             self.revealed.borrow_mut().push(path.to_path_buf());
+            outcome(self.reveal_fails)
+        }
+
+        fn reveal_link(&self, path: &Path) -> Result<(), String> {
+            self.linked.borrow_mut().push(path.to_path_buf());
             outcome(self.reveal_fails)
         }
 
@@ -363,6 +381,24 @@ mod tests {
         assert_eq!(reveal_path(&opener, scratch.path()).unwrap(), RevealSelection::Target);
         assert_eq!(*opener.revealed.borrow(), vec![scratch.path().to_path_buf()]);
         assert_eq!(*opener.opened.borrow(), Vec::<std::path::PathBuf>::new());
+    }
+
+    /// A symlink is revealed as itself: the opener gets the link path, never
+    /// its target, and never through the resolving `reveal_item`.
+    #[cfg(unix)]
+    #[test]
+    fn reveal_keeps_a_symlink_path_unresolved() {
+        let scratch = tempfile::tempdir().unwrap();
+        let target = scratch.path().join("target.fit");
+        std::fs::write(&target, b"frame").unwrap();
+        let link = scratch.path().join("view").join("link.fit");
+        std::fs::create_dir(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let opener = FakeOpener::default();
+
+        assert_eq!(reveal_path(&opener, &link).unwrap(), RevealSelection::Target);
+        assert_eq!(*opener.linked.borrow(), vec![link]);
+        assert!(opener.revealed.borrow().is_empty(), "the resolving reveal is not used");
     }
 
     #[test]

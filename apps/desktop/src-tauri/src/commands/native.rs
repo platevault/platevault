@@ -145,6 +145,37 @@ impl native::RevealOpener for TauriRevealOpener {
         self.0.opener().reveal_item_in_dir(path).map_err(|error| error.to_string())
     }
 
+    /// tauri-plugin-opener canonicalizes before it reveals, which would show a
+    /// link's target. Per platform: macOS `open -R` and Windows `explorer
+    /// /select,` select the link entry itself; Linux asks the file manager over
+    /// D-Bus (`FileManager1.ShowItems`) with the unresolved `file://` URI.
+    fn reveal_link(&self, path: &Path) -> Result<(), String> {
+        let mut command = if cfg!(target_os = "macos") {
+            let mut c = std::process::Command::new("open");
+            c.arg("-R").arg(path);
+            c
+        } else if cfg!(windows) {
+            let mut c = std::process::Command::new("explorer.exe");
+            let mut arg = std::ffi::OsString::from("/select,");
+            arg.push(path);
+            c.arg(arg);
+            c
+        } else {
+            let mut c = std::process::Command::new("dbus-send");
+            c.args([
+                "--session",
+                "--dest=org.freedesktop.FileManager1",
+                "--type=method_call",
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1.ShowItems",
+            ])
+            .arg(format!("array:string:file://{}", path.display()))
+            .arg("string:");
+            c
+        };
+        command.spawn().map(drop).map_err(|error| error.to_string())
+    }
+
     fn open_directory(&self, directory: &Path) -> Result<(), String> {
         std::process::Command::new("xdg-open")
             .arg(directory)

@@ -202,6 +202,10 @@ mod tests {
             }
         }
 
+        fn reveal_link(&self, path: &Path) -> Result<(), String> {
+            self.reveal_item(path)
+        }
+
         fn open_directory(&self, directory: &Path) -> Result<(), String> {
             self.reveal_item(directory)
         }
