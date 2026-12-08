@@ -145,14 +145,24 @@ impl Library {
             }
         }
         if drafts.is_empty() {
-            return Ok(LibraryCleanupReport { moved: Vec::new(), refused: Vec::new() });
+            return Ok(LibraryCleanupReport {
+                moved: Vec::new(),
+                refused: Vec::new(),
+                partial: Vec::new(),
+                uncertain: Vec::new(),
+            });
         }
         let storage = self.catalog().begin_library_cleanup(&drafts).await?;
         self.catalog().start_storage_operation(storage).await?;
         self.refuse_partial_frames(storage, &frames, &trash).await?;
         let operation = self.run_storage_operation(storage, trash).await?;
         let mut trashed = Vec::new();
-        let mut report = LibraryCleanupReport { moved: Vec::new(), refused: Vec::new() };
+        let mut report = LibraryCleanupReport {
+            moved: Vec::new(),
+            refused: Vec::new(),
+            partial: Vec::new(),
+            uncertain: Vec::new(),
+        };
         for (step, asset) in operation.items.iter().zip(&assets) {
             match (step.outcome, &step.reason) {
                 (Some(ItemOutcome::Trashed), _) => {

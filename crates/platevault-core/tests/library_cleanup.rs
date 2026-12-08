@@ -20,7 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use apply_support::{catalogued, world, World, HA, HA_GAIN_0};
+use apply_support::{catalogued, world, World, DARKS, HA, HA_GAIN_0};
 use cleanup_support::ScopedTrash;
 use overview_support::{append, register};
 use platevault_core::custody::trash::OsTrash;
@@ -362,4 +362,291 @@ async fn confirming_an_unusable_frame_trashes_it_and_records_it() {
     let again = world.library.library_cleanup_review(trash.dyn_trash()).await.unwrap();
     assert_eq!(rejected(&again).items.len(), 0);
     assert_eq!(world.library.catalog().unsettled_storage_operations().await.unwrap().len(), 0);
+}
+
+// ── Review findings (PR #1981): ownership, consent, holds, offers, partials ──
+
+/// An OS Trash that runs `hook` before its `n`th move (from 0) and refuses
+/// the moves listed in `fail`.
+struct HookTrash {
+    inner: Arc<ScopedTrash>,
+    calls: std::sync::atomic::AtomicUsize,
+    hook_at: usize,
+    hook: Box<dyn Fn() + Send + Sync>,
+    fail: Vec<usize>,
+}
+
+impl OsTrash for HookTrash {
+    fn support(&self, entry: &Path, size_bytes: u64) -> TrashSupport {
+        self.inner.support(entry, size_bytes)
+    }
+
+    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+        let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n == self.hook_at {
+            (self.hook)();
+        }
+        if self.fail.contains(&n) {
+            return Err("the OS Trash refused the move".into());
+        }
+        self.inner.move_to_trash(entry)
+    }
+}
+
+fn hook_trash(
+    root: &Path,
+    hook_at: usize,
+    hook: Box<dyn Fn() + Send + Sync>,
+    fail: Vec<usize>,
+) -> Arc<dyn OsTrash> {
+    Arc::new(HookTrash {
+        inner: bin(root),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        hook_at,
+        hook,
+        fail,
+    })
+}
+
+/// `count` byte-identical copies of `path` in new Captures locations
+/// `Captures-2`..., scanned and given the digest a scan of a held session
+/// would record.
+async fn extra_copies(world: &World, path: &str, count: usize) -> Vec<Asset> {
+    let digest = support::digest(&world.light(path));
+    let mut copies = Vec::new();
+    for n in 0..count {
+        let root = world.temp.path().join(format!("Astro-T7/Captures-{}", n + 2));
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::copy(world.light(path), &file).unwrap();
+        let location = register(&world.library, &root, &format!("Captures {}", n + 2)).await;
+        scan_support::scan_to_end(&world.library, location.id).await;
+        let copy = world.library.catalog().location_assets(location.id).await.unwrap().remove(0);
+        world
+            .sql(
+                "UPDATE assets SET fingerprint = json_set(fingerprint, '$.contentSha256', ?2) \
+                 WHERE id = ?1",
+                &[&copy.id.to_string(), &digest],
+            )
+            .await;
+        copies.push(copy);
+    }
+    copies
+}
+
+/// Finding 1: recovery runs only the journals a library clean-up owns. A
+/// Trash journal an Import recorded but had not attached yet is left alone.
+#[tokio::test]
+async fn recovery_leaves_a_trash_journal_it_does_not_own_alone() {
+    let world = copies().await;
+    let trash = bin(world.temp.path());
+    let source = world.library.review_storage_entry(NativePath::from_path(&world.paths[1])).await;
+    let draft =
+        StorageItemDraft { source: source.unwrap(), relied_on: Vec::new(), destination: None };
+    let unattached = world
+        .library
+        .catalog()
+        .record_storage_operation(StorageOperationKind::Trash, &[draft])
+        .await
+        .unwrap();
+
+    let resumed = world.library.recover_library_cleanups(trash.dyn_trash()).await.unwrap();
+
+    assert_eq!(resumed, 0, "recovery claimed a journal it does not own");
+    assert!(world.paths[1].exists(), "someone else's Trash item moved");
+    assert!(trash.moved().is_empty());
+    let after = world.library.catalog().storage_operation(unattached.id).await.unwrap();
+    assert_eq!(after.state, StorageOperationState::Reviewed, "{after:#?}");
+}
+
+/// Finding 2: the consent digest covers the evidence each move relies on,
+/// not only the rows shown. Evidence that changed under unchanged rows is a
+/// Conflict, and nothing moves.
+#[tokio::test]
+async fn changed_evidence_under_unchanged_rows_is_a_conflict() {
+    let world = copies().await;
+    let trash = bin(world.temp.path());
+    let review = world.library.library_cleanup_review(trash.dyn_trash()).await.unwrap();
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(fs::canonicalize(world.temp.path()).unwrap().join("library.sqlite")),
+    )
+    .await
+    .unwrap();
+    use sqlx::Connection as _;
+    // A rescan refreshed the recorded identity of the kept copy; every row
+    // shown (ids, paths, sizes, kept paths) stays the same.
+    sqlx::query(
+        "UPDATE assets SET fingerprint = json_set(fingerprint, '$.identity.fileId', 'refreshed') \
+         WHERE id = ?1",
+    )
+    .bind(world.assets[0].to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let again = world.library.library_cleanup_review(trash.dyn_trash()).await.unwrap();
+    assert_eq!(again.groups, review.groups, "the shown rows changed: {again:#?}");
+
+    let error = world
+        .library
+        .library_cleanup(
+            &request(&review, vec![pick(TrashGroup::DuplicateCopies, world.assets[1])]),
+            trash.dyn_trash(),
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.code().as_str(), "conflict", "{error}");
+    assert!(trash.moved().is_empty());
+    assert!(world.paths[1].exists());
+}
+
+/// Finding 4: the two offers are planned apart. An Unusable light's extra
+/// byte-identical copy is still a duplicate naming its kept copy, and a
+/// frame and its own extra copy cannot both be ticked.
+#[tokio::test]
+async fn an_unusable_frame_keeps_its_duplicate_offer_and_overlap_is_refused() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let gain0 = world.session_of(&world.captures, HA_GAIN_0).await;
+    let extra = extra_copies(&world, HA_GAIN_0, 1).await.remove(0);
+    world.mark(&gain0, Quality::Unusable).await;
+    let trash = bin(world.temp.path());
+
+    let review = world.library.library_cleanup_review(trash.dyn_trash()).await.unwrap();
+
+    let duplicate = duplicates(&review)
+        .items
+        .iter()
+        .find(|item| item.id == Some(extra.id))
+        .unwrap_or_else(|| panic!("the extra copy is not a duplicate: {review:#?}"));
+    assert_eq!(duplicate.kept, Some(NativePath::from_path(&world.light(HA_GAIN_0))));
+    let frame = rejected(&review).items.first().and_then(|item| item.id);
+    let frame = frame.unwrap_or_else(|| panic!("no Unusable frame: {review:#?}"));
+
+    let error = world
+        .library
+        .library_cleanup(
+            &request(
+                &review,
+                vec![
+                    pick(TrashGroup::RejectedFrames, frame),
+                    pick(TrashGroup::DuplicateCopies, extra.id),
+                ],
+            ),
+            trash.dyn_trash(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code().as_str(), "invalid_input", "{error}");
+    assert!(trash.moved().is_empty());
+}
+
+/// Finding 4, STO-FR-18: an Unusable calibration frame a session pins is
+/// reported refused in the Unusable offer, never moved.
+#[tokio::test]
+async fn a_pinned_unusable_calibration_frame_is_refused() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let darks = world.session_of(&world.calibration, DARKS[0]).await;
+    let light = world.session_of(&world.captures, HA[0]).await;
+    world.pin(light.id, "dark", &world.raw_set(DARKS[0], "2026-10-12").await).await;
+    world.mark(&darks, Quality::Unusable).await;
+    let trash = bin(world.temp.path());
+
+    let review = world.library.library_cleanup_review(trash.dyn_trash()).await.unwrap();
+
+    let offer = rejected(&review);
+    let dark = NativePath::from_path(&world.calibration_file(DARKS[0]));
+    assert!(
+        offer.items.iter().all(|item| !item.files.contains(&dark)),
+        "a pinned dark is offered: {offer:#?}"
+    );
+    let refusal = offer
+        .refused
+        .iter()
+        .find(|refusal| refusal.path == dark)
+        .unwrap_or_else(|| panic!("the pinned dark is not reported refused: {offer:#?}"));
+    assert_eq!(refusal.reason.code, ReasonCode::Protected, "{refusal:?}");
+}
+
+/// Finding 5: a frame's second copy failing to move after its first moved is
+/// reported as a partial frame, not as a refusal where nothing moved; the
+/// copy that moved is recorded Trashed.
+#[tokio::test]
+async fn a_second_move_failing_reports_a_partial_frame() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let gain0 = world.session_of(&world.captures, HA_GAIN_0).await;
+    let extra = extra_copies(&world, HA_GAIN_0, 1).await.remove(0);
+    world.mark(&gain0, Quality::Unusable).await;
+    let review = world.library.library_cleanup_review(bin(world.temp.path()).dyn_trash()).await;
+    let review = review.unwrap();
+    let frame = rejected(&review).items[0].id.unwrap();
+    let trash = hook_trash(world.temp.path(), usize::MAX, Box::new(|| {}), vec![1]);
+
+    let report = world
+        .library
+        .library_cleanup(&request(&review, vec![pick(TrashGroup::RejectedFrames, frame)]), trash)
+        .await
+        .unwrap();
+
+    assert_eq!(report.moved.len(), 1, "{report:#?}");
+    assert_eq!(report.partial, [frame], "the frame moved in part: {report:#?}");
+    let first = world.asset_at(&world.captures, HA_GAIN_0).await;
+    let moved_one = [first.id, extra.id];
+    let mut trashed = 0;
+    for id in moved_one {
+        let asset = world.library.catalog().asset(id).await.unwrap();
+        trashed += usize::from(asset.availability == Availability::Trashed);
+    }
+    assert_eq!(trashed, 1, "exactly the copy that moved is recorded Trashed");
+}
+
+/// Finding 3: a View that takes a hold on a selected copy after the offers
+/// were rebuilt for the confirmation keeps that copy in place.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)] // The fixture builds a Symlinks View, which only Unix supports here.
+async fn a_hold_taken_during_execution_keeps_the_next_copy() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    scan_support::scan_to_end(&world.library, world.captures.id).await;
+    let extras = extra_copies(&world, HA[0], 2).await;
+    world.sql("DROP TRIGGER view_manifest_entries_built_update", &[]).await;
+    let review = world.library.library_cleanup_review(bin(world.temp.path()).dyn_trash()).await;
+    let review = review.unwrap();
+    let offered: Vec<Uuid> = duplicates(&review).items.iter().filter_map(|item| item.id).collect();
+    assert!(extras.iter().all(|copy| offered.contains(&copy.id)), "{review:#?}");
+    let db = world.db.clone();
+    let second = extras[1].id.to_string();
+    let handle = tokio::runtime::Handle::current();
+    let hook = Box::new(move || {
+        let (db, second) = (db.clone(), second.clone());
+        handle.block_on(async move {
+            use sqlx::Connection as _;
+            let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+                &sqlx::sqlite::SqliteConnectOptions::new().filename(&db),
+            )
+            .await
+            .unwrap();
+            sqlx::query(
+                "UPDATE view_manifest_entries SET asset_id = ?1 WHERE asset_id IS NOT NULL",
+            )
+            .bind(second)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        });
+    });
+    let trash = hook_trash(world.temp.path(), 0, hook, Vec::new());
+    let picks = extras.iter().map(|copy| pick(TrashGroup::DuplicateCopies, copy.id)).collect();
+
+    let report = world.library.library_cleanup(&request(&review, picks), trash).await.unwrap();
+
+    assert_eq!(report.moved.len(), 1, "{report:#?}");
+    let kept = report
+        .refused
+        .iter()
+        .find(|refusal| refusal.id == Some(extras[1].id))
+        .unwrap_or_else(|| panic!("the newly held copy is not refused: {report:#?}"));
+    assert_eq!(kept.reason.code, ReasonCode::Protected, "{kept:?}");
+    let held = world.library.catalog().asset(extras[1].id).await.unwrap();
+    assert_ne!(held.availability, Availability::Trashed);
 }
