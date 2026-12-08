@@ -72,6 +72,11 @@ fn profile_input(name: &str, program: Option<&Path>) -> ProfileInput {
     }
 }
 
+/// A full path (on every OS) where no program exists.
+fn missing_program() -> std::path::PathBuf {
+    std::env::temp_dir().join("platevault-no-such-dir").join("siril")
+}
+
 /// The world with a profile chosen for its Project and its View applied.
 async fn opened(mode: ViewMode, program: Option<&Path>) -> (World, Profile) {
     let world = world(mode).await;
@@ -170,7 +175,7 @@ async fn an_edited_copy_stops_open() {
 /// PREP-AC-10: a missing executable refuses Open, and Reveal View still works.
 #[tokio::test]
 async fn a_missing_executable_refuses_open_but_the_view_can_be_revealed() {
-    let (world, profile) = opened(ViewMode::Symlinks, Some(Path::new("/nowhere/siril"))).await;
+    let (world, profile) = opened(ViewMode::Symlinks, Some(&missing_program())).await;
     let launcher = Recorder::default();
 
     let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
@@ -226,7 +231,8 @@ async fn a_failed_launch_changes_nothing() {
 async fn a_duplicate_application_is_refused_under_its_field() {
     let world = world(ViewMode::Copies).await;
     let catalog = world.catalog();
-    let program = Path::new("/usr/bin/siril");
+    let program = missing_program();
+    let program = program.as_path();
     let first = catalog.create_profile(&profile_input("Siril", Some(program))).await.unwrap();
 
     let same_name = catalog.create_profile(&profile_input("siril", None)).await.unwrap_err();
@@ -353,7 +359,7 @@ async fn reveal_refuses_a_view_folder_no_apply_installed() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_relative_executable_is_refused_at_save_and_never_launched() {
-    let (world, profile) = opened(ViewMode::Copies, Some(Path::new("/nowhere/siril"))).await;
+    let (world, profile) = opened(ViewMode::Copies, Some(&missing_program())).await;
     let launcher = Recorder::default();
     let saved = world
         .catalog()
