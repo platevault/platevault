@@ -22,7 +22,7 @@ use contracts_core::inventory_frame::{InventoryReconcileRunRequest, ReconcileRea
 use persistence_core::Database;
 use persistence_targets::repositories::q_targets_ingest::insert_library_root_mirror;
 
-use crate::support::{env_size, print_result};
+use crate::support::{env_size, fill_pool, print_result};
 
 /// Frames per subdirectory. Reconcile walks the whole root once via
 /// `fs_pathsafe::real_files_under_reporting`, so the fan-out only affects `read_dir`
@@ -80,6 +80,9 @@ pub async fn run(counter: &Arc<AtomicU64>) {
         reason: ReconcileReason::OnDemand,
     };
 
+    // Fill the pool so no connect-time PRAGMA lands inside the counted window
+    // (astro-plan-c7enh, astro-plan-z0nry).
+    fill_pool(&db).await;
     counter.store(0, Ordering::Relaxed);
     let t0 = Instant::now();
     let resp = run_reconcile(db.pool(), &bus, &req).await.expect("run_reconcile");
