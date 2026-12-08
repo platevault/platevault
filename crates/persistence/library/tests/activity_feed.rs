@@ -325,3 +325,141 @@ async fn a_location_filter_lists_scans_only() {
     let rows = catalog.activity_operations(Some(Uuid::new_v4()), 0, 10).await.unwrap();
     assert_eq!(rows.len(), 0);
 }
+
+// Matrix for the paging, depth and outcome fixes: page order (fractional and
+// tied stamps, one source), depth (offset past 1,000 scans), counts (copy
+// verified/source kept vs. verification failed, import and transfer) and the
+// write contract (subject identity, retry shape).
+
+async fn pages_of_one(catalog: &Catalog, count: u32) -> Vec<Uuid> {
+    let mut ids = Vec::new();
+    for offset in 0..count {
+        let page = catalog.activity_operations(None, offset, 1).await.unwrap();
+        assert_eq!(page.len(), 1, "page {offset}");
+        ids.push(page[0].id);
+    }
+    ids
+}
+
+#[tokio::test]
+async fn one_row_pages_follow_instant_order_with_fractional_stamps() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx).await;
+    let whole = measurement_run(&mut conn, 1, "completed", 0, 0, "2026-12-01T10:00:05Z").await;
+    let half = measurement_run(&mut conn, 2, "completed", 0, 0, "2026-12-01T10:00:05.5Z").await;
+    assert_eq!(pages_of_one(&catalog, 2).await, vec![half, whole]);
+}
+
+#[tokio::test]
+async fn one_row_pages_over_tied_stamps_repeat_and_skip_nothing() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx).await;
+    let at = "2026-12-01T10:00:05Z";
+    let mut expected = Vec::new();
+    for sequence in 1..=4 {
+        expected.push(measurement_run(&mut conn, sequence, "completed", 0, 0, at).await);
+    }
+    let mut seen = pages_of_one(&catalog, 4).await;
+    let whole: Vec<Uuid> = feed(&catalog).await.iter().map(|row| row.id).collect();
+    assert_eq!(seen, whole, "pages of one read the same order as one page");
+    seen.sort();
+    expected.sort();
+    assert_eq!(seen, expected);
+}
+
+#[tokio::test]
+async fn history_past_one_thousand_scans_is_still_reachable() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx).await;
+    sqlx::query(
+        "INSERT INTO locations (id, name, path_key, role, identity, volume_filesystem, \
+         volume_stable_id, decision_revision, availability, volume_kind, created_at) \
+         VALUES ('11111111-1111-4111-8111-111111111111', 'l', x'2f', 'captures', '{}', 'f', 's', \
+         1, 'available', 'local', '2026-12-01T00:00:00Z')",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1001) \
+         INSERT INTO scan_operations (id, location_id, scope_key, state, root_identity, \
+         location_revision, progress, complete_scopes, incomplete_scopes, identity_verified, \
+         sequence, started_at, finished_at) \
+         SELECT printf('00000000-0000-4000-8000-%012d', i), \
+         '11111111-1111-4111-8111-111111111111', x'2f', 'completed', '{}', 1, \
+         '{\"discovered\":0,\"classified\":0,\"unreadable\":0,\"complete\":true}', '[]', '[]', 1, \
+         i, '2026-12-01T10:00:00Z', '2026-12-01T10:00:01Z' FROM n",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let last = catalog.activity_operations(None, 1000, 1).await.unwrap();
+    assert_eq!(last.len(), 1, "the oldest of 1,001 scans");
+    let by_location = catalog
+        .activity_operations(Some(Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap()), 1000, 1)
+        .await
+        .unwrap();
+    assert_eq!(by_location.len(), 1);
+}
+
+async fn set_reason(conn: &mut SqliteConnection, table: &str, key: &str, id: Uuid, code: &str) {
+    sqlx::query(&format!(
+        "UPDATE {table} SET reason = ?1 WHERE {key} = ?2 AND reason IS NULL \
+         AND {phase} IN ('source_kept')",
+        phase = if table == "import_items" { "phase" } else { "outcome" },
+    ))
+    .bind(format!(r#"{{"code":"{code}"}}"#))
+    .bind(id.to_string())
+    .execute(conn)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_verified_copy_with_the_source_kept_is_not_a_failure() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx).await;
+    let at = "2026-12-01T13:00:00Z";
+    let no_trash = import(&mut conn, "settled", &["source_kept"], at).await;
+    set_reason(&mut conn, "import_items", "op_id", no_trash, "trash_unsupported").await;
+    let unproven = import(&mut conn, "settled", &["source_kept"], at).await;
+    set_reason(&mut conn, "import_items", "op_id", unproven, "kept_copy_unproven").await;
+    let moved = transfer(&mut conn, "settled", &[Some("source_kept")], at).await;
+    set_reason(&mut conn, "storage_items", "op_id", moved, "trash_unsupported").await;
+    let rows = feed(&catalog).await;
+    assert_eq!(row(&rows, no_trash).status, OperationStatus::Succeeded);
+    assert_eq!(row(&rows, moved).status, OperationStatus::Succeeded);
+    assert_eq!(row(&rows, unproven).status, OperationStatus::Partial);
+}
+
+#[tokio::test]
+async fn a_record_without_a_subject_identity_or_with_a_broken_retry_is_refused() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let no_identity = ActivityRecordInput {
+        subject: ActivitySubject { kind: "project".into(), id: None, label: " ".into() },
+        ..failed_save()
+    };
+    let blank_command = ActivityRecordInput {
+        retry: Some(ActivityRetry { command: " ".into(), payload: "{}".into() }),
+        ..failed_save()
+    };
+    let bad_payload = ActivityRecordInput {
+        retry: Some(ActivityRetry { command: "project_save".into(), payload: "not json".into() }),
+        ..failed_save()
+    };
+    for bad in [no_identity, blank_command, bad_payload] {
+        assert!(catalog.record_activity(&bad).await.is_err(), "{bad:?}");
+    }
+    assert_eq!(feed(&catalog).await.len(), 0);
+    let id_only = ActivityRecordInput {
+        subject: ActivitySubject { kind: "project".into(), id: Some(Uuid::new_v4()), label: String::new() },
+        retry: None,
+        ..failed_save()
+    };
+    catalog.record_activity(&id_only).await.unwrap();
+}
