@@ -105,14 +105,11 @@ impl Library {
     }
 
     async fn location_availability(&self) -> Result<Vec<LocationAvailability>, LibraryError> {
-        let catalog = self.catalog();
-        let locations = catalog.list_locations().await?;
-        let mut states = Vec::with_capacity(locations.len());
-        for location in locations {
-            let failure = catalog.location_failure(location.id).await?;
-            states.push(LocationAvailability { location, failure });
-        }
-        Ok(states)
+        let states = self.catalog().list_locations_with_failures().await?;
+        Ok(states
+            .into_iter()
+            .map(|(location, failure)| LocationAvailability { location, failure })
+            .collect())
     }
 
     async fn transfer_views(&self) -> Result<Vec<TransferView>, LibraryError> {

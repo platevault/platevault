@@ -30,8 +30,9 @@ use crate::{
     Revision, ScanOperation, ScanOptions, ScanState, StorageSettings, TargetCandidate,
 };
 use persistence_library::{
-    Catalog, CorrectionOutcome, CorrectionPreview, LocationReferences, LocationRegistration,
-    SessionDetail, SessionQuery, SourceProbe, SuggestedAssociation, TrashedAsset, TrashedFrame,
+    Catalog, CorrectionOutcome, CorrectionPreview, LocationFailure, LocationReferences,
+    LocationRegistration, SessionDetail, SessionQuery, SourceProbe, SuggestedAssociation,
+    TrashedAsset, TrashedFrame,
 };
 
 /// What [`AssetReferences::references_to`] returns.
@@ -355,19 +356,30 @@ impl Library {
     /// Catalog read failures, recorded workflow settings that are not valid
     /// among them.
     pub async fn list_locations(&self) -> Result<Vec<Location>, LibraryError> {
-        let mut locations = self.catalog.list_locations().await?;
+        Ok(self.list_location_states().await?.into_iter().map(|(location, _)| location).collect())
+    }
+
+    /// `list_locations` with each location's last access failure, both read from
+    /// the same location row.
+    ///
+    /// # Errors
+    /// As `list_locations`.
+    pub async fn list_location_states(
+        &self,
+    ) -> Result<Vec<(Location, Option<LocationFailure>)>, LibraryError> {
+        let mut states = self.catalog.list_locations_with_failures().await?;
         let storage = self.catalog.workflow_settings().await?.0.storage;
-        let probes = locations.clone();
+        let probes: Vec<Location> = states.iter().map(|(location, _)| location.clone()).collect();
         let spaces = blocking(move || {
             Ok(probes.iter().map(|location| volume_space(location, storage)).collect::<Vec<_>>())
         })
         .await?;
-        for (location, space) in locations.iter_mut().zip(spaces) {
+        for ((location, _), space) in states.iter_mut().zip(spaces) {
             location.free_bytes = space.map(|space| space.free);
             location.used_bytes = space.map(|space| space.used);
             location.low_space = space.map(|space| space.low);
         }
-        Ok(locations)
+        Ok(states)
     }
 
     /// Register a qualified native root without scanning or modifying its files.

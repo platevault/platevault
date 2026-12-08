@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS catalog_meta (
     value INTEGER NOT NULL
 ) STRICT;
 
-INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('schema_version', 26);
+INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('schema_version', 27);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('grouping_revision', 0);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('scan_sequence', 0);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('target_generation', 0);
@@ -74,7 +74,10 @@ CREATE TABLE IF NOT EXISTS scan_issues (
     operation_id TEXT NOT NULL REFERENCES scan_operations (id),
     path_key BLOB NOT NULL,
     reason TEXT NOT NULL,
-    availability TEXT NOT NULL
+    availability TEXT NOT NULL,
+    -- item: a file or folder that could not be read; note: why the operation
+    -- stopped or was limited; interrupted: the note a restart writes.
+    kind TEXT NOT NULL CHECK (kind IN ('item', 'note', 'interrupted'))
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS scan_issues_operation ON scan_issues (operation_id, id);

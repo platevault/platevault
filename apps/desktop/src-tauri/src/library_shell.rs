@@ -151,6 +151,7 @@ macro_rules! library_commands {
             ipc::library_review_retire_location,
             ipc::library_retire_location,
             ipc::library_list_operations,
+            ipc::activity_list_operations,
             ipc::library_new_captures,
             // Shell data directory and Windows Developer Mode settings.
             crate::commands::library_dialogs::library_data_location,
