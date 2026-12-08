@@ -4506,15 +4506,16 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let tx = &mut *conn;
+    let mut tx = conn.begin().await?;
     let mut rows = Vec::new();
-    for id in operation_ids(tx, location_id, offset, limit).await? {
-        let row = load_operation_row(tx, id).await?;
+    for id in operation_ids(&mut tx, location_id, offset, limit).await? {
+        let row = load_operation_row(&mut tx, id).await?;
         between().await;
-        let scan = load_operation_issues(tx, row).await?;
-        let kinds = load_issue_kinds(tx, id).await?;
+        let scan = load_operation_issues(&mut tx, row).await?;
+        let kinds = load_issue_kinds(&mut tx, id).await?;
         rows.push(platevault_model::ActivityOperation::from_scan(&scan, &kinds));
     }
+    tx.commit().await?;
     Ok(rows)
 }
 
