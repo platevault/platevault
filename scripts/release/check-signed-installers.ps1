@@ -4,6 +4,7 @@ param(
   [string] $Mode = 'Check',
   [string] $Lockfile = (Join-Path (Get-Location).Path 'pnpm-lock.yaml'),
   [string] $CheckedCliVersion = '2.12.2',
+  [string] $AppToSignDirectory = 'app-to-sign',
   [string] $AppSignedDirectory = 'app-signed',
   [string] $InstallersToSignDirectory = 'installers-to-sign',
   [string] $InstallersSignedDirectory = 'installers-signed',
@@ -93,7 +94,15 @@ function Check-InstallerContents(
 
   $signedFor = @{}
   foreach ($bundle in 'nsis', 'msi') {
-    $signedFor[$bundle] = @(Get-ChildItem -Recurse -File (Join-Path $AppSignedDirectory $bundle)) + @(Get-ChildItem -File -Filter '*.exe' $AppSignedDirectory)
+    # The set is what was sent to SignPath, resolved to the copy it returned:
+    # a file SignPath returned that was never sent is not part of it.
+    $sent = @(Get-ChildItem -Recurse -File (Join-Path $AppToSignDirectory $bundle)) + @(Get-ChildItem -File -Filter '*.exe' $AppToSignDirectory)
+    $signedFor[$bundle] = @($sent | ForEach-Object {
+      $relative = [System.IO.Path]::GetRelativePath((Resolve-Path $AppToSignDirectory).Path, $_.FullName)
+      $returned = Join-Path $AppSignedDirectory $relative
+      if (-not (Test-Path -LiteralPath $returned -PathType Leaf)) { throw "SignPath returned no $returned. The artifact configuration must keep each file at its path." }
+      Get-Item -LiteralPath $returned
+    })
     foreach ($file in $signedFor[$bundle]) {
       $packed = @(Get-ChildItem -Recurse -File -Filter $file.Name (Join-Path $UnpackedDirectory $bundle))
       if ($packed.Count -ne 1) { throw "expected one $($file.Name) in the $bundle installer, found $($packed.Count)" }
@@ -201,6 +210,24 @@ if ($Mode -eq 'Mutate') {
         try { Copy-Item -LiteralPath $source -Destination $target -Force; Check-InstallerContents $NsDialogsPin $WixSigner $WixIssuer -SkipExtract }
         finally { if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force } }
       } 'not signed by SignPath and is not on the third-party list'
+    }
+    'ExtraSignedFile' {
+      Invoke-ExpectedFailure 'extra file in app-signed' {
+        # A PE that is in the installer and in app-signed but was never sent to
+        # SignPath must not count as signed.
+        $name = 'Binary.ExtraSignedMutation'
+        $source = Join-Path $UnpackedDirectory 'nsis/$PLUGINSDIR/nsDialogs.dll'
+        $packed = Join-Path $UnpackedDirectory "msi/$name"
+        $extra = Join-Path $AppSignedDirectory "msi/$name"
+        # Never overwrite or delete a file the mutation did not create.
+        foreach ($path in $packed, $extra) { if (Test-Path -LiteralPath $path) { throw "refusing to run: $path already exists" } }
+        $created = @()
+        try {
+          Copy-Item -LiteralPath $source -Destination $packed; $created += $packed
+          Copy-Item -LiteralPath $source -Destination $extra; $created += $extra
+          Check-InstallerContents $NsDialogsPin $WixSigner $WixIssuer -SkipExtract
+        } finally { foreach ($path in $created) { Remove-Item -LiteralPath $path -Force } }
+      } 'Binary\.ExtraSignedMutation was not signed by SignPath and is not on the third-party list'
     }
     default { throw "Unsupported mutation: $MutationCase" }
   }

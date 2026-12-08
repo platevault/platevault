@@ -888,6 +888,10 @@ export function DataTable<T>({
     className,
   )
 
+  // A table that scrolls sideways is a named, keyboard-focusable region, so the columns past the pinned one can be reached (WCAG 2.1.1).
+  // shortcut: set for every pinned table, not only a narrow one, as the frame's overflow is not measured; add a measure if the extra tab stop bothers.
+  const scrollRegion = stickyFirstColumn ? { role: "region", "aria-label": m.table_scroll_region({ name: label }), tabIndex: 0 } : undefined
+
   const sortHeader = (column: Column<T>, active: boolean, direction: "asc" | "desc") => {
     const Arrow = active && direction === "desc" ? ArrowDown : ArrowUp
     return (
@@ -1129,12 +1133,12 @@ export function DataTable<T>({
   )
   const busy = loading || undefined
   const framed = !menuEnabled ? (
-    <div ref={frame} className={frameClass} aria-busy={busy}>
+    <div ref={frame} className={frameClass} aria-busy={busy} {...scrollRegion}>
       {table}
     </div>
   ) : (
     <ContextMenu>
-      <ContextMenuTrigger ref={frame} className={frameClass} aria-busy={busy}>
+      <ContextMenuTrigger ref={frame} className={frameClass} aria-busy={busy} {...scrollRegion}>
         {table}
       </ContextMenuTrigger>
       <ContextMenuContent aria-label={menuRow === undefined ? undefined : nameOf(menuRow)} finalFocus={menuFinalFocus}>
