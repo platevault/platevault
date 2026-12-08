@@ -45,10 +45,6 @@ describe("CalibrationChoices", () => {
     expect(within(table).getAllByText(say(m, CHOICE_STATE_NAME.waiting)).length).toBeGreaterThan(0)
     expect(within(table).getAllByText(m.calibration_choice_pinned_auto()).length).toBeGreaterThan(0)
     expect(within(table).getByText(m.calibration_choice_none_camera({ choice: say(m, NO_KIND_NAME.dark) }))).toBeInTheDocument()
-    // c081x: the "No darks" word shares the status badges' padding-free box, so cells line up.
-    const none = within(table).getByText(m.calibration_choice_none_camera({ choice: say(m, NO_KIND_NAME.dark) }))
-    expect(none).toHaveClass("min-h-5")
-    expect(none.className).not.toMatch(/\bpx-\d|ring-/)
     expect(within(table).getAllByText(m.calibration_choices_no_match()).length).toBeGreaterThan(0)
   })
 

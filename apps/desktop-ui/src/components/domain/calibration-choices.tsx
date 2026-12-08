@@ -27,6 +27,7 @@ import type { Action, Column, MenuItem, StepLink } from "@/components/app/contra
 import { KeyValueList } from "@/components/app/data"
 import { DataTable } from "@/components/app/data-table"
 import { UnknownValue } from "@/components/app/feedback"
+import { Pill } from "@/components/app/pill"
 import { PlaceLink } from "@/components/app/previews"
 import { StatusBadge } from "@/components/app/status"
 import type { RunOutcome } from "@/components/app/run-result"
@@ -108,8 +109,7 @@ export function CalibrationChoiceBadge({ kind, choice, health = "ok" }: Calibrat
   if (choice.state === "suggested") return <StatusBadge kind="assignment" value="suggested" label={say(m, CHOICE_STATE_NAME.suggested)} />
   if (choice.state === "waiting") return <StatusBadge kind="assignment" value="unresolved" label={say(m, CHOICE_STATE_NAME.waiting)} />
   const no = say(m, NO_KIND_NAME[kind])
-  // Bare text on the status badges' own line box, so a "No darks" cell lines up with a "Pinned" one (c081x).
-  return <span className="inline-flex min-h-5 items-center text-[0.75rem] font-medium text-muted-foreground" data-status="none">{choice.by === "camera-default" ? m.calibration_choice_none_camera({ choice: no }) : no}</span>
+  return <Pill tone="muted">{choice.by === "camera-default" ? m.calibration_choice_none_camera({ choice: no }) : no}</Pill>
 }
 
 /** "Same night", "2 nights apart" for flats; "10 days apart" for darks and bias. */
