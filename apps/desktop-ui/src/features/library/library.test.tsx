@@ -613,6 +613,21 @@ describe("Home", () => {
     expect(host.calls).not.toContain("planning_save_home_criteria")
   })
 
+  it("shows each Open work row's next step as text, never cut to a hover title", async () => {
+    const long = "A long project name that fills its column at the narrowest window"
+    eventHost((command) => {
+      if (command === "home_dashboard") return { ...dashboard(tonight()), projects: [{ project: { id: "p-1", name: long }, goals: [], next: { kind: "open_view" } }] }
+      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 1 }
+      return emptyHome(command)
+    })
+    renderAt("/")
+    const row = (await screen.findByText(long)).closest("tr") as HTMLElement
+    const progress = within(row).getByText(new RegExp(m.home_next_open_view()))
+    expect(progress.textContent).toContain(m.projects_no_goals())
+    // Cut cells wrap their text in a `truncate` box; the progress cell must not.
+    expect(progress.closest(".truncate")).toBeNull()
+  })
+
   it("saves the criteria at the revision read; a conflict reads them again and the next save names the new revision", async () => {
     let revision = 2
     const saved: { criteria: unknown; expectedRevision: unknown }[] = []

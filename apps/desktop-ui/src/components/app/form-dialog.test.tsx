@@ -206,3 +206,71 @@ describe("form checks", () => {
     expect(screen.queryByText("Name is required")).toBeNull()
   })
 })
+
+describe("busy dialog (astro-plan-u9k3r)", () => {
+  function Busy() {
+    const never = new Promise<void>(() => {})
+    return (
+      <FormDialog open onOpenChange={() => {}} title="Rename run" confirm={{ id: "save", label: "Save", kind: "primary", run: () => never }}>
+        <TextField label="Name" value="M 31" onChange={() => {}} />
+      </FormDialog>
+    )
+  }
+
+  it("keeps the action's label and one icon-or-spinner slot while busy, so the footer does not reflow", async () => {
+    const user = userEvent.setup()
+    render(<Busy />)
+    const save = await screen.findByRole("button", { name: "Save" })
+    expect(save.querySelector("svg")).toBeNull()
+    await user.click(save)
+    const busy = await screen.findByRole("button", { name: "Save" })
+    expect(busy).toHaveAttribute("aria-busy", "true")
+    // The spinner overlays the label (no icon to replace): the label stays in the DOM and takes the same room.
+    expect(busy.querySelectorAll("svg")).toHaveLength(1)
+    expect(busy.querySelector("svg")).toHaveClass("absolute")
+    expect(within(busy).getByText("Save")).toHaveClass("opacity-0")
+  })
+
+  it("keeps focus in the dialog when the commit disables the focused field, as Chromium blurs it on disabling", async () => {
+    // jsdom keeps focus on a control that becomes disabled; Chromium drops it to the body. Model that on the fieldset.
+    const original = Object.getOwnPropertyDescriptor(HTMLFieldSetElement.prototype, "disabled")!
+    Object.defineProperty(HTMLFieldSetElement.prototype, "disabled", {
+      ...original,
+      set(this: HTMLFieldSetElement, value: boolean) {
+        if (value && document.activeElement instanceof HTMLElement && this.contains(document.activeElement)) document.activeElement.blur()
+        original.set!.call(this, value)
+      },
+    })
+    try {
+      const user = userEvent.setup()
+      render(<Busy />)
+      const name = await screen.findByRole("textbox", { name: "Name" })
+      await user.click(name)
+      await user.keyboard("{Enter}")
+      const action = await screen.findByRole("button", { name: "Save" })
+      expect(action).toHaveAttribute("aria-busy", "true")
+      expect(action).toHaveFocus()
+      expect(screen.getByRole("dialog")).toContainElement(document.activeElement as HTMLElement)
+    } finally {
+      Object.defineProperty(HTMLFieldSetElement.prototype, "disabled", original)
+    }
+  })
+
+  it("keeps the label it showed before the attempt while busy, so a Retry does not widen or wrap the action", async () => {
+    const user = userEvent.setup()
+    const run = vi.fn().mockRejectedValueOnce(new Error("offline")).mockImplementation(() => new Promise<void>(() => {}))
+    render(
+      <FormDialog open onOpenChange={() => {}} title="Rename run" confirm={{ id: "save", label: "Save changes now", kind: "primary", run }}>
+        <TextField label="Name" value="M 31" onChange={() => {}} />
+      </FormDialog>,
+    )
+    await user.click(await screen.findByRole("button", { name: "Save changes now" }))
+    const retry = await screen.findByRole("button", { name: m.verb_retry() })
+    await vi.waitFor(() => expect(retry).not.toHaveAttribute("aria-busy"))
+    await user.click(retry)
+    // The same label, now busy; the longer idle label never appears, so the box cannot change (jsdom has no layout to measure).
+    await vi.waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"))
+    expect(within(retry).getByText(m.verb_retry())).toBeInTheDocument()
+    expect(screen.queryByText("Save changes now")).toBeNull()
+  })
+})
