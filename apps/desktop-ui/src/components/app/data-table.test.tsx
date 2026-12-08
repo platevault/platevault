@@ -105,6 +105,26 @@ describe("DataTable", () => {
     expect(within(context).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(entries)
   })
 
+  it("opens no context menu on a row whose rowActions return no items, by pointer or Shift+F10", async () => {
+    const user = userEvent.setup()
+    render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} rowLabel={(row) => row.name} rowActions={(row) => (row.id === "a" ? [] : ITEMS)} />)
+    const vega = screen.getByRole("row", { name: /Vega/ })
+    fireEvent.contextMenu(within(vega).getByRole("rowheader"))
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: m.actions_for({ name: "Vega" }) })).not.toBeInTheDocument()
+
+    // A row with items still opens its menu.
+    fireEvent.contextMenu(within(screen.getByRole("row", { name: /Altair/ })).getByRole("rowheader"))
+    expect(await screen.findByRole("menu", { name: "Altair" })).toBeInTheDocument()
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument())
+
+    act(() => vega.focus())
+    expect(vega).toHaveFocus()
+    await user.keyboard("{Shift>}{F10}{/Shift}")
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument()
+  })
+
   it('scroll="fill": the frame takes the rest of a flex-column parent, with no height cap; the toolbar row stays fixed', () => {
     render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} scroll="fill" toolbar={{ search: { label: "Search", value: "", onChange: vi.fn() } }} />)
     const frame = screen.getByRole("table", { name: "Frames" }).parentElement!

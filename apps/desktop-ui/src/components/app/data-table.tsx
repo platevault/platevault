@@ -114,7 +114,7 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { formatCount } from "@/lib/format"
 import { initialRect, keepMounted, measureOrEstimate, observeRect, spacing } from "@/lib/virtual"
 import { cn } from "@/lib/utils"
-import { ActionBar, ActionButton, type ActionRunner, isAction, MenuItems, useAction } from "./actions"
+import { ActionBar, ActionButton, type ActionRunner, hasAction, isAction, MenuItems, useAction } from "./actions"
 import { isColumnHideable, isColumnShown, useColumnChoice } from "./column-choice"
 import type { Action, Column, MenuItem } from "./contracts"
 import { titleWhenCut } from "./cut-title"
@@ -851,7 +851,9 @@ export function DataTable<T>({
   const onContextMenu = (event: MouseEvent<HTMLTableElement>) => {
     const own = event.target instanceof Element && event.target.closest("table") === event.currentTarget
     const found = own ? menuRowAt(event.target, "data-row-id") : null
-    if (found === null) event.stopPropagation()
+    // A row with no action has no menu to open: the same rule as its hidden ⋯.
+    const row = found === null ? undefined : rows.find((r) => getRowId(r) === found.key)
+    if (found === null || (row !== undefined && rowActions && !hasAction(rowActions(row)))) event.stopPropagation()
     else setMenuTarget(found)
   }
   const menuRow = menuEnabled && menuTarget !== null ? rows.find((row) => getRowId(row) === menuTarget.key) : undefined
