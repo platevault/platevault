@@ -1889,7 +1889,11 @@ export type ActivityItemOutcome = {
 
 export type ActivityItemOutcomeKind = "succeeded" | "failed" | "skipped";
 
-export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" | "project_clean_up" | "project_trash" | "project_archive" | "measurement_run" | "import" | "transfer" | "refusal" | "failed_save";
+export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" | "project_clean_up" | "project_trash" | "project_archive" | "measurement_run" | "import" | "transfer" | 
+/**  An operation the app refused before any effect. */
+"refusal" | 
+/**  A save that did not commit. */
+"failed_save";
 
 export type ActivityOperation = {
 	id: string,
