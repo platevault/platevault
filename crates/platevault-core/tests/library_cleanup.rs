@@ -254,6 +254,7 @@ async fn a_copy_with_no_usable_trash_is_listed_refused() {
 /// STO-FR-18: an extra copy the View of an open Project places is refused
 /// with its reason and never selectable.
 #[tokio::test]
+#[cfg(unix)] // The fixture builds a Symlinks View, which only Unix supports here.
 async fn a_copy_an_open_project_view_places_is_refused() {
     let world = world(ViewMode::Symlinks).await;
     world.apply().await;
