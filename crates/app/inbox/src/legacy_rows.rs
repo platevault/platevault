@@ -167,11 +167,14 @@ pub(crate) fn find(
             // A master row there would plan a path outside the root, or a
             // frame that is not a master.
             rows.masters.push(old);
-        } else if is_master {
+        } else if is_master || folders.contains(old.as_str()) {
             // A master row at an absent path or at a folder cannot be
             // classified, so it is looked up only for a file this scan reads
             // as a master; for any other file that would stat, and delete at,
-            // every backslash frame on every scan.
+            // every backslash frame on every scan. The exception is a file
+            // that is no longer a master whose old text is a folder this scan
+            // stores: the set lookup is free, and the old master row (and the
+            // group it took over) must not outlive the file's master status.
             match look_up(root, &old) {
                 Entry::Folder if folders.contains(old.as_str()) => {
                     rows.masters_at_folders.push(old);

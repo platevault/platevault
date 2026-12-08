@@ -964,6 +964,78 @@ async fn an_old_master_row_at_a_folders_path_goes_and_the_folder_stays() {
     assert_eq!(classified, 0, "the old master's classification goes with it");
 }
 
+/// The old scan read `a\b.fits` as a master and the user set an override on
+/// it, so its row and `sg-auto-*` group are at `a/b.fits`. The file is now an
+/// ordinary frame and the scan stores the folder `a/b.fits`. The stale master
+/// row must go, with its override and classification, and the folder must
+/// stay listed as unclassified (bd astro-plan-8dlkn).
+#[tokio::test]
+async fn an_old_master_row_of_a_file_that_is_no_longer_a_master_goes_and_the_folder_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_fits(root, "a\\b.fits", "LIGHT", None);
+    write_fits(&root.join("a").join("b.fits"), "x.fits", "LIGHT", None);
+
+    let db = Database::in_memory().await.expect("in-memory database");
+    db.migrate().await.expect("run migrations");
+    let pool = db.pool().clone();
+    sqlx::query(
+        "INSERT INTO registered_sources (id, path, kind, scan_depth, created_at, created_via) \
+         VALUES ('root-1', ?, 'inbox', 'recursive', '2026-01-01T00:00:00Z', 'first_run')",
+    )
+    .bind(root.to_str().unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    repo::insert_inbox_item(
+        &pool,
+        &repo::InsertInboxItem {
+            id: "old-master",
+            root_id: "root-1",
+            relative_path: "a/b.fits",
+            file_count: 1,
+            content_signature: Some("sig-old"),
+            lane: "fits",
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE inbox_items SET is_master_item = 1 WHERE id = 'old-master'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    seed_classified(&pool, "old-master", "a/b.fits").await;
+    repo::set_overrides(&pool, "old-master", "a/b.fits", None, Some("Ha"), None, None)
+        .await
+        .unwrap();
+
+    scan(&pool, root).await;
+
+    let items: Vec<String> =
+        sqlx::query_scalar("SELECT relative_path FROM inbox_items ORDER BY relative_path")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(!items.contains(&"a/b.fits".to_owned()), "the old master row goes: {items:?}");
+    let unclassified: Vec<String> = repo::list_unclassified_source_groups(&pool, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|group| group.relative_path)
+        .collect();
+    assert_eq!(unclassified, ["a/b.fits"], "the folder stays, ready to classify");
+    let overrides: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inbox_file_overrides")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(overrides, 0, "the old master's override goes");
+    let classified: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inbox_classifications")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(classified, 0, "the old master's classification goes with it");
+}
+
 /// The master `a\b.fits` beside an empty folder `b.fits` in the folder `a`.
 /// The old scan stored the master under `a/b.fits` and gave it an override,
 /// so its own `sg-auto-*` group is there. The scan stores no group for an
