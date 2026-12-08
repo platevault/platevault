@@ -134,31 +134,35 @@ impl ActivityOperation {
     /// kind is read as a note, so a missing kind never invents a failed item.
     #[must_use]
     pub fn from_scan(scan: &ScanOperation, kinds: &[ScanIssueKind]) -> Self {
-        // SCAFFOLD: old behaviour, replaced by the fix commit.
-        let _ = kinds;
-        Self {
-            id: scan.id,
-            kind: ActivityKind::Scan,
-            status: scan_status(scan.state, false),
-            started_at: scan.started_at.clone(),
-            settled_at: scan.finished_at.clone(),
-            item_outcomes: scan
-                .issues
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| {
-                    !(scan.state == ScanState::Canceled && index + 1 == scan.issues.len())
-                })
-                .map(|(_, issue)| ActivityItemOutcome {
+        let kind_of = |index: usize| kinds.get(index).copied().unwrap_or(ScanIssueKind::Note);
+        let interrupted =
+            (0..scan.issues.len()).any(|index| kind_of(index) == ScanIssueKind::Interrupted);
+        let mut item_outcomes = Vec::new();
+        let mut reasons = Vec::new();
+        for (index, issue) in scan.issues.iter().enumerate() {
+            match kind_of(index) {
+                // A scan records its failures, not a result per readable file.
+                ScanIssueKind::Item => item_outcomes.push(ActivityItemOutcome {
                     item: issue.relative_path.display(),
                     path: issue.relative_path.clone(),
                     location_id: scan.location_id,
                     outcome: ActivityItemOutcomeKind::Failed,
                     reason: Some(issue.reason.clone()),
-                })
-                .collect(),
+                }),
+                ScanIssueKind::Note | ScanIssueKind::Interrupted => {
+                    reasons.push(issue.reason.clone());
+                }
+            }
+        }
+        Self {
+            id: scan.id,
+            kind: ActivityKind::Scan,
+            status: scan_status(scan.state, interrupted),
+            started_at: scan.started_at.clone(),
+            settled_at: scan.finished_at.clone(),
+            item_outcomes,
             progress: Some(scan.progress.clone()),
-            reasons: Vec::new(),
+            reasons,
         }
     }
 
@@ -456,10 +460,10 @@ mod tests {
         ];
         for state in states {
             for interrupted in [false, true] {
-                let status = scan_status(state, interrupted);
-                assert_eq!(status.is_terminal(), state != ScanState::Running);
+                let got = scan_status(state, interrupted);
+                assert_eq!(got.is_terminal(), state != ScanState::Running);
                 assert_eq!(
-                    status == OperationStatus::Interrupted,
+                    got == OperationStatus::Interrupted,
                     state == ScanState::Partial && interrupted
                 );
             }

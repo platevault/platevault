@@ -1889,6 +1889,7 @@ export type ActivityOperation = {
 	settledAt: string | null,
 	itemOutcomes: ActivityItemOutcome[],
 	progress: ScanProgress | null,
+	reasons: string[],
 };
 
 /**  The session's rig that Add to Project adds because the Project lacks it. */

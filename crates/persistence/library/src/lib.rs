@@ -27,9 +27,9 @@ use platevault_model::{
     LocationLifecycle, LocationRole, NativePath, ObservationFingerprint, PathSensitivity,
     Provenance, Quality, ReferenceKind, RemapBlock, RemapBlockReason, RemapItem, RemapReview,
     RetireAsset, RetireBlock, RetirePinProject, RetireReview, RetireSession, Revision, ScanBatch,
-    ScanFile, ScanIssue, ScanObservation, ScanOperation, ScanProgress, ScanState, Session,
-    SessionCandidate, SessionFraming, SessionLineage, StandingSession, TargetCandidate, TargetCone,
-    TargetCoverage, TargetRecord, VolumeIdentity, VolumeKind, NETWORK_ADDRESS_REFUSED,
+    ScanFile, ScanIssue, ScanIssueKind, ScanObservation, ScanOperation, ScanProgress, ScanState,
+    Session, SessionCandidate, SessionFraming, SessionLineage, StandingSession, TargetCandidate,
+    TargetCone, TargetCoverage, TargetRecord, VolumeIdentity, VolumeKind, NETWORK_ADDRESS_REFUSED,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -111,7 +111,7 @@ const SCHEMA: &str = schema_modules![
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 26;
+pub const SCHEMA_VERSION: i64 = 27;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 const READER_CONNECTIONS: u32 = 4;
 const MAX_PAGE: u32 = 1000;
@@ -820,7 +820,7 @@ impl Catalog {
             if let Some(operation) = running_operation(conn, id).await? {
                 let op = load_operation_row(conn, operation).await?;
                 let root = root_scope(&current.path);
-                add_issue(conn, op.id, &root, reason, availability).await?;
+                add_issue(conn, op.id, &root, reason, availability, ScanIssueKind::Note).await?;
                 mark_scope_incomplete(conn, op.id, &root).await?;
             }
             load_location(conn, id).await?
@@ -1055,7 +1055,7 @@ impl Catalog {
                 (ScanState::Failed, Availability::Available) => Availability::Unreadable,
                 (_, availability) => availability,
             };
-            add_issue(conn, op.id, &op.scope, reason, availability).await?;
+            add_issue(conn, op.id, &op.scope, reason, availability, ScanIssueKind::Note).await?;
             let mut incomplete = op.incomplete.clone();
             push_unique(&mut incomplete, op.scope.clone());
             finalize_operation(conn, op.id, state, &op.progress, &[], &incomplete).await?;
@@ -1082,12 +1082,14 @@ impl Catalog {
         offset: u32,
         limit: u32,
     ) -> Result<Vec<platevault_model::ActivityOperation>> {
-        // SCAFFOLD: kinds are not stored yet; replaced by the fix commit.
-        let scans = self.list_operations(location_id, offset, limit).await?;
-        Ok(scans
-            .iter()
-            .map(|scan| platevault_model::ActivityOperation::from_scan(scan, &[]))
-            .collect())
+        let mut conn = self.reader().await?;
+        let mut rows = Vec::new();
+        for id in operation_ids(&mut conn, location_id, offset, limit).await? {
+            let scan = load_operation(&mut conn, id).await?;
+            let kinds = load_issue_kinds(&mut conn, id).await?;
+            rows.push(platevault_model::ActivityOperation::from_scan(&scan, &kinds));
+        }
+        Ok(rows)
     }
 
     /// Durable Activity operations, newest first, including interrupted scans.
@@ -1101,18 +1103,9 @@ impl Catalog {
         limit: u32,
     ) -> Result<Vec<ScanOperation>> {
         let mut conn = self.reader().await?;
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM scan_operations WHERE (?1 IS NULL OR location_id = ?1) \
-             ORDER BY sequence DESC LIMIT ?2 OFFSET ?3",
-        )
-        .bind(location_id.map(|id| id.to_string()))
-        .bind(i64::from(limit.min(MAX_PAGE)))
-        .bind(i64::from(offset))
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut operations = Vec::with_capacity(ids.len());
-        for id in ids {
-            operations.push(load_operation(&mut conn, parse_uuid(&id)?).await?);
+        let mut operations = Vec::new();
+        for id in operation_ids(&mut conn, location_id, offset, limit).await? {
+            operations.push(load_operation(&mut conn, id).await?);
         }
         Ok(operations)
     }
@@ -2685,7 +2678,15 @@ async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
         let op = load_operation_row(&mut txn, parse_uuid(&id)?).await?;
         let location = load_location(&mut txn, op.location_id).await?;
         let reason = "interrupted before completion; rescan before absence reconciliation";
-        add_issue(&mut txn, op.id, &op.scope, reason, location.availability).await?;
+        add_issue(
+            &mut txn,
+            op.id,
+            &op.scope,
+            reason,
+            location.availability,
+            ScanIssueKind::Interrupted,
+        )
+        .await?;
         let mut incomplete = op.incomplete.clone();
         push_unique(&mut incomplete, op.scope.clone());
         finalize_operation(&mut txn, op.id, ScanState::Partial, &op.progress, &[], &incomplete)
@@ -3691,7 +3692,7 @@ async fn downgrade(
     .bind(op.id.to_string())
     .execute(&mut *conn)
     .await?;
-    add_issue(conn, op.id, &op.scope, &reason, availability).await?;
+    add_issue(conn, op.id, &op.scope, &reason, availability, ScanIssueKind::Note).await?;
     mark_scope_incomplete(conn, op.id, &op.scope).await?;
     set_location_unavailable(conn, location.id, availability, &reason).await
 }
@@ -4287,7 +4288,11 @@ async fn record_issue(
             Some(op.location_id),
         ));
     };
-    add_issue(conn, op.id, &issue.relative_path, &issue.reason, issue.availability).await?;
+    // The location root is the location itself, not an item inside it: a
+    // walker reports a lost root there, and that is why the scan stopped.
+    let kind =
+        if is_root(&issue.relative_path) { ScanIssueKind::Note } else { ScanIssueKind::Item };
+    add_issue(conn, op.id, &issue.relative_path, &issue.reason, issue.availability, kind).await?;
     mark_scope_incomplete(conn, op.id, &scope).await?;
     let key = path_key(&scope);
     let rows = sqlx::query(
@@ -4319,15 +4324,17 @@ async fn add_issue(
     path: &NativePath,
     reason: &str,
     availability: Availability,
+    kind: ScanIssueKind,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO scan_issues (operation_id, path_key, reason, availability) \
-         VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO scan_issues (operation_id, path_key, reason, availability, kind) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
     )
     .bind(operation_id.to_string())
     .bind(path_key(path))
     .bind(reason)
     .bind(to_text(&availability)?)
+    .bind(to_text(&kind)?)
     .execute(&mut *conn)
     .await?;
     sqlx::query("UPDATE scan_operations SET revision = revision + 1 WHERE id = ?1")
@@ -4479,6 +4486,38 @@ async fn load_operation(conn: &mut SqliteConnection, id: Uuid) -> Result<ScanOpe
         started_at: row.started_at,
         finished_at: row.finished_at,
     })
+}
+
+// One page of scan operation ids, newest first.
+async fn operation_ids(
+    conn: &mut SqliteConnection,
+    location_id: Option<Uuid>,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<Uuid>> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM scan_operations WHERE (?1 IS NULL OR location_id = ?1) \
+         ORDER BY sequence DESC LIMIT ?2 OFFSET ?3",
+    )
+    .bind(location_id.map(|id| id.to_string()))
+    .bind(i64::from(limit.min(MAX_PAGE)))
+    .bind(i64::from(offset))
+    .fetch_all(&mut *conn)
+    .await?;
+    ids.iter().map(|id| parse_uuid(id)).collect()
+}
+
+// The kind of each issue, in the order `load_operation` returns the issues.
+async fn load_issue_kinds(
+    conn: &mut SqliteConnection,
+    operation_id: Uuid,
+) -> Result<Vec<ScanIssueKind>> {
+    let kinds: Vec<String> =
+        sqlx::query_scalar("SELECT kind FROM scan_issues WHERE operation_id = ?1 ORDER BY id")
+            .bind(operation_id.to_string())
+            .fetch_all(&mut *conn)
+            .await?;
+    kinds.iter().map(|kind| from_text(kind)).collect()
 }
 
 async fn load_issue_paths(
@@ -7680,6 +7719,13 @@ fn path_from_key(key: &[u8]) -> Result<NativePath> {
             bytes.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect(),
         )),
         _ => Err(LibraryError::PersistenceFailure("corrupt native path key".into())),
+    }
+}
+
+fn is_root(path: &NativePath) -> bool {
+    match path {
+        NativePath::UnixBytes(bytes) => bytes.is_empty(),
+        NativePath::WindowsUtf16(units) => units.is_empty(),
     }
 }
 

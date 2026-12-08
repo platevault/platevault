@@ -3268,7 +3268,7 @@ async fn activity_completed_scan_reads_succeeded_with_no_items() {
     let done = scan(&catalog, &fx, &location, &["night1/Ha_001.fits"]).await;
     let row = activity_row(&catalog, &done).await;
     assert_eq!(row.status, OperationStatus::Succeeded);
-    assert!(row.item_outcomes.is_empty() && row.reasons.is_empty());
+    assert_eq!((row.item_outcomes.len(), row.reasons.len()), (0, 0));
     assert_eq!(row.progress, Some(done.progress.clone()));
 }
 
@@ -3280,7 +3280,7 @@ async fn activity_partial_scan_reads_partial_with_its_failure() {
     let row = activity_row(&catalog, &partial).await;
     assert_eq!(row.status, OperationStatus::Partial);
     assert_eq!(item_reasons(&row), one_denied(&location));
-    assert!(row.reasons.is_empty());
+    assert_eq!(row.reasons.len(), 0);
 }
 
 #[tokio::test]
@@ -3292,7 +3292,7 @@ async fn activity_walker_cancel_after_a_failure_keeps_the_failure() {
     let row = activity_row(&catalog, &canceled).await;
     assert_eq!(row.status, OperationStatus::Canceled);
     assert_eq!(item_reasons(&row), one_denied(&location));
-    assert!(row.reasons.is_empty());
+    assert_eq!(row.reasons.len(), 0);
 }
 
 #[tokio::test]
@@ -3302,7 +3302,7 @@ async fn activity_abort_cancel_records_a_reason_and_keeps_earlier_failures() {
     let bare = catalog.abort_scan(bare.id, ScanState::Canceled, "canceled by user").await.unwrap();
     let row = activity_row(&catalog, &bare).await;
     assert_eq!(row.status, OperationStatus::Canceled);
-    assert!(row.item_outcomes.is_empty());
+    assert_eq!(row.item_outcomes.len(), 0);
     assert_eq!(row.reasons, vec!["canceled by user".to_string()]);
 
     let running = running_with_a_failure(&catalog, &location).await;
@@ -3320,7 +3320,7 @@ async fn activity_abort_failure_invents_no_item() {
     let failed = catalog.abort_scan(operation.id, ScanState::Failed, "volume gone").await.unwrap();
     let row = activity_row(&catalog, &failed).await;
     assert_eq!(row.status, OperationStatus::Failed);
-    assert!(row.item_outcomes.is_empty(), "the reason is not a failed item");
+    assert_eq!(row.item_outcomes.len(), 0, "the reason is not a failed item");
     assert_eq!(row.reasons, vec!["volume gone".to_string()]);
 
     let running = running_with_a_failure(&catalog, &location).await;
@@ -3356,7 +3356,7 @@ async fn activity_recovered_scan_reads_interrupted_and_keeps_its_failure() {
     let row = activity_row(&catalog, &clean).await;
     assert_eq!(catalog.scan_status(clean.id).await.unwrap().state, ScanState::Partial);
     assert_eq!(row.status, OperationStatus::Interrupted);
-    assert!(row.item_outcomes.is_empty());
+    assert_eq!(row.item_outcomes.len(), 0);
     assert_eq!(row.reasons.len(), 1);
 
     let running = running_with_a_failure(&catalog, &location).await;
