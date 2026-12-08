@@ -444,19 +444,24 @@ async fn running_run(conn: &mut SqliteConnection) -> Result<Option<MeasurementRu
     }
 }
 
-// One run, its counters and issues read apart. `between` runs after the row is
-// read; production passes a no-op.
+// One run, its counters and issues read in one read transaction, so a commit
+// between the reads cannot mix them. `between` runs after the row is read;
+// production passes a no-op.
 async fn read_run<F, Fut>(conn: &mut SqliteConnection, id: Uuid, between: F) -> Result<MeasurementRun>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let row = load_run_row(conn, id).await?;
+    let mut tx = conn.begin().await?;
+    let row = load_run_row(&mut tx, id).await?;
     between().await;
-    load_run_issues(conn, id, &row).await
+    let run = load_run_issues(&mut tx, id, &row).await?;
+    tx.commit().await?;
+    Ok(run)
 }
 
-// One page of runs, newest first, read apart (see `read_run`).
+// One page of runs, newest first, in one read transaction started before the id
+// query (see `read_run`).
 async fn read_runs<F, Fut>(
     conn: &mut SqliteConnection,
     offset: u32,
@@ -467,20 +472,22 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
+    let mut tx = conn.begin().await?;
     let ids: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM measurement_runs ORDER BY sequence DESC LIMIT ?1 OFFSET ?2",
     )
     .bind(i64::from(if limit == 0 { MAX_PAGE } else { limit.min(MAX_PAGE) }))
     .bind(i64::from(offset))
-    .fetch_all(&mut *conn)
+    .fetch_all(&mut *tx)
     .await?;
     let mut runs = Vec::with_capacity(ids.len());
     for id in ids {
         let id = parse_uuid(&id)?;
-        let row = load_run_row(conn, id).await?;
+        let row = load_run_row(&mut tx, id).await?;
         between().await;
-        runs.push(load_run_issues(conn, id, &row).await?);
+        runs.push(load_run_issues(&mut tx, id, &row).await?);
     }
+    tx.commit().await?;
     Ok(runs)
 }
 
