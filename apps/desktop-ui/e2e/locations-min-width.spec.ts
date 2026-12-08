@@ -31,7 +31,7 @@ const SCAN = {
   finishedAt: "2026-10-29T20:05:00Z",
 }
 
-test("Settings > Locations at 1280 px keeps Name and Actions in view and clear of Free and Indexed at the scroll end", async ({ page }) => {
+test("Settings > Locations at 1280 px keeps Name and Actions in view and clear of Free and Indexed at both scroll limits", async ({ page }) => {
   await page.addInitScript(
     ({ locations, scan }) => {
       const w = window as unknown as Record<string, unknown>
@@ -42,10 +42,10 @@ test("Settings > Locations at 1280 px keeps Name and Actions in view and clear o
         transformCallback: () => callback++,
         unregisterCallback() {},
         convertFileSrc: (x: string) => x,
-        invoke: async (command: string) => {
+        invoke: async (command: string, args?: { locationId?: string }) => {
           if (command === "plugin:event|listen") return 1
           if (command === "library_list_locations") return locations
-          if (command === "library_list_operations") return [scan]
+          if (command === "library_list_operations") return args?.locationId === "l1" ? [scan] : []
           if (command === "workflow_settings_get") return { revision: 5, settings: { storage: { lowSpacePercent: 10 } } }
           if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
           return null
@@ -71,7 +71,7 @@ test("Settings > Locations at 1280 px keeps Name and Actions in view and clear o
       return { frame: { left: f.left, right: f.right }, name: rect(head("Name")), actions: rect(el.querySelector('thead th[data-column-kind="action"]')), free: rect(head("Free")), indexed: rect(head("Indexed")) }
     })
 
-  // Name and Actions are in view at both scroll limits.
+  // At both scroll limits Name and Actions are in view, and the populated Free and Indexed cells end before Actions begins.
   for (const left of [0, Number.MAX_SAFE_INTEGER]) {
     await frame.evaluate((el, x) => el.scrollTo({ left: x }), left)
     const b = await boxes()
@@ -79,9 +79,9 @@ test("Settings > Locations at 1280 px keeps Name and Actions in view and clear o
     expect(b.name?.right).toBeLessThanOrEqual(b.frame.right)
     expect(b.actions?.left).toBeGreaterThanOrEqual(b.frame.left)
     expect(b.actions?.right).toBeLessThanOrEqual(b.frame.right + 1)
+    expect(b.free?.right).toBeLessThanOrEqual((b.actions?.left ?? 0) + 1)
+    expect(b.indexed?.right).toBeLessThanOrEqual((b.actions?.left ?? 0) + 1)
   }
-  // At the scroll end the populated Free and Indexed columns end where Actions begins.
-  const end = await boxes()
-  expect(end.free?.right).toBeLessThanOrEqual(end.actions?.left ?? 0)
-  expect(end.indexed?.right).toBeLessThanOrEqual((end.actions?.left ?? 0) + 1)
+  // Nothing needs to scroll at this width.
+  expect(await frame.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
 })
