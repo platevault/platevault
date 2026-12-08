@@ -256,29 +256,21 @@ describe("busy dialog (astro-plan-u9k3r)", () => {
     }
   })
 
-  it("keeps the action's width through a failed run's Retry and the next attempt, so Cancel does not move", async () => {
-    // jsdom has no layout: a button is as wide as its label, ten pixels a letter.
-    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      return { width: this.tagName === "BUTTON" ? (this.textContent?.length ?? 0) * 10 : 0 } as DOMRect
-    })
-    try {
-      const user = userEvent.setup()
-      const run = vi.fn().mockRejectedValueOnce(new Error("offline")).mockImplementation(() => new Promise<void>(() => {}))
-      render(
-        <FormDialog open onOpenChange={() => {}} title="Rename run" confirm={{ id: "save", label: "Save changes now", kind: "primary", run }}>
-          <TextField label="Name" value="M 31" onChange={() => {}} />
-        </FormDialog>,
-      )
-      await user.click(await screen.findByRole("button", { name: "Save changes now" }))
-      const retry = await screen.findByRole("button", { name: m.verb_retry() })
-      await vi.waitFor(() => expect(retry).not.toHaveAttribute("aria-busy"))
-      await user.click(retry)
-      const busy = await screen.findByRole("button", { name: "Save changes now" })
-      expect(busy).toHaveAttribute("aria-busy", "true")
-      // Retry was on screen before the attempt: the busy button keeps its width, not the longer label's.
-      expect(busy.style.width).toBe(`${m.verb_retry().length * 10}px`)
-    } finally {
-      rect.mockRestore()
-    }
+  it("keeps the label it showed before the attempt while busy, so a Retry does not widen or wrap the action", async () => {
+    const user = userEvent.setup()
+    const run = vi.fn().mockRejectedValueOnce(new Error("offline")).mockImplementation(() => new Promise<void>(() => {}))
+    render(
+      <FormDialog open onOpenChange={() => {}} title="Rename run" confirm={{ id: "save", label: "Save changes now", kind: "primary", run }}>
+        <TextField label="Name" value="M 31" onChange={() => {}} />
+      </FormDialog>,
+    )
+    await user.click(await screen.findByRole("button", { name: "Save changes now" }))
+    const retry = await screen.findByRole("button", { name: m.verb_retry() })
+    await vi.waitFor(() => expect(retry).not.toHaveAttribute("aria-busy"))
+    await user.click(retry)
+    // The same label, now busy; the longer idle label never appears, so the box cannot change (jsdom has no layout to measure).
+    await vi.waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"))
+    expect(within(retry).getByText(m.verb_retry())).toBeInTheDocument()
+    expect(screen.queryByText("Save changes now")).toBeNull()
   })
 })

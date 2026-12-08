@@ -37,13 +37,13 @@ describe("catalogue workspace specimens (astro-plan-3s4fl)", () => {
 
     show.focus()
     await user.keyboard("{Enter}")
-    const close = (await screen.findAllByRole("button", { name: m.review_close_inspector() }))[0]!
-    expect(screen.getAllByRole("complementary", { name: m.review_frame_inspector() }).length).toBeGreaterThan(0)
-
-    close.focus()
+    // Only the specimen asked opens; its inspector takes focus, and that is the control Enter presses next.
+    const closes = await screen.findAllByRole("button", { name: m.review_close_inspector() })
+    expect(closes).toHaveLength(1)
+    expect(screen.getAllByRole("complementary", { name: m.review_frame_inspector() })).toHaveLength(1)
     await user.keyboard("{Enter}")
     await vi.waitFor(() => expect(screen.queryByRole("button", { name: m.review_close_inspector() })).toBeNull())
-    // Closing takes the focused control with it: focus stays on the page, never on the body, and Tab moves on.
+    // Closing takes the focused control with it: focus goes to a control in the same workspace, never the body, and Tab moves on.
     expect(document.body).not.toHaveFocus()
     const before = document.activeElement
     await user.tab()

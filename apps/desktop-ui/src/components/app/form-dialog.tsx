@@ -76,20 +76,15 @@ export function DialogFooter({ confirm, onConfirm, form, cancel, skip, onSkip, b
   const Icon = confirm?.icon
   // The marker sits on Cancel for a destructive action, or with no action, so Enter on open never runs a destructive one.
   const defaultMark = { [DIALOG_DEFAULT_ATTR]: "" }
-  // The action keeps the width it had before the commit, whichever label (Retry or the action's) it shows while busy, so Cancel stays put.
-  const actionRef = useRef<HTMLButtonElement>(null)
-  const idleWidth = useRef(0)
+  // While busy the action keeps the label it showed before the commit (Retry after a failure), so its box and Cancel stay put.
+  const label = confirm ? (failed ? m.verb_retry() : confirm.label) : ""
+  const idleLabel = useRef(label)
   useLayoutEffect(() => {
-    const el = actionRef.current
-    if (!el) return
-    if (!busy) {
-      el.style.width = ""
-      idleWidth.current = el.getBoundingClientRect().width
-    } else if (idleWidth.current > 0) el.style.width = `${idleWidth.current}px`
+    if (!busy) idleLabel.current = label
   })
+  const shownLabel = busy ? idleLabel.current : label
   const action = confirm ? (
     <Button
-      ref={actionRef}
       variant={destructive ? "destructive" : "default"}
       type={submits ? "submit" : "button"}
       form={submits ? form : undefined}
@@ -106,7 +101,7 @@ export function DialogFooter({ confirm, onConfirm, form, cancel, skip, onSkip, b
       {busy && Icon ? <Spinner aria-hidden="true" data-icon="inline-start" /> : Icon ? <Icon aria-hidden="true" data-icon="inline-start" /> : null}
       {/* Without an icon the spinner overlays the label, so busy never widens the button or shifts Cancel. */}
       {busy && !Icon ? <Spinner aria-hidden="true" className="absolute inset-0 m-auto" /> : null}
-      <span className={busy && !Icon ? "opacity-0" : undefined}>{failed ? m.verb_retry() : confirm.label}</span>
+      <span className={busy && !Icon ? "opacity-0" : undefined}>{shownLabel}</span>
     </Button>
   ) : null
   return (
