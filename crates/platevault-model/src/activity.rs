@@ -97,6 +97,13 @@ pub enum ActivityKind {
     ProjectCleanUp,
     ProjectTrash,
     ProjectArchive,
+    MeasurementRun,
+    Import,
+    Transfer,
+    /// An operation the app refused before any effect.
+    Refusal,
+    /// A save that did not commit.
+    FailedSave,
 }
 
 impl From<ProjectOperationKind> for ActivityKind {
@@ -127,6 +134,52 @@ pub struct ActivityOperation {
     pub progress: Option<ScanProgress>,
     // Operation-level reasons the source recorded, oldest first. Never items.
     pub reasons: Vec<String>,
+    // What a refusal or failed save affected; `None` for operations.
+    pub subject: Option<ActivitySubject>,
+    // How to try a refusal or failed save again; `None` when it has no retry.
+    pub retry: Option<ActivityRetry>,
+}
+
+/// The identity a refusal or failed save affected.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ActivitySubject {
+    /// What the identity names, such as `project` or `target`.
+    pub kind: String,
+    pub id: Option<Uuid>,
+    /// Display text only.
+    pub label: String,
+}
+
+/// The command that repeats a refused or failed action, with its arguments as
+/// the JSON text the caller sent.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ActivityRetry {
+    pub command: String,
+    pub payload: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ActivityRecordKind {
+    Refusal,
+    FailedSave,
+}
+
+/// A refusal or failed save to record. `operation` names what was attempted.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ActivityRecordInput {
+    pub kind: ActivityRecordKind,
+    pub operation: String,
+    pub subject: ActivitySubject,
+    pub reason: String,
+    pub retry: Option<ActivityRetry>,
 }
 
 impl ActivityOperation {
@@ -163,6 +216,8 @@ impl ActivityOperation {
             item_outcomes,
             progress: Some(scan.progress.clone()),
             reasons,
+            subject: None,
+            retry: None,
         }
     }
 
@@ -179,6 +234,8 @@ impl ActivityOperation {
             item_outcomes: Vec::new(),
             progress: None,
             reasons: Vec::new(),
+            subject: None,
+            retry: None,
         })
     }
 }

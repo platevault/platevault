@@ -1128,6 +1128,17 @@ impl Catalog {
         read_activity_page(&mut conn, location_id, offset, limit, || async {}).await
     }
 
+    /// Record a refusal or failed save. Scaffold: records nothing yet.
+    ///
+    /// # Errors
+    /// Always, until implemented.
+    pub async fn record_activity(
+        &self,
+        _input: &platevault_model::ActivityRecordInput,
+    ) -> Result<platevault_model::ActivityOperation> {
+        Err(LibraryError::PersistenceFailure("not implemented".into()))
+    }
+
     /// Durable Activity operations, newest first, including interrupted scans.
     ///
     /// # Errors
