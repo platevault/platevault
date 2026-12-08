@@ -741,3 +741,47 @@ async fn project_holders_for_lifecycles(
     conn.close().await.unwrap();
     expected
 }
+
+/// 1dhpb, CAL-FR-16/19: Hide takes a master out of matching without touching
+/// its file, releases the sessions that used it, and Restore offers it again.
+#[tokio::test]
+async fn hiding_a_master_keeps_its_file_releases_sessions_and_restore_matches_again() {
+    let lib = library().await;
+    let catalog = &lib.catalog;
+    let master = adopt(&lib).await;
+    let destination = index_destination(&lib).await;
+    let light = light_session(&lib).await;
+    let flat = input_holding(&lib, destination.id).await;
+    pin(&lib, light, InputKind::Flat, flat).await;
+    let before = sources(lib.fx.temp.path());
+    let listed = || async {
+        let rows = catalog.calibration_inputs(&InputQuery::default(), &rules()).await.unwrap();
+        rows.iter().find(|row| row.member_assets.contains(&destination.id)).unwrap().state.hidden
+    };
+    assert!(!listed().await);
+
+    assert_eq!(catalog.hide_master(master.id).await.unwrap(), [light], "the pinned session");
+    assert_eq!(sources(lib.fx.temp.path()), before, "Hide leaves the file where it is");
+    assert!(listed().await, "still listed, as hidden");
+    let released = catalog.session_calibration(light).await.unwrap().calibration;
+    assert_eq!(released.flat, platevault_model::PinState::Unresolved);
+    assert!(released.matching_pending);
+    catalog.match_pending_calibration(&rules(), DiskProbe).await.unwrap();
+    let after_match = catalog.session_calibration(light).await.unwrap().calibration;
+    assert_eq!(after_match.flat, platevault_model::PinState::Unresolved, "never matched while hidden");
+
+    let again = catalog.hide_master(master.id).await.unwrap_err();
+    assert_eq!(kind(&again), "invalid_input", "{again}");
+    let unknown = catalog.hide_master(Uuid::new_v4()).await.unwrap_err();
+    assert_eq!(kind(&unknown), "not_found", "{unknown}");
+
+    catalog.restore_master(master.id).await.unwrap();
+    assert!(!listed().await);
+    assert_eq!(sources(lib.fx.temp.path()), before);
+    assert!(catalog.session_calibration(light).await.unwrap().calibration.matching_pending);
+    catalog.match_pending_calibration(&rules(), DiskProbe).await.unwrap();
+    let rematched = catalog.session_calibration(light).await.unwrap().calibration;
+    assert_ne!(rematched.flat, platevault_model::PinState::Unresolved, "offered again");
+    let twice = catalog.restore_master(master.id).await.unwrap_err();
+    assert_eq!(kind(&twice), "invalid_input", "{twice}");
+}
