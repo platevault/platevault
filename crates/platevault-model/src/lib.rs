@@ -37,6 +37,8 @@ macro_rules! wire_as {
     };
 }
 
+mod activity;
+pub use activity::*;
 pub mod naming;
 pub use naming::*;
 pub mod rig;
@@ -1438,7 +1440,7 @@ pub enum ScanState {
     Failed,
     Canceled,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct ScanProgress {

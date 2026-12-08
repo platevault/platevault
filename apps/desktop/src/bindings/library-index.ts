@@ -261,6 +261,13 @@ export const commands = {
 	 */
 	libraryListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ScanOperation[], ErrorResponse>(__TAURI_INVOKE("library_list_operations", { locationId, offset, limit })),
 	/**
+	 *  Durable scan operations in Activity's common status vocabulary, newest first.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	activityListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit })),
+	/**
 	 *  New files per online Captures location, the same payload the
 	 *  `library_new_captures` event carries after every change.
 	 */
@@ -1862,6 +1869,29 @@ export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
 
 /* Types */
+export type ActivityItemOutcome = {
+	item: string,
+	path: NativePathWire,
+	locationId: string,
+	outcome: ActivityItemOutcomeKind,
+	reason: string | null,
+};
+
+export type ActivityItemOutcomeKind = "succeeded" | "failed" | "skipped";
+
+export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" | "project_clean_up" | "project_trash" | "project_archive";
+
+export type ActivityOperation = {
+	id: string,
+	kind: ActivityKind,
+	status: OperationStatus,
+	startedAt: string,
+	settledAt: string | null,
+	itemOutcomes: ActivityItemOutcome[],
+	progress: ScanProgress | null,
+	reasons: string[],
+};
+
 /**  The session's rig that Add to Project adds because the Project lacks it. */
 export type AddedRig = {
 	id: string,
@@ -6170,6 +6200,8 @@ export type ObservingWindow_Serialize = {
 	siteName: string,
 	peakAltitudeDeg: number | null,
 };
+
+export type OperationStatus = "running" | "paused" | "succeeded" | "partial" | "failed" | "canceled" | "interrupted";
 
 /**
  *  What makes two rig versions one optical setup: camera, focal length and
