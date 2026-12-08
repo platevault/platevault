@@ -385,6 +385,7 @@
   "filters_none": "No active filters",
   "filters_clear": "Clear filters",
   "table_loading": "Loading {name}",
+  "table_scroll_region": "{name}, scrolls sideways",
   "table_select_all": [
     {
       "declarations": [
@@ -2437,7 +2438,7 @@
   "setup_welcome_title": "Welcome to PlateVault",
   "setup_does_title": "What PlateVault does",
   "setup_does_index": "Indexes FITS and XISF folders in place",
-  "setup_does_sessions": "Groups frames into sessions by filter, exposure and camera.",
+  "setup_does_sessions": "Groups frames into sessions by filter, exposure and camera",
   "setup_does_coverage": "Shows Target coverage and optional Project goals",
   "setup_does_views": "Prepares reviewed Views for your processing app",
   "setup_never_title": "What it never does",

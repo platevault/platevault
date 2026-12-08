@@ -20,7 +20,8 @@
     "storybook": "storybook dev --host 127.0.0.1 --port 6180 --exact-port --no-open",
     "themes": "node scripts/themes.mjs",
     "themes:check": "node scripts/themes.mjs --check",
-    "build-storybook": "pnpm i18n:compile && storybook build"
+    "build-storybook": "pnpm i18n:compile && storybook build",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",
