@@ -990,7 +990,11 @@ fn the_low_space_share_is_a_workflow_setting_library_list_locations_reads() {
         state["location"]["lowSpace"].as_bool().expect("an online location is probed")
     };
     let read = shell.call("workflow_settings_get", &json!({}));
-    assert_eq!(read["settings"]["storage"], json!({"lowSpacePercent": 10, "defaultArchive": null}), "{read}");
+    assert_eq!(
+        read["settings"]["storage"],
+        json!({"lowSpacePercent": 10, "defaultArchive": null}),
+        "{read}"
+    );
 
     let mut settings = read["settings"].clone();
     let mut flags = Vec::new();
