@@ -4487,8 +4487,9 @@ async fn load_operation_issues(
     })
 }
 
-// One scan, its state and issues read apart. `between` runs after the row is
-// read; production passes a no-op.
+// One scan, its state and issues read in one read transaction, so a commit
+// between the two reads cannot mix them. `between` runs after the row is read;
+// production passes a no-op.
 async fn read_operation<F, Fut>(
     conn: &mut SqliteConnection,
     id: Uuid,
@@ -4498,12 +4499,16 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let row = load_operation_row(conn, id).await?;
+    let mut tx = conn.begin().await?;
+    let row = load_operation_row(&mut tx, id).await?;
     between().await;
-    load_operation_issues(conn, row).await
+    let operation = load_operation_issues(&mut tx, row).await?;
+    tx.commit().await?;
+    Ok(operation)
 }
 
-// One page of scans, newest first, read apart (see `read_operation`).
+// One page of scans, newest first, in one read transaction started before the
+// id query (see `read_operation`).
 async fn read_operations<F, Fut>(
     conn: &mut SqliteConnection,
     location_id: Option<Uuid>,
@@ -4515,12 +4520,14 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
+    let mut tx = conn.begin().await?;
     let mut operations = Vec::new();
-    for id in operation_ids(conn, location_id, offset, limit).await? {
-        let row = load_operation_row(conn, id).await?;
+    for id in operation_ids(&mut tx, location_id, offset, limit).await? {
+        let row = load_operation_row(&mut tx, id).await?;
         between().await;
-        operations.push(load_operation_issues(conn, row).await?);
+        operations.push(load_operation_issues(&mut tx, row).await?);
     }
+    tx.commit().await?;
     Ok(operations)
 }
 
