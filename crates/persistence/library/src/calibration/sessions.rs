@@ -393,16 +393,19 @@ impl Catalog {
     ///
     /// # Errors
     /// `NotFound` for an unknown offer; `InvalidInput` if it changed, was
-    /// adopted, is no longer dismissed or its Project's Output is read-only.
+    /// adopted, is no longer dismissed, now names another path than
+    /// `expected_path` (the one the caller hashed), or its Project's Output is
+    /// read-only.
     pub async fn restore_processing_master(
         &self,
         offer_id: Uuid,
         expected_sha256: &str,
+        expected_path: &platevault_model::NativePath,
     ) -> Result<ProcessingMasterOffer> {
         write_txn!(self, |conn| {
             let mut offer = load_offer(conn, offer_id).await?;
             require_open(conn, offer.project_id).await?;
-            if offer.sha256 != expected_sha256 {
+            if offer.sha256 != expected_sha256 || offer.path != *expected_path {
                 return Err(LibraryError::InvalidInput(format!(
                     "offer {offer_id} changed; refresh the Output step"
                 )));

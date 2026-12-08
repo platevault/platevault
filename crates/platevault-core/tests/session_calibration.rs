@@ -654,8 +654,12 @@ async fn a_processing_master_offer_hidden_once_stays_a_candidate() {
         hidden,
         "once"
     );
-    let restored = catalog.restore_processing_master(offer.id, &offer.sha256).await.unwrap();
+    let restored =
+        catalog.restore_processing_master(offer.id, &offer.sha256, &offer.path).await.unwrap();
     assert_eq!(restored.state, MasterOfferState::Offered);
     assert_eq!(catalog.processing_master_candidates().await.unwrap(), [restored]);
-    assert!(catalog.restore_processing_master(offer.id, &"00".repeat(32)).await.is_err());
+    assert!(catalog
+        .restore_processing_master(offer.id, &"00".repeat(32), &offer.path)
+        .await
+        .is_err());
 }

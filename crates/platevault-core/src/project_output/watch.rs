@@ -26,7 +26,7 @@
 //!   folder watcher.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -384,7 +384,7 @@ impl Watched {
         self.dirty = false;
         let (candidates, masters_settling) =
             self.master_candidates(&place, &processing, now, settings.window);
-        self.offer(library, project_id, candidates).await?;
+        self.offer(library, project_id, &place.processing(), candidates).await?;
         self.settling = output_settling || masters_settling;
 
         let mut folders = BTreeSet::new();
@@ -500,6 +500,7 @@ impl Watched {
         &mut self,
         library: &Library,
         project_id: Uuid,
+        processing: &Path,
         candidates: Vec<MasterCandidate>,
     ) -> Result<(), LibraryError> {
         if candidates.is_empty() {
@@ -508,10 +509,28 @@ impl Watched {
         for read in blocking(move || Ok(classify(candidates))).await? {
             if let Some((classification, sha256)) = &read.master {
                 let path = NativePath::from_path(&read.candidate.relative);
-                library
+                // A digest offered at a file that is still there keeps that
+                // file: this one is a copy. Only a move, the old file gone,
+                // takes the offer along.
+                let named = library
                     .catalog()
-                    .offer_processing_master(project_id, &path, sha256, classification)
-                    .await?;
+                    .processing_master_offers(project_id)
+                    .await?
+                    .into_iter()
+                    .find(|offer| offer.sha256 == *sha256 && offer.path != path);
+                let kept = match named {
+                    Some(offer) => {
+                        let old = processing.join(offer.path.relative_path()?);
+                        blocking(move || Ok(old.symlink_metadata().is_ok())).await?
+                    }
+                    None => false,
+                };
+                if !kept {
+                    library
+                        .catalog()
+                        .offer_processing_master(project_id, &path, sha256, classification)
+                        .await?;
+                }
             }
             self.classified.insert(read.candidate.path, read.candidate.fingerprint);
         }

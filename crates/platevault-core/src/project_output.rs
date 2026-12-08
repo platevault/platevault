@@ -398,6 +398,7 @@ impl Library {
         let (_, place) = open_place(self, offer.project_id).await?;
         let processing = place.processing();
         let source = processing.join(offer.path.relative_path()?);
+        let hashed_path = offer.path.clone();
         let shown = source.display().to_string();
         let unchanged = blocking(move || match observe_source(&processing, &source) {
             Ok(evidence) => Ok(evidence.kind == EntryKind::File
@@ -419,8 +420,8 @@ impl Library {
                 "{shown} no longer holds the hidden master's bytes, so it can't be restored"
             )));
         }
-        // The transaction checks the digest and the state again.
-        self.catalog().restore_processing_master(offer_id, expected_sha256).await
+        // The transaction checks the digest, the path and the state again.
+        self.catalog().restore_processing_master(offer_id, expected_sha256, &hashed_path).await
     }
 }
 
@@ -599,6 +600,7 @@ impl Library {
             return Ok(OutputProtection {
                 output: None,
                 masters: Vec::new(),
+                master_digests: Vec::new(),
                 adopted_sources: Vec::new(),
             });
         };
@@ -609,12 +611,22 @@ impl Library {
             .filter(|offer| offer.state != MasterOfferState::Adopted)
             .map(|offer| Ok(processing.join(offer.path.relative_path()?)))
             .collect::<Result<Vec<_>, LibraryError>>()?;
+        let master_digests = offers
+            .iter()
+            .filter(|offer| offer.state != MasterOfferState::Adopted)
+            .map(|offer| offer.sha256.clone())
+            .collect();
         let adopted_sources = offers
             .into_iter()
             .filter(|offer| offer.state == MasterOfferState::Adopted)
             .map(|offer| Ok((processing.join(offer.path.relative_path()?), offer.sha256)))
             .collect::<Result<Vec<_>, LibraryError>>()?;
-        Ok(OutputProtection { output: Some(place.output()), masters, adopted_sources })
+        Ok(OutputProtection {
+            output: Some(place.output()),
+            masters,
+            master_digests,
+            adopted_sources,
+        })
     }
 }
 
@@ -626,6 +638,9 @@ impl Library {
 pub struct OutputProtection {
     output: Option<PathBuf>,
     masters: Vec<PathBuf>,
+    /// The digests of those offers: a byte-identical copy elsewhere in
+    /// `Processing/` is as much a candidate as the file the offer names.
+    master_digests: Vec<String>,
     adopted_sources: Vec<(PathBuf, String)>,
 }
 
@@ -635,6 +650,12 @@ impl OutputProtection {
     pub fn protects(&self, path: &Path) -> bool {
         self.output.as_deref().is_some_and(|output| layout::inside(path, output))
             || self.masters.iter().any(|master| master == path)
+    }
+
+    /// Whether a `Processing/` file holding `sha256` is a copy of an offered
+    /// master that must stay (the offer names one path per digest).
+    pub(crate) fn protects_bytes(&self, sha256: Option<&str>) -> bool {
+        sha256.is_some_and(|sha256| self.master_digests.iter().any(|kept| kept == sha256))
     }
 
     /// The digest the offer recorded for the adopted master generated at

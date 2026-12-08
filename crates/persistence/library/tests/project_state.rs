@@ -408,7 +408,8 @@ async fn moved_master_bytes_move_the_offer_path_and_keep_its_state() {
     assert_eq!(hidden.path, first);
     assert_eq!(hidden.state, MasterOfferState::Dismissed);
     assert!(hidden.decided_at.is_some());
-    let restored = world.catalog.restore_processing_master(offer.id, &sha256, &first).await.unwrap();
+    let restored =
+        world.catalog.restore_processing_master(offer.id, &sha256, &first).await.unwrap();
     assert_eq!(restored.path, first);
     assert_eq!(restored.state, MasterOfferState::Offered);
     world.catalog.close().await.unwrap();

@@ -552,7 +552,10 @@ async fn trash_keeps_every_copy_of_an_offered_master() {
         let native = NativePath::from_path(path);
         assert!(review.protected_masters.contains(&native), "{native:?}: {review:#?}");
         assert!(
-            !review.groups.iter().any(|group| group.items.iter().any(|i| i.files.contains(&native))),
+            !review
+                .groups
+                .iter()
+                .any(|group| group.items.iter().any(|i| i.files.contains(&native))),
             "{native:?} is listed: {review:#?}"
         );
     }
