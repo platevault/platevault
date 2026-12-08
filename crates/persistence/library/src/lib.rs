@@ -860,8 +860,8 @@ impl Catalog {
     }
 }
 
-// Locations with their failures. `between` runs after the location rows are read;
-// production passes a no-op.
+// Locations with their failures, both read from the same row. `between` runs after
+// the rows are read; production passes a no-op.
 async fn read_locations_with_failures<F, Fut>(
     conn: &mut SqliteConnection,
     mut between: F,
@@ -875,10 +875,8 @@ where
         .await?;
     let mut states = Vec::with_capacity(rows.len());
     for row in &rows {
-        let location = location_from_row(row)?;
         between().await;
-        let failure = read_location_failure(conn, location.id).await?;
-        states.push((location, failure));
+        states.push((location_from_row(row)?, location_failure_from_row(row)?));
     }
     Ok(states)
 }
