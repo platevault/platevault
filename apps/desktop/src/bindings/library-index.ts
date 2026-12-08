@@ -1182,14 +1182,6 @@ export const commands = {
 	 */
 	calibrationHideMaster: (masterId: string) => typedError<string[], ErrorResponse>(__TAURI_INVOKE("calibration_hide_master", { masterId })),
 	/**
-	 *  Restore a hidden master: sessions still waiting are matched again; no pin
-	 *  or No choice changes.
-	 * 
-	 *  # Errors
-	 *  `NotFound` for an unknown master; `InvalidInput` for one that is not hidden.
-	 */
-	calibrationRestoreMaster: (masterId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("calibration_restore_master", { masterId })),
-	/**
 	 *  Inputs the ranking places strictly above a session's pin, per session and
 	 *  kind (CAL-FR-25, LIB-FR-29): the passive "Better match available" hint and
 	 *  the import review's unticked "Better for" choice. Read-only; nothing is
@@ -1199,6 +1191,14 @@ export const commands = {
 	 *  `PersistenceFailure` for an unreadable or corrupt catalog.
 	 */
 	calibrationBetterMatches: () => typedError<BetterMatch_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_better_matches")),
+	/**
+	 *  Restore a hidden master: sessions still waiting are matched again; no pin
+	 *  or No choice changes.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master; `InvalidInput` for one that is not hidden.
+	 */
+	calibrationRestoreMaster: (masterId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("calibration_restore_master", { masterId })),
 	/**
 	 *  Every handoff profile by name.
 	 * 
