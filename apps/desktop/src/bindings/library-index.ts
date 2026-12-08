@@ -2900,6 +2900,11 @@ export type BasisSession_Serialize = {
 	calibration: SettledCalibration_Serialize,
 };
 
+/**
+ *  Inputs the ranking places strictly above a session's current pin for one
+ *  kind (CAL-FR-25, LIB-FR-29), best first. A tie is not better. A hint only:
+ *  no issue, no Update notice, and the pin stays until the user reassigns.
+ */
 export type BetterMatch = BetterMatch_Serialize | BetterMatch_Deserialize;
 
 /**
