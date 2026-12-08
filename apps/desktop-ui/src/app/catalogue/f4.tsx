@@ -22,12 +22,14 @@ import type { CalibrationChoice } from "@/components/domain/calibration-model"
 import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
 import { LocationFreeSpace } from "@/components/domain/location-space"
 import { MasterAgeBadge } from "@/components/domain/master-age-badge"
+import { GoalsCell, ProjectCell, StageCell } from "@/components/domain/open-work-cells"
 import { ReadinessBadge } from "@/components/domain/readiness-badge"
 import { NoSavedRigs } from "@/components/domain/saved-rigs"
 import { ViewFolderTree } from "@/components/domain/view-folder-tree"
 import { Button } from "@/components/ui/button"
 import { CHOICE_ROWS, DIAGRAM_GROUPS, DIAGRAM_MIXED, DIAGRAM_ONE_GROUP, DIAGRAM_PANELS, ONE_SESSION_ROWS, READ_ONLY_ROWS } from "./fixtures/calibration"
 import { after, SUCCEEDED } from "./fixtures/results"
+import { OPEN_WORK_SAMPLES } from "./fixtures/open-work"
 import { VIEW_EMPTY, VIEW_GROUPS, VIEW_MIXED, VIEW_ONE_GROUP, VIEW_PANELS } from "./fixtures/view-tree"
 import { ComponentSection, Specimen } from "./specimen"
 
@@ -264,6 +266,22 @@ function NoRigs() {
   )
 }
 
+/** Home's Open work cells: the five stages, a time goal, a frame goal, several goals and none. */
+function OpenWork() {
+  const m = useMessages()
+  return (
+    <ComponentSection components={["StageCell", "GoalsCell", "ProjectCell"]} description={m.catalogue_f4_open_work_desc()} level={3}>
+      {OPEN_WORK_SAMPLES.map((sample) => (
+        <Specimen key={sample.project.project.id} caption={sample.project.project.name}>
+          <ProjectCell project={sample.project} />
+          <StageCell project={sample.project} />
+          <GoalsCell project={sample.project} />
+        </Specimen>
+      ))}
+    </ComponentSection>
+  )
+}
+
 export function F4Catalogue() {
   const m = useMessages()
   return (
@@ -276,6 +294,7 @@ export function F4Catalogue() {
       <MasterAge />
       <FreeSpace />
       <NoRigs />
+      <OpenWork />
     </Section>
   )
 }
