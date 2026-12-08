@@ -343,6 +343,57 @@ impl Catalog {
         Ok(released)
     }
 
+    /// Hide an adopted master (CAL-FR-16): refused while a Project uses it;
+    /// otherwise every session pinned to it, or offered it as a suggestion,
+    /// needs calibration again and is matched again, without it. The file and
+    /// its adoption stay. Returns those sessions.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown master; `InvalidInput` for a hidden master
+    /// or one a Project uses.
+    pub async fn hide_master(&self, master_id: Uuid) -> Result<Vec<Uuid>> {
+        let released = write_txn!(self, |conn| {
+            let master = load_master(conn, master_id).await?;
+            if master.hidden {
+                return Err(LibraryError::InvalidInput(format!(
+                    "master {master_id} is already hidden"
+                )));
+            }
+            let input = InputRef::Master { master_id, revision: master.revision };
+            let released = release_input(conn, &input).await?;
+            sqlx::query("UPDATE adopted_masters SET hidden_at = ?2 WHERE id = ?1")
+                .bind(master_id.to_string())
+                .bind(now()?)
+                .execute(&mut *conn)
+                .await?;
+            released
+        });
+        Ok(released)
+    }
+
+    /// Restore a hidden master (CAL-FR-16): sessions still waiting for a
+    /// calibration are matched again. Pins and No choices are never touched,
+    /// so a restored master replaces no pin.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown master; `InvalidInput` for one not hidden.
+    pub async fn restore_master(&self, master_id: Uuid) -> Result<()> {
+        write_txn!(self, |conn| {
+            let master = load_master(conn, master_id).await?;
+            if !master.hidden {
+                return Err(LibraryError::InvalidInput(format!(
+                    "master {master_id} is not hidden"
+                )));
+            }
+            sqlx::query("UPDATE adopted_masters SET hidden_at = NULL WHERE id = ?1")
+                .bind(master_id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            calibration_arrived(conn).await?;
+        });
+        Ok(())
+    }
+
     /// Hide on a Processing master offer (CAL-FR-06): the decline for that
     /// file and digest, so the offer does not return; the master stays listed
     /// as a candidate in Calibration. Hiding it again changes nothing.
@@ -921,7 +972,7 @@ async fn session_inputs<R: CalibrationRules + ?Sized>(
     let mut inputs = Vec::new();
     for listed in inventory::list_inputs(conn, rules).await? {
         let summary = &listed.summary;
-        if summary.state.superseded || summary.state.drifted {
+        if summary.state.superseded || summary.state.drifted || summary.state.hidden {
             continue;
         }
         let Some(input) = summary.input.input() else { continue };

@@ -302,5 +302,6 @@ pub fn master_from_row(row: &SqliteRow) -> Result<AdoptedMaster> {
             .as_deref()
             .map(parse_uuid)
             .transpose()?,
+        hidden: row.try_get::<Option<String>, _>("hidden_at")?.is_some(),
     })
 }
