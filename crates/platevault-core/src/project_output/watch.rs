@@ -46,6 +46,7 @@ use workflow_artifacts::watcher::DEFAULT_STABILITY_DEBOUNCE;
 use super::{
     classify, header_readable, open_place, walk, walk_output, MasterCandidate, Place, Settler, Tree,
 };
+use crate::custody::observe_entry;
 use crate::inventory::VolumeCache;
 use crate::library::{blocking, Library};
 use crate::{LibraryError, NativePath, ObservationFingerprint, OutputObservation, OutputState};
@@ -317,6 +318,10 @@ struct Watched {
     processing: Settler,
     /// Each `Processing/` file already read for a master, at its fingerprint.
     classified: HashMap<PathBuf, ObservationFingerprint>,
+    /// A copy left alone because the offer's file still held its bytes: the
+    /// copy's path, with that file and the fingerprint it had. The copy is read
+    /// again once the file goes or changes.
+    declined: HashMap<PathBuf, (PathBuf, Option<ObservationFingerprint>)>,
     armed: Option<Armed>,
 }
 
@@ -471,6 +476,19 @@ impl Watched {
         let root = place.processing();
         let mut settling = false;
         let mut candidates = Vec::new();
+        let current: HashMap<&PathBuf, &ObservationFingerprint> = walked
+            .files
+            .iter()
+            .filter_map(|found| found.fingerprint.as_ref().map(|print| (&found.path, print)))
+            .collect();
+        let classified = &mut self.classified;
+        self.declined.retain(|copy, (named, print)| {
+            let holds = current.get(named).copied() == print.as_ref();
+            if !holds {
+                classified.remove(copy);
+            }
+            holds && current.contains_key(copy)
+        });
         for found in walked.files.iter().filter(|found| header_readable(&found.path)) {
             if self.processing.state(found, false, now, window) == OutputState::Settling {
                 settling = true;
@@ -506,30 +524,39 @@ impl Watched {
         if candidates.is_empty() {
             return Ok(());
         }
+        let mut offers = None;
         for read in blocking(move || Ok(classify(candidates))).await? {
             if let Some((classification, sha256)) = &read.master {
                 let path = NativePath::from_path(&read.candidate.relative);
-                // A digest offered at a file that is still there keeps that
-                // file: this one is a copy. Only a move, the old file gone,
-                // takes the offer along.
-                let named = library
-                    .catalog()
-                    .processing_master_offers(project_id)
-                    .await?
-                    .into_iter()
+                if offers.is_none() {
+                    offers = Some(library.catalog().processing_master_offers(project_id).await?);
+                }
+                // A digest offered at a file that still holds it keeps that
+                // file: this one is a copy. Only a move, the old file gone or
+                // rewritten, takes the offer along.
+                let named = offers
+                    .iter()
+                    .flatten()
                     .find(|offer| offer.sha256 == *sha256 && offer.path != path);
-                let kept = match named {
-                    Some(offer) => {
-                        let old = processing.join(offer.path.relative_path()?);
-                        blocking(move || Ok(old.symlink_metadata().is_ok())).await?
-                    }
-                    None => false,
-                };
-                if !kept {
+                let mut kept = None;
+                if let Some(offer) = named {
+                    let old = processing.join(offer.path.relative_path()?);
+                    let digest = offer.sha256.clone();
+                    kept = blocking(move || {
+                        let holds = holds_digest(&old, &digest);
+                        Ok(holds.then_some(old))
+                    })
+                    .await?;
+                }
+                if let Some(old) = kept {
+                    let print = self.classified.get(&old).cloned();
+                    self.declined.insert(read.candidate.path.clone(), (old, print));
+                } else {
                     library
                         .catalog()
                         .offer_processing_master(project_id, &path, sha256, classification)
                         .await?;
+                    offers = None;
                 }
             }
             self.classified.insert(read.candidate.path, read.candidate.fingerprint);
@@ -559,4 +586,10 @@ impl Watched {
             self.armed = Some(Armed { _guard: guard, overflow, events, folders });
         }
     }
+}
+
+/// Whether `path` is still a file holding the bytes with `sha256`. A file
+/// that is gone, unreadable or different does not hold them.
+fn holds_digest(path: &Path, sha256: &str) -> bool {
+    observe_entry(path).is_ok_and(|evidence| evidence.sha256.as_deref() == Some(sha256))
 }
