@@ -42,6 +42,8 @@ export interface DetailSection {
   content: ReactNode
   /** The content meets the Box edge (a BoxTable); default false (padded). */
   flush?: boolean
+  /** With an aside, from 1280 px the Box spans both columns under them; narrower it keeps its place after the sections. */
+  wide?: boolean
 }
 
 export interface DetailPageProps {
@@ -66,6 +68,7 @@ export interface DetailPageProps {
 export function DetailPage({ path, title, level = 1, status, statusFeedback, actions, menu, views, notice, sections, aside = [], detail }: DetailPageProps) {
   const m = useMessages()
   const sectionLevel = level === 1 ? 2 : 3
+  const wide = sections.filter((s) => s.wide)
   const box = (section: DetailSection) => (
     <Box
       key={section.id}
@@ -89,8 +92,9 @@ export function DetailPage({ path, title, level = 1, status, statusFeedback, act
               <div className="space-y-4 px-5 py-4">{sections.map(box)}</div>
             ) : (
               <div className="grid gap-4 px-5 py-4 xl:grid-cols-2 xl:items-start" data-detail-columns="">
-                <div className="min-w-0 space-y-4">{sections.map(box)}</div>
-                <div className="min-w-0 space-y-4">{aside.map(box)}</div>
+                <div className="order-1 min-w-0 space-y-4 xl:order-none">{sections.filter((s) => !s.wide).map(box)}</div>
+                <div className="order-3 min-w-0 space-y-4 xl:order-none">{aside.map(box)}</div>
+                {wide.length > 0 ? <div className="order-2 min-w-0 space-y-4 xl:order-none xl:col-span-2">{wide.map(box)}</div> : null}
               </div>
             )}
           </div>

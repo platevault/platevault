@@ -43,6 +43,8 @@ import { LocationFreeSpace } from "@/components/domain/location-space"
 import { projectNextStep } from "@/components/domain/project-next-step"
 import { formatCount } from "@/lib/format"
 import { AddToProjectDialog } from "./add-to-project"
+import { GoalsCell, ProjectCell, StageCell, waitsText } from "@/components/domain/open-work-cells"
+import { STAGES, stageOf, summariseGoals, waitsOf } from "@/components/domain/open-work"
 import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
 import { IngestionsTable, ROWS, useIngestions } from "./ingestions"
@@ -95,6 +97,7 @@ export function HomePage() {
     },
     {
       id: "home-open",
+      wide: true,
       title: m.home_open_work(),
       count: data?.projects.length,
       flush: data !== null,
@@ -279,10 +282,14 @@ function PendingTable({ dashboard, rows: dashboardRows, follow }: { dashboard: H
 
 function OpenWorkTable({ projects, follow }: { projects: HomeProject[]; follow: Follow }) {
   const m = useMessages()
-  const stands = (p: HomeProject) => (p.goals.length === 0 ? m.projects_no_goals() : m.home_goals_met({ met: p.goals.filter((g) => g.met).length, total: p.goals.length }))
+  const stageOrder = (p: HomeProject) => STAGES.indexOf(stageOf(p.goals.length, p.next))
+  const next = (p: HomeProject) => projectNextStep(m, p.project.id, p.next)
   const columns: Column<HomeProject>[] = [
-    { id: "name", header: m.home_column_name(), rowHeader: true, truncate: true, sortValue: (p) => p.project.name, cell: (p) => p.project.name },
-    { id: "stands", header: m.home_column_progress(), sortValue: stands, cell: (p) => `${stands(p)} · ${m.home_next_step({ step: projectNextStep(m, p.project.id, p.next).label })}` }
+    { id: "name", header: m.home_column_project(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (p) => p.project.name, cell: (p) => <ProjectCell project={p} /> },
+    { id: "stage", header: m.home_column_stage(), sortValue: stageOrder, cell: (p) => <StageCell project={p} /> },
+    { id: "goals", header: m.home_column_goals(), sortValue: (p) => { const l = summariseGoals(p.goals).least; return l && l.target > 0 ? l.inProject / l.target : null }, cell: (p) => <GoalsCell project={p} /> },
+    { id: "waits", header: m.home_column_waits(), sortValue: (p) => waitsText(m, waitsOf(p.next)), cell: (p) => waitsText(m, waitsOf(p.next)) },
+    { id: "next", header: m.home_column_next(), sortValue: (p) => next(p).label, cell: (p) => <ActionButton size="xs" action={{ id: `next-${p.project.id}`, label: next(p).label, run: () => follow(next(p).link) }} /> },
   ]
   return (
     <>

@@ -613,19 +613,31 @@ describe("Home", () => {
     expect(host.calls).not.toContain("planning_save_home_criteria")
   })
 
-  it("shows each Open work row's next step as text, never cut to a hover title", async () => {
-    const long = "A long project name that fills its column at the narrowest window"
+  it("draws Open work as stages: pips, a goals bar in the goal's unit, waits and the next step as a button", async () => {
+    const goal = { goal: { id: "g1", subjectId: "s1", kind: "frame_count", channel: "Ha", goalFrames: 120 }, inProject: { frames: 80, seconds: null, unknownExposureFrames: 0, unknownImageTypeFrames: 0 }, captured: { frames: 95, seconds: null, unknownExposureFrames: 0, unknownImageTypeFrames: 0 }, met: false, qualityBars: [], unknownForBar: 0 }
+    const row = (id: string, name: string, goals: unknown[], next: unknown) => ({ project: { id, name, lifecycle: "open", revision: 1, subjects: ["NGC 7000"], rigCount: 2 }, goals, pendingChanges: 0, next })
     eventHost((command) => {
-      if (command === "home_dashboard") return { ...dashboard(tonight()), projects: [{ project: { id: "p-1", name: long }, goals: [], next: { kind: "open_view" } }] }
+      if (command === "home_dashboard") return { ...dashboard(tonight()), projects: [row("p-1", "Cygnus", [goal], { kind: "waits_on_user", step: "sessions", waits: [{ kind: "suggestion_needs_calibration", sessionId: "s1" }] }), row("p-2", "Veil", [], { kind: "add_sessions" })] }
       if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 1 }
       return emptyHome(command)
     })
     renderAt("/")
-    const row = (await screen.findByText(long)).closest("tr") as HTMLElement
-    const progress = within(row).getByText(new RegExp(m.home_next_open_view()))
-    expect(progress.textContent).toContain(m.projects_no_goals())
-    // Cut cells wrap their text in a `truncate` box; the progress cell must not.
-    expect(progress.closest(".truncate")).toBeNull()
+    const cygnus = (await screen.findByText("Cygnus")).closest("tr") as HTMLElement
+    const veil = screen.getByText("Veil").closest("tr") as HTMLElement
+    for (const header of [m.home_column_project(), m.home_column_stage(), m.home_column_goals(), m.home_column_waits(), m.home_column_next()]) expect(screen.getAllByRole("columnheader", { name: new RegExp(header) }).length).toBeGreaterThan(0)
+    expect(within(cygnus).getByText(/NGC 7000 · 2 rigs/)).toBeInTheDocument()
+    // Stage: five pips in both rows, the current one marked, the name as text.
+    expect(cygnus.querySelectorAll("[data-pip]")).toHaveLength(5)
+    expect(cygnus.querySelector("[data-pip=calibrate]")).toHaveAttribute("data-state", "current")
+    expect(within(cygnus).getByText(m.home_stage_calibrate())).toBeInTheDocument()
+    expect(veil.querySelector("[data-pip=goals]")).toHaveAttribute("data-state", "current")
+    // Goals read in frames, not hours; the two parts are named in text.
+    expect(within(cygnus).getByText(/80 \/ 120 frames · \+15 frames waiting/)).toBeInTheDocument()
+    expect(cygnus.querySelector("[data-segment=in-project]")).toHaveStyle({ width: "66.66666666666666%" })
+    expect(cygnus.querySelector("[data-segment=waiting]")).toBeInTheDocument()
+    expect(within(veil).getByText(m.home_goals_none())).toBeInTheDocument()
+    expect(within(cygnus).getByText(m.home_wait_calibration())).toBeInTheDocument()
+    expect(within(veil).getByRole("button", { name: m.project_add_sessions() })).toBeInTheDocument()
   })
 
   it("saves the criteria at the revision read; a conflict reads them again and the next save names the new revision", async () => {
