@@ -1071,6 +1071,25 @@ impl Catalog {
         load_operation(&mut conn, operation_id).await
     }
 
+    /// Durable scans in Activity's common vocabulary, newest first: item failures
+    /// as item rows, cancel, failure and restart notes as operation reasons.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn activity_operations(
+        &self,
+        location_id: Option<Uuid>,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<platevault_model::ActivityOperation>> {
+        // SCAFFOLD: kinds are not stored yet; replaced by the fix commit.
+        let scans = self.list_operations(location_id, offset, limit).await?;
+        Ok(scans
+            .iter()
+            .map(|scan| platevault_model::ActivityOperation::from_scan(scan, &[]))
+            .collect())
+    }
+
     /// Durable Activity operations, newest first, including interrupted scans.
     ///
     /// # Errors
@@ -2665,7 +2684,7 @@ async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
     for id in ids {
         let op = load_operation_row(&mut txn, parse_uuid(&id)?).await?;
         let location = load_location(&mut txn, op.location_id).await?;
-        let reason = platevault_model::INTERRUPTED_SCOPE_NOTE;
+        let reason = "interrupted before completion; rescan before absence reconciliation";
         add_issue(&mut txn, op.id, &op.scope, reason, location.availability).await?;
         let mut incomplete = op.incomplete.clone();
         push_unique(&mut incomplete, op.scope.clone());

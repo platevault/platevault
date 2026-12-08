@@ -13,10 +13,19 @@ use crate::{
     ScanProgress, ScanState,
 };
 
-/// Reason a restart records on a scan it found still running. The catalog
-/// writes it and the mapper reads it, so both name one string.
-pub const INTERRUPTED_SCOPE_NOTE: &str =
-    "interrupted before completion; rescan before absence reconciliation";
+/// What one recorded scan issue is. The catalog stores it beside the issue
+/// where the issue is written, so the mapper never guesses from position or text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanIssueKind {
+    /// A file or folder inside the scope that could not be read.
+    Item,
+    /// Why the operation stopped or was limited: a cancel or failure reason, a
+    /// lost root, an unverified identity. Not an item.
+    Note,
+    /// The note a restart writes on a scan it found still running.
+    Interrupted,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -39,15 +48,18 @@ impl OperationStatus {
     }
 }
 
-impl From<ScanState> for OperationStatus {
-    fn from(state: ScanState) -> Self {
-        match state {
-            ScanState::Running => Self::Running,
-            ScanState::Completed => Self::Succeeded,
-            ScanState::Partial => Self::Partial,
-            ScanState::Failed => Self::Failed,
-            ScanState::Canceled => Self::Canceled,
-        }
+/// The status of a scan, total over its state and whether a restart
+/// interrupted it. Restart recovery settles a scan as Partial, so only a Partial
+/// scan can read as Interrupted.
+#[must_use]
+pub const fn scan_status(state: ScanState, interrupted: bool) -> OperationStatus {
+    match (state, interrupted) {
+        (ScanState::Running, _) => OperationStatus::Running,
+        (ScanState::Completed, _) => OperationStatus::Succeeded,
+        (ScanState::Partial, true) => OperationStatus::Interrupted,
+        (ScanState::Partial, false) => OperationStatus::Partial,
+        (ScanState::Failed, _) => OperationStatus::Failed,
+        (ScanState::Canceled, _) => OperationStatus::Canceled,
     }
 }
 
@@ -113,24 +125,30 @@ pub struct ActivityOperation {
     pub item_outcomes: Vec<ActivityItemOutcome>,
     // Counters the source recorded; `None` when it records none.
     pub progress: Option<ScanProgress>,
+    // Operation-level reasons the source recorded, oldest first. Never items.
+    pub reasons: Vec<String>,
 }
 
-impl From<&ScanOperation> for ActivityOperation {
-    fn from(scan: &ScanOperation) -> Self {
+impl ActivityOperation {
+    /// A scan row. `kinds[i]` is what `scan.issues[i]` is; an issue without a
+    /// kind is read as a note, so a missing kind never invents a failed item.
+    #[must_use]
+    pub fn from_scan(scan: &ScanOperation, kinds: &[ScanIssueKind]) -> Self {
+        // SCAFFOLD: old behaviour, replaced by the fix commit.
+        let _ = kinds;
         Self {
             id: scan.id,
             kind: ActivityKind::Scan,
-            status: scan.state.into(),
+            status: scan_status(scan.state, false),
             started_at: scan.started_at.clone(),
             settled_at: scan.finished_at.clone(),
-            // A scan records its failures, not a result per readable file.
-            // Cancellation and restart recovery also leave a note on the scan
-            // scope; that note is not a failed item.
             item_outcomes: scan
                 .issues
                 .iter()
                 .enumerate()
-                .filter(|(index, issue)| !is_scope_note(scan, *index, issue.reason.as_str()))
+                .filter(|(index, _)| {
+                    !(scan.state == ScanState::Canceled && index + 1 == scan.issues.len())
+                })
                 .map(|(_, issue)| ActivityItemOutcome {
                     item: issue.relative_path.display(),
                     path: issue.relative_path.clone(),
@@ -140,21 +158,10 @@ impl From<&ScanOperation> for ActivityOperation {
                 })
                 .collect(),
             progress: Some(scan.progress.clone()),
+            reasons: Vec::new(),
         }
     }
-}
 
-// The catalog appends the cancellation note last, so earlier issues are real
-// failures. Recovery's note has a fixed reason.
-fn is_scope_note(scan: &ScanOperation, index: usize, reason: &str) -> bool {
-    match scan.state {
-        ScanState::Canceled => index + 1 == scan.issues.len(),
-        ScanState::Partial => reason == INTERRUPTED_SCOPE_NOTE,
-        _ => false,
-    }
-}
-
-impl ActivityOperation {
     /// A Project operation that holds its Project. `None` once settled: the
     /// record keeps no outcome, so no status is claimed.
     #[must_use]
@@ -167,6 +174,7 @@ impl ActivityOperation {
             settled_at: None,
             item_outcomes: Vec::new(),
             progress: None,
+            reasons: Vec::new(),
         })
     }
 }
@@ -174,21 +182,6 @@ impl ActivityOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn scan_states_map_to_distinct_statuses() {
-        let all = [
-            (ScanState::Running, OperationStatus::Running),
-            (ScanState::Completed, OperationStatus::Succeeded),
-            (ScanState::Partial, OperationStatus::Partial),
-            (ScanState::Failed, OperationStatus::Failed),
-            (ScanState::Canceled, OperationStatus::Canceled),
-        ];
-        for (state, status) in all {
-            assert_eq!(OperationStatus::from(state), status);
-            assert_eq!(status.is_terminal(), state != ScanState::Running);
-        }
-    }
 
     #[test]
     fn wire_names_round_trip() {
@@ -255,68 +248,235 @@ mod tests {
         }
     }
 
-    #[test]
-    fn partial_scan_keeps_failures_identity_and_progress_through_a_full_row() {
-        let op = scan(ScanState::Partial, vec![issue("a/b", "denied"), issue("c", "gone")]);
-        let row = ActivityOperation::from(&op);
-        assert_eq!(row.status, OperationStatus::Partial);
-        assert_eq!(row.settled_at.as_deref(), Some("t1"));
-        assert_eq!(row.progress, Some(op.progress));
+    // The scan outcome matrix (astro-plan-4l7du). Each row is one way a scan
+    // settles, with the issues its source records, and the Activity row it
+    // must read as. I = item failure, N = operation note, X = restart note.
+    use ScanIssueKind::{Interrupted as X, Item as I, Note as N};
+
+    const ROOT_LOST: &str = "location root became unavailable during the scan";
+
+    fn check(
+        state: ScanState,
+        issues: &[(&str, &str, ScanIssueKind)],
+        status: OperationStatus,
+        items: &[(&str, &str)],
+        reasons: &[&str],
+    ) {
+        let op = scan(state, issues.iter().map(|(path, reason, _)| issue(path, reason)).collect());
+        let kinds: Vec<_> = issues.iter().map(|(_, _, kind)| *kind).collect();
+        let row = ActivityOperation::from_scan(&op, &kinds);
+        assert_eq!(row.status, status, "status");
+        assert_eq!(row.settled_at.is_some(), status.is_terminal(), "settled exactly when terminal");
+        assert_eq!(row.progress.as_ref(), Some(&op.progress), "recorded progress");
         let got: Vec<_> = row
             .item_outcomes
             .iter()
-            .map(|o| (o.path.clone(), o.location_id, o.outcome, o.reason.clone().unwrap()))
+            .map(|o| {
+                assert_eq!(o.location_id, op.location_id, "item keeps its location");
+                assert_eq!(
+                    o.outcome,
+                    ActivityItemOutcomeKind::Failed,
+                    "scans record failures only"
+                );
+                assert_eq!(o.item, o.path.display(), "display text follows the path");
+                (o.path.clone(), o.reason.clone())
+            })
             .collect();
-        let want = vec![
-            (
-                issue("a/b", "").relative_path,
-                Uuid::from_u128(7),
-                ActivityItemOutcomeKind::Failed,
-                "denied".to_string(),
-            ),
-            (
-                issue("c", "").relative_path,
-                Uuid::from_u128(7),
-                ActivityItemOutcomeKind::Failed,
-                "gone".to_string(),
-            ),
-        ];
-        assert_eq!(got, want);
-        let back: ActivityOperation =
-            serde_json::from_str(&serde_json::to_string(&row).unwrap()).unwrap();
-        assert_eq!(back, row);
+        let want: Vec<_> = items
+            .iter()
+            .map(|(path, reason)| (issue(path, "").relative_path, Some((*reason).to_string())))
+            .collect();
+        assert_eq!(got, want, "item rows");
+        assert_eq!(row.reasons, reasons.to_vec(), "operation reasons");
     }
 
     #[test]
-    fn cancellation_note_is_not_a_failure_but_earlier_failures_stay() {
-        let op =
-            scan(ScanState::Canceled, vec![issue("a", "denied"), issue("", "canceled by user")]);
-        let row = ActivityOperation::from(&op);
-        assert_eq!(row.status, OperationStatus::Canceled);
-        assert_eq!(row.item_outcomes.len(), 1);
-        assert_eq!(row.item_outcomes[0].reason.as_deref(), Some("denied"));
-        let bare = ActivityOperation::from(&scan(
+    fn r01_running_clean() {
+        check(ScanState::Running, &[], OperationStatus::Running, &[], &[]);
+    }
+
+    #[test]
+    fn r02_running_with_a_failed_item_and_an_offline_note() {
+        check(
+            ScanState::Running,
+            &[("a", "denied", I), ("", "offline", N)],
+            OperationStatus::Running,
+            &[("a", "denied")],
+            &["offline"],
+        );
+    }
+
+    #[test]
+    fn r03_completed_clean() {
+        check(ScanState::Completed, &[], OperationStatus::Succeeded, &[], &[]);
+    }
+
+    #[test]
+    fn r04_partial_with_failed_items() {
+        check(
+            ScanState::Partial,
+            &[("a/b", "denied", I), ("c", "gone", I)],
+            OperationStatus::Partial,
+            &[("a/b", "denied"), ("c", "gone")],
+            &[],
+        );
+    }
+
+    #[test]
+    fn r05_partial_unverified_identity_with_a_failed_item() {
+        check(
+            ScanState::Partial,
+            &[("a", "denied", I), ("", "identity changed", N)],
+            OperationStatus::Partial,
+            &[("a", "denied")],
+            &["identity changed"],
+        );
+    }
+
+    #[test]
+    fn r06_recovered_without_failures_reads_interrupted() {
+        check(
+            ScanState::Partial,
+            &[("", "restarted", X)],
+            OperationStatus::Interrupted,
+            &[],
+            &["restarted"],
+        );
+    }
+
+    #[test]
+    fn r07_recovered_after_a_failure_reads_interrupted_and_keeps_it() {
+        check(
+            ScanState::Partial,
+            &[("a", "denied", I), ("", "restarted", X)],
+            OperationStatus::Interrupted,
+            &[("a", "denied")],
+            &["restarted"],
+        );
+    }
+
+    #[test]
+    fn r08_canceled_by_the_walker_clean() {
+        check(ScanState::Canceled, &[], OperationStatus::Canceled, &[], &[]);
+    }
+
+    #[test]
+    fn r09_canceled_by_the_walker_keeps_its_last_failure() {
+        check(
             ScanState::Canceled,
-            vec![issue("", "canceled by user")],
-        ));
-        assert_eq!(bare.item_outcomes.len(), 0);
+            &[("a", "denied", I)],
+            OperationStatus::Canceled,
+            &[("a", "denied")],
+            &[],
+        );
     }
 
     #[test]
-    fn recovery_note_is_not_a_failure_but_real_failures_stay() {
-        let op =
-            scan(ScanState::Partial, vec![issue("a", "denied"), issue("", INTERRUPTED_SCOPE_NOTE)]);
-        let row = ActivityOperation::from(&op);
-        assert_eq!(row.status, OperationStatus::Partial);
-        assert_eq!(row.item_outcomes.len(), 1);
-        assert_eq!(row.item_outcomes[0].reason.as_deref(), Some("denied"));
+    fn r10_canceled_by_abort_keeps_the_reason_not_an_item() {
+        check(
+            ScanState::Canceled,
+            &[("", "canceled by user", N)],
+            OperationStatus::Canceled,
+            &[],
+            &["canceled by user"],
+        );
     }
 
     #[test]
-    fn failed_scan_reason_stays_a_failure() {
-        let row = ActivityOperation::from(&scan(ScanState::Failed, vec![issue("", "volume gone")]));
-        assert_eq!(row.status, OperationStatus::Failed);
-        assert_eq!(row.item_outcomes.len(), 1);
+    fn r11_canceled_by_abort_after_a_failure() {
+        check(
+            ScanState::Canceled,
+            &[("a", "denied", I), ("", "canceled by user", N)],
+            OperationStatus::Canceled,
+            &[("a", "denied")],
+            &["canceled by user"],
+        );
+    }
+
+    #[test]
+    fn r12_failed_by_abort_invents_no_item() {
+        check(
+            ScanState::Failed,
+            &[("", "volume gone", N)],
+            OperationStatus::Failed,
+            &[],
+            &["volume gone"],
+        );
+    }
+
+    #[test]
+    fn r13_failed_by_abort_after_a_failure() {
+        check(
+            ScanState::Failed,
+            &[("a", "denied", I), ("", "volume gone", N)],
+            OperationStatus::Failed,
+            &[("a", "denied")],
+            &["volume gone"],
+        );
+    }
+
+    #[test]
+    fn r14_failed_by_a_lost_root_after_a_failure() {
+        check(
+            ScanState::Failed,
+            &[("a", "denied", I), ("", ROOT_LOST, N)],
+            OperationStatus::Failed,
+            &[("a", "denied")],
+            &[ROOT_LOST],
+        );
+    }
+
+    #[test]
+    fn r15_a_restart_note_outside_partial_keeps_the_state() {
+        check(
+            ScanState::Failed,
+            &[("", "restarted", X)],
+            OperationStatus::Failed,
+            &[],
+            &["restarted"],
+        );
+    }
+
+    #[test]
+    fn r16_an_issue_without_a_kind_is_never_an_item() {
+        let op = scan(ScanState::Partial, vec![issue("a", "denied")]);
+        let row = ActivityOperation::from_scan(&op, &[]);
+        assert_eq!(row.item_outcomes.len(), 0);
+        assert_eq!(row.reasons, vec!["denied".to_string()]);
+    }
+
+    #[test]
+    fn scan_status_is_total_and_only_partial_reads_interrupted() {
+        let states = [
+            ScanState::Running,
+            ScanState::Completed,
+            ScanState::Partial,
+            ScanState::Failed,
+            ScanState::Canceled,
+        ];
+        for state in states {
+            for interrupted in [false, true] {
+                let status = scan_status(state, interrupted);
+                assert_eq!(status.is_terminal(), state != ScanState::Running);
+                assert_eq!(
+                    status == OperationStatus::Interrupted,
+                    state == ScanState::Partial && interrupted
+                );
+            }
+        }
+        assert_ne!(OperationStatus::Paused, scan_status(ScanState::Running, false));
+    }
+
+    #[test]
+    fn a_full_scan_row_round_trips() {
+        let op = scan(ScanState::Partial, vec![issue("a/b", "denied"), issue("", "restarted")]);
+        let row = ActivityOperation::from_scan(&op, &[I, X]);
+        let json = serde_json::to_value(&row).unwrap();
+        assert_eq!(json["status"], "interrupted");
+        assert_eq!(json["reasons"], serde_json::json!(["restarted"]));
+        assert_eq!(json["itemOutcomes"][0]["locationId"], Uuid::from_u128(7).to_string());
+        let back: ActivityOperation = serde_json::from_value(json).unwrap();
+        assert_eq!(back, row);
     }
 
     #[test]
