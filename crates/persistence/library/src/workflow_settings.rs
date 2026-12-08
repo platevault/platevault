@@ -152,10 +152,7 @@ async fn require_archive_destination(conn: &mut SqliteConnection, id: Uuid) -> R
 ///
 /// # Errors
 /// `PersistenceFailure` for unreadable settings.
-pub async fn clear_default_archive(
-    conn: &mut SqliteConnection,
-    location: Uuid,
-) -> Result<()> {
+pub async fn clear_default_archive(conn: &mut SqliteConnection, location: Uuid) -> Result<()> {
     let (mut settings, current) = read_workflow_settings(conn).await?;
     if settings.storage.default_archive != Some(location) {
         return Ok(());
