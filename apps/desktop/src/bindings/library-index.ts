@@ -2870,13 +2870,13 @@ export type BasisSession_Serialize = {
 	calibration: SettledCalibration_Serialize,
 };
 
+export type BetterMatch = BetterMatch_Serialize | BetterMatch_Deserialize;
+
 /**
  *  Inputs the ranking places strictly above a session's current pin for one
  *  kind (CAL-FR-25, LIB-FR-29), best first. A tie is not better. A hint only:
  *  no issue, no Update notice, and the pin stays until the user reassigns.
  */
-export type BetterMatch = BetterMatch_Serialize | BetterMatch_Deserialize;
-
 export type BetterMatch_Deserialize = {
 	sessionId: string,
 	kind: InputKind,
@@ -2885,6 +2885,11 @@ export type BetterMatch_Deserialize = {
 	better: MatchOffer_Deserialize[],
 };
 
+/**
+ *  Inputs the ranking places strictly above a session's current pin for one
+ *  kind (CAL-FR-25, LIB-FR-29), best first. A tie is not better. A hint only:
+ *  no issue, no Update notice, and the pin stays until the user reassigns.
+ */
 export type BetterMatch_Serialize = {
 	sessionId: string,
 	kind: InputKind,
