@@ -4564,6 +4564,7 @@ where
 // reasons come from one snapshot, so a commit between the reads (an abort adding
 // its note and failing the scan) cannot yield a row that never existed. `between`
 // runs after each scan row is read; production passes a no-op.
+#[cfg(test)]
 async fn read_activity_page<F, Fut>(
     conn: &mut SqliteConnection,
     location_id: Option<Uuid>,
@@ -4576,15 +4577,30 @@ where
     Fut: std::future::Future<Output = ()>,
 {
     let mut tx = conn.begin().await?;
-    let mut rows = Vec::new();
-    for id in operation_ids(&mut tx, location_id, offset, limit).await? {
-        let row = load_operation_row(&mut tx, id).await?;
+    let ids = operation_ids(&mut tx, location_id, offset, limit).await?;
+    let rows = scan_activity_rows(&mut tx, &ids, &mut between).await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+// The Activity rows of the given scans, read inside the caller's snapshot.
+async fn scan_activity_rows<F, Fut>(
+    conn: &mut SqliteConnection,
+    ids: &[Uuid],
+    between: &mut F,
+) -> Result<Vec<platevault_model::ActivityOperation>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut rows = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let row = load_operation_row(&mut *conn, id).await?;
         between().await;
-        let scan = load_operation_issues(&mut tx, row).await?;
-        let kinds = load_issue_kinds(&mut tx, id).await?;
+        let scan = load_operation_issues(&mut *conn, row).await?;
+        let kinds = load_issue_kinds(&mut *conn, id).await?;
         rows.push(platevault_model::ActivityOperation::from_scan(&scan, &kinds));
     }
-    tx.commit().await?;
     Ok(rows)
 }
 

@@ -14,7 +14,7 @@ use std::cmp::Reverse;
 
 use platevault_model::{
     ActivityKind, ActivityOperation, ActivityRecordInput, ActivityRecordKind, ActivityRetry,
-    ActivitySubject, CountedState, LandCounts, LibraryError, RunState,
+    ActivitySubject, CountedState, LandCounts, LibraryError, ReasonCode, RunState,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -22,7 +22,7 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{from_text, now, parse_uuid, read_activity_page, Catalog, Result, MAX_PAGE};
+use super::{from_text, now, parse_uuid, scan_activity_rows, to_json, Catalog, Result, MAX_PAGE};
 
 impl Catalog {
     /// Durable Activity, newest first: scans, measurement runs, Imports and
@@ -32,7 +32,7 @@ impl Catalog {
     /// are not listed; a Project operation keeps no outcome once settled and is
     /// not listed either.
     ///
-    /// The feed reaches the newest `MAX_PAGE` rows; a page past that is empty.
+    /// A page holds at most `MAX_PAGE` rows; any offset is reachable.
     ///
     /// # Errors
     /// `PersistenceFailure` when the catalog cannot be read.
@@ -49,7 +49,8 @@ impl Catalog {
     /// Record a refusal or failed save and return its Activity row.
     ///
     /// # Errors
-    /// `InvalidInput` for a blank action, subject kind or reason.
+    /// `InvalidInput` for a blank action, subject kind or reason, a subject with
+    /// neither id nor label, or a retry without a command or a JSON payload.
     pub async fn record_activity(&self, input: &ActivityRecordInput) -> Result<ActivityOperation> {
         for (name, text) in [
             ("action", &input.operation),
@@ -60,6 +61,20 @@ impl Catalog {
                 return Err(LibraryError::InvalidInput(format!(
                     "an Activity record needs a {name}"
                 )));
+            }
+        }
+        if input.subject.id.is_none() && input.subject.label.trim().is_empty() {
+            return Err(LibraryError::InvalidInput(
+                "an Activity record needs a subject id or label".into(),
+            ));
+        }
+        if let Some(retry) = &input.retry {
+            if retry.command.trim().is_empty()
+                || serde_json::from_str::<serde_json::Value>(&retry.payload).is_err()
+            {
+                return Err(LibraryError::InvalidInput(
+                    "an Activity retry needs a command and a JSON payload".into(),
+                ));
             }
         }
         let id = Uuid::new_v4();
@@ -90,31 +105,101 @@ impl Catalog {
     }
 }
 
-// The page: every source's newest `offset + limit` rows from one snapshot,
-// merged newest first, then cut. Each source is ordered by the same key the merge
-// uses, so the cut never drops a row that belongs on the page.
+// The page: one snapshot, in two steps. First every source gives only its
+// `(id, stamp)` key, the keys merge newest first by instant then id (one rule
+// for every source, so a page never skips or repeats a row), and the page is
+// cut from the merged keys. Only the page's rows are then loaded. The size of a
+// page is bounded; how far back it reaches is not.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Source {
+    Scan,
+    Measurement,
+    Import,
+    Transfer,
+    Record,
+}
+
 async fn read_activity_feed(
     conn: &mut SqliteConnection,
     location_id: Option<Uuid>,
     offset: u32,
     limit: u32,
 ) -> Result<Vec<ActivityOperation>> {
-    let depth = offset.saturating_add(limit).min(MAX_PAGE);
     let mut tx = conn.begin().await?;
-    let mut rows = read_activity_page(&mut tx, location_id, 0, depth, || async {}).await?;
-    if location_id.is_none() {
-        rows.extend(measurement_rows(&mut tx, depth).await?);
-        rows.extend(import_rows(&mut tx, depth).await?);
-        rows.extend(transfer_rows(&mut tx, depth).await?);
-        rows.extend(record_rows(&mut tx, depth).await?);
-    }
-    tx.commit().await?;
-    rows.sort_by_cached_key(|row| Reverse((instant(&row.started_at), row.id)));
-    Ok(rows
+    let mut keys = page_keys(&mut tx, location_id).await?;
+    keys.sort_by_cached_key(|(stamp, id, _)| Reverse((instant(stamp), *id)));
+    let page: Vec<(String, Uuid, Source)> = keys
         .into_iter()
         .skip(usize::try_from(offset).unwrap_or(usize::MAX))
-        .take(usize::try_from(limit).unwrap_or(usize::MAX))
-        .collect())
+        .take(usize::try_from(limit.min(MAX_PAGE)).unwrap_or(usize::MAX))
+        .collect();
+    let ids_of = |wanted: Source| -> Vec<Uuid> {
+        page.iter().filter(|(_, _, source)| *source == wanted).map(|(_, id, _)| *id).collect()
+    };
+    let mut rows = scan_activity_rows(&mut tx, &ids_of(Source::Scan), &mut || async {}).await?;
+    rows.extend(measurement_rows(&mut tx, &ids_of(Source::Measurement)).await?);
+    rows.extend(import_rows(&mut tx, &ids_of(Source::Import)).await?);
+    rows.extend(transfer_rows(&mut tx, &ids_of(Source::Transfer)).await?);
+    rows.extend(record_rows(&mut tx, &ids_of(Source::Record)).await?);
+    tx.commit().await?;
+    rows.sort_by_cached_key(|row| Reverse((instant(&row.started_at), row.id)));
+    Ok(rows)
+}
+
+// Every listed operation's `(start stamp, id, source)`, from the one snapshot.
+async fn page_keys(
+    conn: &mut SqliteConnection,
+    location_id: Option<Uuid>,
+) -> Result<Vec<(String, Uuid, Source)>> {
+    let mut keys = Vec::new();
+    let mut add = |rows: Vec<(String, String)>, source: Source| -> Result<()> {
+        for (id, stamp) in rows {
+            keys.push((stamp, parse_uuid(&id)?, source));
+        }
+        Ok(())
+    };
+    add(
+        sqlx::query_as(
+            "SELECT id, started_at FROM scan_operations WHERE (?1 IS NULL OR location_id = ?1)",
+        )
+        .bind(location_id.map(|id| id.to_string()))
+        .fetch_all(&mut *conn)
+        .await?,
+        Source::Scan,
+    )?;
+    if location_id.is_none() {
+        add(
+            sqlx::query_as("SELECT id, started_at FROM measurement_runs")
+                .fetch_all(&mut *conn)
+                .await?,
+            Source::Measurement,
+        )?;
+        add(
+            sqlx::query_as(
+                "SELECT id, created_at FROM import_operations WHERE state <> 'previewed'",
+            )
+            .fetch_all(&mut *conn)
+            .await?,
+            Source::Import,
+        )?;
+        add(
+            sqlx::query_as(
+                "SELECT o.id, o.created_at FROM storage_operations o \
+                 WHERE o.kind IN ('copy', 'move') AND o.state <> 'reviewed' \
+                 AND NOT EXISTS (SELECT 1 FROM import_items i WHERE i.storage_op_id = o.id)",
+            )
+            .fetch_all(&mut *conn)
+            .await?,
+            Source::Transfer,
+        )?;
+        add(
+            sqlx::query_as("SELECT id, recorded_at FROM activity_records")
+                .fetch_all(&mut *conn)
+                .await?,
+            Source::Record,
+        )?;
+    }
+    Ok(keys)
 }
 
 // Text order is not time order once a stamp has fractional seconds, so rows
@@ -123,15 +208,20 @@ fn instant(stamp: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(stamp, &Rfc3339).ok()
 }
 
+fn id_list(ids: &[Uuid]) -> Result<String> {
+    serde_json::to_string(&ids.iter().map(Uuid::to_string).collect::<Vec<_>>())
+        .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))
+}
+
 async fn measurement_rows(
     conn: &mut SqliteConnection,
-    depth: u32,
+    ids: &[Uuid],
 ) -> Result<Vec<ActivityOperation>> {
     let rows = sqlx::query(
         "SELECT id, state, failed, unavailable, started_at, finished_at FROM measurement_runs \
-         ORDER BY started_at DESC, id DESC LIMIT ?1",
+         WHERE id IN (SELECT value FROM json_each(?1))",
     )
-    .bind(i64::from(depth))
+    .bind(id_list(ids)?)
     .fetch_all(&mut *conn)
     .await?;
     rows.iter()
@@ -149,37 +239,46 @@ async fn measurement_rows(
         .collect()
 }
 
+// A copy that verified landed, whether or not its source could then be trashed.
+// A kept source counts as not landed only when a verification reason says the
+// copy or the source is unproven: the Import list's own rule.
+//
 // A previewed Import is a review, not an operation, and is left out. An
 // interrupted Import settled when the restart noticed it, at its last update.
-async fn import_rows(conn: &mut SqliteConnection, depth: u32) -> Result<Vec<ActivityOperation>> {
+async fn import_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<ActivityOperation>> {
     let rows = sqlx::query(
         "SELECT o.id, o.state, o.created_at, COALESCE(o.settled_at, o.updated_at) AS ended_at, \
          (SELECT COUNT(*) FROM import_items i WHERE i.op_id = o.id \
-          AND i.phase IN ('landed', 'copied', 'moved')) AS landed, \
+          AND i.phase IN ('landed', 'copied', 'moved', 'source_kept')) AS landed, \
          (SELECT COUNT(*) FROM import_items i WHERE i.op_id = o.id \
-          AND i.phase IN ('failed', 'uncertain', 'source_kept')) AS not_landed \
-         FROM import_operations o WHERE o.state <> 'previewed' \
-         ORDER BY o.created_at DESC, o.id DESC LIMIT ?1",
+          AND (i.phase IN ('failed', 'uncertain') OR (i.phase = 'source_kept' \
+           AND json_extract(i.reason, '$.code') IN (SELECT value FROM json_each(?2))))) \
+          AS not_landed \
+         FROM import_operations o WHERE o.id IN (SELECT value FROM json_each(?1))",
     )
-    .bind(i64::from(depth))
+    .bind(id_list(ids)?)
+    .bind(to_json(&ReasonCode::VERIFICATION)?)
     .fetch_all(&mut *conn)
     .await?;
     rows.iter().map(|row| counted(row, ActivityKind::Import)).collect()
 }
 
-// Transfers an Import does not own: an Import lists its own.
-async fn transfer_rows(conn: &mut SqliteConnection, depth: u32) -> Result<Vec<ActivityOperation>> {
+async fn transfer_rows(
+    conn: &mut SqliteConnection,
+    ids: &[Uuid],
+) -> Result<Vec<ActivityOperation>> {
     let rows = sqlx::query(
         "SELECT o.id, o.state, o.created_at, o.updated_at AS ended_at, \
          (SELECT COUNT(*) FROM storage_items i WHERE i.op_id = o.id \
-          AND i.outcome IN ('copied', 'moved')) AS landed, \
+          AND i.outcome IN ('copied', 'moved', 'source_kept')) AS landed, \
          (SELECT COUNT(*) FROM storage_items i WHERE i.op_id = o.id \
-          AND i.outcome IN ('source_kept', 'blocked', 'uncertain')) AS not_landed \
-         FROM storage_operations o WHERE o.kind IN ('copy', 'move') AND o.state <> 'reviewed' \
-         AND NOT EXISTS (SELECT 1 FROM import_items i WHERE i.storage_op_id = o.id) \
-         ORDER BY o.created_at DESC, o.id DESC LIMIT ?1",
+          AND (i.outcome IN ('blocked', 'uncertain') OR (i.outcome = 'source_kept' \
+           AND json_extract(i.reason, '$.code') IN (SELECT value FROM json_each(?2))))) \
+          AS not_landed \
+         FROM storage_operations o WHERE o.id IN (SELECT value FROM json_each(?1))",
     )
-    .bind(i64::from(depth))
+    .bind(id_list(ids)?)
+    .bind(to_json(&ReasonCode::VERIFICATION)?)
     .fetch_all(&mut *conn)
     .await?;
     rows.iter().map(|row| counted(row, ActivityKind::Transfer)).collect()
@@ -201,13 +300,13 @@ fn counted(row: &SqliteRow, kind: ActivityKind) -> Result<ActivityOperation> {
     ))
 }
 
-async fn record_rows(conn: &mut SqliteConnection, depth: u32) -> Result<Vec<ActivityOperation>> {
+async fn record_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<ActivityOperation>> {
     let rows = sqlx::query(
         "SELECT id, kind, action, subject_kind, subject_id, subject_label, reason, \
          retry_command, retry_payload, recorded_at FROM activity_records \
-         ORDER BY sequence DESC LIMIT ?1",
+         WHERE id IN (SELECT value FROM json_each(?1))",
     )
-    .bind(i64::from(depth))
+    .bind(id_list(ids)?)
     .fetch_all(&mut *conn)
     .await?;
     rows.iter()

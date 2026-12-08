@@ -67,3 +67,7 @@ CREATE TABLE IF NOT EXISTS import_items (
 
 -- Import new: frames imported earlier from the same saved source, by digest.
 CREATE INDEX IF NOT EXISTS import_items_sha256 ON import_items (sha256) WHERE sha256 IS NOT NULL;
+
+-- Activity: an Import's transfers are not listed twice; the ownership check looks them up here.
+CREATE INDEX IF NOT EXISTS import_items_storage_op ON import_items (storage_op_id)
+    WHERE storage_op_id IS NOT NULL;
