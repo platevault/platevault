@@ -299,15 +299,22 @@ export function Workspace({ label, toolbar, list, listHeight, rowsPx, onRowsPx, 
   const maxPx = Math.max(minPx, bodySize.height > 0 ? bodySize.height - WORKSPACE_STAGE_MIN_PX : pxOfRows(40, rowPx))
   const listPx = Math.round(Math.min(maxPx, Math.max(minPx, rowsPx)))
   const showStage = listHeight !== "full"
-  const docked = shownAside !== null && !overlay
-  // Closing the docked inspector takes the focused control with it: focus goes to the list's current row (WCAG 2.4.3).
+  // Closing the inspector takes the focused control with it: focus goes to the list's current row (WCAG 2.4.3). An
+  // overlay always holds focus while open; its opener is gone by then (the status line's Show), so it has nowhere else to return.
   const asideHadFocus = useRef(false)
+  const open = shownAside !== null
+  const wasOpen = useRef(open)
   useLayoutEffect(() => {
-    if (docked || !asideHadFocus.current) return
+    const opened = open && !wasOpen.current
+    wasOpen.current = open
+    // The docked inspector opens beside the stage, and its opener (Show) leaves with it: focus goes in, never to the page. Not on mount.
+    if (opened && !overlay && (document.activeElement === null || document.activeElement === document.body)) rootRef.current?.querySelector<HTMLElement>("[data-workspace-aside=side] button")?.focus()
+    if (open && overlay) asideHadFocus.current = true
+    if (open || !asideHadFocus.current) return
     asideHadFocus.current = false
     const active = document.activeElement
     if (active === null || active === document.body) currentRow(rootRef.current)?.focus()
-  }, [docked, rootRef])
+  }, [open, overlay, rootRef])
   // Inside a StepPage `fill` region the status line joins the step footer, so the page keeps one footer.
   const footerSlot = useStepFooterSlot()
   const statusItems = status.map((item, index) =>

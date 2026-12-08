@@ -140,13 +140,16 @@ function ReviewVisuals() {
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set(["t4"]))
   const fields = useMemo(() => Array.from({ length: 8 }, (_, i) => starField(`catalogue-thumb-${i}`, { ...FIELD_TRUTH, fwhmPx: 2.6 + i * 0.3 }, 1600, 1100, null)), [])
   const urls = useThumbnailUrls(fields)
+  const quality = (i: number) => (i === 3 ? "unusable" : i < 3 ? "usable" : "unreviewed") as "usable" | "unusable" | "unreviewed"
+  // The tile's name carries the badge's words (WCAG 2.5.3 label in name).
+  const statusWord = (value: "usable" | "unusable" | "unreviewed") => ({ usable: m.status_usable(), unusable: m.status_unusable(), unreviewed: m.status_unreviewed() })[value]
   // Eight tiles; the seventh has no readable copy.
   const thumbs: FrameThumbnail[] = fields.map((_, i) => ({
     id: `t${i + 1}`,
     name: `Light_${String(i + 1).padStart(4, "0")}.fits`,
     thumb: thumbnail(urls[i] ?? null, i === 6 ? m.status_offline() : null),
-    status: <StatusBadge kind="quality" value={i === 3 ? "unusable" : i < 3 ? "usable" : "unreviewed"} />,
-    statusText: "",
+    status: <StatusBadge kind="quality" value={quality(i)} />,
+    statusText: statusWord(quality(i)),
     dimmed: i === 3,
   }))
   const series: PlotSeries[] = (["fwhm", "eccentricity"] as const).map((id) => ({
