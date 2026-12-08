@@ -65,9 +65,8 @@
  *   every group shares the column widths and the pinned header row.
  * - Pinned first column (opt-in `stickyFirstColumn`): the selection column
  *   and the first column stay in view while a wide table scrolls sideways,
- *   while the rest scrolls. The row-actions column scrolls with the table: pinned at the
- *   right edge it painted over the values beneath it at the 1280 px window minimum. A
- *   soft shade on the pinned column's inner edge shows content hidden on that side.
+ *   and so does the row-actions column at the right edge. A soft shade on a
+ *   pinned column's inner edge shows content hidden on that side.
  * - Truncation (`truncate` columns): a cell cuts its text with an ellipsis
  *   and shows it in full on hover while it is cut. Its text has no
  *   min-content width, so a frame too narrow for every column's text shrinks
@@ -361,6 +360,7 @@ const TRUNCATE_MIN = { name: "min-w-31", date: "min-w-30" } as const
  */
 const EDGE_CUE = "after:pointer-events-none after:absolute after:inset-y-0 after:w-2 after:to-transparent after:opacity-0 motion-safe:after:transition-opacity after:from-(--scrim)"
 const EDGE_CUE_START = cn(EDGE_CUE, "after:left-full after:bg-linear-to-r group-data-[scroll-start=true]/frame:after:opacity-100")
+const EDGE_CUE_END = cn(EDGE_CUE, "after:right-full after:bg-linear-to-l group-data-[scroll-end=true]/frame:after:opacity-100")
 
 /**
  * A truncated cell's content. The grid's one `minmax(0, 1fr)` track gives it no min-content width, so under
@@ -838,6 +838,10 @@ export function DataTable<T>({
           !head && position === "only" && "group-aria-[current=true]/row:shadow-[inset_2px_0_0_var(--primary),inset_-1px_0_0_var(--border)]",
         )
       : undefined
+  const pinnedEnd = (head = false) =>
+    stickyFirstColumn
+      ? cn("sticky right-0 shadow-[inset_1px_0_0_var(--border)]", EDGE_CUE_END, head ? "bg-card" : "z-1 bg-card [background-image:linear-gradient(var(--row-bg),var(--row-bg))]")
+      : undefined
   const columnPin = selection ? "last" : "only"
 
   const menuEnabled = rowActions !== undefined
@@ -950,7 +954,7 @@ export function DataTable<T>({
             )
           })}
           {hasRowActions ? (
-            <TableHead data-column-kind="action" className="w-px">
+            <TableHead data-column-kind="action" className={cn("w-px", pinnedEnd(true))}>
               <span className="sr-only">{m.table_actions_column()}</span>
             </TableHead>
           ) : null}
@@ -1091,7 +1095,7 @@ export function DataTable<T>({
                       )
                     })}
                     {hasRowActions ? (
-                      <TableCell className="w-px text-right whitespace-nowrap">
+                      <TableCell className={cn("w-px text-right whitespace-nowrap", pinnedEnd())}>
                         <div className="inline-flex items-center gap-1 align-middle">
                           {primary ? <ActionButton action={primary} size="xs" iconOnly={primaryRowActionIcon} runner={rowRunner(id, () => rowElement(id))} /> : null}
                           {rowActions ? <RowActions name={nameOf(row)} items={rowActions(row)} runner={rowRunner(id, () => rowElement(id)?.querySelector<HTMLElement>("[data-row-actions]"))} /> : null}
