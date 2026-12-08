@@ -282,7 +282,7 @@ function OpenWorkTable({ projects, follow }: { projects: HomeProject[]; follow: 
   const stands = (p: HomeProject) => (p.goals.length === 0 ? m.projects_no_goals() : m.home_goals_met({ met: p.goals.filter((g) => g.met).length, total: p.goals.length }))
   const columns: Column<HomeProject>[] = [
     { id: "name", header: m.home_column_name(), rowHeader: true, truncate: true, sortValue: (p) => p.project.name, cell: (p) => p.project.name },
-    { id: "stands", header: m.home_column_progress(), truncate: true, sortValue: stands, cell: (p) => `${stands(p)} · ${m.home_next_step({ step: projectNextStep(m, p.project.id, p.next).label })}` }
+    { id: "stands", header: m.home_column_progress(), sortValue: stands, cell: (p) => `${stands(p)} · ${m.home_next_step({ step: projectNextStep(m, p.project.id, p.next).label })}` }
   ]
   return (
     <>
