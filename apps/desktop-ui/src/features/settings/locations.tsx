@@ -129,6 +129,8 @@ function IndexedCell({ row }: { row: LocationRow }) {
 
 /** Less cell padding than the table default, so all eight columns and Actions fit the 712 px frame of a 1280 px window without Actions covering a value. */
 const TIGHT = "px-1.5"
+/** Free and Indexed may wrap onto a second line ("Ainda não indexado", the Low space badge), so the table's narrowest width leaves slack before the pinned Actions column. */
+const WRAP = "px-1.5 whitespace-normal"
 
 /** Name, Role (with `role`), Path, Volume, State, Used and Free (with `space`: the volume's used space, and its free space with the Low space badge) and Indexed. */
 export function locationColumns(m: Messages, { role, space = false }: { role: boolean; space?: boolean }): Column<LocationRow>[] {
@@ -136,16 +138,16 @@ export function locationColumns(m: Messages, { role, space = false }: { role: bo
     { id: "name", header: m.location_col_name(), rowHeader: true, truncate: true, sortValue: (r) => r.state.location.name, cell: (r) => r.state.location.name },
     ...(role ? [{ id: "role", className: TIGHT, header: m.location_role(), sortValue: (r: LocationRow) => ROLES.indexOf(r.state.location.role), cell: (r: LocationRow) => <StatusBadge kind="role" value={r.state.location.role} /> }] : []),
     { id: "path", className: TIGHT, header: m.location_path(), truncate: true, sortValue: (r) => r.state.location.path.display, cell: (r) => <PathText path={r.state.location.path.display} truncate /> },
-    { id: "volume", className: TIGHT, header: m.location_volume(), sortValue: (r) => r.state.location.volumeKind, cell: (r) => volumeText(m, r.state.location.volumeKind) },
+    { id: "volume", className: WRAP, header: m.location_volume(), sortValue: (r) => r.state.location.volumeKind, cell: (r) => volumeText(m, r.state.location.volumeKind) },
     { id: "state", className: TIGHT, header: m.location_col_state(), sortValue: (r) => r.state.location.availability, cell: (r) => <AvailabilityBadge availability={r.state.location.lifecycle === "retired" ? "retired" : r.state.location.availability} /> },
     ...(space
       ? [
           // Unknown while offline or unprobeable, never zero; the State column says why.
           { id: "used", className: TIGHT, header: m.location_col_used(), align: "right" as const, sortValue: (r: LocationRow) => r.state.location.usedBytes, cell: (r: LocationRow) => (r.state.location.usedBytes === null ? <UnknownValue /> : formatBytes(r.state.location.usedBytes)) },
-          { id: "free", className: TIGHT, header: m.location_col_free(), align: "right" as const, sortValue: (r: LocationRow) => r.state.location.freeBytes, cell: (r: LocationRow) => <LocationFreeSpace location={r.state.location} /> },
+          { id: "free", className: WRAP, header: m.location_col_free(), align: "right" as const, sortValue: (r: LocationRow) => r.state.location.freeBytes, cell: (r: LocationRow) => <LocationFreeSpace location={r.state.location} /> },
         ]
       : []),
-    { id: "indexed", className: TIGHT, header: m.location_col_indexed(), truncateMin: "date", sortValue: (r) => r.scan?.finishedAt ?? null, cell: (r) => <IndexedCell row={r} /> },
+    { id: "indexed", className: WRAP, header: m.location_col_indexed(), truncateMin: "date", sortValue: (r) => r.scan?.finishedAt ?? null, cell: (r) => <IndexedCell row={r} /> },
   ]
 }
 
