@@ -84,13 +84,16 @@ export function DialogFooter({ confirm, onConfirm, form, cancel, skip, onSkip, b
       // Focusable while unavailable, so its blockers preview can be reached (P7).
       disabled={confirm.unavailable !== undefined}
       focusableWhenDisabled
+      className="relative"
       aria-busy={busy || undefined}
       data-action={confirm.id}
       {...(destructive ? {} : defaultMark)}
       onClick={submits || busy ? undefined : (onConfirm ?? (() => void confirm.run()))}
     >
-      {busy ? <Spinner aria-hidden="true" data-icon="inline-start" /> : Icon ? <Icon aria-hidden="true" data-icon="inline-start" /> : null}
-      {failed ? m.verb_retry() : confirm.label}
+      {busy && Icon ? <Spinner aria-hidden="true" data-icon="inline-start" /> : Icon ? <Icon aria-hidden="true" data-icon="inline-start" /> : null}
+      {/* Without an icon the spinner overlays the label, so busy never widens the button or shifts Cancel. */}
+      {busy && !Icon ? <Spinner aria-hidden="true" className="absolute inset-0 m-auto" /> : null}
+      <span className={busy && !Icon ? "opacity-0" : undefined}>{failed ? m.verb_retry() : confirm.label}</span>
     </Button>
   ) : null
   return (
@@ -331,6 +334,15 @@ function DialogFrame({ trigger, title, size = "md", confirm, cancel, strip, skip
     if (busy || !confirm || confirm.unavailable || confirm.kind === "destructive") return
     act(confirm)
   }
+
+  // A commit disables the fields and Skip: focus on one of them moves to the action (still focusable, aria-busy) rather than falling to the page.
+  useLayoutEffect(() => {
+    if (!busy) return
+    const popup = form.current?.closest<HTMLElement>("[data-slot=dialog-content]")
+    const active = document.activeElement
+    if (!popup || !(active instanceof HTMLElement) || active === popup || !popup.contains(active) || !active.matches(":disabled, fieldset:disabled *")) return
+    popup.querySelector<HTMLElement>("[data-slot=dialog-footer] button[aria-busy=true]")?.focus()
+  }, [busy])
 
   // Under a strip, focus starts on the step's first field rather than on the strip.
   const initialFocus = strip ? () => form.current?.querySelector<HTMLElement>(FOCUSABLE) ?? true : undefined

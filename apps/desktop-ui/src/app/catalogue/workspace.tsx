@@ -42,7 +42,7 @@ function Specimens() {
   const [view, setView] = useState<PlateView>({ zoom: "fit", centre: null, stretch: "auto" })
   const [rowsPx, setRowsPx] = useState(9 * 26)
   const [current, setCurrent] = useState("f1")
-  const [asideOpen, setAsideOpen] = useState(true)
+  const [asideOpen, setAsideOpen] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const columns: Column<Row>[] = [
     { id: "name", header: m.review_col_frame(), rowHeader: true, sortValue: (r) => r.name, cell: (r) => r.name },
