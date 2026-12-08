@@ -758,7 +758,9 @@ async fn hiding_a_master_keeps_its_file_releases_sessions_and_restore_matches_ag
     let listed = |show_hidden: bool| async move {
         let query = InputQuery { show_hidden, ..InputQuery::default() };
         let rows = catalog.calibration_inputs(&query, &rules()).await.unwrap();
-        rows.iter().find(|row| row.member_assets.contains(&destination.id)).map(|row| row.state.hidden)
+        rows.iter()
+            .find(|row| row.member_assets.contains(&destination.id))
+            .map(|row| row.state.hidden)
     };
     assert_eq!(listed(false).await, Some(false));
     assert_eq!(listed(true).await, Some(false));

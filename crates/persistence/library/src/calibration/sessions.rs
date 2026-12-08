@@ -347,15 +347,57 @@ impl Catalog {
     /// kind that is pinned, the inputs the ranking places strictly above the
     /// pin. Read-only; it never repins, and the session keeps its place.
     ///
+    /// Frames with no recorded digest are hashed for the read, not recorded.
+    ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable or corrupt catalog.
-    pub async fn better_matches<R: CalibrationRules + ?Sized>(
+    pub async fn better_matches<R, P>(
         &self,
         rules: &R,
+        probe: P,
+    ) -> Result<Vec<platevault_model::BetterMatch>>
+    where
+        R: CalibrationRules + ?Sized,
+        P: SourceProbe,
+    {
+        let mut found = self.better_matches_with(rules, &Digests::new()).await?;
+        // An offered raw set's frames carry the digest a pin records. Hash
+        // the ones with none (nothing is recorded) and read again; an offer
+        // whose file can't be read can't be pinned and is not a hint.
+        let work = {
+            let mut conn = self.reader().await?;
+            let mut snapshot = conn.begin().await?;
+            let mut work = Vec::new();
+            let mut seen = BTreeSet::new();
+            for offer in found.iter().flat_map(|better| &better.better) {
+                for frame in frames_to_hash(&mut snapshot, &offer.target).await? {
+                    if seen.insert(frame.asset_id) {
+                        work.push(frame);
+                    }
+                }
+            }
+            snapshot.rollback().await?;
+            work
+        };
+        if !work.is_empty() {
+            let digests = hash_frames(work, probe).await?;
+            found = self.better_matches_with(rules, &digests).await?;
+        }
+        for better in &mut found {
+            better.better.retain(|offer| offer.target.validate().is_ok());
+        }
+        found.retain(|better| !better.better.is_empty());
+        Ok(found)
+    }
+
+    async fn better_matches_with<R: CalibrationRules + ?Sized>(
+        &self,
+        rules: &R,
+        digests: &Digests,
     ) -> Result<Vec<platevault_model::BetterMatch>> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        let facts = Facts::read(&mut snapshot, rules, &Digests::new()).await?;
+        let facts = Facts::read(&mut snapshot, rules, digests).await?;
         let sessions: Vec<String> = sqlx::query_scalar(
             "SELECT session_id FROM session_calibration_kinds WHERE state = 'pinned' \
              AND session_id IN (SELECT id FROM sessions WHERE superseded_by IS NULL) \
@@ -442,6 +484,46 @@ impl Catalog {
             calibration_arrived(conn).await?;
         });
         Ok(())
+    }
+
+    /// [`Self::hide_master`], then match the sessions it released against the
+    /// remaining inputs. The Hide has committed whatever the matching does: a
+    /// matching failure comes back beside it and leaves the sessions pending.
+    ///
+    /// # Errors
+    /// As [`Self::hide_master`].
+    pub async fn hide_master_and_match<R, P>(
+        &self,
+        master_id: Uuid,
+        rules: &R,
+        probe: P,
+    ) -> Result<(Vec<Uuid>, Result<Vec<Uuid>>)>
+    where
+        R: CalibrationRules + ?Sized,
+        P: SourceProbe,
+    {
+        let released = self.hide_master(master_id).await?;
+        Ok((released, self.match_pending_calibration(rules, probe).await))
+    }
+
+    /// [`Self::restore_master`], then match the sessions still waiting, which
+    /// may now take the master. As for Hide, a matching failure comes back
+    /// beside the committed Restore.
+    ///
+    /// # Errors
+    /// As [`Self::restore_master`].
+    pub async fn restore_master_and_match<R, P>(
+        &self,
+        master_id: Uuid,
+        rules: &R,
+        probe: P,
+    ) -> Result<((), Result<Vec<Uuid>>)>
+    where
+        R: CalibrationRules + ?Sized,
+        P: SourceProbe,
+    {
+        self.restore_master(master_id).await?;
+        Ok(((), self.match_pending_calibration(rules, probe).await))
     }
 
     /// Hide on a Processing master offer (CAL-FR-06): the decline for that

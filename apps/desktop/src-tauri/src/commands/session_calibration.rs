@@ -115,7 +115,7 @@ pub async fn calibration_hide_master(
     library: State<'_, Arc<Library>>,
     master_id: Uuid,
 ) -> Reply<Vec<Uuid>> {
-    library.catalog().hide_master(master_id).await.map_err(fail(Some(master_id)))
+    library.hide_master(master_id).await.map_err(fail(Some(master_id)))
 }
 
 /// Restore a hidden master: sessions still waiting are matched again; no pin
@@ -129,7 +129,7 @@ pub async fn calibration_restore_master(
     library: State<'_, Arc<Library>>,
     master_id: Uuid,
 ) -> Reply<()> {
-    library.catalog().restore_master(master_id).await.map_err(fail(Some(master_id)))
+    library.restore_master(master_id).await.map_err(fail(Some(master_id)))
 }
 
 /// Inputs the ranking places strictly above a session's pin, per session and

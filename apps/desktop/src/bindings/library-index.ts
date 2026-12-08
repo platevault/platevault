@@ -1073,7 +1073,8 @@ export const commands = {
 	/**
 	 *  Raw sets, adopted masters and detected candidates in group order, with
 	 *  evidence, missing evidence, availability counts and provenance. Retired
-	 *  and Trashed copies are omitted. Read-only.
+	 *  and Trashed copies are omitted, and so are hidden masters unless
+	 *  `show_hidden` is set (CAL-FR-16). Read-only.
 	 * 
 	 *  # Errors
 	 *  `PersistenceFailure` when the catalog cannot be read.
@@ -1084,7 +1085,7 @@ export const commands = {
 /**  A master adopted into a registered Calibration location. */
 "master" | 
 /**  A detected master that is never reusable until it is adopted. */
-"candidate" | null, locationId: string | null, offset: number, limit: number) => typedError<CalibrationInputSummary_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_list_inputs", { kind, form, locationId, offset, limit })),
+"candidate" | null, locationId: string | null, showHidden: boolean | null, offset: number, limit: number) => typedError<CalibrationInputSummary_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_list_inputs", { kind, form, locationId, showHidden, offset, limit })),
 	/**
 	 *  One input's evidence, members, excluded members, availability and
 	 *  provenance: a raw set, an adopted master or a candidate `assetId`. Read-only.
@@ -1197,7 +1198,7 @@ export const commands = {
 	 *  # Errors
 	 *  `PersistenceFailure` for an unreadable or corrupt catalog.
 	 */
-	calibrationBetterMatches: () => typedError<BetterMatch[], ErrorResponse>(__TAURI_INVOKE("calibration_better_matches")),
+	calibrationBetterMatches: () => typedError<BetterMatch_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_better_matches")),
 	/**
 	 *  Every handoff profile by name.
 	 * 
