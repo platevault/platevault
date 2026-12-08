@@ -768,7 +768,11 @@ async fn hiding_a_master_keeps_its_file_releases_sessions_and_restore_matches_ag
     assert!(released.matching_pending);
     catalog.match_pending_calibration(&rules(), DiskProbe).await.unwrap();
     let after_match = catalog.session_calibration(light).await.unwrap().calibration;
-    assert_eq!(after_match.flat, platevault_model::PinState::Unresolved, "never matched while hidden");
+    assert_eq!(
+        after_match.flat,
+        platevault_model::PinState::Unresolved,
+        "never matched while hidden"
+    );
 
     let again = catalog.hide_master(master.id).await.unwrap_err();
     assert_eq!(kind(&again), "invalid_input", "{again}");

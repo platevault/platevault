@@ -257,6 +257,8 @@ macro_rules! library_commands {
             crate::commands::session_calibration::calibration_reassign,
             crate::commands::session_calibration::calibration_confirm,
             crate::commands::session_calibration::calibration_decline,
+            crate::commands::session_calibration::calibration_hide_master,
+            crate::commands::session_calibration::calibration_restore_master,
             // profiles
             crate::commands::profiles::prepare_profiles,
             crate::commands::profiles::prepare_profile_create,

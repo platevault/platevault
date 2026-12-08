@@ -1171,6 +1171,24 @@ export const commands = {
 	 */
 	calibrationDecline: (sessions: ([string, number])[], kind: InputKind) => typedError<SessionCalibration_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_decline", { sessions, kind })),
 	/**
+	 *  Hide an adopted master (CAL-FR-16): its file stays, no session is matched
+	 *  to it, and every session that used it needs calibration again. Returns
+	 *  those sessions.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master; `InvalidInput` for a master already
+	 *  hidden or one a Project uses (the Projects are named).
+	 */
+	calibrationHideMaster: (masterId: string) => typedError<string[], ErrorResponse>(__TAURI_INVOKE("calibration_hide_master", { masterId })),
+	/**
+	 *  Restore a hidden master: sessions still waiting are matched again; no pin
+	 *  or No choice changes.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master; `InvalidInput` for one that is not hidden.
+	 */
+	calibrationRestoreMaster: (masterId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("calibration_restore_master", { masterId })),
+	/**
 	 *  Every handoff profile by name.
 	 * 
 	 *  # Errors
@@ -1908,6 +1926,10 @@ export type AdoptedMaster_Deserialize = {
 	provenance: MasterProvenance_Deserialize,
 	/**  The indexed destination asset, once a scan indexed the copy. */
 	assetId?: string | null,
+	/**  Hidden by the user (CAL-FR-16): kept on disk and listed, but never
+	 *  matched, suggested or assigned until restored.
+	 */
+	hidden?: boolean,
 };
 
 /**
@@ -1926,6 +1948,10 @@ export type AdoptedMaster_Serialize = {
 	provenance: MasterProvenance_Serialize,
 	/**  The indexed destination asset, once a scan indexed the copy. */
 	assetId: string | null,
+	/**  Hidden by the user (CAL-FR-16): kept on disk and listed, but never
+	 *  matched, suggested or assigned until restored.
+	 */
+	hidden: boolean,
 };
 
 /**  A new file below a registered Calibration location. */
@@ -5341,6 +5367,8 @@ export type InputState = {
 	 *  suggested or accepted while it reads drifted.
 	 */
 	drifted?: boolean,
+	/**  An adopted master the user hid; it is never an input to matching. */
+	hidden?: boolean,
 };
 
 /**  One issue as a row, a menu and a counter show it. */

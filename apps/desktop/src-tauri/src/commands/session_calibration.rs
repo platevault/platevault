@@ -99,3 +99,33 @@ pub async fn calibration_decline(
 ) -> Reply<Vec<SessionCalibration>> {
     library.catalog().decline_calibration(&sessions, kind).await.map_err(fail(None))
 }
+
+/// Hide an adopted master (CAL-FR-16): its file stays, no session is matched
+/// to it, and every session that used it needs calibration again. Returns
+/// those sessions.
+///
+/// # Errors
+/// `NotFound` for an unknown master; `InvalidInput` for a master already
+/// hidden or one a Project uses (the Projects are named).
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_hide_master(
+    library: State<'_, Arc<Library>>,
+    master_id: Uuid,
+) -> Reply<Vec<Uuid>> {
+    library.catalog().hide_master(master_id).await.map_err(fail(Some(master_id)))
+}
+
+/// Restore a hidden master: sessions still waiting are matched again; no pin
+/// or No choice changes.
+///
+/// # Errors
+/// `NotFound` for an unknown master; `InvalidInput` for one that is not hidden.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_restore_master(
+    library: State<'_, Arc<Library>>,
+    master_id: Uuid,
+) -> Reply<()> {
+    library.catalog().restore_master(master_id).await.map_err(fail(Some(master_id)))
+}
