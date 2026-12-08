@@ -405,6 +405,7 @@
   "filters_none": "Nenhum filtro ativo",
   "filters_clear": "Limpar filtros",
   "table_loading": "Carregando {name}",
+  "table_scroll_region": "{name}, rola para os lados",
   "table_select_all": [
     {
       "declarations": [
@@ -2615,7 +2616,7 @@
   "setup_welcome_title": "Boas-vindas ao PlateVault",
   "setup_does_title": "O que o PlateVault faz",
   "setup_does_index": "Indexa pastas FITS e XISF no lugar",
-  "setup_does_sessions": "Agrupa frames em sessões por filtro, exposição e câmera.",
+  "setup_does_sessions": "Agrupa frames em sessões por filtro, exposição e câmera",
   "setup_does_coverage": "Mostra a cobertura dos Alvos e metas opcionais de Projeto",
   "setup_does_views": "Prepara Views revisadas para seu app de processamento",
   "setup_never_title": "O que ele nunca faz",

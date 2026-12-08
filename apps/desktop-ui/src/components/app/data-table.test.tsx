@@ -36,6 +36,21 @@ const rowOrder = () => screen.getAllByRole("rowheader").map((cell) => cell.textC
 const header = (name: string) => screen.getByRole("columnheader", { name })
 
 describe("DataTable", () => {
+  it("names a pinned table's scroll frame and lets the keyboard reach it", () => {
+    // jsdom has no ResizeObserver; the pinned column measures with one.
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
+    render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} stickyFirstColumn />)
+    const frame = screen.getByRole("region", { name: m.table_scroll_region({ name: "Frames" }) })
+    expect(frame).toHaveAttribute("tabindex", "0")
+    expect(frame).toContainElement(screen.getByRole("table"))
+    vi.unstubAllGlobals()
+  })
+
+  it("leaves an unpinned table's frame a plain container", () => {
+    render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} />)
+    expect(screen.queryByRole("region", { name: m.table_scroll_region({ name: "Frames" }) })).not.toBeInTheDocument()
+  })
+
   it("makes every column with a sort value sortable, with no opt-in", () => {
     render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} />)
     for (const name of ["Name", "Size"]) {
