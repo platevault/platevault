@@ -78,7 +78,12 @@ async fn live_file_drop_after_attach_emits_detected_and_classified() {
 
     let mut detected = false;
     let mut classified = false;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    // The watcher holds a new file for DEFAULT_STABILITY_DEBOUNCE (2 s) and
+    // checks it on a half-debounce tick, so an event is due about 3 s after the
+    // write on an idle host. A 5 s bound failed on a loaded Windows runner
+    // (4,449 of 4,450 tests passed; the run took 6.2 s). The bound only limits
+    // how long a real failure takes to show; a passing run returns at once.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     while !(detected && classified) {
         match tokio::time::timeout_at(deadline, rx.recv()).await {
             Ok(Ok(env)) if env.topic == TOPIC_ARTIFACT_DETECTED => {

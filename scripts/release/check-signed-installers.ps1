@@ -219,11 +219,14 @@ if ($Mode -eq 'Mutate') {
         $source = Join-Path $UnpackedDirectory 'nsis/$PLUGINSDIR/nsDialogs.dll'
         $packed = Join-Path $UnpackedDirectory "msi/$name"
         $extra = Join-Path $AppSignedDirectory "msi/$name"
+        # Never overwrite or delete a file the mutation did not create.
+        foreach ($path in $packed, $extra) { if (Test-Path -LiteralPath $path) { throw "refusing to run: $path already exists" } }
+        $created = @()
         try {
-          Copy-Item -LiteralPath $source -Destination $packed -Force
-          Copy-Item -LiteralPath $source -Destination $extra -Force
+          Copy-Item -LiteralPath $source -Destination $packed; $created += $packed
+          Copy-Item -LiteralPath $source -Destination $extra; $created += $extra
           Check-InstallerContents $NsDialogsPin $WixSigner $WixIssuer -SkipExtract
-        } finally { foreach ($path in $packed, $extra) { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force } } }
+        } finally { foreach ($path in $created) { Remove-Item -LiteralPath $path -Force } }
       } 'Binary\.ExtraSignedMutation was not signed by SignPath and is not on the third-party list'
     }
     default { throw "Unsupported mutation: $MutationCase" }
