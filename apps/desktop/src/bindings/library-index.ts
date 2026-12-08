@@ -5592,8 +5592,18 @@ export type LibraryCleanupPick = {
 export type LibraryCleanupReport = {
 	/**  The files that reached the OS Trash. */
 	moved: NativePathWire[],
-	/**  Every approved item that stayed, with its reason. */
+	/**  Every approved item that stayed, with its reason. Nothing of it moved. */
 	refused: TrashRefusal[],
+	/**
+	 *  Unusable frames some copies of which moved and others stayed: the OS
+	 *  Trash takes one file at a time, so a frame is never moved atomically.
+	 */
+	partial: string[],
+	/**
+	 *  Items whose recorded state cannot prove where the file is: it may be
+	 *  in place or already in the OS Trash.
+	 */
+	uncertain: TrashRefusal[],
 };
 
 /**  The items the user ticked in a review. */

@@ -149,3 +149,19 @@ BEGIN SELECT RAISE(ABORT, 'a repoint record is kept'); END;
 CREATE TRIGGER IF NOT EXISTS view_entry_repoints_kept_delete
 BEFORE DELETE ON view_entry_repoints
 BEGIN SELECT RAISE(ABORT, 'a repoint record is kept'); END;
+
+-- One item a library clean-up moves (STO-FR-18, LIB-FR-22): a Trash journal
+-- no Project owns. Written in the transaction that records the journal, so
+-- only an operation the clean-up itself confirmed is ever resumed as one.
+-- `asset_id` is the reviewed copy: recovery reconciles it, never whatever
+-- now sits at its path. `item_id` is the frame's capture key for a rejected
+-- frame (its copies move as a group) or the copy's own id for a duplicate.
+CREATE TABLE IF NOT EXISTS library_cleanup_items (
+    storage_operation_id TEXT NOT NULL REFERENCES storage_operations (id),
+    seq INTEGER NOT NULL CHECK (seq >= 0),
+    trash_group TEXT NOT NULL CHECK (trash_group IN ('rejected_frames', 'duplicate_copies')),
+    item_id TEXT NOT NULL,
+    asset_id TEXT NOT NULL REFERENCES assets (id),
+    recorded_at TEXT,
+    PRIMARY KEY (storage_operation_id, seq)
+) STRICT;

@@ -372,7 +372,7 @@ struct HookTrash {
     inner: Arc<ScopedTrash>,
     calls: std::sync::atomic::AtomicUsize,
     hook_at: usize,
-    hook: Box<dyn Fn() + Send + Sync>,
+    hook: Box<dyn Fn(&Path) + Send + Sync>,
     fail: Vec<usize>,
 }
 
@@ -384,7 +384,7 @@ impl OsTrash for HookTrash {
     fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
         let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if n == self.hook_at {
-            (self.hook)();
+            (self.hook)(entry);
         }
         if self.fail.contains(&n) {
             return Err("the OS Trash refused the move".into());
@@ -396,7 +396,7 @@ impl OsTrash for HookTrash {
 fn hook_trash(
     root: &Path,
     hook_at: usize,
-    hook: Box<dyn Fn() + Send + Sync>,
+    hook: Box<dyn Fn(&Path) + Send + Sync>,
     fail: Vec<usize>,
 ) -> Arc<dyn OsTrash> {
     Arc::new(HookTrash {
@@ -454,7 +454,7 @@ async fn recovery_leaves_a_trash_journal_it_does_not_own_alone() {
 
     assert_eq!(resumed, 0, "recovery claimed a journal it does not own");
     assert!(world.paths[1].exists(), "someone else's Trash item moved");
-    assert!(trash.moved().is_empty());
+    assert_eq!(trash.moved(), Vec::<PathBuf>::new());
     let after = world.library.catalog().storage_operation(unattached.id).await.unwrap();
     assert_eq!(after.state, StorageOperationState::Reviewed, "{after:#?}");
 }
@@ -464,6 +464,7 @@ async fn recovery_leaves_a_trash_journal_it_does_not_own_alone() {
 /// Conflict, and nothing moves.
 #[tokio::test]
 async fn changed_evidence_under_unchanged_rows_is_a_conflict() {
+    use sqlx::Connection as _;
     let world = copies().await;
     let trash = bin(world.temp.path());
     let review = world.library.library_cleanup_review(trash.dyn_trash()).await.unwrap();
@@ -473,7 +474,6 @@ async fn changed_evidence_under_unchanged_rows_is_a_conflict() {
     )
     .await
     .unwrap();
-    use sqlx::Connection as _;
     // A rescan refreshed the recorded identity of the kept copy; every row
     // shown (ids, paths, sizes, kept paths) stays the same.
     sqlx::query(
@@ -497,7 +497,7 @@ async fn changed_evidence_under_unchanged_rows_is_a_conflict() {
         .unwrap_err();
 
     assert_eq!(error.code().as_str(), "conflict", "{error}");
-    assert!(trash.moved().is_empty());
+    assert_eq!(trash.moved(), Vec::<PathBuf>::new());
     assert!(world.paths[1].exists());
 }
 
@@ -538,7 +538,7 @@ async fn an_unusable_frame_keeps_its_duplicate_offer_and_overlap_is_refused() {
         .await
         .unwrap_err();
     assert_eq!(error.code().as_str(), "invalid_input", "{error}");
-    assert!(trash.moved().is_empty());
+    assert_eq!(trash.moved(), Vec::<PathBuf>::new());
 }
 
 /// Finding 4, STO-FR-18: an Unusable calibration frame a session pins is
@@ -580,7 +580,7 @@ async fn a_second_move_failing_reports_a_partial_frame() {
     let review = world.library.library_cleanup_review(bin(world.temp.path()).dyn_trash()).await;
     let review = review.unwrap();
     let frame = rejected(&review).items[0].id.unwrap();
-    let trash = hook_trash(world.temp.path(), usize::MAX, Box::new(|| {}), vec![1]);
+    let trash = hook_trash(world.temp.path(), usize::MAX, Box::new(|_| {}), vec![1]);
 
     let report = world
         .library
@@ -615,10 +615,18 @@ async fn a_hold_taken_during_execution_keeps_the_next_copy() {
     let offered: Vec<Uuid> = duplicates(&review).items.iter().filter_map(|item| item.id).collect();
     assert!(extras.iter().all(|copy| offered.contains(&copy.id)), "{review:#?}");
     let db = world.db.clone();
-    let second = extras[1].id.to_string();
+    // Whichever copy moves first, the View then takes the other.
+    let paths: Vec<(PathBuf, String)> = (0..2)
+        .map(|n| {
+            let root = world.temp.path().join(format!("Astro-T7/Captures-{}", n + 2));
+            (fs::canonicalize(root.join(HA[0])).unwrap(), extras[n].id.to_string())
+        })
+        .collect();
     let handle = tokio::runtime::Handle::current();
-    let hook = Box::new(move || {
-        let (db, second) = (db.clone(), second.clone());
+    let hook = Box::new(move |entry: &Path| {
+        let entry = fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
+        let other = paths.iter().find(|(path, _)| *path != entry).unwrap().1.clone();
+        let (db, second) = (db.clone(), other);
         handle.block_on(async move {
             use sqlx::Connection as _;
             let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
@@ -641,12 +649,9 @@ async fn a_hold_taken_during_execution_keeps_the_next_copy() {
     let report = world.library.library_cleanup(&request(&review, picks), trash).await.unwrap();
 
     assert_eq!(report.moved.len(), 1, "{report:#?}");
-    let kept = report
-        .refused
-        .iter()
-        .find(|refusal| refusal.id == Some(extras[1].id))
-        .unwrap_or_else(|| panic!("the newly held copy is not refused: {report:#?}"));
+    assert_eq!(report.refused.len(), 1, "{report:#?}");
+    let kept = &report.refused[0];
     assert_eq!(kept.reason.code, ReasonCode::Protected, "{kept:?}");
-    let held = world.library.catalog().asset(extras[1].id).await.unwrap();
+    let held = world.library.catalog().asset(kept.id.unwrap()).await.unwrap();
     assert_ne!(held.availability, Availability::Trashed);
 }

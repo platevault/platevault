@@ -426,6 +426,19 @@ pub struct CleanupBasis {
     /// The copies an open Project's View places, with its names.
     pub in_open_views: BTreeMap<Uuid, Vec<String>>,
     pub first_observed: BTreeMap<Uuid, i64>,
+    /// The copies a session's settled calibration pin holds.
+    pub pinned: BTreeSet<Uuid>,
+}
+
+/// One journaled library clean-up item and whether the catalog took its
+/// outcome.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LibraryCleanupItem {
+    pub seq: u32,
+    pub group: TrashGroup,
+    pub item_id: Uuid,
+    pub asset_id: Uuid,
+    pub recorded: bool,
 }
 
 /// One item a Trash step journals.
@@ -531,23 +544,120 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn cleanup_basis(&self) -> Result<CleanupBasis> {
         let mut conn = self.reader().await?;
-        read_cleanup_basis(&mut conn).await
+        let mut snapshot = conn.begin().await?;
+        let basis = read_cleanup_basis(&mut snapshot).await?;
+        snapshot.commit().await?;
+        Ok(basis)
+    }
+
+    /// The copies of `assets` an open Project's View places now, with the
+    /// Projects' names: the hold a library clean-up re-reads before each
+    /// move, since the review's facts are older.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn held_in_open_views(
+        &self,
+        assets: &BTreeSet<Uuid>,
+    ) -> Result<BTreeMap<Uuid, Vec<String>>> {
+        let mut conn = self.reader().await?;
+        Ok(copy_facts(&mut conn, None, assets).await?.0)
     }
 
     /// Journal the items a library clean-up moves (STO-FR-18): a Trash
-    /// operation no Project owns. Returns its storage operation id.
+    /// operation no Project owns, with each item's group, frame and reviewed
+    /// copy recorded in the same transaction. Returns its storage operation id.
     ///
     /// # Errors
-    /// `InvalidInput` for no item.
-    pub async fn begin_library_cleanup(&self, drafts: &[StorageItemDraft]) -> Result<Uuid> {
+    /// `InvalidInput` for no item, or an item without a frame or copy.
+    pub async fn begin_library_cleanup(&self, items: &[TrashItemDraft]) -> Result<Uuid> {
+        let drafts: Vec<StorageItemDraft> = items.iter().map(|item| item.draft.clone()).collect();
         Ok(write_txn!(self, |conn| {
-            storage::insert_operation(conn, StorageOperationKind::Trash, drafts).await?
+            let id = storage::insert_operation(conn, StorageOperationKind::Trash, &drafts).await?;
+            for (seq, item) in items.iter().enumerate() {
+                let (Some(item_id), Some(asset_id)) = (item.item_id, item.asset_id) else {
+                    return Err(invalid("a library clean-up item names its frame and copy"));
+                };
+                sqlx::query(
+                    "INSERT INTO library_cleanup_items \
+                     (storage_operation_id, seq, trash_group, item_id, asset_id) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )
+                .bind(id.to_string())
+                .bind(i64::try_from(seq).map_err(|_| invalid("too many items"))?)
+                .bind(to_text(&item.group)?)
+                .bind(item_id.to_string())
+                .bind(asset_id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            }
+            id
         }))
     }
 
-    /// Library clean-ups a stop left unfinished or unrecorded: Trash
-    /// operations that no Project's Trash step, Import or trashed episode owns
-    /// and that are running or moved a copy.
+    /// The items of library clean-up `storage_operation_id`, in journal order.
+    ///
+    /// # Errors
+    /// `NotFound` for an operation no library clean-up recorded.
+    pub async fn library_cleanup_items(
+        &self,
+        storage_operation_id: Uuid,
+    ) -> Result<Vec<LibraryCleanupItem>> {
+        let mut conn = self.reader().await?;
+        let rows = sqlx::query(
+            "SELECT seq, trash_group, item_id, asset_id, recorded_at FROM library_cleanup_items \
+             WHERE storage_operation_id = ?1 ORDER BY seq",
+        )
+        .bind(storage_operation_id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
+        if rows.is_empty() {
+            return Err(LibraryError::NotFound(format!("library clean-up {storage_operation_id}")));
+        }
+        rows.iter()
+            .map(|row| {
+                Ok(LibraryCleanupItem {
+                    seq: u32::try_from(row.try_get::<i64, _>("seq")?)
+                        .map_err(|_| corrupt("seq"))?,
+                    group: from_text(&row.try_get::<String, _>("trash_group")?)?,
+                    item_id: parse_uuid(&row.try_get::<String, _>("item_id")?)?,
+                    asset_id: parse_uuid(&row.try_get::<String, _>("asset_id")?)?,
+                    recorded: row.try_get::<Option<String>, _>("recorded_at")?.is_some(),
+                })
+            })
+            .collect()
+    }
+
+    /// Mark library clean-up items whose Trashed outcome the catalog took.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be written.
+    pub async fn mark_library_cleanup_recorded(
+        &self,
+        storage_operation_id: Uuid,
+        seqs: &[u32],
+    ) -> Result<()> {
+        write_txn!(self, |conn| {
+            let at = now()?;
+            for seq in seqs {
+                sqlx::query(
+                    "UPDATE library_cleanup_items SET recorded_at = ?3 \
+                     WHERE storage_operation_id = ?1 AND seq = ?2 AND recorded_at IS NULL",
+                )
+                .bind(storage_operation_id.to_string())
+                .bind(i64::from(*seq))
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+            }
+        });
+        Ok(())
+    }
+
+    /// Library clean-ups a stop left unfinished or unreconciled: operations
+    /// a library clean-up journaled, still running or holding an item whose
+    /// outcome the catalog has not taken. Only those: another feature's
+    /// Trash journal is never one.
     ///
     /// # Errors
     /// `PersistenceFailure` for a corrupt record.
@@ -555,11 +665,11 @@ impl Catalog {
         let mut conn = self.reader().await?;
         let ids: Vec<String> = sqlx::query_scalar(
             "SELECT o.id FROM storage_operations o WHERE o.kind = 'trash' \
-             AND NOT EXISTS (SELECT 1 FROM wrap_up_trash_items t WHERE t.storage_operation_id = o.id) \
-             AND NOT EXISTS (SELECT 1 FROM import_items i WHERE i.storage_op_id = o.id) \
-             AND NOT EXISTS (SELECT 1 FROM asset_trash_episodes e WHERE e.storage_operation_id = o.id) \
-             AND (o.state <> 'settled' OR EXISTS (SELECT 1 FROM storage_items s \
-                  WHERE s.op_id = o.id AND s.outcome = 'trashed')) \
+             AND EXISTS (SELECT 1 FROM library_cleanup_items c WHERE c.storage_operation_id = o.id) \
+             AND (o.state <> 'settled' OR EXISTS (SELECT 1 FROM library_cleanup_items c \
+                  JOIN storage_items s ON s.op_id = c.storage_operation_id AND s.seq = c.seq \
+                  WHERE c.storage_operation_id = o.id AND c.recorded_at IS NULL \
+                  AND s.outcome = 'trashed')) \
              ORDER BY o.created_at, o.id",
         )
         .fetch_all(&mut *conn)
@@ -746,11 +856,13 @@ async fn read_cleanup_basis(conn: &mut SqliteConnection) -> Result<CleanupBasis>
     let all_copies: BTreeSet<Uuid> =
         frames.iter().flat_map(|frame| frame.copies.iter().map(|copy| copy.id)).collect();
     let (in_open_views, first_observed) = copy_facts(conn, None, &all_copies).await?;
+    let pinned = super::calibration::pinned_assets(conn, &all_copies).await?;
     Ok(CleanupBasis {
         frames,
         locations: registered_locations(conn).await?,
         in_open_views,
         first_observed,
+        pinned,
     })
 }
 
