@@ -389,3 +389,266 @@ async fn a_relative_executable_is_refused_at_save_and_never_launched() {
         ExecutableStatus::Missing
     );
 }
+
+// ── PR 1975 round 2: what the application is handed ─────────────────────────
+
+/// A link in the View that the manifest doesn't list, to an original.
+#[cfg(unix)]
+fn add_extra_link(world: &World) -> PathBuf {
+    let link = world.view().join("extra-link.fits");
+    std::os::unix::fs::symlink(original(world), &link).unwrap();
+    link
+}
+
+/// The application is handed the whole `View/`, not the manifest's entries:
+/// a write-prone one must not receive an extra link to an original, in any
+/// View mode. Zero launches with it; one for a clean View; a plain extra
+/// file is no link and doesn't stop Open.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_write_prone_application_is_not_handed_an_extra_link_to_an_original() {
+    let bin = tempfile::tempdir().unwrap();
+    let launcher = Recorder::default();
+    for mode in [ViewMode::Copies, ViewMode::Symlinks] {
+        let (world, profile) = opened(mode, Some(&executable(bin.path()))).await;
+        lose_read_only_evidence(&world, &profile).await;
+        if mode == ViewMode::Copies {
+            // A clean Copies View opens; an ordinary extra file changes nothing.
+            fs::write(world.view().join("notes.txt"), b"mine").unwrap();
+            world.library.open_view(world.project, &launcher).await.unwrap();
+            assert_eq!(launcher.count(), 1, "clean Copies View, plain extra file");
+        }
+        let before = launcher.count();
+        let link = add_extra_link(&world);
+
+        let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
+
+        assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{mode:?}: {refused:?}");
+        assert_eq!(launcher.count(), before, "{mode:?}: nothing launched");
+        fs::remove_file(link).unwrap();
+    }
+}
+
+/// A read-only-evidenced application may be handed an extra link: it never
+/// writes through it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_only_application_opens_a_view_with_an_extra_link() {
+    let bin = tempfile::tempdir().unwrap();
+    let (world, _) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
+    let launcher = Recorder::default();
+    add_extra_link(&world);
+
+    world.library.open_view(world.project, &launcher).await.unwrap();
+
+    assert_eq!(launcher.count(), 1);
+}
+
+/// The input proof qualifies one launch configuration: a different
+/// executable or different arguments keep no proof from the old one, unless
+/// the same update brings its own evidence; an unchanged launch keeps it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_changed_launch_configuration_drops_the_old_input_proof() {
+    let bin = tempfile::tempdir().unwrap();
+    let program = executable(bin.path());
+    let other = bin.path().join("other");
+    fs::copy(&program, &other).unwrap();
+    let (world, profile) = opened(ViewMode::Symlinks, Some(&program)).await;
+    let catalog = world.catalog();
+    let launcher = Recorder::default();
+
+    let kept = catalog
+        .update_profile(profile.id, profile.revision, &profile_input("Siril", Some(&program)))
+        .await
+        .unwrap();
+    assert!(kept.capability_evidence.inputs_read_only(), "same launch, same proof");
+
+    let other_program = catalog
+        .update_profile(kept.id, kept.revision, &profile_input("Siril", Some(&other)))
+        .await
+        .unwrap();
+    assert!(!other_program.capability_evidence.inputs_read_only(), "{other_program:?}");
+    let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
+    assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
+    assert_eq!(launcher.count(), 0);
+
+    // Evidence given with the change is the user's new claim for it.
+    let fresh = ProfileInput {
+        capability_evidence: CapabilityEvidence {
+            input_behavior: InputBehavior::ReadOnly,
+            proofs: vec![CapabilityProof {
+                capability: Capability::Input,
+                evidence: "observed again with the new program".into(),
+            }],
+        },
+        ..profile_input("Siril", Some(&other))
+    };
+    let proven = catalog
+        .update_profile(other_program.id, other_program.revision, &fresh)
+        .await
+        .unwrap();
+    assert!(proven.capability_evidence.inputs_read_only());
+
+    let more_args = ProfileInput {
+        args: vec!["--other".into(), "{view}".into()],
+        capability_evidence: proven.capability_evidence.clone(),
+        ..profile_input("Siril", Some(&other))
+    };
+    let changed = catalog.update_profile(proven.id, proven.revision, &more_args).await.unwrap();
+    assert!(!changed.capability_evidence.inputs_read_only(), "other arguments, no proof");
+}
+
+/// An Open that has verified must reach the process start before an Apply
+/// can swap the View: Apply waits for it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apply_waits_until_a_pending_open_has_started_its_process() {
+    use std::sync::mpsc;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    struct Gate {
+        entered: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl ViewLauncher for Gate {
+        fn launch(&self, _: &ViewLaunch) -> Result<(), String> {
+            self.entered.send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+            Ok(())
+        }
+    }
+
+    let bin = tempfile::tempdir().unwrap();
+    let (world, _) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let gate = Arc::new(Gate { entered: entered_tx, release: Mutex::new(release_rx) });
+    let library = Arc::clone(&world.library);
+    let project = world.project;
+    let open = tokio::spawn(async move { library.open_view(project, gate.as_ref()).await });
+    tokio::task::spawn_blocking(move || entered_rx.recv().unwrap()).await.unwrap();
+
+    let request = World::request(&world.preview().await);
+    let library = Arc::clone(&world.library);
+    let mut apply = tokio::spawn(async move {
+        library.apply(&request, &platevault_core::apply::Unattended).await.map(drop)
+    });
+    let early = tokio::time::timeout(Duration::from_millis(400), &mut apply).await;
+    assert!(early.is_err(), "Apply ran while a verified Open was still starting: {early:?}");
+
+    release_tx.send(()).unwrap();
+    open.await.unwrap().unwrap();
+    let _ = apply.await.unwrap();
+}
+
+/// An entry the catalog can't read as a path inside the View is refused, not
+/// skipped: the application would be handed a View with part of it unchecked.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_entry_with_an_unreadable_path_stops_open() {
+    let bin = tempfile::tempdir().unwrap();
+    let (world, _) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
+    let launcher = Recorder::default();
+    let escaping = serde_json::to_string(&NativePath::from_path(Path::new("../escape.fits")))
+        .unwrap();
+    world.sql("DROP TRIGGER view_manifest_entries_built_update", &[]).await;
+    world
+        .sql(
+            "UPDATE view_manifest_entries SET entry = json_set(entry, '$.path', json(?1)) \
+             WHERE seq = 0",
+            &[&escaping],
+        )
+        .await;
+
+    let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
+
+    assert_eq!(refused.code(), LibraryErrorCode::IdentityConflict, "{refused:?}");
+    assert_eq!(launcher.count(), 0, "nothing launched with part of the View unchecked");
+}
+
+/// Reveal View shows the View Apply installed: a folder or a link put at its
+/// name afterwards is not the Project's View.
+#[cfg(unix)]
+#[tokio::test]
+async fn reveal_refuses_a_replacement_of_the_installed_view() {
+    let bin = tempfile::tempdir().unwrap();
+    let (world, _) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
+    world.library.view_folder(world.project).await.unwrap();
+    let aside = world.folder().join("View aside");
+    fs::rename(world.view(), &aside).unwrap();
+
+    fs::create_dir(world.view()).unwrap();
+    let replaced = world.library.view_folder(world.project).await.unwrap_err();
+    assert_eq!(replaced.code(), LibraryErrorCode::NotFound, "{replaced:?}");
+
+    fs::remove_dir(world.view()).unwrap();
+    std::os::unix::fs::symlink(&aside, world.view()).unwrap();
+    let linked = world.library.view_folder(world.project).await.unwrap_err();
+    assert_eq!(linked.code(), LibraryErrorCode::NotFound, "{linked:?}");
+
+    fs::remove_file(world.view()).unwrap();
+    fs::rename(&aside, world.view()).unwrap();
+    world.library.view_folder(world.project).await.unwrap();
+}
+
+/// A name differing only in non-ASCII case is the same name.
+#[tokio::test]
+async fn a_name_differing_in_non_ascii_case_is_a_duplicate() {
+    let world = world(ViewMode::Copies).await;
+    let catalog = world.catalog();
+    let first = catalog.create_profile(&profile_input("Äpp", None)).await.unwrap();
+
+    let same = catalog.create_profile(&profile_input("äpp", None)).await.unwrap_err();
+    let other = catalog.create_profile(&profile_input("Other", None)).await.unwrap();
+    let renamed =
+        catalog.update_profile(other.id, other.revision, &profile_input("ÄPP", None)).await;
+
+    assert_eq!(
+        same.response(None, None).field.map(|field| field.to_string()).as_deref(),
+        Some("name")
+    );
+    assert!(renamed.is_err(), "the update takes the same comparison");
+    assert_eq!(first.name, "Äpp");
+}
+
+/// An executable the host can't read as a path or that holds a NUL is
+/// refused at save under `executable`, not saved to read as missing later.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_executable_that_is_not_a_path_on_this_system_is_refused_at_save() {
+    let world = world(ViewMode::Copies).await;
+    let catalog = world.catalog();
+    for bad in [NativePath::UnixBytes(b"/usr/bin/a\0b".to_vec()), NativePath::WindowsUtf16(vec![67, 58, 92, 97])] {
+        let input = ProfileInput { executable: Some(bad.clone()), ..profile_input("Odd", None) };
+        let refused = catalog.create_profile(&input).await.unwrap_err();
+        assert_eq!(
+            refused.response(None, None).field.map(|field| field.to_string()).as_deref(),
+            Some("executable"),
+            "{bad:?}"
+        );
+    }
+}
+
+/// Ready means this user can run it: a file only another user may execute is
+/// not Ready.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_executable_only_another_user_may_run_is_not_ready() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if rustix::process::geteuid().is_root() {
+        return; // root passes any file that has an execute bit
+    }
+    let world = world(ViewMode::Copies).await;
+    let bin = tempfile::tempdir().unwrap();
+    let program = executable(bin.path());
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o001)).unwrap();
+    let profile =
+        world.catalog().create_profile(&profile_input("Siril", Some(&program))).await.unwrap();
+
+    assert_eq!(
+        world.library.profile_check(profile.id).await.unwrap().executable,
+        ExecutableStatus::NotExecutable
+    );
+}

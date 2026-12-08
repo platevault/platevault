@@ -1127,3 +1127,68 @@ async fn a_repointed_kept_view_opens_and_a_link_replaced_since_does_not() {
     assert_eq!(kind(&refused), "identity_conflict", "{refused:?}");
     assert_eq!(*launches.0.lock().unwrap(), 1, "nothing more launched");
 }
+
+/// STO-FR-06: the archive's own record says what the archived copy must hold,
+/// and Open checks against it, not against Apply's digest: a copy the record
+/// vouches for opens even when its digest differs from Apply's, and one that
+/// no longer matches its record is refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_repointed_link_is_checked_against_the_archive_record_not_the_apply_digest() {
+    use sha2::{Digest as _, Sha256};
+    use std::os::unix::fs::PermissionsExt as _;
+    let world = world(ViewMode::Symlinks).await;
+    let program = world.temp.path().join("siril");
+    fs::write(&program, b"#!/bin/sh\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let profile = world
+        .catalog()
+        .create_profile(&ProfileInput {
+            name: "Siril".into(),
+            kind: ProfileKind::Generic,
+            executable: Some(NativePath::from_path(&program)),
+            args: vec!["{view}".into()],
+            capability_evidence: CapabilityEvidence {
+                input_behavior: InputBehavior::ReadOnly,
+                proofs: vec![CapabilityProof {
+                    capability: Capability::Input,
+                    evidence: "opens View/ read-only".into(),
+                }],
+            },
+        })
+        .await
+        .unwrap();
+    world
+        .sql(
+            "UPDATE projects SET profile_id = ?2 WHERE id = ?1",
+            &[&world.project.to_string(), &profile.id.to_string()],
+        )
+        .await;
+    world.apply().await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let request = close_all(&world, &archive, &review).await;
+    world.library.close_project(&request, trash.dyn_trash(), &Unattended).await.unwrap();
+    let launches = Launches::default();
+    world.library.open_view(world.project, &launches).await.unwrap();
+
+    // The archived copy changes and the archive's record is the one that says so.
+    let link = review.links[0].link.to_path_buf().unwrap();
+    let archived = fs::canonicalize(&link).unwrap();
+    let mut bytes = fs::read(&archived).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    let modified = fs::metadata(&archived).unwrap().modified().unwrap();
+    fs::write(&archived, &bytes).unwrap();
+    fs::File::options().write(true).open(&archived).unwrap().set_modified(modified).unwrap();
+    let refused = world.library.open_view(world.project, &launches).await.unwrap_err();
+    assert_eq!(kind(&refused), "identity_conflict", "bytes the record doesn't vouch for");
+
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    world.sql("DROP TRIGGER view_entry_repoints_kept_update", &[]).await;
+    world.sql("UPDATE view_entry_repoints SET sha256 = ?1", &[&digest]).await;
+    world.library.open_view(world.project, &launches).await.unwrap();
+    assert_eq!(*launches.0.lock().unwrap(), 2, "the record's digest, not Apply's, decides");
+}
