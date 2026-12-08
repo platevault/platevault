@@ -11,18 +11,20 @@
 //! application. A launch is never a success signal for processing and changes
 //! no Project state, so a failed launch leaves the Project as it was.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use persistence_library::ApplyInputs;
 use uuid::Uuid;
 
 use crate::apply::files;
+use crate::custody::{link_reads, observe_entry, observe_source, same_identity};
 use crate::layout::{self, VIEW_FOLDER};
 use crate::library::{blocking, Library};
 use crate::{
-    DetectedApplication, EntryPlacement, EntrySource, ExecutableStatus, LibraryError, NativePath,
-    ProfileCheck, ProfileKind,
+    DetectedApplication, EntryKind, EntryPlacement, EntrySource, ExecutableStatus, FileIdentity,
+    LibraryError, NativePath, ProfileCheck, ProfileKind,
 };
 
 /// What an application is started with.
@@ -50,6 +52,12 @@ const NAMED: usize = 5;
 fn executable_status(executable: Option<&NativePath>) -> ExecutableStatus {
     let Some(executable) = executable else { return ExecutableStatus::NotConfigured };
     let Ok(path) = executable.to_path_buf() else { return ExecutableStatus::Missing };
+    // A relative name would resolve against whatever directory the caller
+    // happens to be in, and the launcher starts in the View: check and launch
+    // must name one program, so only a full path counts.
+    if !path.is_absolute() {
+        return ExecutableStatus::Missing;
+    }
     match fs::metadata(&path) {
         Err(_) => ExecutableStatus::Missing,
         Ok(meta) if !meta.is_file() => ExecutableStatus::NotAFile,
@@ -113,6 +121,18 @@ impl Library {
             return Err(LibraryError::invalid_field("profile", "no application is chosen")
                 .concerning(project_id));
         };
+        // The profile can change after Apply: a link still reads the original,
+        // so the application must still be evidenced to leave inputs alone.
+        if !profile.capability_evidence.inputs_read_only()
+            && installed.entries.iter().any(|entry| entry.placement == EntryPlacement::Symlink)
+        {
+            return Err(LibraryError::InputWriteRisk(format!(
+                "{}'s input behaviour is {}, not evidenced read-only, and this View still links \
+                 the originals; apply the View as copies to open it there",
+                profile.name, profile.capability_evidence.input_behavior
+            ))
+            .concerning(profile.id));
+        }
         let status = executable_status(profile.executable.as_ref());
         let Some(executable) =
             profile.executable.as_ref().filter(|_| status == ExecutableStatus::Ready)
@@ -122,6 +142,15 @@ impl Library {
                 profile.name,
                 match status {
                     ExecutableStatus::NotConfigured => "not chosen",
+                    ExecutableStatus::Missing
+                        if profile
+                            .executable
+                            .as_ref()
+                            .and_then(|path| path.to_path_buf().ok())
+                            .is_some_and(|path| !path.is_absolute()) =>
+                    {
+                        "not a full path"
+                    }
                     ExecutableStatus::Missing => "missing",
                     ExecutableStatus::NotAFile => "not a file",
                     ExecutableStatus::NotExecutable => "not executable",
@@ -143,22 +172,7 @@ impl Library {
         )?
         .join(VIEW_FOLDER);
 
-        let originals: Vec<_> = installed
-            .entries
-            .iter()
-            .filter(|entry| entry.placement == EntryPlacement::Symlink)
-            .map(|entry| {
-                let id = source_id(&entry.source);
-                let root = inputs
-                    .sources
-                    .get(&id)
-                    .and_then(|source| inputs.locations.get(&source.location_id))
-                    .and_then(|location| location.path.to_path_buf().ok());
-                let path =
-                    inputs.sources.get(&id).and_then(|source| source.path.to_path_buf().ok());
-                (id, root, path, entry.clone())
-            })
-            .collect();
+        let originals = self.originals(project_id, &inputs, &installed).await?;
         let entries = installed.entries.clone();
         let check_view = view.clone();
         let drift = blocking(move || Ok(drift(&check_view, &entries, &originals))).await?;
@@ -172,12 +186,8 @@ impl Library {
             ))
             .concerning(project_id));
         }
-        Ok(ViewLaunch {
-            profile_id: profile.id,
-            executable,
-            args: profile.launch_args(&view.to_string_lossy()),
-            view,
-        })
+        let args = view_args(&profile, &view).map_err(|error| error.concerning(project_id))?;
+        Ok(ViewLaunch { profile_id: profile.id, executable, args, view })
     }
 
     /// Verify the applied View, then hand it to the profile's application.
@@ -208,6 +218,11 @@ impl Library {
     /// `NotFound` when the Project has no View on disk.
     pub async fn view_folder(&self, project_id: Uuid) -> Result<NativePath, LibraryError> {
         let inputs = self.catalog().apply_inputs(project_id).await?;
+        // A folder named `View` the user made is not the Project's View.
+        if inputs.installed.is_none() {
+            return Err(LibraryError::NotFound("the Project has no applied View".into())
+                .concerning(project_id));
+        }
         let parent = inputs
             .parent
             .as_ref()
@@ -221,21 +236,142 @@ impl Library {
     }
 }
 
+impl Library {
+    /// Each symlink entry of `installed` with what the catalog and the latest
+    /// archive repoint say it must read.
+    async fn originals(
+        &self,
+        project_id: Uuid,
+        inputs: &ApplyInputs,
+        installed: &crate::ViewManifest,
+    ) -> Result<Vec<Original>, LibraryError> {
+        // Links installed or repointed since Apply (archive): the latest
+        // repoint, not the Apply snapshot, says what each link reads now.
+        let linked: BTreeSet<Uuid> = installed
+            .entries
+            .iter()
+            .filter(|entry| entry.placement == EntryPlacement::Symlink)
+            .map(|entry| source_id(&entry.source))
+            .collect();
+        let repoints: BTreeMap<u32, Repointed> = self
+            .catalog()
+            .kept_view_links(Some(project_id), &linked)
+            .await?
+            .into_iter()
+            .filter(|record| record.link.generation == installed.generation)
+            .filter_map(|record| record.repointed.map(|r| (record.link.seq, r)))
+            .collect();
+        let originals: Vec<_> = installed
+            .entries
+            .iter()
+            .filter(|entry| entry.placement == EntryPlacement::Symlink)
+            .map(|entry| {
+                let id = source_id(&entry.source);
+                let source = inputs.sources.get(&id);
+                let root = source
+                    .and_then(|source| inputs.locations.get(&source.location_id))
+                    .and_then(|location| location.path.to_path_buf().ok());
+                let path = source.and_then(|source| source.path.to_path_buf().ok());
+                // A repoint names where the link reads now; the catalog must
+                // agree with it, or the record and the link have diverged.
+                let repoint = repoints.get(&entry.seq).cloned();
+                let agrees = repoint.as_ref().is_none_or(|(location, target, _)| {
+                    let (Some(source), Some(root)) = (source, &root) else { return false };
+                    let (Ok(now), Ok(target)) = (source.path.to_path_buf(), target.to_path_buf())
+                    else {
+                        return false;
+                    };
+                    source.location_id == *location && root.join(now) == root.join(target)
+                });
+                Original { id, root, path, entry: entry.clone(), repoint, agrees }
+            })
+            .collect();
+        Ok(originals)
+    }
+}
+
+/// The latest archive repoint of a kept link: the location and path it reads
+/// and its identity.
+type Repointed = (Uuid, NativePath, FileIdentity);
+
+/// One symlink entry with what the catalog says it must read.
+struct Original {
+    id: Uuid,
+    root: Option<PathBuf>,
+    /// Below `root`.
+    path: Option<PathBuf>,
+    entry: crate::ManifestEntry,
+    repoint: Option<Repointed>,
+    /// The catalog's path is the repoint's target, if there is a repoint.
+    agrees: bool,
+}
+
+impl Original {
+    fn target(&self) -> Option<PathBuf> {
+        Some(self.root.as_ref()?.join(self.path.as_ref()?))
+    }
+
+    /// The link at `link` is the one written (or repointed) and reads the
+    /// catalog's original, checked without following it (PREP-FR-10).
+    fn link_holds(&self, link: &Path) -> bool {
+        let identity = match &self.repoint {
+            Some((_, _, identity)) => Some(identity),
+            None => self.entry.written.as_ref(),
+        };
+        let (Some(identity), Some(target)) = (identity, self.target()) else { return false };
+        self.agrees
+            && observe_entry(link).is_ok_and(|now| {
+                matches!(now.kind, EntryKind::Link { .. })
+                    && same_identity(&now.fingerprint.identity, identity)
+                    && link_reads(&now, &target)
+            })
+    }
+
+    /// The original still holds what Apply proved. A repointed link reads
+    /// the archive's verified copy: same digest, its own file and time.
+    fn original_holds(&self) -> bool {
+        let (Some(root), Some(path)) = (&self.root, &self.path) else { return false };
+        if self.repoint.is_some() {
+            return observe_source(root, path).is_ok_and(|now| {
+                now.kind == EntryKind::File
+                    && now.sha256.as_deref() == Some(self.entry.source_sha256.as_str())
+            });
+        }
+        files::snapshot(root, path, &self.entry.source_fingerprint, Some(&self.entry.source_sha256))
+            .is_ok()
+    }
+}
+
+/// `{view}` is one argument of text: a path that isn't valid text would be
+/// altered on the way, so the launch is refused instead.
+fn view_args(profile: &crate::Profile, view: &Path) -> Result<Vec<String>, LibraryError> {
+    if !profile.args.iter().any(|arg| arg.contains("{view}")) {
+        return Ok(profile.args.clone());
+    }
+    let text = view.to_str().ok_or_else(|| {
+        LibraryError::InvalidInput(format!(
+            "the View's path {} isn't valid text, so it can't be passed to {}",
+            view.display(),
+            profile.name
+        ))
+    })?;
+    Ok(profile.launch_args(text))
+}
+
 /// The entries the application would read that no longer match their Apply
 /// snapshot, by View-relative path.
-fn drift(
-    view: &Path,
-    entries: &[crate::ManifestEntry],
-    originals: &[(Uuid, Option<PathBuf>, Option<PathBuf>, crate::ManifestEntry)],
-) -> Vec<String> {
+fn drift(view: &Path, entries: &[crate::ManifestEntry], originals: &[Original]) -> Vec<String> {
     let mut changed = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut proven: BTreeMap<Uuid, bool> = BTreeMap::new();
     for entry in entries {
         let Ok(relative) = entry.path.relative_path() else { continue };
         let path = view.join(&relative);
         let holds = match entry.placement {
             EntryPlacement::Symlink => {
-                entry.written.as_ref().is_some_and(|written| files::holds_link(&path, written))
+                originals.iter().find(|o| o.entry.seq == entry.seq).is_some_and(|original| {
+                    original.link_holds(&path)
+                        && *proven.entry(original.id).or_insert_with(|| original.original_holds())
+                })
             }
             EntryPlacement::Copy | EntryPlacement::Clone => files::holds_placed_copy(&path, entry),
         };
@@ -243,71 +379,161 @@ fn drift(
             changed.push(relative.display().to_string());
         }
     }
-    for (id, root, path, entry) in originals {
-        if !seen.insert(*id) {
-            continue;
-        }
-        let proven = match (root, path) {
-            (Some(root), Some(path)) => {
-                files::snapshot(root, path, &entry.source_fingerprint, Some(&entry.source_sha256))
-                    .is_ok()
-            }
-            _ => false,
-        };
-        if !proven {
-            let relative = entry.path.relative_path().map(|p| p.display().to_string());
-            changed.push(relative.unwrap_or_default());
-        }
-    }
     changed
 }
 
-/// The applications this machine is known to install in standard places.
-/// A candidate is one name, kind and path; only those whose file exists and
-/// can run are returned.
-const CANDIDATES: &[(&str, ProfileKind, &str)] = &[
-    ("PixInsight", ProfileKind::Wbpp, "/opt/PixInsight/bin/PixInsight"),
-    ("PixInsight", ProfileKind::Wbpp, "/Applications/PixInsight.app/Contents/MacOS/PixInsight"),
-    ("PixInsight", ProfileKind::Wbpp, r"C:\Program Files\PixInsight\bin\PixInsight.exe"),
-    ("Siril", ProfileKind::Siril, "/usr/bin/siril"),
-    ("Siril", ProfileKind::Siril, "/usr/local/bin/siril"),
-    ("Siril", ProfileKind::Siril, "/snap/bin/siril"),
-    ("Siril", ProfileKind::Siril, "/Applications/Siril.app/Contents/MacOS/siril"),
-    ("Siril", ProfileKind::Siril, r"C:\Program Files\SiriL\bin\siril.exe"),
-    (
-        "SETI Astro Suite Pro",
-        ProfileKind::Seti,
-        "/Applications/SetiAstroSuitePro.app/Contents/MacOS/SetiAstroSuitePro",
-    ),
-    (
-        "SETI Astro Suite Pro",
-        ProfileKind::Seti,
-        r"C:\Program Files\SetiAstroSuitePro\SetiAstroSuitePro.exe",
-    ),
-];
-
-/// Installed applications from the standard places (PREP-FR-01), one per
-/// name. shortcut: fixed paths only, no Windows registry or macOS bundle
-/// search; upgrade when a user reports an install outside them.
-#[must_use]
-pub fn detect_applications() -> Vec<DetectedApplication> {
-    detect_in(CANDIDATES)
+/// An application and where it may be found (PREP-FR-01).
+// The registry and bundle names are read on Windows and macOS only.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+struct Known {
+    name: &'static str,
+    kind: ProfileKind,
+    /// Standard install places on this operating system.
+    fixed: Vec<String>,
+    /// The program's file name, searched for on `PATH`.
+    program: &'static str,
+    /// The `App Paths` registry key (Windows) and the bundle's program and
+    /// display name (macOS).
+    registry: &'static str,
+    bundle: &'static str,
 }
 
-fn detect_in(candidates: &[(&str, ProfileKind, &str)]) -> Vec<DetectedApplication> {
-    let mut found: Vec<DetectedApplication> = Vec::new();
-    for (name, kind, path) in candidates {
-        let path = Path::new(path);
-        let present = fs::metadata(path).is_ok_and(|meta| meta.is_file() && runnable(&meta));
-        if present && !found.iter().any(|app| app.name == *name) {
+#[cfg(target_os = "linux")]
+const FIXED: [&[&str]; 3] = [
+    &["/opt/PixInsight/bin/PixInsight"],
+    &["/usr/bin/siril", "/usr/local/bin/siril", "/snap/bin/siril"],
+    &[],
+];
+#[cfg(target_os = "macos")]
+const FIXED: [&[&str]; 3] = [
+    &["/Applications/PixInsight.app/Contents/MacOS/PixInsight"],
+    &["/Applications/Siril.app/Contents/MacOS/siril"],
+    &["/Applications/SetiAstroSuitePro.app/Contents/MacOS/SetiAstroSuitePro"],
+];
+#[cfg(windows)]
+const FIXED: [&[&str]; 3] = [
+    &[r"C:\Program Files\PixInsight\bin\PixInsight.exe"],
+    &[r"C:\Program Files\SiriL\bin\siril.exe"],
+    &[r"C:\Program Files\SetiAstroSuitePro\SetiAstroSuitePro.exe"],
+];
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+const FIXED: [&[&str]; 3] = [&[], &[], &[]];
+
+fn strings(paths: &[&str]) -> Vec<String> {
+    paths.iter().map(|path| (*path).to_owned()).collect()
+}
+
+fn known() -> [Known; 3] {
+    [
+        Known {
+            name: "PixInsight",
+            kind: ProfileKind::Wbpp,
+            fixed: strings(FIXED[0]),
+            program: "PixInsight",
+            registry: "PixInsight.exe",
+            bundle: "PixInsight",
+        },
+        Known {
+            name: "Siril",
+            kind: ProfileKind::Siril,
+            fixed: strings(FIXED[1]),
+            program: "siril",
+            registry: "siril.exe",
+            bundle: "Siril",
+        },
+        Known {
+            name: "SETI Astro Suite Pro",
+            kind: ProfileKind::Seti,
+            fixed: strings(FIXED[2]),
+            program: "SetiAstroSuitePro",
+            registry: "SetiAstroSuitePro.exe",
+            bundle: "SetiAstroSuitePro",
+        },
+    ]
+}
+
+/// Installed applications (PREP-FR-01), one per name: the standard places of
+/// this operating system, then where the system registered the install: the
+/// `PATH`, the Windows `App Paths` registry, a macOS application bundle.
+// shortcut: the Windows and macOS lookups run `reg` and `mdfind` and are
+// untested off those systems; upgrade when a user reports a miss.
+#[must_use]
+pub fn detect_applications() -> Vec<DetectedApplication> {
+    detect_in(&known(), &|app| registered(app))
+}
+
+fn detect_in(
+    apps: &[Known],
+    registered: &dyn Fn(&Known) -> Vec<PathBuf>,
+) -> Vec<DetectedApplication> {
+    let mut found = Vec::new();
+    for app in apps {
+        let fixed = app.fixed.iter().map(PathBuf::from);
+        let path = fixed.chain(registered(app)).find(|path| {
+            path.is_absolute()
+                && fs::metadata(path).is_ok_and(|meta| meta.is_file() && runnable(&meta))
+        });
+        if let Some(path) = path {
             found.push(DetectedApplication {
-                name: (*name).to_owned(),
-                kind: *kind,
-                executable: NativePath::from_path(path),
+                name: app.name.to_owned(),
+                kind: app.kind,
+                executable: NativePath::from_path(&path),
             });
         }
     }
     found
+}
+
+/// Where this system says `app` is installed.
+fn registered(app: &Known) -> Vec<PathBuf> {
+    let mut paths = search_path(app.program, std::env::var_os("PATH").as_deref());
+    paths.extend(system_registered(app));
+    paths
+}
+
+/// `program` in each folder of `path_var`.
+fn search_path(program: &str, path_var: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    let Some(path_var) = path_var else { return Vec::new() };
+    let suffix = if cfg!(windows) { ".exe" } else { "" };
+    std::env::split_paths(path_var).map(|dir| dir.join(format!("{program}{suffix}"))).collect()
+}
+
+#[cfg(windows)]
+fn system_registered(app: &Known) -> Vec<PathBuf> {
+    ["HKLM", "HKCU"]
+        .iter()
+        .filter_map(|hive| {
+            let key = format!(
+                r"{hive}\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{}",
+                app.registry
+            );
+            let out =
+                std::process::Command::new("reg").args(["query", &key, "/ve"]).output().ok()?;
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let value = text.lines().find_map(|line| line.split("REG_SZ").nth(1))?;
+            Some(PathBuf::from(value.trim().trim_matches('"')))
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn system_registered(app: &Known) -> Vec<PathBuf> {
+    let query = format!(
+        "kMDItemKind == 'Application' && kMDItemDisplayName == '{}'",
+        app.bundle.replace('\'', "")
+    );
+    let Ok(out) = std::process::Command::new("mdfind").arg(query).output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|bundle| Path::new(bundle).join("Contents/MacOS").join(app.program))
+        .collect()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn system_registered(_app: &Known) -> Vec<PathBuf> {
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -321,6 +547,30 @@ mod tests {
         fs::write(&path, b"#!/bin/sh\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_view_path_that_is_not_text_is_refused_not_altered() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let profile = |args: &[&str]| crate::Profile {
+            id: Uuid::nil(),
+            name: "Siril".into(),
+            kind: ProfileKind::Siril,
+            executable: None,
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            capability_evidence: crate::CapabilityEvidence::default(),
+            revision: 1,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let odd = Path::new(std::ffi::OsStr::from_bytes(b"/work/Ast\xffro/View"));
+        assert!(view_args(&profile(&["-d", "{view}"]), odd).is_err());
+        assert_eq!(view_args(&profile(&["-d", "x"]), odd).unwrap(), ["-d", "x"]);
+        assert_eq!(
+            view_args(&profile(&["-d", "{view}"]), Path::new("/work/View")).unwrap(),
+            ["-d", "/work/View"]
+        );
     }
 
     #[cfg(unix)]
@@ -341,24 +591,53 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn app(name: &'static str, program: &'static str, fixed: &[&str]) -> Known {
+        Known {
+            name,
+            kind: ProfileKind::Siril,
+            fixed: strings(fixed),
+            program,
+            registry: "",
+            bundle: "",
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn detection_lists_each_present_runnable_application_once() {
         let dir = tempfile::tempdir().unwrap();
         let first = script(dir.path(), "siril-a", 0o755);
-        let second = script(dir.path(), "siril-b", 0o755);
         let plain = script(dir.path(), "pi", 0o644);
-        let (first, second, plain) = (
-            first.to_str().unwrap().to_owned(),
-            second.to_str().unwrap().to_owned(),
-            plain.to_str().unwrap().to_owned(),
+        let (first, plain) = (first.to_str().unwrap(), plain.to_str().unwrap());
+        let found = detect_in(
+            &[
+                app("PixInsight", "pi", &[plain]),
+                app("Siril", "siril", &[first]),
+                app("SETI", "seti", &["/nowhere/seti"]),
+            ],
+            &|_| Vec::new(),
         );
-        let found = detect_in(&[
-            ("PixInsight", ProfileKind::Wbpp, &plain),
-            ("Siril", ProfileKind::Siril, &first),
-            ("Siril", ProfileKind::Siril, &second),
-            ("SETI", ProfileKind::Seti, "/nowhere/seti"),
-        ]);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].executable, NativePath::from_path(Path::new(&first)));
+    }
+
+    /// An install outside every standard place is found where the system
+    /// registered it (PREP-FR-01): here its folder is on the `PATH`, and a
+    /// registry or bundle answer takes the same road.
+    #[cfg(unix)]
+    #[test]
+    fn an_install_outside_the_standard_places_is_found_where_it_is_registered() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = script(dir.path(), "siril", 0o755);
+        let path_var = std::env::join_paths([Path::new("/nowhere"), dir.path()]).unwrap();
+        let on_path = |app: &Known| search_path(app.program, Some(&path_var));
+        let siril = app("Siril", "siril", &["/nowhere/siril"]);
+
+        let found = detect_in(std::slice::from_ref(&siril), &on_path);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].executable, NativePath::from_path(&program));
+
+        let elsewhere = |_: &Known| vec![program.clone(), PathBuf::from("relative/siril")];
+        assert_eq!(detect_in(&[siril], &elsewhere).len(), 1);
     }
 }

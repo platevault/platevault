@@ -150,30 +150,37 @@ impl native::RevealOpener for TauriRevealOpener {
     /// /select,` select the link entry itself; Linux asks the file manager over
     /// D-Bus (`FileManager1.ShowItems`) with the unresolved `file://` URI.
     fn reveal_link(&self, path: &Path) -> Result<(), String> {
-        let mut command = if cfg!(target_os = "macos") {
-            let mut c = std::process::Command::new("open");
-            c.arg("-R").arg(path);
-            c
-        } else if cfg!(windows) {
-            let mut c = std::process::Command::new("explorer.exe");
+        if cfg!(target_os = "macos") {
+            return std::process::Command::new("open")
+                .arg("-R")
+                .arg(path)
+                .spawn()
+                .map(drop)
+                .map_err(|error| error.to_string());
+        }
+        if cfg!(windows) {
             let mut arg = std::ffi::OsString::from("/select,");
             arg.push(path);
-            c.arg(arg);
-            c
+            return std::process::Command::new("explorer.exe")
+                .arg(arg)
+                .spawn()
+                .map(drop)
+                .map_err(|error| error.to_string());
+        }
+        // Wait for the reply: a file manager that can't select the item
+        // answers with an error, and the caller then opens the folder.
+        let shown = std::process::Command::new("dbus-send")
+            .args(native::show_items_args(path))
+            .output()
+            .map_err(|error| error.to_string())?;
+        if shown.status.success() {
+            Ok(())
         } else {
-            let mut c = std::process::Command::new("dbus-send");
-            c.args([
-                "--session",
-                "--dest=org.freedesktop.FileManager1",
-                "--type=method_call",
-                "/org/freedesktop/FileManager1",
-                "org.freedesktop.FileManager1.ShowItems",
-            ])
-            .arg(format!("array:string:file://{}", path.display()))
-            .arg("string:");
-            c
-        };
-        command.spawn().map(drop).map_err(|error| error.to_string())
+            Err(format!(
+                "the file manager did not select the link: {}",
+                String::from_utf8_lossy(&shown.stderr).trim()
+            ))
+        }
     }
 
     fn open_directory(&self, directory: &Path) -> Result<(), String> {

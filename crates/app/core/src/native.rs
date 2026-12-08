@@ -127,6 +127,37 @@ pub trait RevealOpener {
     fn open_directory(&self, directory: &Path) -> Result<(), String>;
 }
 
+/// The `file://` URI that names `path` exactly: every byte outside the
+/// unreserved set and `/` is percent-encoded, so a space, `#`, `%` or a
+/// non-text byte in a Project or file name reaches the file manager as the
+/// same path rather than a different one.
+#[must_use]
+pub fn file_uri(path: &Path) -> String {
+    use percent_encoding::{percent_encode, AsciiSet, NON_ALPHANUMERIC};
+    const KEEP: &AsciiSet =
+        &NON_ALPHANUMERIC.remove(b'/').remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+    format!("file://{}", percent_encode(path.as_os_str().as_encoded_bytes(), KEEP))
+}
+
+/// The `dbus-send` arguments that ask the Linux file manager to select
+/// `path`. `--print-reply` makes the call wait for the answer, so an error
+/// reply is a failed exit and the caller can fall back to the folder.
+#[must_use]
+pub fn show_items_args(path: &Path) -> Vec<String> {
+    [
+        "--session",
+        "--print-reply",
+        "--dest=org.freedesktop.FileManager1",
+        "--type=method_call",
+        "/org/freedesktop/FileManager1",
+        "org.freedesktop.FileManager1.ShowItems",
+    ]
+    .iter()
+    .map(|arg| (*arg).to_owned())
+    .chain([format!("array:string:{}", file_uri(path)), "string:".to_owned()])
+    .collect()
+}
+
 /// Reveal an existing path in the OS file manager, without auditing.
 ///
 /// The one reveal boundary both shells share: a missing path is refused
@@ -518,5 +549,26 @@ mod tests {
         let resp = reveal_success(RevealSelection::Target);
         assert!(resp.revealed);
         assert_eq!(resp.selection, RevealSelection::Target);
+    }
+
+    #[test]
+    fn a_file_uri_names_the_path_exactly() {
+        assert_eq!(
+            file_uri(Path::new("/work/NGC 7000 #2/100%/View/Light_001.fits")),
+            "file:///work/NGC%207000%20%232/100%25/View/Light_001.fits"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let odd = Path::new(std::ffi::OsStr::from_bytes(b"/w/Ast\xffro"));
+            assert_eq!(file_uri(odd), "file:///w/Ast%FFro");
+        }
+    }
+
+    #[test]
+    fn the_file_manager_call_waits_for_its_reply_and_selects_the_encoded_link() {
+        let args = show_items_args(Path::new("/w/a b/View/x.fits"));
+        assert!(args.contains(&"--print-reply".to_owned()), "{args:?}");
+        assert!(args.contains(&"array:string:file:///w/a%20b/View/x.fits".to_owned()), "{args:?}");
     }
 }

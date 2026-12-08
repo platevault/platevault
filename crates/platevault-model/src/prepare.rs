@@ -166,6 +166,16 @@ impl ProfileInput {
         if self.name.trim().is_empty() {
             return Err(LibraryError::invalid_field("name", "a profile needs a name"));
         }
+        if let Some(executable) = &self.executable {
+            // The check runs in the caller's directory and the launch in the
+            // View: only a full path names one program for both.
+            if executable.to_path_buf().is_ok_and(|path| !path.is_absolute()) {
+                return Err(LibraryError::invalid_field(
+                    "executable",
+                    "give the full path of the application",
+                ));
+            }
+        }
         for (index, arg) in self.args.iter().enumerate() {
             let invalid =
                 |message: String| LibraryError::invalid_field(&format!("args.{index}"), message);

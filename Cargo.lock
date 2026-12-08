@@ -114,6 +114,7 @@ dependencies = [
  "fs_pathsafe",
  "hex",
  "patterns",
+ "percent-encoding",
  "persistence_calibration",
  "persistence_core",
  "persistence_inbox",

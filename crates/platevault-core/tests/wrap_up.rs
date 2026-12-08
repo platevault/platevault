@@ -1055,3 +1055,75 @@ async fn a_copy_changed_after_its_verification_moves_no_record_or_link() {
         "{progress:#?}"
     );
 }
+
+/// Records each launch; a kept View opens only through links that read
+/// where the archive moved the originals.
+#[derive(Default)]
+struct Launches(Mutex<usize>);
+
+impl platevault_core::handoff::ViewLauncher for Launches {
+    fn launch(&self, _: &platevault_core::handoff::ViewLaunch) -> Result<(), String> {
+        *self.0.lock().unwrap() += 1;
+        Ok(())
+    }
+}
+
+/// PREP-FR-10, D-W111: Archive records a new link identity, target and
+/// digest beside the frozen manifest. Open verifies each kept link against
+/// that record: the repointed View opens, and a link replaced since the
+/// repoint is refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_repointed_kept_view_opens_and_a_link_replaced_since_does_not() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let world = world(ViewMode::Symlinks).await;
+    let program = world.temp.path().join("siril");
+    fs::write(&program, b"#!/bin/sh\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let profile = world
+        .catalog()
+        .create_profile(&ProfileInput {
+            name: "Siril".into(),
+            kind: ProfileKind::Generic,
+            executable: Some(NativePath::from_path(&program)),
+            args: vec!["{view}".into()],
+            capability_evidence: CapabilityEvidence {
+                input_behavior: InputBehavior::ReadOnly,
+                proofs: vec![CapabilityProof {
+                    capability: Capability::Input,
+                    evidence: "opens View/ read-only".into(),
+                }],
+            },
+        })
+        .await
+        .unwrap();
+    world
+        .sql(
+            "UPDATE projects SET profile_id = ?2 WHERE id = ?1",
+            &[&world.project.to_string(), &profile.id.to_string()],
+        )
+        .await;
+    world.apply().await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let request = close_all(&world, &archive, &review).await;
+    let report =
+        world.library.close_project(&request, trash.dyn_trash(), &Unattended).await.unwrap();
+    assert_eq!(report.lifecycle, ProjectLifecycle::Archived, "{report:#?}");
+    let launches = Launches::default();
+
+    world.library.open_view(world.project, &launches).await.unwrap();
+    assert_eq!(*launches.0.lock().unwrap(), 1, "the repointed View opens");
+
+    // A link put in its place after the repoint has another identity.
+    let link = review.links[0].link.to_path_buf().unwrap();
+    let target = fs::read_link(&link).unwrap();
+    assert!(reads_below(&link, &archive_root));
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let refused = world.library.open_view(world.project, &launches).await.unwrap_err();
+    assert_eq!(kind(&refused), "identity_conflict", "{refused:?}");
+    assert_eq!(*launches.0.lock().unwrap(), 1, "nothing more launched");
+}

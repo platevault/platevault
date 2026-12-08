@@ -267,3 +267,119 @@ async fn a_profile_is_deleted_only_while_no_project_names_it() {
     let names: Vec<_> = catalog.profiles().await.unwrap().into_iter().map(|p| p.name).collect();
     assert_eq!(names, ["Siril"]);
 }
+
+/// The profile's evidence after Apply: the same profile, no longer proven
+/// read-only.
+async fn lose_read_only_evidence(world: &World, profile: &Profile) {
+    let input = ProfileInput {
+        capability_evidence: CapabilityEvidence {
+            input_behavior: InputBehavior::WriteProne,
+            proofs: Vec::new(),
+        },
+        ..profile_input(
+            &profile.name,
+            profile.executable.as_ref().map(|p| p.to_path_buf().unwrap()).as_deref(),
+        )
+    };
+    world.catalog().update_profile(profile.id, profile.revision, &input).await.unwrap();
+}
+
+/// A profile changed after Apply to one not evidenced read-only can't open a
+/// Symlinks View, whose links still read the originals; a Copies View holds
+/// no link to them and still opens.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_profile_changed_to_write_prone_after_apply_refuses_a_linked_view() {
+    let bin = tempfile::tempdir().unwrap();
+    let (world, profile) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
+    let launcher = Recorder::default();
+    lose_read_only_evidence(&world, &profile).await;
+
+    let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
+
+    assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
+    assert_eq!(launcher.count(), 0, "nothing launched");
+
+    let (copies, profile) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
+    lose_read_only_evidence(&copies, &profile).await;
+    copies.library.open_view(copies.project, &launcher).await.unwrap();
+    assert_eq!(launcher.count(), 1);
+}
+
+/// PREP-FR-10: a link whose identity is intact but that no longer reads the
+/// catalog's original (the record moved on) stops Open.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_that_does_not_read_the_catalogued_original_stops_open() {
+    let bin = tempfile::tempdir().unwrap();
+    let (world, _) = opened(ViewMode::Symlinks, Some(&executable(bin.path()))).await;
+    let launcher = Recorder::default();
+    let asset = world
+        .catalog()
+        .location_assets(world.captures.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|asset| asset.relative_path == NativePath::from_path(Path::new(HA[0])))
+        .unwrap();
+    let moved = Path::new(HA[0]).with_file_name("renamed.fits");
+    fs::rename(original(&world), world.light(moved.to_str().unwrap())).unwrap();
+    world
+        .sql(
+            "UPDATE assets SET path_key = CAST(X'00' || ?2 AS BLOB) WHERE id = ?1",
+            &[&asset.id.to_string(), moved.to_str().unwrap()],
+        )
+        .await;
+
+    let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
+
+    assert_eq!(refused.code(), LibraryErrorCode::IdentityConflict, "{refused:?}");
+    assert_eq!(launcher.count(), 0);
+}
+
+/// Reveal View shows only a View Apply installed, not a folder of that name.
+#[tokio::test]
+async fn reveal_refuses_a_view_folder_no_apply_installed() {
+    let world = world(ViewMode::Copies).await;
+    fs::create_dir_all(world.view()).unwrap();
+
+    let refused = world.library.view_folder(world.project).await.unwrap_err();
+
+    assert_eq!(refused.code(), LibraryErrorCode::NotFound, "{refused:?}");
+}
+
+/// Check and launch name one program: a relative executable is refused at
+/// save, and a stored one is neither Ready nor launched.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_relative_executable_is_refused_at_save_and_never_launched() {
+    let (world, profile) = opened(ViewMode::Copies, Some(Path::new("/nowhere/siril"))).await;
+    let launcher = Recorder::default();
+    let saved = world
+        .catalog()
+        .create_profile(&profile_input("Relative", Some(Path::new("bin/siril"))))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        saved.response(None, None).field.map(|field| field.to_string()).as_deref(),
+        Some("executable")
+    );
+
+    // A stored relative path, as an older save could have left it.
+    world
+        .sql(
+            "UPDATE profiles SET executable = ?2 WHERE id = ?1",
+            &[
+                &profile.id.to_string(),
+                &serde_json::to_string(&NativePath::from_path(Path::new("siril"))).unwrap(),
+            ],
+        )
+        .await;
+    let stored = world.library.open_view(world.project, &launcher).await.unwrap_err();
+    assert_eq!(stored.code(), LibraryErrorCode::SourceUnavailable, "{stored:?}");
+    assert_eq!(launcher.count(), 0);
+    assert_eq!(
+        world.library.profile_check(profile.id).await.unwrap().executable,
+        ExecutableStatus::Missing
+    );
+}
