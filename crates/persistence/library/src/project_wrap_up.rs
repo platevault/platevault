@@ -416,6 +416,18 @@ pub struct TrashBasis {
     pub first_observed: BTreeMap<Uuid, i64>,
 }
 
+/// What the library's clean-ups read (STO-FR-18), in one catalog snapshot:
+/// every logical capture with its live copies, for no one Project.
+#[derive(Clone, Debug)]
+pub struct CleanupBasis {
+    pub frames: Vec<WrapUpFrame>,
+    /// Every registered location, earliest registered first.
+    pub locations: Vec<Location>,
+    /// The copies an open Project's View places, with its names.
+    pub in_open_views: BTreeMap<Uuid, Vec<String>>,
+    pub first_observed: BTreeMap<Uuid, i64>,
+}
+
 /// One item a Trash step journals.
 #[derive(Clone, Debug)]
 pub struct TrashItemDraft {
@@ -510,6 +522,49 @@ impl Catalog {
     pub async fn wrap_up_trash(&self, storage_operation_id: Uuid) -> Result<WrapUpTrash> {
         let mut conn = self.reader().await?;
         read_trash(&mut conn, storage_operation_id).await
+    }
+
+    /// Every live capture of the library with its copies, read in one
+    /// snapshot for the library's own clean-ups.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn cleanup_basis(&self) -> Result<CleanupBasis> {
+        let mut conn = self.reader().await?;
+        read_cleanup_basis(&mut conn).await
+    }
+
+    /// Journal the items a library clean-up moves (STO-FR-18): a Trash
+    /// operation no Project owns. Returns its storage operation id.
+    ///
+    /// # Errors
+    /// `InvalidInput` for no item.
+    pub async fn begin_library_cleanup(&self, drafts: &[StorageItemDraft]) -> Result<Uuid> {
+        Ok(write_txn!(self, |conn| {
+            storage::insert_operation(conn, StorageOperationKind::Trash, drafts).await?
+        }))
+    }
+
+    /// Library clean-ups a stop left unfinished or unrecorded: Trash
+    /// operations that no Project's Trash step, Import or trashed episode owns
+    /// and that are running or moved a copy.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for a corrupt record.
+    pub async fn unrecorded_library_cleanups(&self) -> Result<Vec<Uuid>> {
+        let mut conn = self.reader().await?;
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT o.id FROM storage_operations o WHERE o.kind = 'trash' \
+             AND NOT EXISTS (SELECT 1 FROM wrap_up_trash_items t WHERE t.storage_operation_id = o.id) \
+             AND NOT EXISTS (SELECT 1 FROM import_items i WHERE i.storage_op_id = o.id) \
+             AND NOT EXISTS (SELECT 1 FROM asset_trash_episodes e WHERE e.storage_operation_id = o.id) \
+             AND (o.state <> 'settled' OR EXISTS (SELECT 1 FROM storage_items s \
+                  WHERE s.op_id = o.id AND s.outcome = 'trashed')) \
+             ORDER BY o.created_at, o.id",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        ids.iter().map(|id| parse_uuid(id)).collect()
     }
 
     /// The Trash step a stop left running on an open Project, if any.
@@ -657,15 +712,59 @@ const IN_OPEN_VIEWS: &str = "SELECT DISTINCT e.asset_id, p.name FROM view_manife
      WHERE m.state IN ('installed', 'previous') AND p.lifecycle = 'open' AND p.id <> ?1 \
      AND e.asset_id IN (SELECT value FROM json_each(?2)) ORDER BY p.name";
 
-async fn read_trash_basis(conn: &mut SqliteConnection, project_id: Uuid) -> Result<TrashBasis> {
-    let inputs = project_view::read_inputs(conn, project_id).await?;
-    let frames = project_frames(conn, project_id).await?;
+/// Every live copy in an active location.
+const ACTIVE_COPIES: &str =
+    asset_sql!(live "WHERE l.lifecycle = 'active' ORDER BY a.location_id, a.id");
+
+async fn read_cleanup_basis(conn: &mut SqliteConnection) -> Result<CleanupBasis> {
+    let assets: Vec<Asset> = sqlx::query(ACTIVE_COPIES)
+        .fetch_all(&mut *conn)
+        .await?
+        .iter()
+        .map(super::asset_from_row)
+        .collect::<Result<_>>()?;
+    let (_, logical) = logical_captures(conn, &assets).await?;
+    let mut frames = Vec::new();
+    for (key, group) in logical {
+        let group: Vec<Asset> = group.into_iter().filter(live).collect();
+        if group.is_empty() {
+            continue;
+        }
+        frames.push(WrapUpFrame {
+            key: parse_uuid(&key)?,
+            light: group.iter().any(|copy| {
+                copy.effective
+                    .image_type
+                    .as_deref()
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("LIGHT"))
+            }),
+            quality: capture_quality(&group.iter().collect::<Vec<_>>()),
+            copies: group,
+        });
+    }
+    frames.sort_by_key(|frame| frame.key);
     let all_copies: BTreeSet<Uuid> =
         frames.iter().flat_map(|frame| frame.copies.iter().map(|copy| copy.id)).collect();
+    let (in_open_views, first_observed) = copy_facts(conn, None, &all_copies).await?;
+    Ok(CleanupBasis {
+        frames,
+        locations: registered_locations(conn).await?,
+        in_open_views,
+        first_observed,
+    })
+}
+
+/// Where `copies` are placed by an open Project's View (another Project than
+/// `except`), and each one's first observation.
+async fn copy_facts(
+    conn: &mut SqliteConnection,
+    except: Option<Uuid>,
+    copies: &BTreeSet<Uuid>,
+) -> Result<(BTreeMap<Uuid, Vec<String>>, BTreeMap<Uuid, i64>)> {
     let mut in_open_views: BTreeMap<Uuid, Vec<String>> = BTreeMap::new();
     for row in sqlx::query(IN_OPEN_VIEWS)
-        .bind(project_id.to_string())
-        .bind(json_ids(&all_copies)?)
+        .bind(except.map(|id| id.to_string()).unwrap_or_default())
+        .bind(json_ids(copies)?)
         .fetch_all(&mut *conn)
         .await?
     {
@@ -679,7 +778,7 @@ async fn read_trash_basis(conn: &mut SqliteConnection, project_id: Uuid) -> Resu
         "SELECT asset_id, min(id) AS first FROM observations \
          WHERE asset_id IN (SELECT value FROM json_each(?1)) GROUP BY asset_id",
     )
-    .bind(json_ids(&all_copies)?)
+    .bind(json_ids(copies)?)
     .fetch_all(&mut *conn)
     .await?
     {
@@ -688,6 +787,15 @@ async fn read_trash_basis(conn: &mut SqliteConnection, project_id: Uuid) -> Resu
             row.try_get::<i64, _>("first")?,
         );
     }
+    Ok((in_open_views, first_observed))
+}
+
+async fn read_trash_basis(conn: &mut SqliteConnection, project_id: Uuid) -> Result<TrashBasis> {
+    let inputs = project_view::read_inputs(conn, project_id).await?;
+    let frames = project_frames(conn, project_id).await?;
+    let all_copies: BTreeSet<Uuid> =
+        frames.iter().flat_map(|frame| frame.copies.iter().map(|copy| copy.id)).collect();
+    let (in_open_views, first_observed) = copy_facts(conn, Some(project_id), &all_copies).await?;
     Ok(TrashBasis {
         project_id,
         name: inputs.name,

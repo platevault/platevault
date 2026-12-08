@@ -32,7 +32,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use persistence_library::{TrashBasis, TrashItemDraft, TrashedFrame, WrapUpTrash};
+use persistence_library::{TrashBasis, TrashItemDraft, TrashedFrame, WrapUpFrame, WrapUpTrash};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -52,9 +52,9 @@ use crate::{
 };
 
 /// One row's items with what each journals.
-struct Planned {
-    candidate: TrashCandidate,
-    items: Vec<TrashItemDraft>,
+pub(super) struct Planned {
+    pub(super) candidate: TrashCandidate,
+    pub(super) items: Vec<TrashItemDraft>,
 }
 
 /// The review and, per row, the journal drafts its items record.
@@ -167,7 +167,13 @@ impl Library {
         if operation.state == StorageOperationState::Reviewed {
             catalog.start_storage_operation(storage).await?;
         }
-        self.refuse_partial_frames(&journal, trash).await?;
+        let mut frames: BTreeMap<Uuid, Vec<u32>> = BTreeMap::new();
+        for item in journal.items.iter().filter(|item| item.group == TrashGroup::RejectedFrames) {
+            if let Some(frame) = item.item_id {
+                frames.entry(frame).or_default().push(item.seq);
+            }
+        }
+        self.refuse_partial_frames(storage, &frames, trash).await?;
         let operation = self.run_storage_operation(storage, Arc::clone(trash)).await?;
         let mut trashed = Vec::new();
         let mut recorded = Vec::new();
@@ -205,19 +211,13 @@ impl Library {
     /// A rejected frame moves whole (STO-FR-15): before the first of its
     /// copies moves, every copy re-verifies, and one that doesn't refuses
     /// them all, naming it.
-    async fn refuse_partial_frames(
+    pub(super) async fn refuse_partial_frames(
         &self,
-        journal: &WrapUpTrash,
+        storage: Uuid,
+        frames: &BTreeMap<Uuid, Vec<u32>>,
         trash: &Arc<dyn OsTrash>,
     ) -> Result<(), LibraryError> {
         let catalog = self.catalog();
-        let storage = journal.storage_operation_id;
-        let mut frames: BTreeMap<Uuid, Vec<u32>> = BTreeMap::new();
-        for item in journal.items.iter().filter(|item| item.group == TrashGroup::RejectedFrames) {
-            if let Some(frame) = item.item_id {
-                frames.entry(frame).or_default().push(item.seq);
-            }
-        }
         for seqs in frames.values() {
             let operation = catalog.storage_operation(storage).await?;
             let steps: Vec<StorageItem> =
@@ -279,42 +279,56 @@ fn movable(source: &EntryEvidence, trash: &dyn OsTrash) -> Result<(), ItemReason
     verify_source(source)
 }
 
-/// The three rows in one pass over the basis, in the step's order; kept
-/// together because each row's refusals read the same location and View
-/// facts.
-#[allow(clippy::too_many_lines)]
-fn offers(
-    basis: &TrashBasis,
-    protection: &OutputProtection,
-    custody: &[CustodyFact],
-    trash: &dyn OsTrash,
-) -> Result<Offers, LibraryError> {
-    let locations: BTreeMap<Uuid, (usize, &Location)> = basis
-        .locations
-        .iter()
-        .enumerate()
-        .map(|(order, location)| (location.id, (order, location)))
-        .collect();
-    let file = |asset: &Asset| -> Option<PathBuf> {
-        let (_, location) = locations.get(&asset.location_id)?;
-        Some(location.path.to_path_buf().ok()?.join(asset.relative_path.relative_path().ok()?))
-    };
-    let mut planned: BTreeMap<TrashGroup, Vec<Planned>> = BTreeMap::new();
-    let mut refused: BTreeMap<TrashGroup, Vec<TrashRefusal>> = BTreeMap::new();
+/// What the rejected-frame and duplicate rows read about library copies:
+/// shared by the Project's Trash step and the library's own clean-ups.
+pub(super) struct Facts<'a> {
+    pub(super) locations: BTreeMap<Uuid, (usize, &'a Location)>,
+    pub(super) in_open_views: &'a BTreeMap<Uuid, Vec<String>>,
+    pub(super) first_observed: &'a BTreeMap<Uuid, i64>,
+    pub(super) trash: &'a dyn OsTrash,
+}
 
-    // Rejected frames.
-    for frame in basis
-        .frames
-        .iter()
-        .filter(|frame| frame.light && frame.quality == ApplicableQuality::Unusable)
-    {
+impl<'a> Facts<'a> {
+    pub(super) fn new(
+        locations: &'a [Location],
+        in_open_views: &'a BTreeMap<Uuid, Vec<String>>,
+        first_observed: &'a BTreeMap<Uuid, i64>,
+        trash: &'a dyn OsTrash,
+    ) -> Self {
+        let locations = locations
+            .iter()
+            .enumerate()
+            .map(|(order, location)| (location.id, (order, location)))
+            .collect();
+        Self { locations, in_open_views, first_observed, trash }
+    }
+
+    fn file(&self, asset: &Asset) -> Option<PathBuf> {
+        let (_, location) = self.locations.get(&asset.location_id)?;
+        Some(location.path.to_path_buf().ok()?.join(asset.relative_path.relative_path().ok()?))
+    }
+
+    /// A library-Unusable frame: every copy or none.
+    pub(super) fn plan_rejected(
+        &self,
+        frame: &WrapUpFrame,
+        planned: &mut BTreeMap<TrashGroup, Vec<Planned>>,
+        refused: &mut BTreeMap<TrashGroup, Vec<TrashRefusal>>,
+    ) {
         let copies: Vec<&Asset> =
             frame.copies.iter().filter(|copy| copy.availability != Availability::Missing).collect();
-        let Some(first) = copies.first() else { continue };
+        let Some(first) = copies.first() else { return };
         let mut items = Vec::new();
         let mut refusal = None;
         for copy in &copies {
-            match library_copy(copy, file(copy), &locations, &basis.in_open_views, trash, true) {
+            match library_copy(
+                copy,
+                self.file(copy),
+                &self.locations,
+                self.in_open_views,
+                self.trash,
+                true,
+            ) {
                 Ok(evidence) => items.push(TrashItemDraft {
                     group: TrashGroup::RejectedFrames,
                     item_id: Some(frame.key),
@@ -335,8 +349,9 @@ fn offers(
             Some((path, reason)) => {
                 refused.entry(TrashGroup::RejectedFrames).or_default().push(TrashRefusal {
                     id: Some(frame.key),
-                    path: path
-                        .unwrap_or_else(|| NativePath::from_path(&file(first).unwrap_or_default())),
+                    path: path.unwrap_or_else(|| {
+                        NativePath::from_path(&self.file(first).unwrap_or_default())
+                    }),
                     reason,
                 });
             }
@@ -353,6 +368,98 @@ fn offers(
                 items,
             }),
         }
+    }
+
+    /// The extra byte-identical copies of one frame, each naming the copy kept.
+    pub(super) fn plan_duplicates(
+        &self,
+        frame: &WrapUpFrame,
+        planned: &mut BTreeMap<TrashGroup, Vec<Planned>>,
+        refused: &mut BTreeMap<TrashGroup, Vec<TrashRefusal>>,
+    ) {
+        let mut by_bytes: BTreeMap<&str, Vec<&Asset>> = BTreeMap::new();
+        for copy in frame.copies.iter().filter(|copy| copy.availability != Availability::Missing) {
+            if let Some(sha) = copy.fingerprint.content_sha256.as_deref() {
+                by_bytes.entry(sha).or_default().push(copy);
+            }
+        }
+        for copies in by_bytes.into_values().filter(|copies| copies.len() > 1) {
+            let Some(keeper) = keeper(&copies, &self.locations, self.first_observed) else {
+                continue;
+            };
+            let kept_path = self.file(keeper);
+            for extra in copies.iter().filter(|copy| copy.id != keeper.id) {
+                let kept = kept_copy(keeper, kept_path.as_deref(), &self.locations);
+                let checked = kept.and_then(|kept| {
+                    library_copy(
+                        extra,
+                        self.file(extra),
+                        &self.locations,
+                        self.in_open_views,
+                        self.trash,
+                        false,
+                    )
+                    .map_err(|(_, reason)| reason)
+                    .map(|evidence| (evidence, kept))
+                });
+                match checked {
+                    Ok((evidence, kept)) => {
+                        planned.entry(TrashGroup::DuplicateCopies).or_default().push(Planned {
+                            candidate: TrashCandidate {
+                                id: Some(extra.id),
+                                files: vec![evidence.path.clone()],
+                                size_bytes: evidence.fingerprint.size_bytes,
+                                kept: Some(kept.path.clone()),
+                            },
+                            items: vec![TrashItemDraft {
+                                group: TrashGroup::DuplicateCopies,
+                                item_id: Some(extra.id),
+                                asset_id: Some(extra.id),
+                                draft: crate::StorageItemDraft {
+                                    source: evidence,
+                                    relied_on: vec![kept],
+                                    destination: None,
+                                },
+                            }],
+                        });
+                    }
+                    Err(reason) => {
+                        refused.entry(TrashGroup::DuplicateCopies).or_default().push(
+                            TrashRefusal {
+                                id: Some(extra.id),
+                                path: NativePath::from_path(&self.file(extra).unwrap_or_default()),
+                                reason,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The three rows in one pass over the basis, in the step's order; kept
+/// together because each row's refusals read the same location and View
+/// facts.
+#[allow(clippy::too_many_lines)]
+fn offers(
+    basis: &TrashBasis,
+    protection: &OutputProtection,
+    custody: &[CustodyFact],
+    trash: &dyn OsTrash,
+) -> Result<Offers, LibraryError> {
+    let facts = Facts::new(&basis.locations, &basis.in_open_views, &basis.first_observed, trash);
+    let locations = &facts.locations;
+    let mut planned: BTreeMap<TrashGroup, Vec<Planned>> = BTreeMap::new();
+    let mut refused: BTreeMap<TrashGroup, Vec<TrashRefusal>> = BTreeMap::new();
+
+    // Rejected frames.
+    for frame in basis
+        .frames
+        .iter()
+        .filter(|frame| frame.light && frame.quality == ApplicableQuality::Unusable)
+    {
+        facts.plan_rejected(frame, &mut planned, &mut refused);
     }
 
     // Processing files: a Project folder or `Processing/` that is a link, or
@@ -374,7 +481,7 @@ fn offers(
                         let kept = protection
                             .adopted_source_digest(&path)
                             .map(|digest| {
-                                adopted_kept_copy(&path, &evidence, digest, custody, &locations)
+                                adopted_kept_copy(&path, &evidence, digest, custody, locations)
                             })
                             .transpose()?;
                         Ok((evidence, kept))
@@ -424,55 +531,7 @@ fn offers(
 
     // Duplicate copies.
     for frame in &basis.frames {
-        let mut by_bytes: BTreeMap<&str, Vec<&Asset>> = BTreeMap::new();
-        for copy in frame.copies.iter().filter(|copy| copy.availability != Availability::Missing) {
-            if let Some(sha) = copy.fingerprint.content_sha256.as_deref() {
-                by_bytes.entry(sha).or_default().push(copy);
-            }
-        }
-        for copies in by_bytes.into_values().filter(|copies| copies.len() > 1) {
-            let Some(keeper) = keeper(&copies, &locations, &basis.first_observed) else { continue };
-            let kept_path = file(keeper);
-            for extra in copies.iter().filter(|copy| copy.id != keeper.id) {
-                let kept = kept_copy(keeper, kept_path.as_deref(), &locations);
-                let checked = kept.and_then(|kept| {
-                    library_copy(extra, file(extra), &locations, &basis.in_open_views, trash, false)
-                        .map_err(|(_, reason)| reason)
-                        .map(|evidence| (evidence, kept))
-                });
-                match checked {
-                    Ok((evidence, kept)) => {
-                        planned.entry(TrashGroup::DuplicateCopies).or_default().push(Planned {
-                            candidate: TrashCandidate {
-                                id: Some(extra.id),
-                                files: vec![evidence.path.clone()],
-                                size_bytes: evidence.fingerprint.size_bytes,
-                                kept: Some(kept.path.clone()),
-                            },
-                            items: vec![TrashItemDraft {
-                                group: TrashGroup::DuplicateCopies,
-                                item_id: Some(extra.id),
-                                asset_id: Some(extra.id),
-                                draft: crate::StorageItemDraft {
-                                    source: evidence,
-                                    relied_on: vec![kept],
-                                    destination: None,
-                                },
-                            }],
-                        });
-                    }
-                    Err(reason) => {
-                        refused.entry(TrashGroup::DuplicateCopies).or_default().push(
-                            TrashRefusal {
-                                id: Some(extra.id),
-                                path: NativePath::from_path(&file(extra).unwrap_or_default()),
-                                reason,
-                            },
-                        );
-                    }
-                }
-            }
-        }
+        facts.plan_duplicates(frame, &mut planned, &mut refused);
     }
 
     let groups: Vec<TrashGroupOffer> = TrashGroup::ORDER
