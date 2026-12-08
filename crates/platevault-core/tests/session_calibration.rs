@@ -33,6 +33,8 @@ const CLOSER_DARKS: [&str; 2] =
     ["darks/2026-09-30/Dark_300s_001.fits", "darks/2026-09-30/Dark_300s_002.fits"];
 const FARTHER_DARKS: [&str; 2] =
     ["darks/2026-08-01/Dark_300s_001.fits", "darks/2026-08-01/Dark_300s_002.fits"];
+const TIED_DARKS: [&str; 2] =
+    ["darks/2026-10-12/Dark_300s_001.fits", "darks/2026-10-12/Dark_300s_002.fits"];
 const BIAS: [&str; 2] = ["bias/2026-09-20/Bias_001.fits", "bias/2026-09-20/Bias_002.fits"];
 
 /// ASI2600MM, gain 100, offset 50, 6248 x 4176, binning 1, -10 C, on the
@@ -681,7 +683,19 @@ async fn a_strictly_closer_dark_is_a_better_match_and_never_replaces_the_pin() {
     world.library.match_pending_calibration().await.unwrap();
     assert_eq!(world.library.better_matches().await.unwrap(), [], "a farther dark is not better");
 
-    let mut closer = farther.clone();
+    // A distinct set the same distance from the light as the pin (11 days on
+    // the other side) ranks equal: not better.
+    let mut tied = farther.clone();
+    tied.extend(frames(&TIED_DARKS, "DARK", None, 300.0, "2026-10-12"));
+    world.ingest(true, &tied).await;
+    world.library.match_pending_calibration().await.unwrap();
+    assert_eq!(
+        world.library.better_matches().await.unwrap(),
+        [],
+        "an equal-ranked set is not better"
+    );
+
+    let mut closer = tied.clone();
     closer.extend(frames(&CLOSER_DARKS, "DARK", None, 300.0, "2026-09-30"));
     world.ingest(true, &closer).await;
     world.library.match_pending_calibration().await.unwrap();

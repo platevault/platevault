@@ -771,6 +771,7 @@ async fn hiding_a_master_keeps_its_file_releases_sessions_and_restore_matches_ag
     assert_eq!(listed(true).await, Some(true), "Show hidden lists it, as hidden");
     let first_page = InputQuery { limit: 1, show_hidden: false, ..InputQuery::default() };
     let page = catalog.calibration_inputs(&first_page, &rules()).await.unwrap();
+    assert_eq!(page.len(), 1, "the page fills with the next visible row, not an empty cut");
     assert!(page.iter().all(|row| !row.state.hidden), "hidden rows leave before the page is cut");
     let released = catalog.session_calibration(light).await.unwrap().calibration;
     assert_eq!(released.flat, platevault_model::PinState::Unresolved);
