@@ -1,7 +1,7 @@
 ---
 id: J26
 title: Discover Project Output and adopt a calibration master
-version: 8
+version: 9
 status: draft
 last_reviewed: 2026-10-29
 actors: [primary-user]
@@ -31,6 +31,7 @@ The user opens the Project's Output step to find its Results, saves finished ima
 - P7: The proposed master destination in Calibration storage can be occupied by an unrelated file whose digest is recorded before adoption is attempted.
 - P8: `Output/final/` contains two image files that the Output table lists with paths relative to `Output/`.
 - P9: The library holds the Closed Project `M 31 Ha` and the Archived Project `M 33 Ha`. Each one's `Processing/Siril/` holds two generated masters that PlateVault found while the Project was open. One offer is still on the Output step. The user hid the other offer before the Project closed. The P4 manifest records their digests.
+- P10: `Processing/Siril/` also contains the generated RedCat master dark `masterDark_2026-09-27.xisf`, generated on 2026-10-01, which is offered once beside the master flat. Its camera, dimensions, binning, gain, offset, 300 s exposure and temperature match `MasterDark_2026-09-20.xisf`, and J23/P8 names it as the 27 Sep dark.
 
 ## Steps
 
@@ -167,6 +168,13 @@ The user opens the Project's Output step to find its Results, saves finished ima
 - **Expect (negative):** Hide and Restore do not move, rename or change the master file, its path or its SHA-256.
 - **Trace:** CAL-FR-16 · D-W76, D-W82
 
+### S9d — Adopt the generated master dark {#S9d}
+
+- **Do:** After S9c, with J23's pinned calibration in place, open the offer for `masterDark_2026-09-27.xisf` on the Output step, review its SHA-256 and destination, and confirm **Add to calibration library**.
+- **Expect:** PlateVault checks the source, copies it, reads back and verifies the copy, and registers the dark and its provenance at its destination. The generated file remains in `Processing/Siril/`. The master appears in the Calibration library, and J23/S7f then asserts the **Better match available** hint on the sessions it outranks.
+- **Expect (negative):** The dark is pinned on no session, and no pin, issue or Project changes. The S9 flat and its destination are untouched.
+- **Trace:** CAL-FR-06, CAL-FR-07 · CAL-AC-05, CAL-AC-07 · D05, D19, D-W98
+
 ## Success criteria
 
 - SC1: Every file in `Output/` is listed as a Result; a growing file reads "Still being written" and no row offers acceptance (S1, S1a, S3a, S7, S7a).
@@ -218,3 +226,6 @@ The user opens the Project's Output step to find its Results, saves finished ima
 - **Δ8** 2026-10-29 · +P9, S8 · behavior-change
   The offer of a generated master accepts Hide and Restore only while its Project is open. S8 now also tries both on a Closed and an Archived Project. Both refuse them and change no offer or file. SC10 is new.
   Evidence: D-W168, RES-FR-07, CAL-FR-16, RES-AC-29 · owner's answer, 2026-10-29, astro-plan-0v2o0.4 · by: Amend5Fix (intent-gated)
+- **Δ9** 2026-12-08 · +P10, +S9d · behavior-change
+  J26 offers and adopts a generated 27 Sep master dark, so J23/S7f adopts a dark that the 24 Sep sessions outrank. S9 still adopts the Ha master flat only.
+  Evidence: CAL-FR-07, LIB-FR-29, LIB-AC-42 · J23/P8, J23/S7f · by: w2-feature-3 (intent-gated)
