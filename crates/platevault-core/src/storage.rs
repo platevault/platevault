@@ -3,6 +3,7 @@
 
 //! Storage custody (spec 071).
 
+mod cleanup;
 mod overview;
 pub(crate) use overview::duplicate_candidates;
 pub use overview::{

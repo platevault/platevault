@@ -390,3 +390,47 @@ pub struct DuplicateRequest {
     pub notes: bool,
     pub settings: bool,
 }
+
+// ── Library clean-ups (STO-FR-18) ────────────────────────────────────────────
+
+/// The library's two clean-ups outside any Project: Unusable frames and
+/// extra byte-identical copies, as they open (STO-FR-18, D-W156).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct LibraryCleanupReview {
+    /// Names the review; the confirmation echoes it.
+    pub digest: String,
+    /// `RejectedFrames` then `DuplicateCopies`. Nothing is preselected.
+    pub groups: Vec<TrashGroupOffer>,
+}
+
+/// One ticked item: a rejected frame's or an extra copy's
+/// `TrashCandidate::id` in its row. The row keeps a frame's key apart from a
+/// copy's id.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct LibraryCleanupPick {
+    pub group: TrashGroup,
+    pub id: Uuid,
+}
+
+/// The items the user ticked in a review.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct LibraryCleanupRequest {
+    pub digest: String,
+    pub selected: Vec<LibraryCleanupPick>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct LibraryCleanupReport {
+    /// The files that reached the OS Trash.
+    pub moved: Vec<NativePath>,
+    /// Every approved item that stayed, with its reason.
+    pub refused: Vec<TrashRefusal>,
+}
