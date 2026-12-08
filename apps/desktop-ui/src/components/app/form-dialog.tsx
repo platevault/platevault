@@ -76,6 +76,13 @@ export function DialogFooter({ confirm, onConfirm, form, cancel, skip, onSkip, b
   const Icon = confirm?.icon
   // The marker sits on Cancel for a destructive action, or with no action, so Enter on open never runs a destructive one.
   const defaultMark = { [DIALOG_DEFAULT_ATTR]: "" }
+  // While busy the action keeps the label it showed before the commit (Retry after a failure), so its box and Cancel stay put.
+  const label = confirm ? (failed ? m.verb_retry() : confirm.label) : ""
+  const idleLabel = useRef(label)
+  useLayoutEffect(() => {
+    if (!busy) idleLabel.current = label
+  })
+  const shownLabel = busy ? idleLabel.current : label
   const action = confirm ? (
     <Button
       variant={destructive ? "destructive" : "default"}
@@ -84,13 +91,17 @@ export function DialogFooter({ confirm, onConfirm, form, cancel, skip, onSkip, b
       // Focusable while unavailable, so its blockers preview can be reached (P7).
       disabled={confirm.unavailable !== undefined}
       focusableWhenDisabled
+      className="relative"
       aria-busy={busy || undefined}
       data-action={confirm.id}
+      data-dialog-action=""
       {...(destructive ? {} : defaultMark)}
       onClick={submits || busy ? undefined : (onConfirm ?? (() => void confirm.run()))}
     >
-      {busy ? <Spinner aria-hidden="true" data-icon="inline-start" /> : Icon ? <Icon aria-hidden="true" data-icon="inline-start" /> : null}
-      {failed ? m.verb_retry() : confirm.label}
+      {busy && Icon ? <Spinner aria-hidden="true" data-icon="inline-start" /> : Icon ? <Icon aria-hidden="true" data-icon="inline-start" /> : null}
+      {/* Without an icon the spinner overlays the label, so busy never widens the button or shifts Cancel. */}
+      {busy && !Icon ? <Spinner aria-hidden="true" className="absolute inset-0 m-auto" /> : null}
+      <span className={busy && !Icon ? "opacity-0" : undefined}>{shownLabel}</span>
     </Button>
   ) : null
   return (
@@ -312,7 +323,7 @@ const FOCUSABLE = "input:not([disabled]), select:not([disabled]), textarea:not([
 function DialogFrame({ trigger, title, size = "md", confirm, cancel, strip, skip, closeOnConfirm = true, actionsKey, children, ...options }: DialogFrameProps) {
   const formId = useId()
   const form = useRef<HTMLFormElement>(null)
-  const { isOpen, setOpen, commit, busy, error, finalFocus } = useDialogCommit(options)
+  const { isOpen, setOpen, commit: startCommit, busy, error, finalFocus } = useDialogCommit(options)
   const [reviewing, setReviewing] = useState(false)
   /** Runs the action, or opens its ConfirmDialog first when it has one. */
   const act = (action: Action) => (action.confirm ? setReviewing(true) : commit(action.run, closeOnConfirm))
@@ -330,6 +341,18 @@ function DialogFrame({ trigger, title, size = "md", confirm, cancel, strip, skip
     event.preventDefault()
     if (busy || !confirm || confirm.unavailable || confirm.kind === "destructive") return
     act(confirm)
+  }
+
+  /**
+   * A commit disables the fields, Skip and Cancel, and a browser drops focus from a control the moment it is disabled.
+   * Focus therefore moves to the action (still focusable while busy) before the commit starts, if it is on one of them.
+   */
+  const commit = (run: DialogCommit, close = true) => {
+    const popup = form.current?.closest<HTMLElement>("[data-slot=dialog-content]")
+    const active = document.activeElement
+    const disabledByCommit = active instanceof HTMLElement && popup?.contains(active) && active.matches("fieldset *, [data-slot=dialog-footer] button:not([data-dialog-action])")
+    if (disabledByCommit) popup?.querySelector<HTMLElement>("[data-dialog-action]")?.focus()
+    startCommit(run, close)
   }
 
   // Under a strip, focus starts on the step's first field rather than on the strip.
