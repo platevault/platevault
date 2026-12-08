@@ -189,7 +189,7 @@ mod tests {
         let running = ActivityOperation::from_project(&op).unwrap();
         assert_eq!(running.status, OperationStatus::Running);
         assert_eq!(running.kind, ActivityKind::ProjectTrash);
-        assert!(running.item_outcomes.is_empty());
+        assert_eq!(running.item_outcomes.len(), 0);
         op.state = ProjectOperationState::Settled;
         op.settled_at = Some("t1".into());
         assert!(ActivityOperation::from_project(&op).is_none());
