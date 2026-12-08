@@ -207,13 +207,17 @@ impl Library {
         // the manifest names: a link anywhere in it reaches an original.
         if !profile.capability_evidence.inputs_read_only() {
             let tree = view.clone();
-            if let Some(link) = blocking(move || Ok(first_link(&tree))).await? {
+            let installed_view = inputs.installed_view.clone();
+            if let Some((what, path)) =
+                blocking(move || Ok(first_alias(&tree, installed_view.as_ref()))).await?
+            {
                 return Err(LibraryError::InputWriteRisk(format!(
-                    "{}'s input behaviour is {}, not evidenced read-only, and the View holds a \
-                     link at {}; remove it to open the View there",
+                    "{}'s input behaviour is {}, not evidenced read-only, and the View holds {} \
+                     at {}; remove it to open the View there",
                     profile.name,
                     profile.capability_evidence.input_behavior,
-                    link.display()
+                    what,
+                    path.display()
                 ))
                 .concerning(profile.id));
             }
@@ -317,7 +321,7 @@ impl Library {
         let (folder, installed_view) = (view.clone(), inputs.installed_view.clone());
         let installed = blocking(move || {
             Ok(observe_folder_identity(&folder).is_ok_and(|now| {
-                installed_view.as_ref().is_none_or(|installed| same_identity(&now, installed))
+                installed_view.as_ref().is_some_and(|installed| same_identity(&now, installed))
             }))
         })
         .await?;
@@ -449,25 +453,61 @@ impl Original {
     }
 }
 
-/// The first link or junction below `root`, found without following any.
-/// A folder that can't be read counts as one: nothing there is proven safe.
-fn first_link(root: &Path) -> Option<PathBuf> {
+/// The first thing in the View a write could reach an original through,
+/// found without following any link: the root when it is not the folder
+/// Apply installed, a link or junction, or (Unix) a file that shares its data
+/// with another name. A folder that can't be read counts as one: nothing
+/// there is proven safe. Ordinary files and independent clones pass.
+// shortcut: Windows hard links are not detected (no stable link count in std);
+// upgrade when a Windows write-prone application is supported for Symlinks.
+fn first_alias(root: &Path, installed: Option<&FileIdentity>) -> Option<(&'static str, PathBuf)> {
+    // The root first: a link or a replacement at `View/` is not what Apply
+    // installed, and reading through it would inspect another tree.
+    let Ok(meta) = fs::symlink_metadata(root) else {
+        return Some(("an unreadable folder", root.into()));
+    };
+    if fs_pathsafe::is_link_or_junction_metadata(&meta) || !meta.is_dir() {
+        return Some(("a link", root.to_path_buf()));
+    }
+    let proven = installed
+        .zip(observe_folder_identity(root).ok())
+        .is_some_and(|(installed, now)| same_identity(&now, installed));
+    if !proven {
+        return Some(("a folder Apply did not install", root.to_path_buf()));
+    }
     let mut pending = vec![root.to_path_buf()];
     while let Some(folder) = pending.pop() {
-        let Ok(children) = fs::read_dir(&folder) else { return Some(folder) };
+        let Ok(children) = fs::read_dir(&folder) else {
+            return Some(("an unreadable folder", folder));
+        };
         for child in children {
-            let Ok(child) = child else { return Some(folder) };
+            let Ok(child) = child else { return Some(("an unreadable folder", folder)) };
             let path = child.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else { return Some(path) };
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                return Some(("an unreadable entry", path));
+            };
             if fs_pathsafe::is_link_or_junction_metadata(&meta) {
-                return Some(path);
+                return Some(("a link", path));
             }
             if meta.is_dir() {
                 pending.push(path);
+            } else if shares_data(&meta) {
+                return Some(("a hard link", path));
             }
         }
     }
     None
+}
+
+#[cfg(unix)]
+fn shares_data(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    meta.is_file() && meta.nlink() > 1
+}
+
+#[cfg(not(unix))]
+fn shares_data(_: &fs::Metadata) -> bool {
+    false
 }
 
 /// `{view}` is one argument of text: a path that isn't valid text would be
@@ -603,11 +643,17 @@ fn detect_in(
 ) -> Vec<DetectedApplication> {
     let mut found = Vec::new();
     for app in apps {
-        let fixed = app.fixed.iter().map(PathBuf::from);
-        let path = fixed.chain(registered(app)).find(|path| {
+        let usable = |path: &PathBuf| {
             path.is_absolute()
                 && fs::metadata(path).is_ok_and(|meta| meta.is_file() && runnable(path, &meta))
-        });
+        };
+        // The system is asked only when no standard place works.
+        let path = app
+            .fixed
+            .iter()
+            .map(PathBuf::from)
+            .find(usable)
+            .or_else(|| registered(app).into_iter().find(usable));
         if let Some(path) = path {
             found.push(DetectedApplication {
                 name: app.name.to_owned(),
@@ -635,18 +681,17 @@ fn search_path(program: &str, path_var: Option<&std::ffi::OsStr>) -> Vec<PathBuf
 
 #[cfg(windows)]
 fn system_registered(app: &Known) -> Vec<PathBuf> {
-    ["HKLM", "HKCU"]
-        .iter()
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    use winreg::RegKey;
+    let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{}", app.registry);
+    [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER]
+        .into_iter()
         .filter_map(|hive| {
-            let key = format!(
-                r"{hive}\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{}",
-                app.registry
-            );
-            let out =
-                std::process::Command::new("reg").args(["query", &key, "/ve"]).output().ok()?;
-            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            let value = text.lines().find_map(|line| line.split("REG_SZ").nth(1))?;
-            Some(PathBuf::from(value.trim().trim_matches('"')))
+            // A wide-character read: names outside the code page survive.
+            let value: std::ffi::OsString =
+                RegKey::predef(hive).open_subkey(&key).ok()?.get_value("").ok()?;
+            let text = value.to_string_lossy().trim().trim_matches('"').to_owned();
+            (!text.is_empty()).then(|| PathBuf::from(text))
         })
         .collect()
 }
@@ -725,7 +770,7 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn app(name: &'static str, program: &'static str, fixed: &[&str]) -> Known {
         Known {
             name,
@@ -790,5 +835,24 @@ mod tests {
         });
         assert_eq!(found.len(), 1);
         assert_eq!(asked.get(), 0, "the system was searched although the fixed path works");
+    }
+
+    /// A registered path with characters outside the system code page is read
+    /// whole (Windows `App Paths`, read as wide characters).
+    #[cfg(windows)]
+    #[test]
+    fn a_non_ascii_registered_path_is_read_from_the_registry() {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_WRITE};
+        use winreg::RegKey;
+        let name = "Üñï-platevault-test.exe";
+        let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}");
+        let (created, _) =
+            RegKey::predef(HKEY_CURRENT_USER).create_subkey_with_flags(&key, KEY_WRITE).unwrap();
+        let path = r"C:\Programme\Ästro\App.exe";
+        created.set_value("", &path).unwrap();
+        let app = Known { registry: name, ..app("X", "x", &[]) };
+        let found = system_registered(&app);
+        RegKey::predef(HKEY_CURRENT_USER).delete_subkey(&key).unwrap();
+        assert_eq!(found, vec![PathBuf::from(path)]);
     }
 }

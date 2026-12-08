@@ -6,7 +6,9 @@
 //! capability evidence. A Project names its profile (`projects.profile_id`).
 //! Every write is one `BEGIN IMMEDIATE` transaction.
 
-use platevault_model::{CapabilityEvidence, LibraryError, Profile, ProfileInput, Revision};
+use platevault_model::{
+    Capability, CapabilityEvidence, InputBehavior, LibraryError, Profile, ProfileInput, Revision,
+};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
 use uuid::Uuid;
@@ -65,12 +67,25 @@ impl Catalog {
             // evidence of its own.
             let launch_changed =
                 current.executable != input.executable || current.args != input.args;
-            let evidence =
-                if launch_changed && input.capability_evidence == current.capability_evidence {
-                    CapabilityEvidence::default()
-                } else {
-                    input.capability_evidence.clone()
-                };
+            let evidence = if launch_changed
+                && input_claim(&input.capability_evidence)
+                    == input_claim(&current.capability_evidence)
+            {
+                // Only the Input claim is bound to the launch: other evidence
+                // the user edited stays, and the retained Input claim goes.
+                CapabilityEvidence {
+                    input_behavior: InputBehavior::default(),
+                    proofs: input
+                        .capability_evidence
+                        .proofs
+                        .iter()
+                        .filter(|proof| proof.capability != Capability::Input)
+                        .cloned()
+                        .collect(),
+                }
+            } else {
+                input.capability_evidence.clone()
+            };
             sqlx::query(
                 "UPDATE profiles SET name = ?2, kind = ?3, executable = ?4, args = ?5, \
                  capability_evidence = ?6, revision = revision + 1, updated_at = ?7 WHERE id = ?1",
@@ -199,4 +214,18 @@ fn profile_row(row: &SqliteRow) -> Result<Profile> {
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })
+}
+
+/// What an evidence record says about the application's inputs, apart from
+/// list order and other capabilities.
+fn input_claim(evidence: &CapabilityEvidence) -> (InputBehavior, std::collections::BTreeSet<&str>) {
+    (
+        evidence.input_behavior,
+        evidence
+            .proofs
+            .iter()
+            .filter(|proof| proof.capability == Capability::Input)
+            .map(|proof| proof.evidence.as_str())
+            .collect(),
+    )
 }
