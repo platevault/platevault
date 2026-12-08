@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    ClosedSnapshot, EntryPlacement, ItemReason, NativePath, PreviousItemReason, ProjectLifecycle,
+    ClosedSnapshot, EntryPlacement, ItemReason, Location, NativePath, PreviousItemReason, ProjectLifecycle,
     ProjectOperationKind, Revision, WrapUpRecord, WrapUpStep,
 };
 
@@ -297,6 +297,16 @@ pub struct ArchiveReview {
     pub links: Vec<KeptViewLink>,
     /// SHA-256 of the review; archiving refuses one that no longer matches.
     pub digest: String,
+}
+
+/// One place an archive can go (STO-FR-06): an Active Captures location, and
+/// whether it is the Default the Archive step preselects.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ArchiveDestination {
+    pub location: Location,
+    pub is_default: bool,
 }
 
 /// What the confirmed archive moves.

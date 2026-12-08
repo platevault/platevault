@@ -1,0 +1,171 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Several archive locations and one Default (spec 071 STO-FR-06/13,
+//! STO-AC-17; J28 S1/S1a; astro-plan-gjmef) on the Apply world: the
+//! destinations a review can take, the Default that is saved and changed
+//! without moving a file, and a per-archive override in both the Sessions and
+//! the Wrap up review.
+
+#[path = "support/apply.rs"]
+mod apply_support;
+
+use std::fs;
+use std::path::PathBuf;
+
+use apply_support::{world, World, HA, OIII};
+use platevault_core::*;
+use uuid::Uuid;
+
+fn kind(error: &LibraryError) -> String {
+    error.code().as_str().into()
+}
+
+/// An empty, active, canonical `Captures` location named `name`.
+async fn archive(world: &World, name: &str) -> (Location, PathBuf) {
+    let root = world.temp.path().join(name);
+    fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
+    let location = world
+        .library
+        .register_location(NativePath::from_path(&root), name.into(), LocationRole::Captures)
+        .await
+        .unwrap();
+    (location, root)
+}
+
+async fn default_of(world: &World) -> Vec<Uuid> {
+    world
+        .library
+        .archive_destinations()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|destination| destination.is_default)
+        .map(|destination| destination.location.id)
+        .collect()
+}
+
+async fn settings_revision(world: &World) -> u64 {
+    world.library.workflow_settings().await.unwrap().revision
+}
+
+/// STO-FR-06: every Active Captures location is a destination, a Calibration
+/// location is not, and none is the Default until one is chosen.
+#[tokio::test]
+async fn destinations_are_the_active_captures_locations_with_no_default_at_first() {
+    let world = world(ViewMode::Symlinks).await;
+    let (a, _) = archive(&world, "Archive/NGC7000").await;
+    let (b, _) = archive(&world, "Archive/Long-term").await;
+
+    let listed: Vec<Uuid> = world
+        .library
+        .archive_destinations()
+        .await
+        .unwrap()
+        .iter()
+        .map(|destination| destination.location.id)
+        .collect();
+    assert!(listed.contains(&a.id) && listed.contains(&b.id), "{listed:?}");
+    assert!(!listed.contains(&world.calibration.id), "a Calibration location is no archive");
+    assert_eq!(default_of(&world).await, Vec::<Uuid>::new(), "no Default until chosen");
+}
+
+/// J28 S1a: exactly one destination carries the Default, changing it moves
+/// the pill and no file, and clearing it leaves none.
+#[tokio::test]
+async fn exactly_one_default_and_changing_it_moves_no_file() {
+    let world = world(ViewMode::Symlinks).await;
+    let (a, a_root) = archive(&world, "Archive/NGC7000").await;
+    let (b, b_root) = archive(&world, "Archive/Long-term").await;
+    let source = world.light(HA[0]);
+
+    world.library.set_default_archive(Some(a.id), settings_revision(&world).await).await.unwrap();
+    assert_eq!(default_of(&world).await, [a.id]);
+    let record = world
+        .library
+        .set_default_archive(Some(b.id), settings_revision(&world).await)
+        .await
+        .unwrap();
+    assert_eq!(default_of(&world).await, [b.id], "the Default moved, it did not double");
+    assert_eq!(record.settings.storage.default_archive, Some(b.id));
+    assert_eq!(record.revision, settings_revision(&world).await);
+
+    assert!(source.exists(), "the source stays");
+    assert!(fs::read_dir(&a_root).unwrap().next().is_none(), "nothing moved to the old Default");
+    assert!(fs::read_dir(&b_root).unwrap().next().is_none(), "nothing moved to the new Default");
+
+    world.library.set_default_archive(None, settings_revision(&world).await).await.unwrap();
+    assert_eq!(default_of(&world).await, Vec::<Uuid>::new());
+}
+
+/// A refused Default changes nothing: a stale revision (`conflict`), an
+/// unknown location (`not_found`), a Calibration location, a retired one
+/// (`invalid_input`).
+#[tokio::test]
+async fn a_refused_default_leaves_the_saved_one_in_force() {
+    let world = world(ViewMode::Symlinks).await;
+    let (a, _) = archive(&world, "Archive/NGC7000").await;
+    let (retired, _) = archive(&world, "Archive/Cold").await;
+    let review = world.library.review_retire_location(retired.id).await.unwrap();
+    world.library.retire_location(review.id, retired.id, review.expected_revision).await.unwrap();
+    world.library.set_default_archive(Some(a.id), settings_revision(&world).await).await.unwrap();
+    let held = settings_revision(&world).await;
+
+    let stale = world.library.set_default_archive(Some(a.id), held - 1).await.unwrap_err();
+    assert_eq!(kind(&stale), "conflict", "{stale}");
+    let unknown = world.library.set_default_archive(Some(Uuid::new_v4()), held).await.unwrap_err();
+    assert_eq!(kind(&unknown), "not_found", "{unknown}");
+    for refused in [world.calibration.id, retired.id] {
+        let error = world.library.set_default_archive(Some(refused), held).await.unwrap_err();
+        assert_eq!(kind(&error), "invalid_input", "{error}");
+    }
+    assert_eq!(default_of(&world).await, [a.id]);
+    assert_eq!(settings_revision(&world).await, held, "no refused call saved anything");
+}
+
+/// A Default that is retired afterwards reads as no Default, not a dangling
+/// one; the retired location is no destination.
+#[tokio::test]
+async fn a_retired_default_reads_as_no_default_and_is_no_destination() {
+    let world = world(ViewMode::Symlinks).await;
+    let (a, _) = archive(&world, "Archive/NGC7000").await;
+    world.library.set_default_archive(Some(a.id), settings_revision(&world).await).await.unwrap();
+    let review = world.library.review_retire_location(a.id).await.unwrap();
+    world.library.retire_location(review.id, a.id, review.expected_revision).await.unwrap();
+
+    let listed = world.library.archive_destinations().await.unwrap();
+    assert!(listed.iter().all(|destination| destination.location.id != a.id), "{listed:#?}");
+    assert_eq!(default_of(&world).await, Vec::<Uuid>::new());
+}
+
+/// STO-AC-17, J28 S1/S1a: both reviews lay their files out under the
+/// destination they are given, whichever one is the Default, and the
+/// per-archive choice does not change the Default.
+#[tokio::test]
+async fn both_reviews_follow_the_chosen_destination_not_the_default() {
+    let world = world(ViewMode::Symlinks).await;
+    let (a, a_root) = archive(&world, "Archive/NGC7000").await;
+    let (b, b_root) = archive(&world, "Archive/Long-term").await;
+    world.library.set_default_archive(Some(b.id), settings_revision(&world).await).await.unwrap();
+    let oiii = world.session_of(&world.captures, OIII[0]).await.id;
+
+    let wrap_up = world.library.wrap_up_archive_review(world.project, a.id).await.unwrap();
+    let sessions = world.library.sessions_archive_review(&[oiii], a.id).await.unwrap();
+    for review in [&wrap_up, &sessions] {
+        assert_eq!(review.destination, a.id);
+        let files: Vec<&ArchiveFile> =
+            review.sessions.iter().flat_map(|offer| &offer.files).collect();
+        assert!(!files.is_empty(), "{review:#?}");
+        assert!(
+            files.iter().all(|file| file.to.to_path_buf().unwrap().starts_with(&a_root)),
+            "every to path sits under the chosen archive: {review:#?}"
+        );
+        assert!(
+            files.iter().all(|file| !file.to.to_path_buf().unwrap().starts_with(&b_root)),
+            "none sits under the Default: {review:#?}"
+        );
+    }
+    assert_eq!(default_of(&world).await, [b.id], "choosing a destination keeps the Default");
+    assert!(world.light(OIII[0]).exists(), "a review moves nothing");
+}

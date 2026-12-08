@@ -1213,7 +1213,7 @@ mod tests {
         let capacity = 1_000_000_000_000;
         let default = StorageSettings::default();
         assert_eq!(default.low_space_percent, 10, "10% by default (owner, 2026-11-02)");
-        for storage in [default, StorageSettings { low_space_percent: 25 }] {
+        for storage in [default, StorageSettings { low_space_percent: 25, default_archive: None }] {
             let at = capacity / 100 * u64::from(storage.low_space_percent);
             assert!(storage.is_low(at - 1, capacity), "just below the share is low: {storage:?}");
             assert!(!storage.is_low(at, capacity), "exactly the share is not low: {storage:?}");
@@ -1223,11 +1223,11 @@ mod tests {
         let between = capacity / 100 * 15;
         assert!(!default.is_low(between, capacity), "15% free is not low at 10%");
         assert!(
-            StorageSettings { low_space_percent: 25 }.is_low(between, capacity),
+            StorageSettings { low_space_percent: 25, default_archive: None }.is_low(between, capacity),
             "but is at 25%"
         );
         let widest =
-            StorageSettings { low_space_percent: *StorageSettings::LOW_SPACE_PERCENT.end() };
+            StorageSettings { low_space_percent: *StorageSettings::LOW_SPACE_PERCENT.end(), default_archive: None };
         assert!(!widest.is_low(u64::MAX, u64::MAX), "no overflow at the largest volume");
     }
 

@@ -1,0 +1,36 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The archive destinations and the Default among them (STO-FR-06, J28
+//! S1a). Both archive reviews take the destination they are given; these
+//! list what the user can give and keep the one a review preselects.
+
+use uuid::Uuid;
+
+use crate::library::Library;
+use crate::{ArchiveDestination, LibraryError, Revision, WorkflowSettingsRecord};
+
+impl Library {
+    /// Every location an archive can go to, the Default marked.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn archive_destinations(&self) -> Result<Vec<ArchiveDestination>, LibraryError> {
+        Err(LibraryError::InvalidInput("not implemented".into()))
+    }
+
+    /// Make `location` the Default archive destination over settings revision
+    /// `expected`, or clear the Default with `None`. Moves no file.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown location; `InvalidInput` for one that is
+    /// retired or not an archive destination; `Conflict` for a stale revision.
+    pub async fn set_default_archive(
+        &self,
+        location: Option<Uuid>,
+        expected: Revision,
+    ) -> Result<WorkflowSettingsRecord, LibraryError> {
+        let _ = (location, expected);
+        Err(LibraryError::InvalidInput("not implemented".into()))
+    }
+}

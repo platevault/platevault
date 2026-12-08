@@ -231,11 +231,16 @@ pub struct StorageSettings {
     /// this percentage of the volume's capacity, from 1 to 50; 10 by
     /// default (owner's answer, 2026-11-02).
     pub low_space_percent: u32,
+    /// The Archive location a review preselects when the user has not picked
+    /// one (STO-FR-06, J28 S1a); `None` until chosen. It names an Active
+    /// location only while it is one: a retired location reads as no default.
+    #[serde(default)]
+    pub default_archive: Option<uuid::Uuid>,
 }
 
 impl Default for StorageSettings {
     fn default() -> Self {
-        Self { low_space_percent: 10 }
+        Self { low_space_percent: 10, default_archive: None }
     }
 }
 

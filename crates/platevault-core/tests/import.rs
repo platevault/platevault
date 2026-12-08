@@ -2004,7 +2004,7 @@ async fn a_location_is_low_under_the_saved_share_of_its_volume_which_defaults_to
     let record = library.workflow_settings().await.unwrap();
     assert_eq!(
         (record.settings.storage, record.revision),
-        (StorageSettings { low_space_percent: 10 }, 0),
+        (StorageSettings { low_space_percent: 10, default_archive: None }, 0),
         "10% by default, with nothing saved"
     );
     assert!(probed(library.list_locations().await.unwrap()), "probed under the default share");
@@ -2013,7 +2013,7 @@ async fn a_location_is_low_under_the_saved_share_of_its_volume_which_defaults_to
         let library = Arc::clone(&library);
         async move {
             let settings = WorkflowSettings {
-                storage: StorageSettings { low_space_percent: percent },
+                storage: StorageSettings { low_space_percent: percent, default_archive: None },
                 ..WorkflowSettings::default()
             };
             library.save_workflow_settings(expected, &settings).await
@@ -2024,7 +2024,7 @@ async fn a_location_is_low_under_the_saved_share_of_its_volume_which_defaults_to
         revision = save(percent, revision).await.unwrap().revision;
         assert!(probed(library.list_locations().await.unwrap()), "probed under {percent}%");
     }
-    let at_50 = StorageSettings { low_space_percent: 50 };
+    let at_50 = StorageSettings { low_space_percent: 50, default_archive: None };
 
     for refused in [0, 51] {
         let error = save(refused, revision).await.unwrap_err();
