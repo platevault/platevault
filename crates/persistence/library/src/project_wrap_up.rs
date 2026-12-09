@@ -23,10 +23,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use platevault_model::{
     counts_as_confirmed, ApplicableQuality, ArchiveFile, ArchiveMove, ArchiveMoveOutcome,
     ArchiveProgress, Asset, AssociationState, Availability, ClosePolicy, ClosedSnapshot,
-    EvidenceItem, FileIdentity, ItemReason, KeptViewLink, LibraryError, Location, ManifestEntry,
-    MeasurementMethod, NativePath, ObservationFingerprint, ProjectLifecycle, ProjectOperation,
-    ProjectOperationKind, Revision, SettledPin, StorageItemDraft, StorageOperationKind, TrashGroup,
-    WrapUpBlocker, WrapUpOutcome, WrapUpRecord, WrapUpStatus, WrapUpStep,
+    EvidenceItem, FileIdentity, ItemChange, ItemOutcome, ItemPhase, ItemReason, KeptViewLink,
+    LibraryError, Location, ManifestEntry, MeasurementMethod, NativePath, ObservationFingerprint,
+    ProjectLifecycle, ProjectOperation, ProjectOperationKind, Revision, SettledPin,
+    StorageItemDraft, StorageOperationKind, TrashGroup, WrapUpBlocker, WrapUpOutcome, WrapUpRecord,
+    WrapUpStatus, WrapUpStep,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -570,30 +571,53 @@ impl Catalog {
     /// their moves: in one write transaction, read what holds `assets` (the
     /// copy and, before a frame's first move, its siblings) and, when nothing
     /// does, mark every one of `seqs` reserved. From then until each item
-    /// settles no View entry or calibration pin can name its copy; a hold
-    /// committed before is returned and nothing is marked.
+    /// settles no View entry or calibration pin can name its copy.
+    ///
+    /// A hold committed before is returned, nothing is reserved, and in the
+    /// same transaction each of `seqs` still pending at the revision given
+    /// settles Blocked for `refusal(seq, held, holder)`. An item another
+    /// driver moved on since that revision keeps its move: a refusal never
+    /// lands on a newer revision than the one checked.
     ///
     /// # Errors
     /// `PersistenceFailure` when the catalog cannot be read or written.
     pub async fn reserve_cleanup_move(
         &self,
         storage_operation_id: Uuid,
-        seqs: &[u32],
+        seqs: &[(u32, Revision)],
         assets: &BTreeSet<Uuid>,
+        refusal: &(dyn Fn(u32, Uuid, &str) -> ItemReason + Sync),
     ) -> Result<Option<(Uuid, String)>> {
         Ok(write_txn!(self, |conn| {
             let holds = holds_now(conn, assets).await?;
-            if let Some(hold) = holds.into_iter().next() {
-                Some(hold)
+            if let Some((held, holder)) = holds.into_iter().next() {
+                for &(seq, checked) in seqs {
+                    let item = storage::load_item(conn, storage_operation_id, seq).await?;
+                    if item.outcome.is_some()
+                        || item.phase != ItemPhase::Pending
+                        || item.revision != checked
+                    {
+                        continue;
+                    }
+                    let change = ItemChange {
+                        phase: ItemPhase::Settled,
+                        outcome: Some(ItemOutcome::Blocked),
+                        reason: Some(refusal(seq, held, &holder)),
+                        written: None,
+                    };
+                    storage::advance_item(conn, storage_operation_id, seq, checked, &change)
+                        .await?;
+                }
+                Some((held, holder))
             } else {
                 let at = now()?;
-                for seq in seqs {
+                for &(seq, _) in seqs {
                     sqlx::query(
                         "UPDATE library_cleanup_items SET reserved_at = coalesce(reserved_at, ?3) \
                          WHERE storage_operation_id = ?1 AND seq = ?2",
                     )
                     .bind(storage_operation_id.to_string())
-                    .bind(i64::from(*seq))
+                    .bind(i64::from(seq))
                     .bind(&at)
                     .execute(&mut *conn)
                     .await?;

@@ -34,7 +34,7 @@ use crate::library::Library;
 use crate::{
     ApplicableQuality, ItemChange, ItemOutcome, ItemPhase, ItemReason, LibraryCleanupPick,
     LibraryCleanupReport, LibraryCleanupRequest, LibraryCleanupReview, LibraryError, ReasonCode,
-    StorageItem, StorageOperation, StorageOperationState, TrashGroup, TrashGroupOffer,
+    Revision, StorageItem, StorageOperation, StorageOperationState, TrashGroup, TrashGroupOffer,
     TrashRefusal,
 };
 
@@ -302,39 +302,33 @@ impl Library {
         let current = catalog.storage_operation(storage).await?;
         // Before a frame's first move every open copy of it is reserved in
         // the same transaction as the hold check, so no hold can take a
-        // sibling while the first copy moves (STO-FR-15).
-        let reserving: Vec<u32> = if first {
+        // sibling while the first copy moves (STO-FR-15). A hold refuses
+        // those copies in that transaction too, each only at the revision
+        // read here: a copy another driver started moving since keeps its
+        // move, and its result still records.
+        let reserving: Vec<(u32, Revision)> = if first {
             siblings
                 .iter()
-                .map(|member| member.seq)
-                .filter(|seq| current.items[*seq as usize].outcome.is_none())
+                .map(|member| &current.items[member.seq as usize])
+                .filter(|step| step.outcome.is_none())
+                .map(|step| (step.seq, step.revision))
                 .collect()
         } else {
-            vec![next.seq]
+            let step = &current.items[next.seq as usize];
+            vec![(step.seq, step.revision)]
         };
-        let current = current.items[next.seq as usize].clone();
-        let Some((held, holder)) =
-            catalog.reserve_cleanup_move(storage, &reserving, &asking).await?
-        else {
-            return Ok(true);
-        };
-        let blocked: Vec<StorageItem> =
-            if first { steps(&catalog.storage_operation(storage).await?) } else { vec![current] };
-        for step in &blocked {
-            let detail = match items.iter().find(|item| item.seq == step.seq) {
-                Some(member) if member.asset_id == held => {
-                    format!("{} is held by {holder}", step.source.path.display())
-                }
+        let refusal = |seq: u32, held: Uuid, holder: &str| {
+            let detail = match items.iter().find(|item| item.seq == seq) {
+                Some(member) if member.asset_id == held => format!(
+                    "{} is held by {holder}",
+                    current.items[seq as usize].source.path.display()
+                ),
                 _ => format!("another copy of this frame is held by {holder}"),
             };
-            self.block_cleanup_steps(
-                storage,
-                std::slice::from_ref(step),
-                &ItemReason::new(ReasonCode::Protected, detail),
-            )
-            .await?;
-        }
-        Ok(false)
+            ItemReason::new(ReasonCode::Protected, detail)
+        };
+        let held = catalog.reserve_cleanup_move(storage, &reserving, &asking, &refusal).await?;
+        Ok(held.is_none())
     }
 
     /// Settle each still-pending step of `steps` Blocked for `reason`.

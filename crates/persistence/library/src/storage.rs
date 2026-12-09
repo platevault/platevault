@@ -110,43 +110,7 @@ impl Catalog {
         expected: Revision,
         change: &ItemChange,
     ) -> Result<StorageItem> {
-        let item = write_txn!(self, |conn| {
-            let kind: String =
-                sqlx::query_scalar("SELECT kind FROM storage_operations WHERE id = ?1")
-                    .bind(id.to_string())
-                    .fetch_optional(&mut *conn)
-                    .await?
-                    .ok_or_else(|| LibraryError::NotFound(format!("storage operation {id}")))?;
-            validate_change(from_text(&kind)?, change)?;
-            if operation_state(conn, id).await? != StorageOperationState::Running {
-                return Err(LibraryError::InvalidInput(
-                    "only a running storage operation records item progress".into(),
-                ));
-            }
-            let current = load_item(conn, id, seq).await?;
-            if current.outcome.is_some() {
-                return Err(LibraryError::InvalidInput(format!(
-                    "storage item {seq} is settled and does not change again"
-                )));
-            }
-            if current.revision != expected {
-                return Err(conflict(id, current.revision));
-            }
-            sqlx::query(
-                "UPDATE storage_items SET phase = ?3, outcome = ?4, reason = ?5, written = ?6, \
-                 revision = revision + 1, updated_at = ?7 WHERE op_id = ?1 AND seq = ?2",
-            )
-            .bind(id.to_string())
-            .bind(i64::from(seq))
-            .bind(to_text(&change.phase)?)
-            .bind(change.outcome.as_ref().map(to_text).transpose()?)
-            .bind(change.reason.as_ref().map(to_json).transpose()?)
-            .bind(change.written.as_ref().map(to_json).transpose()?)
-            .bind(now()?)
-            .execute(&mut *conn)
-            .await?;
-            load_item(conn, id, seq).await?
-        });
+        let item = write_txn!(self, |conn| advance_item(conn, id, seq, expected, change).await?);
         Ok(item)
     }
 
@@ -427,7 +391,11 @@ async fn load_operation(conn: &mut SqliteConnection, id: Uuid) -> Result<Storage
     })
 }
 
-async fn load_item(conn: &mut SqliteConnection, id: Uuid, seq: u32) -> Result<StorageItem> {
+pub async fn load_item(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    seq: u32,
+) -> Result<StorageItem> {
     let row = sqlx::query(
         "SELECT seq, path, root, identity, sha256, relied_on, destination, written, phase, \
          outcome, reason, revision, updated_at FROM storage_items WHERE op_id = ?1 AND seq = ?2",
@@ -467,4 +435,50 @@ fn item_from_row(row: &SqliteRow) -> Result<StorageItem> {
         revision: revision(row.try_get("revision")?)?,
         updated_at: row.try_get("updated_at")?,
     })
+}
+
+/// Record one item change of running operation `id` by compare-and-swap,
+/// inside the caller's write transaction (see
+/// [`Catalog::advance_storage_item`]).
+pub async fn advance_item(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    seq: u32,
+    expected: Revision,
+    change: &ItemChange,
+) -> Result<StorageItem> {
+    let kind: String = sqlx::query_scalar("SELECT kind FROM storage_operations WHERE id = ?1")
+        .bind(id.to_string())
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or_else(|| LibraryError::NotFound(format!("storage operation {id}")))?;
+    validate_change(from_text(&kind)?, change)?;
+    if operation_state(conn, id).await? != StorageOperationState::Running {
+        return Err(LibraryError::InvalidInput(
+            "only a running storage operation records item progress".into(),
+        ));
+    }
+    let current = load_item(conn, id, seq).await?;
+    if current.outcome.is_some() {
+        return Err(LibraryError::InvalidInput(format!(
+            "storage item {seq} is settled and does not change again"
+        )));
+    }
+    if current.revision != expected {
+        return Err(conflict(id, current.revision));
+    }
+    sqlx::query(
+        "UPDATE storage_items SET phase = ?3, outcome = ?4, reason = ?5, written = ?6, \
+         revision = revision + 1, updated_at = ?7 WHERE op_id = ?1 AND seq = ?2",
+    )
+    .bind(id.to_string())
+    .bind(i64::from(seq))
+    .bind(to_text(&change.phase)?)
+    .bind(change.outcome.as_ref().map(to_text).transpose()?)
+    .bind(change.reason.as_ref().map(to_json).transpose()?)
+    .bind(change.written.as_ref().map(to_json).transpose()?)
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
+    load_item(conn, id, seq).await
 }

@@ -1118,3 +1118,87 @@ async fn a_hold_on_either_sibling_before_reservation_moves_nothing() {
         assert!(copy_path(&world, &copies[1]).exists(), "copy 1 moved with copy {held} held");
     }
 }
+
+/// Review 1981-2: two drivers on one frame. Driver B reserves the frame and
+/// starts moving copy 0; driver A found a hold before B reserved and now
+/// commits its refusal at the revisions it checked. Copy 0, already
+/// `Retiring` at a newer revision, keeps its move and records Trashed; copy
+/// 1, still pending at the checked revision, stays on disk Blocked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_hold_refusal_cannot_block_a_copy_another_driver_is_moving() {
+    use sqlx::Connection as _;
+    let (world, copies) = pinnable_frame().await;
+    let review = world.library.library_cleanup_review(bin(world.temp.path()).dyn_trash()).await;
+    let review = review.unwrap();
+    let frame = rejected(&review).items[0].id.unwrap();
+    let db = world.db.clone();
+    let connect = move || {
+        let db = db.clone();
+        async move {
+            sqlx::sqlite::SqliteConnection::connect_with(
+                &sqlx::sqlite::SqliteConnectOptions::new().filename(&db),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    // What driver A holds against: the dark frame the session's pin names.
+    let pinned: String = sqlx::query_scalar(
+        "SELECT json_extract(pin, '$.target.files[0].assetId') \
+         FROM session_calibration_kinds WHERE kind = 'dark'",
+    )
+    .fetch_one(&mut connect().await)
+    .await
+    .unwrap();
+    let pinned: Uuid = pinned.parse().unwrap();
+    let library = Arc::clone(&world.library);
+    let refused: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let seen = Arc::clone(&refused);
+    let handle = tokio::runtime::Handle::current();
+    let hook = Box::new(move |_: &Path| {
+        let (library, seen) = (Arc::clone(&library), Arc::clone(&seen));
+        handle.block_on(async move {
+            let catalog = library.catalog();
+            let storage = catalog.unrecorded_library_cleanups().await.unwrap()[0];
+            let operation = catalog.storage_operation(storage).await.unwrap();
+            let moving = operation.items.iter().find(|step| step.phase != ItemPhase::Pending);
+            let pending = operation.items.iter().find(|step| step.phase == ItemPhase::Pending);
+            let (moving, pending) = (moving.unwrap(), pending.unwrap());
+            assert_ne!(moving.revision, pending.revision, "B's move bumps its revision");
+            // A checked both copies while they were pending, at one revision.
+            let checked = [(moving.seq, pending.revision), (pending.seq, pending.revision)];
+            let refusal =
+                |_: u32, _: Uuid, holder: &str| ItemReason::new(ReasonCode::Protected, holder);
+            let held = catalog
+                .reserve_cleanup_move(storage, &checked, &[pinned].into(), &refusal)
+                .await
+                .unwrap();
+            seen.lock().unwrap().push(held.map(|(_, holder)| holder).unwrap_or_default());
+        });
+    });
+    let trash = hook_trash(world.temp.path(), 0, hook, Vec::new());
+
+    let report = world
+        .library
+        .library_cleanup(&request(&review, vec![pick(TrashGroup::RejectedFrames, frame)]), trash)
+        .await
+        .unwrap();
+
+    let refused = refused.lock().unwrap().clone();
+    assert!(refused.len() == 1 && !refused[0].is_empty(), "A saw no hold: {refused:?}");
+    assert_eq!(report.moved.len(), 1, "{report:#?}");
+    assert_eq!(report.partial.len(), 1, "{report:#?}");
+    assert!(report.unrecorded.is_empty(), "{report:#?}");
+    let paths = [world.light(HA_GAIN_0), copy_path(&world, &copies[1])];
+    let mut trashed = 0;
+    for (copy, path) in copies.iter().zip(&paths) {
+        let asset = world.library.catalog().asset(copy.id).await.unwrap();
+        if asset.availability == Availability::Trashed {
+            trashed += 1;
+            assert!(!path.exists(), "{} is recorded Trashed but on disk", path.display());
+        } else {
+            assert!(path.exists(), "{} moved with no Trash record", path.display());
+        }
+    }
+    assert_eq!(trashed, 1, "exactly the copy B was moving is Trashed");
+}
