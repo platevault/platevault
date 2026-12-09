@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use persistence_library::{InputQuery, SessionQuery, SourceProbe};
+use platevault_core::grouping::Intake;
 use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::*;
 use time::macros::date;
@@ -36,6 +37,8 @@ const FARTHER_DARKS: [&str; 2] =
 const TIED_DARKS: [&str; 2] =
     ["darks/2026-10-12/Dark_300s_001.fits", "darks/2026-10-12/Dark_300s_002.fits"];
 const GROWN_DARK: &str = "darks/2026-09-20/Dark_300s_003.fits";
+const EARLIER_FLAT: &str = "flats/2026-09-30/Flat_Ha_001.fits";
+const GROWN_FLAT: &str = "flats/2026-10-01/Flat_Ha_003.fits";
 const BIAS: [&str; 2] = ["bias/2026-09-20/Bias_001.fits", "bias/2026-09-20/Bias_002.fits"];
 
 /// ASI2600MM, gain 100, offset 50, 6248 x 4176, binning 1, -10 C, on the
@@ -123,11 +126,12 @@ fn group_by_night(assets: &[Asset]) -> GroupingResult {
 /// Scan the whole location once with the files as they are on disk. The
 /// catalog's scan writes, the library's matching does not run: it is the
 /// state a commit leaves before matching.
-async fn index(
+async fn index<G: persistence_library::Grouping>(
     library: &Library,
     location: &Location,
     root: &Path,
     frames: &[(String, CaptureMetadata)],
+    grouping: G,
 ) {
     let catalog = library.catalog();
     let mut files = Vec::new();
@@ -145,7 +149,7 @@ async fn index(
     let progress =
         ScanProgress { discovered: count, metadata_read: count, ..ScanProgress::default() };
     let batch = ScanBatch { files: files.clone(), issues: Vec::new(), progress: progress.clone() };
-    catalog.apply_scan_batch(operation.id, &identity, &batch, group_by_night).await.unwrap();
+    catalog.apply_scan_batch(operation.id, &identity, &batch, grouping).await.unwrap();
     let observation = ScanObservation {
         location_id: location.id,
         root_identity: identity,
@@ -254,13 +258,23 @@ impl World {
 
     /// Write each file with bytes unique to its path, then index them.
     async fn ingest(&self, calibration: bool, frames: &[(String, CaptureMetadata)]) {
+        self.ingest_with(calibration, frames, group_by_night).await;
+    }
+
+    /// [`Self::ingest`] grouped by `grouping`.
+    async fn ingest_with<G: persistence_library::Grouping>(
+        &self,
+        calibration: bool,
+        frames: &[(String, CaptureMetadata)],
+        grouping: G,
+    ) {
         let (location, root) = if calibration { &self.calibration } else { &self.captures };
         for (relative, _) in frames {
             let path = root.join(relative);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, format!("{relative}{}", " ".repeat(64))).unwrap();
         }
-        index(&self.library, location, root, frames).await;
+        index(&self.library, location, root, frames, grouping).await;
     }
 
     async fn asset(&self, calibration: bool, path: &str) -> Asset {
@@ -542,7 +556,14 @@ async fn a_changed_pinned_flat_keeps_its_pin_and_waits_in_needs_calibration() {
     assert!(pinned(&pinned_flat).is_some());
 
     std::fs::write(world.calibration.1.join(FLATS[0]), "other bytes of another length").unwrap();
-    index(&world.library, &world.calibration.0, &world.calibration.1, &calibration()).await;
+    index(
+        &world.library,
+        &world.calibration.0,
+        &world.calibration.1,
+        &calibration(),
+        group_by_night,
+    )
+    .await;
     let drifted = world.status().await;
     assert_eq!(drifted.calibration.flat, pinned_flat, "the pin stays");
     assert_eq!(drifted.health.flat, PinHealth::Changed);
@@ -744,4 +765,44 @@ async fn a_strictly_closer_dark_is_a_better_match_and_never_replaces_the_pin() {
         .await
         .unwrap();
     assert_eq!(world.library.better_matches().await.unwrap(), []);
+}
+
+/// A frame a pinned flat set gained since it was pinned is not the pin's: its
+/// rotation never makes a farther flat look better (production grouping).
+#[tokio::test]
+async fn a_grown_flat_set_is_ranked_by_its_recorded_files_only() {
+    let margins = FramingMargins::default();
+    let world = world(false).await;
+    let mut scan = calibration();
+    world.ingest_with(true, &scan, Intake(&margins)).await;
+    world.ingest_with(false, &lights(), Intake(&margins)).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    let pin = world.status().await.calibration;
+    let pinned = pin.flat.target().expect("the flat is pinned").clone();
+    assert_eq!(pinned.input, world.raw_set(FLATS[0]).await);
+    assert_eq!(world.library.better_matches().await.unwrap(), [], "nothing else offered yet");
+
+    // A flat a day farther from the light, at the same 10°: not better.
+    scan.extend(frames(&[EARLIER_FLAT], "FLAT", Some("Ha"), 2.0, "2026-09-30"));
+    world.ingest_with(true, &scan, Intake(&margins)).await;
+    world.library.match_pending_calibration().await.unwrap();
+    assert_eq!(world.library.better_matches().await.unwrap(), [], "a farther flat is not better");
+
+    // The pinned set gains a frame at 13°. The pin never held it.
+    let mut turned = frames(&[GROWN_FLAT], "FLAT", Some("Ha"), 2.0, "2026-10-01");
+    turned[0].1.mechanical_rotation_deg = Some(13.0);
+    scan.extend(turned);
+    world.ingest_with(true, &scan, Intake(&margins)).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let grown = world.raw_set(GROWN_FLAT).await;
+    assert_eq!(grown.id(), pinned.input.id(), "the frame joined the pinned set");
+    assert_ne!(grown.revision(), pinned.input.revision(), "adding a frame advanced it");
+    assert_eq!(
+        world.library.better_matches().await.unwrap(),
+        [],
+        "the new frame's angle does not count against the pin"
+    );
+    let after = world.status().await;
+    assert_eq!(after.calibration.flat, pin.flat, "the pin stays");
 }

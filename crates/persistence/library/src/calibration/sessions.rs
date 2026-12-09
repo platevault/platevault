@@ -433,10 +433,16 @@ impl Catalog {
                         (Cow::Borrowed(pinned), Cow::Borrowed(facts.inputs.as_slice()))
                     }
                     (None, Some(current)) => {
+                        // The angles and availability are the recorded files'
+                        // own: a frame the set gained since is not the pin's.
+                        let (rotator_deg, available) =
+                            recorded_files(&mut snapshot, &target.files).await?;
                         let recorded = SessionInput {
                             input: target.input,
                             captured: target.captured,
                             files: target.files.clone(),
+                            rotator_deg,
+                            available,
                             ..current.clone()
                         };
                         let others = facts
@@ -1165,6 +1171,21 @@ struct InputSide {
     rig_version_id: Option<Uuid>,
     rotator_deg: Vec<Option<f64>>,
     files: Vec<PinnedFile>,
+}
+
+/// The ROTATANG of each recorded file of a raw-set pin, and whether every
+/// one is readable now.
+async fn recorded_files(
+    conn: &mut SqliteConnection,
+    files: &[PinnedFile],
+) -> Result<(Vec<Option<f64>>, bool)> {
+    let ids: BTreeSet<Uuid> = files.iter().filter_map(|file| file.asset_id).collect();
+    let assets = load_assets(conn, &ids).await?;
+    let available = !files.is_empty()
+        && ids.len() == files.len()
+        && assets.iter().all(|asset| asset.availability == Availability::Available);
+    let rotator_deg = assets.iter().map(|asset| asset.effective.mechanical_rotation_deg).collect();
+    Ok((rotator_deg, available))
 }
 
 async fn raw_set_side(
