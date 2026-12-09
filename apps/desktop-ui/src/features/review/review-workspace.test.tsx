@@ -649,6 +649,62 @@ describe("Review frame inspector (PIX-FR-02, PIX-FR-16, J22 S2, S5b)", () => {
   })
 })
 
+describe("Mark rest usable (PIX-FR-14, PIX-AC-20, J22)", () => {
+  // It asks first, so every surface shows it with "…" (copy rule W2).
+  const restButton = () => screen.getByRole("button", { name: `${m.review_mark_rest_usable()}…` })
+
+  it("asks first naming the Unreviewed count, marks nothing on Cancel, then marks only the Unreviewed frames Usable", async () => {
+    await renderReview({ marked: 2 })
+    const user = userEvent.setup()
+    const said = { count: 4, n: 4, quality: m.status_usable() }
+    await user.click(restButton())
+    const cancel = await screen.findByRole("alertdialog", { name: m.review_mark_rest_title(said) })
+    await user.click(within(cancel).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(marksSent()).toEqual([])
+
+    await user.click(restButton())
+    const confirm = await screen.findByRole("alertdialog", { name: m.review_mark_rest_title(said) })
+    await user.click(within(confirm).getByRole("button", { name: m.store_label_mark_frames(said) }))
+    await waitFor(() => expect(marksSent()).toEqual([3, 4, 5, 6].map((n) => ({ assetId: `asset-${n}`, quality: "usable" }))))
+    await waitFor(() => expect(announcements).toHaveBeenCalledWith(m.review_announce_rest_usable({ count: 4 })))
+    // Every frame is reviewed now: Finish review runs, and Mark rest usable says there is nothing left.
+    await waitFor(() => expect(restButton()).toHaveAccessibleDescription(`${m.review_mark_rest_usable()} · ${m.review_mark_rest_none()}`))
+    press("Enter", { mod: true })
+    await waitFor(() => expect(commandsSent(host, "pix_finish_review")).toHaveLength(1))
+  })
+
+  it("is unavailable when no frame is Unreviewed, in the status line and the palette", async () => {
+    await renderReview({ marked: 6 })
+    const label = m.review_mark_rest_usable()
+    expect(restButton()).toHaveAccessibleDescription(`${label} · ${m.review_mark_rest_none()}`)
+    const unavailable = Object.fromEntries((palette?.("Review") ?? []).map((c) => [c.label, c.unavailable]))
+    expect(unavailable[`${label}…`]).toBe(m.review_mark_rest_none())
+  })
+
+  it("is unavailable for the lock's reason while the Review step is read-only, and asks nothing", async () => {
+    const reason = m.stepflow_finish_first({ step: m.sessions_column_target() })
+    await renderReview({ readOnly: { reason } })
+    const label = m.review_mark_rest_usable()
+    expect(restButton()).toHaveAccessibleDescription(`${label} · ${reason}`)
+    const unavailable = Object.fromEntries((palette?.("Review") ?? []).map((c) => [c.label, c.unavailable]))
+    expect(unavailable[`${label}…`]).toBe(reason)
+  })
+
+  it("says how many frames it had marked when the library refused the rest", async () => {
+    await renderReview({ marked: 2 })
+    const user = userEvent.setup()
+    // Another window marked frame 4 since this list was read.
+    host.frames[3] = { ...host.frames[3]!, asset: { ...host.frames[3]!.asset, decisionRevision: 9 } }
+    await user.click(restButton())
+    const confirm = await screen.findByRole("alertdialog", { name: m.review_mark_rest_title({ count: 4, n: 4, quality: m.status_usable() }) })
+    await user.click(within(confirm).getByRole("button", { name: m.store_label_mark_frames({ count: 4, n: 4, quality: m.status_usable() }) }))
+    expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(toasts).toHaveBeenCalledWith({ message: m.review_marked_before_refusal({ marked: "1", total: "4" }) })
+    expect(announcements).not.toHaveBeenCalledWith(m.review_announce_rest_usable({ count: 4 }))
+  })
+})
+
 describe("Review select by threshold (PIX-FR-15, J22 S7a)", () => {
   // FWHM 2.8, 2.9, 3.0, 3.1, 3.2 px on frames 1-5; frame 6 has none.
   it("selects exactly the measured frames above the value, names the unmeasured one, and asks before a mark", async () => {

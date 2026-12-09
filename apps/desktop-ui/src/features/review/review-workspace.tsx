@@ -179,11 +179,11 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     select(id)
   }
 
-  async function mark(quality: Quality, list: readonly Frame[], always: boolean) {
+  async function mark(quality: Quality, list: readonly Frame[], always: boolean, announcement?: string) {
     const before = { ordered: orderedIds, current: currentId, stored: storedCurrent, filter, autoAdvance: prefs.autoAdvance }
     const { marked, result } = await writes.mark(list, quality)
     if (result.ok) {
-      announce(m.review_mark_announcement({ mark: qualityName(m, quality), what: list.length === 1 ? name(list[0]!) : m.review_frames_count({ count: list.length }) }))
+      announce(announcement ?? m.review_mark_announcement({ mark: qualityName(m, quality), what: list.length === 1 ? name(list[0]!) : m.review_frames_count({ count: list.length }) }))
       const next = currentAfterMark({ ...before, marked: list.map((f) => f.asset.id), quality, always })
       // A frame the user moved to while the mark was under way stays current.
       if (next !== null && storedRef.current === before.stored) select(next)
@@ -214,6 +214,22 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     }
   }
   const marksFor = (list: readonly Frame[]) => (["usable", "unusable", "unreviewed"] as const).map((quality) => markAction(quality, list))
+
+  // Mark rest usable (PIX-FR-14, PIX-AC-20): every Unreviewed frame of the session, whatever the filter shows; it always asks and names the count.
+  const rest = frames.filter((f) => f.label === "unreviewed")
+  const restLabel = m.review_mark_rest_usable()
+  const restSaid = { count: rest.length, n: rest.length, quality: qualityName(m, "usable") }
+  const restAction: Action = {
+    id: "mark-rest-usable",
+    label: restLabel,
+    unavailable: readOnly
+      ? { action: restLabel, reason: readOnly.reason, blockers: [] }
+      : rest.length === 0
+        ? { action: restLabel, reason: m.review_mark_rest_none(), blockers: [] }
+        : undefined,
+    confirm: { title: m.review_mark_rest_title(restSaid), confirm: { label: m.store_label_mark_frames(restSaid) } },
+    run: () => mark("usable", rest, false, m.review_announce_rest_usable({ count: rest.length })),
+  }
 
   // Measurement from Review (PIX-FR-01, J22 S1-S4): only Measure frames starts it, the current frame first; Cancel stops it.
   const run = measurement.run
@@ -435,6 +451,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         act("next", m.review_cmd_next(), REVIEW_KEYS.next, { id: "step", delta: 1 }, noFrame),
         act("previous", m.review_cmd_previous(), REVIEW_KEYS.previous, { id: "step", delta: -1 }, noFrame),
         ...marksFor(targets),
+        restAction,
         act("zoom", m.review_cmd_zoom(), REVIEW_KEYS.zoom, { id: "zoom" }, noFrame),
         act("fullscreen", m.review_cmd_fullscreen(), REVIEW_KEYS.fullscreen, { id: "fullscreen" }, noFrame),
         act("compare", compare ? m.review_compare_end() : m.review_cmd_compare(), REVIEW_KEYS.compare, { id: "compare" }, noFrame ?? (frames.length < 2 ? m.review_compare_needs_other() : null)),
@@ -686,6 +703,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     measureRunner.feedback,
     runner.feedback,
     inspectorOpen || !current ? null : <ActionButton action={{ id: "inspector", label: m.review_show_inspector(), shortcut: REVIEW_KEYS.inspector, run: toggleInspector }} />,
+    <ActionButton action={restAction} runner={runner} />,
     <ActionButton action={finishAction} runner={runner} />,
   ]
 
