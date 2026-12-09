@@ -150,15 +150,22 @@ pub enum CountedState {
     Settled,
 }
 
-/// How many items of an Import or transfer landed, could not be verified, and
-/// did not land. Each item counts in exactly one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// How many items of an Import or transfer landed, could not be verified, did
+/// not land, or landed but whose source then failed to leave or may not have
+/// left. Each item counts in exactly one.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LandCounts {
     pub landed: u64,
     /// A copy whose source was kept because the copy or the source failed its
     /// verification: not proven landed, not proven lost.
     pub unverified: u64,
     pub not_landed: u64,
+    /// A Move whose copy verified but whose source the OS Trash refused or a
+    /// check kept in place: the copy landed, the source step failed.
+    pub source_failed: u64,
+    /// A Move whose copy verified but whose source removal has no proven
+    /// outcome: the copy landed, the source step is unknown.
+    pub source_uncertain: u64,
 }
 
 /// The identity a refusal or failed save affected.
@@ -278,8 +285,8 @@ impl ActivityOperation {
         )
     }
 
-    /// An Import or transfer, from its state and how many of its items landed,
-    /// could not be verified, and did not land. Only a settled operation is
+    /// An Import or transfer, from its state and how its items ended (see
+    /// [`LandCounts`]). Only a settled operation is
     /// judged by its items; the counts leave out items that never reached a
     /// transfer.
     #[must_use]
@@ -291,19 +298,36 @@ impl ActivityOperation {
         started_at: String,
         finished_at: Option<String>,
     ) -> Self {
-        let LandCounts { landed, unverified, not_landed } = counts;
+        let LandCounts { landed, unverified, not_landed, source_failed, source_uncertain } = counts;
+        let source_step = source_failed + source_uncertain;
         let status = match state {
             CountedState::Running => OperationStatus::Running,
             CountedState::Interrupted => OperationStatus::Interrupted,
-            CountedState::Settled if unverified + not_landed == 0 => OperationStatus::Succeeded,
-            CountedState::Settled if landed + unverified == 0 => OperationStatus::Failed,
+            CountedState::Settled if unverified + not_landed + source_step == 0 => {
+                OperationStatus::Succeeded
+            }
+            CountedState::Settled if landed + unverified + source_step == 0 => {
+                OperationStatus::Failed
+            }
             CountedState::Settled => OperationStatus::Partial,
         };
-        let total = landed + unverified + not_landed;
+        let total = landed + unverified + not_landed + source_step;
         let mut reasons = Vec::new();
         if state == CountedState::Settled {
             if not_landed > 0 {
                 reasons.push(format!("{not_landed} of {total} items did not land"));
+            }
+            if source_failed > 0 {
+                reasons.push(format!(
+                    "{source_failed} of {total} items were copied and verified, but their \
+                     source could not be moved to the Trash"
+                ));
+            }
+            if source_uncertain > 0 {
+                reasons.push(format!(
+                    "{source_uncertain} of {total} items were copied and verified, but whether \
+                     their source was moved to the Trash is unknown"
+                ));
             }
             if unverified > 0 {
                 reasons.push(format!("{unverified} of {total} items could not be verified"));

@@ -47,3 +47,20 @@ CREATE TABLE IF NOT EXISTS storage_items (
     PRIMARY KEY (op_id, seq),
     CHECK ((phase = 'settled') = (outcome IS NOT NULL))
 ) STRICT;
+
+-- The Move items whose destination verified. Settling overwrites an item's
+-- phase, so a Move whose source then failed to reach the OS Trash, or whose
+-- removal outcome is unknown, is told apart from one whose copy never landed
+-- by its row here.
+CREATE TABLE IF NOT EXISTS storage_verified_copies (
+    op_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    PRIMARY KEY (op_id, seq),
+    FOREIGN KEY (op_id, seq) REFERENCES storage_items (op_id, seq)
+) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS storage_verified_copies_on_phase
+AFTER UPDATE OF phase ON storage_items WHEN NEW.phase = 'destination_verified'
+BEGIN
+    INSERT OR IGNORE INTO storage_verified_copies (op_id, seq) VALUES (NEW.op_id, NEW.seq);
+END;

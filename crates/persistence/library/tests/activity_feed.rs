@@ -215,15 +215,21 @@ async fn transfer_rows_read_as_their_outcome_and_exclude_imports_and_unreviewed(
     let clean = transfer(&mut conn, "settled", &[Some("moved"), Some("moved")], at).await;
     let blocked = transfer(&mut conn, "settled", &[Some("copied"), Some("blocked")], at).await;
     let none_landed = transfer(&mut conn, "settled", &[Some("blocked")], at).await;
-    // An Import's transfer is listed by its Import, never twice.
+    // An Import's transfer is listed by its Import, never twice, also once
+    // settling has cleared the item's pointer to it.
     let owned = transfer(&mut conn, "settled", &[Some("copied")], at).await;
     let imported = import(&mut conn, "settled", &["copied"], at).await;
-    sqlx::query("UPDATE import_items SET storage_op_id = ?1, storage_seq = 0 WHERE op_id = ?2")
-        .bind(owned.to_string())
+    for pointer in [Some(owned.to_string()), None] {
+        sqlx::query(
+            "UPDATE import_items SET storage_op_id = ?1, storage_seq = ?2 WHERE op_id = ?3",
+        )
+        .bind(pointer.as_deref())
+        .bind(pointer.as_ref().map(|_| 0_i64))
         .bind(imported.to_string())
         .execute(&mut conn)
         .await
         .unwrap();
+    }
     let rows = feed(&catalog).await;
     assert!(rows.iter().all(|row| row.id != reviewed && row.id != owned));
     assert!(rows.iter().any(|row| row.id == imported));
@@ -515,4 +521,139 @@ async fn a_record_without_a_subject_identity_or_with_a_broken_retry_is_refused()
         ..failed_save()
     };
     catalog.record_activity(&id_only).await.unwrap();
+}
+
+/// A Move item that reached `destination_verified`, as the journal records it,
+/// then settled with `outcome` and a JSON reason `code`.
+async fn verified_move_item(
+    conn: &mut SqliteConnection,
+    op: Uuid,
+    seq: i64,
+    outcome: &str,
+    code: &str,
+) {
+    sqlx::query(
+        "INSERT INTO storage_items (op_id, seq, path, identity, relied_on, phase, revision, \
+         updated_at) VALUES (?1, ?2, ?3, '{}', '[]', 'pending', 1, '2026-12-01T12:00:00Z')",
+    )
+    .bind(op.to_string())
+    .bind(seq)
+    .bind(format!("v{seq}").into_bytes())
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE storage_items SET phase = 'destination_verified' WHERE op_id = ?1 AND seq = ?2",
+    )
+    .bind(op.to_string())
+    .bind(seq)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE storage_items SET phase = 'settled', outcome = ?3, reason = ?4, revision = 2 \
+         WHERE op_id = ?1 AND seq = ?2",
+    )
+    .bind(op.to_string())
+    .bind(seq)
+    .bind(outcome)
+    .bind(format!(r#"{{"code":"{code}","detail":"x"}}"#))
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_move_whose_copy_verified_reports_its_failed_or_uncertain_source_step() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx).await;
+    let at = "2026-12-01T12:00:00Z";
+    let refused = transfer(&mut conn, "settled", &[Some("moved")], at).await;
+    sqlx::query("UPDATE storage_operations SET kind = 'move' WHERE id = ?1")
+        .bind(refused.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    verified_move_item(&mut conn, refused, 1, "blocked", "trash_failed").await;
+    verified_move_item(&mut conn, refused, 2, "uncertain", "trash_failed").await;
+    let only_refused = transfer(&mut conn, "settled", &[Some("moved")], at).await;
+    sqlx::query("DELETE FROM storage_items WHERE op_id = ?1")
+        .bind(only_refused.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    verified_move_item(&mut conn, only_refused, 0, "blocked", "trash_failed").await;
+    // Control: a Move blocked before its copy verified did not land.
+    let before_copy = transfer(&mut conn, "settled", &[Some("blocked")], at).await;
+
+    let rows = feed(&catalog).await;
+    let mixed = row(&rows, refused);
+    assert_eq!(mixed.status, OperationStatus::Partial);
+    assert_eq!(
+        mixed.reasons,
+        vec![
+            "1 of 3 items were copied and verified, but their source could not be moved to the \
+             Trash"
+                .to_string(),
+            "1 of 3 items were copied and verified, but whether their source was moved to the \
+             Trash is unknown"
+                .to_string(),
+        ]
+    );
+    let alone = row(&rows, only_refused);
+    assert_eq!(alone.status, OperationStatus::Partial, "the copy landed: not Failed");
+    assert_eq!(
+        alone.reasons,
+        vec!["1 of 1 items were copied and verified, but their source could not be moved to the \
+             Trash"
+            .to_string()]
+    );
+    let control = row(&rows, before_copy);
+    assert_eq!(control.status, OperationStatus::Failed);
+    assert_eq!(control.reasons, vec!["1 of 1 items did not land".to_string()]);
+}
+
+#[tokio::test]
+async fn an_import_whose_copy_landed_reports_its_source_step_not_a_lost_copy() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx).await;
+    let at = "2026-12-01T12:00:00Z";
+    let id =
+        import(&mut conn, "settled", &["moved", "source_kept", "uncertain", "uncertain"], at).await;
+    // Item 1: the OS Trash refused after the copy landed. Item 2: the source
+    // removal's outcome is unknown after the copy landed. Item 3: control, an
+    // uncertain copy.
+    for (seq, reason, detail) in [
+        (1, Some(r#"{"code":"trash_failed","detail":"x"}"#), r#"{"landed":true}"#),
+        (2, Some(r#"{"code":"trash_failed","detail":"x"}"#), r#"{"landed":true}"#),
+        (3, None, r#"{"landed":false}"#),
+    ] {
+        sqlx::query(
+            "UPDATE import_items SET reason = ?3, detail = ?4 WHERE op_id = ?1 AND seq = ?2",
+        )
+        .bind(id.to_string())
+        .bind(seq)
+        .bind(reason)
+        .bind(detail)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    let rows = feed(&catalog).await;
+    let found = row(&rows, id);
+    assert_eq!(found.status, OperationStatus::Partial);
+    assert_eq!(
+        found.reasons,
+        vec![
+            "1 of 4 items did not land".to_string(),
+            "1 of 4 items were copied and verified, but their source could not be moved to the \
+             Trash"
+                .to_string(),
+            "1 of 4 items were copied and verified, but whether their source was moved to the \
+             Trash is unknown"
+                .to_string(),
+        ]
+    );
 }

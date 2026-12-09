@@ -186,7 +186,7 @@ async fn page_keys(
             sqlx::query_as(
                 "SELECT o.id, o.created_at FROM storage_operations o \
                  WHERE o.kind IN ('copy', 'move') AND o.state <> 'reviewed' \
-                 AND NOT EXISTS (SELECT 1 FROM import_items i WHERE i.storage_op_id = o.id)",
+                 AND NOT EXISTS (SELECT 1 FROM import_transfers t WHERE t.storage_op_id = o.id)",
             )
             .fetch_all(&mut *conn)
             .await?,
@@ -239,52 +239,86 @@ async fn measurement_rows(
         .collect()
 }
 
-// Each item counts once. A copy that verified landed, whether or not its source
-// could then be trashed. A kept source whose reason says the copy or the source
-// failed verification is unverified, not landed and not failed: the Import
-// list's own rule.
+// One count per class an item falls into; an item with no class (one still
+// pending) counts in none. `k` gives each item its class.
+macro_rules! class_counts {
+    () => {
+        "COUNT(CASE k.class WHEN 'landed' THEN 1 END) AS landed, \
+         COUNT(CASE k.class WHEN 'unverified' THEN 1 END) AS unverified, \
+         COUNT(CASE k.class WHEN 'not_landed' THEN 1 END) AS not_landed, \
+         COUNT(CASE k.class WHEN 'source_failed' THEN 1 END) AS source_failed, \
+         COUNT(CASE k.class WHEN 'source_uncertain' THEN 1 END) AS source_uncertain"
+    };
+}
+
+// Each item counts once, in the one class its CASE gives. A reason is read
+// only when it is JSON, so a row with a plain-text reason is still counted.
+//
+// An Import item: a copy that verified landed. A kept source landed when the
+// volume has no OS Trash, is unverified when the copy or the source failed
+// verification (the Import list's own rule), and is a failed source step for
+// any other reason, such as the OS Trash refusing. An uncertain item whose copy
+// had landed is an uncertain source step, not a lost copy.
 //
 // A previewed Import is a review, not an operation, and is left out. An
 // interrupted Import settled when the restart noticed it, at its last update.
 async fn import_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<ActivityOperation>> {
-    let rows = sqlx::query(
-        "SELECT o.id, o.state, o.created_at, COALESCE(o.settled_at, o.updated_at) AS ended_at, \
-         (SELECT COUNT(*) FROM import_items i WHERE i.op_id = o.id \
-          AND (i.phase IN ('landed', 'copied', 'moved') OR (i.phase = 'source_kept' \
-           AND NOT IFNULL(json_extract(i.reason, '$.code') IN \
-            (SELECT value FROM json_each(?2)), 0)))) AS landed, \
-         (SELECT COUNT(*) FROM import_items i WHERE i.op_id = o.id AND i.phase = 'source_kept' \
-          AND json_extract(i.reason, '$.code') IN (SELECT value FROM json_each(?2))) \
-          AS unverified, \
-         (SELECT COUNT(*) FROM import_items i WHERE i.op_id = o.id \
-          AND i.phase IN ('failed', 'uncertain')) AS not_landed \
-         FROM import_operations o WHERE o.id IN (SELECT value FROM json_each(?1))",
-    )
+    let rows = sqlx::query(concat!(
+        "SELECT o.id, o.state, o.created_at, COALESCE(o.settled_at, o.updated_at) AS ended_at, ",
+        class_counts!(),
+        " FROM import_operations o LEFT JOIN (SELECT i.op_id, CASE \
+          WHEN i.phase IN ('landed', 'copied', 'moved') THEN 'landed' \
+          WHEN i.phase = 'source_kept' AND i.code IN (SELECT value FROM json_each(?2)) \
+           THEN 'unverified' \
+          WHEN i.phase = 'source_kept' AND (i.code IS NULL \
+           OR i.code IN (SELECT value FROM json_each(?3))) THEN 'landed' \
+          WHEN i.phase = 'source_kept' THEN 'source_failed' \
+          WHEN i.phase = 'uncertain' AND i.landed THEN 'source_uncertain' \
+          WHEN i.phase IN ('failed', 'uncertain') THEN 'not_landed' \
+         END AS class FROM (SELECT op_id, phase, \
+          json_extract(CASE WHEN json_valid(reason) THEN reason END, '$.code') AS code, \
+          IFNULL(json_extract(CASE WHEN json_valid(detail) THEN detail END, '$.landed'), 0) \
+           AS landed FROM import_items) i) k ON k.op_id = o.id \
+         WHERE o.id IN (SELECT value FROM json_each(?1)) GROUP BY o.id"
+    ))
     .bind(id_list(ids)?)
     .bind(to_json(&ReasonCode::VERIFICATION)?)
+    .bind(to_json(&[ReasonCode::TrashUnsupported])?)
     .fetch_all(&mut *conn)
     .await?;
     rows.iter().map(|row| counted(row, ActivityKind::Import)).collect()
 }
 
+// A transfer item: a copy that verified landed, and so did a Move whose volume
+// has no OS Trash. Settling overwrites the phase, so whether a blocked or
+// uncertain Move item's copy had verified is read from
+// `storage_verified_copies`. One that had not did not land. One that had is a
+// failed or uncertain source step, unless its reason says the copy or the
+// source then failed verification: that one is unverified.
 async fn transfer_rows(
     conn: &mut SqliteConnection,
     ids: &[Uuid],
 ) -> Result<Vec<ActivityOperation>> {
-    let rows = sqlx::query(
-        "SELECT o.id, o.state, o.created_at, o.updated_at AS ended_at, \
-         (SELECT COUNT(*) FROM storage_items i WHERE i.op_id = o.id \
-          AND (i.outcome IN ('copied', 'moved') OR (i.outcome = 'source_kept' \
-           AND NOT IFNULL(json_extract(i.reason, '$.code') IN \
-            (SELECT value FROM json_each(?2)), 0)))) AS landed, \
-         (SELECT COUNT(*) FROM storage_items i WHERE i.op_id = o.id \
-          AND i.outcome = 'source_kept' \
-          AND json_extract(i.reason, '$.code') IN (SELECT value FROM json_each(?2))) \
-          AS unverified, \
-         (SELECT COUNT(*) FROM storage_items i WHERE i.op_id = o.id \
-          AND i.outcome IN ('blocked', 'uncertain')) AS not_landed \
-         FROM storage_operations o WHERE o.id IN (SELECT value FROM json_each(?1))",
-    )
+    let rows = sqlx::query(concat!(
+        "SELECT o.id, o.state, o.created_at, o.updated_at AS ended_at, ",
+        class_counts!(),
+        " FROM storage_operations o LEFT JOIN (SELECT i.op_id, CASE \
+          WHEN i.outcome IN ('copied', 'moved') THEN 'landed' \
+          WHEN i.outcome = 'source_kept' AND i.code IN (SELECT value FROM json_each(?2)) \
+           THEN 'unverified' \
+          WHEN i.outcome = 'source_kept' THEN 'landed' \
+          WHEN i.outcome IN ('blocked', 'uncertain') AND NOT i.verified THEN 'not_landed' \
+          WHEN i.outcome = 'uncertain' THEN 'source_uncertain' \
+          WHEN i.outcome = 'blocked' AND i.code IN (SELECT value FROM json_each(?2)) \
+           THEN 'unverified' \
+          WHEN i.outcome = 'blocked' THEN 'source_failed' \
+         END AS class FROM (SELECT s.op_id, s.outcome, \
+          json_extract(CASE WHEN json_valid(s.reason) THEN s.reason END, '$.code') AS code, \
+          EXISTS (SELECT 1 FROM storage_verified_copies v \
+           WHERE v.op_id = s.op_id AND v.seq = s.seq) AS verified \
+          FROM storage_items s) i) k ON k.op_id = o.id \
+         WHERE o.id IN (SELECT value FROM json_each(?1)) GROUP BY o.id"
+    ))
     .bind(id_list(ids)?)
     .bind(to_json(&ReasonCode::VERIFICATION)?)
     .fetch_all(&mut *conn)
@@ -306,6 +340,8 @@ fn counted(row: &SqliteRow, kind: ActivityKind) -> Result<ActivityOperation> {
             landed: count(row, "landed")?,
             unverified: count(row, "unverified")?,
             not_landed: count(row, "not_landed")?,
+            source_failed: count(row, "source_failed")?,
+            source_uncertain: count(row, "source_uncertain")?,
         },
         row.try_get("created_at")?,
         row.try_get("ended_at")?,

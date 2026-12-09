@@ -16,9 +16,9 @@ use platevault_core::custody::trash::OsTrash;
 use platevault_core::custody::trash::SystemTrash;
 use platevault_core::library::Library;
 use platevault_core::{
-    EntryKind, ItemChange, ItemOutcome, ItemPhase, NativePath, ReasonCode, StorageItem,
-    StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState,
-    TransferDestination, TrashSupport, TrashUnsupported,
+    ActivityKind, EntryKind, ItemChange, ItemOutcome, ItemPhase, NativePath, OperationStatus,
+    ReasonCode, StorageItem, StorageItemDraft, StorageOperation, StorageOperationKind,
+    StorageOperationState, TransferDestination, TrashSupport, TrashUnsupported,
 };
 use support::digest;
 use uuid::Uuid;
@@ -555,6 +555,56 @@ async fn no_permanent_delete_fallback() {
     assert_eq!(fs::read(&source).unwrap(), b"card frame", "copied, source kept");
     assert_eq!(fs::read(archive.join("M31/light_009.fits")).unwrap(), b"card frame");
     assert_eq!(card.moved(), [] as [std::path::PathBuf; 0]);
+}
+
+#[tokio::test]
+async fn a_move_whose_trash_refuses_reports_the_source_step_not_a_lost_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = library(temp.path()).await;
+    let archive = temp.path().join("Archive");
+    fs::create_dir_all(&archive).unwrap();
+    let mut refusing = FakeTrash::new(&temp.path().join("bin"));
+    refusing.refuse = true;
+    let refusing = Arc::new(refusing);
+    let source = write_file(&temp.path().join("card/light_010.fits"), b"card frame");
+    let refused = record(
+        &library,
+        StorageOperationKind::Move,
+        vec![transfer_draft(&library, &source, &archive, "M31/light_010.fits").await],
+    )
+    .await;
+    // Control: a Move that fails before its copy verifies.
+    let other = write_file(&temp.path().join("card/light_011.fits"), b"other frame");
+    write_file(&archive.join("M31/light_011.fits"), b"already here");
+    let before_copy = record(
+        &library,
+        StorageOperationKind::Move,
+        vec![transfer_draft(&library, &other, &archive, "M31/light_011.fits").await],
+    )
+    .await;
+
+    let operation = library.run_storage_operation(refused, as_dyn(&refusing)).await.unwrap();
+    assert_eq!(operation.items[0].outcome, Some(ItemOutcome::Blocked));
+    assert_eq!(code(&operation.items[0]), Some(ReasonCode::TrashFailed));
+    assert_eq!(fs::read(archive.join("M31/light_010.fits")).unwrap(), b"card frame");
+    let control = library.run_storage_operation(before_copy, as_dyn(&refusing)).await.unwrap();
+    assert_eq!(control.items[0].outcome, Some(ItemOutcome::Blocked));
+    assert_ne!(code(&control.items[0]), Some(ReasonCode::TrashFailed));
+
+    let rows = library.catalog().activity_operations(None, 0, 100).await.unwrap();
+    let find = |id: Uuid| rows.iter().find(|row| row.id == id).unwrap();
+    let row = find(refused);
+    assert_eq!(row.kind, ActivityKind::Transfer);
+    assert_eq!(row.status, OperationStatus::Partial, "the copy landed, the source step failed");
+    assert_eq!(
+        row.reasons,
+        vec!["1 of 1 items were copied and verified, but their source could not be moved to the \
+             Trash"
+            .to_string()]
+    );
+    let row = find(before_copy);
+    assert_eq!(row.status, OperationStatus::Failed);
+    assert_eq!(row.reasons, vec!["1 of 1 items did not land".to_string()]);
 }
 
 /// Same-session identity of the entry at `path`.
