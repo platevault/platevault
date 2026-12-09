@@ -30,7 +30,8 @@ use super::library::{fail, Reply};
 
 /// Raw sets, adopted masters and detected candidates in group order, with
 /// evidence, missing evidence, availability counts and provenance. Retired
-/// and Trashed copies are omitted. Read-only.
+/// and Trashed copies are omitted, and so are hidden masters unless
+/// `show_hidden` is set (CAL-FR-16). Read-only.
 ///
 /// # Errors
 /// `PersistenceFailure` when the catalog cannot be read.
@@ -41,10 +42,18 @@ pub async fn calibration_list_inputs(
     kind: Option<InputKind>,
     form: Option<InputForm>,
     location_id: Option<Uuid>,
+    show_hidden: Option<bool>,
     offset: u32,
     limit: u32,
 ) -> Reply<Vec<CalibrationInputSummary>> {
-    let query = InputQuery { kind, form, location_id, offset, limit };
+    let query = InputQuery {
+        kind,
+        form,
+        location_id,
+        show_hidden: show_hidden.unwrap_or(false),
+        offset,
+        limit,
+    };
     library.calibration_inputs(&query).await.map_err(fail(location_id))
 }
 

@@ -27,10 +27,11 @@ use std::path::PathBuf;
 use platevault_model::{
     Asset, Availability, CalibrationHealth, CalibrationInputProject, CalibrationInputUse,
     CalibrationNeed, CalibrationRules, Camera, CameraBasis, CameraLink, CameraResolution,
-    CaptureKey, DeclineOrigin, InputKind, InputRef, LibraryError, LightRig, MatchCamera,
-    ObservationFingerprint, PendingChange, PinHealth, PinOrigin, PinState, PinTarget, PinnedFile,
-    ProcessingMasterOffer, ProjectBasis, ProjectLifecycle, Revision, SessionCalibration,
-    SessionCalibrationStatus, SessionInput, SessionLight, SessionNeeds, WorkflowSettings,
+    CaptureEvidence, CaptureKey, DeclineOrigin, InputKind, InputRef, LibraryError, LightRig,
+    MatchCamera, ObservationFingerprint, PendingChange, PinHealth, PinOrigin, PinState, PinTarget,
+    PinnedFile, ProcessingMasterOffer, ProjectBasis, ProjectLifecycle, Revision,
+    SessionCalibration, SessionCalibrationStatus, SessionInput, SessionLight, SessionNeeds,
+    WorkflowSettings,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -341,6 +342,216 @@ impl Catalog {
     pub async fn release_calibration_input(&self, input: &InputRef) -> Result<Vec<Uuid>> {
         let released = write_txn!(self, |conn| release_input(conn, input).await?);
         Ok(released)
+    }
+
+    /// Better matches (CAL-FR-25, LIB-FR-29): for each current session and
+    /// kind that is pinned, the inputs the ranking places strictly above the
+    /// pin. Read-only; it never repins, and the session keeps its place.
+    ///
+    /// Frames with no recorded digest are hashed for the read, not recorded.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable or corrupt catalog.
+    pub async fn better_matches<R, P>(
+        &self,
+        rules: &R,
+        probe: P,
+    ) -> Result<Vec<platevault_model::BetterMatch>>
+    where
+        R: CalibrationRules + ?Sized,
+        P: SourceProbe,
+    {
+        let mut found = self.better_matches_with(rules, &Digests::new()).await?;
+        // An offered raw set's frames carry the digest a pin records. Hash
+        // the ones with none (nothing is recorded) and read again; an offer
+        // whose file can't be read can't be pinned and is not a hint.
+        let work = {
+            let mut conn = self.reader().await?;
+            let mut snapshot = conn.begin().await?;
+            let mut work = Vec::new();
+            let mut seen = BTreeSet::new();
+            for offer in found.iter().flat_map(|better| &better.better) {
+                for frame in frames_to_hash(&mut snapshot, &offer.target).await? {
+                    if seen.insert(frame.asset_id) {
+                        work.push(frame);
+                    }
+                }
+            }
+            snapshot.rollback().await?;
+            work
+        };
+        if !work.is_empty() {
+            let digests = hash_frames(work, probe).await?;
+            found = self.better_matches_with(rules, &digests).await?;
+        }
+        for better in &mut found {
+            better.better.retain(|offer| offer.target.validate().is_ok());
+        }
+        found.retain(|better| !better.better.is_empty());
+        Ok(found)
+    }
+
+    async fn better_matches_with<R: CalibrationRules + ?Sized>(
+        &self,
+        rules: &R,
+        digests: &Digests,
+    ) -> Result<Vec<platevault_model::BetterMatch>> {
+        let mut conn = self.reader().await?;
+        let mut snapshot = conn.begin().await?;
+        let facts = Facts::read(&mut snapshot, rules, digests).await?;
+        let sessions: Vec<String> = sqlx::query_scalar(
+            "SELECT session_id FROM session_calibration_kinds WHERE state = 'pinned' \
+             AND session_id IN (SELECT id FROM sessions WHERE superseded_by IS NULL) \
+             GROUP BY session_id ORDER BY session_id",
+        )
+        .fetch_all(&mut *snapshot)
+        .await?;
+        let mut found = Vec::new();
+        for session_id in sessions {
+            let session_id = parse_uuid(&session_id)?;
+            let Some(light) = session_light(&mut snapshot, session_id, &facts.cameras).await?
+            else {
+                continue;
+            };
+            let calibration = read_calibration(&mut snapshot, session_id).await?;
+            for kind in KINDS {
+                let PinState::Pinned { target, .. } = calibration.kind(kind) else { continue };
+                // The pin is ranked as recorded, never as the set is now. A raw
+                // set's grouping revision can stay while its listing changes
+                // (a quality mark), or move on as it grows; either way only the
+                // recorded files count as pinned. Kind and rig version are the
+                // set's own. Any listing of the pinned set is not a candidate,
+                // so a frame it gained is neither pinned nor better.
+                let pinned = match target.input {
+                    InputRef::RawSet { session_id: set_id, .. } => {
+                        let Some(current) = facts.inputs.iter().find(|input| {
+                            matches!(input.input, InputRef::RawSet { session_id, .. } if session_id == set_id)
+                        }) else {
+                            continue;
+                        };
+                        recorded_raw_set(&mut snapshot, set_id, target, current, &facts.cameras)
+                            .await?
+                    }
+                    InputRef::Master { .. } => {
+                        match facts.inputs.iter().find(|input| input.input == target.input) {
+                            Some(pinned) => pinned.clone(),
+                            None => continue,
+                        }
+                    }
+                };
+                let candidates = facts
+                    .inputs
+                    .iter()
+                    .filter(|input| {
+                        input.input.form() != target.input.form()
+                            || input.input.id() != target.input.id()
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let better = rules.better_than(kind, &light, &pinned, &candidates, &facts.settings);
+                if !better.is_empty() {
+                    found.push(platevault_model::BetterMatch {
+                        session_id,
+                        kind,
+                        pinned: target.input,
+                        better,
+                    });
+                }
+            }
+        }
+        snapshot.rollback().await?;
+        Ok(found)
+    }
+
+    /// Hide an adopted master (CAL-FR-16): refused while a Project uses it;
+    /// otherwise every session pinned to it, or offered it as a suggestion,
+    /// needs calibration again and is matched again, without it. The file and
+    /// its adoption stay. Returns those sessions.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown master; `InvalidInput` for a hidden master
+    /// or one a Project uses.
+    pub async fn hide_master(&self, master_id: Uuid) -> Result<Vec<Uuid>> {
+        let released = write_txn!(self, |conn| {
+            let master = load_master(conn, master_id).await?;
+            if master.hidden {
+                return Err(LibraryError::InvalidInput(format!(
+                    "master {master_id} is already hidden"
+                )));
+            }
+            let input = InputRef::Master { master_id, revision: master.revision };
+            let released = release_input(conn, &input).await?;
+            sqlx::query("UPDATE adopted_masters SET hidden_at = ?2 WHERE id = ?1")
+                .bind(master_id.to_string())
+                .bind(now()?)
+                .execute(&mut *conn)
+                .await?;
+            released
+        });
+        Ok(released)
+    }
+
+    /// Restore a hidden master (CAL-FR-16): sessions still waiting for a
+    /// calibration are matched again. Pins and No choices are never touched,
+    /// so a restored master replaces no pin.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown master; `InvalidInput` for one not hidden.
+    pub async fn restore_master(&self, master_id: Uuid) -> Result<()> {
+        write_txn!(self, |conn| {
+            let master = load_master(conn, master_id).await?;
+            if !master.hidden {
+                return Err(LibraryError::InvalidInput(format!(
+                    "master {master_id} is not hidden"
+                )));
+            }
+            sqlx::query("UPDATE adopted_masters SET hidden_at = NULL WHERE id = ?1")
+                .bind(master_id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            calibration_arrived(conn).await?;
+        });
+        Ok(())
+    }
+
+    /// [`Self::hide_master`], then match the sessions it released against the
+    /// remaining inputs. The Hide has committed whatever the matching does: a
+    /// matching failure comes back beside it and leaves the sessions pending.
+    ///
+    /// # Errors
+    /// As [`Self::hide_master`].
+    pub async fn hide_master_and_match<R, P>(
+        &self,
+        master_id: Uuid,
+        rules: &R,
+        probe: P,
+    ) -> Result<(Vec<Uuid>, Result<Vec<Uuid>>)>
+    where
+        R: CalibrationRules + ?Sized,
+        P: SourceProbe,
+    {
+        let released = self.hide_master(master_id).await?;
+        Ok((released, self.match_pending_calibration(rules, probe).await))
+    }
+
+    /// [`Self::restore_master`], then match the sessions still waiting, which
+    /// may now take the master. As for Hide, a matching failure comes back
+    /// beside the committed Restore.
+    ///
+    /// # Errors
+    /// As [`Self::restore_master`].
+    pub async fn restore_master_and_match<R, P>(
+        &self,
+        master_id: Uuid,
+        rules: &R,
+        probe: P,
+    ) -> Result<((), Result<Vec<Uuid>>)>
+    where
+        R: CalibrationRules + ?Sized,
+        P: SourceProbe,
+    {
+        self.restore_master(master_id).await?;
+        Ok(((), self.match_pending_calibration(rules, probe).await))
     }
 
     /// Hide on a Processing master offer (CAL-FR-06): the decline for that
@@ -924,7 +1135,7 @@ async fn session_inputs<R: CalibrationRules + ?Sized>(
     let mut inputs = Vec::new();
     for listed in inventory::list_inputs(conn, rules).await? {
         let summary = &listed.summary;
-        if summary.state.superseded || summary.state.drifted {
+        if summary.state.superseded || summary.state.drifted || summary.state.hidden {
             continue;
         }
         let Some(input) = summary.input.input() else { continue };
@@ -956,6 +1167,55 @@ struct InputSide {
     rig_version_id: Option<Uuid>,
     rotator_deg: Vec<Option<f64>>,
     files: Vec<PinnedFile>,
+}
+
+/// A raw-set pin as its recorded files make it: their angles, availability,
+/// capture evidence and camera, the pin's date and files. Only the kind and
+/// rig version, which are the set's own, come from `current`.
+async fn recorded_raw_set(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    target: &PinTarget,
+    current: &SessionInput,
+    cameras: &[Camera],
+) -> Result<SessionInput> {
+    let files = &target.files;
+    let ids: BTreeSet<Uuid> = files.iter().filter_map(|file| file.asset_id).collect();
+    let assets = load_assets(conn, &ids).await?;
+    let available = !files.is_empty()
+        && ids.len() == files.len()
+        && assets.iter().all(|asset| asset.availability == Availability::Available);
+    let model = assets.iter().find_map(|asset| asset.effective.camera.clone());
+    let link = load_session_camera_link(conn, session_id).await?;
+    let first = files
+        .iter()
+        .find_map(|file| file.asset_id)
+        .and_then(|id| assets.iter().find(|asset| asset.id == id));
+    let capture = match first {
+        Some(asset) => {
+            let row = load_session_row(conn, session_id).await?;
+            CaptureEvidence::from_metadata(
+                &asset.effective,
+                &super::corrected_fields(conn, asset.id).await?,
+                night_of(&row.session.key).as_deref(),
+                super::confirmed_equipment(conn, session_id).await?,
+            )
+        }
+        // shortcut: a pin with no recorded asset has no file to read; it ranks
+        // as unavailable on the set's evidence. Upgrade if such pins appear.
+        None => current.capture.clone(),
+    };
+    Ok(SessionInput {
+        input: target.input,
+        kind: current.kind,
+        capture,
+        captured: target.captured,
+        camera: match_camera(cameras, link, model.as_deref()),
+        rig_version_id: current.rig_version_id,
+        rotator_deg: assets.iter().map(|asset| asset.effective.mechanical_rotation_deg).collect(),
+        files: files.clone(),
+        available,
+    })
 }
 
 async fn raw_set_side(

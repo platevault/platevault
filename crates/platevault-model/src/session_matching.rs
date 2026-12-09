@@ -88,6 +88,7 @@ pub struct SessionInput {
 /// Why an offered input is not pinned automatically.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "caution", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum MatchCaution {
     /// Criteria neither side's evidence settles.
     CriterionUnknown { criteria: Vec<CriterionId> },
@@ -108,6 +109,7 @@ pub enum MatchCaution {
 /// One input offered for a kind: the target a pin or suggestion records.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct MatchOffer {
     pub target: PinTarget,
     /// Empty when every check passed inside the window.
@@ -119,6 +121,20 @@ impl MatchOffer {
     pub fn pinnable(&self) -> bool {
         self.cautions.is_empty()
     }
+}
+
+/// Inputs the ranking places strictly above a session's current pin for one
+/// kind (CAL-FR-25, LIB-FR-29), best first. A tie is not better. A hint only:
+/// no issue, no Update notice, and the pin stays until the user reassigns.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct BetterMatch {
+    pub session_id: Uuid,
+    pub kind: InputKind,
+    /// The input the session is pinned to.
+    pub pinned: InputRef,
+    pub better: Vec<MatchOffer>,
 }
 
 /// Every input offered for one kind of one light session, best first.

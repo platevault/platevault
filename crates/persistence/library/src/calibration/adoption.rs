@@ -281,6 +281,7 @@ impl Catalog {
                 adopted_at,
             },
             asset_id: None,
+            hidden: false,
         };
         #[cfg(test)]
         match fire(&[Hook::FullBeforeRegister, Hook::ChangeSourceBeforeRegister]) {

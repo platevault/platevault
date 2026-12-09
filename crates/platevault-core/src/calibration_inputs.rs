@@ -13,7 +13,8 @@ use crate::calibration::Rules;
 use crate::library::{InventoryProbe, Library};
 use crate::{
     AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource, AdoptionState,
-    CandidateRef, CustodyFact, InputKind, InputRef, LibraryError, Revision, SessionCalibration,
+    BetterMatch, CandidateRef, CustodyFact, InputKind, InputRef, LibraryError, Revision,
+    SessionCalibration,
 };
 
 impl Library {
@@ -84,6 +85,44 @@ impl Library {
         self.catalog().calibration_custody_facts(&Rules).await
     }
 
+    /// The inputs ranked strictly above a session's pin (CAL-FR-25,
+    /// LIB-FR-29). A hint only; nothing is repinned.
+    ///
+    /// # Errors
+    /// See [`persistence_library::Catalog::better_matches`].
+    pub async fn better_matches(&self) -> Result<Vec<BetterMatch>, LibraryError> {
+        self.catalog().better_matches(&Rules, InventoryProbe::default()).await
+    }
+
+    /// Hide an adopted master (CAL-FR-16) and match the sessions it released
+    /// against what remains. Returns the released sessions. A matching
+    /// failure leaves them pending, as after any commit, and is logged.
+    ///
+    /// # Errors
+    /// See [`persistence_library::Catalog::hide_master`].
+    pub async fn hide_master(&self, master_id: Uuid) -> Result<Vec<Uuid>, LibraryError> {
+        let (released, matched) = self
+            .catalog()
+            .hide_master_and_match(master_id, &Rules, InventoryProbe::default())
+            .await?;
+        log_matching(matched);
+        Ok(released)
+    }
+
+    /// Restore a hidden master (CAL-FR-16) and match the sessions still
+    /// waiting, which may take it. A matching failure leaves them pending.
+    ///
+    /// # Errors
+    /// See [`persistence_library::Catalog::restore_master`].
+    pub async fn restore_master(&self, master_id: Uuid) -> Result<(), LibraryError> {
+        let ((), matched) = self
+            .catalog()
+            .restore_master_and_match(master_id, &Rules, InventoryProbe::default())
+            .await?;
+        log_matching(matched);
+        Ok(())
+    }
+
     /// Match the calibration of every session whose matching is pending
     /// (LIB-FR-23 to LIB-FR-25): the library calls this after each scan and
     /// import commit and when it opens, and the shell after a rig
@@ -127,5 +166,12 @@ impl Library {
                 InventoryProbe::default(),
             )
             .await
+    }
+}
+
+/// Matching after a committed change never fails that change (LIB-FR-24).
+fn log_matching(matched: Result<Vec<Uuid>, LibraryError>) {
+    if let Err(error) = matched {
+        tracing::warn!(%error, "calibration matching failed; the sessions stay pending");
     }
 }

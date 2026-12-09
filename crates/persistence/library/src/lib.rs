@@ -108,10 +108,12 @@ const SCHEMA: &str = schema_modules![
 /// Version 26 records an Apply's wait for a tool (`apply_operations.waiting_held`,
 /// `waiting_since`) and the report it settled with (`apply_operations.report`),
 /// which version 25 has neither of.
+/// Version 28 adds `adopted_masters.hidden_at` (Hide and Restore of a master);
+/// a version 27 catalog lacks the column and is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 28;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 const READER_CONNECTIONS: u32 = 4;
 const MAX_PAGE: u32 = 1000;
@@ -2675,16 +2677,24 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
         ));
     }
     let mut txn = conn.begin_with("BEGIN IMMEDIATE").await?;
-    // An older catalog is refused before any DDL of this version touches it.
+    // An older catalog is refused before any DDL of this version touches it,
+    // and so is a nonempty one with no recorded version: it is damaged, and
+    // this version's DDL would stamp it current without its columns.
     if !tables.is_empty() {
         let recorded: Option<i64> =
             sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
                 .fetch_optional(&mut *txn)
                 .await?;
-        if let Some(version) = recorded.filter(|version| *version != SCHEMA_VERSION) {
-            return Err(LibraryError::InvalidInput(format!(
-                "unsupported catalog schema version {version}"
-            )));
+        match recorded {
+            None => {
+                return Err(LibraryError::InvalidInput("catalog has no schema version".into()));
+            }
+            Some(version) if version != SCHEMA_VERSION => {
+                return Err(LibraryError::InvalidInput(format!(
+                    "unsupported catalog schema version {version}"
+                )));
+            }
+            Some(_) => {}
         }
     }
     sqlx::raw_sql(SCHEMA).execute(&mut *txn).await?;

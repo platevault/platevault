@@ -98,6 +98,9 @@ impl Shell {
                 desktop_shell::commands::session_calibration::calibration_reassign,
                 desktop_shell::commands::session_calibration::calibration_confirm,
                 desktop_shell::commands::session_calibration::calibration_decline,
+                desktop_shell::commands::session_calibration::calibration_hide_master,
+                desktop_shell::commands::session_calibration::calibration_better_matches,
+                desktop_shell::commands::session_calibration::calibration_restore_master,
                 desktop_shell::commands::project_inputs::project_remove_group,
                 desktop_shell::commands::project_inputs::project_set_view_settings,
                 desktop_shell::commands::project_wrap_up::project_reopen_wrap_up_step,
@@ -583,6 +586,14 @@ fn calibration_pin_family_takes_confirm_and_no_arguments() {
         NOT_FOUND,
         session,
     );
+}
+
+#[test]
+fn hiding_and_restoring_a_master_name_the_master_they_refuse() {
+    let shell = Shell::new();
+    let master = Uuid::new_v4();
+    shell.refuses("calibration_hide_master", &json!({ "masterId": master }), NOT_FOUND, master);
+    shell.refuses("calibration_restore_master", &json!({ "masterId": master }), NOT_FOUND, master);
 }
 
 #[test]

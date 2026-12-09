@@ -741,3 +741,137 @@ async fn project_holders_for_lifecycles(
     conn.close().await.unwrap();
     expected
 }
+
+/// 1dhpb, CAL-FR-16/19: Hide takes a master out of matching without touching
+/// its file, releases the sessions that used it, and Restore offers it again.
+#[tokio::test]
+async fn hiding_a_master_keeps_its_file_releases_sessions_and_restore_matches_again() {
+    let lib = library().await;
+    let catalog = &lib.catalog;
+    let master = adopt(&lib).await;
+    let destination = index_destination(&lib).await;
+    let light = light_session(&lib).await;
+    let flat = input_holding(&lib, destination.id).await;
+    pin(&lib, light, InputKind::Flat, flat).await;
+    let before = sources(lib.fx.temp.path());
+    // The master's row: `Some(hidden)` when listed under `show_hidden`.
+    let listed = |show_hidden: bool| async move {
+        let query = InputQuery { show_hidden, ..InputQuery::default() };
+        let rows = catalog.calibration_inputs(&query, &rules()).await.unwrap();
+        rows.iter()
+            .find(|row| row.member_assets.contains(&destination.id))
+            .map(|row| row.state.hidden)
+    };
+    assert_eq!(listed(false).await, Some(false));
+    assert_eq!(listed(true).await, Some(false));
+
+    assert_eq!(catalog.hide_master(master.id).await.unwrap(), [light], "the pinned session");
+    assert_eq!(sources(lib.fx.temp.path()), before, "Hide leaves the file where it is");
+    assert_eq!(listed(false).await, None, "out of the default listing");
+    assert_eq!(listed(true).await, Some(true), "Show hidden lists it, as hidden");
+    let first_page = InputQuery { limit: 1, show_hidden: false, ..InputQuery::default() };
+    let page = catalog.calibration_inputs(&first_page, &rules()).await.unwrap();
+    assert_eq!(page.len(), 1, "the page fills with the next visible row, not an empty cut");
+    assert!(page.iter().all(|row| !row.state.hidden), "hidden rows leave before the page is cut");
+    let released = catalog.session_calibration(light).await.unwrap().calibration;
+    assert_eq!(released.flat, platevault_model::PinState::Unresolved);
+    assert!(released.matching_pending);
+    catalog.match_pending_calibration(&rules(), DiskProbe).await.unwrap();
+    let after_match = catalog.session_calibration(light).await.unwrap().calibration;
+    assert_eq!(
+        after_match.flat,
+        platevault_model::PinState::Unresolved,
+        "never matched while hidden"
+    );
+
+    let again = catalog.hide_master(master.id).await.unwrap_err();
+    assert_eq!(kind(&again), "invalid_input", "{again}");
+    let unknown = catalog.hide_master(Uuid::new_v4()).await.unwrap_err();
+    assert_eq!(kind(&unknown), "not_found", "{unknown}");
+
+    catalog.restore_master(master.id).await.unwrap();
+    assert_eq!(listed(false).await, Some(false));
+    assert_eq!(sources(lib.fx.temp.path()), before);
+    assert!(catalog.session_calibration(light).await.unwrap().calibration.matching_pending);
+    catalog.match_pending_calibration(&rules(), DiskProbe).await.unwrap();
+    let rematched = catalog.session_calibration(light).await.unwrap().calibration;
+    assert_ne!(rematched.flat, platevault_model::PinState::Unresolved, "offered again");
+    let twice = catalog.restore_master(master.id).await.unwrap_err();
+    assert_eq!(kind(&twice), "invalid_input", "{twice}");
+}
+
+/// 1dhpb review, CAL-FR-16: a hidden row leaves the listing before the page
+/// is cut. At the hidden master's own offset, Show hidden pages to it, and the
+/// default listing pages to the next visible row instead.
+#[tokio::test]
+async fn a_hidden_first_row_leaves_before_the_page_is_cut() {
+    let lib = library().await;
+    let catalog = &lib.catalog;
+    let master = adopt(&lib).await;
+    let destination = index_destination(&lib).await;
+    // OIII raw flats sort after the Ha master flat in group order.
+    let mut files = calibration_files(&lib.calibration_root, true);
+    for name in ["flats/Flat_OIII_001.fits", "flats/Flat_OIII_002.fits"] {
+        let metadata = with_train(calibration_frame("Flat", Some("OIII"), 2.0, "2026-09-20"));
+        files.push(frame(&lib.calibration_root, name, metadata));
+    }
+    scan_frames(catalog, &lib.calibration, files).await;
+    catalog.hide_master(master.id).await.unwrap();
+
+    let flats = |show_hidden: bool, offset: u32, limit: u32| InputQuery {
+        kind: Some(InputKind::Flat),
+        show_hidden,
+        offset,
+        limit,
+        ..InputQuery::default()
+    };
+    let all = catalog.calibration_inputs(&flats(true, 0, 0), &rules()).await.unwrap();
+    let at = all
+        .iter()
+        .position(|row| row.member_assets.contains(&destination.id))
+        .expect("Show hidden lists the hidden master");
+    assert_eq!(at, 0, "the hidden master is the first flat: {all:#?}");
+    let next_visible = all[at + 1..]
+        .iter()
+        .find(|row| !row.state.hidden)
+        .expect("a visible flat follows the hidden master");
+    let offset = u32::try_from(at).unwrap();
+
+    let shown = catalog.calibration_inputs(&flats(true, offset, 1), &rules()).await.unwrap();
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].member_assets.contains(&destination.id), "Show hidden: the hidden master");
+    assert!(shown[0].state.hidden);
+    let default = catalog.calibration_inputs(&flats(false, offset, 1), &rules()).await.unwrap();
+    assert_eq!(default.len(), 1, "the page is not cut empty");
+    assert_eq!(default[0].member_assets, next_visible.member_assets, "the next visible flat");
+    assert!(!default[0].state.hidden);
+}
+
+/// 1dhpb review, CAL-FR-16/19: Hide and Restore reconcile in the same call,
+/// without a later scan or a separate matcher call: Hide matches the sessions
+/// it released again (never to the hidden master), Restore offers the master
+/// to the sessions that wait.
+#[tokio::test]
+async fn hide_and_restore_match_the_waiting_sessions_themselves() {
+    let lib = library().await;
+    let catalog = &lib.catalog;
+    let master = adopt(&lib).await;
+    let destination = index_destination(&lib).await;
+    let light = light_session(&lib).await;
+    let flat = input_holding(&lib, destination.id).await;
+    pin(&lib, light, InputKind::Flat, flat).await;
+
+    let (released, matched) =
+        catalog.hide_master_and_match(master.id, &rules(), DiskProbe).await.unwrap();
+    assert_eq!(released, [light]);
+    matched.expect("matching ran");
+    let after_hide = catalog.session_calibration(light).await.unwrap().calibration;
+    assert_eq!(after_hide.flat, platevault_model::PinState::Unresolved, "not while hidden");
+
+    let ((), matched) =
+        catalog.restore_master_and_match(master.id, &rules(), DiskProbe).await.unwrap();
+    assert_eq!(matched.expect("matching ran"), [light]);
+    let after = catalog.session_calibration(light).await.unwrap().calibration;
+    assert_ne!(after.flat, platevault_model::PinState::Unresolved, "offered again");
+    assert!(!after.matching_pending, "nothing is left pending");
+}

@@ -54,6 +54,9 @@ pub struct InputQuery {
     pub form: Option<InputForm>,
     #[serde(default)]
     pub location_id: Option<Uuid>,
+    /// Show hidden (CAL-FR-16): hidden masters are listed only when set.
+    #[serde(default)]
+    pub show_hidden: bool,
     #[serde(default)]
     pub offset: u32,
     #[serde(default)]
@@ -164,6 +167,7 @@ impl Catalog {
             .filter(|row| query.kind.is_none_or(|kind| row.kind == kind))
             .filter(|row| query.form.is_none_or(|form| row.form == form))
             .filter(|row| query.location_id.is_none_or(|id| row.location_ids.contains(&id)))
+            .filter(|row| query.show_hidden || !row.state.hidden)
             .skip(query.offset as usize)
             .take(limit as usize)
             .collect())
@@ -302,5 +306,6 @@ pub fn master_from_row(row: &SqliteRow) -> Result<AdoptedMaster> {
             .as_deref()
             .map(parse_uuid)
             .transpose()?,
+        hidden: row.try_get::<Option<String>, _>("hidden_at")?.is_some(),
     })
 }

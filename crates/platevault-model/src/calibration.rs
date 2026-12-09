@@ -548,6 +548,9 @@ pub struct InputState {
     /// suggested or accepted while it reads drifted.
     #[serde(default)]
     pub drifted: bool,
+    /// An adopted master the user hid; it is never an input to matching.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 impl InputState {
@@ -744,6 +747,10 @@ pub struct AdoptedMaster {
     /// The indexed destination asset, once a scan indexed the copy.
     #[serde(default)]
     pub asset_id: Option<Uuid>,
+    /// Hidden by the user (CAL-FR-16): kept on disk and listed, but never
+    /// matched, suggested or assigned until restored.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 // ── Custody (STO seam) ───────────────────────────────────────────────────────
@@ -813,4 +820,17 @@ pub trait CalibrationRules: Send + Sync {
         inputs: &[crate::SessionInput],
         settings: &crate::WorkflowSettings,
     ) -> crate::KindMatch;
+    /// The offers of `candidates` the ranking places strictly above `pinned`
+    /// for one light session (CAL-FR-25), best first; empty when `pinned`
+    /// fails a hard check itself. The default offers none.
+    fn better_than(
+        &self,
+        _kind: InputKind,
+        _light: &crate::SessionLight,
+        _pinned: &crate::SessionInput,
+        _candidates: &[crate::SessionInput],
+        _settings: &crate::WorkflowSettings,
+    ) -> Vec<crate::MatchOffer> {
+        Vec::new()
+    }
 }

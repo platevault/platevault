@@ -1098,7 +1098,8 @@ export const commands = {
 	/**
 	 *  Raw sets, adopted masters and detected candidates in group order, with
 	 *  evidence, missing evidence, availability counts and provenance. Retired
-	 *  and Trashed copies are omitted. Read-only.
+	 *  and Trashed copies are omitted, and so are hidden masters unless
+	 *  `show_hidden` is set (CAL-FR-16). Read-only.
 	 * 
 	 *  # Errors
 	 *  `PersistenceFailure` when the catalog cannot be read.
@@ -1109,7 +1110,7 @@ export const commands = {
 /**  A master adopted into a registered Calibration location. */
 "master" | 
 /**  A detected master that is never reusable until it is adopted. */
-"candidate" | null, locationId: string | null, offset: number, limit: number) => typedError<CalibrationInputSummary_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_list_inputs", { kind, form, locationId, offset, limit })),
+"candidate" | null, locationId: string | null, showHidden: boolean | null, offset: number, limit: number) => typedError<CalibrationInputSummary_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_list_inputs", { kind, form, locationId, showHidden, offset, limit })),
 	/**
 	 *  One input's evidence, members, excluded members, availability and
 	 *  provenance: a raw set, an adopted master or a candidate `assetId`. Read-only.
@@ -1195,6 +1196,34 @@ export const commands = {
 	 *  session it refused.
 	 */
 	calibrationDecline: (sessions: ([string, number])[], kind: InputKind) => typedError<SessionCalibration_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_decline", { sessions, kind })),
+	/**
+	 *  Hide an adopted master (CAL-FR-16): its file stays, no session is matched
+	 *  to it, and every session that used it needs calibration again. Returns
+	 *  those sessions.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master; `InvalidInput` for a master already
+	 *  hidden or one a Project uses (the Projects are named).
+	 */
+	calibrationHideMaster: (masterId: string) => typedError<string[], ErrorResponse>(__TAURI_INVOKE("calibration_hide_master", { masterId })),
+	/**
+	 *  Inputs the ranking places strictly above a session's pin, per session and
+	 *  kind (CAL-FR-25, LIB-FR-29): the passive "Better match available" hint and
+	 *  the import review's unticked "Better for" choice. Read-only; nothing is
+	 *  repinned and no session waits for it.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` for an unreadable or corrupt catalog.
+	 */
+	calibrationBetterMatches: () => typedError<BetterMatch_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_better_matches")),
+	/**
+	 *  Restore a hidden master: sessions still waiting are matched again; no pin
+	 *  or No choice changes.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master; `InvalidInput` for one that is not hidden.
+	 */
+	calibrationRestoreMaster: (masterId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("calibration_restore_master", { masterId })),
 	/**
 	 *  Every handoff profile by name.
 	 * 
@@ -1956,6 +1985,11 @@ export type AdoptedMaster_Deserialize = {
 	provenance: MasterProvenance_Deserialize,
 	/**  The indexed destination asset, once a scan indexed the copy. */
 	assetId?: string | null,
+	/**
+	 *  Hidden by the user (CAL-FR-16): kept on disk and listed, but never
+	 *  matched, suggested or assigned until restored.
+	 */
+	hidden?: boolean,
 };
 
 /**
@@ -1974,6 +2008,11 @@ export type AdoptedMaster_Serialize = {
 	provenance: MasterProvenance_Serialize,
 	/**  The indexed destination asset, once a scan indexed the copy. */
 	assetId: string | null,
+	/**
+	 *  Hidden by the user (CAL-FR-16): kept on disk and listed, but never
+	 *  matched, suggested or assigned until restored.
+	 */
+	hidden: boolean,
 };
 
 /**  A new file below a registered Calibration location. */
@@ -2886,6 +2925,39 @@ export type BasisSession_Serialize = {
 	targetId: string,
 	captures: BasisCapture_Serialize[],
 	calibration: SettledCalibration_Serialize,
+};
+
+/**
+ *  Inputs the ranking places strictly above a session's current pin for one
+ *  kind (CAL-FR-25, LIB-FR-29), best first. A tie is not better. A hint only:
+ *  no issue, no Update notice, and the pin stays until the user reassigns.
+ */
+export type BetterMatch = BetterMatch_Serialize | BetterMatch_Deserialize;
+
+/**
+ *  Inputs the ranking places strictly above a session's current pin for one
+ *  kind (CAL-FR-25, LIB-FR-29), best first. A tie is not better. A hint only:
+ *  no issue, no Update notice, and the pin stays until the user reassigns.
+ */
+export type BetterMatch_Deserialize = {
+	sessionId: string,
+	kind: InputKind,
+	/**  The input the session is pinned to. */
+	pinned: InputRef,
+	better: MatchOffer_Deserialize[],
+};
+
+/**
+ *  Inputs the ranking places strictly above a session's current pin for one
+ *  kind (CAL-FR-25, LIB-FR-29), best first. A tie is not better. A hint only:
+ *  no issue, no Update notice, and the pin stays until the user reassigns.
+ */
+export type BetterMatch_Serialize = {
+	sessionId: string,
+	kind: InputKind,
+	/**  The input the session is pinned to. */
+	pinned: InputRef,
+	better: MatchOffer_Serialize[],
 };
 
 /**  Why a subscription is blocked. */
@@ -5398,6 +5470,8 @@ export type InputState = {
 	 *  suggested or accepted while it reads drifted.
 	 */
 	drifted?: boolean,
+	/**  An adopted master the user hid; it is never an input to matching. */
+	hidden?: boolean,
 };
 
 /**  One issue as a row, a menu and a counter show it. */
@@ -5762,6 +5836,44 @@ export type MasterProvenance_Serialize = {
 	source: ReviewedSource_Serialize,
 	origin: MasterOrigin,
 	adoptedAt: string,
+};
+
+/**  Why an offered input is not pinned automatically. */
+export type MatchCaution = 
+/**  Criteria neither side's evidence settles. */
+{ caution: "criterion_unknown"; criteria: CriterionId[] } | 
+/**
+ *  Taken `days` from the lights, outside the `window` in days (nights
+ *  for flats), before or after.
+ */
+{ caution: "outside_window"; days: number; window: number } | 
+/**  A capture date is unknown on either side. */
+{ caution: "age_unknown" } | 
+/**
+ *  The rotation differs by more than the fine angle and no more than the
+ *  offered one, in canonical decimal degrees.
+ */
+{ caution: "rotation_warning"; degrees: string } | 
+/**  A file is not readable now. */
+{ caution: "unavailable" } | 
+/**  Another input ranks the same: no single top input. */
+{ caution: "ranking_tie" };
+
+/**  One input offered for a kind: the target a pin or suggestion records. */
+export type MatchOffer = MatchOffer_Serialize | MatchOffer_Deserialize;
+
+/**  One input offered for a kind: the target a pin or suggestion records. */
+export type MatchOffer_Deserialize = {
+	target: PinTarget_Deserialize,
+	/**  Empty when every check passed inside the window. */
+	cautions: MatchCaution[],
+};
+
+/**  One input offered for a kind: the target a pin or suggestion records. */
+export type MatchOffer_Serialize = {
+	target: PinTarget_Serialize,
+	/**  Empty when every check passed inside the window. */
+	cautions: MatchCaution[],
 };
 
 /**  A stable category for a failed frame measurement. */
