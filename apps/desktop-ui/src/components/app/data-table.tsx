@@ -897,6 +897,7 @@ export function DataTable<T>({
     return (
       <button
         type="button"
+        data-slot="data-table-sort"
         className={cn("group/sort inline-flex h-6 items-center gap-1 rounded-sm hover:text-foreground", column.align === "right" && "flex-row-reverse", active && "text-foreground")}
         onClick={() => {
           const next: TableSort = sort?.columnId === column.id ? { columnId: column.id, direction: sort.direction === "asc" ? "desc" : "asc" } : { columnId: column.id, direction: "asc" }

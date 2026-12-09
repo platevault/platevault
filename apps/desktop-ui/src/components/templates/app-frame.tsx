@@ -3,8 +3,10 @@
  * window"). The window is the layout: a full-height source list, a unified
  * toolbar over the content, one scrolling content pane and a status bar.
  * Only `MainArea` scrolls. The window is never smaller than the minimum
- * window (1280 × 640, Q35: `--window-min-w`, `--window-min-h`): below it the
- * page scrolls instead of reflowing.
+ * window (1280 × 640, Q35). Engine zoom shrinks the CSS viewport (1024 × 512
+ * at 125%), so the page floor `--window-min-w`, `--window-min-h` is that
+ * window at the largest zoom, 150%: below it the page scrolls instead of
+ * reflowing.
  *
  * - Landmarks: the sidebar (`aside`, holding the navigation lists), the
  *   toolbar (`header`, banner), `main#main` and the status bar the host
