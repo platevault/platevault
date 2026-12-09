@@ -219,6 +219,14 @@ export function settingsHost(state: Catalog = catalog()) {
         return state.criteria
       case "workflow_settings_get":
         return state.workflow
+      case "archive_destinations":
+        return state.locations
+          .filter((l) => l.location.role === "captures" && l.location.lifecycle === "active")
+          .map((l) => ({ location: l.location, isDefault: l.location.id === state.workflow.settings.storage.defaultArchive }))
+      case "archive_default_set":
+        if (a.expectedRevision !== state.workflow.revision) throw refusal("conflict", "review", state.workflow.revision)
+        state.workflow = { settings: { ...state.workflow.settings, storage: { ...state.workflow.settings.storage, defaultArchive: a.location as string | null } }, revision: state.workflow.revision + 1 }
+        return state.workflow
       case "workflow_settings_save":
         if (a.expectedRevision !== state.workflow.revision) throw refusal("conflict", "review", state.workflow.revision)
         state.workflow = { settings: a.settings as WorkflowSettingsRecord_Serialize["settings"], revision: state.workflow.revision + 1 }

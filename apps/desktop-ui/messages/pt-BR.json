@@ -2343,6 +2343,48 @@
   "location_retire": "Aposentar local",
   "location_choose_folder_again": "Escolher pasta de novo",
   "location_remap": "Remapear",
+  "location_default_archive": "Arquivo padrão",
+  "location_default_archive_help": "As etapas de arquivamento oferecem este local primeiro. Mudar isso não move arquivos.",
+  "location_default_archive_none": "Nenhum padrão definido",
+  "sessions_archive_title_count": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "Arquivar {count} sessões",
+        "count=*, countPlural=one": "Arquivar {count} sessão",
+        "count=*, countPlural=*": "Arquivar {count} sessões"
+      }
+    }
+  ],
+  "sessions_archive_plan_changed": "O plano de arquivamento mudou desde que você o leu. Confira de novo e depois arquive.",
+  "sessions_archive_plan_drifted_title": "O plano mudou",
+  "sessions_archive_plan_drifted": "Uma sessão mudou entre as duas leituras deste plano. Atualize para ler a seleção inteira de novo.",
+  "sessions_archive_refresh": "Atualizar plano",
+  "sessions_archive_low_space": "O destino tem menos espaço livre do que o arquivamento precisa.",
+  "sessions_archive_some_stayed": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{count} arquivos ficaram onde estavam",
+        "count=*, countPlural=one": "{count} arquivo ficou onde estava",
+        "count=*, countPlural=*": "{count} arquivos ficaram onde estavam"
+      }
+    }
+  ],
   "location_remap_root_overlaps": "{path} se sobrepõe a outro local registrado",
   "location_remap_root_unverified": "O PlateVault não consegue verificar o volume de {path}",
   "location_remap_no_proof": [

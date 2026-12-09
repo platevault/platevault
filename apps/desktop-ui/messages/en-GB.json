@@ -2179,6 +2179,44 @@
   "location_retire": "Retire location",
   "location_choose_folder_again": "Choose folder again",
   "location_remap": "Remap",
+  "location_default_archive": "Default archive",
+  "location_default_archive_help": "Archive steps offer this location first. Changing it moves no files.",
+  "location_default_archive_none": "No default set",
+  "sessions_archive_title_count": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Archive {count} session",
+        "countPlural=*": "Archive {count} sessions"
+      }
+    }
+  ],
+  "sessions_archive_plan_changed": "The archive plan changed since you read it. Check it again, then archive.",
+  "sessions_archive_plan_drifted_title": "Plan changed",
+  "sessions_archive_plan_drifted": "A session changed between the two reads of this plan. Refresh to read the whole selection again.",
+  "sessions_archive_refresh": "Refresh plan",
+  "sessions_archive_low_space": "The destination has less free space than the archive needs.",
+  "sessions_archive_some_stayed": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} file stayed where it was",
+        "countPlural=*": "{count} files stayed where they were"
+      }
+    }
+  ],
   "location_remap_root_overlaps": "{path} overlaps another registered location",
   "location_remap_root_unverified": "PlateVault can't verify the volume of {path}",
   "location_remap_no_proof": [

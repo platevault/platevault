@@ -1,0 +1,43 @@
+/**
+ * The Default archive (STO-FR-06, J28 S1a): which Captures location the
+ * Archive steps (Wrap up, Sessions › Archive…) offer first. The library
+ * lists the destinations with the Default marked (`archive_destinations`)
+ * and saves the choice over the workflow settings revision
+ * (`archive_default_set`). Changing it moves no file.
+ */
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { library } from "@/api/ipc"
+import { libraryQuery } from "@/api/query"
+import { useMessages } from "@/app/preferences"
+import { KeyValueList } from "@/components/app/data"
+import type { MenuItem } from "@/components/app/contracts"
+import { Section } from "@/components/app/page"
+import { settingsWrite, workflowQuery } from "./queries"
+
+/** The Make default row action for a location that can be the Default and is not; `null` otherwise. */
+export function useMakeDefault(): (locationId: string) => MenuItem | null {
+  const m = useMessages()
+  const client = useQueryClient()
+  const destinations = useQuery(libraryQuery("archiveDestinations"))
+  const workflow = useQuery(workflowQuery())
+  const record = workflow.data
+  return (locationId) => {
+    const offered = destinations.data?.find((d) => d.location.id === locationId)
+    if (!offered || offered.isDefault || !record) return null
+    return { id: "make-default", label: m.settings_make_default(), run: () => settingsWrite(client, () => library.archiveDefaultSet(locationId, record.revision)) }
+  }
+}
+
+/** Settings › Locations: the saved Default archive, by name. */
+export function DefaultArchiveSection() {
+  const m = useMessages()
+  const destinations = useQuery(libraryQuery("archiveDestinations"))
+  const current = destinations.data?.find((d) => d.isDefault)
+  // Loading, a failed read and a read with no Default each say so; only a successful read says "No default set".
+  const value = destinations.isError ? m.home_read_failed() : !destinations.data ? m.common_loading() : current ? current.location.name : m.location_default_archive_none()
+  return (
+    <Section title={m.location_default_archive()} description={m.location_default_archive_help()}>
+      <KeyValueList items={[{ label: m.location_default_archive(), value }]} />
+    </Section>
+  )
+}

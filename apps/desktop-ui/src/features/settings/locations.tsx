@@ -49,6 +49,7 @@ import { StatusBadge } from "@/components/app/status"
 import { LocationFreeSpace } from "@/components/domain/location-space"
 import { formatBytes, formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { useMakeDefault } from "./archive-default"
 import { isConflict, lastScanQuery, locationsQuery, settingsWrite } from "./queries"
 
 export const ROLES: readonly LocationRole[] = ["captures", "calibration", "results"]
@@ -186,6 +187,7 @@ export function useLocationActions(rows: LocationRow[] | null): { rowActions: (r
   const m = useMessages()
   const client = useQueryClient()
   const [dialog, setDialog] = useState<Dialog>(null)
+  const makeDefault = useMakeDefault()
   const rowActions = (row: LocationRow): MenuItem[] => {
     const { location } = row.state
     if (location.lifecycle === "retired") return []
@@ -233,6 +235,8 @@ export function useLocationActions(rows: LocationRow[] | null): { rowActions: (r
         setDialog({ kind: "remap", locationId: location.id, review: review.data })
       },
     })
+    const asDefault = makeDefault(location.id)
+    if (asDefault) items.push(asDefault)
     items.push({ separator: true }, { id: "retire", label: m.location_retire(), kind: "destructive", opensDialog: true, run: () => setDialog({ kind: "retire", locationId: location.id }) })
     return items
   }
