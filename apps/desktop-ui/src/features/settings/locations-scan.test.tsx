@@ -18,6 +18,7 @@ import { AppRoot } from "@/app/root"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { catalog, location, nativePath, refusal, scan, settingsHost } from "./__fixtures__/settings-host"
+import { SCAN_HISTORY_PAGES, SCAN_PAGE, scanHistoryQuery } from "./queries"
 
 const TEST_MS = 30_000
 const SETTLE = { timeout: 5_000 }
@@ -225,6 +226,72 @@ describe("Settings › Locations scan recovery", () => {
         expect(screen.queryByRole("button", { name: m.location_scope_retry({ path: "2026-10-01" }) })).toBeNull()
         cleanup()
       }
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a cancelled or failed scan never clears a folder: only a scan that finishes reading it does, also after reopening",
+    async () => {
+      const captures = location("loc-cap", "Astro-T7 captures", "captures")
+      const b = nativePath("2026-09-19")
+      // Newest first: a Rescan cancelled before it reached B (the root left incomplete, nothing complete), a failed
+      // scan that names B complete, then the scan that could not read B.
+      const canceled = { ...scan("scan-3", "loc-cap", "canceled"), incompleteScopes: [nativePath("")] }
+      const failed = { ...scan("scan-2", "loc-cap", "failed"), completeScopes: [b] }
+      serve({ locations: [captures], scans: [canceled, failed, partial("scan-1", "loc-cap", [b])] })
+      for (let pass = 0; pass < 2; pass++) {
+        const { user } = await open()
+        const row = await rowOf("Astro-T7 captures")
+        await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
+        expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-19" }) }, SETTLE)).toBeTruthy()
+        cleanup()
+      }
+    },
+    TEST_MS,
+  )
+
+  it(
+    "reads at most a fixed number of pages of a long history and keeps only the fold of it",
+    async () => {
+      const total = 100_000
+      const record = (i: number): ScanOperation =>
+        i === total - 1 ? partial("scan-old", "loc-cap", [nativePath("2026-09-19")]) : { ...scan(`scan-${i}`, "loc-cap", "completed"), completeScopes: [nativePath(`f-${i % 50}`)] }
+      let reads = 0
+      mockIPC((command, args) => {
+        if (command !== "library_list_operations") throw new Error(command)
+        reads += 1
+        const { offset, limit } = args as { offset: number; limit: number }
+        return Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, k) => record(offset + k))
+      })
+      const folded = await scanHistoryQuery("loc-cap").queryFn()
+      expect(reads).toBeLessThanOrEqual(SCAN_HISTORY_PAGES)
+      // The fold, not the records: the newest scan, the unread folders, and whether older pages went unread.
+      expect(folded).toEqual({ latest: record(0), unread: [], checked: SCAN_HISTORY_PAGES * SCAN_PAGE, truncated: true })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "says older scan results were not checked when the history is longer than the read, and stays quiet when it is not",
+    async () => {
+      const captures = location("loc-cap", "Astro-T7 captures", "captures")
+      const checked = SCAN_HISTORY_PAGES * SCAN_PAGE
+      const capped = m.location_scan_history_capped({ n: String(checked) })
+      const newer = Array.from({ length: checked }, (_, i) => ({ ...scan(`scan-r${i}`, "loc-cap", "completed"), completeScopes: [nativePath(`2026-10-${i}`)] }))
+      const { sent } = serve({ locations: [captures], scans: [...newer, partial("scan-1", "loc-cap", [nativePath("2026-09-19")])] })
+      const { user } = await open()
+      const row = await rowOf("Astro-T7 captures")
+      await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
+      expect(await screen.findByText(capped, undefined, SETTLE)).toBeTruthy()
+      expect(sent("library_list_operations").filter((a) => a.locationId === "loc-cap").length).toBeLessThanOrEqual(SCAN_HISTORY_PAGES)
+      cleanup()
+      serve({ locations: [captures], scans: [partial("scan-1", "loc-cap", [nativePath("2026-09-19")])] })
+      const again = await open()
+      const reopened = await rowOf("Astro-T7 captures")
+      await again.user.click(within(reopened).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
+      expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-19" }) }, SETTLE)).toBeTruthy()
+      expect(screen.queryByText(capped)).toBeNull()
     },
     TEST_MS,
   )

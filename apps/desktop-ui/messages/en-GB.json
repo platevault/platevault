@@ -2397,7 +2397,8 @@
   "location_unreadable_folders": "Unreadable folders at the last scan",
   "location_scope_retry": "Scan {path} again",
   "location_unread_folders_since": "Folders no scan has read since they failed",
-  "location_unread_folders_hint": "Each stays here until a scan reads it or a folder above it. A whole-location scan (Rescan) replaces this list.",
+  "location_unread_folders_hint": "Each stays here until a scan of it or of a folder above it finishes. A finished whole-location scan (Rescan) replaces this list; a cancelled or failed scan changes nothing.",
+  "location_scan_history_capped": "Older scan results not checked: only the newest {n} scans were read, so a folder that failed earlier may be missing here. A finished Rescan checks every folder.",
   "location_scan_status_running": "Scanning {name}: {found} found, {read} read",
   "location_scan_status_completed": "{name}: scan complete",
   "location_scan_status_partial": [

@@ -2575,7 +2575,8 @@
   "location_unreadable_folders": "Pastas ilegíveis na última varredura",
   "location_scope_retry": "Escanear {path} de novo",
   "location_unread_folders_since": "Pastas que nenhuma varredura leu desde que falharam",
-  "location_unread_folders_hint": "Cada uma fica aqui até que uma varredura a leia ou leia uma pasta acima dela. Uma varredura do local inteiro (Reescanear) substitui esta lista.",
+  "location_unread_folders_hint": "Cada uma fica aqui até que termine uma varredura dela ou de uma pasta acima dela. Um Reescanear do local inteiro concluído substitui esta lista; uma varredura cancelada ou com falha não muda nada.",
+  "location_scan_history_capped": "Resultados de varreduras mais antigas não verificados: só as {n} varreduras mais recentes foram lidas, então uma pasta que falhou antes pode não aparecer aqui. Um Reescanear concluído verifica todas as pastas.",
   "location_scan_status_running": "Escaneando {name}: {found} encontrados, {read} lidos",
   "location_scan_status_completed": "{name}: varredura concluída",
   "location_scan_status_partial": [

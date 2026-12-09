@@ -22,6 +22,12 @@ export const locationsQuery = () => libraryQuery("libraryListLocations")
 export const scansQuery = () => libraryQuery("libraryListOperations", null, 0, ACTIVITY_PAGE)
 /** How many of a location's scans one page of `scanHistoryQuery` reads. */
 export const SCAN_PAGE = 20
+/**
+ * The most pages `scanHistoryQuery` reads for one location, so opening Settings costs a fixed number of reads
+ * however long the history is. Past it the read says older results were not checked.
+ * shortcut: replays history in the UI; replace with the backend's per-scope status (astro_plan-1v86f).
+ */
+export const SCAN_HISTORY_PAGES = 5
 
 /** A path's components as the library splits them (`components` in the catalog): `/` on Unix, `/` and `\` on Windows; empty and `.` parts dropped. */
 export function pathParts(path: NativePathWire): string[] {
@@ -42,28 +48,84 @@ export function isRootPath(path: NativePathWire): boolean {
   return pathParts(path).length === 0
 }
 
-/** True when a settled scan covered the whole location: its own scope, the root, is among the scopes it read or could not read. */
-function isWholeScan(scan: ScanOperation): boolean {
-  return scan.state !== "running" && [...scan.completeScopes, ...scan.incompleteScopes].some(isRootPath)
+/** A scope's identity: its encoding and native components. Display text is never identity (two names can display alike). */
+export function scopeKey(scope: NativePathWire): string {
+  return `${scope.encoding}:${pathParts(scope).join("/")}`
+}
+
+/** True when `done` is `scope` itself, the location's root, or a folder above `scope`, compared by native components. */
+function covers(done: NativePathWire, scope: NativePathWire): boolean {
+  if (isRootPath(done)) return true
+  if (done.encoding !== scope.encoding) return false
+  const [above, below] = [pathParts(done), pathParts(scope)]
+  return above.length <= below.length && above.every((part, index) => part === below[index])
+}
+
+/** True for a scan that finished reading: only its complete scopes were read. A failed or cancelled scan read nothing for sure. */
+function finished(scan: ScanOperation): boolean {
+  return scan.state === "completed" || scan.state === "partial"
+}
+
+/** One location's scan history, folded: its newest scan and the folders no finished scan has read since they failed. */
+export interface ScanHistory {
+  latest: ScanOperation | null
+  /** Unread folders, newest failure first; the root is left out, as Rescan scans it. */
+  unread: NativePathWire[]
+  /** How many scans were read. */
+  checked: number
+  /** True when older scans were left unread, so an older failure may be missing from `unread`. */
+  truncated: boolean
 }
 
 /**
- * One location's scans, newest first, back to and including its newest whole-location scan. A whole scan lists every
- * folder it could not read, so nothing older can still be unread; a folder a scoped scan could not read stays listed
- * however many scans follow it. Read in pages of `SCAN_PAGE` until that scan, or the end of the history.
+ * Folds scans given newest first. A folder is unread when a scan could not read it and no newer finished scan read
+ * it or a folder above it. A finished scan that read the root covers everything older, so the fold is then done.
+ */
+export function scanFold() {
+  let cleared: NativePathWire[] = []
+  const unread = new Map<string, NativePathWire>()
+  let done = false
+  return {
+    get done() {
+      return done
+    },
+    add(scan: ScanOperation) {
+      if (done || scan.state === "running") return
+      for (const scope of scan.incompleteScopes) {
+        const key = scopeKey(scope)
+        if (!unread.has(key) && !cleared.some((c) => covers(c, scope))) unread.set(key, scope)
+      }
+      if (!finished(scan)) return
+      for (const scope of scan.completeScopes) {
+        if (!cleared.some((c) => covers(c, scope))) cleared = [...cleared.filter((c) => !covers(scope, c)), scope]
+      }
+      done = scan.completeScopes.some(isRootPath)
+    },
+    unread: () => [...unread.values()].filter((scope) => !isRootPath(scope)),
+  }
+}
+
+/**
+ * One location's scans, folded newest first (`scanFold`), in pages of `SCAN_PAGE`, until a finished whole-location
+ * scan, the end of the history, or `SCAN_HISTORY_PAGES` pages. Only the fold is kept, never the records.
  */
 export const scanHistoryQuery = (locationId: string) => ({
-  queryKey: [...libraryKey("libraryListOperations", locationId), "to-whole-scan"] as const,
-  queryFn: async (): Promise<ScanOperation[]> => {
-    const history: ScanOperation[] = []
-    for (let offset = 0; ; offset += SCAN_PAGE) {
-      const page = await data(library.libraryListOperations(locationId, offset, SCAN_PAGE))
+  queryKey: [...libraryKey("libraryListOperations", locationId), "folded"] as const,
+  queryFn: async (): Promise<ScanHistory> => {
+    const fold = scanFold()
+    let latest: ScanOperation | null = null
+    let checked = 0
+    for (let pageIndex = 0; pageIndex < SCAN_HISTORY_PAGES; pageIndex++) {
+      const page = await data(library.libraryListOperations(locationId, pageIndex * SCAN_PAGE, SCAN_PAGE))
+      latest ??= page[0] ?? null
       for (const scan of page) {
-        history.push(scan)
-        if (isWholeScan(scan)) return history
+        fold.add(scan)
+        checked += 1
+        if (fold.done) return { latest, unread: fold.unread(), checked, truncated: false }
       }
-      if (page.length < SCAN_PAGE) return history
+      if (page.length < SCAN_PAGE) return { latest, unread: fold.unread(), checked, truncated: false }
     }
+    return { latest, unread: fold.unread(), checked, truncated: true }
   },
 })
 export const rigsQuery = () => libraryQuery("libraryListRigFilters")

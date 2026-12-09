@@ -58,7 +58,7 @@ import { LocationFreeSpace } from "@/components/domain/location-space"
 import { formatBytes, formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { useMakeDefault } from "./archive-default"
-import { invalidateSettingsReads, isConflict, isRootPath, locationsQuery, pathParts, scanHistoryQuery, settingsWrite } from "./queries"
+import { invalidateSettingsReads, isConflict, locationsQuery, type ScanHistory, scanFold, scanHistoryQuery, scopeKey, settingsWrite } from "./queries"
 
 export const ROLES: readonly LocationRole[] = ["captures", "calibration", "results"]
 
@@ -66,8 +66,8 @@ export const ROLES: readonly LocationRole[] = ["captures", "calibration", "resul
 export interface LocationRow {
   state: LocationState
   scan: ScanOperation | null
-  /** The location's scans, newest first, back to its newest whole-location scan; `scan` is the first. */
-  history?: ScanOperation[]
+  /** The location's scan history, folded (`scanHistoryQuery`); without it only `scan` is read. */
+  history?: ScanHistory
 }
 
 export function isScanning(row: LocationRow): boolean {
@@ -85,7 +85,7 @@ export function useLocationRows(): { rows: LocationRow[] | null; error: unknown;
   }
   const failed = locations.error ?? scans.find((scan) => scan.isError)?.error ?? null
   if (!locations.data || scans.some((scan) => scan.data === undefined)) return { rows: null, error: failed, retry }
-  return { rows: states.map((state, index) => ({ state, scan: scans[index]?.data?.[0] ?? null, history: scans[index]?.data ?? [] })), error: null, retry }
+  return { rows: states.map((state, index) => ({ state, scan: scans[index]?.data?.latest ?? null, history: scans[index]?.data })), error: null, retry }
 }
 
 /** A location that needs attention: its access failed, or it is not available (the status bar's `?issues=with-issues`). */
@@ -93,35 +93,24 @@ export function hasIssue(row: LocationRow): boolean {
   return row.state.location.lifecycle === "active" && (row.state.failure !== null || row.state.location.availability !== "available")
 }
 
-/** A scope's identity: its encoding and native components. Display text is never identity (two names can display alike). */
-function scopeKey(scope: NativePathWire): string {
-  return `${scope.encoding}:${pathParts(scope).join("/")}`
-}
-
-/** True when `done` is `scope` itself, the location's root, or a folder above `scope`, compared by native components. */
-function covers(done: NativePathWire, scope: NativePathWire): boolean {
-  if (isRootPath(done)) return true
-  if (done.encoding !== scope.encoding) return false
-  const [above, below] = [pathParts(done), pathParts(scope)]
-  return above.length <= below.length && above.every((part, index) => part === below[index])
-}
-
 /**
- * The folders no scan has read since they failed, the root left out: each is scanned again on its own (LIB-FR-06).
- * A scan replaces what it read (its complete scopes) and adds what it could not, so a retry of one folder leaves the
- * other unread folders as they were. A folder stays listed until a scan reads it or a folder above it, or a
- * whole-location scan replaces the list. Read from the scan history, so it holds after reopening.
+ * The folders no finished scan has read since they failed, the root left out: each is scanned again on its own
+ * (LIB-FR-06). A finished scan clears what it read (its complete scopes) and adds what it could not, so a retry of one
+ * folder leaves the other unread folders as they were; a failed or cancelled scan clears nothing. A folder stays
+ * listed until a finished scan reads it or a folder above it, or a finished whole-location scan replaces the list.
+ * Read from the scan history, so it holds after reopening.
  */
 export function unreadScopes(row: LocationRow): NativePathWire[] {
   if (!row.scan || isScanning(row)) return []
-  const settled = [...(row.history?.length ? row.history : [row.scan])].reverse().filter((scan) => scan.state !== "running")
-  let unread: NativePathWire[] = []
-  for (const scan of settled) {
-    const kept = unread.filter((scope) => !scan.completeScopes.some((done) => covers(done, scope)))
-    const added = scan.incompleteScopes.filter((scope, index, all) => all.findIndex((s) => scopeKey(s) === scopeKey(scope)) === index && !kept.some((k) => scopeKey(k) === scopeKey(scope)))
-    unread = [...kept, ...added]
-  }
-  return unread.filter((scope) => !isRootPath(scope))
+  if (row.history) return row.history.unread
+  const fold = scanFold()
+  fold.add(row.scan)
+  return fold.unread()
+}
+
+/** True when the history read stopped before its end, so an older failure may not be listed. */
+function historyCapped(row: LocationRow): boolean {
+  return !isScanning(row) && row.history?.truncated === true
 }
 
 /** How often a running scan's status is read. */
@@ -201,7 +190,7 @@ function ScanWatch({ operationId, name }: { operationId: string; name: string })
 
 /** A row unfolds its recorded access failure, a running scan's progress, and the folders its last scan could not read. */
 export const failureDetail: DataTableExpand<LocationRow> = {
-  isExpandable: (row) => row.state.failure !== null || isScanning(row) || unreadScopes(row).length > 0,
+  isExpandable: (row) => row.state.failure !== null || isScanning(row) || unreadScopes(row).length > 0 || historyCapped(row),
   render: (row) => <FailureDetail row={row} />,
 }
 
@@ -259,6 +248,7 @@ function FailureDetail({ row }: { row: LocationRow }) {
           ]}
         />
       ) : null}
+      {historyCapped(row) ? <p>{m.location_scan_history_capped({ n: formatCount(row.history!.checked) })}</p> : null}
     </div>
   )
 }
