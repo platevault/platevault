@@ -30,6 +30,7 @@ import { Section } from "@/components/app/page"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import { numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { DefaultArchiveSection } from "./archive-default"
 import { AddLocationDialog, failureDetail, hasIssue, locationColumns, useLocationActions, useLocationRows } from "./locations"
 import { Gap, Read, readError } from "./parts"
 import { settingsWrite, workflowQuery } from "./queries"
@@ -85,6 +86,7 @@ export function LocationsPage() {
       ) : (
         <TableSkeleton rows={3} columns={6} label={m.location_list_title()} />
       )}
+      <DefaultArchiveSection />
       <LowSpaceSection />
       <Gap what={m.settings_location_footprint_title()} detail={m.settings_gap_location_footprint()} />
       <AddLocationDialog role={null} open={adding} onOpenChange={setAdding} />

@@ -318,7 +318,9 @@ async fn targets_get_reads_one_saved_row_under_the_list_context() {
 
     for unsaved in [m33.id, Uuid::new_v4()] {
         let missing = library.targets_get(unsaved, &context).await.unwrap_err();
-        assert!(matches!(missing, LibraryError::NotFound(_)), "{missing:?}");
+        let response = missing.response(None, None);
+        assert_eq!(response.code, LibraryErrorCode::NotFound, "{missing:?}");
+        assert_eq!(response.identity, Some(unsaved), "names the missing Target");
     }
 }
 
@@ -635,8 +637,8 @@ async fn result_action_opens_open_project_subject_without_starring() {
     assert_eq!(library.catalog().target_generation().await.unwrap(), generation);
 }
 
-/// PLAN-TGT-AC-04: with SIMBAD unreachable, or no provider at all, the local
-/// matches are listed and the results say SIMBAD was not searched.
+/// PLAN-TGT-AC-04: with SIMBAD unreachable the local matches are listed and
+/// the results say SIMBAD was not searched; with lookup off they say off.
 #[tokio::test]
 async fn simbad_unreachable_results_say_not_searched() {
     let closed = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -654,7 +656,7 @@ async fn simbad_unreachable_results_say_not_searched() {
     let offline = open(&temp.path().join("offline.sqlite")).await;
     let found = offline.targets_search("M31").await.unwrap();
     assert_eq!(found.results[0].target.designation, "M 31");
-    assert!(matches!(found.simbad, SimbadSearch::NotSearched { .. }));
+    assert_eq!(found.simbad, SimbadSearch::Off);
     let blank = offline.targets_search("  ").await.unwrap_err();
     assert!(matches!(blank, LibraryError::InvalidInput(_)), "{blank:?}");
 }

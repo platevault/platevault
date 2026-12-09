@@ -997,7 +997,8 @@ export function DataTable<T>({
         <TableBody>
           <TableRow kind="state">
             <td colSpan={columnCount} className="p-4">
-              <ActionError message={error.message} onRetry={error.onRetry} />
+              {/* ghost/sm: a combination /projects already renders, so the load failure adds no census combo (ocyuc.26). */}
+              <ActionError message={error.message} onRetry={error.onRetry} retryVariant="ghost" />
             </td>
           </TableRow>
         </TableBody>

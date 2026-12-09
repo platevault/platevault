@@ -34,6 +34,16 @@ use crate::{
     TargetsShow, TargetsSort, WindowUnavailableReason, FIT_MIN_COVERAGE,
 };
 
+/// The search source naming the provider that answered an online lookup.
+fn online_source(candidate: &crate::TargetCandidate) -> TargetsSearchSource {
+    match &candidate.provenance {
+        crate::Provenance::Provider { name, .. } if name == crate::targets::SESAME_PROVIDER => {
+            TargetsSearchSource::Sesame
+        }
+        _ => TargetsSearchSource::Simbad,
+    }
+}
+
 /// Local search results listed before the SIMBAD result.
 const SEARCH_LIMIT: usize = 50;
 /// Saved Targets read per catalog page.
@@ -53,7 +63,9 @@ impl Library {
         target_id: Uuid,
         context: &TargetsQuery,
     ) -> Result<TargetDetail, LibraryError> {
-        let record = self.with_facts(self.catalog().target(target_id).await?);
+        let record = self.with_facts(
+            self.catalog().target(target_id).await.map_err(|e| e.concerning(target_id))?,
+        );
         let rigs = self.targets_rigs(context.rigs).await.map_err(|error| match context.rigs {
             RigSelection::Rig { equipment_id } => error.concerning(equipment_id),
             RigSelection::Project { project_id } => error.concerning(project_id),
@@ -233,7 +245,7 @@ impl Library {
         };
         let mut rigs = Vec::with_capacity(ids.len());
         for id in ids {
-            let rig = self.rig(id).await?;
+            let rig = self.rig(id).await.map_err(|error| error.concerning(id))?;
             rigs.push(TargetsRig {
                 equipment_id: rig.equipment.id,
                 name: rig.equipment.name,
@@ -285,23 +297,30 @@ impl Library {
                 }
             })
             .collect();
-        let simbad = match self.resolve_target(text).await {
-            Ok(candidate) => {
-                if !results.iter().any(|result| result.target.id == candidate.id) {
-                    results.push(TargetsSearchResult {
-                        favourite: marks.favourites.contains(&candidate.id),
-                        in_my_targets: marks.contains(candidate.id),
-                        source: TargetsSearchSource::Simbad,
-                        matched_alias: None,
-                        target: candidate,
-                    });
+        // One settings read decides both "off" and the provider asked, so
+        // the reply's `Off` is authoritative for this name.
+        let (settings, _) = self.effective_lookup_settings().await?;
+        let simbad = if settings.online {
+            match self.resolve_target_with(&settings, text).await {
+                Ok(candidate) => {
+                    if !results.iter().any(|result| result.target.id == candidate.id) {
+                        results.push(TargetsSearchResult {
+                            favourite: marks.favourites.contains(&candidate.id),
+                            in_my_targets: marks.contains(candidate.id),
+                            source: online_source(&candidate),
+                            matched_alias: None,
+                            target: candidate,
+                        });
+                    }
+                    SimbadSearch::Searched
                 }
-                SimbadSearch::Searched
+                Err(LibraryError::NotFound(_) | LibraryError::InvalidInput(_)) => {
+                    SimbadSearch::Searched
+                }
+                Err(error) => SimbadSearch::NotSearched { reason: error.to_string() },
             }
-            Err(LibraryError::NotFound(_) | LibraryError::InvalidInput(_)) => {
-                SimbadSearch::Searched
-            }
-            Err(error) => SimbadSearch::NotSearched { reason: error.to_string() },
+        } else {
+            SimbadSearch::Off
         };
         Ok(TargetsSearchResults { results, simbad })
     }
@@ -328,8 +347,13 @@ impl Library {
             Some(record) => (record.candidate, false),
             None => match self.seed_target(result.target.id) {
                 Some(seed) => (seed, true),
-                None if matches!(result.source, TargetsSearchSource::Simbad)
-                    || matches!(result.target.provenance, crate::Provenance::Provider { .. }) =>
+                None if matches!(
+                    result.source,
+                    TargetsSearchSource::Simbad | TargetsSearchSource::Sesame
+                ) || matches!(
+                    result.target.provenance,
+                    crate::Provenance::Provider { .. }
+                ) =>
                 {
                     let candidate = self.resolve_target(&result.target.designation).await?;
                     if candidate.id != result.target.id {

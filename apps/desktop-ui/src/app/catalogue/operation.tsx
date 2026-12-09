@@ -54,7 +54,7 @@ export function OperationCatalogue() {
           </div>
           <Button disabled={!location || running} aria-describedby={location ? undefined : "sample-op-reason"} onClick={start}>
             <Play data-icon="inline-start" aria-hidden="true" />
-            {m.setup_start_indexing()}
+            {m.setup_start_scan()}
           </Button>
           {!location ? (
             <p id="sample-op-reason" className="pb-2 text-xs text-muted-foreground">

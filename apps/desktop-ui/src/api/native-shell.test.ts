@@ -14,7 +14,7 @@ describe("nativeQuitCopy", () => {
   it("names each running import, index and Apply", () => {
     expect(nativeQuitCopy(m, { imports: 2, indexes: 1, applies: ["Cygnus"] })).toEqual({
       title: "Quit with 4 tasks running?",
-      summary: "Running: 2 imports, 1 index and Apply in Cygnus. If you quit, they are interrupted, and the next launch offers Retry.",
+      summary: "Running: 2 imports, 1 scan and Apply in Cygnus. If you quit, they are interrupted, and the next launch offers Retry.",
     })
   })
 
@@ -28,7 +28,7 @@ describe("nativeQuitCopy", () => {
   it("asks without naming the work when the host could not read it", () => {
     expect(nativeQuitCopy(m, null)).toEqual({
       title: "Quit PlateVault?",
-      summary: "PlateVault couldn't read what is running. If you quit, any import, index or Apply is interrupted, and the next launch offers Retry.",
+      summary: "PlateVault couldn't read what is running. If you quit, any import, scan or Apply is interrupted, and the next launch offers Retry.",
     })
   })
 
@@ -36,7 +36,7 @@ describe("nativeQuitCopy", () => {
     setLocale("pt-BR")
     expect(nativeQuitCopy(m, { imports: 1, indexes: 3, applies: [] })).toEqual({
       title: "Sair com 4 tarefas em execução?",
-      summary: "Em execução: 1 importação e 3 indexações. Se você sair, as tarefas são interrompidas, e a próxima abertura oferece Tentar de novo.",
+      summary: "Em execução: 1 importação e 3 escaneamentos. Se você sair, as tarefas são interrompidas, e a próxima abertura oferece Tentar de novo.",
     })
   })
 })

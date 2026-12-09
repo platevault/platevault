@@ -8,6 +8,8 @@
  *   with Reopen…, Move to Trash…). No header buttons: Proceed in the footer
  *   is the page's one primary (F1), and step operations sit in the step's
  *   own toolbar (F8).
+ * - `strip={false}` drops the step strip for a flow of one step, such as
+ *   first-run setup's single page; the footer still carries Proceed.
  * - Optional view tabs (`views`: the Project's "Runs · Wrap up") under the
  *   header; the strip, the region and the footer are the panel of the view.
  * - StepStrip under the header, StepFooter fixed at the bottom of the step
@@ -53,6 +55,8 @@ export interface StepPageProps {
   onSelectStep?: (stepId: string) => void
   /** Names the step strip: "Run steps". Default "Steps". */
   stepsLabel?: string
+  /** Draw the step strip. Default true; false for a flow of one step, which has no step header. */
+  strip?: boolean
   notice?: PageNotice | null
   /** View tabs under the header ("Runs · Wrap up"); the step flow is the view on screen. */
   views?: PageViews
@@ -65,14 +69,14 @@ export interface StepPageProps {
   step: ReactNode
 }
 
-export function StepPage({ path, title, level = 1, status, menu, flow, viewing = flow.current, onSelectStep, stepsLabel, notice, views, fill = false, step }: StepPageProps) {
+export function StepPage({ path, title, level = 1, status, menu, flow, viewing = flow.current, onSelectStep, stepsLabel, strip = true, notice, views, fill = false, step }: StepPageProps) {
   const viewed = flow.steps.find((item) => item.id === viewing)
   const [slot, setSlot] = useState<HTMLElement | null>(null)
   return (
     <div data-template="step" className="flex min-h-0 flex-1 flex-col">
       <PageHeader level={level} path={path} title={title} meta={status} actions={headerActions([], menu)} notice={notice} className={headerBar(level)} />
       <ViewTabs views={views}>
-        <StepStrip flow={flow} viewing={viewing} onSelect={onSelectStep} label={stepsLabel} />
+        {strip ? <StepStrip flow={flow} viewing={viewing} onSelect={onSelectStep} label={stepsLabel} /> : null}
         <section
           aria-label={viewed?.label}
           data-step-region={fill ? "fill" : ""}

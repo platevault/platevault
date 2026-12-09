@@ -34,6 +34,7 @@
   "nav_welcome": "Welcome and setup",
   "nav_design_system": "Design system reference",
   "settings_group_general": "General",
+  "settings_group_keyboard": "Keyboard",
   "settings_group_processing": "Processing",
   "settings_appearance": "Appearance",
   "settings_equipment": "Equipment",
@@ -266,7 +267,7 @@
   "status_readable": "Readable",
   "status_access_denied": "Access denied",
   "status_not_checked": "Not checked",
-  "status_not_indexed": "Not indexed",
+  "status_not_indexed": "Not yet scanned",
   "status_complete_scope": "Complete scope",
   "status_incomplete_scope": "Incomplete scope",
   "status_provisional": "Provisional",
@@ -904,6 +905,10 @@
   "session_copy_path": "Copy path",
   "session_header_source": "Header {keyword}",
   "session_observing_night": "Observing night",
+  "sessions_group": "Group",
+  "sessions_group_none": "No grouping",
+  "sessions_group_night": "By night",
+  "sessions_group_night_count": [{"declarations": ["input count", "input night", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{night} · {count} session", "countPlural=*": "{night} · {count} sessions"}}],
   "session_started": "Started",
   "session_ended": "Ended",
   "session_frame_type": "Frame type",
@@ -1282,6 +1287,7 @@
   "project_open_target": "Open Target",
   "project_remove": "Remove",
   "project_subjects": "Subjects",
+  "project_subjects_rigs_title": "Subjects and rigs",
   "project_subjects_count": [
     {
       "declarations": [
@@ -1573,6 +1579,8 @@
   ],
   "targets_add_to_plan": "Add to Plan",
   "targets_remove_from_plan": "Remove from Plan",
+  "target_no_open_project": "No open Project",
+  "target_no_available_session": "No session is available: every copy is offline",
   "target_open_project": "Open Project",
   "plan_list": "Plan list",
   "plan_targets_count": [
@@ -1705,15 +1713,15 @@
   "targets_clear_preset": "Clear preset",
   "targets_empty": "No targets yet",
   "targets_clear_project": "Clear Project",
-  "targets_search_label": "Search targets, catalogues and SIMBAD",
-  "targets_search_placeholder": "Targets, catalogues, SIMBAD",
+  "targets_search_label": "Search targets, catalogues and online",
+  "targets_search_placeholder": "Targets, catalogues, online",
   "targets_rig": "Rig",
   "targets_moon_limits_for": "Moon limits for {band}",
   "targets_catalogues": "Catalogues",
   "targets_preset_unavailable": "{name} · unavailable",
-  "targets_simbad_searching": "Searching SIMBAD",
-  "targets_simbad_off": "SIMBAD off",
-  "targets_simbad_unreachable": "SIMBAD unreachable",
+  "targets_lookup_searching": "Searching online",
+  "targets_lookup_unreachable": "Online lookup unreachable",
+  "targets_lookup_no_results": "No online results available",
   "targets_caption_search": "Search results for {query}",
   "targets_caption_project": "{name} subjects",
   "targets_filters_band": "Filters ({band})",
@@ -1860,7 +1868,7 @@
   "calibration_key_camera": "Camera",
   "calibration_key_exposure": "Exposure",
   "calibration_key_temp": "Temp",
-  "calibration_origin_indexed": "Indexed",
+  "calibration_origin_indexed": "Scanned",
   "calibration_origin_stacked": "Stacked",
   "calibration_origin_imported": "Imported",
   "calibration_used_by": "Used by",
@@ -1987,6 +1995,9 @@
   "location_retire_pinned_by": "{session} pins calibration here · {projects}",
   "location_retire_project_state": "{name} ({state})",
   "location_retire_pin_no_project": "In no Project",
+  "location_retire_copy": "{path} · {projects}",
+  "location_retire_view_entries": "View entries",
+  "location_retire_view_entries_unchecked": "Not checked. This review doesn't list View entries yet.",
   "location_retire_pinned": [
     {
       "declarations": [
@@ -2005,7 +2016,7 @@
   ],
   "location_remap_same_folder": "{path} is already the folder for {name}.",
   "location_remap_overlaps": "{path} overlaps {name}",
-  "location_remap_no_frames": "{name} holds no indexed frames",
+  "location_remap_no_frames": "{name} holds no scanned frames",
   "location_remap_no_match": "No frame in {name} has the same bytes in {path}",
   "location_remap_unavailable": "Remap not saved. Location or volume unavailable.",
   "location_remap_hash_failed": [
@@ -2167,12 +2178,50 @@
       }
     }
   ],
-  "location_indexing": "Indexing",
+  "location_indexing": "Scanning",
   "location_volume_not_mounted": "{name} not mounted",
   "location_locate_or_remap": "Locate or remap",
   "location_retire": "Retire location",
   "location_choose_folder_again": "Choose folder again",
   "location_remap": "Remap",
+  "location_default_archive": "Default archive",
+  "location_default_archive_help": "Archive steps offer this location first. Changing it moves no files.",
+  "location_default_archive_none": "No default set",
+  "sessions_archive_title_count": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Archive {count} session",
+        "countPlural=*": "Archive {count} sessions"
+      }
+    }
+  ],
+  "sessions_archive_plan_changed": "The archive plan changed since you read it. Check it again, then archive.",
+  "sessions_archive_plan_drifted_title": "Plan changed",
+  "sessions_archive_plan_drifted": "A session changed between the two reads of this plan. Refresh to read the whole selection again.",
+  "sessions_archive_refresh": "Refresh plan",
+  "sessions_archive_low_space": "The destination has less free space than the archive needs.",
+  "sessions_archive_some_stayed": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} file stayed where it was",
+        "countPlural=*": "{count} files stayed where they were"
+      }
+    }
+  ],
   "location_remap_root_overlaps": "{path} overlaps another registered location",
   "location_remap_root_unverified": "PlateVault can't verify the volume of {path}",
   "location_remap_no_proof": [
@@ -2218,8 +2267,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{frames} changed since it was last indexed",
-        "countPlural=*": "{frames} changed since they were last indexed"
+        "countPlural=one": "{frames} changed since it was last scanned",
+        "countPlural=*": "{frames} changed since they were last scanned"
       }
     }
   ],
@@ -2325,8 +2374,8 @@
   "location_availability": "Availability",
   "location_access": "Access",
   "location_scan_scope": "Scan scope",
-  "location_last_indexed": "Last indexed",
-  "location_not_indexed_yet": "Not indexed yet",
+  "location_last_indexed": "Last scanned",
+  "location_not_indexed_yet": "Not scanned yet",
   "location_sessions_count": [
     {
       "declarations": [
@@ -2382,7 +2431,7 @@
   ],
   "location_no_file_changes": "No file changes",
   "settings_details": "Details",
-  "location_index_now": "Index now",
+  "location_index_now": "Scan now",
   "settings_make_default": "Make default",
   "settings_edit": "Edit",
   "settings_remove": "Remove",
@@ -2419,12 +2468,14 @@
   "site_previous": "previous site",
   "settings_lookup_simbad_only": "SIMBAD only",
   "settings_lookup_resolved": "Resolved by {provider}",
-  "settings_lookup_not_found": "Couldn't find an object named {query} via {provider}.",
-  "settings_lookup_failed": "{provider} didn't respond. Nothing changed.",
+  "settings_lookup_not_found": "Couldn't find an object named {query} online.",
+  "settings_lookup_failed": "The online lookup didn't answer. Nothing changed.",
+  "settings_lookup_ambiguous": "No single object is named {query}. Try a more specific name.",
+  "settings_lookup_invalid_name": "{query} has no letters or digits to look up. Enter a Target name, for example NGC 7000.",
   "settings_lookup_off": "Online lookup is off · nothing sent",
   "settings_lookup_query_empty": "Enter a Target name or alias to look up, for example NGC 7000.",
   "settings_lookup_online": "Look up Targets online",
-  "settings_lookup_online_help": "Sends Target names to the provider. Indexing continues when a lookup fails.",
+  "settings_lookup_online_help": "Sends Target names to the provider. Scanning continues when a lookup fails.",
   "settings_lookup_provider": "Provider",
   "settings_lookup_test": "Test",
   "settings_lookup_query": "Name to look up",
@@ -2435,47 +2486,17 @@
   "settings_lookup_object_type": "Object type",
   "settings_lookup_aliases": "Aliases",
   "settings_lookup_off_title": "Online lookup off",
-  "setup_step_welcome": "Welcome",
-  "setup_step_index": "Index",
-  "setup_progress": "Setup progress",
   "setup_language_title": "Choose your language",
   "setup_welcome_title": "Welcome to PlateVault",
-  "setup_does_title": "What PlateVault does",
-  "setup_does_index": "Indexes FITS and XISF folders in place",
-  "setup_does_sessions": "Groups frames into sessions by filter, exposure and camera",
-  "setup_does_coverage": "Shows Target coverage and optional Project goals",
-  "setup_does_views": "Prepares reviewed Views for your processing app",
-  "setup_never_title": "What it never does",
-  "setup_never_move": "Moves, renames or deletes files without a reviewed operation",
-  "setup_never_headers": "Changes the headers of your source files",
-  "setup_never_process": "Calibrates, stacks or stretches images",
-  "setup_never_account": "Needs an account or a network connection",
-  "setup_locations_registered": [
-    {
-      "declarations": [
-        "input count",
-        "input n",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "{n} location registered",
-        "countPlural=*": "{n} locations registered"
-      }
-    }
-  ],
   "setup_set_up_locations": "Configure locations",
   "setup_later": "Configure later",
-  "setup_locations_title": "Choose locations",
+  "setup_set_up_later": "Set up later",
   "setup_required": "Required",
   "setup_add_another": "Add another location",
   "setup_captures_needed": "Add a light-frame folder",
   "setup_deferred": "Not set · later",
-  "setup_continue_reason": "Add a capture location",
-  "setup_continue_short": "Continue",
-  "setup_footer_running": "Indexing",
+  "setup_continue_reason_captures": "Add a capture location to start the scan. Captures is the only required role.",
+  "setup_footer_running": "Scanning",
   "setup_footer_interrupted": "Interrupted",
   "setup_footer_canceled": "Cancelled",
   "setup_footer_unindexed": [
@@ -2489,16 +2510,17 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{n} location not indexed",
-        "countPlural=*": "{n} locations not indexed"
+        "countPlural=one": "{n} location not scanned",
+        "countPlural=*": "{n} locations not scanned"
       }
     }
   ],
-  "setup_footer_finished": "Indexing finished",
-  "setup_indexing_title": "Index your captures",
+  "setup_footer_finished": "Scan finished",
   "setup_no_locations": "Add a location first",
   "setup_latest_run": "Latest run: {title}",
   "setup_scan": "Setup scan",
+  "setup_scan_title": "Scan",
+  "setup_start_scan": "Start scan",
   "setup_stat_discovered": "Files discovered",
   "setup_stat_read": "Metadata read",
   "setup_stat_unsupported": "Unsupported",
@@ -2508,24 +2530,6 @@
   "setup_stat_complete_value": "{done} of {total}",
   "setup_library_so_far": "Library so far: {sessions} · {frames}",
   "setup_library_covers": " · covers {names}",
-  "setup_locations_to_index": [
-    {
-      "declarations": [
-        "input count",
-        "input n",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "{n} location to index",
-        "countPlural=*": "{n} locations to index"
-      }
-    }
-  ],
-  "setup_index_all_hint": "All locations · calibration included",
-  "setup_registered_locations": "Registered locations",
   "setup_index_new": [
     {
       "declarations": [
@@ -2537,14 +2541,12 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "Index {n} location",
-        "countPlural=*": "Index {n} locations"
+        "countPlural=one": "Scan {n} location",
+        "countPlural=*": "Scan {n} locations"
       }
     }
   ],
   "setup_open_library": "Open library",
-  "setup_index_later": "Index later",
-  "setup_start_indexing": "Start indexing",
   "site_time_zone_placeholder": "Europe/Amsterdam",
   "apps_badge_verified": "Verified profile",
   "apps_badge_found": "Found",
@@ -3037,7 +3039,7 @@
   "importdlg_blocked_no_export": "No export on a mounted volume to review.",
   "importdlg_blocked_choose": "Choose an export file to review its mapping.",
   "importdlg_blocked_unsupported": "PlateVault cannot import this file.",
-  "importdlg_blocked_no_match": "No row matches an indexed frame.",
+  "importdlg_blocked_no_match": "No row matches an scanned frame.",
   "importdlg_title": "Import measurements",
   "importdlg_export_file": "Export file",
   "importdlg_summary": [
@@ -3074,8 +3076,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{count} row matched to indexed frames ({byPath} by path, {byName} by unique file name)",
-        "countPlural=*": "{count} rows matched to indexed frames ({byPath} by path, {byName} by unique file name)"
+        "countPlural=one": "{count} row matched to scanned frames ({byPath} by path, {byName} by unique file name)",
+        "countPlural=*": "{count} rows matched to scanned frames ({byPath} by path, {byName} by unique file name)"
       }
     }
   ],
@@ -3134,9 +3136,9 @@
   "importdlg_attach_to": "Attach to",
   "importdlg_row_not_found": "The import row was not found. Reopen Import measurements.",
   "importdlg_row_not_attached_unreadable": "Row not attached. PlateVault cannot read the frame's bytes now, so it cannot identify the content the values describe.",
-  "importdlg_row_not_attached_measured": "Row not attached: the frame's content differs from the digest PlateVault recorded when it measured the frame. Re-index its folder and review frames again before attaching it.",
-  "importdlg_row_not_attached_indexed": "Row not attached: the frame's content differs from the digest PlateVault recorded when it indexed the frame. Re-index its folder and review frames again before attaching it.",
-  "importdlg_note_file": "Frame identity: matched to an indexed copy by path, then by file name",
+  "importdlg_row_not_attached_measured": "Row not attached: the frame's content differs from the digest PlateVault recorded when it measured the frame. Re-scan its folder and review frames again before attaching it.",
+  "importdlg_row_not_attached_indexed": "Row not attached: the frame's content differs from the digest PlateVault recorded when it scanned the frame. Re-scan its folder and review frames again before attaching it.",
+  "importdlg_note_file": "Frame identity: matched to an scanned copy by path, then by file name",
   "importdlg_note_approved": "Rejection decisions stay yours",
   "importdlg_note_fwhm": "Shown next to built-in FWHM",
   "importdlg_note_eccentricity": "Shown next to built-in eccentricity",
@@ -3344,8 +3346,8 @@
     }
   ],
   "op_canceled_summary": "Cancelled after {done} of {total} items.",
-  "op_index_canceled_item": "Cancelled after {files}. Index again to complete.",
-  "op_index_not_started": "Cancellation prevented indexing from starting.",
+  "op_index_canceled_item": "Cancelled after {files}. Scan again to complete.",
+  "op_index_not_started": "Cancellation prevented scanning from starting.",
   "op_interrupted_summary": "Interrupted when PlateVault restarted. Retry continues from the recorded progress.",
   "op_index_offline": "Offline. PlateVault retains last-observed metadata and decisions.",
   "op_index_files_to_read": [
@@ -3376,8 +3378,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "Indexing incomplete: {count} folder unreadable. PlateVault indexed every readable folder.",
-        "countPlural=*": "Indexing incomplete: {count} folders unreadable. PlateVault indexed every readable folder."
+        "countPlural=one": "Scanning incomplete: {count} folder unreadable. PlateVault scanned every readable folder.",
+        "countPlural=*": "Scanning incomplete: {count} folders unreadable. PlateVault scanned every readable folder."
       }
     }
   ],
@@ -3444,8 +3446,8 @@
       }
     }
   ],
-  "op_index_title_one": "Indexing {name}",
-  "op_index_title_many": "Indexing {count} locations",
+  "op_index_title_one": "Scanning {name}",
+  "op_index_title_many": "Scanning {count} locations",
   "op_settled_succeeded": "finished",
   "op_settled_partial": "partial",
   "op_settled_failed": "failed",
@@ -3842,7 +3844,7 @@
   "store_saved_updated": "Updated {name}",
   "store_label_folder_change": "Folder change for {name}",
   "store_saved_now_points_to": "{name} now points to {path}",
-  "store_location_repoint_detail": "No indexed frame referenced the previous folder.",
+  "store_location_repoint_detail": "No scanned frame referenced the previous folder.",
   "store_label_removal_of": "Removal of {name}",
   "store_saved_removed": "Removed {name}",
   "store_location_removed_detail": "Registration only. {path} and its files are unchanged.",
@@ -4814,7 +4816,7 @@
   "ds_empty_description": "Filters change the list, not the selection. Clear them to see every session.",
   "ds_deselect": "Deselect",
   "ds_selection_locked": "Preparing the View locks selection.",
-  "ds_op_location": "Location to index (indexing never changes files)",
+  "ds_op_location": "Location to scan (scanning never changes files)",
   "ds_op_choose_location": "Choose a location",
   "ds_op_choose_first": "Choose a location first.",
   "ds_op_no_locations": "This library has no locations. Register a location first.",
@@ -4879,13 +4881,13 @@
   "ds_status_title": "Status vocabulary",
   "ds_status_description": "Every domain state: icon plus label, never colour alone.",
   "ds_feedback_title": "Feedback states",
-  "ds_targets_empty_description": "Targets appear when indexing finds pointing evidence. Index a capture location to begin.",
+  "ds_targets_empty_description": "Targets appear when scanning finds pointing evidence. Scan a capture location to begin.",
   "ds_reconnect": "Reconnect",
   "ds_offline_body": "{night} counts in captured integration with last-observed values. It is not offered as an available input.",
   "ds_scan_incomplete_title": "Scan scope is incomplete",
   "ds_scan_incomplete_body": "Access denied: {path}. The scan cannot determine whether files there exist.",
   "ds_provisional_title": "Totals are provisional",
-  "ds_provisional_body": "Indexing is still running. Totals cover captures from {volume} only.",
+  "ds_provisional_body": "Scanning is still running. Totals cover captures from {volume} only.",
   "ds_target_correction": "Target correction",
   "ds_save_failed": "PlateVault couldn't save the edit. It remains on screen.",
   "ds_save_stale": "This Project changed since you opened it (revision {from} → {to}).",
@@ -4971,7 +4973,7 @@
   "ds_folder_picker_title": "Folder picker",
   "ds_folder_picker_description": "Chooses a folder, a file or an application on a sample disk. Choosing never writes anything.",
   "ds_operation_title": "Operation",
-  "ds_operation_description": "Running with progress, per-item outcomes and one settled status, on a sample indexing run.",
+  "ds_operation_description": "Running with progress, per-item outcomes and one settled status, on a sample scan.",
   "picker_today": "Current date",
   "picker_week_previous": "Move calendar back one week",
   "picker_week_next": "Next week",
@@ -4997,7 +4999,7 @@
   "domain_suitable_filters": "Suitable filters",
   "domain_calibration_source_missing": "The library has no source file",
   "domain_calibration_source_raw": "{name} (raw)",
-  "domain_calibration_version_drifted": "The file differs from its indexed version",
+  "domain_calibration_version_drifted": "The file differs from its scanned version",
   "domain_calibration_version_drifted_adoption": "The file differs from the version in the library",
   "domain_calibration_version_unverified": "PlateVault cannot verify {path}: it cannot read the file now",
   "domain_join_choose_bias": "Choose its bias first",
@@ -5039,7 +5041,7 @@
   "catalogue_pickers_night_desc": "‹ › changes the selected night. weekStep changes it by a week. The date opens a calendar. Keyboard navigation: Arrow keys move by day or week; Page Up and Page Down move by month. The current-date button stays in place. PlateVault disables it for tonight. Every night has a value; empty, loading and error states do not apply.",
   "catalogue_pickers_site_desc": "Saved sites mark the default. Manage sites… opens site management. Without a saved site, one Add site button appears. If the selected site is not saved, the control reads Choose a site. The local list has no loading state.",
   "catalogue_pickers_location_desc": "The fields store the location, and the marker follows them. Click the map or drag the marker to update the fields. When typing pauses for 1 s, location search sends at most 1 request per second and shows Searching. Use my location fills the fields on success. On failure, the control gives a reason. If the device is offline or map tiles or search fail, Map unavailable replaces the map and search.",
-  "catalogue_pickers_target_desc": "Results by source: My targets, catalogues, SIMBAD. Choosing one runs its primary action and clears the input. The SIMBAD state and a missing match read under the field.",
+  "catalogue_pickers_target_desc": "Results by source: My targets, catalogues, then the online provider that answered. Choosing one runs its primary action and clears the input. The online lookup state and a missing match read under the field.",
   "catalogue_pickers_display_desc": "The named menu contains radio groups, check groups and a column choice. Check groups leave the menu open. The required column stays checked. With no groups, nothing renders.",
   "catalogue_domain_title": "Domain visuals",
   "catalogue_domain_plate_desc": "The host controls the view, so both plates share zoom and centre. The wheel zooms at the pointer. Click Fit to zoom to 1:1 at that point. Use + or - on the keyboard to change zoom. When zoomed, drag or use the arrow keys to pan. The Display menu sets zoom, stretch and the star overlay.",
@@ -5285,7 +5287,7 @@
   "catalogue_templates_restart": "Restart flow",
   "catalogue_templates_step_shift": "Layout shift on the last step change: {px} px",
   "catalogue_templates_settings_desc": "A Settings area: its title, setting rows, and a list section with one Add in its heading.",
-  "catalogue_templates_indexing": "Indexing",
+  "catalogue_templates_indexing": "Scanning",
   "catalogue_templates_rescan_on_open": "Rescan on app open",
   "catalogue_feedback_save_state_desc": "A settings section shows its save state beside the heading. A committed write shows Saved. A failed write shows Not saved with Retry, which repeats the write. Another change shows Changed elsewhere. Before the first save, no state appears.",
   "catalogue_feedback_save_succeeds": "write succeeds",
@@ -5336,7 +5338,7 @@
   "location_retire_title": "Retire {name}?",
   "location_col_name": "Name",
   "location_col_state": "State",
-  "location_col_indexed": "Indexed",
+  "location_col_indexed": "Scanned",
   "location_col_frames": "Frames",
   "location_col_size": "Size",
   "location_col_used": "Used",
@@ -6264,17 +6266,17 @@
   "catalogue_goal_fields_values": "goals and From template",
   "catalogue_goal_fields_channels": "limited to the rig set's channels",
   "catalogue_goal_fields_empty": "no goals (empty)",
-  "catalogue_primitives_alert_action": "Stop indexing",
-  "catalogue_primitives_alert_body": "Indexed sessions stay listed. The next scan continues with the rest of the drive.",
-  "catalogue_primitives_alert_box_body": "Indexing reads files. Move or delete files in Wrap up.",
+  "catalogue_primitives_alert_action": "Stop scanning",
+  "catalogue_primitives_alert_body": "Scanned sessions stay listed. The next scan continues with the rest of the drive.",
+  "catalogue_primitives_alert_box_body": "Scanning reads files. Move or delete files in Wrap up.",
   "catalogue_primitives_alert_box_desc": "The box behind Notice and PageNotice: an icon, a title and one line.",
   "catalogue_primitives_alert_box_offline": "Astro-T7 is offline. Its 12 sessions remain listed.",
-  "catalogue_primitives_alert_box_title": "Indexing only reads files",
+  "catalogue_primitives_alert_box_title": "Scanning only reads files",
   "catalogue_primitives_alert_desc": "ConfirmDialog is a modal for decisions. It takes focus and stays open after an outside click. The footer puts Cancel first and the action last.",
-  "catalogue_primitives_alert_ellipsis": "Stop indexing…",
-  "catalogue_primitives_alert_title": "Stop indexing Astro-T7?",
+  "catalogue_primitives_alert_ellipsis": "Stop scanning…",
+  "catalogue_primitives_alert_title": "Stop scanning Astro-T7?",
   "catalogue_primitives_announce_action": "Announce",
-  "catalogue_primitives_announced": "Indexing finished: 12 sessions found.",
+  "catalogue_primitives_announced": "Scan finished: 12 sessions found.",
   "catalogue_primitives_announcer_caption": "announce() through the shell's region",
   "catalogue_primitives_announcer_desc": "The shell mounts one polite live region. announce() sends status updates through it, even while a dialog is open.",
   "catalogue_primitives_badge_desc": "Pill and StatusBadge use this base component.",
@@ -6356,7 +6358,7 @@
   "catalogue_primitives_popover_desc": "A non-modal panel anchored to its trigger, for a short setting or a picker. Escape and an outside click close it and return focus to the trigger.",
   "catalogue_primitives_progress_desc": "The bar shows a label and value, or runs indeterminately without one. MiniProgress and operation lines use it.",
   "catalogue_primitives_progress_known": "known (42%)",
-  "catalogue_primitives_progress_label": "Indexing the Astro-T7 drive",
+  "catalogue_primitives_progress_label": "Scanning the Astro-T7 drive",
   "catalogue_primitives_progress_unknown": "indeterminate",
   "catalogue_primitives_radio_desc": "One choice from a few options that all stay visible.",
   "catalogue_primitives_sample_name": "M 31 LRGB",
@@ -6513,6 +6515,7 @@
   "calibration_version_n_of": "{n} of {count}",
   "calibration_choice_pinned_auto": "Pinned automatically",
   "calibration_choice_none_camera": "{choice}, the camera's default",
+  "calibration_apart_unknown": "Date unknown",
   "calibration_same_night": "Same night",
   "calibration_nights_apart": [
     {
@@ -6669,7 +6672,7 @@
   ],
   "catalogue_previews_master_version_desc": "A master version's name links to its master in the Calibration library. Hover or focus to preview its settings, version, night, frames, origin, age and Projects using it.",
   "catalogue_previews_master_newer": "newer of two versions, stacked, used by 2 Projects",
-  "catalogue_previews_master_older": "older of two versions, indexed",
+  "catalogue_previews_master_older": "older of two versions, scanned",
   "catalogue_previews_master_old_only": "one version, past the age limit, unused",
   "catalogue_domain_mosaic_map_desc": "Read-only map of each panel group's median pointing and rotation, north up and east left. A dot marks each session. Amber means it is outside its panel. The list names all panels.",
   "catalogue_domain_mosaic_live": "IC 5070 mosaic from the library",
@@ -6775,6 +6778,7 @@
   "calibration_open_output": "Open {project} Output",
   "calibration_newest_version": "Newest version",
   "calibrate_check_title": "Calibration check",
+  "calibrate_diagram_title": "What each light set gets",
   "calibrate_problems_of": "Sessions to fix in {name}",
   "calibrate_problems_title": "Sessions to fix before Apply",
   "output_choose_file_first": "Choose a file in Processing first",
@@ -6919,7 +6923,13 @@
   ],
   "view_open_launch_fails": "{name} didn't start. Check Settings › Applications.",
   "view_open_no_application": "Choose an application first",
+  "view_evidence_input": "Input evidence",
+  "view_evidence_layout": "Layout evidence",
+  "view_evidence_configuration": "Configuration evidence",
+  "view_input_writes": "Input writes",
+  "view_open_entries_changed_unnamed": "Some View entries differ from their Apply snapshot: apply again",
   "view_open_not_located": "{name} isn't located: locate it in Settings › Applications",
+  "view_open_not_confirmed": "The View couldn't be confirmed for {name}. Try again once any Apply has finished, or apply again.",
   "view_opened_in": "Opened {path} in {name}",
   "view_phase_building": "Building View (building)/ from the originals",
   "view_phase_swapping": "Swapping the new View in",
@@ -7102,7 +7112,7 @@
       }
     }
   ],
-  "menu_quit_confirm_unknown": "PlateVault couldn't read what is running. If you quit, any import, index or Apply is interrupted, and the next launch offers Retry.",
+  "menu_quit_confirm_unknown": "PlateVault couldn't read what is running. If you quit, any import, scan or Apply is interrupted, and the next launch offers Retry.",
   "menu_quit_work_imports": [
     {
       "declarations": [
@@ -7130,8 +7140,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{n} index",
-        "countPlural=*": "{n} indexes"
+        "countPlural=one": "{n} scan",
+        "countPlural=*": "{n} scans"
       }
     }
   ],
@@ -7145,7 +7155,7 @@
   "status_bar_issues_failed": "Couldn't read issues",
   "status_bar_locations_failed": "Couldn't read locations",
   "shell_not_found_search_action": "Search",
-  "status_bar_scan_finished": "Indexing {name} finished",
+  "status_bar_scan_finished": "Scanning {name} finished",
   "status_bar_scans_failed": "Couldn't read running work",
   "review_value_px": "{value} px",
   "review_value_arcsec": "{value}″",
@@ -7637,12 +7647,13 @@
   "output_locked": "A closed Project's Output stays as it was",
   "output_choose_file": "Choose the file to copy",
   "output_source": "File to copy",
+  "calibrate_master_dated": "Master · {date} (revision {revision})",
   "calibrate_master_revision": "Master (revision {revision})",
   "calibrate_declined": "None: declined",
   "calibrate_source": "Source",
   "calibrate_none_placed": "No calibration files in the next View",
   "calibrate_frozen_title": "Calibration used at Close",
-  "newproject_subjects_hint": "Search your Targets, the catalogues or SIMBAD",
+  "newproject_subjects_hint": "Search your Targets, the catalogues or online",
   "output_name_preview": "Output/{name}",
   "project_leave_out_frames": "Leave out frames",
   "project_use_unusable": "Use Unusable frames",
@@ -7665,12 +7676,13 @@
   "targets_count_partial": "{shown} of {total} targets",
   "targets_add_failed": "{name} wasn't added to My targets",
   "targets_preset_failed": "The preset change wasn't saved",
-  "targets_simbad_not_searched": "SIMBAD wasn't searched; results come from My targets, the library and the bundled catalogues",
+  "targets_lookup_not_searched": "The online lookup didn't run; results come from My targets, the library and the bundled catalogues",
   "targets_needs_criteria": "Set planning criteria on Home to see tonight's values for your targets",
   "targets_reason_no_criteria": "No planning criteria",
   "targets_max_alt": "Max alt",
   "tonight_spark_peak": "Max {altitude}° at {time}",
   "targets_source_simbad": "SIMBAD",
+  "targets_source_sesame": "CDS Sesame",
   "targets_not_in_library": "This Target isn't in the library",
   "targets_goal_grades": "Goals tonight",
   "targets_no_window_never_dark": "Never dark enough",
@@ -7727,14 +7739,46 @@
   "settings_retire_files": "Files on disk",
   "settings_symlinks_in": "Symlinks in {name}",
   "settings_symlinks_note": "Symlinks Views need Developer Mode on Windows. Copies always work, so setup never waits for it.",
+  "settings_developer_mode_check": "Check now",
+  "settings_developer_mode_check_note": "Checking writes and removes a test file in {name}.",
   "settings_template_required": "Enter a template",
   "settings_unit_arcmin": "′",
   "settings_unit_percent": "%",
   "settings_use_default": "Use default",
   "settings_value_arcmin": "{value}′",
-  "settings_value_days": [{"declarations": ["input count", "input n", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{n} day", "countPlural=*": "{n} days"}}],
+  "settings_value_days": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} day",
+        "countPlural=*": "{n} days"
+      }
+    }
+  ],
   "settings_value_minutes": "{value} min",
-  "settings_value_nights": [{"declarations": ["input count", "input n", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{n} night", "countPlural=*": "{n} nights"}}],
+  "settings_value_nights": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} night",
+        "countPlural=*": "{n} nights"
+      }
+    }
+  ],
   "settings_value_percent": "{value}%",
   "settings_volume_local": "Internal disk",
   "settings_volume_network": "Network share",
@@ -7756,5 +7800,33 @@
   "wrapup_choose_sessions": "Choose the sessions to archive",
   "wrapup_link_updates": "View references to repoint",
   "wrapup_link_current": "Current target",
-  "wrapup_link_proposed": "Proposed target"
+  "wrapup_link_proposed": "Proposed target",
+  "goal_fwhm_shared": "One limit for every goal: a subject keeps one quality bar.",
+  "newproject_templates_failed": "Goal templates could not be read: {reason}",
+  "project_goals_edit": "Edit goals",
+  "project_goals_scope_panel": "{subject} · {panel}",
+  "project_goals_replace_title": "Apply {template} to {scope}?",
+  "project_goals_replace_summary": "Saved goals the template also sets take its values now, and its other goals are added. Unsaved edits to this list are discarded; other lists keep theirs.",
+  "project_goals_template_keeps": "These saved goals stay as they are: {goals}.",
+  "project_goals_template_failed": "The template could not be applied: {reason}",
+  "project_goals_duplicate": "{channel} has two goals that count the same way. Change or remove one.",
+  "project_goals_keep_hours": "{channel} hours",
+  "project_goals_keep_frames": "{channel} frames",
+  "project_goals_keep_bar": "Quality bar ({criterion})",
+  "location_retire_projects_count": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} Project",
+        "countPlural=*": "{n} Projects"
+      }
+    }
+  ]
 }

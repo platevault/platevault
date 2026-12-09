@@ -15,8 +15,9 @@
  */
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useQuery } from "@tanstack/react-query"
+import { useState } from "react"
 import { Layers } from "lucide-react"
-import type { SessionSummary } from "@/api/ipc"
+import type { ArchiveProgress, SessionSummary } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Column, Facet } from "@/components/app/contracts"
@@ -27,6 +28,7 @@ import { ListPage } from "@/components/templates/list-page"
 import { formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
+import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { filterCountsQuery, issuesQuery, SESSION_PAGE, type SessionFilter, sessionsQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 
@@ -68,7 +70,7 @@ function emptyTitle(m: Messages, filter: FilterParam): string {
   }
 }
 
-type Search = { filter?: string; issues?: string; q?: string }
+type Search = { filter?: string; issues?: string; q?: string; group?: string }
 
 export function SessionsPage() {
   const m = useMessages()
@@ -78,6 +80,12 @@ export function SessionsPage() {
   const filter = filterOf(search.filter)
   const withIssues = search.issues === "with-issues"
   const query = search.q ?? ""
+  const [selected, setSelected] = useState<string[]>([])
+  const [archiving, setArchiving] = useState<string[] | null>(null)
+  const [report, setReport] = useState<ArchiveProgress | null>(null)
+  const reportNotice = useArchiveReport(report, () => setReport(null))
+  // `?group=night` shows the same rows under one header per observing night; sessions and counts do not change (J19 S8).
+  const byNight = search.group === "night"
   const sessions = useQuery(sessionsQuery(filter === "all" ? null : FILTERS[filter]))
   const counts = useQuery(filterCountsQuery())
   const issues = useQuery({ ...issuesQuery(), enabled: withIssues })
@@ -123,8 +131,10 @@ export function SessionsPage() {
   const emptyAction = filtered ? null : <ActionButton action={{ id: "import", label: m.import_open(), opensDialog: true, run: () => follow({ to: "/import" }) }} />
   const listed = sessions.data?.length ?? 0
   return (
+    <>
     <ListPage
       title={m.nav_sessions()}
+      notice={reportNotice}
       summary={sessions.data ? (listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed })) : undefined}
       table={{
         label: m.sessions_table_label({ filter: filterLabel(m, filter) }),
@@ -136,8 +146,18 @@ export function SessionsPage() {
         rowActions: (s) => [
           { id: "open", label: m.project_open_session(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }) },
           { id: "review", label: m.session_review_frames(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id }, search: { step: "review" } }) },
+          { id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving([s.session.id]) },
         ],
+        selection: { selected, onChange: setSelected, rowLabel: (s) => sessionLabel(m, s.session) },
+        batchActions: (ids) => [{ id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving(ids) }],
         onRowClick: (s) => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }),
+        groups: byNight
+          ? {
+              key: (s) => night(s) ?? "",
+              label: (key, group) => m.sessions_group_night_count({ night: key ? formatNight(key, true) : "–", count: group.length }),
+              compare: (a, b) => b.localeCompare(a),
+            }
+          : undefined,
         loading: sessions.isPending,
         error: sessions.error ? { message: readError(m, sessions.error), onRetry: () => void sessions.refetch() } : undefined,
         toolbar: {
@@ -152,9 +172,20 @@ export function SessionsPage() {
             },
           },
           matchCount: rows.length,
+          select: {
+            label: m.sessions_group(),
+            value: byNight ? "night" : "none",
+            options: [
+              { value: "none", label: m.sessions_group_none() },
+              { value: "night", label: m.sessions_group_night() },
+            ],
+            onChange: (value) => setParams({ group: value === "night" ? "night" : "" }),
+          },
         },
         empty: <EmptyState icon={Layers} title={emptyText} action={emptyAction} />,
       }}
     />
+    {archiving ? <ArchiveSessionsDialog sessionIds={archiving} open onOpenChange={(open) => !open && setArchiving(null)} onReport={setReport} /> : null}
+    </>
   )
 }

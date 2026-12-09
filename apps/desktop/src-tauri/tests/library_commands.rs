@@ -133,6 +133,8 @@ impl Shell {
                 desktop_shell::commands::project_wrap_up::project_wrap_up_archive_review,
                 desktop_shell::commands::workflow_settings::workflow_settings_get,
                 desktop_shell::commands::workflow_settings::workflow_settings_save,
+                desktop_shell::commands::lookup_provider::lookup_provider_get,
+                desktop_shell::commands::lookup_provider::lookup_provider_save,
                 desktop_shell::commands::setup::library_setup_state,
                 desktop_shell::commands::setup::library_leave_setup,
                 desktop_shell::commands::rigs::library_save_camera,
@@ -896,6 +898,37 @@ fn workflow_settings_family_reads_and_saves_with_revisions() {
     );
     assert_eq!(refused["field"], json!("moonAvoidance.SII.widthDays"), "{refused}");
     assert_eq!(shell.call("workflow_settings_get", &json!({})), saved, "nothing else stored");
+}
+
+/// The Target lookup provider (064 LIB-FR-13): online off with CDS Sesame at
+/// revision 0, a save under its revision, a stale save refused naming the
+/// setting, and an unknown provider refused with nothing stored.
+#[test]
+fn lookup_provider_family_reads_and_saves_with_revisions() {
+    let shell = Shell::new();
+    let id = persistence_library::LOOKUP_PROVIDER_ID;
+    let read = shell.call("lookup_provider_get", &json!({}));
+    assert_eq!(read, json!({"settings": {"online": false, "provider": "sesame"}, "revision": 0}));
+
+    let chosen = json!({"online": true, "provider": "simbad"});
+    let saved =
+        shell.call("lookup_provider_save", &json!({"settings": chosen, "expectedRevision": 0}));
+    assert_eq!(saved, json!({"settings": chosen, "revision": 1}));
+    assert_eq!(shell.call("lookup_provider_get", &json!({})), saved);
+
+    shell.refuses(
+        "lookup_provider_save",
+        &json!({"settings": chosen, "expectedRevision": 0}),
+        LibraryErrorCode::Conflict,
+        id,
+    );
+    assert_eq!(shell.call("lookup_provider_get", &json!({})), saved, "nothing else stored");
+
+    let unknown = json!({"online": true, "provider": "ned"});
+    shell
+        .invoke("lookup_provider_save", &json!({"settings": unknown, "expectedRevision": 1}))
+        .expect_err("an unknown provider is refused");
+    assert_eq!(shell.call("lookup_provider_get", &json!({})), saved, "the refusal stores nothing");
 }
 
 /// First-run setup state (064 LIB-FR-01, LIB-FR-27): a new library reads not

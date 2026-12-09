@@ -25,7 +25,7 @@ import type {
 import { createQueryClient } from "@/api/query"
 import type { SessionReviewProps } from "@/app/shell-contract"
 import { setLocale } from "@/app/preferences"
-import { formatBytes, formatList } from "@/lib/format"
+import { formatBytes, formatList, formatNight } from "@/lib/format"
 import { importRoute } from "@/routes"
 import { LOCALES, m } from "@/lib/i18n"
 import { AddToProjectDialog } from "./add-to-project"
@@ -950,5 +950,290 @@ describe("Home", () => {
     expect(within(status).getByText(m.import_free({ size: formatBytes(900_000_000_000) }))).toBeInTheDocument()
     expect(within(status).getAllByText(m.status_low_space())).toHaveLength(1)
     expect(within(status).getByText(m.status_unknown())).toBeInTheDocument()
+  })
+})
+
+const archivePlace = (id: string, name: string) => ({
+  id,
+  name,
+  path: encode(`/Astro/${name}`),
+  role: "captures",
+  identity: { volume: { filesystem: "apfs", stableId: `vol-${name}`, fileIdsStable: true, case: "insensitive", normalization: "insensitive" }, fileId: null },
+  decisionRevision: 1,
+  availability: "available",
+  freeBytes: 5000,
+  usedBytes: 1000,
+  lowSpace: false,
+  lastObservedAt: null,
+  lifecycle: "active",
+  volumeKind: "local",
+})
+const ARCHIVE_DESTINATIONS = [{ location: archivePlace("loc-1", "Lights"), isDefault: true }, { location: archivePlace("loc-2", "Cold"), isDefault: false }]
+const archiveFile = (assetId: string, name: string, to = "/Archive") => ({ assetId, from: encode(`/Astro/Lights/${name}`), to: encode(`${to}/${name}`), sizeBytes: 100 })
+
+/** Opens Sessions › Archive… from the first row's menu. */
+async function openArchive() {
+  const { user } = renderAt("/sessions")
+  const row = (await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement
+  await user.click(within(row).getAllByRole("button").at(-1) as HTMLElement)
+  await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.wrapup_archive_title()}`) }))
+  return { user, dialog: await screen.findByRole("dialog") }
+}
+
+describe("Sessions › Archive… (STO-FR-06, STO-FR-13, LIB-FR-17)", () => {
+  it("reviews the session for the preselected Default, then archives at the review's digest to the destination picked", async () => {
+    const summary = librarySession().detail.summary
+    const place = archivePlace
+    const file = { assetId: "a1", from: encode("/Astro/Lights/a.fits"), to: encode("/Archive/a.fits"), sizeBytes: 100 }
+    const reviews: unknown[] = []
+    const archived: unknown[] = []
+    eventHost((command, args) => {
+      if (command === "library_list_sessions") return [summary]
+      if (command === "archive_destinations") return [{ location: place("loc-1", "Lights"), isDefault: true }, { location: place("loc-2", "Cold"), isDefault: false }]
+      if (command === "sessions_archive_review") {
+        reviews.push(args)
+        const destination = (args as { destination: string }).destination
+        return { projectId: null, destination, sessions: [{ sessionId: SESSION_ID, files: [file], keptBy: [], hold: null }], links: [], digest: `digest-${destination}` }
+      }
+      if (command === "sessions_archive") {
+        archived.push(args)
+        return { storageOperationId: "op-1", projectId: null, settled: true, moves: [], repointedLinks: [] }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/sessions")
+    const row = (await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement
+    await user.click(within(row).getAllByRole("button").at(-1) as HTMLElement)
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.wrapup_archive_title()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    // The Default is reviewed first, named in the picker.
+    await waitFor(() => expect(reviews).toEqual([{ sessions: [SESSION_ID], destination: "loc-1" }]))
+    const picker = within(dialog).getByRole("combobox", { name: m.wrapup_destination() })
+    expect(picker).toHaveTextContent(m.wrapup_destination_default({ name: "Lights" }))
+    await user.click(picker)
+    await user.click(await screen.findByRole("option", { name: "Cold" }))
+    await waitFor(() => expect(reviews.at(-1)).toEqual({ sessions: [SESSION_ID], destination: "loc-2" }))
+    await user.click(await within(dialog).findByRole("button", { name: m.wrapup_archive_title() }))
+    await waitFor(() => expect(archived).toEqual([{ selection: { destination: "loc-2", sessions: [SESSION_ID], digest: "digest-loc-2" } }]))
+  })
+
+  it("lays out each file's from and to path, the View links it repoints with their Project, and the destination's checks before Archive; Cancel writes nothing", async () => {
+    const summary = librarySession().detail.summary
+    const file = archiveFile("a1", "a.fits")
+    const archived: unknown[] = []
+    eventHost((command) => {
+      if (command === "library_list_sessions") return [summary]
+      if (command === "archive_destinations") return ARCHIVE_DESTINATIONS
+      if (command === "sessions_archive_review")
+        return { projectId: null, destination: "loc-1", sessions: [{ sessionId: SESSION_ID, files: [file], keptBy: [], hold: null }], links: [{ projectId: "p-d", project: "Project D", generation: 1, seq: 1, assetId: "a1", link: encode("/Views/D/a.fits") }], digest: "d1" }
+      if (command === "sessions_archive") archived.push(command)
+      return emptyHome(command)
+    })
+    const { user, dialog } = await openArchive()
+    // Source and proposed destination of each file, the repointed link and its Project.
+    expect((await within(dialog).findAllByText("/Astro/Lights/a.fits")).length).toBeGreaterThan(0)
+    expect(within(dialog).getAllByText("/Archive/a.fits").length).toBeGreaterThan(0)
+    expect(within(dialog).getByText("/Views/D/a.fits")).toBeInTheDocument()
+    expect(within(dialog).getByText("Project D")).toBeInTheDocument()
+    // The destination's checks: its path, connection and volume.
+    expect(within(dialog).getByText("/Astro/Lights")).toBeInTheDocument()
+    expect(within(dialog).getByText(m.status_online())).toBeInTheDocument()
+    expect(within(dialog).getByText("apfs · vol-Lights")).toBeInTheDocument()
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: m.wrapup_archive_title() })).toBeEnabled())
+    await user.click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(archived).toEqual([])
+  })
+
+  it("an ok reply with a blocked move names the file that stayed and why, never closing as if every file moved", async () => {
+    const summary = librarySession().detail.summary
+    const file = archiveFile("a1", "a.fits")
+    eventHost((command) => {
+      if (command === "library_list_sessions") return [summary]
+      if (command === "archive_destinations") return ARCHIVE_DESTINATIONS
+      if (command === "sessions_archive_review") return { projectId: null, destination: "loc-1", sessions: [{ sessionId: SESSION_ID, files: [file], keptBy: [], hold: null }], links: [], digest: "d1" }
+      if (command === "sessions_archive")
+        return { storageOperationId: "op-1", projectId: null, settled: true, moves: [{ seq: 1, sessionId: SESSION_ID, file, repointed: false, outcome: "blocked", reason: { code: "destination_occupied", detail: "x" } }], repointedLinks: [] }
+      return emptyHome(command)
+    })
+    const { user, dialog } = await openArchive()
+    const archive = within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
+    await waitFor(() => expect(archive).toBeEnabled())
+    await user.click(archive)
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    const report = (await screen.findByText(m.sessions_archive_some_stayed({ count: 1 }))).closest("[role=status]") as HTMLElement
+    expect(within(report).getByText("/Astro/Lights/a.fits")).toBeInTheDocument()
+    expect(within(report).getByText(m.import_reason_destination_occupied())).toBeInTheDocument()
+  })
+
+  it("a refused digest re-reads the review and waits for the user to confirm the new plan at its new digest", async () => {
+    const summary = librarySession().detail.summary
+    let reads = 0
+    const archived: { selection: { digest: string } }[] = []
+    eventHost((command, args) => {
+      if (command === "library_list_sessions") return [summary]
+      if (command === "archive_destinations") return ARCHIVE_DESTINATIONS
+      if (command === "sessions_archive_review") {
+        reads += 1
+        const to = reads === 1 ? "/Archive" : "/Archive2"
+        return { projectId: null, destination: "loc-1", sessions: [{ sessionId: SESSION_ID, files: [archiveFile("a1", "a.fits", to)], keptBy: [], hold: null }], links: [], digest: `d${reads}` }
+      }
+      if (command === "sessions_archive") {
+        archived.push(args as { selection: { digest: string } })
+        if (archived.length === 1) throw conflict
+        return { storageOperationId: "op-1", projectId: null, settled: true, moves: [], repointedLinks: [] }
+      }
+      return emptyHome(command)
+    })
+    const { user, dialog } = await openArchive()
+    const archive = () => within(dialog).getByRole("button", { name: new RegExp(`^(${m.wrapup_archive_title()}|${m.verb_retry()})$`) })
+    await waitFor(() => expect(archive()).toBeEnabled())
+    await user.click(archive())
+    // Refused: the new plan is read and shown, and nothing is sent again without the user.
+    expect(await within(dialog).findByText(m.sessions_archive_plan_changed())).toBeInTheDocument()
+    expect(await within(dialog).findByText("/Archive2/a.fits")).toBeInTheDocument()
+    await waitFor(() => expect(archive()).toBeEnabled())
+    expect(archived.map((a) => a.selection.digest)).toEqual(["d1"])
+    await user.click(archive())
+    await waitFor(() => expect(archived.map((a) => a.selection.digest)).toEqual(["d1", "d2"]))
+  })
+
+  it("STO-AC-29: archives two selected sessions in one approval, leaving the one an open Project holds, named", async () => {
+    const base = librarySession().detail
+    const ids = ["44444444-4444-4444-4444-444444444444", "55555555-5555-5555-5555-555555555555", "66666666-6666-6666-6666-666666666666"] as const
+    const [S4, S5, S6] = ids
+    const summaries = ids.map((id, i) => ({ ...base.summary, session: { ...base.summary.session, id, key: base.summary.session.key.replace("Ha", ["Ha", "OIII", "SII"][i] ?? "Ha") } }))
+    const reviews: unknown[] = []
+    const archived: unknown[] = []
+    eventHost((command, args) => {
+      if (command === "library_list_sessions") return summaries
+      if (command === "library_session") {
+        const summary = summaries.find((s) => s.session.id === (args as { sessionId: string }).sessionId)
+        return summary ? { ...librarySession(), detail: { ...base, summary } } : null
+      }
+      if (command === "archive_destinations") return ARCHIVE_DESTINATIONS
+      if (command === "sessions_archive_review") {
+        const asked = (args as { sessions: string[] }).sessions
+        reviews.push(asked)
+        const offers = asked.map((id) => (id === S4 ? { sessionId: id, files: [archiveFile("a4", "s4.fits")], keptBy: ["B"], hold: null } : { sessionId: id, files: [archiveFile(id === S5 ? "a5" : "a6", `${id === S5 ? "s5" : "s6"}.fits`)], keptBy: [], hold: null }))
+        return { projectId: null, destination: "loc-1", sessions: offers, links: [], digest: asked.join("+") }
+      }
+      if (command === "sessions_archive") {
+        archived.push(args)
+        return { storageOperationId: "op-1", projectId: null, settled: true, moves: [], repointedLinks: [] }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/sessions")
+    const rows = (await screen.findAllByRole("rowheader")).map((cell) => cell.closest("tr") as HTMLElement)
+    expect(rows).toHaveLength(3)
+    for (const row of rows) await user.click(within(row).getByRole("checkbox"))
+    await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.wrapup_archive_title()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.wrapup_stays_used_by({ names: "B" }))).toBeInTheDocument()
+    await waitFor(() => expect(reviews).toContainEqual([S5, S6]))
+    expect(within(dialog).queryByText("/Archive/s4.fits")).not.toBeInTheDocument()
+    const archive = within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
+    await waitFor(() => expect(archive).toBeEnabled())
+    await user.click(archive)
+    await waitFor(() => expect(archived).toEqual([{ selection: { destination: "loc-1", sessions: [S5, S6], digest: `${S5}+${S6}` } }]))
+  })
+
+  it("a Project that takes a session between the two reads shows Plan changed; Refresh re-reads the selection and confirms the rest at its own digest", async () => {
+    const base = librarySession().detail
+    const ids = ["44444444-4444-4444-4444-444444444444", "55555555-5555-5555-5555-555555555555", "66666666-6666-6666-6666-666666666666"] as const
+    const [S4, S5, S6] = ids
+    const summaries = ids.map((id, i) => ({ ...base.summary, session: { ...base.summary.session, id, key: base.summary.session.key.replace("Ha", ["Ha", "OIII", "SII"][i] ?? "Ha") } }))
+    const reviews: string[][] = []
+    const archived: unknown[] = []
+    // Project C takes S5 once the first read of the selection is done.
+    let s5Taken = false
+    eventHost((command, args) => {
+      if (command === "library_list_sessions") return summaries
+      if (command === "library_session") {
+        const summary = summaries.find((s) => s.session.id === (args as { sessionId: string }).sessionId)
+        return summary ? { ...librarySession(), detail: { ...base, summary } } : null
+      }
+      if (command === "archive_destinations") return ARCHIVE_DESTINATIONS
+      if (command === "sessions_archive_review") {
+        const asked = (args as { sessions: string[] }).sessions
+        reviews.push(asked)
+        const offer = (id: string) => {
+          const n = id === S4 ? "4" : id === S5 ? "5" : "6"
+          const keptBy = id === S4 ? ["B"] : id === S5 && s5Taken ? ["C"] : []
+          return { sessionId: id, files: [archiveFile(`a${n}`, `s${n}.fits`)], keptBy, hold: null }
+        }
+        const reply = { projectId: null, destination: "loc-1", sessions: asked.map(offer), links: [], digest: asked.join("+") }
+        s5Taken = true
+        return reply
+      }
+      if (command === "sessions_archive") {
+        archived.push(args)
+        return { storageOperationId: "op-1", projectId: null, settled: true, moves: [], repointedLinks: [] }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/sessions")
+    const rows = (await screen.findAllByRole("rowheader")).map((cell) => cell.closest("tr") as HTMLElement)
+    for (const row of rows) await user.click(within(row).getByRole("checkbox"))
+    await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.wrapup_archive_title()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    const archive = () => within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
+    // Both reads completed and disagree: Plan changed, S5 named with its new holder, nothing movable, no write.
+    expect(await within(dialog).findByText(m.sessions_archive_plan_drifted_title())).toBeInTheDocument()
+    expect(reviews).toEqual([[S4, S5, S6], [S5, S6]])
+    expect(within(dialog).getByText(m.wrapup_stays_used_by({ names: "C" }))).toBeInTheDocument()
+    expect(within(dialog).queryByText("/Archive/s6.fits")).not.toBeInTheDocument()
+    expect(archive()).toHaveAttribute("aria-disabled", "true")
+    // Refresh reads the whole selection again, then S6 on its own, and lays out S6's paths.
+    await user.click(within(dialog).getByRole("button", { name: m.sessions_archive_refresh() }))
+    expect(await within(dialog).findByText("/Archive/s6.fits")).toBeInTheDocument()
+    expect(reviews.filter((r) => r.length === 3)).toHaveLength(2)
+    expect(reviews.at(-1)).toEqual([S6])
+    expect(within(dialog).queryByText(m.sessions_archive_plan_drifted_title())).not.toBeInTheDocument()
+    expect(within(dialog).getByText(m.wrapup_stays_used_by({ names: "B" }))).toBeInTheDocument()
+    expect(within(dialog).getByText(m.wrapup_stays_used_by({ names: "C" }))).toBeInTheDocument()
+    expect(within(dialog).queryByText("/Archive/s5.fits")).not.toBeInTheDocument()
+    // Still open, still no write until the user confirms the new plan at S6's digest.
+    expect(archived).toEqual([])
+    await waitFor(() => expect(archive()).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(archive())
+    await waitFor(() => expect(archived).toEqual([{ selection: { destination: "loc-1", sessions: [S6], digest: S6 } }]))
+  })
+})
+
+describe("Sessions grouping by night (J19 S8)", () => {
+  const listed = (id: string, night: string, filter: string) => ({
+    session: { id, key: `night=${night}|filter=${filter}|exposure_s=300`, groupingRevision: 1, decisionRevision: 1, assetIds: [], provisional: [], dateBasis: null },
+    locationIds: ["loc-1"],
+    assetCount: 10,
+    captureCount: 10,
+    availability: "available",
+    lastObservedAt: null,
+    provisional: false,
+    successors: [],
+  })
+  const SESSIONS = [listed("s-ha", "2026-09-30", "Ha"), listed("s-oiii", "2026-09-30", "OIII"), listed("s-24", "2026-09-24", "Ha")]
+
+  it("groups the same sessions by night and back, changing only the display", async () => {
+    mockIPC((command) => {
+      if (command === "library_list_sessions") return SESSIONS
+      if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+      return null
+    })
+    const { user, router } = renderAt("/sessions")
+    const table = await screen.findByRole("table")
+    const dataRows = () => within(table).getAllByRole("row").filter((r) => r.querySelector('th[scope="row"]'))
+    await waitFor(() => expect(dataRows()).toHaveLength(3))
+    await user.click(screen.getByRole("button", { name: m.filter_bar_facet_value({ label: m.sessions_group(), value: m.sessions_group_none() }) }))
+    await user.click(await screen.findByRole("menuitemradio", { name: m.sessions_group_night() }))
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ group: "night" }))
+    expect(await within(table).findByText(m.sessions_group_night_count({ night: formatNight("2026-09-30", true), count: 2 }))).toBeInTheDocument()
+    expect(within(table).getByText(m.sessions_group_night_count({ night: formatNight("2026-09-24", true), count: 1 }))).toBeInTheDocument()
+    expect(dataRows()).toHaveLength(3)
+    await user.click(screen.getByRole("button", { name: m.filter_bar_facet_value({ label: m.sessions_group(), value: m.sessions_group_night() }) }))
+    await user.click(await screen.findByRole("menuitemradio", { name: m.sessions_group_none() }))
+    await waitFor(() => expect(within(table).queryByText(m.sessions_group_night_count({ night: formatNight("2026-09-30", true), count: 2 }))).toBeNull())
+    expect(dataRows()).toHaveLength(3)
   })
 })
