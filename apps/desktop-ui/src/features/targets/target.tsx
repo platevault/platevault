@@ -36,6 +36,7 @@ import {
   type NightPlan_Serialize,
   type NoWindowReason,
   type ProjectGaps,
+  type RigSelection,
   type SkyCoordinates,
   type TargetRow_Serialize,
   type TargetsBasis_Serialize,
@@ -59,7 +60,7 @@ import { favouriteAction, notYet, readFailure, Unknown, windowText } from "./par
 import { ExportCalendarDialog, NotificationsPanel, RemindersDialog } from "./planned-tools"
 import { gapsQuery, libraryQueryWhen, PLAN_NIGHTS } from "./queries"
 import { darknessTonight, moonTonight } from "./sky-tonight"
-import { bandGrades, capturedText, imgTimeText, recommendationText, type SearchParams, targetContext } from "./targets-model"
+import { bandGrades, capturedText, imgTimeText, parseRigs, recommendationText, type SearchParams, targetContext } from "./targets-model"
 
 export function TargetPage() {
   const m = useMessages()
@@ -93,7 +94,7 @@ export function TargetPage() {
     )
   }
   if (!detail) return <DetailSkeleton label={m.common_loading()} />
-  return <TargetBody row={detail.row} basis={detail.basis} moon={detail.moon} darkness={detail.darkness} path={path} />
+  return <TargetBody row={detail.row} basis={detail.basis} moon={detail.moon} darkness={detail.darkness} rigs={parseRigs(search)} path={path} />
 }
 
 function TargetBody({
@@ -101,12 +102,15 @@ function TargetBody({
   basis,
   moon,
   darkness,
+  rigs,
   path,
 }: {
   row: TargetRow_Serialize
   basis: TargetsBasis_Serialize | null
   moon: NightMoon_Serialize | null
   darkness: DarknessWindow_Serialize | null
+  /** The page's rig selection: the Plan area windows take its bands' curves, as Img time does (PLAN-FR-02). */
+  rigs: RigSelection
   path: PathItem[]
 }) {
   const m = useMessages()
@@ -115,7 +119,7 @@ function TargetBody({
   const runner = useAction()
   const target = row.target
   const [dialog, setDialog] = useState<"reminders" | "export" | null>(null)
-  const windowQuery = basis ? { targetId: target.id, siteId: basis.site.id, firstNight: basis.night, nights: PLAN_NIGHTS, criteria: basis.criteria } : null
+  const windowQuery = basis ? { targetId: target.id, siteId: basis.site.id, firstNight: basis.night, nights: PLAN_NIGHTS, criteria: basis.criteria, moonCurves: rigs } : null
   const windows = useQuery(libraryQueryWhen("planningComputeWindows", windowQuery ? [windowQuery] : null))
   const gaps = useQuery(gapsQuery(target.id))
   const tonight = useQuery(libraryQueryWhen("planningTonight", basis ? [{ night: basis.night }] : null))

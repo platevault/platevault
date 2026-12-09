@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
-use crate::{CalendarSnapshot, Darkness, LibraryError, MoonCriterion, ObservingWindow};
+use crate::{Band, CalendarSnapshot, Darkness, LibraryError, MoonCriterion, ObservingWindow};
 
 const LINE_OCTETS: usize = 75;
 
@@ -173,12 +173,16 @@ fn description(snapshot: &CalendarSnapshot, window: &ObservingWindow) -> String 
         Darkness::Nautical => "nautical darkness (Sun below -12 degrees)",
         Darkness::Astronomical => "astronomical darkness (Sun below -18 degrees)",
     };
-    let moon = match criteria.moon {
-        MoonCriterion::None => "no Moon limit".to_owned(),
-        MoonCriterion::BelowHorizon => "Moon below the horizon".to_owned(),
-        MoonCriterion::MinSeparation { min_separation_deg } => {
-            format!("Moon at least {min_separation_deg} degrees away while up")
+    let limit = snapshot.moon_limits.iter().find(|limit| limit.night == window.night);
+    let moon = match limit {
+        Some(limit) => {
+            format!(
+                "{} (saved {} band Moon-avoidance curve)",
+                moon_text(limit.moon),
+                band_name(limit.band)
+            )
         }
+        None => moon_text(criteria.moon),
     };
     format!(
         "{} from {} ({:.6}, {:.6}), time zone {}. Local {} to {} ({} minutes). \
@@ -195,6 +199,28 @@ fn description(snapshot: &CalendarSnapshot, window: &ObservingWindow) -> String 
         criteria.min_altitude_deg,
         criteria.min_duration_minutes,
     )
+}
+
+fn moon_text(moon: MoonCriterion) -> String {
+    match moon {
+        MoonCriterion::None => "no Moon limit".to_owned(),
+        MoonCriterion::BelowHorizon => "Moon below the horizon".to_owned(),
+        MoonCriterion::MinSeparation { min_separation_deg } => {
+            format!("Moon at least {min_separation_deg} degrees away while up")
+        }
+    }
+}
+
+fn band_name(band: Band) -> &'static str {
+    match band {
+        Band::L => "L",
+        Band::R => "R",
+        Band::G => "G",
+        Band::B => "B",
+        Band::Ha => "Ha",
+        Band::Sii => "SII",
+        Band::Oiii => "OIII",
+    }
 }
 
 /// RFC 5545 TEXT escaping: backslash, semicolon, comma and newline.
