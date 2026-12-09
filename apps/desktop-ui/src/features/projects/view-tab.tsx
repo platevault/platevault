@@ -38,7 +38,7 @@ import { formatBytes, formatCount, formatDateTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { ApplySheet } from "./apply-sheet"
 import { type ApplyRun, cancelApply, dismissApply, useApplyRun } from "./apply-run"
-import { changeSession, changeSource, changeText, sourceText, stopText } from "./apply-words"
+import { changeSession, changeSource, changeText, pendingGroupName, sourceText, stopText } from "./apply-words"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, previousItemsQuery, projectWrite } from "./queries"
 import { modeText, pathText, reasonText } from "./words"
@@ -56,7 +56,7 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
   const desired = inputs.data?.desired
   const pending = inputs.data?.pending ?? []
   const sessions = useSessionSummaries(pending.flatMap((c) => changeSession(c) ?? []))
-  const groupName = (id: string) => desired?.groups.find((g) => g.id === id)?.name ?? m.project_group_missing()
+  const groupName = pendingGroupName(m, desired?.groups ?? [], pending)
   const profiles = useQuery(libraryQuery("prepareProfiles"))
   const appName = desired?.settings.profileId ? (profiles.data?.find((p) => p.id === desired.settings.profileId)?.name ?? null) : null
   const sheetOpen = search.apply === "open" && !locked
@@ -357,23 +357,24 @@ interface PendingRow {
 
 /**
  * How a pending change is taken back before Apply (J25 S4, D-W109). The
- * Project's own addition and group move offer Discard, written as the
- * inverse edit at the read revision; a move whose group is gone offers none.
- * A calibration change came from the session's calibration, so it offers no
- * Discard, only Remove from Project. A change from the Library offers none:
- * it is resolved in the Library.
- * shortcut: inverse edits for two kinds only; other Project edits get Discard once the library discards any change from its basis.
+ * Project's own addition offers Discard, written as the inverse edit at the
+ * read revision. A calibration change came from the session's calibration
+ * and a rejection from the Library: neither offers Discard, and each offers
+ * Remove session from Project, which drops the membership and leaves the
+ * Library's marks and the calibration as they are. Other Library changes
+ * offer none: they are resolved in the Library.
+ * A group move offers no Discard: `project_move_sessions` stores every move
+ * as the user's placement, so moving back would lose a framing or
+ * "Framing unknown" placement (astro_plan-vph80).
+ * shortcut: inverse edits for the addition only; other Project edits get Discard once the library discards any change from its basis.
  */
 function pendingUndo(m: Messages, client: QueryClient, projectName: string, desired: ProjectDesired_Serialize, change: PendingChange_Serialize): MenuItem[] {
   const { projectId, revision } = desired
   switch (change.change) {
     case "session_added":
       return [{ id: "discard", label: m.project_discard(), icon: Undo2, run: () => projectWrite(client, () => library.projectRemoveSessions(projectId, revision, [change.sessionId])) }]
-    case "session_moved":
-      return desired.groups.some((g) => g.id === change.fromGroup)
-        ? [{ id: "discard", label: m.project_discard(), icon: Undo2, run: () => projectWrite(client, () => library.projectMoveSessions(projectId, revision, [change.sessionId], change.fromGroup)) }]
-        : []
     case "calibration_changed":
+    case "library_rejected":
       return [
         {
           id: "remove-session",

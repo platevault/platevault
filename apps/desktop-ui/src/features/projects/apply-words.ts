@@ -4,7 +4,7 @@
  * Library or calibration links to where it is fixed), each way a build
  * stops, and each pending change with its source.
  */
-import type { ApplyBlocker, ApplyStop, PendingChange_Serialize, ProjectOperationKind } from "@/api/ipc"
+import type { ApplyBlocker, ApplyStop, PendingChange_Serialize, ProjectGroup, ProjectOperationKind } from "@/api/ipc"
 import type { Blocker, StepLink } from "@/components/app/contracts"
 import type { Messages } from "@/lib/i18n"
 import { kindText, modeText, pathText } from "./words"
@@ -134,6 +134,35 @@ export function sourceText(m: Messages, source: ChangeSource): string {
 /** The session a change concerns, when it names one. */
 export function changeSession(change: PendingChange_Serialize): string | null {
   return "sessionId" in change && typeof change.sessionId === "string" ? change.sessionId : null
+}
+
+/**
+ * A group id in words for a change row: the Project's group, else the name
+ * its pending removal carries (a move can empty a framing group, which then
+ * goes), else "a group missing from the Project".
+ */
+export function pendingGroupName(m: Messages, groups: readonly ProjectGroup[], pending: readonly PendingChange_Serialize[]): (id: string) => string {
+  return (id) => groups.find((g) => g.id === id)?.name ?? pending.find((c) => c.change === "group_removed" && c.groupId === id)?.name ?? m.project_group_missing()
+}
+
+/** Changes to the set or the names of the View's group folders. */
+const FOLDER_CHANGES: ReadonlySet<PendingChange_Serialize["change"]> = new Set(["group_added", "group_removed", "group_renamed", "group_panel_changed", "keywords_changed"])
+
+/**
+ * Whether this Apply changes the View's group folders, so the tool's View
+ * must be added again (J25 S5). The installed layout is the Project's groups
+ * without the pending additions and with the pending removals. A one-group
+ * View has no group folder level (`group_folders` in platevault-core), so a
+ * change there alters no folder; a move between groups that stay alters none.
+ * shortcut: a rename whose folder token stays the same still counts; exact once the preview carries the installed folders.
+ */
+export function changesFolderLayout(groupCount: number, pending: readonly PendingChange_Serialize[]): boolean {
+  const added = pending.filter((c) => c.change === "group_added").length
+  const removed = pending.filter((c) => c.change === "group_removed").length
+  const installed = groupCount - added + removed
+  if (installed <= 1 && groupCount <= 1) return false
+  if (installed > 1 !== groupCount > 1) return true
+  return pending.some((c) => FOLDER_CHANGES.has(c.change))
 }
 
 /** One pending change in words; `groupName` words a group id. */

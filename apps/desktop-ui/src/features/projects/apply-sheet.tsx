@@ -13,10 +13,10 @@
  * that the user did not see; the library refuses a stale basis anyway.
  * Starting Apply closes the sheet: the View tab follows the run.
  */
-import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutationState, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import { RefreshCw } from "lucide-react"
 import { useEffect, useState } from "react"
-import type { ApplyPreview_Serialize, ForeignFile_Serialize, LocationState, NativePathWire, PendingChange_Serialize, ProjectInputs_Serialize, SymlinkCapability, ViewPlanEntry } from "@/api/ipc"
+import type { ApplyPreview_Serialize, ForeignFile_Serialize, LocationState, NativePathWire, ProjectInputs_Serialize, SymlinkCapability, ViewPlanEntry } from "@/api/ipc"
 import { library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -36,13 +36,31 @@ import type { ProjectPageProps } from "@/app/shell-contract"
 import { formatBytes, formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { startApply } from "./apply-run"
-import { applyBlocker, changeSession, changeSource, changeText, sourceText } from "./apply-words"
+import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeText, pendingGroupName, sourceText } from "./apply-words"
 import { applyPreviewQuery, inputsQuery, type ProjectHeader, projectWrite } from "./queries"
 import { modeText, pathText } from "./words"
 
 /** The sheet's two reads differ in what Apply would do. */
 function sameBasis(a: ApplyPreview_Serialize, b: ApplyPreview_Serialize): boolean {
   return a.basisDigest === b.basisDigest && a.desiredRevision === b.desiredRevision
+}
+
+/**
+ * The change list read for the reviewed plan (J21 S9, J25 S5). The list comes
+ * from `project_inputs`, a separate read: it counts only once it is of the
+ * revision the plan was built from, so a slow, failed or later read never
+ * stands in for the changes Apply makes.
+ */
+type ChangeReview = { state: "loading" } | { state: "unread"; message: string } | { state: "mismatch" } | { state: "ready"; inputs: ProjectInputs_Serialize }
+
+function changeReview(m: Messages, inputs: UseQueryResult<ProjectInputs_Serialize>, reviewed: ApplyPreview_Serialize | null): ChangeReview {
+  if (inputs.error) {
+    const failure = failureOf(inputs.error)
+    return { state: "unread", message: failure ? failureMessage(m, failure) : "" }
+  }
+  if (!inputs.data || !reviewed) return { state: "loading" }
+  if (inputs.data.desired.revision !== reviewed.desiredRevision) return { state: "mismatch" }
+  return { state: "ready", inputs: inputs.data }
 }
 
 export function ApplySheet({ header, developerMode, onClose }: { header: ProjectHeader; onClose: () => void } & ProjectPageProps) {
@@ -56,19 +74,28 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   if (!reviewed && preview.data && !preview.isFetching) setReviewed(preview.data)
   const shown = reviewed
   const stale = reviewed !== null && preview.data !== undefined && !sameBasis(reviewed, preview.data)
+  const inputs = useQuery(inputsQuery(header.id))
+  const changes = changeReview(m, inputs, reviewed)
   const label = m.project_apply()
   const blockers = useBlockers(header, shown)
+  const blocked = (reason: string) => ({ action: m.actions_blocked({ action: label }), reason, blockers: [] })
   const apply: Action = {
     id: "apply",
     label,
     kind: "primary",
     unavailable: !reviewed
-      ? { action: m.actions_blocked({ action: label }), reason: m.view_tree_loading(), blockers: [] }
+      ? blocked(m.view_tree_loading())
       : stale
-        ? { action: m.actions_blocked({ action: label }), reason: m.view_sheet_stale(), blockers: [] }
-        : blockers.length > 0
-          ? { action: m.actions_blocked({ action: label }), reason: m.refusal_blockers({ count: blockers.length }), blockers }
-          : undefined,
+        ? blocked(m.view_sheet_stale())
+        : changes.state === "loading"
+          ? blocked(m.view_changes_loading())
+          : changes.state === "unread"
+            ? blocked(m.view_changes_unread())
+            : changes.state === "mismatch"
+              ? blocked(m.view_changes_mismatch())
+              : blockers.length > 0
+                ? { action: m.actions_blocked({ action: label }), reason: m.refusal_blockers({ count: blockers.length }), blockers }
+                : undefined,
     run: () => {
       if (!reviewed) return
       startApply(client, {
@@ -78,6 +105,11 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
         ticked: reviewed.foreign.filter((f) => ticked.includes(pathText(f.path))).map((f) => f.path),
       })
     },
+  }
+  const refresh = async () => {
+    const [next] = await Promise.all([preview.refetch(), inputs.refetch()])
+    if (next.data) setReviewed(next.data)
+    setTicked([])
   }
   const error = preview.error ? failureOf(preview.error) : null
   return (
@@ -112,7 +144,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
         />
       ) : null}
       {!shown && !error ? <TableSkeleton rows={4} columns={2} label={m.view_tree_loading()} /> : null}
-      {shown ? <SheetBody header={header} preview={shown} blockers={blockers} ticked={ticked} onTick={setTicked} /> : null}
+      {shown ? <SheetBody header={header} preview={shown} blockers={blockers} ticked={ticked} onTick={setTicked} changes={changes} onRefresh={refresh} /> : null}
     </FormDialog>
   )
 }
@@ -189,12 +221,27 @@ function useBlockers(header: ProjectHeader, preview: ApplyPreview_Serialize | nu
   return (preview?.blockers ?? []).map((b) => applyBlocker(m, b, (id) => labelOf(m, sessions, id), viewLink))
 }
 
-function SheetBody({ header, preview, blockers, ticked, onTick }: { header: ProjectHeader; preview: ApplyPreview_Serialize; blockers: Blocker[]; ticked: string[]; onTick: (ids: string[]) => void }) {
+function SheetBody({
+  header,
+  preview,
+  blockers,
+  ticked,
+  onTick,
+  changes,
+  onRefresh,
+}: {
+  header: ProjectHeader
+  preview: ApplyPreview_Serialize
+  blockers: Blocker[]
+  ticked: string[]
+  onTick: (ids: string[]) => void
+  changes: ChangeReview
+  onRefresh: () => Promise<void>
+}) {
   const m = useMessages()
   const follow = useFollowLink()
-  const inputs = useQuery(inputsQuery(header.id))
-  const changes = inputs.data?.pending ?? []
-  const pending = changes.length
+  const first = preview.appliedGeneration === null
+  const changeCount = first ? m.project_apply_first() : changes.state === "ready" ? formatCount(changes.inputs.pending.length) : "–"
   const blockerColumns: Column<Blocker & { id: string }>[] = [
     { id: "blocker", header: m.apply_sheet_blocker(), cell: (b) => b.label, sortValue: (b) => b.label, rowHeader: true, truncate: true },
     { id: "where", header: m.apply_sheet_where(), cell: (b) => b.where ?? "–", sortValue: (b) => b.where ?? "" },
@@ -222,13 +269,13 @@ function SheetBody({ header, preview, blockers, ticked, onTick }: { header: Proj
         items={[
           { label: m.project_view_mode(), value: modeText(m, preview.mode) },
           { label: m.view_project_folder(), value: preview.projectFolder ? pathText(preview.projectFolder) : m.apply_refused_no_folder(), mono: preview.projectFolder !== null },
-          { label: m.dialog_changes(), value: preview.appliedGeneration === null ? m.project_apply_first() : formatCount(pending) },
+          { label: m.dialog_changes(), value: changeCount },
           { label: m.view_entries(), value: formatCount(preview.entries.length) },
           { label: m.view_footprint(), value: footprintText(m, footprint) },
           ...(preview.leftovers.length > 0 ? [{ label: m.project_previous_title(), value: m.apply_refused_previous({ count: preview.leftovers.length }) }] : []),
         ]}
       />
-      {changes.length > 0 && inputs.data ? <ChangesSection inputs={inputs.data} /> : null}
+      <ChangesSection review={changes} first={first} onRefresh={onRefresh} />
       {preview.changedCopies.length > 0 ? (
         <Section title={m.view_changed_copies()}>
           <BoxTable label={m.view_changed_copies()} rows={[...preview.changedCopies]} columns={[{ id: "file", header: m.dialog_col_file(), cell: pathText, sortValue: pathText, rowHeader: true, truncate: true }]} getRowId={pathText} />
@@ -252,25 +299,61 @@ function SheetBody({ header, preview, blockers, ticked, onTick }: { header: Proj
   )
 }
 
-/** A change that moves, adds, removes or renames `GROUP_` folders: the tool's View must be added again (J25 S5). */
-const LAYOUT_CHANGES: ReadonlySet<PendingChange_Serialize["change"]> = new Set(["session_moved", "session_regrouped", "group_added", "group_removed", "group_renamed", "group_panel_changed", "keywords_changed"])
-
-/** The pending changes this Apply makes, each with its source (J21 S9, J25 S5); the View tab offers their Discard. */
-function ChangesSection({ inputs }: { inputs: ProjectInputs_Serialize }) {
+/**
+ * The changes this Apply makes, each with its source (J21 S9, J25 S5); the
+ * View tab offers their Discard. Before the first Apply nothing is pending
+ * against an installed View, so the list is the reviewed selection: each
+ * session with the lights it includes. Until the list is of the reviewed
+ * plan's revision it says it is loading, unread or of another revision,
+ * never that nothing changes.
+ */
+function ChangesSection({ review, first, onRefresh }: { review: ChangeReview; first: boolean; onRefresh: () => Promise<void> }) {
   const m = useMessages()
-  const sessions = useSessionSummaries(inputs.pending.flatMap((c) => changeSession(c) ?? []))
-  const groupName = (id: string) => inputs.desired.groups.find((g) => g.id === id)?.name ?? m.project_group_missing()
-  const rows = inputs.pending.map((change, i) => ({ id: String(i), change: changeText(m, change, (id) => labelOf(m, sessions, id), groupName), source: sourceText(m, changeSource(change)) }))
-  const columns: Column<(typeof rows)[number]>[] = [
+  const ready = review.state === "ready" ? review.inputs : null
+  const rows = ready ? (first ? selectionRows(m, ready) : ready.pending.map((change) => ({ text: (n: Words, g: Words) => changeText(m, change, n, g), session: changeSession(change), source: sourceText(m, changeSource(change)) }))) : []
+  const sessions = useSessionSummaries(rows.flatMap((r) => r.session ?? []))
+  if (review.state === "loading") return <TableSkeleton rows={2} columns={2} label={m.view_changes_loading()} />
+  if (review.state === "unread")
+    return (
+      <Notice tone="warning" title={m.view_changes_unread()}>
+        <ActionError message={review.message} onRetry={() => void onRefresh()} />
+      </Notice>
+    )
+  if (review.state === "mismatch")
+    return (
+      <Notice tone="warning" title={m.view_changes_mismatch()}>
+        <ActionButton action={{ id: "show-latest-changes", label: m.view_sheet_refresh(), icon: RefreshCw, run: onRefresh }} />
+      </Notice>
+    )
+  if (!ready || rows.length === 0) return null
+  const name = (id: string) => labelOf(m, sessions, id)
+  const groupName = pendingGroupName(m, ready.desired.groups, ready.pending)
+  const shown = rows.map((r, i) => ({ id: String(i), change: r.text(name, groupName), source: r.source }))
+  const columns: Column<(typeof shown)[number]>[] = [
     { id: "change", header: m.dialog_changes(), cell: (r) => r.change, sortValue: (r) => r.change, rowHeader: true, truncate: true },
     { id: "source", header: m.project_change_source(), cell: (r) => r.source, sortValue: (r) => r.source },
   ]
-  const relayout = inputs.pending.some((c) => LAYOUT_CHANGES.has(c.change))
+  const relayout = !first && changesFolderLayout(ready.desired.groups.length, ready.pending)
   return (
     <Section title={m.dialog_changes()} description={relayout ? m.project_apply_readd_view() : undefined}>
-      <BoxTable label={m.dialog_changes()} rows={rows} columns={columns} getRowId={(r) => r.id} rowLabel={(r) => r.change} />
+      <BoxTable label={m.dialog_changes()} rows={shown} columns={columns} getRowId={(r) => r.id} rowLabel={(r) => r.change} />
     </Section>
   )
+}
+
+/** Words an id: a session's or a group's name. */
+type Words = (id: string) => string
+
+/** The first Apply's list: each session of the reviewed selection with the lights it includes, in its group. */
+function selectionRows(m: Messages, inputs: ProjectInputs_Serialize): { text: (sessionName: Words, groupName: Words) => string; session: string; source: string }[] {
+  return inputs.desired.sessions.map((s) => {
+    const lights = inputs.desired.captures.filter((c) => c.sessionId === s.sessionId && c.inclusion.state === "included").length
+    return {
+      text: (sessionName, groupName) => m.project_apply_first_session({ session: sessionName(s.sessionId), frames: m.project_frames_count({ count: lights, n: lights }), group: groupName(s.groupId) }),
+      session: s.sessionId,
+      source: sourceText(m, "project"),
+    }
+  })
 }
 
 function footprintText(m: Messages, footprint: ApplyPreview_Serialize["footprint"]): string {
