@@ -14,7 +14,7 @@ import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import type { LocationState } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
-import { setLocale } from "@/app/preferences"
+import { setLocale, setSingleKeyShortcuts } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
 import { formatBytes, formatCount, formatList } from "@/lib/format"
 import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
@@ -612,6 +612,73 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
+    "names Captures as the only required role while Continue on Locations is unavailable (J19 S1)",
+    async () => {
+      serve()
+      renderAt("/setup/locations")
+      await screen.findByRole("button", { name: m.setup_continue_short() })
+      expect((await screen.findAllByText(m.setup_continue_reason_captures())).length).toBeGreaterThan(0)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "opens Locations from Welcome's Set up locations, and offers Set up later there (J18 S1, J19 S1)",
+    async () => {
+      serve(catalog({ setup: "not_started" }))
+      const { user, history } = renderAt("/setup")
+      expect(await screen.findByRole("button", { name: m.setup_set_up_later() })).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: m.setup_welcome_set_up_locations() }))
+      await waitFor(() => expect(history.location.pathname).toBe("/setup/locations"))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "turns single-key shortcuts off in Appearance, and Restore defaults turns them on again (LIB-AC-45)",
+    async () => {
+      serve()
+      // The preference lives outside the library, so a run in the other locale must not leak into this one.
+      act(() => setSingleKeyShortcuts(true))
+      const { user } = renderAt("/settings/appearance")
+      const toggle = await screen.findByRole("switch", { name: m.shortcuts_single_key() })
+      expect(toggle).toBeChecked()
+      await user.click(toggle)
+      await waitFor(() => expect(toggle).not.toBeChecked())
+      await user.click(screen.getByRole("button", { name: named(m.settings_restore_defaults()) }))
+      const confirm = await screen.findByRole("alertdialog")
+      await user.click(within(confirm).getByRole("button", { name: m.settings_restore_defaults() }))
+      await waitFor(() => expect(screen.getByRole("switch", { name: m.shortcuts_single_key() })).toBeChecked())
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows the Developer Mode row in Settings › Applications on Windows only (J18 S7a)",
+    async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
+      const results = location("loc-2", "Results", "results")
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), results] }))
+      const { user } = renderAt("/settings/applications")
+      const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
+      expect(host.sent("library_check_symlinks")).toEqual([{ folder: results.location.path }])
+      await user.click(within(row).getByRole("button", { name: m.settings_open_windows_settings() }))
+      expect(host.sent("library_open_developer_settings")).toEqual([{}])
+      await user.click(within(row).getByRole("button", { name: m.apps_check_again() }))
+      await waitFor(() => expect(host.sent("library_check_symlinks")).toHaveLength(2))
+      cleanup()
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel")
+      const mac = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
+      renderAt("/settings/applications")
+      await screen.findByRole("heading", { level: 2, name: m.settings_applications() })
+      expect(screen.queryByRole("heading", { name: m.settings_developer_mode() })).toBeNull()
+      expect(mac.sent("library_check_symlinks")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "adds a Captures location from the native picker on the Locations step, and Cancel adds nothing",
     async () => {
       const host = serve()
@@ -729,7 +796,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
     async () => {
       const host = serve(catalog({ setup: "not_started" }))
       const { user, history } = renderAt("/setup")
-      await user.click(await screen.findByRole("button", { name: m.setup_later() }))
+      await user.click(await screen.findByRole("button", { name: m.setup_set_up_later() }))
       await waitFor(() => expect(history.location.pathname).toBe("/"))
       expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
       expect(host.state.setup).toBe("deferred")
@@ -743,7 +810,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
     async () => {
       const host = serve(catalog({ setup: "finished" }))
       const { user, history } = renderAt("/setup")
-      await user.click(await screen.findByRole("button", { name: m.setup_later() }))
+      await user.click(await screen.findByRole("button", { name: m.setup_set_up_later() }))
       await waitFor(() => expect(history.location.pathname).toBe("/"))
       expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
       expect(host.state.setup).toBe("finished")
@@ -759,7 +826,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const { user, history } = renderAt("/setup")
       // Every read says not_started; another window leaves first, so this write is not the first exit.
       host.exitElsewhere()
-      await user.click(await screen.findByRole("button", { name: m.setup_later() }))
+      await user.click(await screen.findByRole("button", { name: m.setup_set_up_later() }))
       await waitFor(() => expect(history.location.pathname).toBe("/"))
       expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
       expect(host.state.setup).toBe("deferred")
@@ -774,7 +841,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const host = serve(catalog({ setup: "not_started" }))
       host.fail("library_leave_setup", "persistence_failure")
       const { user, history } = renderAt("/setup")
-      await user.click(await screen.findByRole("button", { name: m.setup_later() }))
+      await user.click(await screen.findByRole("button", { name: m.setup_set_up_later() }))
       await waitFor(() => expect(host.sent("library_leave_setup")).toHaveLength(1))
       expect(history.location.pathname).toBe("/setup")
       expect(host.state.setup).toBe("not_started")

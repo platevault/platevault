@@ -4,7 +4,7 @@
  * page, but remains non-blocking for setup.
  *
  * - Welcome: the language select and what PlateVault does and never does.
- *   Continue opens Locations.
+ *   Set up locations opens Locations.
  * - Locations: one table per role. Continue needs a Captures location;
  *   Calibration and Results are optional. Folders come from the native
  *   picker (locations.tsx). On Windows, the Developer Mode row checks the
@@ -21,13 +21,13 @@
  *   changed here first. The strip's steps read finished from the library's
  *   state, not from the order they were visited.
  *
- * Every exit (Open library, Index later, Configure later) records how the
+ * Every exit (Open library, Index later, Set up later) records how the
  * user left in the library (`library_leave_setup`: Open library finishes
- * setup; Index later and Configure later defer it, since the criteria stay
+ * setup; Index later and Set up later defer it, since the criteria stay
  * unset, LIB-FR-31), then hands over to Home.
  * The first exit of a library that had not started setup starts the
  * orientation walk (walk.tsx); a later one does not. Index later and
- * Configure later leave the criteria unset, so Home keeps asking for them.
+ * Set up later leave the criteria unset, so Home keeps asking for them.
  * The shell opens setup at launch while the library has not started it
  * (app/shell.tsx); Settings › Help also opens it.
  */
@@ -36,8 +36,8 @@ import { useNavigate } from "@tanstack/react-router"
 import { Aperture, FolderPlus, Play } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { useRefreshOnEvent } from "@/api/events"
-import { type ActionResult, library, type LocationRole, type SetupExit, type NativePathWire, type PlanCriteria, SCAN_PROGRESS_EVENT } from "@/api/ipc"
-import { libraryKey, libraryQuery } from "@/api/query"
+import { type ActionResult, library, type LocationRole, type SetupExit, type PlanCriteria, SCAN_PROGRESS_EVENT } from "@/api/ipc"
+import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { onWindows } from "@/app/shortcuts"
 import { ActionBar } from "@/components/app/actions"
@@ -55,6 +55,7 @@ import { SetupFrame } from "@/components/templates/app-frame"
 import { StepPage } from "@/components/templates/step-page"
 import { formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { DeveloperModeCheck } from "./developer-mode"
 import { LanguageField } from "./language-field"
 import { AddLocationDialog, failureDetail, isScanning, type LocationRow, locationColumns, ROLES, roleTitle, useLocationActions, useLocationRows } from "./locations"
 import { readError } from "./parts"
@@ -141,11 +142,11 @@ export function WelcomePage() {
   const exit = useExitSetup()
   const navigate = useNavigate()
   const progress = useSetupProgress(useLocationRows().rows)
-  // Continue opens the next step itself: a flow's `next` would also follow Set up later.
+  // Set up locations opens the next step itself: a flow's `next` would also follow Set up later.
   const flow = setupFlow(m, "welcome", {
-    proceed: { id: "setup-welcome-continue", label: m.setup_continue_short(), run: () => void navigate({ to: ROUTE.locations }) },
+    proceed: { id: "setup-welcome-continue", label: m.setup_welcome_set_up_locations(), run: () => void navigate({ to: ROUTE.locations }) },
     next: null,
-    skip: { id: "setup-later", label: m.setup_later(), run: () => exit("defer") },
+    skip: { id: "setup-later", label: m.setup_set_up_later(), run: () => exit("defer") },
   }, progress)
   return (
     <Frame>
@@ -193,8 +194,8 @@ export function SetupLocationsPage() {
   const flow = setupFlow(m, "locations", {
     proceed: { id: "setup-locations-continue", label: m.setup_continue_short(), run: () => void navigate({ to: ROUTE.index }) },
     next: null,
-    skip: { id: "setup-later", label: m.setup_later(), run: () => exit("defer") },
-    gate: progress.hasCaptures ? null : { reason: m.setup_continue_reason(), blockers: [] },
+    skip: { id: "setup-later", label: m.setup_set_up_later(), run: () => exit("defer") },
+    gate: progress.hasCaptures ? null : { reason: m.setup_continue_reason_captures(), blockers: [] },
     summary: registeredSummary(m, active.length),
   }, progress)
   const columns = locationColumns(m, { role: false })
@@ -381,45 +382,5 @@ export function SetupIndexPage() {
         }
       />
     </Frame>
-  )
-}
-
-/**
- * Windows Developer Mode (J18 S1, PREP-AC-08): whether PlateVault can make
- * the symlinks a Symlinks View needs, checked on the registered processing
- * location (`library_check_symlinks`): the Results location, else the
- * Captures one. The row shows on Windows only and reads On or Off by
- * itself; Check again reads it again. Copies always work, so setup never
- * waits for it. When Off, Open Windows settings starts the OS settings page.
- */
-function DeveloperModeCheck({ rows }: { rows: LocationRow[] }) {
-  const m = useMessages()
-  const target = rows.find((r) => r.state.location.role === "results") ?? rows.find((r) => r.state.location.role === "captures")
-  const path = target?.state.location.path ?? null
-  const checked = useQuery({ ...libraryQuery("libraryCheckSymlinks", path as NativePathWire), enabled: path !== null })
-  const again: Action = { id: "check-symlinks", label: m.apps_check_again(), run: () => void checked.refetch() }
-  const openSettings: Action = {
-    id: "open-windows-settings",
-    label: m.settings_open_windows_settings(),
-    run: () => library.libraryOpenDeveloperSettings(),
-  }
-  const result = checked.data
-  const value =
-    path === null
-      ? m.setup_no_locations()
-      : result === "available"
-        ? <StatusBadge kind="developerMode" value="on" />
-        : result === "developer_mode_off"
-          ? <StatusBadge kind="developerMode" value="off" />
-          : result === "unsupported"
-            ? m.location_links_none()
-            : checked.isError
-              ? readError(m, checked.error)
-              : m.common_loading()
-  const actions = path === null ? [] : result === "developer_mode_off" ? [again, openSettings] : [again]
-  return (
-    <Section id="setup-developer-mode" title={m.settings_developer_mode()} description={m.settings_symlinks_note()} actions={actions.length > 0 ? <ActionBar actions={actions} /> : undefined}>
-      <KeyValueList items={[{ label: target ? m.settings_symlinks_in({ name: target.state.location.name }) : m.location_link_symlinks(), value }]} />
-    </Section>
   )
 }
