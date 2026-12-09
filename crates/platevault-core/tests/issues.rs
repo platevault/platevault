@@ -346,6 +346,7 @@ async fn unreadable_and_identity_conflict_are_separate_issues() {
     );
     assert!(!kinds(&view.issues).contains(&IssueKind::LocationIdentityConflict));
     assert_eq!(page_count(&view, IssueSeverity::Danger, IssuePage::Locations), 1);
+    assert_eq!(location_wire_kinds(&view), ["location-unreadable"], "library_issues reply");
     dismiss(library, &unreadable).await;
 
     mark(Availability::IdentityConflict).await;
@@ -353,6 +354,7 @@ async fn unreadable_and_identity_conflict_are_separate_issues() {
     let conflict = find(&view, IssueKind::LocationIdentityConflict).clone();
     assert_ne!(conflict.fingerprint, unreadable.fingerprint, "own fingerprint per kind");
     assert_eq!(view.counts.danger, 1, "the dismissed unreadable issue does not hide the conflict");
+    assert_eq!(location_wire_kinds(&view), ["location-identity-conflict"], "library_issues reply");
     assert!(view.dismissed.is_empty(), "unreadable ended when the state changed: {view:#?}");
 
     assert_eq!(scan_to_end(library, location.id).await.state, ScanState::Completed);
@@ -360,6 +362,18 @@ async fn unreadable_and_identity_conflict_are_separate_issues() {
     let view = library.issues().await.unwrap();
     assert!(view.issues.iter().any(|i| i.kind == IssueKind::LocationUnreadable), "{view:#?}");
     assert_eq!(view.counts.danger, 1, "it counts again");
+}
+
+/// The `kind` of each counted location issue as the `library_issues` reply serializes it.
+fn location_wire_kinds(view: &IssueView) -> Vec<String> {
+    let reply = serde_json::to_value(view).unwrap();
+    reply["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["kind"].as_str().unwrap().to_owned())
+        .filter(|kind| kind.starts_with("location-"))
+        .collect()
 }
 
 /// D-W158 with bytes: the duplicates issue counts the copies beyond one per

@@ -188,7 +188,7 @@
     }
   ],
   "issue_location_unreadable": "{name} unreadable",
-  "issue_location_identity_conflict": "Another drive is at {name}",
+  "issue_location_identity_conflict": "Can't verify the folder at {name}",
   "verb_grant_access": "Grant access",
   "verb_repoint": "Re-point",
   "issue_row_dismiss": "Dismiss issue: {issue}",
@@ -258,6 +258,7 @@
   "status_online": "Online",
   "status_offline": "Offline",
   "status_unreadable": "Unreadable",
+  "status_unverified": "Unverified",
   "status_low_space": "Low space",
   "status_not_found": "Not found",
   "status_retired": "Retired",

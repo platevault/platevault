@@ -5663,7 +5663,7 @@ export type IssueKind =
 "pin-drift" | 
 /**  A location the app lacks permission to read (remedy: Grant access). */
 "location-unreadable" | 
-/**  A different volume or folder now sits at a location's root (remedy: Re-point / This is the same drive). */
+/**  A different volume or folder sits at a location's root, or its identity can't be verified (remedy: Re-point). */
 "location-identity-conflict" | 
 /**  A location that is offline or whose root is missing. */
 "location-offline" | 

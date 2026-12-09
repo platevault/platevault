@@ -80,6 +80,8 @@ export const STATUS = {
     online: s(m.status_online, "success", Plug),
     offline: s(m.status_offline, "warning", Unplug),
     unreadable: s(m.status_unreadable, "danger", Lock),
+    /** The folder at the location's path is not the one registered, or its identity can't be verified (LIB-FR-07). */
+    unverified: s(m.status_unverified, "danger", ShieldQuestion),
     absent: s(m.status_not_found, "danger", CircleX),
     retired: s(m.status_retired, "muted", Archive),
     available: s(m.status_available, "success", Check),
