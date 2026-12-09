@@ -64,3 +64,13 @@ AFTER UPDATE OF phase ON storage_items WHEN NEW.phase = 'destination_verified'
 BEGIN
     INSERT OR IGNORE INTO storage_verified_copies (op_id, seq) VALUES (NEW.op_id, NEW.seq);
 END;
+
+-- A catalog opened before this table existed can hold an open Move whose items
+-- already passed `destination_verified`: in that phase or in `retiring`, which
+-- resume never re-enters. Record them before recovery settles them. Plain
+-- Trash also uses `retiring` without a copy, so only Moves count. Idempotent:
+-- every Move item in either phase passed the trigger above once it existed.
+INSERT OR IGNORE INTO storage_verified_copies (op_id, seq)
+SELECT i.op_id, i.seq FROM storage_items i
+JOIN storage_operations o ON o.id = i.op_id
+WHERE o.kind = 'move' AND i.phase IN ('destination_verified', 'retiring');

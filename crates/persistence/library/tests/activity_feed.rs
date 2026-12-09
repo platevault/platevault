@@ -615,6 +615,101 @@ async fn a_move_whose_copy_verified_reports_its_failed_or_uncertain_source_step(
 }
 
 #[tokio::test]
+async fn a_move_already_past_its_verified_copy_when_the_catalog_upgrades_keeps_it() {
+    let fx = Fixture::new();
+    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
+    let mut conn = raw(&fx).await;
+    // The catalog as it was before `storage_verified_copies` existed.
+    sqlx::raw_sql(
+        "DROP TRIGGER storage_verified_copies_on_phase; DROP TABLE storage_verified_copies;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let at = "2026-12-01T12:00:00Z";
+    let open_item = |op: Uuid, seq: i64, phase: &'static str| {
+        sqlx::query(
+            "INSERT INTO storage_items (op_id, seq, path, identity, relied_on, phase, revision, \
+             updated_at) VALUES (?1, ?2, ?3, '{}', '[]', ?4, 1, ?5)",
+        )
+        .bind(op.to_string())
+        .bind(seq)
+        .bind(format!("u{seq}").into_bytes())
+        .bind(phase)
+        .bind(at)
+    };
+    let moving = transfer(&mut conn, "running", &[], at).await;
+    let trashing = transfer(&mut conn, "running", &[], at).await;
+    for (op, kind) in [(moving, "move"), (trashing, "trash")] {
+        sqlx::query("UPDATE storage_operations SET kind = ?2 WHERE id = ?1")
+            .bind(op.to_string())
+            .bind(kind)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    open_item(moving, 0, "destination_verified").execute(&mut conn).await.unwrap();
+    open_item(moving, 1, "retiring").execute(&mut conn).await.unwrap();
+    // Control: a Move item whose copy had not started did not land.
+    open_item(moving, 2, "pending").execute(&mut conn).await.unwrap();
+    open_item(trashing, 0, "retiring").execute(&mut conn).await.unwrap();
+    conn.close().await.unwrap();
+
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx).await;
+    // Recovery then settles each item.
+    for (op, seq, outcome) in [
+        (moving, 0, "blocked"),
+        (moving, 1, "uncertain"),
+        (moving, 2, "blocked"),
+        (trashing, 0, "uncertain"),
+    ] {
+        sqlx::query(
+            "UPDATE storage_items SET phase = 'settled', outcome = ?3, reason = ?4, revision = 2 \
+             WHERE op_id = ?1 AND seq = ?2",
+        )
+        .bind(op.to_string())
+        .bind(seq)
+        .bind(outcome)
+        .bind(r#"{"code":"trash_failed","detail":"x"}"#)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    sqlx::query("UPDATE storage_operations SET state = 'settled' WHERE id = ?1")
+        .bind(moving.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let recorded: Vec<(String, i64)> =
+        sqlx::query_as("SELECT op_id, seq FROM storage_verified_copies ORDER BY seq")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(
+        recorded,
+        vec![(moving.to_string(), 0), (moving.to_string(), 1)],
+        "only the Move items past their verified copy; never plain Trash"
+    );
+
+    let rows = feed(&catalog).await;
+    let upgraded = row(&rows, moving);
+    assert_eq!(upgraded.status, OperationStatus::Partial);
+    assert_eq!(
+        upgraded.reasons,
+        vec![
+            "1 of 3 items did not land".to_string(),
+            "1 of 3 items were copied and verified, but their source could not be moved to the \
+             Trash"
+                .to_string(),
+            "1 of 3 items were copied and verified, but whether their source was moved to the \
+             Trash is unknown"
+                .to_string(),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn an_import_whose_copy_landed_reports_its_source_step_not_a_lost_copy() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();
