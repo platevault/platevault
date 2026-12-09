@@ -74,17 +74,19 @@ impl Mount {
     }
 }
 
-/// One side-list entry for each mount folder, first listing kept.
+/// One side-list entry for each mount folder, first listing kept. A mount
+/// whose top is no folder (a file bind-mounted over a file) is left out: it
+/// cannot be browsed, whatever its permissions.
 fn roots_of(mounts: Vec<Mount>) -> Vec<FolderRoot> {
     let mut seen = std::collections::BTreeSet::new();
     mounts
         .into_iter()
         .filter(|mount| seen.insert(mount.shown.clone()))
-        .map(|mount| root_of(&mount))
+        .filter_map(|mount| root_of(&mount))
         .collect()
 }
 
-fn root_of(mount: &Mount) -> FolderRoot {
+fn root_of(mount: &Mount) -> Option<FolderRoot> {
     let shown = &mount.shown;
     let name = shown.file_name().map_or_else(
         || shown.to_string_lossy().into_owned(),
@@ -93,15 +95,19 @@ fn root_of(mount: &Mount) -> FolderRoot {
     let denied = match mount.presence {
         Presence::Empty => false,
         Presence::Denied => true,
-        Presence::Mounted => enter(&mount.at).is_err(),
+        Presence::Mounted => match enter(&mount.at) {
+            Ok(_) => false,
+            Err(Refused::NotAFolder(_)) => return None,
+            Err(_) => true,
+        },
     };
-    FolderRoot {
+    Some(FolderRoot {
         id: root_id(&NativePath::from_path(shown)),
         name,
         mount_path: NativePath::from_path(&mount.at),
         mounted: mount.presence != Presence::Empty,
         denied,
-    }
+    })
 }
 
 /// A root's id: the hex of its shown folder's native bytes, so two folders
@@ -672,6 +678,23 @@ map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
         let at = parent.join("flats");
         let refusal = refused(Some((&held, OsStr::new("flats"))), &at, Unentered::NotAFolder);
         assert!(matches!(refusal, Refused::Link(_)), "the held folder's entry is the link");
+    }
+
+    /// A file bind-mounted over a file is listed as a disk mount, but it is
+    /// no folder: only the directory mount beside it is a root.
+    #[cfg(unix)]
+    #[test]
+    fn a_mount_whose_top_is_a_file_is_no_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let file = base.join("resolv.conf");
+        let folder = base.join("captures");
+        std::fs::write(&file, b"x").unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let roots = roots_of(vec![mounted(&file), mounted(&folder)]);
+        let paths: Vec<_> = roots.iter().map(|root| root.mount_path.clone()).collect();
+        assert_eq!(paths, vec![NativePath::from_path(&folder)]);
+        assert!(roots[0].mounted && !roots[0].denied);
     }
 
     fn mounted(path: &Path) -> Mount {
