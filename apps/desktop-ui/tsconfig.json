@@ -24,5 +24,5 @@
       "cn": ["./src/lib/utils.ts"]
     }
   },
-  "include": ["src", ".storybook/*.ts", ".storybook/*.tsx"]
+  "include": ["src", "scripts/census-host.ts", "scripts/census-host.test.ts", ".storybook/*.ts", ".storybook/*.tsx"]
 }

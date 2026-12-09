@@ -7,8 +7,12 @@ import tseslint from "typescript-eslint"
 import composition, { COMPOSITION_SYNTAX } from "./eslint-rules/composition.js"
 import pv from "./eslint-rules/no-user-string.js"
 
-// Only test and fixture literals sit outside the user-visible copy scan.
-export const I18N_IGNORES = ["**/*.test.{ts,tsx}", "**/*.spec.{ts,tsx}", "**/__fixtures__/**"]
+// Only test and fixture literals sit outside the user-visible copy scan. The census mock host
+// (scripts/census-host.ts) is a fixture: it serves seeded records, as the __fixtures__ hosts do.
+export const I18N_IGNORES = ["**/*.test.{ts,tsx}", "**/*.spec.{ts,tsx}", "**/__fixtures__/**", "scripts/census-host.ts"]
+
+// Production source plus the census mock host, which the dev server loads into the page.
+const SOURCE = ["src/**/*.{ts,tsx}", "scripts/census-host.ts", "scripts/census-host.test.ts"]
 
 // Composition rules L1-L11 govern everything that composes the component library. The library itself
 // (src/components), the test harness and the catalogue review surfaces build or show primitives directly.
@@ -28,16 +32,16 @@ export default defineConfig(
     linterOptions: { reportUnusedDisableDirectives: "error" },
   },
   {
-    files: ["src/**/*.{ts,tsx}"],
+    files: SOURCE,
     languageOptions: { parser: tseslint.parser },
     plugins: { pv, composition },
   },
   {
-    files: ["src/**/*.{ts,tsx}"],
+    files: SOURCE,
     rules: { "pv/require-disable-reason": "error" },
   },
   {
-    files: ["src/**/*.{ts,tsx}"],
+    files: SOURCE,
     ignores: I18N_IGNORES,
     rules: {
       "pv/no-user-string": "error",
@@ -45,12 +49,12 @@ export default defineConfig(
     },
   },
   {
-    files: ["src/**/*.{ts,tsx}"],
+    files: SOURCE,
     ignores: COMPOSITION_EXEMPT,
     rules: { "no-restricted-syntax": ["error", ...COMPOSITION_SYNTAX], "composition/components": "error" },
   },
   {
-    files: ["src/**/*.{ts,tsx}"],
+    files: SOURCE,
     rules: { "composition/imports": "error" },
   },
 )
