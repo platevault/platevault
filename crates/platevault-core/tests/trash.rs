@@ -105,23 +105,17 @@ mod linux {
         } else {
             top.join(format!(".Trash-{}", uid()))
         };
-        let created = !trash_dir.exists();
         let tag = folder.file_name().unwrap().to_string_lossy().into_owned();
 
         move_and_check(&trash, &folder, &trash_dir.join("files"), &tag);
 
         assert!(!root.join("data/Trash").exists(), "the home Trash on another device is unused");
-        // Remove exactly what this test put in the shared tmpfs Trash.
+        // Remove only this test's uniquely named entries; the Trash folders
+        // are shared with other runs and stay.
         for name in ["light_001.fits", "link.fits"] {
             let name = format!("{tag}_{name}");
             fs::remove_file(trash_dir.join("files").join(&name)).unwrap();
             fs::remove_file(trash_dir.join("info").join(format!("{name}.trashinfo"))).unwrap();
-        }
-        if created {
-            for sub in ["files", "info"] {
-                fs::remove_dir(trash_dir.join(sub)).unwrap();
-            }
-            fs::remove_dir(&trash_dir).unwrap();
         }
     }
 
@@ -189,39 +183,92 @@ mod windows {
 #[cfg(target_os = "macos")]
 mod macos {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
 
     use platevault_core::custody::trash::{OsTrash, SystemTrash};
-    use platevault_core::TrashSupport;
+    use platevault_core::{TrashSupport, TrashUnsupported};
 
-    /// A read-only location refuses every item and removes nothing. Gap: this
-    /// is a read-only folder, not a read-only disk image or network share,
-    /// which need a mounted volume the CI runner does not provide.
+    /// `statfs(2)`'s read-only mount flag on macOS.
+    const MNT_RDONLY: u32 = 0x0000_0001;
+
+    /// Run `hdiutil` and fail loudly when it is missing or refuses: the gate
+    /// needs a real read-only volume and never skips.
+    fn hdiutil(args: &[&std::ffi::OsStr]) {
+        let output = Command::new("hdiutil")
+            .args(args)
+            .output()
+            .unwrap_or_else(|error| panic!("hdiutil is needed for this gate: {error}"));
+        assert!(
+            output.status.success(),
+            "hdiutil {args:?} failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// Detaches the disk image even when an assertion fails.
+    struct Mounted(PathBuf);
+
+    impl Drop for Mounted {
+        fn drop(&mut self) {
+            let _ = Command::new("hdiutil").arg("detach").arg(&self.0).arg("-force").status();
+        }
+    }
+
+    fn mount_read_only(root: &Path, source: &Path) -> Mounted {
+        let image = root.join("readonly.dmg");
+        let mountpoint = root.join("mnt");
+        fs::create_dir(&mountpoint).unwrap();
+        hdiutil(&[
+            "create".as_ref(),
+            "-fs".as_ref(),
+            "HFS+".as_ref(),
+            "-volname".as_ref(),
+            "PVReadOnly".as_ref(),
+            "-srcfolder".as_ref(),
+            source.as_os_str(),
+            image.as_os_str(),
+        ]);
+        hdiutil(&[
+            "attach".as_ref(),
+            "-readonly".as_ref(),
+            "-nobrowse".as_ref(),
+            "-mountpoint".as_ref(),
+            mountpoint.as_os_str(),
+            image.as_os_str(),
+        ]);
+        Mounted(mountpoint)
+    }
+
+    /// A read-only volume refuses every item before any move and removes
+    /// nothing: a `Supported` answer there fails the gate.
     #[test]
-    fn read_only_location_refuses_every_item_and_removes_nothing() {
+    fn read_only_volume_refuses_every_item_and_removes_nothing() {
         let temp = tempfile::tempdir().unwrap();
-        let folder = temp.path().join("Readonly");
-        fs::create_dir(&folder).unwrap();
-        let entries: Vec<_> = (1..=3)
-            .map(|n| {
-                let entry = folder.join(format!("light_00{n}.fits"));
-                fs::write(&entry, format!("frame {n}")).unwrap();
-                entry
-            })
-            .collect();
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let source = root.join("source");
+        fs::create_dir(&source).unwrap();
+        let names: Vec<_> = (1..=3).map(|n| format!("light_00{n}.fits")).collect();
+        for (n, name) in names.iter().enumerate() {
+            fs::write(source.join(name), format!("frame {}", n + 1)).unwrap();
+        }
+        let mounted = mount_read_only(&root, &source);
+        let flags = rustix::fs::statfs(mounted.0.as_path()).unwrap().f_flags;
+        assert_ne!(flags & MNT_RDONLY, 0, "the disk image is mounted read-only: {flags:#x}");
+        let entries: Vec<_> = names.iter().map(|name| mounted.0.join(name)).collect();
         let trash = SystemTrash::default();
 
-        let moved: Vec<_> = entries
-            .iter()
-            .filter(|entry| {
-                matches!(trash.support(entry, 7), TrashSupport::Supported)
-                    && trash.move_to_trash(entry).is_ok()
-            })
-            .collect();
-
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(moved.is_empty(), "every item is refused: {moved:?}");
+        for entry in &entries {
+            match trash.support(entry, 7) {
+                TrashSupport::Unsupported { reason, .. } => {
+                    assert_eq!(reason, TrashUnsupported::ReadOnly, "{}", entry.display());
+                }
+                TrashSupport::Supported => {
+                    panic!("a read-only volume is not Supported: {}", entry.display())
+                }
+            }
+        }
         for (n, entry) in entries.iter().enumerate() {
             assert_eq!(fs::read(entry).unwrap(), format!("frame {}", n + 1).as_bytes());
         }
