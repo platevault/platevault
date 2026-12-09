@@ -7769,5 +7769,10 @@
   "wrapup_link_current": "Current target",
   "wrapup_link_proposed": "Proposed target",
   "goal_fwhm_shared": "One limit for every goal: a subject keeps one quality bar.",
-  "newproject_templates_failed": "Goal templates could not be read: {reason}"
+  "newproject_templates_failed": "Goal templates could not be read: {reason}",
+  "project_goals_edit": "Edit goals",
+  "project_goals_scope_panel": "{subject} · {panel}",
+  "project_goals_replace_title": "Replace the goals of {scope} with {template}?",
+  "project_goals_replace_summary": "The goals now set for it are replaced at once. Edits in other goal lists stay.",
+  "project_goals_replace_confirm": "Replace goals"
 }

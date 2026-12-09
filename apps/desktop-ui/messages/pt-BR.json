@@ -8309,5 +8309,10 @@
   "wrapup_link_current": "Alvo atual",
   "wrapup_link_proposed": "Alvo proposto",
   "goal_fwhm_shared": "Um limite para todas as metas: cada alvo guarda um único critério de qualidade.",
-  "newproject_templates_failed": "Não foi possível ler os modelos de meta: {reason}"
+  "newproject_templates_failed": "Não foi possível ler os modelos de meta: {reason}",
+  "project_goals_edit": "Editar metas",
+  "project_goals_scope_panel": "{subject} · {panel}",
+  "project_goals_replace_title": "Substituir as metas de {scope} pelo modelo {template}?",
+  "project_goals_replace_summary": "As metas atuais são substituídas na hora. As edições nas outras listas ficam.",
+  "project_goals_replace_confirm": "Substituir metas"
 }

@@ -6,7 +6,7 @@
  * subject's quality bar to all its goals, so the draft holds one limit for
  * every row rather than one per row.
  */
-import type { GoalInput, GoalSpec, GoalTemplate, QualityCriterion } from "@/api/ipc"
+import type { GoalInput, GoalSpec, GoalTemplate, ProjectGoal, QualityCriterion } from "@/api/ipc"
 import { GOAL_CHANNELS, type GoalChannel, type GoalTemplateValue } from "@/components/domain/goal-fields"
 
 export interface GoalDraft {
@@ -23,11 +23,14 @@ export const NO_GOALS: GoalDraft = { values: [], kept: [], bars: [], maxArcsec: 
 const isRowChannel = (value: string | null): value is GoalChannel | null => value === null || (GOAL_CHANNELS as readonly string[]).includes(value)
 
 /** A template's goals as editor rows; a goal on a channel the editor doesn't offer, or a second one on a channel, is kept apart. */
-export function draftOf(template: GoalTemplate): GoalDraft {
-  const bars = template.goals.flatMap((g) => (g.kind === "quality_bar" ? [g.criterion] : []))
+export const draftOf = (template: GoalTemplate): GoalDraft => draftOfSpecs(template.goals)
+
+/** Goals as editor rows, as `draftOf` reads a template's. */
+export function draftOfSpecs(goals: readonly GoalSpec[]): GoalDraft {
+  const bars = goals.flatMap((g) => (g.kind === "quality_bar" ? [g.criterion] : []))
   const values: GoalTemplateValue[] = []
   const kept: GoalSpec[] = []
-  for (const goal of template.goals) {
+  for (const goal of goals) {
     if (goal.kind === "quality_bar") continue
     const channel = goal.channel
     if (!isRowChannel(channel) || values.some((v) => v.channel === channel)) {
@@ -54,6 +57,13 @@ export function specsOf(draft: GoalDraft): GoalSpec[] {
   const edited: QualityCriterion[] = draft.maxArcsec !== null ? [...others, { criterion: "max_fwhm_median", maxArcsec: draft.maxArcsec }] : others
   const criteria = draft.values.length > 0 ? edited : draft.bars
   return [...goals, ...draft.kept, ...criteria.map((criterion) => ({ kind: "quality_bar" as const, criterion }))]
+}
+
+/** A stored goal without its id and scope, as a write sends it back. */
+export function specOf(goal: ProjectGoal): GoalSpec {
+  if (goal.kind === "integration") return { kind: "integration", channel: goal.channel, goalSeconds: goal.goalSeconds }
+  if (goal.kind === "frame_count") return { kind: "frame_count", channel: goal.channel, goalFrames: goal.goalFrames }
+  return { kind: "quality_bar", criterion: goal.criterion }
 }
 
 /** The draft's goals for each subject Target, in subject order. */
