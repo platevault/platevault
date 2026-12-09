@@ -15,6 +15,7 @@
  */
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useQuery } from "@tanstack/react-query"
+import { useState } from "react"
 import { Layers } from "lucide-react"
 import type { SessionSummary } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
@@ -27,6 +28,7 @@ import { ListPage } from "@/components/templates/list-page"
 import { formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
+import { ArchiveSessionDialog } from "./sessions-archive"
 import { filterCountsQuery, issuesQuery, SESSION_PAGE, type SessionFilter, sessionsQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 
@@ -78,6 +80,7 @@ export function SessionsPage() {
   const filter = filterOf(search.filter)
   const withIssues = search.issues === "with-issues"
   const query = search.q ?? ""
+  const [archiving, setArchiving] = useState<SessionSummary | null>(null)
   const sessions = useQuery(sessionsQuery(filter === "all" ? null : FILTERS[filter]))
   const counts = useQuery(filterCountsQuery())
   const issues = useQuery({ ...issuesQuery(), enabled: withIssues })
@@ -123,38 +126,42 @@ export function SessionsPage() {
   const emptyAction = filtered ? null : <ActionButton action={{ id: "import", label: m.import_open(), opensDialog: true, run: () => follow({ to: "/import" }) }} />
   const listed = sessions.data?.length ?? 0
   return (
-    <ListPage
-      title={m.nav_sessions()}
-      summary={sessions.data ? (listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed })) : undefined}
-      table={{
-        label: m.sessions_table_label({ filter: filterLabel(m, filter) }),
-        rows,
-        columns,
-        columnsId: "sessions",
-        getRowId: (s) => s.session.id,
-        rowLabel: (s) => sessionLabel(m, s.session),
-        rowActions: (s) => [
-          { id: "open", label: m.project_open_session(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }) },
-          { id: "review", label: m.session_review_frames(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id }, search: { step: "review" } }) },
-        ],
-        onRowClick: (s) => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }),
-        loading: sessions.isPending,
-        error: sessions.error ? { message: readError(m, sessions.error), onRetry: () => void sessions.refetch() } : undefined,
-        toolbar: {
-          search: { label: m.sessions_search(), placeholder: m.sessions_search_placeholder(), value: query, onChange: (q) => setParams({ q }) },
-          facets: {
-            items: facets,
-            onChange: (patch) => {
-              const next: Partial<Search> = {}
-              if ("filter" in patch) next.filter = typeof patch.filter === "string" ? patch.filter : ""
-              if ("issues" in patch) next.issues = typeof patch.issues === "string" ? patch.issues : ""
-              setParams(next)
+    <>
+      <ListPage
+        title={m.nav_sessions()}
+        summary={sessions.data ? (listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed })) : undefined}
+        table={{
+          label: m.sessions_table_label({ filter: filterLabel(m, filter) }),
+          rows,
+          columns,
+          columnsId: "sessions",
+          getRowId: (s) => s.session.id,
+          rowLabel: (s) => sessionLabel(m, s.session),
+          rowActions: (s) => [
+            { id: "open", label: m.project_open_session(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }) },
+            { id: "review", label: m.session_review_frames(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id }, search: { step: "review" } }) },
+            { id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving(s) },
+          ],
+          onRowClick: (s) => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }),
+          loading: sessions.isPending,
+          error: sessions.error ? { message: readError(m, sessions.error), onRetry: () => void sessions.refetch() } : undefined,
+          toolbar: {
+            search: { label: m.sessions_search(), placeholder: m.sessions_search_placeholder(), value: query, onChange: (q) => setParams({ q }) },
+            facets: {
+              items: facets,
+              onChange: (patch) => {
+                const next: Partial<Search> = {}
+                if ("filter" in patch) next.filter = typeof patch.filter === "string" ? patch.filter : ""
+                if ("issues" in patch) next.issues = typeof patch.issues === "string" ? patch.issues : ""
+                setParams(next)
+              },
             },
+            matchCount: rows.length,
           },
-          matchCount: rows.length,
-        },
-        empty: <EmptyState icon={Layers} title={emptyText} action={emptyAction} />,
-      }}
-    />
+          empty: <EmptyState icon={Layers} title={emptyText} action={emptyAction} />,
+        }}
+      />
+      {archiving ? <ArchiveSessionDialog session={archiving} open onOpenChange={(open) => !open && setArchiving(null)} /> : null}
+    </>
   )
 }

@@ -19,7 +19,7 @@ import { AppRoot } from "@/app/root"
 import { formatBytes, formatCount, formatList } from "@/lib/format"
 import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
-import { CRITERIA, catalog, location, nativePath, scan, settingsHost } from "./__fixtures__/settings-host"
+import { CRITERIA, WORKFLOW, catalog, location, nativePath, scan, settingsHost } from "./__fixtures__/settings-host"
 import { argsText, parseArgs } from "./applications-page"
 import { endWalk, walkIsOpen, walkStops } from "./walk"
 
@@ -286,6 +286,26 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
     await user.click(await screen.findByRole("menuitem", { name: named(m.location_remap()) }))
     return row
   }
+  it(
+    "names the Default archive and makes another Captures location the Default at the revision read, without a file change (J28 S1a)",
+    async () => {
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), location("loc-2", "Cold", "captures")], workflow: { ...structuredClone(WORKFLOW), settings: { ...structuredClone(WORKFLOW).settings, storage: { lowSpacePercent: 10, defaultArchive: "loc-1" } } } }))
+      const { user } = renderAt("/settings/locations")
+      const section = (await screen.findByRole("heading", { name: m.location_default_archive() })).closest("section") as HTMLElement
+      await waitFor(() => expect(within(section).getByText("Lights")).toBeInTheDocument())
+      const row = (await screen.findByRole("rowheader", { name: "Cold" })).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: new RegExp("Cold") }))
+      await user.click(await screen.findByRole("menuitem", { name: named(m.settings_make_default()) }))
+      await waitFor(() => expect(host.sent("archive_default_set")).toEqual([{ location: "loc-2", expectedRevision: 5 }]))
+      await waitFor(() => expect(within(section).getByText("Cold")).toBeInTheDocument())
+      // The new Default offers no Make default.
+      const cold = (await screen.findByRole("rowheader", { name: "Cold" })).closest("tr") as HTMLElement
+      await user.click(within(cold).getByRole("button", { name: new RegExp("Cold") }))
+      await screen.findByRole("menuitem", { name: named(m.location_remap()) })
+      expect(screen.queryByRole("menuitem", { name: named(m.settings_make_default()) })).toBeNull()
+    },
+  )
+
   // Read in the locale the test runs in, not when the suite is collected.
   const remapTitle = () => m.location_remap_title({ name: "Lights", path: "/Volumes/Cold-1/Lights" })
   const remapOne = () => m.location_remap_confirm({ count: 1, frames: formatCount(1) })

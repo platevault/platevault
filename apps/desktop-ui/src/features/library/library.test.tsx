@@ -952,3 +952,41 @@ describe("Home", () => {
     expect(within(status).getByText(m.status_unknown())).toBeInTheDocument()
   })
 })
+
+describe("Sessions › Archive… (STO-FR-06, STO-FR-13, LIB-FR-17)", () => {
+  it("reviews the session for the preselected Default, then archives at the review's digest to the destination picked", async () => {
+    const summary = librarySession().detail.summary
+    const place = (id: string, name: string) => ({ id, name, path: encode(`/Astro/${name}`), role: "captures", availability: "available", lifecycle: "active" })
+    const file = { assetId: "a1", from: encode("/Astro/Lights/a.fits"), to: encode("/Archive/a.fits"), sizeBytes: 100 }
+    const reviews: unknown[] = []
+    const archived: unknown[] = []
+    eventHost((command, args) => {
+      if (command === "library_list_sessions") return [summary]
+      if (command === "archive_destinations") return [{ location: place("loc-1", "Lights"), isDefault: true }, { location: place("loc-2", "Cold"), isDefault: false }]
+      if (command === "sessions_archive_review") {
+        reviews.push(args)
+        const destination = (args as { destination: string }).destination
+        return { projectId: null, destination, sessions: [{ sessionId: SESSION_ID, files: [file], keptBy: [], hold: null }], links: [], digest: `digest-${destination}` }
+      }
+      if (command === "sessions_archive") {
+        archived.push(args)
+        return { storageOperationId: "op-1", projectId: null, settled: true, moves: [], repointedLinks: [] }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/sessions")
+    const row = (await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement
+    await user.click(within(row).getAllByRole("button").at(-1) as HTMLElement)
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.wrapup_archive_title()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    // The Default is reviewed first, named in the picker.
+    await waitFor(() => expect(reviews).toEqual([{ sessions: [SESSION_ID], destination: "loc-1" }]))
+    const picker = within(dialog).getByRole("combobox", { name: m.wrapup_destination() })
+    expect(picker).toHaveTextContent(m.wrapup_destination_default({ name: "Lights" }))
+    await user.click(picker)
+    await user.click(await screen.findByRole("option", { name: "Cold" }))
+    await waitFor(() => expect(reviews.at(-1)).toEqual({ sessions: [SESSION_ID], destination: "loc-2" }))
+    await user.click(await within(dialog).findByRole("button", { name: m.wrapup_archive_title() }))
+    await waitFor(() => expect(archived).toEqual([{ selection: { destination: "loc-2", sessions: [SESSION_ID], digest: "digest-loc-2" } }]))
+  })
+})

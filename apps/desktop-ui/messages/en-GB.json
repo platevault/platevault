@@ -2169,6 +2169,9 @@
   "location_retire": "Retire location",
   "location_choose_folder_again": "Choose folder again",
   "location_remap": "Remap",
+  "location_default_archive": "Default archive",
+  "location_default_archive_help": "Archive steps offer this location first. Changing it moves no files.",
+  "location_default_archive_none": "No default set",
   "location_remap_root_overlaps": "{path} overlaps another registered location",
   "location_remap_root_unverified": "PlateVault can't verify the volume of {path}",
   "location_remap_no_proof": [

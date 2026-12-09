@@ -2333,6 +2333,9 @@
   "location_retire": "Aposentar local",
   "location_choose_folder_again": "Escolher pasta de novo",
   "location_remap": "Remapear",
+  "location_default_archive": "Arquivo padrão",
+  "location_default_archive_help": "As etapas de arquivamento oferecem este local primeiro. Mudar isso não move arquivos.",
+  "location_default_archive_none": "Nenhum padrão definido",
   "location_remap_root_overlaps": "{path} se sobrepõe a outro local registrado",
   "location_remap_root_unverified": "O PlateVault não consegue verificar o volume de {path}",
   "location_remap_no_proof": [
