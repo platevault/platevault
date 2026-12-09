@@ -365,6 +365,14 @@ describe("Import", () => {
     expect(document.querySelector("[data-dialog-action]")).toHaveTextContent(m.verb_retry())
   })
 
+  it("opens a settled import on the step its link asks for", async () => {
+    mockIPC((command) => (command === "import_status" ? importOp({ state: "settled", mode: "copy", summary: { ...importOp().summary, ready: 0, imported: 2 } }) : null))
+    renderAt("/import?import=imp-1&step=review")
+    // Review's mode choice is on screen, read-only; Run's outcome is not.
+    expect(await screen.findByRole("button", { name: m.import_copy() })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: m.import_show_in_sessions() })).toBeNull()
+  })
+
   it("after a restart reads where the running import stands, then settles from its durable status", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {

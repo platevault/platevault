@@ -48,6 +48,8 @@ export interface ImportDialogProps {
   importId: string | null
   /** A Captures location whose folder Source starts from. */
   location?: string
+  /** The step a link asked for. It opens first when the import takes no more input (a started or settled import). */
+  step?: string
   onClose: () => void
   /** A preview made a new import: the host records it, so reopening lands on it. */
   onImport: (importId: string) => void
@@ -56,7 +58,7 @@ export interface ImportDialogProps {
 /** The choices the user made for one import: a new import starts them afresh. */
 type Choices = { for: string | null; picked: ChosenSource | null; mode: ImportMode | null }
 
-export function ImportDialog({ open, importId, location, onClose, onImport }: ImportDialogProps) {
+export function ImportDialog({ open, importId, location, step: asked, onClose, onImport }: ImportDialogProps) {
   const m = useMessages()
   const client = useQueryClient()
   // While it runs, the import's durable status is re-read; it settles from that read alone.
@@ -103,9 +105,11 @@ export function ImportDialog({ open, importId, location, onClose, onImport }: Im
     const now = STEPS.indexOf(current)
     return at < now ? "finished" : at === now ? "current" : "todo"
   }
+  // A started import takes no more input (every step is read-only), so an earlier step a link asked for opens first.
+  const opensAt = current === "run" && STEPS.includes(asked as ImportStep) ? (asked as ImportStep) : current
   const flow: StepFlow = {
     steps: STEPS.map((step) => ({ id: step, label: stepLabel(m, step), state: state(step) })),
-    current,
+    current: opensAt,
     ordered: true,
     proceed: loading ? null : current === "source" ? preview : current === "review" ? start : null,
     next: null,

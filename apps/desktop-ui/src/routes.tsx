@@ -69,21 +69,22 @@ function looseSearch(search: Record<string, unknown>): SearchParams {
 /** Pages that draw their own frame: they hang off the root, outside the app window. */
 type FramelessPages = (root: AnyRoute) => AnyRoute[]
 
-/** What the app window draws over every page, such as the Import sheet. */
+/** What the root draws over every page, Setup's included, such as the Import sheet. */
 type Overlay = () => JSX.Element
 
 /** The shell's root and app-window routes around `pages`, the routes that hang off the window, then the catch-all not-found route; `frameless` pages hang off the root itself. */
 function shellRouteTree(pages: (appWindow: AnyRoute) => AnyRoute[], frameless: FramelessPages, Overlay?: Overlay) {
-  const root = createRootRoute({ component: RootLayout, errorComponent: ShellErrorPage })
-  const window = Overlay
+  // The overlay sits at the root, so it also opens over the frameless pages (Setup).
+  const layout = Overlay
     ? () => (
         <>
-          <AppShell />
+          <RootLayout />
           <Overlay />
         </>
       )
-    : AppShell
-  const appWindow = createRoute({ getParentRoute: () => root, id: "app", component: window, errorComponent: ShellErrorPage, notFoundComponent: NotFoundPage })
+    : RootLayout
+  const root = createRootRoute({ component: layout, errorComponent: ShellErrorPage })
+  const appWindow = createRoute({ getParentRoute: () => root, id: "app", component: AppShell, errorComponent: ShellErrorPage, notFoundComponent: NotFoundPage })
   const notFound = createRoute({ getParentRoute: () => appWindow, path: "$", component: NotFoundPage })
   return root.addChildren([...frameless(root), appWindow.addChildren([...pages(appWindow), notFound])])
 }

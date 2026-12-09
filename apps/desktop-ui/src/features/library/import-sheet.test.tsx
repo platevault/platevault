@@ -146,8 +146,25 @@ describe("Import sheet", () => {
     const { router } = renderAt("/import?step=review&import=imp-9")
     await sheet()
     expect(router.state.location.pathname).toBe("/")
-    expect(router.state.location.search).toMatchObject({ sheet: "import", importId: "imp-9" })
+    // The step the link asked for travels with it.
+    expect(router.state.location.search).toMatchObject({ sheet: "import", importId: "imp-9", importStep: "review" })
     expect(screen.getByRole("heading", { level: 1, name: "page /", hidden: true })).toBeInTheDocument()
+  })
+
+  it("leaves no second entry for the page behind: Home → Sessions → Import → Esc → Back lands on Home", async () => {
+    const { router, user } = renderAt("/")
+    await screen.findByRole("heading", { level: 1, name: "page /" })
+    await router.navigate({ to: "/sessions" })
+    await screen.findByRole("heading", { level: 1, name: "page /sessions" })
+    await user.click(screen.getByRole("link", { name: "open import" }))
+    await sheet()
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    await waitFor(() => expect(router.state.location.pathname).toBe("/sessions"))
+    expect(router.state.location.search).not.toHaveProperty("sheet")
+    router.history.back()
+    await screen.findByRole("heading", { level: 1, name: "page /" })
+    expect(router.state.location.pathname).toBe("/")
   })
 
   describe("in the app window", () => {
@@ -170,6 +187,22 @@ describe("Import sheet", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
       await waitFor(() => expect(opener).toHaveFocus())
       expect(screen.getByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
+    })
+
+    it("opens from the command palette's Import… over Setup", async () => {
+      const router = createAppRouter(createMemoryHistory({ initialEntries: ["/setup"] }))
+      render(<AppRoot router={router} client={createQueryClient()} />)
+      const user = userEvent.setup()
+      await waitFor(() => expect(router.state.location.pathname).toBe("/setup"))
+      await user.keyboard("{Control>}k{/Control}")
+      const palette = await screen.findByRole("dialog")
+      await user.type(within(palette).getByRole("combobox"), m.home_import_ellipsis())
+      await user.keyboard("{Enter}")
+      await sheet()
+      expect(router.state.location.pathname).toBe("/setup")
+      await user.keyboard("{Escape}")
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(router.state.location.pathname).toBe("/setup")
     })
 
     it("opens from the command palette's Import… over the page", async () => {
