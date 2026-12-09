@@ -633,6 +633,49 @@ async fn copy_verifies_and_leaves_source() {
 }
 
 #[tokio::test]
+async fn a_settled_copy_import_is_one_activity_row_after_reopening() {
+    let fixture = Fixture::new().await;
+    light(&fixture.card.join("light_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let trash = fixture.trash();
+    let done = fixture.run(&preview, ImportMode::Copy, &trash).await;
+    assert_eq!(done.state, ImportState::Settled);
+    // A standalone Copy is its own row.
+    let loose = fixture.temp.path().join("loose.fits");
+    fs::write(&loose, b"loose frame").unwrap();
+    let drafts = vec![StorageItemDraft {
+        source: fixture.library.review_storage_entry(native(&loose)).await.unwrap(),
+        relied_on: Vec::new(),
+        destination: Some(TransferDestination {
+            root: native(&fixture.captures),
+            relative: native(Path::new("loose/loose.fits")),
+        }),
+    }];
+    let copy = fixture
+        .library
+        .catalog()
+        .record_storage_operation(StorageOperationKind::Copy, &drafts)
+        .await
+        .unwrap()
+        .id;
+    let copied = fixture.library.run_storage_operation(copy, as_dyn(&trash)).await.unwrap();
+    assert_eq!(copied.items[0].outcome, Some(ItemOutcome::Copied));
+
+    let reopened = Library::open(&fixture.temp.path().join("catalog.sqlite"), None).await.unwrap();
+    let rows = reopened.catalog().activity_operations(None, 0, 100).await.unwrap();
+    let listed: Vec<(Uuid, ActivityKind)> = rows
+        .iter()
+        .filter(|row| matches!(row.kind, ActivityKind::Import | ActivityKind::Transfer))
+        .map(|row| (row.id, row.kind))
+        .collect();
+    assert_eq!(listed.len(), 2, "the Import and the standalone Copy, nothing twice: {listed:?}");
+    assert!(listed.contains(&(done.id, ActivityKind::Import)));
+    assert!(listed.contains(&(copy, ActivityKind::Transfer)));
+    let import = rows.iter().find(|row| row.id == done.id).unwrap();
+    assert_eq!(import.status, OperationStatus::Succeeded);
+}
+
+#[tokio::test]
 async fn move_trashes_source_only_after_verify_and_reverify() {
     let fixture = Fixture::new().await;
     let card = fixture.card.clone();

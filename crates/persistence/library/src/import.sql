@@ -67,3 +67,35 @@ CREATE TABLE IF NOT EXISTS import_items (
 
 -- Import new: frames imported earlier from the same saved source, by digest.
 CREATE INDEX IF NOT EXISTS import_items_sha256 ON import_items (sha256) WHERE sha256 IS NOT NULL;
+
+-- The items still pointed at a transfer, for the backfill below.
+CREATE INDEX IF NOT EXISTS import_items_storage_op ON import_items (storage_op_id)
+    WHERE storage_op_id IS NOT NULL;
+
+-- Which Import a transfer ran for. `import_items.storage_op_id` only points at
+-- a transfer while it runs and is cleared when the item settles, so ownership
+-- is kept here, where settling never touches it. Activity and the storage
+-- overview list a transfer found here under its Import, never on its own.
+CREATE TABLE IF NOT EXISTS import_transfers (
+    storage_op_id TEXT PRIMARY KEY NOT NULL REFERENCES storage_operations (id),
+    op_id TEXT NOT NULL REFERENCES import_operations (id)
+) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS import_transfers_on_insert
+AFTER INSERT ON import_items WHEN NEW.storage_op_id IS NOT NULL
+BEGIN
+    INSERT OR IGNORE INTO import_transfers (storage_op_id, op_id)
+        VALUES (NEW.storage_op_id, NEW.op_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS import_transfers_on_update
+AFTER UPDATE OF storage_op_id ON import_items WHEN NEW.storage_op_id IS NOT NULL
+BEGIN
+    INSERT OR IGNORE INTO import_transfers (storage_op_id, op_id)
+        VALUES (NEW.storage_op_id, NEW.op_id);
+END;
+
+-- shortcut: a catalog written before this table records only the transfers
+-- still pointed at; an older settled Import's transfer can list on its own.
+INSERT OR IGNORE INTO import_transfers (storage_op_id, op_id)
+    SELECT storage_op_id, op_id FROM import_items WHERE storage_op_id IS NOT NULL;

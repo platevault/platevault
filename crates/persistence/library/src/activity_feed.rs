@@ -1,0 +1,405 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! One ordered Activity feed over every durable operation kind, and the
+//! durable record of refusals and failed saves (astro-plan-frbco,
+//! astro-plan-wre19.24).
+//!
+//! The whole page is read in one read transaction, so a commit between the
+//! per-kind reads cannot give a row that never existed or show a transfer
+//! twice. Each source keeps its own durable outcome; the feed only maps it into
+//! the shared vocabulary and orders it.
+
+use std::cmp::Reverse;
+
+use platevault_model::{
+    ActivityKind, ActivityOperation, ActivityRecordInput, ActivityRecordKind, ActivityRetry,
+    ActivitySubject, CountedState, LandCounts, LibraryError, ReasonCode, RunState,
+};
+use sqlx::sqlite::{SqliteConnection, SqliteRow};
+use sqlx::{Connection, Row};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use super::{from_text, now, parse_uuid, scan_activity_rows, to_json, Catalog, Result, MAX_PAGE};
+
+impl Catalog {
+    /// Durable Activity, newest first: scans, measurement runs, Imports and
+    /// transfers, refusals and failed saves, in one snapshot. A location filter
+    /// lists that location's scans only: the other kinds have no one location.
+    /// A reviewed transfer and a previewed Import are not operations yet and
+    /// are not listed; a Project operation keeps no outcome once settled and is
+    /// not listed either.
+    ///
+    /// A page holds at most `MAX_PAGE` rows; any offset is reachable.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn activity_operations(
+        &self,
+        location_id: Option<Uuid>,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<ActivityOperation>> {
+        let mut conn = self.reader().await?;
+        read_activity_feed(&mut conn, location_id, offset, limit).await
+    }
+
+    /// Record a refusal or failed save and return its Activity row.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a blank action, subject kind or reason, a subject with
+    /// neither id nor label, or a retry without a command or a JSON payload.
+    pub async fn record_activity(&self, input: &ActivityRecordInput) -> Result<ActivityOperation> {
+        for (name, text) in [
+            ("action", &input.operation),
+            ("subject kind", &input.subject.kind),
+            ("reason", &input.reason),
+        ] {
+            if text.trim().is_empty() {
+                return Err(LibraryError::InvalidInput(format!(
+                    "an Activity record needs a {name}"
+                )));
+            }
+        }
+        if input.subject.id.is_none() && input.subject.label.trim().is_empty() {
+            return Err(LibraryError::InvalidInput(
+                "an Activity record needs a subject id or label".into(),
+            ));
+        }
+        if let Some(retry) = &input.retry {
+            if retry.command.trim().is_empty()
+                || serde_json::from_str::<serde_json::Value>(&retry.payload).is_err()
+            {
+                return Err(LibraryError::InvalidInput(
+                    "an Activity retry needs a command and a JSON payload".into(),
+                ));
+            }
+        }
+        let id = Uuid::new_v4();
+        let recorded_at = now()?;
+        write_txn!(self, |conn| {
+            sqlx::query(
+                "INSERT INTO activity_records (id, kind, action, subject_kind, subject_id, \
+                 subject_label, reason, retry_command, retry_payload, recorded_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )
+            .bind(id.to_string())
+            .bind(match input.kind {
+                ActivityRecordKind::Refusal => "refusal",
+                ActivityRecordKind::FailedSave => "failed_save",
+            })
+            .bind(&input.operation)
+            .bind(&input.subject.kind)
+            .bind(input.subject.id.map(|id| id.to_string()))
+            .bind(&input.subject.label)
+            .bind(&input.reason)
+            .bind(input.retry.as_ref().map(|retry| retry.command.as_str()))
+            .bind(input.retry.as_ref().map(|retry| retry.payload.as_str()))
+            .bind(&recorded_at)
+            .execute(&mut *conn)
+            .await?;
+        });
+        Ok(ActivityOperation::from_record(id, input, recorded_at))
+    }
+}
+
+// The page: one snapshot, in two steps. First every source gives only its
+// `(id, stamp)` key, the keys merge newest first by instant then id (one rule
+// for every source, so a page never skips or repeats a row), and the page is
+// cut from the merged keys. Only the page's rows are then loaded. The size of a
+// page is bounded; how far back it reaches is not.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Source {
+    Scan,
+    Measurement,
+    Import,
+    Transfer,
+    Record,
+}
+
+async fn read_activity_feed(
+    conn: &mut SqliteConnection,
+    location_id: Option<Uuid>,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<ActivityOperation>> {
+    let mut tx = conn.begin().await?;
+    let mut keys = page_keys(&mut tx, location_id).await?;
+    keys.sort_by_cached_key(|(stamp, id, _)| Reverse((instant(stamp), *id)));
+    let page: Vec<(String, Uuid, Source)> = keys
+        .into_iter()
+        .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+        .take(usize::try_from(limit.min(MAX_PAGE)).unwrap_or(usize::MAX))
+        .collect();
+    let ids_of = |wanted: Source| -> Vec<Uuid> {
+        page.iter().filter(|(_, _, source)| *source == wanted).map(|(_, id, _)| *id).collect()
+    };
+    let mut rows = scan_activity_rows(&mut tx, &ids_of(Source::Scan), &mut || async {}).await?;
+    rows.extend(measurement_rows(&mut tx, &ids_of(Source::Measurement)).await?);
+    rows.extend(import_rows(&mut tx, &ids_of(Source::Import)).await?);
+    rows.extend(transfer_rows(&mut tx, &ids_of(Source::Transfer)).await?);
+    rows.extend(record_rows(&mut tx, &ids_of(Source::Record)).await?);
+    tx.commit().await?;
+    rows.sort_by_cached_key(|row| Reverse((instant(&row.started_at), row.id)));
+    Ok(rows)
+}
+
+// Every listed operation's `(start stamp, id, source)`, from the one snapshot.
+async fn page_keys(
+    conn: &mut SqliteConnection,
+    location_id: Option<Uuid>,
+) -> Result<Vec<(String, Uuid, Source)>> {
+    let mut keys = Vec::new();
+    let mut add = |rows: Vec<(String, String)>, source: Source| -> Result<()> {
+        for (id, stamp) in rows {
+            keys.push((stamp, parse_uuid(&id)?, source));
+        }
+        Ok(())
+    };
+    add(
+        sqlx::query_as(
+            "SELECT id, started_at FROM scan_operations WHERE (?1 IS NULL OR location_id = ?1)",
+        )
+        .bind(location_id.map(|id| id.to_string()))
+        .fetch_all(&mut *conn)
+        .await?,
+        Source::Scan,
+    )?;
+    if location_id.is_none() {
+        add(
+            sqlx::query_as("SELECT id, started_at FROM measurement_runs")
+                .fetch_all(&mut *conn)
+                .await?,
+            Source::Measurement,
+        )?;
+        add(
+            sqlx::query_as(
+                "SELECT id, created_at FROM import_operations WHERE state <> 'previewed'",
+            )
+            .fetch_all(&mut *conn)
+            .await?,
+            Source::Import,
+        )?;
+        add(
+            sqlx::query_as(
+                "SELECT o.id, o.created_at FROM storage_operations o \
+                 WHERE o.kind IN ('copy', 'move') AND o.state <> 'reviewed' \
+                 AND NOT EXISTS (SELECT 1 FROM import_transfers t WHERE t.storage_op_id = o.id)",
+            )
+            .fetch_all(&mut *conn)
+            .await?,
+            Source::Transfer,
+        )?;
+        add(
+            sqlx::query_as("SELECT id, recorded_at FROM activity_records")
+                .fetch_all(&mut *conn)
+                .await?,
+            Source::Record,
+        )?;
+    }
+    Ok(keys)
+}
+
+// Text order is not time order once a stamp has fractional seconds, so rows
+// order by instant; an unreadable stamp sorts as the oldest.
+fn instant(stamp: &str) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(stamp, &Rfc3339).ok()
+}
+
+fn id_list(ids: &[Uuid]) -> Result<String> {
+    serde_json::to_string(&ids.iter().map(Uuid::to_string).collect::<Vec<_>>())
+        .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))
+}
+
+async fn measurement_rows(
+    conn: &mut SqliteConnection,
+    ids: &[Uuid],
+) -> Result<Vec<ActivityOperation>> {
+    let rows = sqlx::query(
+        "SELECT id, state, failed, unavailable, started_at, finished_at FROM measurement_runs \
+         WHERE id IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(id_list(ids)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let state: RunState = from_text(&row.try_get::<String, _>("state")?)?;
+            Ok(ActivityOperation::from_measurement_run(
+                parse_uuid(&row.try_get::<String, _>("id")?)?,
+                state,
+                count(row, "failed")?,
+                count(row, "unavailable")?,
+                row.try_get("started_at")?,
+                row.try_get("finished_at")?,
+            ))
+        })
+        .collect()
+}
+
+// One count per class an item falls into; an item with no class (one still
+// pending) counts in none. `k` gives each item its class.
+macro_rules! class_counts {
+    () => {
+        "COUNT(CASE k.class WHEN 'landed' THEN 1 END) AS landed, \
+         COUNT(CASE k.class WHEN 'unverified' THEN 1 END) AS unverified, \
+         COUNT(CASE k.class WHEN 'not_landed' THEN 1 END) AS not_landed, \
+         COUNT(CASE k.class WHEN 'source_failed' THEN 1 END) AS source_failed, \
+         COUNT(CASE k.class WHEN 'source_uncertain' THEN 1 END) AS source_uncertain"
+    };
+}
+
+// Each item counts once, in the one class its CASE gives. A reason is read
+// only when it is JSON, so a row with a plain-text reason is still counted.
+//
+// An Import item: a copy that verified landed. A kept source landed when the
+// volume has no OS Trash, is unverified when the copy or the source failed
+// verification (the Import list's own rule), and is a failed source step for
+// any other reason, such as the OS Trash refusing. An uncertain item whose copy
+// had landed is an uncertain source step, not a lost copy.
+//
+// A previewed Import is a review, not an operation, and is left out. An
+// interrupted Import settled when the restart noticed it, at its last update.
+async fn import_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<ActivityOperation>> {
+    let rows = sqlx::query(concat!(
+        "SELECT o.id, o.state, o.created_at, COALESCE(o.settled_at, o.updated_at) AS ended_at, ",
+        class_counts!(),
+        " FROM import_operations o LEFT JOIN (SELECT i.op_id, CASE \
+          WHEN i.phase IN ('landed', 'copied', 'moved') THEN 'landed' \
+          WHEN i.phase = 'source_kept' AND i.code IN (SELECT value FROM json_each(?2)) \
+           THEN 'unverified' \
+          WHEN i.phase = 'source_kept' AND (i.code IS NULL \
+           OR i.code IN (SELECT value FROM json_each(?3))) THEN 'landed' \
+          WHEN i.phase = 'source_kept' THEN 'source_failed' \
+          WHEN i.phase = 'uncertain' AND i.landed THEN 'source_uncertain' \
+          WHEN i.phase IN ('failed', 'uncertain') THEN 'not_landed' \
+         END AS class FROM (SELECT op_id, phase, \
+          json_extract(CASE WHEN json_valid(reason) THEN reason END, '$.code') AS code, \
+          IFNULL(json_extract(CASE WHEN json_valid(detail) THEN detail END, '$.landed'), 0) \
+           AS landed FROM import_items) i) k ON k.op_id = o.id \
+         WHERE o.id IN (SELECT value FROM json_each(?1)) GROUP BY o.id"
+    ))
+    .bind(id_list(ids)?)
+    .bind(to_json(&ReasonCode::VERIFICATION)?)
+    .bind(to_json(&[ReasonCode::TrashUnsupported])?)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter().map(|row| counted(row, ActivityKind::Import)).collect()
+}
+
+// A transfer item: a copy that verified landed, and so did a Move whose volume
+// has no OS Trash. Settling overwrites the phase, so whether a blocked or
+// uncertain Move item's copy had verified is read from
+// `storage_verified_copies`. One that had not did not land. One that had is a
+// failed or uncertain source step, unless its reason says the copy or the
+// source then failed verification: that one is unverified. So is a blocked
+// Move item that settled before that table existed with a reason a step
+// gives both before and after verification (`storage_undecided_copies`):
+// whether its copy verified is unknown.
+async fn transfer_rows(
+    conn: &mut SqliteConnection,
+    ids: &[Uuid],
+) -> Result<Vec<ActivityOperation>> {
+    let rows = sqlx::query(concat!(
+        "SELECT o.id, o.state, o.created_at, o.updated_at AS ended_at, ",
+        class_counts!(),
+        " FROM storage_operations o LEFT JOIN (SELECT i.op_id, CASE \
+          WHEN i.outcome IN ('copied', 'moved') THEN 'landed' \
+          WHEN i.outcome = 'source_kept' AND i.code IN (SELECT value FROM json_each(?2)) \
+           THEN 'unverified' \
+          WHEN i.outcome = 'source_kept' THEN 'landed' \
+          WHEN i.outcome = 'blocked' AND NOT i.verified AND i.undecided THEN 'unverified' \
+          WHEN i.outcome IN ('blocked', 'uncertain') AND NOT i.verified THEN 'not_landed' \
+          WHEN i.outcome = 'uncertain' THEN 'source_uncertain' \
+          WHEN i.outcome = 'blocked' AND i.code IN (SELECT value FROM json_each(?2)) \
+           THEN 'unverified' \
+          WHEN i.outcome = 'blocked' THEN 'source_failed' \
+         END AS class FROM (SELECT s.op_id, s.outcome, \
+          json_extract(CASE WHEN json_valid(s.reason) THEN s.reason END, '$.code') AS code, \
+          EXISTS (SELECT 1 FROM storage_verified_copies v \
+           WHERE v.op_id = s.op_id AND v.seq = s.seq) AS verified, \
+          EXISTS (SELECT 1 FROM storage_undecided_copies u \
+           WHERE u.op_id = s.op_id AND u.seq = s.seq) AS undecided \
+          FROM storage_items s) i) k ON k.op_id = o.id \
+         WHERE o.id IN (SELECT value FROM json_each(?1)) GROUP BY o.id"
+    ))
+    .bind(id_list(ids)?)
+    .bind(to_json(&ReasonCode::VERIFICATION)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter().map(|row| counted(row, ActivityKind::Transfer)).collect()
+}
+
+fn counted(row: &SqliteRow, kind: ActivityKind) -> Result<ActivityOperation> {
+    let state = match row.try_get::<String, _>("state")?.as_str() {
+        "settled" => CountedState::Settled,
+        "interrupted" => CountedState::Interrupted,
+        _ => CountedState::Running,
+    };
+    Ok(ActivityOperation::from_counted(
+        parse_uuid(&row.try_get::<String, _>("id")?)?,
+        kind,
+        state,
+        LandCounts {
+            landed: count(row, "landed")?,
+            unverified: count(row, "unverified")?,
+            not_landed: count(row, "not_landed")?,
+            source_failed: count(row, "source_failed")?,
+            source_uncertain: count(row, "source_uncertain")?,
+        },
+        row.try_get("created_at")?,
+        row.try_get("ended_at")?,
+    ))
+}
+
+async fn record_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<ActivityOperation>> {
+    let rows = sqlx::query(
+        "SELECT id, kind, action, subject_kind, subject_id, subject_label, reason, \
+         retry_command, retry_payload, recorded_at FROM activity_records \
+         WHERE id IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(id_list(ids)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let retry = match (
+                row.try_get::<Option<String>, _>("retry_command")?,
+                row.try_get::<Option<String>, _>("retry_payload")?,
+            ) {
+                (Some(command), Some(payload)) => Some(ActivityRetry { command, payload }),
+                _ => None,
+            };
+            let subject_id = row
+                .try_get::<Option<String>, _>("subject_id")?
+                .map(|id| parse_uuid(&id))
+                .transpose()?;
+            let input = ActivityRecordInput {
+                kind: match row.try_get::<String, _>("kind")?.as_str() {
+                    "refusal" => ActivityRecordKind::Refusal,
+                    _ => ActivityRecordKind::FailedSave,
+                },
+                operation: row.try_get("action")?,
+                subject: ActivitySubject {
+                    kind: row.try_get("subject_kind")?,
+                    id: subject_id,
+                    label: row.try_get("subject_label")?,
+                },
+                reason: row.try_get("reason")?,
+                retry,
+            };
+            Ok(ActivityOperation::from_record(
+                parse_uuid(&row.try_get::<String, _>("id")?)?,
+                &input,
+                row.try_get("recorded_at")?,
+            ))
+        })
+        .collect()
+}
+
+fn count(row: &SqliteRow, column: &str) -> Result<u64> {
+    u64::try_from(row.try_get::<i64, _>(column)?)
+        .map_err(|error| LibraryError::PersistenceFailure(format!("negative {column}: {error}")))
+}

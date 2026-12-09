@@ -100,7 +100,7 @@ impl Catalog {
                  ON m.storage_operation_id = o.id \
                  LEFT JOIN projects p ON p.id = m.project_id \
                  WHERE o.kind IN ('copy', 'move') \
-                 AND NOT EXISTS (SELECT 1 FROM import_items i WHERE i.storage_op_id = o.id) \
+                 AND NOT EXISTS (SELECT 1 FROM import_transfers t WHERE t.storage_op_id = o.id) \
                  ORDER BY o.created_at DESC, o.id",
             )
             .fetch_all(&mut *conn)

@@ -73,6 +73,7 @@ const SCHEMA: &str = schema_modules![
     "frame_thumbnails.sql",
     "storage.sql",
     "import.sql",
+    "activity.sql",
     "targets_list.sql",
     "profiles.sql",
     "workflow_settings.sql",
@@ -197,6 +198,7 @@ pub use frame_thumbnails::{StoredThumbnail, ThumbnailBasis};
 pub use measurements::{FrameRecordBasis, ImportReviewInput};
 mod review_lists;
 pub use review_lists::{CorrectionEntryAsset, ReviewAsset, ReviewBasis, ReviewCapture};
+mod activity_feed;
 mod import;
 mod session_filters;
 mod storage;
@@ -1116,21 +1118,6 @@ impl Catalog {
     pub async fn scan_status(&self, operation_id: Uuid) -> Result<ScanOperation> {
         let mut conn = self.reader().await?;
         read_operation(&mut conn, operation_id, || async {}).await
-    }
-
-    /// Durable scans in Activity's common vocabulary, newest first: item failures
-    /// as item rows, cancel, failure and restart notes as operation reasons.
-    ///
-    /// # Errors
-    /// `PersistenceFailure` when the catalog cannot be read.
-    pub async fn activity_operations(
-        &self,
-        location_id: Option<Uuid>,
-        offset: u32,
-        limit: u32,
-    ) -> Result<Vec<platevault_model::ActivityOperation>> {
-        let mut conn = self.reader().await?;
-        read_activity_page(&mut conn, location_id, offset, limit, || async {}).await
     }
 
     /// Durable Activity operations, newest first, including interrupted scans.
@@ -4591,6 +4578,7 @@ where
 // reasons come from one snapshot, so a commit between the reads (an abort adding
 // its note and failing the scan) cannot yield a row that never existed. `between`
 // runs after each scan row is read; production passes a no-op.
+#[cfg(test)]
 async fn read_activity_page<F, Fut>(
     conn: &mut SqliteConnection,
     location_id: Option<Uuid>,
@@ -4603,15 +4591,30 @@ where
     Fut: std::future::Future<Output = ()>,
 {
     let mut tx = conn.begin().await?;
-    let mut rows = Vec::new();
-    for id in operation_ids(&mut tx, location_id, offset, limit).await? {
-        let row = load_operation_row(&mut tx, id).await?;
+    let ids = operation_ids(&mut tx, location_id, offset, limit).await?;
+    let rows = scan_activity_rows(&mut tx, &ids, &mut between).await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+// The Activity rows of the given scans, read inside the caller's snapshot.
+async fn scan_activity_rows<F, Fut>(
+    conn: &mut SqliteConnection,
+    ids: &[Uuid],
+    between: &mut F,
+) -> Result<Vec<platevault_model::ActivityOperation>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut rows = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let row = load_operation_row(&mut *conn, id).await?;
         between().await;
-        let scan = load_operation_issues(&mut tx, row).await?;
-        let kinds = load_issue_kinds(&mut tx, id).await?;
+        let scan = load_operation_issues(&mut *conn, row).await?;
+        let kinds = load_issue_kinds(&mut *conn, id).await?;
         rows.push(platevault_model::ActivityOperation::from_scan(&scan, &kinds));
     }
-    tx.commit().await?;
     Ok(rows)
 }
 
