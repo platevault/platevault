@@ -2441,50 +2441,17 @@
   "settings_lookup_object_type": "Object type",
   "settings_lookup_aliases": "Aliases",
   "settings_lookup_off_title": "Online lookup off",
-  "setup_step_welcome": "Welcome",
-  "setup_step_index": "Index",
-  "setup_progress": "Setup progress",
   "setup_language_title": "Choose your language",
   "setup_welcome_title": "Welcome to PlateVault",
-  "setup_does_title": "What PlateVault does",
-  "setup_does_index": "Indexes FITS and XISF folders in place",
-  "setup_does_sessions": "Groups frames into sessions by filter, exposure and camera",
-  "setup_does_coverage": "Shows Target coverage and optional Project goals",
-  "setup_does_views": "Prepares reviewed Views for your processing app",
-  "setup_never_title": "What it never does",
-  "setup_never_move": "Moves, renames or deletes files without a reviewed operation",
-  "setup_never_headers": "Changes the headers of your source files",
-  "setup_never_process": "Calibrates, stacks or stretches images",
-  "setup_never_account": "Needs an account or a network connection",
-  "setup_locations_registered": [
-    {
-      "declarations": [
-        "input count",
-        "input n",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "{n} location registered",
-        "countPlural=*": "{n} locations registered"
-      }
-    }
-  ],
   "setup_set_up_locations": "Configure locations",
-  "setup_welcome_set_up_locations": "Set up locations",
   "setup_later": "Configure later",
   "setup_set_up_later": "Set up later",
-  "setup_locations_title": "Choose locations",
   "setup_required": "Required",
   "setup_add_another": "Add another location",
   "setup_captures_needed": "Add a light-frame folder",
   "setup_deferred": "Not set · later",
-  "setup_continue_reason": "Add a capture location",
-  "setup_continue_reason_captures": "Add a capture location to continue. Captures is the only required role.",
-  "setup_continue_short": "Continue",
-  "setup_footer_running": "Indexing",
+  "setup_continue_reason_captures": "Add a capture location to start the scan. Captures is the only required role.",
+  "setup_footer_running": "Scanning",
   "setup_footer_interrupted": "Interrupted",
   "setup_footer_canceled": "Cancelled",
   "setup_footer_unindexed": [
@@ -2498,16 +2465,17 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{n} location not indexed",
-        "countPlural=*": "{n} locations not indexed"
+        "countPlural=one": "{n} location not scanned",
+        "countPlural=*": "{n} locations not scanned"
       }
     }
   ],
-  "setup_footer_finished": "Indexing finished",
-  "setup_indexing_title": "Index your captures",
+  "setup_footer_finished": "Scan finished",
   "setup_no_locations": "Add a location first",
   "setup_latest_run": "Latest run: {title}",
   "setup_scan": "Setup scan",
+  "setup_scan_title": "Scan",
+  "setup_start_scan": "Start scan",
   "setup_stat_discovered": "Files discovered",
   "setup_stat_read": "Metadata read",
   "setup_stat_unsupported": "Unsupported",
@@ -2517,24 +2485,6 @@
   "setup_stat_complete_value": "{done} of {total}",
   "setup_library_so_far": "Library so far: {sessions} · {frames}",
   "setup_library_covers": " · covers {names}",
-  "setup_locations_to_index": [
-    {
-      "declarations": [
-        "input count",
-        "input n",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "{n} location to index",
-        "countPlural=*": "{n} locations to index"
-      }
-    }
-  ],
-  "setup_index_all_hint": "All locations · calibration included",
-  "setup_registered_locations": "Registered locations",
   "setup_index_new": [
     {
       "declarations": [
@@ -2552,8 +2502,6 @@
     }
   ],
   "setup_open_library": "Open library",
-  "setup_index_later": "Index later",
-  "setup_start_indexing": "Start indexing",
   "site_time_zone_placeholder": "Europe/Amsterdam",
   "apps_badge_verified": "Verified profile",
   "apps_badge_found": "Found",
@@ -7743,9 +7691,39 @@
   "settings_unit_percent": "%",
   "settings_use_default": "Use default",
   "settings_value_arcmin": "{value}′",
-  "settings_value_days": [{"declarations": ["input count", "input n", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{n} day", "countPlural=*": "{n} days"}}],
+  "settings_value_days": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} day",
+        "countPlural=*": "{n} days"
+      }
+    }
+  ],
   "settings_value_minutes": "{value} min",
-  "settings_value_nights": [{"declarations": ["input count", "input n", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{n} night", "countPlural=*": "{n} nights"}}],
+  "settings_value_nights": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} night",
+        "countPlural=*": "{n} nights"
+      }
+    }
+  ],
   "settings_value_percent": "{value}%",
   "settings_volume_local": "Internal disk",
   "settings_volume_network": "Network share",
