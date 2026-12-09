@@ -1,0 +1,185 @@
+[
+ {
+  "theme": "nord",
+  "r": "/",
+  "applied": "nord",
+  "els": 51,
+  "pairs": 15,
+  "worst": {
+   "fg": "#bcc4d3",
+   "bg": "#494f5e",
+   "ratio": 4.65,
+   "need": 4.5,
+   "size": "13px",
+   "n": 1,
+   "ex": "Search or jump to…"
+  },
+  "fails": [],
+  "borders": [],
+  "ring": {
+   "fg": "#88c0d0",
+   "bg": "#343b49",
+   "ratio": 5.62,
+   "vsInner": 5.62,
+   "need": 3,
+   "how": "outline 2px"
+  }
+ },
+ {
+  "theme": "nord",
+  "r": "/sessions",
+  "applied": "nord",
+  "els": 63,
+  "pairs": 16,
+  "worst": {
+   "fg": "#bcc4d3",
+   "bg": "#494f5e",
+   "ratio": 4.65,
+   "need": 4.5,
+   "size": "13px",
+   "n": 1,
+   "ex": "Search or jump to…"
+  },
+  "fails": [],
+  "borders": [
+   {
+    "fg": "#848fa5",
+    "bg": "#2e3440",
+    "ratio": 3.84,
+    "vsInner": 3.84,
+    "need": 3,
+    "how": "border 1px"
+   }
+  ],
+  "ring": {
+   "fg": "#88c0d0",
+   "bg": "#343b49",
+   "ratio": 5.62,
+   "vsInner": 5.62,
+   "need": 3,
+   "how": "outline 2px"
+  }
+ },
+ {
+  "theme": "catppuccin-latte",
+  "r": "/",
+  "applied": "catppuccin-latte",
+  "els": 51,
+  "pairs": 12,
+  "worst": {
+   "fg": "#eff1f5",
+   "bg": "#1a62f1",
+   "ratio": 4.57,
+   "need": 4.5,
+   "size": "13px",
+   "n": 2,
+   "ex": "Skip to main content"
+  },
+  "fails": [],
+  "borders": [],
+  "ring": {
+   "fg": "#677aef",
+   "bg": "#e6e9ef",
+   "ratio": 3.08,
+   "vsInner": 3.08,
+   "need": 3,
+   "how": "outline 2px"
+  }
+ },
+ {
+  "theme": "catppuccin-latte",
+  "r": "/sessions",
+  "applied": "catppuccin-latte",
+  "els": 63,
+  "pairs": 12,
+  "worst": {
+   "fg": "#eff1f5",
+   "bg": "#1a62f1",
+   "ratio": 4.57,
+   "need": 4.5,
+   "size": "13px",
+   "n": 2,
+   "ex": "Skip to main content"
+  },
+  "fails": [],
+  "borders": [
+   {
+    "fg": "#7f8393",
+    "bg": "#eff1f5",
+    "ratio": 3.33,
+    "vsInner": 3.33,
+    "need": 3,
+    "how": "border 1px"
+   }
+  ],
+  "ring": {
+   "fg": "#677aef",
+   "bg": "#e6e9ef",
+   "ratio": 3.08,
+   "vsInner": 3.08,
+   "need": 3,
+   "how": "outline 2px"
+  }
+ },
+ {
+  "theme": "solarized-light",
+  "r": "/",
+  "applied": "solarized-light",
+  "els": 51,
+  "pairs": 13,
+  "worst": {
+   "fg": "#715501",
+   "bg": "#dad1b3",
+   "ratio": 4.57,
+   "need": 4.5,
+   "size": "11px",
+   "n": 1,
+   "ex": "5 need attention"
+  },
+  "fails": [],
+  "borders": [],
+  "ring": {
+   "fg": "#2389cf",
+   "bg": "#eee8d5",
+   "ratio": 3.09,
+   "vsInner": 3.09,
+   "need": 3,
+   "how": "outline 2px"
+  }
+ },
+ {
+  "theme": "solarized-light",
+  "r": "/sessions",
+  "applied": "solarized-light",
+  "els": 63,
+  "pairs": 13,
+  "worst": {
+   "fg": "#fdf6e3",
+   "bg": "#0175b8",
+   "ratio": 4.59,
+   "need": 4.5,
+   "size": "13px",
+   "n": 2,
+   "ex": "Skip to main content"
+  },
+  "fails": [],
+  "borders": [
+   {
+    "fg": "#7d8b8b",
+    "bg": "#fdf6e3",
+    "ratio": 3.28,
+    "vsInner": 3.28,
+    "need": 3,
+    "how": "border 1px"
+   }
+  ],
+  "ring": {
+   "fg": "#2389cf",
+   "bg": "#eee8d5",
+   "ratio": 3.09,
+   "vsInner": 3.09,
+   "need": 3,
+   "how": "outline 2px"
+  }
+ }
+]

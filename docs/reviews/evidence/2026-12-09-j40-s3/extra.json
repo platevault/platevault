@@ -1,0 +1,285 @@
+{
+ "platevault-dark": {
+  "toggleBarCss": "rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, oklch(0.72 0.13 250) 0px -2px 0px 0px inset",
+  "toggleBar": {
+   "fg": "#60aaf3",
+   "bg": "#192634",
+   "ratio": 6.27,
+   "need": 3
+  },
+  "segSel": {
+   "fg": "#404246",
+   "bg": "#232528",
+   "ratio": 1.52,
+   "need": 3
+  },
+  "segSelBorder": {
+   "fg": "#84868a",
+   "bg": "#232528",
+   "ratio": 4.21,
+   "vsInner": 2.77,
+   "need": 3,
+   "how": "border 1px"
+  },
+  "segSelText": {
+   "fg": "#eaebed",
+   "bg": "#404246",
+   "ratio": 8.46,
+   "need": 4.5,
+   "size": "13px"
+  },
+  "segUnText": {
+   "fg": "#a8abaf",
+   "bg": "#232528",
+   "ratio": 6.66,
+   "need": 4.5,
+   "size": "13px"
+  },
+  "segUnCls": "oklch(0.74 0.006 255)",
+  "segWeight": [
+   "500",
+   "500"
+  ],
+  "cbChecked": {
+   "fg": "#106dce",
+   "bg": "#212326",
+   "ratio": 3.08,
+   "need": 3
+  },
+  "cbCheckedMark": {
+   "fg": "#ffffff",
+   "bg": "#106dce",
+   "ratio": 5.12,
+   "need": 4.5,
+   "size": "11px"
+  },
+  "swOff": null,
+  "swOffBorder": null,
+  "swOn": {
+   "fg": "#106dce",
+   "bg": "#1a1c1f",
+   "ratio": 3.33,
+   "need": 3
+  },
+  "radioOn": {
+   "fg": "#106dce",
+   "bg": "#26282b",
+   "ratio": 2.9,
+   "need": 3
+  },
+  "radioOff": {
+   "fg": "#84868a",
+   "bg": "#1a1c1f",
+   "ratio": 4.68,
+   "vsInner": 3.05,
+   "need": 3,
+   "how": "border 1px"
+  },
+  "radioSurface": "oklab(0.342 -0.00207055 -0.00772741 / 0.4)",
+  "primaryHover": {
+   "fg": "#ffffff",
+   "bg": "#2d79d3",
+   "ratio": 4.39,
+   "need": 4.5,
+   "size": "13px"
+  },
+  "primaryHoverCls": true,
+  "primaryRest": {
+   "fg": "#ffffff",
+   "bg": "#106dce",
+   "ratio": 5.12,
+   "need": 4.5,
+   "size": "13px"
+  },
+  "setNavFill": {
+   "fg": "#1762b6",
+   "bg": "#1a1c1f",
+   "ratio": 2.81,
+   "need": 3
+  },
+  "setNavText": {
+   "fg": "#ffffff",
+   "bg": "#1762b6",
+   "ratio": 6.07,
+   "need": 4.5,
+   "size": "13px"
+  },
+  "setNavWeight": "600",
+  "setNavAnc": [
+   [
+    "A",
+    "relative flex min-h-(--row-h) w-full cursor-default items-center gap-2 rounded-lg px-2 text-left text-sm [&>svg]:size-4 [&>svg]:shrink-0 ari",
+    "oklch(0.5 0.15 255)"
+   ],
+   [
+    "LI",
+    "",
+    "rgba(0, 0, 0, 0)"
+   ],
+   [
+    "UL",
+    "flex flex-col gap-px",
+    "rgba(0, 0, 0, 0)"
+   ]
+  ],
+  "apRadioOn": {
+   "fg": "#106dce",
+   "bg": "#26282b",
+   "ratio": 2.9,
+   "need": 3
+  },
+  "apRadioAnc": [
+   [
+    "LABEL",
+    "platevault-dark",
+    "flex cursor-default flex-col gap-1.5 rounded-lg border border-border p-1.5 hover:bg-foregr",
+    "oklab(0.342 -0.00207055 -0.00772741 / 0.4)"
+   ],
+   [
+    "BODY",
+    "",
+    "",
+    "oklch(0.225 0.006 255)"
+   ]
+  ]
+ },
+ "platevault-light": {
+  "toggleBarCss": "rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, oklch(0.52 0.17 255) 0px -2px 0px 0px inset",
+  "toggleBar": {
+   "fg": "#0267c7",
+   "bg": "#dceaf6",
+   "ratio": 4.57,
+   "need": 3
+  },
+  "segSel": {
+   "fg": "#fbfcfd",
+   "bg": "#eef0f3",
+   "ratio": 1.11,
+   "need": 3
+  },
+  "segSelBorder": {
+   "none": true
+  },
+  "segSelText": {
+   "fg": "#191b1d",
+   "bg": "#fbfcfd",
+   "ratio": 16.81,
+   "need": 4.5,
+   "size": "13px"
+  },
+  "segUnText": {
+   "fg": "#6e7072",
+   "bg": "#eef0f3",
+   "ratio": 4.34,
+   "need": 4.5,
+   "size": "13px"
+  },
+  "segUnCls": "oklab(0.22 -0.00129409 -0.00482963 / 0.6)",
+  "segWeight": [
+   "500",
+   "500"
+  ],
+  "cbChecked": {
+   "fg": "#0267c7",
+   "bg": "#edeff1",
+   "ratio": 4.84,
+   "need": 3
+  },
+  "cbCheckedMark": {
+   "fg": "#ffffff",
+   "bg": "#0267c7",
+   "ratio": 5.57,
+   "need": 4.5,
+   "size": "11px"
+  },
+  "swOff": null,
+  "swOffBorder": null,
+  "swOn": {
+   "fg": "#0267c7",
+   "bg": "#fbfcfd",
+   "ratio": 5.43,
+   "need": 3
+  },
+  "radioOn": {
+   "fg": "#0267c7",
+   "bg": "#f1f2f4",
+   "ratio": 4.97,
+   "need": 3
+  },
+  "radioOff": {
+   "fg": "#7f8083",
+   "bg": "#fbfcfd",
+   "ratio": 3.84,
+   "vsInner": 3.84,
+   "need": 3,
+   "how": "border 1px"
+  },
+  "radioSurface": "oklab(0.915 -0.00155291 -0.00579555 / 0.4)",
+  "primaryHover": {
+   "fg": "#ffffff",
+   "bg": "#2774cd",
+   "ratio": 4.7,
+   "need": 4.5,
+   "size": "13px"
+  },
+  "primaryHoverCls": true,
+  "primaryRest": {
+   "fg": "#ffffff",
+   "bg": "#0267c7",
+   "ratio": 5.57,
+   "need": 4.5,
+   "size": "13px"
+  },
+  "setNavFill": {
+   "fg": "#0267c7",
+   "bg": "#fbfcfd",
+   "ratio": 5.43,
+   "need": 3
+  },
+  "setNavText": {
+   "fg": "#ffffff",
+   "bg": "#0267c7",
+   "ratio": 5.57,
+   "need": 4.5,
+   "size": "13px"
+  },
+  "setNavWeight": "600",
+  "setNavAnc": [
+   [
+    "A",
+    "relative flex min-h-(--row-h) w-full cursor-default items-center gap-2 rounded-lg px-2 text-left text-sm [&>svg]:size-4 [&>svg]:shrink-0 ari",
+    "oklch(0.52 0.17 255)"
+   ],
+   [
+    "LI",
+    "",
+    "rgba(0, 0, 0, 0)"
+   ],
+   [
+    "UL",
+    "flex flex-col gap-px",
+    "rgba(0, 0, 0, 0)"
+   ]
+  ],
+  "apRadioOn": {
+   "fg": "#0267c7",
+   "bg": "#f1f2f4",
+   "ratio": 4.97,
+   "need": 3
+  },
+  "apRadioAnc": [
+   [
+    "LABEL",
+    "platevault-light",
+    "flex cursor-default flex-col gap-1.5 rounded-lg border border-border p-1.5 hover:bg-foregr",
+    "oklab(0.915 -0.00155291 -0.00579555 / 0.4)"
+   ],
+   [
+    "BODY",
+    "",
+    "",
+    "oklch(0.99 0.002 255)"
+   ]
+  ]
+ }
+}

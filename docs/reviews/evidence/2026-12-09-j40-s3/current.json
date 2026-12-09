@@ -1,0 +1,426 @@
+{
+ "platevault-dark": [
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "18 SepHa300 s121h 00mNGC 7000C",
+   "fill": {
+    "fg": "#36393d",
+    "bg": "#1a1c1f",
+    "ratio": 1.47,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#36393d",
+    "ratio": 9.73,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#106dce",
+    "bg": "#36393d",
+    "ratio": 2.27,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.54 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "BUTTON",
+   "slot": null,
+   "txt": "Light_0002.fitsUsable",
+   "fill": {
+    "fg": "#36393d",
+    "bg": "#1a1c1f",
+    "ratio": 1.47,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#36393d",
+    "ratio": 9.73,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": null,
+   "shadow": "255) 0px 0px 0px 2px inset, rgba(0, 0, 0, 0) 0px 0px 0px 0px"
+  },
+  {
+   "tag": "BUTTON",
+   "slot": null,
+   "txt": "Light_0002.fitsUsable",
+   "fill": {
+    "fg": "#36393d",
+    "bg": "#1a1c1f",
+    "ratio": 1.47,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#36393d",
+    "ratio": 9.73,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": null,
+   "shadow": "255) 0px 0px 0px 2px inset, rgba(0, 0, 0, 0) 0px 0px 0px 0px"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#36393d",
+    "bg": "#1a1c1f",
+    "ratio": 1.47,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#36393d",
+    "ratio": 9.73,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#106dce",
+    "bg": "#36393d",
+    "ratio": 2.27,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.54 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#36393d",
+    "bg": "#1a1c1f",
+    "ratio": 1.47,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#36393d",
+    "ratio": 9.73,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#106dce",
+    "bg": "#36393d",
+    "ratio": 2.27,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.54 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#36393d",
+    "bg": "#1a1c1f",
+    "ratio": 1.47,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#36393d",
+    "ratio": 9.73,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#106dce",
+    "bg": "#36393d",
+    "ratio": 2.27,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.54 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#36393d",
+    "bg": "#1a1c1f",
+    "ratio": 1.47,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#36393d",
+    "ratio": 9.73,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#106dce",
+    "bg": "#36393d",
+    "ratio": 2.27,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.54 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#36393d",
+    "bg": "#1a1c1f",
+    "ratio": 1.47,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#36393d",
+    "ratio": 9.73,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#106dce",
+    "bg": "#36393d",
+    "ratio": 2.27,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.54 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "BUTTON",
+   "slot": "button",
+   "txt": "Sessions",
+   "fill": {
+    "fg": "#1a1c1f",
+    "bg": "#1a1c1f",
+    "ratio": 1,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#1a1c1f",
+    "ratio": 14.31,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": null,
+   "shadow": "none"
+  }
+ ],
+ "platevault-light": [
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "18 SepHa300 s121h 00mNGC 7000C",
+   "fill": {
+    "fg": "#e0e3e7",
+    "bg": "#fbfcfd",
+    "ratio": 1.25,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#e0e3e7",
+    "ratio": 13.42,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#0267c7",
+    "bg": "#e0e3e7",
+    "ratio": 4.33,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.52 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "BUTTON",
+   "slot": null,
+   "txt": "Light_0002.fitsUsable",
+   "fill": {
+    "fg": "#e0e3e7",
+    "bg": "#fbfcfd",
+    "ratio": 1.25,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#e0e3e7",
+    "ratio": 13.42,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": null,
+   "shadow": "255) 0px 0px 0px 2px inset, rgba(0, 0, 0, 0) 0px 0px 0px 0px"
+  },
+  {
+   "tag": "BUTTON",
+   "slot": null,
+   "txt": "Light_0002.fitsUsable",
+   "fill": {
+    "fg": "#e0e3e7",
+    "bg": "#fbfcfd",
+    "ratio": 1.25,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#e0e3e7",
+    "ratio": 13.42,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": null,
+   "shadow": "255) 0px 0px 0px 2px inset, rgba(0, 0, 0, 0) 0px 0px 0px 0px"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#e0e3e7",
+    "bg": "#fbfcfd",
+    "ratio": 1.25,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#e0e3e7",
+    "ratio": 13.42,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#0267c7",
+    "bg": "#e0e3e7",
+    "ratio": 4.33,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.52 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#e0e3e7",
+    "bg": "#fbfcfd",
+    "ratio": 1.25,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#e0e3e7",
+    "ratio": 13.42,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#0267c7",
+    "bg": "#e0e3e7",
+    "ratio": 4.33,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.52 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#e0e3e7",
+    "bg": "#fbfcfd",
+    "ratio": 1.25,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#e0e3e7",
+    "ratio": 13.42,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#0267c7",
+    "bg": "#e0e3e7",
+    "ratio": 4.33,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.52 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#e0e3e7",
+    "bg": "#fbfcfd",
+    "ratio": 1.25,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#e0e3e7",
+    "ratio": 13.42,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#0267c7",
+    "bg": "#e0e3e7",
+    "ratio": 4.33,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.52 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#e0e3e7",
+    "bg": "#fbfcfd",
+    "ratio": 1.25,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#e0e3e7",
+    "ratio": 13.42,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#0267c7",
+    "bg": "#e0e3e7",
+    "ratio": 4.33,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.52 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "BUTTON",
+   "slot": "button",
+   "txt": "Sessions",
+   "fill": {
+    "fg": "#fbfcfd",
+    "bg": "#fbfcfd",
+    "ratio": 1,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#fbfcfd",
+    "ratio": 16.81,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": null,
+   "shadow": "none"
+  }
+ ]
+}
