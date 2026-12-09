@@ -10,11 +10,14 @@
  * page lights up its row, key and links by adding its route here. Paths
  * follow HARNESS-V5-IA § Screens: `/`, `/projects`, `/projects/$projectId`,
  * `/targets`, `/targets/$targetId`, `/sessions`, `/sessions/$sessionId`
- * (`?step=` is session intake), `/import`, `/calibration`, `/activity`,
+ * (`?step=` is session intake), `/calibration`, `/activity`,
  * `/settings/<section>` and `/setup/<step>`. Bare `/settings` opens the
  * first section: the source-list row and `G ,` open that path.
  * An owning page filters its rows to those with issues on
  * `?issues=with-issues` (the status-bar counters' links).
+ * `/import` draws no page: it opens the Import sheet over the page the
+ * user was on (features/library/import-sheet.tsx), so every link to it
+ * keeps working and the page behind keeps its state.
  *
  * Every app page hangs off the one app window (`AppShell`), and so does the
  * catch-all not-found route, so moving between them never remounts the
@@ -24,12 +27,12 @@
  * build portable inside the Tauri webview. Search params are loose string
  * maps, so a page adds keys without a shell change.
  */
-import { type AnyRoute, createHashHistory, createRootRoute, createRoute, createRouter, redirect, type RouterHistory } from "@tanstack/react-router"
+import { type AnyRoute, type AnyRouter, createHashHistory, createRootRoute, createRoute, createRouter, redirect, type RouterHistory } from "@tanstack/react-router"
 import type { JSX } from "react"
 import { DesignSystemPage } from "@/app/catalogue/design-system-page"
 import { AppShell, NotFoundPage, RootLayout, RouteErrorPage, ShellErrorPage } from "@/app/shell"
 import { HomePage } from "@/features/library/home-page"
-import { ImportPage } from "@/features/library/import-page"
+import { ImportSheet, importSheetRedirect } from "@/features/library/import-sheet"
 import { SessionPage } from "@/features/library/session-page"
 import { SessionsPage } from "@/features/library/sessions-page"
 import { SessionReview } from "@/features/review/review-workspace"
@@ -66,17 +69,28 @@ function looseSearch(search: Record<string, unknown>): SearchParams {
 /** Pages that draw their own frame: they hang off the root, outside the app window. */
 type FramelessPages = (root: AnyRoute) => AnyRoute[]
 
+/** What the app window draws over every page, such as the Import sheet. */
+type Overlay = () => JSX.Element
+
 /** The shell's root and app-window routes around `pages`, the routes that hang off the window, then the catch-all not-found route; `frameless` pages hang off the root itself. */
-function shellRouteTree(pages: (appWindow: AnyRoute) => AnyRoute[], frameless: FramelessPages) {
+function shellRouteTree(pages: (appWindow: AnyRoute) => AnyRoute[], frameless: FramelessPages, Overlay?: Overlay) {
   const root = createRootRoute({ component: RootLayout, errorComponent: ShellErrorPage })
-  const appWindow = createRoute({ getParentRoute: () => root, id: "app", component: AppShell, errorComponent: ShellErrorPage, notFoundComponent: NotFoundPage })
+  const window = Overlay
+    ? () => (
+        <>
+          <AppShell />
+          <Overlay />
+        </>
+      )
+    : AppShell
+  const appWindow = createRoute({ getParentRoute: () => root, id: "app", component: window, errorComponent: ShellErrorPage, notFoundComponent: NotFoundPage })
   const notFound = createRoute({ getParentRoute: () => appWindow, path: "$", component: NotFoundPage })
   return root.addChildren([...frameless(root), appWindow.addChildren([...pages(appWindow), notFound])])
 }
 
 /** The shell's router over `pages`; the app passes its built pages, a test its own. */
-export function createShellRouter(history: RouterHistory, pages: (appWindow: AnyRoute) => AnyRoute[], frameless: FramelessPages = () => []) {
-  return createRouter({ routeTree: shellRouteTree(pages, frameless), history, scrollRestoration: true, defaultErrorComponent: RouteErrorPage })
+export function createShellRouter(history: RouterHistory, pages: (appWindow: AnyRoute) => AnyRoute[], frameless: FramelessPages = () => [], overlay?: Overlay) {
+  return createRouter({ routeTree: shellRouteTree(pages, frameless, overlay), history, scrollRestoration: true, defaultErrorComponent: RouteErrorPage })
 }
 
 /** Settings: the section list beside the open section; bare `/settings` opens the first section. */
@@ -108,15 +122,29 @@ function setupPages(root: AnyRoute): AnyRoute[] {
   ]
 }
 
-/** The built pages. */
-function appPages(appWindow: AnyRoute): AnyRoute[] {
+/** `/import`: no page of its own; it opens the Import sheet over the page the router last showed (`behind`). */
+export function importRoute(appWindow: AnyRoute, behind: () => AnyRouter["state"]["resolvedLocation"]): AnyRoute {
+  return createRoute({
+    getParentRoute: () => appWindow,
+    path: "/import",
+    validateSearch: looseSearch,
+    beforeLoad: ({ search, cause }) => {
+      if (cause === "preload") return
+      const page = behind()
+      throw importSheetRedirect(search as SearchParams, page ? { pathname: page.pathname, search: looseSearch(page.search) } : undefined)
+    },
+  })
+}
+
+/** The built pages; `/import` opens its sheet over the page `behind` returns. */
+function appPages(appWindow: AnyRoute, behind: () => AnyRouter["state"]["resolvedLocation"]): AnyRoute[] {
   return [
     // The design-system reference: the palette lists it, the source list does not.
     createRoute({ getParentRoute: () => appWindow, path: "/design-system", component: DesignSystemPage, validateSearch: looseSearch }),
     createRoute({ getParentRoute: () => appWindow, path: "/", component: HomePage, validateSearch: looseSearch }),
     createRoute({ getParentRoute: () => appWindow, path: "/sessions", component: SessionsPage, validateSearch: looseSearch }),
     createRoute({ getParentRoute: () => appWindow, path: "/sessions/$sessionId", component: () => <SessionPage review={SessionReview} />, validateSearch: looseSearch }),
-    createRoute({ getParentRoute: () => appWindow, path: "/import", component: ImportPage, validateSearch: looseSearch }),
+    importRoute(appWindow, behind),
     createRoute({ getParentRoute: () => appWindow, path: "/projects", component: ProjectsPage, validateSearch: looseSearch }),
     createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: ProjectPage, validateSearch: looseSearch }),
     createRoute({ getParentRoute: () => appWindow, path: "/targets", component: TargetsPage, validateSearch: looseSearch }),
@@ -128,7 +156,8 @@ function appPages(appWindow: AnyRoute): AnyRoute[] {
 
 /** The app's router; tests pass a memory history. */
 export function createAppRouter(history: RouterHistory = createHashHistory()) {
-  return createShellRouter(history, appPages, setupPages)
+  const router: AnyRouter = createShellRouter(history, (appWindow) => appPages(appWindow, () => router.state.resolvedLocation), setupPages, ImportSheet)
+  return router as ReturnType<typeof createShellRouter>
 }
 
 export type AppRouter = ReturnType<typeof createAppRouter>
