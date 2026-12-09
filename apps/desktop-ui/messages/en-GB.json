@@ -1993,6 +1993,9 @@
   "location_retire_pinned_by": "{session} pins calibration here · {projects}",
   "location_retire_project_state": "{name} ({state})",
   "location_retire_pin_no_project": "In no Project",
+  "location_retire_copy": "{path} · {projects}",
+  "location_retire_view_entries": "View entries",
+  "location_retire_view_entries_unchecked": "Not checked. This review doesn't list View entries yet.",
   "location_retire_pinned": [
     {
       "declarations": [

@@ -332,12 +332,14 @@ function projectText(m: Messages, project: RetirePinProject): string {
 
 /**
  * Retire location… (LIB-FR-15, LIB-AC-16, J28 S11-S14): the library's durable
- * review of what references the location (sessions, copies, Projects, and a
- * pinned calibration file's block), then Retire at that review's id and
- * revision. No file changes. A review is read fresh on every open, and Retire
- * is offered only while the review on screen is the one just read: a refusal
- * as `conflict`, or availability that differs from the review's, shows that
- * the review is stale and reads a new one.
+ * review of what references the location (sessions, each copy's path and the
+ * Projects that reference it, and a pinned calibration file's block), then
+ * Retire at that review's id and revision. No file changes. A review is read
+ * fresh on every open, and Retire is offered only while the review on screen
+ * is one just read: a review refused as `conflict` stays ineligible until a
+ * new one is read, even when that read fails. When the row and the review
+ * disagree on availability, the row and the review are read again once per
+ * disagreement, so a row that stays stale sends no further reads.
  */
 function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
@@ -347,22 +349,35 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
   const review = useQuery({ ...libraryQuery("libraryReviewRetireLocation", location.id), enabled: open, staleTime: 0, gcTime: 0, refetchOnMount: "always", refetchOnWindowFocus: false })
   const label = m.location_retire()
   const reviewed = review.data
-  const [refused, setRefused] = useState(false)
+  // The review the library refused as stale: never sent again.
+  const [refusedId, setRefusedId] = useState<string | null>(null)
+  const fresh = reviewed !== undefined && reviewed.id !== refusedId
   const summaries = useSessionSummaries(reviewed?.sessions.map((s) => s.sessionId) ?? [])
   const changed = reviewed !== undefined && reviewed.availability !== location.availability
-  // The location now reads differently than the review said: read a new review once per review.
+  // The row and the review disagree: read both again, once per disagreement, not once per review (each read makes a new one).
+  const mismatch = reviewed && changed ? `${location.availability}|${reviewed.availability}` : null
   const readAgain = useRef<string | null>(null)
   useEffect(() => {
-    if (reviewed && changed && readAgain.current !== reviewed.id) {
-      readAgain.current = reviewed.id
+    if (mismatch && readAgain.current !== mismatch) {
+      readAgain.current = mismatch
+      void client.invalidateQueries({ queryKey: locationsQuery().queryKey })
       void review.refetch()
     }
-  }, [reviewed, changed, review])
+  }, [mismatch, client, review])
   const blocked = reviewed?.blocked ?? []
   const pinning = (b: RetireBlock) => m.location_retire_pinned_by({ session: labelOf(m, summaries, b.sessionId), projects: b.projects.length > 0 ? formatList(b.projects.map((p) => projectText(m, p))) : m.location_retire_pin_no_project() })
+  // Each copy with the Projects whose records name it.
+  const projectRefs = reviewed?.references.filter((r) => r.kind === "project") ?? []
+  const copyText = (assetId: string, path: string) => {
+    const names = projectRefs.filter((r) => r.assetIds.includes(assetId)).map((r) => {
+      const project = reviewed?.projects.find((p) => p.projectId === r.id)
+      return project ? projectText(m, project) : r.name
+    })
+    return m.location_retire_copy({ path, projects: names.length > 0 ? formatList(names) : m.location_retire_pin_no_project() })
+  }
   const blockedAction = { action: m.actions_blocked({ action: label }), blockers: [] }
-  const unavailable: Action["unavailable"] = !reviewed || review.isFetching
-    ? { ...blockedAction, reason: review.isError ? m.home_read_failed() : m.common_loading() }
+  const unavailable: Action["unavailable"] = !fresh || review.isFetching
+    ? { ...blockedAction, reason: review.isFetching ? m.common_loading() : review.isError ? m.home_read_failed() : reviewed ? m.location_retire_stale({ name: location.name }) : m.common_loading() }
     : changed
       ? { ...blockedAction, reason: m.location_retire_stale({ name: location.name }) }
       : blocked.length > 0
@@ -382,12 +397,12 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
           if (!reviewed) return
           const result = await settingsWrite(client, () => library.libraryRetireLocation(reviewed.id, location.id, reviewed.expectedRevision))
           // A conflict is a stale review: it stays named until the dialog closes, and `settingsWrite` reads a new review.
-          if (isConflict(result)) setRefused(true)
+          if (isConflict(result)) setRefusedId(reviewed.id)
           return result
         },
       }}
     >
-      {refused || changed ? <Notice tone="warning" title={m.location_retire_stale({ name: location.name })} /> : null}
+      {refusedId !== null || changed ? <Notice tone="warning" title={m.location_retire_stale({ name: location.name })} /> : null}
       <KeyValueList
         items={[
           { label: m.location_path(), value: <PathText path={(reviewed?.root ?? location.path).display} /> },
@@ -407,7 +422,21 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
               "–"
             ),
           },
-          { label: m.session_column_copies(), value: reviewed ? m.location_copies_count({ count: reviewed.assets.length, n: formatCount(reviewed.assets.length) }) : "–" },
+          {
+            label: m.session_column_copies(),
+            value: reviewed ? (
+              <>
+                {m.location_copies_count({ count: reviewed.assets.length, n: formatCount(reviewed.assets.length) })}
+                <ul>
+                  {reviewed.assets.map((a) => (
+                    <li key={a.assetId}>{copyText(a.assetId, a.relativePath.display)}</li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              "–"
+            ),
+          },
           {
             label: m.nav_projects(),
             value: reviewed ? (
@@ -427,6 +456,8 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
               "–"
             ),
           },
+          // The review lists no View entries yet (astro_plan-31cwu): say so rather than imply none are affected.
+          { label: m.location_retire_view_entries(), value: m.location_retire_view_entries_unchecked() },
           { label: m.settings_retire_files(), value: m.location_no_file_changes() },
         ]}
       />

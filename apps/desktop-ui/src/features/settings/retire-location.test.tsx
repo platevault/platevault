@@ -63,21 +63,30 @@ function review(over: Partial<RetireReview> = {}): RetireReview {
   }
 }
 
-/** The settings host plus the review commands; `reviews` is answered in order, the last one repeating. `retires` records each Retire sent. */
-function serve(reviews: RetireReview[], opts: { stale?: boolean } = {}) {
+/** The settings host plus the review commands; `reviews` is answered in order, the last one repeating (`"fail"` refuses the read). `unique` gives each answer a fresh id, as the library does. `retires` records each Retire sent. */
+function serve(reviews: (RetireReview | "fail")[], opts: { stale?: boolean; unique?: boolean } = {}) {
   const host = settingsHost(catalog({ locations: [location("loc-a", "NGC7000", "captures", { availability: "offline" })], scans: [scan("scan-1", "loc-a")] }))
   const retires: Record<string, unknown>[] = []
   let asked = 0
   let stale = opts.stale ?? false
+  const order: string[] = []
   mockIPC((command, args) => {
-    if (command === "library_review_retire_location") return reviews[Math.min(asked++, reviews.length - 1)]
+    order.push(command)
+    if (command === "library_review_retire_location") {
+      const n = asked++
+      const answer = reviews[Math.min(n, reviews.length - 1)]!
+      if (answer === "fail") throw refusal("not_found")
+      return opts.unique ? { ...answer, id: `${answer.id}-${n}` } : answer
+    }
     if (command === "library_retire_location") {
       retires.push((args ?? {}) as Record<string, unknown>)
       if (stale) {
         stale = false
         throw refusal("conflict", "review", 2)
       }
-      return { ...host.state.locations[0]!.location, lifecycle: "retired" }
+      const retired = { ...host.state.locations[0]!.location, lifecycle: "retired" as const }
+      host.state.locations = host.state.locations.map((l, i) => (i === 0 ? { ...l, location: retired } : l))
+      return retired
     }
     if (command === "library_session") {
       const id = (args as { sessionId: string }).sessionId
@@ -85,7 +94,7 @@ function serve(reviews: RetireReview[], opts: { stale?: boolean } = {}) {
     }
     return host.handler(command, args)
   })
-  return { host, retires, asked: () => asked }
+  return { host, retires, asked: () => asked, order }
 }
 
 async function open() {
@@ -172,6 +181,100 @@ describe("Retire location review", () => {
       expect(retireButton(dialog)).toHaveAttribute("aria-disabled", "true")
       await user.click(retireButton(dialog))
       expect(retires).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "names each copy's path and the Projects that reference it, and says View entries are not checked (S11)",
+    async () => {
+      const assets = [
+        { assetId: "a1", relativePath: nativePath("2026-09-18/light_001.fits") },
+        { assetId: "a2", relativePath: nativePath("2026-09-28/light_002.fits") },
+      ] as RetireReview["assets"]
+      const references = [{ kind: "project" as const, id: "p1", name: "NGC 7000 HOO", revision: 3, assetIds: ["a1"] }]
+      serve([review({ assets, references, consulted: ["project"] })])
+      const { dialog } = await open()
+      const first = await within(dialog).findByText(/2026-09-18\/light_001\.fits/)
+      expect(first.closest("li")?.textContent).toContain("NGC 7000 HOO")
+      const second = within(dialog).getByText(/2026-09-28\/light_002\.fits/)
+      expect(second.closest("li")?.textContent).not.toContain("NGC 7000 HOO")
+      expect(second.closest("li")?.textContent).toContain(m.location_retire_pin_no_project())
+      expect(within(dialog).getByText(m.location_retire_view_entries_unchecked())).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps a refused review ineligible when reading a new one fails (S11a)",
+    async () => {
+      const { retires, asked } = serve([review({ id: "rev-1" }), "fail"], { stale: true })
+      const { user, dialog } = await open()
+      await within(dialog).findByText("/Astro/NGC7000")
+      await waitFor(() => expect(retireButton(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(retireButton(dialog))
+      expect(await within(dialog).findByText(m.location_retire_stale({ name: "NGC7000" }))).toBeInTheDocument()
+      await waitFor(() => expect(asked()).toBeGreaterThanOrEqual(2))
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(retireButton(dialog)).toHaveAttribute("aria-disabled", "true")
+      await user.click(retireButton(dialog))
+      expect(retires).toHaveLength(1)
+      expect(screen.getByRole("dialog")).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "reads the row again once when the review's availability differs, then stops asking (S11a)",
+    async () => {
+      const { order, asked, retires } = serve([review({ availability: "available" })], { unique: true })
+      const { user, dialog } = await open()
+      expect(await within(dialog).findByText(m.location_retire_stale({ name: "NGC7000" }))).toBeInTheDocument()
+      await waitFor(() => expect(asked()).toBe(2))
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      expect(asked()).toBe(2)
+      // The row was read again after the first review answered.
+      expect(order.slice(order.indexOf("library_review_retire_location") + 1)).toContain("library_list_locations")
+      expect(retireButton(dialog)).toHaveAttribute("aria-disabled", "true")
+      await user.click(retireButton(dialog))
+      expect(retires).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "after retiring, offers no reselect and registers and indexes the folder as a new location (S13)",
+    async () => {
+      const { host, retires } = serve([review()])
+      const { user, dialog } = await open()
+      await within(dialog).findByText("/Astro/NGC7000")
+      await waitFor(() => expect(retireButton(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(retireButton(dialog))
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(retires).toHaveLength(1)
+      // The retired row offers nothing: no Choose folder again, no Rescan.
+      const retiredRow = (await screen.findByRole("rowheader", { name: "NGC7000" })).closest("tr") as HTMLElement
+      await waitFor(() => expect(within(retiredRow).getByText(m.status_retired())).toBeInTheDocument())
+      expect(within(retiredRow).queryByRole("button", { name: new RegExp("NGC7000") })).toBeNull()
+      // Add the same folder again as a Captures location and index it.
+      host.state.picked = nativePath("/Astro/NGC7000")
+      await user.click(screen.getByRole("button", { name: new RegExp(`^${m.storage_add_location()}`) }))
+      const add = await screen.findByRole("dialog")
+      await user.click(within(add).getByRole("button", { name: m.import_choose_a_folder() }))
+      await within(add).findByText("/Astro/NGC7000")
+      await user.click(within(add).getByRole("button", { name: m.storage_add_location() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      const registered = host.calls.filter((c) => c.command === "library_register_location")
+      expect(registered).toHaveLength(1)
+      expect(registered[0]!.args).toMatchObject({ role: "captures", path: nativePath("/Astro/NGC7000") })
+      const fresh = host.state.locations.find((l) => l.location.id !== "loc-a")!
+      expect(fresh.location.lifecycle).toBe("active")
+      const rows = await screen.findAllByRole("rowheader", { name: "NGC7000" })
+      expect(rows).toHaveLength(2)
+      const freshRow = rows.map((r) => r.closest("tr") as HTMLElement).find((r) => within(r).queryByRole("button", { name: new RegExp("NGC7000") }))!
+      await user.click(within(freshRow).getByRole("button", { name: new RegExp("NGC7000") }))
+      await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.location_index_now()}`) }))
+      await waitFor(() => expect(host.calls.filter((c) => c.command === "library_start_scan").map((c) => c.args.locationId)).toEqual([fresh.location.id]))
     },
     TEST_MS,
   )
