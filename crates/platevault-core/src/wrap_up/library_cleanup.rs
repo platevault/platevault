@@ -33,8 +33,9 @@ use crate::custody::trash::OsTrash;
 use crate::library::Library;
 use crate::{
     ApplicableQuality, ItemChange, ItemOutcome, ItemPhase, ItemReason, LibraryCleanupPick,
-    LibraryCleanupReport, LibraryCleanupRequest, LibraryCleanupReview, LibraryError, NativePath,
-    ReasonCode, StorageOperation, StorageOperationState, TrashGroup, TrashGroupOffer, TrashRefusal,
+    LibraryCleanupReport, LibraryCleanupRequest, LibraryCleanupReview, LibraryError, ReasonCode,
+    StorageItem, StorageOperation, StorageOperationState, TrashGroup, TrashGroupOffer,
+    TrashRefusal,
 };
 
 const GROUPS: [TrashGroup; 2] = [TrashGroup::RejectedFrames, TrashGroup::DuplicateCopies];
@@ -63,38 +64,24 @@ impl Library {
             let facts = Facts::new(
                 &basis.locations,
                 &basis.in_open_views,
+                &basis.pinned,
                 &basis.first_observed,
                 trash.as_ref(),
             );
             let mut planned: BTreeMap<TrashGroup, Vec<Planned>> = BTreeMap::new();
             let mut refused: BTreeMap<TrashGroup, Vec<TrashRefusal>> = BTreeMap::new();
-            for frame in &basis.frames {
-                // The two offers are independent: an Unusable frame's extra
-                // copies are still duplicates the user may tick alone.
-                facts.plan_duplicates(frame, &mut planned, &mut refused);
-                if frame.quality != ApplicableQuality::Unusable {
-                    continue;
-                }
-                if let Some(pinned) = frame.copies.iter().find(|c| basis.pinned.contains(&c.id)) {
-                    let path = basis
-                        .locations
-                        .iter()
-                        .find(|location| location.id == pinned.location_id)
-                        .and_then(|location| location.path.to_path_buf().ok())
-                        .and_then(|root| {
-                            Some(root.join(pinned.relative_path.relative_path().ok()?))
-                        })
-                        .unwrap_or_default();
-                    refused.entry(TrashGroup::RejectedFrames).or_default().push(TrashRefusal {
-                        id: Some(frame.key),
-                        path: NativePath::from_path(&path),
-                        reason: ItemReason::new(
-                            ReasonCode::Protected,
-                            format!("{} is pinned by a session's calibration", path.display()),
-                        ),
-                    });
-                    continue;
-                }
+            // The two offers are independent: an Unusable frame's extra
+            // copies are still duplicates the user may tick alone. Copies
+            // are byte-identical by digest wherever they sit, two in one
+            // location included, which no logical capture joins.
+            facts.plan_duplicates(
+                basis.frames.iter().flat_map(|frame| &frame.copies),
+                &mut planned,
+                &mut refused,
+            );
+            for frame in
+                basis.frames.iter().filter(|frame| frame.quality == ApplicableQuality::Unusable)
+            {
                 facts.plan_rejected(frame, &mut planned, &mut refused);
             }
             let groups: Vec<TrashGroupOffer> = GROUPS
@@ -175,9 +162,12 @@ impl Library {
         self.drive_library_cleanup(storage, &trash).await
     }
 
-    /// Run or resume one library clean-up journal to its end, holding each
-    /// move to the View holds current before it, then record the moved
-    /// reviewed copies Trashed and report each item.
+    /// Run or resume one library clean-up journal to its end, then record
+    /// the moved reviewed copies Trashed and report each item. Each item is
+    /// reserved before it moves: its holds are read and the reservation
+    /// recorded in one transaction, and a reserved copy takes no new hold. A
+    /// stop after the reservation leaves it in force, so an item resumed in
+    /// any phase, `Retiring` included, moves only a copy nothing can hold.
     async fn drive_library_cleanup(
         &self,
         storage: Uuid,
@@ -185,58 +175,83 @@ impl Library {
     ) -> Result<LibraryCleanupReport, LibraryError> {
         let catalog = self.catalog();
         let items = catalog.library_cleanup_items(storage).await?;
-        let mut frames: BTreeMap<Uuid, Vec<u32>> = BTreeMap::new();
-        for item in items.iter().filter(|item| item.group == TrashGroup::RejectedFrames) {
-            frames.entry(item.item_id).or_default().push(item.seq);
-        }
         let mut operation = catalog.storage_operation(storage).await?;
         if operation.state == StorageOperationState::Reviewed {
             operation = catalog.start_storage_operation(storage).await?;
         }
         while operation.state != StorageOperationState::Settled {
-            self.hold_next(storage, &items, &operation).await?;
-            self.refuse_partial_frames(storage, &frames, trash).await?;
+            if let Some(next) = operation.items.iter().find(|step| step.outcome.is_none()) {
+                if next.phase == ItemPhase::Pending {
+                    let next = next.clone();
+                    if !self.reserve_cleanup_item(storage, &items, &operation, &next, trash).await?
+                    {
+                        operation = catalog.storage_operation(storage).await?;
+                        continue;
+                    }
+                }
+            }
             operation = self.step_storage_operation(storage, Arc::clone(trash)).await?;
         }
-        let mut trashed = Vec::new();
-        let mut recorded = Vec::new();
-        for item in items.iter().filter(|item| !item.recorded) {
+        let items = self.reconcile(storage, items, &operation).await?;
+        Ok(report(&items, &operation))
+    }
+
+    /// Record each moved reviewed copy Trashed, one transaction per item: a
+    /// copy the catalog refuses keeps its reason and the others still record.
+    async fn reconcile(
+        &self,
+        storage: Uuid,
+        mut items: Vec<LibraryCleanupItem>,
+        operation: &StorageOperation,
+    ) -> Result<Vec<LibraryCleanupItem>, LibraryError> {
+        let catalog = self.catalog();
+        let mut locations = BTreeSet::new();
+        for item in items.iter_mut().filter(|item| !item.recorded && item.unrecorded.is_none()) {
             let step = &operation.items[item.seq as usize];
             if step.outcome != Some(ItemOutcome::Trashed) {
                 continue;
             }
-            recorded.push(item.seq);
-            if let Some(sha256) = step.source.sha256.clone() {
-                trashed.push(TrashedFrame { asset_id: item.asset_id, sha256 });
+            let Some(sha256) = step.source.sha256.clone() else { continue };
+            let frame = TrashedFrame { asset_id: item.asset_id, sha256 };
+            match catalog.record_library_cleanup_item(storage, item.seq, &frame).await {
+                Ok(trashed) => {
+                    item.recorded = true;
+                    locations.insert(trashed.asset.location_id);
+                }
+                Err(error) if refuses_record(&error) => {
+                    let reason = ItemReason::new(ReasonCode::Interrupted, error.to_string());
+                    catalog.mark_library_cleanup_unrecorded(storage, item.seq, &reason).await?;
+                    item.unrecorded = Some(reason);
+                }
+                Err(error) => return Err(error),
             }
         }
-        if !trashed.is_empty() {
-            self.record_trashed(storage, &trashed).await?;
+        for location in locations {
+            self.recorded_paths_changed(location);
         }
-        if !recorded.is_empty() {
-            catalog.mark_library_cleanup_recorded(storage, &recorded).await?;
-        }
-        Ok(report(&items, &operation))
+        Ok(items)
     }
 
-    /// Block the next pending item when an open Project's View now places
-    /// its copy, or, for a frame whose copies are all pending, any of them.
-    async fn hold_next(
+    /// Prepare the pending item `next` to move, or settle it Blocked. A
+    /// rejected frame moves whole: once one of its copies stayed, the rest
+    /// stay; before its first copy moves, every copy re-verifies and any
+    /// hold on any copy keeps them all. Returns whether `next` is reserved.
+    async fn reserve_cleanup_item(
         &self,
         storage: Uuid,
         items: &[LibraryCleanupItem],
         operation: &StorageOperation,
-    ) -> Result<(), LibraryError> {
-        let Some(next) = operation.items.iter().find(|step| step.outcome.is_none()) else {
-            return Ok(());
-        };
-        if next.phase != ItemPhase::Pending {
-            return Ok(());
-        }
+        next: &StorageItem,
+        trash: &Arc<dyn OsTrash>,
+    ) -> Result<bool, LibraryError> {
+        let catalog = self.catalog();
         let Some(item) = items.iter().find(|item| item.seq == next.seq) else {
-            return Ok(());
+            return Err(LibraryError::PersistenceFailure(format!(
+                "storage item {} has no library clean-up record",
+                next.seq
+            )));
         };
-        let group: Vec<&LibraryCleanupItem> = if item.group == TrashGroup::RejectedFrames {
+        let siblings: Vec<&LibraryCleanupItem> = if item.group == TrashGroup::RejectedFrames {
             items
                 .iter()
                 .filter(|other| other.group == item.group && other.item_id == item.item_id)
@@ -244,28 +259,77 @@ impl Library {
         } else {
             vec![item]
         };
-        let pending = group
-            .iter()
-            .all(|member| operation.items[member.seq as usize].phase == ItemPhase::Pending);
-        let asking: BTreeSet<Uuid> = if pending {
-            group.iter().map(|member| member.asset_id).collect()
+        let steps = |operation: &StorageOperation| -> Vec<StorageItem> {
+            siblings.iter().map(|member| operation.items[member.seq as usize].clone()).collect()
+        };
+        if let Some(stayed) = steps(operation)
+            .into_iter()
+            .find(|step| step.outcome.is_some_and(|outcome| outcome != ItemOutcome::Trashed))
+        {
+            let reason = stayed.reason.clone().unwrap_or_else(|| {
+                ItemReason::new(ReasonCode::Interrupted, "the copy did not move")
+            });
+            let why = ItemReason::new(
+                reason.code,
+                format!(
+                    "another copy of this frame stayed: {}: {}",
+                    stayed.source.path.display(),
+                    reason.detail
+                ),
+            );
+            self.block_cleanup_steps(storage, &steps(operation), &why).await?;
+            return Ok(false);
+        }
+        let first = steps(operation).iter().all(|step| step.phase == ItemPhase::Pending);
+        if first && siblings.len() > 1 {
+            let frame = BTreeMap::from([(item.item_id, siblings.iter().map(|s| s.seq).collect())]);
+            self.refuse_partial_frames(storage, &frame, trash).await?;
+            let now = catalog.storage_operation(storage).await?;
+            if now.items[next.seq as usize].outcome.is_some() {
+                return Ok(false);
+            }
+        }
+        let asking: BTreeSet<Uuid> = if first {
+            siblings.iter().map(|member| member.asset_id).collect()
         } else {
             BTreeSet::from([item.asset_id])
         };
-        let held = self.catalog().held_in_open_views(&asking).await?;
-        let Some((asset, projects)) = held.iter().next() else { return Ok(()) };
-        let blocked: Vec<&LibraryCleanupItem> = if pending { group } else { vec![item] };
-        for member in blocked {
-            let step = &operation.items[member.seq as usize];
-            let detail = if member.asset_id == *asset {
-                format!("{} is in the View of {}", step.source.path.display(), projects.join(", "))
-            } else {
-                format!("another copy of this frame is in the View of {}", projects.join(", "))
+        let current = catalog.storage_operation(storage).await?.items[next.seq as usize].clone();
+        let Some((held, holder)) = catalog.reserve_cleanup_move(storage, next.seq, &asking).await?
+        else {
+            return Ok(true);
+        };
+        let blocked: Vec<StorageItem> =
+            if first { steps(&catalog.storage_operation(storage).await?) } else { vec![current] };
+        for step in &blocked {
+            let detail = match items.iter().find(|item| item.seq == step.seq) {
+                Some(member) if member.asset_id == held => {
+                    format!("{} is held by {holder}", step.source.path.display())
+                }
+                _ => format!("another copy of this frame is held by {holder}"),
             };
+            self.block_cleanup_steps(
+                storage,
+                std::slice::from_ref(step),
+                &ItemReason::new(ReasonCode::Protected, detail),
+            )
+            .await?;
+        }
+        Ok(false)
+    }
+
+    /// Settle each still-pending step of `steps` Blocked for `reason`.
+    async fn block_cleanup_steps(
+        &self,
+        storage: Uuid,
+        steps: &[StorageItem],
+        reason: &ItemReason,
+    ) -> Result<(), LibraryError> {
+        for step in steps.iter().filter(|step| step.outcome.is_none()) {
             let change = ItemChange {
                 phase: ItemPhase::Settled,
                 outcome: Some(ItemOutcome::Blocked),
-                reason: Some(ItemReason::new(ReasonCode::Protected, detail)),
+                reason: Some(reason.clone()),
                 written: None,
             };
             self.catalog().advance_storage_item(storage, step.seq, step.revision, &change).await?;
@@ -298,6 +362,19 @@ fn empty_report() -> LibraryCleanupReport {
         refused: Vec::new(),
         partial: Vec::new(),
         uncertain: Vec::new(),
+        unrecorded: Vec::new(),
+    }
+}
+
+/// Whether `error` is the catalog refusing one copy's Trashed record, as
+/// opposed to the catalog failing.
+fn refuses_record(error: &LibraryError) -> bool {
+    match error {
+        LibraryError::Context { error, .. } => refuses_record(error),
+        LibraryError::InvalidInput(_)
+        | LibraryError::IdentityConflict(_)
+        | LibraryError::NotFound(_) => true,
+        _ => false,
     }
 }
 
@@ -326,44 +403,48 @@ fn consent_digest(
     Ok(hex::encode(Sha256::digest(encoded)))
 }
 
-/// Each item's outcome: moved, refused (nothing of it moved), a frame that
-/// moved in part, or a move the record cannot prove.
+/// Each item's outcome: moved, refused (nothing of it moved), a copy that
+/// stayed while other copies of its frame moved, a move the record cannot
+/// prove, or a moved copy whose record the catalog refused.
 fn report(items: &[LibraryCleanupItem], operation: &StorageOperation) -> LibraryCleanupReport {
     let mut report = empty_report();
-    let mut moved_frames = BTreeSet::new();
-    let mut stayed_frames = BTreeSet::new();
+    let moved_frames: BTreeSet<Uuid> = items
+        .iter()
+        .filter(|item| item.group == TrashGroup::RejectedFrames)
+        .filter(|item| operation.items[item.seq as usize].outcome == Some(ItemOutcome::Trashed))
+        .map(|item| item.item_id)
+        .collect();
     for item in items {
         let step = &operation.items[item.seq as usize];
-        if item.group == TrashGroup::RejectedFrames {
-            if step.outcome == Some(ItemOutcome::Trashed) {
-                moved_frames.insert(item.item_id);
-            } else {
-                stayed_frames.insert(item.item_id);
+        let row = |reason: Option<&ItemReason>, fallback: (ReasonCode, &str)| TrashRefusal {
+            id: Some(item.item_id),
+            path: step.source.path.clone(),
+            reason: reason.cloned().unwrap_or_else(|| ItemReason::new(fallback.0, fallback.1)),
+        };
+        match step.outcome {
+            Some(ItemOutcome::Trashed) => {
+                report.moved.push(step.source.path.clone());
+                if let Some(reason) = &item.unrecorded {
+                    report.unrecorded.push(row(Some(reason), (ReasonCode::Interrupted, "")));
+                }
             }
+            Some(ItemOutcome::Uncertain) => report.uncertain.push(row(
+                step.reason.as_ref(),
+                (ReasonCode::Interrupted, "the move cannot be proven"),
+            )),
+            _ if item.group == TrashGroup::RejectedFrames
+                && moved_frames.contains(&item.item_id) =>
+            {
+                report.partial.push(row(
+                    step.reason.as_ref(),
+                    (ReasonCode::Interrupted, "the copy did not move"),
+                ));
+            }
+            _ => report.refused.push(row(
+                step.reason.as_ref(),
+                (ReasonCode::Interrupted, "the copy did not move"),
+            )),
         }
     }
-    let partial: BTreeSet<Uuid> = moved_frames.intersection(&stayed_frames).copied().collect();
-    for item in items {
-        let step = &operation.items[item.seq as usize];
-        let id = Some(item.item_id);
-        match (step.outcome, &step.reason) {
-            (Some(ItemOutcome::Trashed), _) => report.moved.push(step.source.path.clone()),
-            (Some(ItemOutcome::Uncertain), reason) => report.uncertain.push(TrashRefusal {
-                id,
-                path: step.source.path.clone(),
-                reason: reason.clone().unwrap_or_else(|| {
-                    ItemReason::new(ReasonCode::Interrupted, "the move cannot be proven")
-                }),
-            }),
-            _ if partial.contains(&item.item_id) => {}
-            (_, Some(reason)) => report.refused.push(TrashRefusal {
-                id,
-                path: step.source.path.clone(),
-                reason: reason.clone(),
-            }),
-            _ => {}
-        }
-    }
-    report.partial = partial.into_iter().collect();
     report
 }

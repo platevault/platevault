@@ -589,7 +589,12 @@ async fn a_second_move_failing_reports_a_partial_frame() {
         .unwrap();
 
     assert_eq!(report.moved.len(), 1, "{report:#?}");
-    assert_eq!(report.partial, [frame], "the frame moved in part: {report:#?}");
+    assert_eq!(report.partial.len(), 1, "the frame moved in part: {report:#?}");
+    let stayed = &report.partial[0];
+    assert_eq!(stayed.id, Some(frame), "{stayed:?}");
+    assert_eq!(stayed.reason.code, ReasonCode::TrashFailed, "{stayed:?}");
+    assert!(stayed.path.to_path_buf().unwrap().exists(), "{stayed:?}");
+    assert!(report.refused.is_empty(), "{report:#?}");
     let first = world.asset_at(&world.captures, HA_GAIN_0).await;
     let moved_one = [first.id, extra.id];
     let mut trashed = 0;
@@ -654,4 +659,365 @@ async fn a_hold_taken_during_execution_keeps_the_next_copy() {
     assert_eq!(kept.reason.code, ReasonCode::Protected, "{kept:?}");
     let held = world.library.catalog().asset(kept.id.unwrap()).await.unwrap();
     assert_ne!(held.availability, Availability::Trashed);
+}
+
+// ── Review findings (PR #1981, review 20) ──
+
+/// Give `asset` the content digest `digest`, as a scan that hashed it would.
+async fn set_digest(world: &World, asset: Uuid, digest: &str) {
+    world
+        .sql(
+            "UPDATE assets SET fingerprint = json_set(fingerprint, '$.contentSha256', ?2) \
+             WHERE id = ?1",
+            &[&asset.to_string(), digest],
+        )
+        .await;
+}
+
+/// Point the `dark` pin of the session holding `HA[0]` at `asset`.
+async fn pin_to(world: &World, asset: Uuid) {
+    world
+        .sql(
+            "UPDATE session_calibration_kinds \
+             SET pin = json_set(pin, '$.target.files[0].assetId', ?1) WHERE kind = 'dark'",
+            &[&asset.to_string()],
+        )
+        .await;
+}
+
+/// `HA[0]` with its digest and two byte-identical extra copies, and a
+/// settled dark pin on its session.
+async fn pinned_world() -> (World, Vec<Asset>) {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let light = world.session_of(&world.captures, HA[0]).await;
+    world.pin(light.id, "dark", &world.raw_set(DARKS[0], "2026-10-12").await).await;
+    let original = world.asset_at(&world.captures, HA[0]).await;
+    set_digest(&world, original.id, &support::digest(&world.light(HA[0]))).await;
+    let extras = extra_copies(&world, HA[0], 2).await;
+    (world, extras)
+}
+
+/// Blocker 2, D-W156: an extra copy a calibration pin names is refused in
+/// the duplicate offer even though the pin does not name the kept copy.
+#[tokio::test]
+async fn an_extra_copy_a_pin_names_is_refused_as_a_duplicate() {
+    let (world, extras) = pinned_world().await;
+    pin_to(&world, extras[0].id).await;
+    let trash = bin(world.temp.path());
+
+    let review = world.library.library_cleanup_review(trash.dyn_trash()).await.unwrap();
+
+    let offer = duplicates(&review);
+    let offered: Vec<Uuid> = offer.items.iter().filter_map(|item| item.id).collect();
+    assert_eq!(offered, [extras[1].id], "{offer:#?}");
+    let refusal = offer.refused.iter().find(|r| r.id == Some(extras[0].id));
+    let refusal = refusal.unwrap_or_else(|| panic!("the pinned copy is not refused: {offer:#?}"));
+    assert_eq!(refusal.reason.code, ReasonCode::Protected, "{refusal:?}");
+    assert!(refusal.reason.detail.contains("calibration"), "{refusal:?}");
+}
+
+/// Blockers 1 and 2: once a copy is reserved for its move no pin can take
+/// it, and a pin taken after confirmation on the next copy keeps that copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pin_taken_during_execution_keeps_the_next_copy_and_cannot_take_the_moving_one() {
+    let (world, extras) = pinned_world().await;
+    let review = world.library.library_cleanup_review(bin(world.temp.path()).dyn_trash()).await;
+    let review = review.unwrap();
+    let offered: Vec<Uuid> = duplicates(&review).items.iter().filter_map(|item| item.id).collect();
+    assert!(extras.iter().all(|copy| offered.contains(&copy.id)), "{review:#?}");
+    let paths: Vec<(PathBuf, Uuid)> = (0..2)
+        .map(|n| {
+            let root = world.temp.path().join(format!("Astro-T7/Captures-{}", n + 2));
+            (fs::canonicalize(root.join(HA[0])).unwrap(), extras[n].id)
+        })
+        .collect();
+    let db = world.db.clone();
+    let outcome: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+    let seen = Arc::clone(&outcome);
+    let handle = tokio::runtime::Handle::current();
+    let hook = Box::new(move |entry: &Path| {
+        let entry = fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
+        let moving = paths.iter().find(|(path, _)| *path == entry).unwrap().1;
+        let other = paths.iter().find(|(path, _)| *path != entry).unwrap().1;
+        let (db, seen) = (db.clone(), Arc::clone(&seen));
+        handle.block_on(async move {
+            use sqlx::Connection as _;
+            let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+                &sqlx::sqlite::SqliteConnectOptions::new().filename(&db),
+            )
+            .await
+            .unwrap();
+            for asset in [moving, other] {
+                let pinned = sqlx::query(
+                    "UPDATE session_calibration_kinds \
+                     SET pin = json_set(pin, '$.target.files[0].assetId', ?1) WHERE kind = 'dark'",
+                )
+                .bind(asset.to_string())
+                .execute(&mut conn)
+                .await;
+                seen.lock().unwrap().push(pinned.is_ok());
+            }
+        });
+    });
+    let trash = hook_trash(world.temp.path(), 0, hook, Vec::new());
+    let picks = extras.iter().map(|copy| pick(TrashGroup::DuplicateCopies, copy.id)).collect();
+
+    let report = world.library.library_cleanup(&request(&review, picks), trash).await.unwrap();
+
+    assert_eq!(*outcome.lock().unwrap(), [false, true], "the moving copy took a pin");
+    assert_eq!(report.moved.len(), 1, "{report:#?}");
+    assert_eq!(report.refused.len(), 1, "{report:#?}");
+    let kept = &report.refused[0];
+    assert_eq!(kept.reason.code, ReasonCode::Protected, "{kept:?}");
+    assert!(kept.reason.detail.contains("calibration pin"), "{kept:?}");
+    let held = world.library.catalog().asset(kept.id.unwrap()).await.unwrap();
+    assert_ne!(held.availability, Availability::Trashed);
+    assert!(kept.path.to_path_buf().unwrap().exists());
+}
+
+/// Blocker 3: the first move of a frame failing keeps every other copy of
+/// it in place; the frame is refused, not partial, and names why.
+#[tokio::test]
+async fn a_first_move_failing_keeps_the_rest_of_the_frame() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let gain0 = world.session_of(&world.captures, HA_GAIN_0).await;
+    let extra = extra_copies(&world, HA_GAIN_0, 1).await.remove(0);
+    world.mark(&gain0, Quality::Unusable).await;
+    let review = world.library.library_cleanup_review(bin(world.temp.path()).dyn_trash()).await;
+    let review = review.unwrap();
+    let frame = rejected(&review).items[0].id.unwrap();
+    let trash = hook_trash(world.temp.path(), usize::MAX, Box::new(|_| {}), vec![0]);
+
+    let report = world
+        .library
+        .library_cleanup(&request(&review, vec![pick(TrashGroup::RejectedFrames, frame)]), trash)
+        .await
+        .unwrap();
+
+    assert!(report.moved.is_empty() && report.partial.is_empty(), "{report:#?}");
+    assert_eq!(report.refused.len(), 2, "{report:#?}");
+    let codes: Vec<ReasonCode> = report.refused.iter().map(|r| r.reason.code).collect();
+    assert_eq!(codes, [ReasonCode::TrashFailed; 2], "{report:#?}");
+    assert!(report.refused.iter().any(|r| r.reason.detail.contains("another copy")));
+    assert!(world.light(HA_GAIN_0).exists());
+    let copy = world.library.catalog().asset(extra.id).await.unwrap();
+    assert_ne!(copy.availability, Availability::Trashed);
+    assert!(copy_path(&world, &extra).exists(), "a sibling of a failed move moved");
+}
+
+fn copy_path(world: &World, copy: &Asset) -> PathBuf {
+    let locations = (2..6).map(|n| world.temp.path().join(format!("Astro-T7/Captures-{n}")));
+    locations
+        .map(|root| root.join(copy.relative_path.relative_path().unwrap()))
+        .find(|path| path.exists())
+        .unwrap_or_else(|| world.temp.path().join("missing"))
+}
+
+/// Blocker 4: a moved copy the catalog refuses to record Trashed does not
+/// stop its sibling's record; it is reported and never retried.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_refused_record_does_not_starve_its_siblings() {
+    let world = copies().await;
+    let review = world.library.library_cleanup_review(bin(world.temp.path()).dyn_trash()).await;
+    let review = review.unwrap();
+    let db = fs::canonicalize(world.temp.path()).unwrap().join("library.sqlite");
+    let first = world.assets[1];
+    let handle = tokio::runtime::Handle::current();
+    // Before the second move, a rescan records other bytes for the first.
+    let hook = Box::new(move |_: &Path| {
+        let db = db.clone();
+        handle.block_on(async move {
+            use sqlx::Connection as _;
+            let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+                &sqlx::sqlite::SqliteConnectOptions::new().filename(&db),
+            )
+            .await
+            .unwrap();
+            sqlx::query(
+                "UPDATE assets SET fingerprint = json_set(fingerprint, '$.contentSha256', ?2) \
+                 WHERE id = ?1",
+            )
+            .bind(first.to_string())
+            .bind("0".repeat(64))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        });
+    });
+    let trash = hook_trash(world.temp.path(), 1, hook, Vec::new());
+    let picks = vec![
+        pick(TrashGroup::DuplicateCopies, world.assets[1]),
+        pick(TrashGroup::DuplicateCopies, world.assets[2]),
+    ];
+
+    let report = world.library.library_cleanup(&request(&review, picks), trash).await.unwrap();
+
+    assert_eq!(report.moved.len(), 2, "{report:#?}");
+    assert_eq!(report.unrecorded.len(), 1, "{report:#?}");
+    assert_eq!(report.unrecorded[0].path, NativePath::from_path(&world.paths[1]));
+    let second = world.library.catalog().asset(world.assets[2]).await.unwrap();
+    assert_eq!(second.availability, Availability::Trashed, "the sibling was not recorded");
+    let first = world.library.catalog().asset(world.assets[1]).await.unwrap();
+    assert_ne!(first.availability, Availability::Trashed);
+    assert_eq!(
+        world.library.catalog().unrecorded_library_cleanups().await.unwrap(),
+        Vec::<Uuid>::new()
+    );
+    let resumed = world.library.recover_library_cleanups(bin(world.temp.path()).dyn_trash());
+    assert_eq!(resumed.await.unwrap(), 0);
+}
+
+/// Blocker 5, D-W116: two byte-identical files in one location are
+/// duplicates; the copy catalogued first is kept.
+#[tokio::test]
+async fn two_identical_files_in_one_location_are_duplicates() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let library = Library::open(&root.join("library.sqlite"), None).await.unwrap();
+    let disk = root.join("Disk A");
+    let first = disk.join("M31/light_001.fits");
+    let second = disk.join("M31/copy/light_001.fits");
+    fs::create_dir_all(first.parent().unwrap()).unwrap();
+    support::fits(&first, &[("IMAGETYP", "'LIGHT'"), ("EXPTIME", "300")]).unwrap();
+    let location = register(&library, &disk, "Disk A").await;
+    scan_support::scan_to_end(&library, location.id).await;
+    fs::create_dir_all(second.parent().unwrap()).unwrap();
+    fs::copy(&first, &second).unwrap();
+    scan_support::scan_to_end(&library, location.id).await;
+    let assets = library.catalog().location_assets(location.id).await.unwrap();
+    assert_eq!(assets.len(), 2, "{assets:#?}");
+    let digest = support::digest(&first);
+    {
+        use sqlx::Connection as _;
+        let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new().filename(root.join("library.sqlite")),
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE assets SET fingerprint = json_set(fingerprint, '$.contentSha256', ?1)")
+            .bind(&digest)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    let trash = bin(&root);
+
+    let review = library.library_cleanup_review(trash.dyn_trash()).await.unwrap();
+
+    let offer = duplicates(&review);
+    assert_eq!(offer.items.len(), 1, "{offer:#?}");
+    assert_eq!(offer.items[0].files, [NativePath::from_path(&second)], "{offer:#?}");
+    assert_eq!(offer.items[0].kept, Some(NativePath::from_path(&first)), "{offer:#?}");
+}
+
+/// Blocker 6: bytes rewritten in place, size and modification time kept,
+/// are caught by the digest re-read before the move.
+#[tokio::test]
+async fn bytes_changed_with_size_and_mtime_kept_are_refused() {
+    use std::io::{Seek, SeekFrom, Write};
+    let world = copies().await;
+    let trash = bin(world.temp.path());
+    let review = world.library.library_cleanup_review(trash.dyn_trash()).await.unwrap();
+    let path = &world.paths[1];
+    let metadata = fs::metadata(path).unwrap();
+    let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.seek(SeekFrom::End(-1)).unwrap();
+    let last = fs::read(path).unwrap().pop().unwrap();
+    file.write_all(&[last ^ 0xff]).unwrap();
+    file.set_modified(metadata.modified().unwrap()).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    assert_eq!(fs::metadata(path).unwrap().len(), metadata.len());
+    assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), metadata.modified().unwrap());
+
+    let report = world
+        .library
+        .library_cleanup(
+            &request(&review, vec![pick(TrashGroup::DuplicateCopies, world.assets[1])]),
+            trash.dyn_trash(),
+        )
+        .await
+        .unwrap();
+
+    assert!(report.moved.is_empty(), "{report:#?}");
+    assert_eq!(report.refused.len(), 1, "{report:#?}");
+    assert_eq!(report.refused[0].reason.code, ReasonCode::SourceDrift, "{report:#?}");
+    assert!(path.exists());
+    assert_eq!(trash.moved().len(), 0);
+}
+
+/// Blocker 6: an extra copy on an offline location is refused at review
+/// while the extra copy on an online one, with the kept copy online, is
+/// offered.
+#[tokio::test]
+async fn an_offline_extra_with_an_online_keeper_is_refused() {
+    use sqlx::Connection as _;
+    let world = copies().await;
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(fs::canonicalize(world.temp.path()).unwrap().join("library.sqlite")),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE locations SET availability = 'offline' WHERE name = 'Disk C'")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let trash = bin(world.temp.path());
+
+    let review = world.library.library_cleanup_review(trash.dyn_trash()).await.unwrap();
+
+    let offer = duplicates(&review);
+    let offered: Vec<Uuid> = offer.items.iter().filter_map(|item| item.id).collect();
+    assert_eq!(offered, [world.assets[1]], "{offer:#?}");
+    assert_eq!(offer.items[0].kept, Some(NativePath::from_path(&world.paths[0])));
+    assert_eq!(offer.refused.len(), 1, "{offer:#?}");
+    assert_eq!(offer.refused[0].id, Some(world.assets[2]));
+    assert_eq!(offer.refused[0].reason.code, ReasonCode::SourceUnavailable);
+}
+
+/// Blocker 1: a stop during the move leaves the copy reserved: no pin can
+/// take it while it waits in `Retiring`, and recovery finishes the move.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interrupted_retirement_stays_reserved_and_recovery_moves_it() {
+    let (world, extras) = pinned_world().await;
+    let review = world.library.library_cleanup_review(bin(world.temp.path()).dyn_trash()).await;
+    let review = review.unwrap();
+    let dies = hook_trash(
+        world.temp.path(),
+        0,
+        Box::new(|_| panic!("the app stopped during the move")),
+        Vec::new(),
+    );
+    let picks = vec![pick(TrashGroup::DuplicateCopies, extras[0].id)];
+    assert!(world.library.library_cleanup(&request(&review, picks), dies).await.is_err());
+    let unsettled = world.library.catalog().unsettled_storage_operations().await.unwrap();
+    assert_eq!(unsettled.len(), 1, "{unsettled:#?}");
+    assert_eq!(unsettled[0].items[0].phase, ItemPhase::Retiring, "{unsettled:#?}");
+
+    let pinned = {
+        use sqlx::Connection as _;
+        let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE session_calibration_kinds \
+             SET pin = json_set(pin, '$.target.files[0].assetId', ?1) WHERE kind = 'dark'",
+        )
+        .bind(extras[0].id.to_string())
+        .execute(&mut conn)
+        .await
+    };
+    assert!(pinned.is_err(), "a pin took the copy being moved");
+
+    let trash = bin(world.temp.path());
+    let resumed = world.library.recover_library_cleanups(trash.dyn_trash()).await.unwrap();
+
+    assert_eq!(resumed, 1);
+    assert_eq!(trash.moved().len(), 1);
+    let moved = world.library.catalog().asset(extras[0].id).await.unwrap();
+    assert_eq!(moved.availability, Availability::Trashed);
+    assert_eq!(world.library.catalog().unsettled_storage_operations().await.unwrap().len(), 0);
 }

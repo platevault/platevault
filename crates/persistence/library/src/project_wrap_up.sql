@@ -156,6 +156,9 @@ BEGIN SELECT RAISE(ABORT, 'a repoint record is kept'); END;
 -- `asset_id` is the reviewed copy: recovery reconciles it, never whatever
 -- now sits at its path. `item_id` is the frame's capture key for a rejected
 -- frame (its copies move as a group) or the copy's own id for a duplicate.
+-- `recorded_at` is set in the transaction that records the reviewed copy
+-- Trashed; `unrecorded_reason` holds why the catalog refused to, so that
+-- copy is reported and never retried while its siblings still reconcile.
 CREATE TABLE IF NOT EXISTS library_cleanup_items (
     storage_operation_id TEXT NOT NULL REFERENCES storage_operations (id),
     seq INTEGER NOT NULL CHECK (seq >= 0),
@@ -163,5 +166,53 @@ CREATE TABLE IF NOT EXISTS library_cleanup_items (
     item_id TEXT NOT NULL,
     asset_id TEXT NOT NULL REFERENCES assets (id),
     recorded_at TEXT,
+    unrecorded_reason TEXT,
+    -- Set in the transaction that read the copy's holds and found none: from
+    -- then until its item settles, no View entry or pin may name the copy.
+    reserved_at TEXT,
     PRIMARY KEY (storage_operation_id, seq)
 ) STRICT;
+
+-- A copy a library clean-up has reserved for its move takes no new hold
+-- until its item settles: no View entry
+-- and no calibration pin names it. Execution reads the holds and records the
+-- reservation in one write transaction, so a hold either predates the
+-- reservation and keeps the copy, or waits until the move settled.
+CREATE VIEW IF NOT EXISTS library_cleanup_reserved AS
+SELECT c.asset_id FROM library_cleanup_items c
+JOIN storage_items s ON s.op_id = c.storage_operation_id AND s.seq = c.seq
+WHERE c.reserved_at IS NOT NULL AND s.outcome IS NULL;
+
+CREATE TRIGGER IF NOT EXISTS view_entry_not_on_reserved_copy
+BEFORE INSERT ON view_manifest_entries
+WHEN NEW.asset_id IN (SELECT asset_id FROM library_cleanup_reserved)
+BEGIN SELECT RAISE(ABORT, 'the copy is being moved to the OS Trash by a library clean-up'); END;
+
+CREATE TRIGGER IF NOT EXISTS view_entry_not_moved_to_reserved_copy
+BEFORE UPDATE OF asset_id ON view_manifest_entries
+WHEN NEW.asset_id IN (SELECT asset_id FROM library_cleanup_reserved)
+BEGIN SELECT RAISE(ABORT, 'the copy is being moved to the OS Trash by a library clean-up'); END;
+
+CREATE TRIGGER IF NOT EXISTS calibration_pin_not_on_reserved_copy_insert
+BEFORE INSERT ON session_calibration_kinds
+WHEN NEW.state = 'pinned' AND (
+    EXISTS (SELECT 1 FROM json_each(NEW.pin, '$.target.files') f
+            WHERE json_extract(f.value, '$.assetId')
+                IN (SELECT asset_id FROM library_cleanup_reserved))
+    OR EXISTS (SELECT 1 FROM adopted_masters m JOIN assets a
+            ON a.location_id = m.location_id AND a.path_key = m.path_key
+            WHERE m.id = NEW.input_master_id
+            AND a.id IN (SELECT asset_id FROM library_cleanup_reserved)))
+BEGIN SELECT RAISE(ABORT, 'the copy is being moved to the OS Trash by a library clean-up'); END;
+
+CREATE TRIGGER IF NOT EXISTS calibration_pin_not_on_reserved_copy_update
+BEFORE UPDATE OF state, pin, input_master_id ON session_calibration_kinds
+WHEN NEW.state = 'pinned' AND (
+    EXISTS (SELECT 1 FROM json_each(NEW.pin, '$.target.files') f
+            WHERE json_extract(f.value, '$.assetId')
+                IN (SELECT asset_id FROM library_cleanup_reserved))
+    OR EXISTS (SELECT 1 FROM adopted_masters m JOIN assets a
+            ON a.location_id = m.location_id AND a.path_key = m.path_key
+            WHERE m.id = NEW.input_master_id
+            AND a.id IN (SELECT asset_id FROM library_cleanup_reserved)))
+BEGIN SELECT RAISE(ABORT, 'the copy is being moved to the OS Trash by a library clean-up'); END;

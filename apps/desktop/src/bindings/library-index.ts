@@ -5622,15 +5622,21 @@ export type LibraryCleanupReport = {
 	/**  Every approved item that stayed, with its reason. Nothing of it moved. */
 	refused: TrashRefusal[],
 	/**
-	 *  Unusable frames some copies of which moved and others stayed: the OS
+	 *  The copies of Unusable frames that stayed while other copies of the
+	 *  same frame moved, each with the frame's id and its reason: the OS
 	 *  Trash takes one file at a time, so a frame is never moved atomically.
 	 */
-	partial: string[],
+	partial: TrashRefusal[],
 	/**
 	 *  Items whose recorded state cannot prove where the file is: it may be
 	 *  in place or already in the OS Trash.
 	 */
 	uncertain: TrashRefusal[],
+	/**
+	 *  Copies that reached the OS Trash but whose reviewed record the
+	 *  catalog refused to mark Trashed, with its reason; a rescan settles them.
+	 */
+	unrecorded: TrashRefusal[],
 };
 
 /**  The items the user ticked in a review. */

@@ -284,6 +284,8 @@ fn movable(source: &EntryEvidence, trash: &dyn OsTrash) -> Result<(), ItemReason
 pub(super) struct Facts<'a> {
     pub(super) locations: BTreeMap<Uuid, (usize, &'a Location)>,
     pub(super) in_open_views: &'a BTreeMap<Uuid, Vec<String>>,
+    /// Copies a session's calibration pin holds; they never move.
+    pub(super) pinned: &'a BTreeSet<Uuid>,
     pub(super) first_observed: &'a BTreeMap<Uuid, i64>,
     pub(super) trash: &'a dyn OsTrash,
 }
@@ -292,6 +294,7 @@ impl<'a> Facts<'a> {
     pub(super) fn new(
         locations: &'a [Location],
         in_open_views: &'a BTreeMap<Uuid, Vec<String>>,
+        pinned: &'a BTreeSet<Uuid>,
         first_observed: &'a BTreeMap<Uuid, i64>,
         trash: &'a dyn OsTrash,
     ) -> Self {
@@ -300,12 +303,30 @@ impl<'a> Facts<'a> {
             .enumerate()
             .map(|(order, location)| (location.id, (order, location)))
             .collect();
-        Self { locations, in_open_views, first_observed, trash }
+        Self { locations, in_open_views, pinned, first_observed, trash }
     }
 
     fn file(&self, asset: &Asset) -> Option<PathBuf> {
         let (_, location) = self.locations.get(&asset.location_id)?;
         Some(location.path.to_path_buf().ok()?.join(asset.relative_path.relative_path().ok()?))
+    }
+
+    fn library_copy(
+        &self,
+        copy: &Asset,
+        captures_only: bool,
+    ) -> Result<EntryEvidence, (Option<NativePath>, ItemReason)> {
+        let path = self.file(copy);
+        if let Some(path) = path.as_deref().filter(|_| self.pinned.contains(&copy.id)) {
+            return Err((
+                Some(NativePath::from_path(path)),
+                ItemReason::new(
+                    ReasonCode::Protected,
+                    format!("{} is pinned by a session's calibration", path.display()),
+                ),
+            ));
+        }
+        library_copy(copy, path, &self.locations, self.in_open_views, self.trash, captures_only)
     }
 
     /// A library-Unusable frame: every copy or none.
@@ -321,14 +342,7 @@ impl<'a> Facts<'a> {
         let mut items = Vec::new();
         let mut refusal = None;
         for copy in &copies {
-            match library_copy(
-                copy,
-                self.file(copy),
-                &self.locations,
-                self.in_open_views,
-                self.trash,
-                true,
-            ) {
+            match self.library_copy(copy, true) {
                 Ok(evidence) => items.push(TrashItemDraft {
                     group: TrashGroup::RejectedFrames,
                     item_id: Some(frame.key),
@@ -370,15 +384,15 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// The extra byte-identical copies of one frame, each naming the copy kept.
-    pub(super) fn plan_duplicates(
+    /// The extra byte-identical copies among `copies`, each naming the copy kept.
+    pub(super) fn plan_duplicates<'c>(
         &self,
-        frame: &WrapUpFrame,
+        copies: impl IntoIterator<Item = &'c Asset>,
         planned: &mut BTreeMap<TrashGroup, Vec<Planned>>,
         refused: &mut BTreeMap<TrashGroup, Vec<TrashRefusal>>,
     ) {
         let mut by_bytes: BTreeMap<&str, Vec<&Asset>> = BTreeMap::new();
-        for copy in frame.copies.iter().filter(|copy| copy.availability != Availability::Missing) {
+        for copy in copies.into_iter().filter(|copy| copy.availability != Availability::Missing) {
             if let Some(sha) = copy.fingerprint.content_sha256.as_deref() {
                 by_bytes.entry(sha).or_default().push(copy);
             }
@@ -391,16 +405,9 @@ impl<'a> Facts<'a> {
             for extra in copies.iter().filter(|copy| copy.id != keeper.id) {
                 let kept = kept_copy(keeper, kept_path.as_deref(), &self.locations);
                 let checked = kept.and_then(|kept| {
-                    library_copy(
-                        extra,
-                        self.file(extra),
-                        &self.locations,
-                        self.in_open_views,
-                        self.trash,
-                        false,
-                    )
-                    .map_err(|(_, reason)| reason)
-                    .map(|evidence| (evidence, kept))
+                    self.library_copy(extra, false)
+                        .map_err(|(_, reason)| reason)
+                        .map(|evidence| (evidence, kept))
                 });
                 match checked {
                     Ok((evidence, kept)) => {
@@ -448,7 +455,9 @@ fn offers(
     custody: &[CustodyFact],
     trash: &dyn OsTrash,
 ) -> Result<Offers, LibraryError> {
-    let facts = Facts::new(&basis.locations, &basis.in_open_views, &basis.first_observed, trash);
+    let no_pins = BTreeSet::new();
+    let facts =
+        Facts::new(&basis.locations, &basis.in_open_views, &no_pins, &basis.first_observed, trash);
     let locations = &facts.locations;
     let mut planned: BTreeMap<TrashGroup, Vec<Planned>> = BTreeMap::new();
     let mut refused: BTreeMap<TrashGroup, Vec<TrashRefusal>> = BTreeMap::new();
@@ -531,7 +540,7 @@ fn offers(
 
     // Duplicate copies.
     for frame in &basis.frames {
-        facts.plan_duplicates(frame, &mut planned, &mut refused);
+        facts.plan_duplicates(&frame.copies, &mut planned, &mut refused);
     }
 
     let groups: Vec<TrashGroupOffer> = TrashGroup::ORDER

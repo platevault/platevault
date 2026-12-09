@@ -443,10 +443,14 @@ pub struct LibraryCleanupReport {
     pub moved: Vec<NativePath>,
     /// Every approved item that stayed, with its reason. Nothing of it moved.
     pub refused: Vec<TrashRefusal>,
-    /// Unusable frames some copies of which moved and others stayed: the OS
+    /// The copies of Unusable frames that stayed while other copies of the
+    /// same frame moved, each with the frame's id and its reason: the OS
     /// Trash takes one file at a time, so a frame is never moved atomically.
-    pub partial: Vec<Uuid>,
+    pub partial: Vec<TrashRefusal>,
     /// Items whose recorded state cannot prove where the file is: it may be
     /// in place or already in the OS Trash.
     pub uncertain: Vec<TrashRefusal>,
+    /// Copies that reached the OS Trash but whose reviewed record the
+    /// catalog refused to mark Trashed, with its reason; a rescan settles them.
+    pub unrecorded: Vec<TrashRefusal>,
 }
