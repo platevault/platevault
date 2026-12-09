@@ -420,6 +420,25 @@ describe("Review views share one list (PIX-FR-11, PIX-AC-16)", () => {
   })
 })
 
+describe("Review opened again (J22 S13)", () => {
+  it("rejects a frame, leaves Review, reopens it and picks the same frame again", async () => {
+    const { view } = await renderReview()
+    press("x")
+    await waitFor(() => expect(marksSent()).toEqual([{ assetId: "asset-1", quality: "unusable" }]))
+    view.unmount()
+    mountReview()
+    await waitFor(() => expect(caption()).toContain(nameOf(1)))
+    await expectCurrent(1)
+    press("p")
+    await waitFor(() =>
+      expect(marksSent()).toEqual([
+        { assetId: "asset-1", quality: "unusable" },
+        { assetId: "asset-1", quality: "usable" },
+      ]),
+    )
+  })
+})
+
 describe("Review refusals and sources", () => {
   it("keeps the current frame and says why when the library refuses a stale mark", async () => {
     await renderReview()
