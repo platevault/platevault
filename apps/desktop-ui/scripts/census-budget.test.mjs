@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { checkBudget, checkFixture } from "./census.mjs"
+import { checkBudget, checkFixture, checkHost, checkRoute, LOAD_FAILURES } from "./census.mjs"
 describe("census route budgets", () => {
   const rules = { raw: 0, pill: 0, handRolled: 0, overflowX: 0, tipMaximum: 1, tipApprovals: [], combosMaximum: 4, pageErrors: 0 }
   const passing = () => ({ route: "/", raw: 0, pill: 0, handRolled: 0, overflowX: 0, ttl: 1, ttlTruncation: 1, tip: 0, combos: 4, sort: 2, headers: 3, dataHeaders: 2 })
@@ -20,6 +20,26 @@ describe("census route budgets", () => {
     const expected = { btn: 1, dt: 1 }
     assert.deepEqual(checkFixture({ btn: 1, dt: 1, raw: 0 }, expected), [])
     assert.deepEqual(checkFixture({ btn: 2, dt: 1 }, expected), ["fixture btn=2 expected 1"])
+  })
+})
+describe("census mock host", () => {
+  const unreachable = "PlateVault couldn't reach the library. Retry."
+
+  it("knows the no-host headings the pages draw", () => {
+    assert.ok(LOAD_FAILURES.includes(unreachable))
+    assert.ok(LOAD_FAILURES.includes("Couldn't read Projects"))
+  })
+
+  it("fails a page that draws a load failure as its heading or in its body", () => {
+    assert.deepEqual(checkRoute("/projects/prj_cygnus", { route: "/projects/prj_cygnus", h1: "Cygnus HOO" }, "Cygnus HOO", "Cygnus HOO Sessions"), [])
+    assert.deepEqual(checkRoute("/sessions/s1", { route: "/sessions/s1", h1: unreachable }, "", unreachable), [`measured the load-failure page "${unreachable}"`])
+    assert.deepEqual(checkRoute("/projects/p", { route: "/projects/p", h1: "Couldn't read Projects" }, ""), ['measured the load-failure page "Couldn\'t read Projects"'])
+    assert.deepEqual(checkRoute("/sessions", { route: "/sessions", h1: "Sessions" }, "", `Sessions ${unreachable}`), [`page shows the load failure "${unreachable}"`])
+  })
+
+  it("fails a page that sent a command the host does not answer", () => {
+    assert.deepEqual(checkHost([]), [])
+    assert.deepEqual(checkHost(["project_get"]), ["host has no answer for project_get; add one to scripts/census-host.ts"])
   })
 })
 describe("ESLint disable directive policy", () => {
