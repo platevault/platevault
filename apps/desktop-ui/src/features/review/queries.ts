@@ -45,22 +45,28 @@ export const MEASURE_POLL_MS = 500
  */
 export function useMeasurement(sessionId: string) {
   const client = useQueryClient()
-  const [started, setStarted] = useState<string | null>(null)
+  // Both ids belong to the session they were found for; another session starts with neither.
+  const [startedFor, setStarted] = useState<{ sessionId: string; operationId: string } | null>(null)
+  const started = startedFor?.sessionId === sessionId ? startedFor.operationId : null
   // The library runs one measurement at a time and a run names no session: the Running newest run is this session's
   // only while the host reads one of its frames Pending, which it does for a frame that run holds and has not settled.
+  // Both reads must come from this visit: the cache keeps the list across visits, and a Pending row from an earlier
+  // run would claim whatever run is going now.
   // shortcut: a joined run whose frames here have all settled is not recovered; store the operation id per session if
   // Review must show the rest of that run's progress.
   const review = useSessionReview(sessionId)
   const live = useQuery({ ...libraryQuery("pixListMeasurementRuns", 0, 1), enabled: started === null, refetchOnMount: "always" })
-  const newest = live.data?.[0]
-  const holdsOurs = review.data?.frames.some((f) => f.state.state === "pending") ?? false
+  const fresh = (q: { isFetchedAfterMount: boolean; status: string }) => q.isFetchedAfterMount && q.status === "success"
+  const newest = fresh(live) ? live.data?.[0] : undefined
+  const holdsOurs = fresh(review) && (review.data?.frames.some((f) => f.state.state === "pending") ?? false)
   const foundId = newest?.state === "running" && holdsOurs ? newest.operationId : null
   // Once a run is found to hold this session's frames, keep it for the visit: Cancel settles those frames, and the
   // run's id and terminal result must outlive the Pending rows that proved membership.
-  const [recovered, setRecovered] = useState<string | null>(null)
+  const [recoveredFor, setRecovered] = useState<{ sessionId: string; operationId: string } | null>(null)
+  const recovered = recoveredFor?.sessionId === sessionId ? recoveredFor.operationId : null
   useEffect(() => {
-    if (foundId !== null && recovered === null) setRecovered(foundId)
-  }, [foundId, recovered])
+    if (foundId !== null && recovered === null) setRecovered({ sessionId, operationId: foundId })
+  }, [foundId, recovered, sessionId])
   const operationId = started ?? recovered ?? foundId
   const status = useQuery({
     ...libraryQuery("pixMeasurementStatus", operationId ?? ""),
@@ -78,7 +84,7 @@ export function useMeasurement(sessionId: string) {
       const result = await library.pixStartMeasurement([...assets], [...priority])
       if (result.ok) {
         client.setQueryData(libraryKey("pixMeasurementStatus", result.data.operationId), result.data)
-        setStarted(result.data.operationId)
+        setStarted({ sessionId, operationId: result.data.operationId })
       }
       return result
     },

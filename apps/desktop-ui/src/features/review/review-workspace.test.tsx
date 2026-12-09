@@ -1,15 +1,16 @@
 import "@/test/jsdom-render"
-import { QueryClientProvider } from "@tanstack/react-query"
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import type { MeasurementRun, Quality } from "@/api/ipc"
-import { createQueryClient } from "@/api/query"
+import { createQueryClient, libraryQuery } from "@/api/query"
 import { setLocale, setSingleKeyShortcuts } from "@/app/preferences"
 import { ZOOM_LABEL } from "@/components/domain/plate"
 import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
 import { commandsSent, type ReviewHost, reviewHost, SESSION_ID } from "./__fixtures__/review-host"
+import { sessionReviewQuery } from "./queries"
 import { type ReviewCommands, useReviewCommands } from "./commands"
 import { reloadReviewPrefs, ROWS_DEFAULT_PX, setReviewPrefs } from "./prefs"
 import { SessionReview } from "./review-workspace"
@@ -81,10 +82,17 @@ async function renderReview({
   return { onFinished, view }
 }
 
-/** Opens Review on the installed host, with a fresh query cache, as returning to the step does. */
-function mountReview({ onFinished = vi.fn(), readOnly = null }: { onFinished?: () => void; readOnly?: { reason: string } | null } = {}) {
+/**
+ * Opens Review on the installed host. Each mount gets a fresh query cache unless `client` is given; pass one client
+ * to every mount to keep the cache across visits, as the app's single client does (`src/main.tsx`).
+ */
+function mountReview({
+  onFinished = vi.fn(),
+  readOnly = null,
+  client = createQueryClient(),
+}: { onFinished?: () => void; readOnly?: { reason: string } | null; client?: QueryClient } = {}) {
   return render(
-    <QueryClientProvider client={createQueryClient()}>
+    <QueryClientProvider client={client}>
       <SessionReview sessionId={SESSION_ID} onFinished={onFinished} readOnly={readOnly} />
       <PaletteProbe />
     </QueryClientProvider>,
@@ -732,6 +740,47 @@ describe("Review measurement (PIX-FR-01, J22 S1-S4)", () => {
     startedAt: "2026-10-13T08:00:00Z",
     finishedAt: null,
   }
+
+  it("recovers this session's run still going when Review opens again on the same query cache", async () => {
+    host = installReviewHost({ count: 6 })
+    const client = createQueryClient()
+    const first = mountReview({ client })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: m.measure_frames_action() }))
+    await screen.findByRole("button", { name: m.verb_cancel() })
+    first.unmount()
+    mountReview({ client })
+    await user.click(await screen.findByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(commandsSent(host, "pix_cancel_measurement").map((c) => c.args)).toEqual([{ operationId: "run-1" }]))
+    await waitFor(() => expect(measureButton()).not.toHaveAttribute("aria-disabled", "true"))
+    expect(statusLine()).toContain(m.measure_canceled_summary({ count: 1 }))
+  })
+
+  it("offers no Cancel for another session's run when this session's own run ended while Review was away", async () => {
+    host = installReviewHost({ count: 6 })
+    const client = createQueryClient()
+    const first = mountReview({ client })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: m.measure_frames_action() }))
+    await screen.findByRole("button", { name: m.verb_cancel() })
+    // The cache keeps this visit's list, frame 6 Pending.
+    await waitFor(() => expect(client.getQueryData(sessionReviewQuery(SESSION_ID).queryKey)?.frames[5]?.state.state).toBe("pending"))
+    first.unmount()
+    // This session's run completes; another session's run starts, holding none of these frames.
+    host.finishRun()
+    host.run = { ...otherRun }
+    // Review opens on the other session meanwhile, which reads the running run into the shared cache.
+    await client.fetchQuery(libraryQuery("pixListMeasurementRuns", 0, 1))
+    const listsBefore = commandsSent(host, "pix_session_review_list").length
+    mountReview({ client })
+    await waitFor(() => expect(commandsSent(host, "pix_session_review_list").length).toBeGreaterThan(listsBefore))
+    await waitFor(() => expect(cell(6)).toContain(m.review_value_px({ value: "3.00" })))
+    await waitFor(() => expect(statusLine()).toContain(m.measure_all_have_value()))
+    expect(screen.queryByRole("button", { name: m.verb_cancel() })).toBeNull()
+    expect(commandsSent(host, "pix_measurement_status").filter((c) => c.args.operationId === "run-other")).toEqual([])
+    expect(commandsSent(host, "pix_cancel_measurement")).toEqual([])
+  })
+
 
   it("keeps Measure frames and no Cancel while another session's run holds none of these frames", async () => {
     await renderReview({ prepare: (h) => (h.run = { ...otherRun }) })
