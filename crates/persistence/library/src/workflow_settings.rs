@@ -12,11 +12,15 @@
 //! revision-checked write; nothing already split, grouped or pinned changes
 //! by itself.
 
-use platevault_model::{LibraryError, Revision, WorkflowSettings};
+use platevault_model::{LibraryError, Location, Revision, WorkflowSettings};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
+use uuid::Uuid;
 
-use super::{conflict, db_revision, from_json, now, revision, to_json, Catalog, Result};
+use super::{
+    conflict, db_revision, from_json, load_location, location_from_row, now, revision, to_json,
+    Catalog, Result,
+};
 
 /// The settings row's id: there is one at most.
 const SETTINGS_ROW: i64 = 1;
@@ -37,6 +41,17 @@ impl Catalog {
         read_workflow_settings(&mut conn).await
     }
 
+    /// The saved Default archive location and every location, both read
+    /// from one snapshot so a Default change and a retirement that commit
+    /// between the reads cannot mix (J28 S1a).
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn archive_destinations(&self) -> Result<(Option<Uuid>, Vec<Location>)> {
+        let mut conn = self.reader().await?;
+        read_archive_destinations(&mut conn, || async {}).await
+    }
+
     /// Save the workflow settings over revision `expected` (0 while none
     /// are recorded) and return the new revision.
     ///
@@ -54,6 +69,9 @@ impl Catalog {
             let (_, current) = read_workflow_settings(conn).await?;
             if current != expected {
                 return Err(conflict(WORKFLOW_SETTINGS_ID, current));
+            }
+            if let Some(id) = settings.storage.default_archive {
+                require_archive_destination(conn, id).await?;
             }
             let next = current + 1;
             sqlx::query(
@@ -93,4 +111,64 @@ pub async fn read_workflow_settings(
         LibraryError::PersistenceFailure(format!("recorded workflow settings: {error}"))
     })?;
     Ok((settings, revision(row.try_get("revision")?)?))
+}
+
+// The Default and the locations for [`Catalog::archive_destinations`].
+// `between` runs after the settings are read; production passes a no-op.
+pub async fn read_archive_destinations<F, Fut>(
+    conn: &mut SqliteConnection,
+    between: F,
+) -> Result<(Option<Uuid>, Vec<Location>)>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut snapshot = conn.begin().await?;
+    let (settings, _) = read_workflow_settings(&mut snapshot).await?;
+    between().await;
+    let rows = sqlx::query("SELECT * FROM locations ORDER BY created_at, id")
+        .fetch_all(&mut *snapshot)
+        .await?;
+    let locations = rows.iter().map(location_from_row).collect::<Result<Vec<_>>>()?;
+    snapshot.commit().await?;
+    Ok((settings.storage.default_archive, locations))
+}
+
+// The saved Default must be an archive destination when it is written: the
+// same rule as the picker and both reviews ([`Location::is_archive_destination`]).
+async fn require_archive_destination(conn: &mut SqliteConnection, id: Uuid) -> Result<()> {
+    let location = load_location(conn, id).await?;
+    if !location.is_archive_destination() {
+        return Err(LibraryError::InvalidInput(format!(
+            "location '{}' is not an active archive location",
+            location.name
+        )));
+    }
+    Ok(())
+}
+
+/// Clear the Default archive when `location` is it, moving the settings
+/// revision, in the caller's write transaction (a retirement).
+///
+/// # Errors
+/// `PersistenceFailure` for unreadable settings.
+pub async fn clear_default_archive(conn: &mut SqliteConnection, location: Uuid) -> Result<()> {
+    let (mut settings, current) = read_workflow_settings(conn).await?;
+    if settings.storage.default_archive != Some(location) {
+        return Ok(());
+    }
+    settings.storage.default_archive = None;
+    sqlx::query(
+        "INSERT INTO workflow_settings (id, settings, revision, updated_at) \
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO UPDATE SET \
+         settings = excluded.settings, revision = excluded.revision, \
+         updated_at = excluded.updated_at",
+    )
+    .bind(SETTINGS_ROW)
+    .bind(to_json(&settings)?)
+    .bind(db_revision(current + 1)?)
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }

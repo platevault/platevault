@@ -19,6 +19,7 @@
 //! commands.
 
 pub mod appearance;
+pub mod archive_destinations;
 pub mod artifacts;
 pub mod audit;
 pub mod calibration;
