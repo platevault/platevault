@@ -7643,6 +7643,7 @@
   "targets_max_alt": "Max alt",
   "tonight_spark_peak": "Max {altitude}° at {time}",
   "targets_source_simbad": "SIMBAD",
+  "targets_source_sesame": "CDS Sesame",
   "targets_not_in_library": "This Target isn't in the library",
   "targets_goal_grades": "Goals tonight",
   "targets_no_window_never_dark": "Never dark enough",

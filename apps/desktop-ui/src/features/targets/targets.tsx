@@ -509,6 +509,7 @@ const SOURCE_WORDS: Record<TargetsSearchSource, (m: Messages) => string> = {
   library: (m) => m.targets_source_library(),
   catalogue: (m) => m.target_source_catalogue(),
   simbad: (m) => m.targets_source_simbad(),
+  sesame: (m) => m.targets_source_sesame(),
 }
 
 function resultColumns(m: Messages, pending: string | null): Column<TargetsSearchResult>[] {

@@ -34,7 +34,7 @@ interface Subject {
 }
 
 function pickerSource(result: TargetsSearchResult): TargetSource {
-  return result.source === "simbad" ? "simbad" : result.source === "catalogue" ? "catalogue" : "mine"
+  return result.source === "simbad" || result.source === "sesame" ? "simbad" : result.source === "catalogue" ? "catalogue" : "mine"
 }
 
 export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {

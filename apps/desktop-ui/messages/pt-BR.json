@@ -8183,6 +8183,7 @@
   "targets_max_alt": "Alt. máx.",
   "tonight_spark_peak": "Máx. {altitude}° às {time}",
   "targets_source_simbad": "SIMBAD",
+  "targets_source_sesame": "CDS Sesame",
   "targets_not_in_library": "Este Alvo não está na biblioteca",
   "targets_goal_grades": "Metas esta noite",
   "targets_no_window_never_dark": "Nunca escurece o suficiente",

@@ -576,15 +576,61 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
   )
 
   it(
-    "shows the native catalog directory on About and keeps unrelated gaps named",
+    "shows the native catalog directory on About",
     async () => {
       const host = serve()
-      const { user } = renderAt("/settings/about")
+      renderAt("/settings/about")
       expect(await screen.findByText(m.about_stored_in())).toBeInTheDocument()
       expect(await screen.findByText("/PlateVault/Data")).toBeInTheDocument()
       expect(host.sent("library_data_location")).toEqual([{}])
-      await user.click(screen.getByRole("link", { name: m.settings_target_lookup() }))
-      expect(await screen.findByText(m.settings_gap_target_lookup())).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "saves Target lookup over its revision, shows it after a remount, and tests the saved provider",
+    async () => {
+      const resolved = {
+        id: "t-ned",
+        designation: "PVQ NED Galaxy",
+        aliases: [],
+        commonName: null,
+        objectType: "galaxy",
+        coordinates: { raDeg: 200.5, decDeg: -20.25, frame: "icrs" },
+        provenance: { source: "provider" as const, name: "sesame", id: null },
+        providerId: null,
+      }
+      const host = serve(catalog({ resolved }))
+      const { user } = renderAt("/settings/targets")
+      const page = await screen.findByRole("main")
+      expect(await within(page).findByText(m.status_off())).toBeInTheDocument()
+      expect(within(page).getByText(m.targets_source_sesame())).toBeInTheDocument()
+
+      // Off: Test sends nothing.
+      await user.type(within(page).getByRole("textbox", { name: m.settings_lookup_query() }), "PVQ NED Galaxy")
+      await user.click(within(page).getByRole("button", { name: m.settings_lookup_test() }))
+      expect(await within(page).findByText(m.settings_lookup_off())).toBeInTheDocument()
+      expect(host.sent("library_resolve_target")).toEqual([])
+
+      await user.click(within(page).getByRole("button", { name: named(m.settings_edit()) }))
+      const dialog = await screen.findByRole("dialog")
+      await user.click(within(dialog).getByRole("switch", { name: m.settings_lookup_online() }))
+      await user.click(within(dialog).getByRole("button", { name: m.targets_source_simbad() }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("lookup_provider_save")).toEqual([{ settings: { online: true, provider: "simbad" }, expectedRevision: 0 }])
+      expect(host.state.lookup).toEqual({ settings: { online: true, provider: "simbad" }, revision: 1 })
+
+      cleanup()
+      renderAt("/settings/targets")
+      const reloaded = await screen.findByRole("main")
+      expect(await within(reloaded).findByText(m.status_on())).toBeInTheDocument()
+      expect(within(reloaded).getByText(m.targets_source_simbad())).toBeInTheDocument()
+
+      await user.type(within(reloaded).getByRole("textbox", { name: m.settings_lookup_query() }), "PVQ NED Galaxy")
+      await user.click(within(reloaded).getByRole("button", { name: m.settings_lookup_test() }))
+      expect(await within(reloaded).findByText(m.settings_lookup_resolved({ provider: m.targets_source_simbad() }))).toBeInTheDocument()
+      expect(host.sent("library_resolve_target")).toEqual([{ query: "PVQ NED Galaxy" }])
     },
     TEST_MS,
   )
