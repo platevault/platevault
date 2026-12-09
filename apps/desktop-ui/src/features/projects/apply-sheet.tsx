@@ -16,7 +16,7 @@
 import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
 import { RefreshCw } from "lucide-react"
 import { useEffect, useState } from "react"
-import type { ApplyPreview_Serialize, ForeignFile_Serialize, LocationState, NativePathWire, SymlinkCapability, ViewPlanEntry } from "@/api/ipc"
+import type { ApplyPreview_Serialize, ForeignFile_Serialize, LocationState, NativePathWire, PendingChange_Serialize, ProjectInputs_Serialize, SymlinkCapability, ViewPlanEntry } from "@/api/ipc"
 import { library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -36,7 +36,7 @@ import type { ProjectPageProps } from "@/app/shell-contract"
 import { formatBytes, formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { startApply } from "./apply-run"
-import { applyBlocker } from "./apply-words"
+import { applyBlocker, changeSession, changeSource, changeText, sourceText } from "./apply-words"
 import { applyPreviewQuery, inputsQuery, type ProjectHeader, projectWrite } from "./queries"
 import { modeText, pathText } from "./words"
 
@@ -193,7 +193,8 @@ function SheetBody({ header, preview, blockers, ticked, onTick }: { header: Proj
   const m = useMessages()
   const follow = useFollowLink()
   const inputs = useQuery(inputsQuery(header.id))
-  const pending = inputs.data?.pending.length ?? 0
+  const changes = inputs.data?.pending ?? []
+  const pending = changes.length
   const blockerColumns: Column<Blocker & { id: string }>[] = [
     { id: "blocker", header: m.apply_sheet_blocker(), cell: (b) => b.label, sortValue: (b) => b.label, rowHeader: true, truncate: true },
     { id: "where", header: m.apply_sheet_where(), cell: (b) => b.where ?? "–", sortValue: (b) => b.where ?? "" },
@@ -227,6 +228,7 @@ function SheetBody({ header, preview, blockers, ticked, onTick }: { header: Proj
           ...(preview.leftovers.length > 0 ? [{ label: m.project_previous_title(), value: m.apply_refused_previous({ count: preview.leftovers.length }) }] : []),
         ]}
       />
+      {changes.length > 0 && inputs.data ? <ChangesSection inputs={inputs.data} /> : null}
       {preview.changedCopies.length > 0 ? (
         <Section title={m.view_changed_copies()}>
           <BoxTable label={m.view_changed_copies()} rows={[...preview.changedCopies]} columns={[{ id: "file", header: m.dialog_col_file(), cell: pathText, sortValue: pathText, rowHeader: true, truncate: true }]} getRowId={pathText} />
@@ -247,6 +249,27 @@ function SheetBody({ header, preview, blockers, ticked, onTick }: { header: Proj
         <ViewFolderTree tree={folderTree(preview.entries, preview)} mode={preview.mode === "symlinks" ? "symlink" : "copy"} label={m.view_tree_of({ name: header.name })} />
       </Section>
     </>
+  )
+}
+
+/** A change that moves, adds, removes or renames `GROUP_` folders: the tool's View must be added again (J25 S5). */
+const LAYOUT_CHANGES: ReadonlySet<PendingChange_Serialize["change"]> = new Set(["session_moved", "session_regrouped", "group_added", "group_removed", "group_renamed", "group_panel_changed", "keywords_changed"])
+
+/** The pending changes this Apply makes, each with its source (J21 S9, J25 S5); the View tab offers their Discard. */
+function ChangesSection({ inputs }: { inputs: ProjectInputs_Serialize }) {
+  const m = useMessages()
+  const sessions = useSessionSummaries(inputs.pending.flatMap((c) => changeSession(c) ?? []))
+  const groupName = (id: string) => inputs.desired.groups.find((g) => g.id === id)?.name ?? m.project_group_missing()
+  const rows = inputs.pending.map((change, i) => ({ id: String(i), change: changeText(m, change, (id) => labelOf(m, sessions, id), groupName), source: sourceText(m, changeSource(change)) }))
+  const columns: Column<(typeof rows)[number]>[] = [
+    { id: "change", header: m.dialog_changes(), cell: (r) => r.change, sortValue: (r) => r.change, rowHeader: true, truncate: true },
+    { id: "source", header: m.project_change_source(), cell: (r) => r.source, sortValue: (r) => r.source },
+  ]
+  const relayout = inputs.pending.some((c) => LAYOUT_CHANGES.has(c.change))
+  return (
+    <Section title={m.dialog_changes()} description={relayout ? m.project_apply_readd_view() : undefined}>
+      <BoxTable label={m.dialog_changes()} rows={rows} columns={columns} getRowId={(r) => r.id} rowLabel={(r) => r.change} />
+    </Section>
   )
 }
 

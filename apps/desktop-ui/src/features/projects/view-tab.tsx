@@ -17,9 +17,9 @@
  */
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { CopyCheck, FolderOpen, Pencil, Trash2, X } from "lucide-react"
+import { CopyCheck, FolderOpen, Pencil, Trash2, Undo2, X } from "lucide-react"
 import { useState } from "react"
-import { type ApplyReport_Serialize, type Capability, type InputBehavior, type Profile, library, type LibraryFailure, type NativePathWire, type PendingChange_Serialize, type PreviousItem_Serialize, type ProjectViewSettings_Serialize, type ViewMode } from "@/api/ipc"
+import { type ApplyReport_Serialize, type Capability, type InputBehavior, type Profile, library, type LibraryFailure, type NativePathWire, type PendingChange_Serialize, type PreviousItem_Serialize, type ProjectDesired_Serialize, type ProjectViewSettings_Serialize, type ViewMode } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
@@ -46,6 +46,7 @@ import { modeText, pathText, reasonText } from "./words"
 export function ViewTab({ header, chrome, search, developerMode }: ProjectTabProps) {
   const m = useMessages()
   const navigate = useNavigate()
+  const client = useQueryClient()
   const locked = isLocked(header.lifecycle)
   const inputs = useQuery(inputsQuery(header.id))
   const previous = useQuery(previousItemsQuery(header.id))
@@ -82,7 +83,15 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
     title: m.project_pending_changes(),
     count: pending.length,
     flush: true,
-    content: <PendingTable projectName={header.name} pending={pending} sessionName={(id) => labelOf(m, sessions, id)} groupName={groupName} />,
+    content: (
+      <PendingTable
+        projectName={header.name}
+        pending={pending}
+        sessionName={(id) => labelOf(m, sessions, id)}
+        groupName={groupName}
+        undo={desired && !locked ? (change) => pendingUndo(m, client, header.name, desired, change) : () => []}
+      />
+    ),
   })
   sections.push({
     id: "previous",
@@ -343,12 +352,59 @@ interface PendingRow {
   change: string
   source: string
   sessionId: string | null
+  undo: MenuItem[]
 }
 
-function PendingTable({ projectName, pending, sessionName, groupName }: { projectName: string; pending: readonly PendingChange_Serialize[]; sessionName: (id: string) => string; groupName: (id: string) => string }) {
+/**
+ * How a pending change is taken back before Apply (J25 S4, D-W109). The
+ * Project's own addition and group move offer Discard, written as the
+ * inverse edit at the read revision; a move whose group is gone offers none.
+ * A calibration change came from the session's calibration, so it offers no
+ * Discard, only Remove from Project. A change from the Library offers none:
+ * it is resolved in the Library.
+ * shortcut: inverse edits for two kinds only; other Project edits get Discard once the library discards any change from its basis.
+ */
+function pendingUndo(m: Messages, client: QueryClient, projectName: string, desired: ProjectDesired_Serialize, change: PendingChange_Serialize): MenuItem[] {
+  const { projectId, revision } = desired
+  switch (change.change) {
+    case "session_added":
+      return [{ id: "discard", label: m.project_discard(), icon: Undo2, run: () => projectWrite(client, () => library.projectRemoveSessions(projectId, revision, [change.sessionId])) }]
+    case "session_moved":
+      return desired.groups.some((g) => g.id === change.fromGroup)
+        ? [{ id: "discard", label: m.project_discard(), icon: Undo2, run: () => projectWrite(client, () => library.projectMoveSessions(projectId, revision, [change.sessionId], change.fromGroup)) }]
+        : []
+    case "calibration_changed":
+      return [
+        {
+          id: "remove-session",
+          label: m.project_remove_session(),
+          icon: Trash2,
+          kind: "destructive",
+          confirm: { title: m.project_remove_sessions_title({ count: 1, project: projectName }), summary: m.project_remove_session_summary(), confirm: { label: m.project_remove(), kind: "destructive" } },
+          run: () => projectWrite(client, () => library.projectRemoveSessions(projectId, revision, [change.sessionId])),
+        },
+      ]
+    default:
+      return []
+  }
+}
+
+function PendingTable({
+  projectName,
+  pending,
+  sessionName,
+  groupName,
+  undo,
+}: {
+  projectName: string
+  pending: readonly PendingChange_Serialize[]
+  sessionName: (id: string) => string
+  groupName: (id: string) => string
+  undo: (change: PendingChange_Serialize) => MenuItem[]
+}) {
   const m = useMessages()
   const navigate = useNavigate()
-  const rows: PendingRow[] = pending.map((change, i) => ({ id: String(i), change: changeText(m, change, sessionName, groupName), source: sourceText(m, changeSource(change)), sessionId: changeSession(change) }))
+  const rows: PendingRow[] = pending.map((change, i) => ({ id: String(i), change: changeText(m, change, sessionName, groupName), source: sourceText(m, changeSource(change)), sessionId: changeSession(change), undo: undo(change) }))
   const open = (r: PendingRow) => (r.sessionId ? void navigate({ to: "/sessions/$sessionId", params: { sessionId: r.sessionId } }) : undefined)
   const columns: Column<PendingRow>[] = [
     { id: "change", header: m.dialog_changes(), cell: (r) => r.change, sortValue: (r) => r.change, rowHeader: true, truncate: true },
@@ -361,7 +417,7 @@ function PendingTable({ projectName, pending, sessionName, groupName }: { projec
       columns={columns}
       getRowId={(r) => r.id}
       rowLabel={(r) => r.change}
-      rowActions={(r) => (r.sessionId ? [{ id: "open-session", label: m.project_open_session(), run: () => open(r) }] : [])}
+      rowActions={(r) => [...(r.sessionId ? [{ id: "open-session", label: m.project_open_session(), run: () => open(r) }] : []), ...r.undo]}
       empty={m.project_no_pending_changes()}
     />
   )
