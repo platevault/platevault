@@ -180,7 +180,7 @@ fn restoring_a_hidden_master_over_ipc_matches_the_waiting_and_keeps_each_pin() {
                 if matches!(target.input, InputRef::RawSet { .. })),
             "the Ha lights take the raw darks: {pin:?}"
         );
-        adopt_master_dark(&world).await
+        Box::pin(adopt_master_dark(&world)).await
     });
 
     let released = shell.call("calibration_hide_master", &json!({ "masterId": master }));
