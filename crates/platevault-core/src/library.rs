@@ -21,8 +21,8 @@ use crate::inventory;
 use crate::patched_copy::{self, EntryFrame};
 use crate::projects::{CalibrationReferences, ProjectReferences};
 use crate::targets::{
-    SimbadConfig, SimbadTargetResolver, TargetAssessment, TargetIndex, TargetQuery, TargetResolver,
-    TargetSearchHit,
+    SesameTargetResolver, SimbadConfig, SimbadTargetResolver, TargetAssessment, TargetIndex,
+    TargetQuery, TargetSearchHit,
 };
 use crate::{
     AssetReference, AssociationKind, AssociationState, Availability, CorrectionInput,
@@ -36,7 +36,6 @@ use persistence_library::{
     LocationRegistration, SessionDetail, SessionQuery, SourceProbe, SuggestedAssociation,
     TrashedAsset, TrashedFrame,
 };
-use simbad_resolver::SesameResolver;
 
 /// What [`AssetReferences::references_to`] returns.
 pub type ReferencesFuture<'a> =
@@ -63,7 +62,7 @@ pub struct Library {
     /// SIMBAD at the launch endpoint, or the default one.
     simbad: SimbadTargetResolver,
     /// CDS Sesame at its default endpoint.
-    sesame: TargetResolver<SesameResolver>,
+    sesame: SesameTargetResolver,
     /// A launch endpoint was configured: it serves lookups until the user
     /// saves a lookup setting (revision 0), so a dev or test endpoint works
     /// without one.
@@ -200,11 +199,24 @@ impl Library {
         path: &Path,
         provider: Option<&SimbadConfig>,
     ) -> Result<Arc<Self>, LibraryError> {
+        Self::open_with_lookup(path, provider, None).await
+    }
+
+    /// [`Self::open`] with the CDS Sesame endpoint as well; `None` keeps the
+    /// default CDS endpoint.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub async fn open_with_lookup(
+        path: &Path,
+        provider: Option<&SimbadConfig>,
+        sesame: Option<&SimbadConfig>,
+    ) -> Result<Arc<Self>, LibraryError> {
         let catalog = Arc::new(Catalog::open(path).await?);
         let targets = blocking(TargetIndex::bundled).await?;
         let launch_endpoint = provider.is_some();
         let simbad = SimbadTargetResolver::simbad(&provider.cloned().unwrap_or_default())?;
-        let sesame = TargetResolver::new(SesameResolver::new(), true)?;
+        let sesame = SesameTargetResolver::sesame(sesame)?;
         let (progress, _) = broadcast::channel(128);
         let (location_changes, _) = broadcast::channel(64);
         let (recorded_paths, _) = broadcast::channel(64);
@@ -629,10 +641,7 @@ impl Library {
     /// Returns invalid/unknown/ambiguous queries or `ProviderUnavailable`,
     /// which includes online lookup being off.
     pub async fn resolve_target(&self, query: &str) -> Result<TargetCandidate, LibraryError> {
-        let (settings, revision) = self.catalog.lookup_settings().await?;
-        if self.launch_endpoint && revision == 0 {
-            return self.simbad.resolve(query).await;
-        }
+        let (settings, _) = self.effective_lookup_settings().await?;
         if !settings.online {
             return Err(LibraryError::ProviderUnavailable(
                 "online lookup is off; local target search remains available".into(),
@@ -642,6 +651,23 @@ impl Library {
             LookupProvider::Sesame => self.sesame.resolve(query).await,
             LookupProvider::Simbad => self.simbad.resolve(query).await,
         }
+    }
+
+    /// The lookup settings that [`Self::resolve_target`] acts on, at their
+    /// saved revision. A launch endpoint serves until the user saves a
+    /// setting: unsaved, it reads as online SIMBAD.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog or its saved setting can't be read.
+    pub(crate) async fn effective_lookup_settings(
+        &self,
+    ) -> Result<(crate::LookupSettings, Revision), LibraryError> {
+        let (settings, revision) = self.catalog.lookup_settings().await?;
+        if self.launch_endpoint && revision == 0 {
+            let simbad = crate::LookupSettings { online: true, provider: LookupProvider::Simbad };
+            return Ok((simbad, revision));
+        }
+        Ok((settings, revision))
     }
 
     /// Inspect recorded membership and non-confirming target evidence.

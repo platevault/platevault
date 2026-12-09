@@ -9605,7 +9605,11 @@ export type TargetsSearchSource = "my_targets" |
 /**  A saved library Target outside My targets. */
 "library" | 
 /**  A bundled catalogue. */
-"catalogue" | "simbad";
+"catalogue" | 
+/**  The online lookup, answered by SIMBAD. */
+"simbad" | 
+/**  The online lookup, answered by CDS Sesame. */
+"sesame";
 
 /**  What the Targets page lists: My targets (the default) or Browse catalogues. */
 export type TargetsShow = "my_targets" | "browse";

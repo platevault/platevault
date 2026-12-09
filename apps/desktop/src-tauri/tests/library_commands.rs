@@ -915,6 +915,12 @@ fn lookup_provider_family_reads_and_saves_with_revisions() {
         id,
     );
     assert_eq!(shell.call("lookup_provider_get", &json!({})), saved, "nothing else stored");
+
+    let unknown = json!({"online": true, "provider": "ned"});
+    shell
+        .invoke("lookup_provider_save", &json!({"settings": unknown, "expectedRevision": 1}))
+        .expect_err("an unknown provider is refused");
+    assert_eq!(shell.call("lookup_provider_get", &json!({})), saved, "the refusal stores nothing");
 }
 
 /// First-run setup state (064 LIB-FR-01, LIB-FR-27): a new library reads not

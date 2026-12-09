@@ -34,6 +34,16 @@ use crate::{
     TargetsShow, TargetsSort, WindowUnavailableReason, FIT_MIN_COVERAGE,
 };
 
+/// The search source naming the provider that answered an online lookup.
+fn online_source(candidate: &crate::TargetCandidate) -> TargetsSearchSource {
+    match &candidate.provenance {
+        crate::Provenance::Provider { name, .. } if name == crate::targets::SESAME_PROVIDER => {
+            TargetsSearchSource::Sesame
+        }
+        _ => TargetsSearchSource::Simbad,
+    }
+}
+
 /// Local search results listed before the SIMBAD result.
 const SEARCH_LIMIT: usize = 50;
 /// Saved Targets read per catalog page.
@@ -280,7 +290,7 @@ impl Library {
                     results.push(TargetsSearchResult {
                         favourite: marks.favourites.contains(&candidate.id),
                         in_my_targets: marks.contains(candidate.id),
-                        source: TargetsSearchSource::Simbad,
+                        source: online_source(&candidate),
                         matched_alias: None,
                         target: candidate,
                     });
@@ -317,8 +327,13 @@ impl Library {
             Some(record) => (record.candidate, false),
             None => match self.seed_target(result.target.id) {
                 Some(seed) => (seed, true),
-                None if matches!(result.source, TargetsSearchSource::Simbad)
-                    || matches!(result.target.provenance, crate::Provenance::Provider { .. }) =>
+                None if matches!(
+                    result.source,
+                    TargetsSearchSource::Simbad | TargetsSearchSource::Sesame
+                ) || matches!(
+                    result.target.provenance,
+                    crate::Provenance::Provider { .. }
+                ) =>
                 {
                     let candidate = self.resolve_target(&result.target.designation).await?;
                     if candidate.id != result.target.id {

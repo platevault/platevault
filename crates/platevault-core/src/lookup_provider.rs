@@ -10,13 +10,14 @@ use crate::library::Library;
 use crate::{LibraryError, LookupSettings, LookupSettingsRecord, Revision};
 
 impl Library {
-    /// The lookup settings at their revision; online off with CDS Sesame at
-    /// revision 0 while none are saved.
+    /// The lookup settings target lookups act on, at their revision; online
+    /// off with CDS Sesame at revision 0 while none are saved, or online
+    /// SIMBAD while a launch endpoint serves and none are saved.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog or unreadable saved settings.
     pub async fn lookup_settings(&self) -> Result<LookupSettingsRecord, LibraryError> {
-        let (settings, revision) = self.catalog().lookup_settings().await?;
+        let (settings, revision) = self.effective_lookup_settings().await?;
         Ok(LookupSettingsRecord { settings, revision })
     }
 

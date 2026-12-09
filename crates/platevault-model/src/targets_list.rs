@@ -592,7 +592,10 @@ pub enum TargetsSearchSource {
     Library,
     /// A bundled catalogue.
     Catalogue,
+    /// The online lookup, answered by SIMBAD.
     Simbad,
+    /// The online lookup, answered by CDS Sesame.
+    Sesame,
 }
 
 /// One search result. A result outside My targets is added as a favourite.
