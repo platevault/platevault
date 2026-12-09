@@ -57,7 +57,7 @@ import { formatBytes, formatCount, formatDateTime } from "@/lib/format"
 import { operationText } from "./apply-words"
 import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
-import { closeStatusQuery, invalidateProjectReads, isLocked, locationsQuery, type ProjectHeader, projectWrite, wrapUpStatusQuery } from "./queries"
+import { closeStatusQuery, invalidateProjectReads, isLocked, type ProjectHeader, projectWrite, wrapUpStatusQuery } from "./queries"
 import { pathText, reasonText } from "./words"
 
 export const WRAP_UP_STEPS: readonly WrapUpStep[] = ["clean_up", "trash", "archive"]
@@ -290,8 +290,17 @@ function groupLabel(m: Messages, group: TrashGroup): string {
   return group === "rejected_frames" ? m.wrapup_offer_rejects() : group === "processing_files" ? m.wrapup_offer_processing_label() : m.wrapup_offer_duplicates_label()
 }
 
-function trashRows(group: TrashGroupOffer): FileRow[] {
-  return group.items.flatMap((item) => item.files.map((f): FileRow => ({ file: pathText(f), from: pathText(f), action: "trash", size: item.files.length > 0 ? Math.round(item.sizeBytes / item.files.length) : 0 })))
+function trashRows(m: Messages, group: TrashGroupOffer): FileRow[] {
+  return group.items.flatMap((item) =>
+    item.files.map((f): FileRow => ({
+      file: pathText(f),
+      from: pathText(f),
+      action: "trash",
+      size: item.files.length > 0 ? Math.round(item.sizeBytes / item.files.length) : 0,
+      // A duplicate names the copy it keeps (J27 S13).
+      status: item.kept ? { label: m.wrapup_keeps_copy({ name: pathText(item.kept) }) } : undefined,
+    })),
+  )
 }
 
 function useTrashStep(header: ProjectHeader, enabled: boolean): WrapUpStepView {
@@ -314,7 +323,7 @@ function useTrashStep(header: ProjectHeader, enabled: boolean): WrapUpStepView {
     }
     return result
   }
-  const files = chosen.reduce((n, g) => n + trashRows(g).length, 0)
+  const files = chosen.reduce((n, g) => n + trashRows(m, g).length, 0)
   const label = chosen.length > 0 ? m.common_move_to_trash() : m.stepflow_proceed()
   const proceed: Action = !review
     ? loadingAction(m, "trash", label)
@@ -323,7 +332,7 @@ function useTrashStep(header: ProjectHeader, enabled: boolean): WrapUpStepView {
         label,
         confirm:
           chosen.length > 0
-            ? { title: m.wrapup_trash_confirm_title({ count: files }), summary: formatBytes(chosen.reduce((s, g) => s + g.sizeBytes, 0)), groups: chosen.map((g) => ({ label: groupLabel(m, g.group), rows: trashRows(g), defaultOpen: true })), confirm: { label: m.common_move_to_trash(), kind: "destructive" } }
+            ? { title: m.wrapup_trash_confirm_title({ count: files }), summary: formatBytes(chosen.reduce((s, g) => s + g.sizeBytes, 0)), groups: chosen.map((g) => ({ label: groupLabel(m, g.group), rows: trashRows(m, g), defaultOpen: true })), confirm: { label: m.common_move_to_trash(), kind: "destructive" } }
             : undefined,
         run: run(chosen),
       }
@@ -382,11 +391,12 @@ function useArchiveStep(header: ProjectHeader, status: WrapUpStatus, enabled: bo
   useEffect(() => {
     if (durable.data?.state === "settled" || durable.data?.state === "stopped") void invalidateProjectReads(client)
   }, [client, durable.data?.state])
-  const locations = useQuery({ ...locationsQuery(), enabled })
-  // Archive writes to any active location (the library refuses a retired one).
-  const destinations = (locations.data ?? []).filter((l) => l.location.lifecycle === "active")
+  const locations = useQuery({ ...libraryQuery("archiveDestinations"), enabled })
+  // The library lists the Active Captures locations an archive can go to, and which is the Default (STO-FR-06).
+  const destinations = locations.data ?? []
   const [destination, setDestination] = useState("")
-  const chosen = destinations.some((l) => l.location.id === destination) ? destination : ""
+  // Until the user picks one, the Default is preselected (J28 S1, S1a).
+  const chosen = destinations.some((l) => l.location.id === destination) ? destination : (destinations.find((l) => l.isDefault)?.location.id ?? "")
   const read = useQuery({ ...libraryQuery("projectWrapUpArchiveReview", header.id, chosen), enabled: enabled && chosen !== "" })
   const review = chosen === "" ? undefined : read.data
   const sessions = useSessionSummaries(review?.sessions.map((s) => s.sessionId) ?? [])
@@ -451,7 +461,7 @@ function useArchiveStep(header: ProjectHeader, status: WrapUpStatus, enabled: bo
         <SelectField
           label={m.wrapup_destination()}
           value={chosen}
-          options={[{ value: "", label: destinations.length === 0 ? m.wrapup_no_archive_location() : m.wrapup_choose_destination() }, ...destinations.map((l) => ({ value: l.location.id, label: l.location.name }))]}
+          options={[{ value: "", label: destinations.length === 0 ? m.wrapup_no_archive_location() : m.wrapup_choose_destination() }, ...destinations.map((l) => ({ value: l.location.id, label: l.isDefault ? m.wrapup_destination_default({ name: l.location.name }) : l.location.name }))]}
           onChange={(value) => {
             setDestination(value)
             setTicked(null)

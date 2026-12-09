@@ -92,6 +92,7 @@ function host(answers: Record<string, Answer> = {}) {
       case "library_issues":
         return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
       case "library_list_locations":
+      case "archive_destinations":
       case "library_list_operations":
       case "prepare_profiles":
       case "project_previous_items":
@@ -361,6 +362,38 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
     await user.click(within(confirm).getByRole("button", { name: m.wrapup_close_without_archive() }))
     await waitFor(() => expect(sent("project_close")).toHaveLength(1))
     expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: null })
+  })
+
+  it("preselects the Default archive destination and reviews it", async () => {
+    const dest = (id: string, name: string, isDefault: boolean) => ({ location: { id, name, lifecycle: "active" }, isDefault })
+    const { sent } = host({
+      project_wrap_up_status: () => status({ records: [recorded("clean_up"), recorded("trash")], current: "archive" }),
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", false), dest("loc-b", "Archive/Long-term", true)],
+      project_wrap_up_archive_review: () => ({ projectId: P, destination: "loc-b", sessions: [], links: [], digest: "d" }),
+    })
+    renderAt(`/projects/${P}?stage=wrap-up&step=archive`)
+    await waitFor(() => expect(sent("project_wrap_up_archive_review")).toHaveLength(1))
+    expect(sent("project_wrap_up_archive_review")[0]!.args.destination).toBe("loc-b")
+    expect(await screen.findByText(m.wrapup_destination_default({ name: "Archive/Long-term" }))).toBeInTheDocument()
+  })
+
+  it("names the kept copy of a duplicate in the Trash confirmation", async () => {
+    const user = userEvent.setup()
+    host({
+      project_wrap_up_status: () => status({ records: [recorded("clean_up")], current: "trash" }),
+      project_trash_review: () => ({
+        projectId: P,
+        desiredRevision: 4,
+        digest: "d",
+        groups: [{ group: "duplicate_copies", items: [{ id: "a", files: [path("/B/x.fit")], sizeBytes: 5, kept: path("/A/x.fit") }], sizeBytes: 5, refused: [], preselected: true }],
+        protectedMasters: [],
+      }),
+    })
+    renderAt(`/projects/${P}?stage=wrap-up&step=trash`)
+    await screen.findByText(m.wrapup_offer_duplicates_label())
+    await user.click(screen.getByRole("button", { name: new RegExp(m.common_move_to_trash()) }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(await within(dialog).findByText(m.wrapup_keeps_copy({ name: "/A/x.fit" }))).toBeInTheDocument()
   })
 
   it("polls durable archive status every two seconds until it stops", async () => {
