@@ -2610,52 +2610,17 @@
   "settings_lookup_object_type": "Tipo de objeto",
   "settings_lookup_aliases": "Apelidos",
   "settings_lookup_off_title": "Busca online desativada",
-  "setup_step_welcome": "Boas-vindas",
-  "setup_step_index": "Indexar",
-  "setup_progress": "Progresso da configuração",
   "setup_language_title": "Escolha seu idioma",
   "setup_welcome_title": "Boas-vindas ao PlateVault",
-  "setup_does_title": "O que o PlateVault faz",
-  "setup_does_index": "Indexa pastas FITS e XISF no lugar",
-  "setup_does_sessions": "Agrupa frames em sessões por filtro, exposição e câmera",
-  "setup_does_coverage": "Mostra a cobertura dos Alvos e metas opcionais de Projeto",
-  "setup_does_views": "Prepara Views revisadas para seu app de processamento",
-  "setup_never_title": "O que ele nunca faz",
-  "setup_never_move": "Mover, renomear ou apagar arquivos sem uma operação revisada",
-  "setup_never_headers": "Alterar os cabeçalhos dos seus arquivos de origem",
-  "setup_never_process": "Calibrar, empilhar ou esticar imagens",
-  "setup_never_account": "Exigir uma conta ou conexão de rede",
-  "setup_locations_registered": [
-    {
-      "declarations": [
-        "input count",
-        "input n",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "count",
-        "countPlural"
-      ],
-      "match": {
-        "count=0, countPlural=*": "{n} locais registrados",
-        "count=*, countPlural=one": "{n} local registrado",
-        "count=*, countPlural=*": "{n} locais registrados"
-      }
-    }
-  ],
   "setup_set_up_locations": "Configurar locais",
-  "setup_welcome_set_up_locations": "Configurar locais",
   "setup_later": "Configurar depois",
   "setup_set_up_later": "Configurar mais tarde",
-  "setup_locations_title": "Escolher locais",
   "setup_required": "Obrigatório",
   "setup_add_another": "Adicionar outro local",
   "setup_captures_needed": "Adicione uma pasta de light frames",
   "setup_deferred": "Não definido · depois",
-  "setup_continue_reason": "Adicione um local de capturas",
-  "setup_continue_reason_captures": "Adicione um local de capturas para continuar. Capturas é a única função obrigatória.",
-  "setup_continue_short": "Continuar",
-  "setup_footer_running": "Indexando",
+  "setup_continue_reason_captures": "Adicione um local de capturas para iniciar a varredura. Capturas é a única função obrigatória.",
+  "setup_footer_running": "Varrendo",
   "setup_footer_interrupted": "Interrompida",
   "setup_footer_canceled": "Cancelada",
   "setup_footer_unindexed": [
@@ -2670,17 +2635,18 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "{n} locais não indexados",
-        "count=*, countPlural=one": "{n} local não indexado",
-        "count=*, countPlural=*": "{n} locais não indexados"
+        "count=0, countPlural=*": "{n} locais não varridos",
+        "count=*, countPlural=one": "{n} local não varrido",
+        "count=*, countPlural=*": "{n} locais não varridos"
       }
     }
   ],
-  "setup_footer_finished": "Indexação concluída",
-  "setup_indexing_title": "Indexar suas capturas",
+  "setup_footer_finished": "Varredura concluída",
   "setup_no_locations": "Adicione um local primeiro",
   "setup_latest_run": "Última execução: {title}",
   "setup_scan": "Varredura da configuração",
+  "setup_scan_title": "Varredura",
+  "setup_start_scan": "Iniciar varredura",
   "setup_stat_discovered": "Arquivos encontrados",
   "setup_stat_read": "Metadados lidos",
   "setup_stat_unsupported": "Sem suporte",
@@ -2690,26 +2656,6 @@
   "setup_stat_complete_value": "{done} de {total}",
   "setup_library_so_far": "Biblioteca até agora: {sessions} · {frames}",
   "setup_library_covers": " · cobre {names}",
-  "setup_locations_to_index": [
-    {
-      "declarations": [
-        "input count",
-        "input n",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "count",
-        "countPlural"
-      ],
-      "match": {
-        "count=0, countPlural=*": "{n} locais para indexar",
-        "count=*, countPlural=one": "{n} local para indexar",
-        "count=*, countPlural=*": "{n} locais para indexar"
-      }
-    }
-  ],
-  "setup_index_all_hint": "Todos os locais · calibração incluída",
-  "setup_registered_locations": "Locais registrados",
   "setup_index_new": [
     {
       "declarations": [
@@ -2729,8 +2675,6 @@
     }
   ],
   "setup_open_library": "Abrir biblioteca",
-  "setup_index_later": "Indexar depois",
-  "setup_start_indexing": "Iniciar indexação",
   "site_time_zone_placeholder": "America/Sao_Paulo",
   "apps_badge_verified": "Perfil verificado",
   "apps_badge_found": "Encontrado",
@@ -8250,9 +8194,39 @@
   "settings_unit_percent": "%",
   "settings_use_default": "Usar padrão",
   "settings_value_arcmin": "{value}′",
-  "settings_value_days": [{"declarations": ["input count", "input n", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{n} dia", "countPlural=*": "{n} dias"}}],
+  "settings_value_days": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} dia",
+        "countPlural=*": "{n} dias"
+      }
+    }
+  ],
   "settings_value_minutes": "{value} min",
-  "settings_value_nights": [{"declarations": ["input count", "input n", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{n} noite", "countPlural=*": "{n} noites"}}],
+  "settings_value_nights": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} noite",
+        "countPlural=*": "{n} noites"
+      }
+    }
+  ],
   "settings_value_percent": "{value}%",
   "settings_volume_local": "Disco interno",
   "settings_volume_network": "Compartilhamento de rede",
