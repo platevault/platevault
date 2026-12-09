@@ -8361,5 +8361,23 @@
   "project_goals_duplicate": "{channel} tem duas metas que contam do mesmo jeito. Altere ou remova uma.",
   "project_goals_keep_hours": "{channel}, horas",
   "project_goals_keep_frames": "{channel}, quadros",
-  "project_goals_keep_bar": "Barra de qualidade ({criterion})"
+  "project_goals_keep_bar": "Barra de qualidade ({criterion})",
+  "location_retire_projects_count": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{n} projetos",
+        "count=*, countPlural=one": "{n} projeto",
+        "count=*, countPlural=*": "{n} projetos"
+      }
+    }
+  ]
 }

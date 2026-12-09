@@ -7817,5 +7817,21 @@
   "project_goals_duplicate": "{channel} has two goals that count the same way. Change or remove one.",
   "project_goals_keep_hours": "{channel} hours",
   "project_goals_keep_frames": "{channel} frames",
-  "project_goals_keep_bar": "Quality bar ({criterion})"
+  "project_goals_keep_bar": "Quality bar ({criterion})",
+  "location_retire_projects_count": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} Project",
+        "countPlural=*": "{n} Projects"
+      }
+    }
+  ]
 }
