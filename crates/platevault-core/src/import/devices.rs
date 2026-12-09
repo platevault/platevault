@@ -595,7 +595,7 @@ fn linux_mounts(mountinfo: &str) -> Vec<Mount> {
 /// A `mountinfo` path, whose space, tab, newline and backslash are written as
 /// three octal digits after a backslash.
 #[cfg(any(target_os = "linux", test))]
-fn unescape_mount_point(field: &str) -> PathBuf {
+pub(crate) fn unescape_mount_point(field: &str) -> PathBuf {
     let bytes = field.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;

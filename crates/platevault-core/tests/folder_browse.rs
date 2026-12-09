@@ -11,17 +11,42 @@ fn listed(dir: &std::path::Path) -> platevault_core::FolderListing {
     browse_folder(&NativePath::from_path(dir)).unwrap()
 }
 
+/// A temporary folder named by its resolved path: on macOS the temporary
+/// directory sits below `/var`, a link, which browsing refuses to pass.
+struct Fixture {
+    _dir: tempfile::TempDir,
+    path: std::path::PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        // Windows keeps its own form: no link sits above it there.
+        let path = if cfg!(windows) {
+            dir.path().to_path_buf()
+        } else {
+            std::fs::canonicalize(dir.path()).unwrap()
+        };
+        Self { _dir: dir, path }
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
 #[test]
 fn roots_include_a_mounted_root_with_its_path() {
     let roots = browse_roots();
     assert_ne!(roots.len(), 0);
     assert!(roots.iter().any(|root| root.mounted));
     assert!(roots.iter().all(|root| root.mount_path.to_path_buf().unwrap().is_absolute()));
+    assert!(roots.iter().any(|root| root.mounted && !root.denied));
 }
 
 #[test]
 fn entries_are_classified_folders_first_then_files() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Fixture::new();
     std::fs::create_dir(dir.path().join("b_folder")).unwrap();
     std::fs::create_dir(dir.path().join("Tool.app")).unwrap();
     std::fs::write(dir.path().join("a.fits"), b"x").unwrap();
@@ -42,7 +67,7 @@ fn entries_are_classified_folders_first_then_files() {
 #[test]
 fn an_unreadable_folder_is_listed_denied_and_an_unreadable_listing_is_denied() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Fixture::new();
     let locked = dir.path().join("locked");
     std::fs::create_dir(&locked).unwrap();
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -56,11 +81,33 @@ fn an_unreadable_folder_is_listed_denied_and_an_unreadable_listing_is_denied() {
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+/// An entry whose kind cannot be read (the folder can be listed but not
+/// searched) makes the listing denied, never complete and empty.
+#[cfg(unix)]
+#[test]
+fn a_permission_failure_on_an_entry_makes_the_listing_denied() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Fixture::new();
+    let names_only = dir.path().join("names-only");
+    std::fs::create_dir(&names_only).unwrap();
+    std::fs::write(names_only.join("light.fits"), b"x").unwrap();
+    std::fs::set_permissions(&names_only, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let searchable = std::fs::symlink_metadata(names_only.join("light.fits")).is_ok();
+    let listing = browse_folder(&NativePath::from_path(&names_only));
+    std::fs::set_permissions(&names_only, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if searchable {
+        return; // running as root: permissions do not deny
+    }
+    let listing = listing.unwrap();
+    assert!(listing.denied, "{listing:?}");
+    assert_eq!(listing.entries.len(), 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn links_are_not_listed_and_not_followed() {
-    let dir = tempfile::tempdir().unwrap();
-    let outside = tempfile::tempdir().unwrap();
+    let dir = Fixture::new();
+    let outside = Fixture::new();
     std::fs::write(outside.path().join("secret"), b"x").unwrap();
     std::os::unix::fs::symlink(outside.path(), dir.path().join("escape")).unwrap();
     assert_eq!(listed(dir.path()).entries.len(), 0);
@@ -72,7 +119,7 @@ fn links_are_not_listed_and_not_followed() {
 
 #[test]
 fn network_relative_dotdot_and_non_folder_paths_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Fixture::new();
     for text in ["smb://server/share", "//server/share"] {
         let path = NativePath::UnixBytes(text.as_bytes().to_vec());
         assert!(matches!(browse_folder(&path), Err(LibraryError::InvalidInput(_))), "{text}");

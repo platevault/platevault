@@ -40,7 +40,7 @@ pub struct FolderListing {
     pub entries: Vec<FolderEntry>,
 }
 
-/// A place in the chooser's side list: one volume.
+/// A place in the chooser's side list: one mount the operating system lists.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -48,5 +48,9 @@ pub struct FolderRoot {
     pub id: String,
     pub name: String,
     pub mount_path: NativePath,
+    /// A volume is in it now; false for a drive letter with no volume (an
+    /// empty card-reader slot).
     pub mounted: bool,
+    /// Mounted, but its top folder cannot be read.
+    pub denied: bool,
 }

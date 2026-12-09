@@ -4355,12 +4355,18 @@ export type FolderListing = {
 	entries: FolderEntry[],
 };
 
-/**  A place in the chooser's side list: one volume. */
+/**  A place in the chooser's side list: one mount the operating system lists. */
 export type FolderRoot = {
 	id: string,
 	name: string,
 	mountPath: NativePathWire,
+	/**
+	 *  A volume is in it now; false for a drive letter with no volume (an
+	 *  empty card-reader slot).
+	 */
 	mounted: boolean,
+	/**  Mounted, but its top folder cannot be read. */
+	denied: boolean,
 };
 
 /**

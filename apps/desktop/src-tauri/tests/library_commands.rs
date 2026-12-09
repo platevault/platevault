@@ -1023,10 +1023,16 @@ fn library_data_location_returns_the_native_catalog_directory() {
 #[test]
 fn library_browse_folder_lists_entries_and_refuses_relative_paths() {
     let shell = Shell::new();
-    std::fs::create_dir(shell.dir.path().join("sub")).unwrap();
-    std::fs::write(shell.dir.path().join("a.fits"), b"x").unwrap();
-    let listing =
-        shell.call("library_browse_folder", &json!({ "path": native_path(shell.dir.path()) }));
+    // Resolved: on macOS the temporary directory sits below `/var`, a link,
+    // which browsing refuses to pass.
+    let dir = if cfg!(windows) {
+        shell.dir.path().to_path_buf()
+    } else {
+        std::fs::canonicalize(shell.dir.path()).unwrap()
+    };
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("a.fits"), b"x").unwrap();
+    let listing = shell.call("library_browse_folder", &json!({ "path": native_path(&dir) }));
     assert_eq!(listing["denied"], json!(false), "{listing}");
     let kinds: Vec<_> = listing["entries"]
         .as_array()
@@ -1036,6 +1042,10 @@ fn library_browse_folder_lists_entries_and_refuses_relative_paths() {
         .collect();
     assert!(kinds.contains(&(json!("sub"), json!("folder"))), "{kinds:?}");
     assert!(kinds.contains(&(json!("a.fits"), json!("file"))), "{kinds:?}");
+    let relative = shell
+        .invoke("library_browse_folder", &json!({ "path": native_path(Path::new("sub")) }))
+        .expect_err("a relative path is refused");
+    assert_eq!(relative["code"], json!(LibraryErrorCode::InvalidInput), "{relative}");
     let roots = shell.call("library_browse_roots", &json!({}));
     assert_ne!(roots.as_array().unwrap().len(), 0, "{roots}");
 }

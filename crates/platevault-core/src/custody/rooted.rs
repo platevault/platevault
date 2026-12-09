@@ -258,6 +258,12 @@ impl Folder {
         &self.path
     }
 
+    /// The folder's own handle, for reading entries relative to it.
+    #[cfg(unix)]
+    pub(crate) fn handle(&self) -> &File {
+        &self.handle
+    }
+
     /// Every entry of this folder but `.` and `..`, as listed now.
     ///
     /// # Errors
