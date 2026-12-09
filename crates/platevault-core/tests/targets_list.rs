@@ -318,7 +318,9 @@ async fn targets_get_reads_one_saved_row_under_the_list_context() {
 
     for unsaved in [m33.id, Uuid::new_v4()] {
         let missing = library.targets_get(unsaved, &context).await.unwrap_err();
-        assert!(matches!(missing, LibraryError::NotFound(_)), "{missing:?}");
+        let response = missing.response(None, None);
+        assert_eq!(response.code, LibraryErrorCode::NotFound, "{missing:?}");
+        assert_eq!(response.identity, Some(unsaved), "names the missing Target");
     }
 }
 

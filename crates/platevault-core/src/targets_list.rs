@@ -53,7 +53,9 @@ impl Library {
         target_id: Uuid,
         context: &TargetsQuery,
     ) -> Result<TargetDetail, LibraryError> {
-        let record = self.with_facts(self.catalog().target(target_id).await?);
+        let record = self.with_facts(
+            self.catalog().target(target_id).await.map_err(|e| e.concerning(target_id))?,
+        );
         let rigs = self.targets_rigs(context.rigs).await.map_err(|error| match context.rigs {
             RigSelection::Rig { equipment_id } => error.concerning(equipment_id),
             RigSelection::Project { project_id } => error.concerning(project_id),
@@ -233,7 +235,7 @@ impl Library {
         };
         let mut rigs = Vec::with_capacity(ids.len());
         for id in ids {
-            let rig = self.rig(id).await?;
+            let rig = self.rig(id).await.map_err(|error| error.concerning(id))?;
             rigs.push(TargetsRig {
                 equipment_id: rig.equipment.id,
                 name: rig.equipment.name,
