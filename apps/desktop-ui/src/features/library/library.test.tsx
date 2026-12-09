@@ -1138,6 +1138,68 @@ describe("Sessions › Archive… (STO-FR-06, STO-FR-13, LIB-FR-17)", () => {
     await user.click(archive)
     await waitFor(() => expect(archived).toEqual([{ selection: { destination: "loc-1", sessions: [S5, S6], digest: `${S5}+${S6}` } }]))
   })
+
+  it("a Project that takes a session between the two reads shows Plan changed; Refresh re-reads the selection and confirms the rest at its own digest", async () => {
+    const base = librarySession().detail
+    const ids = ["44444444-4444-4444-4444-444444444444", "55555555-5555-5555-5555-555555555555", "66666666-6666-6666-6666-666666666666"] as const
+    const [S4, S5, S6] = ids
+    const summaries = ids.map((id, i) => ({ ...base.summary, session: { ...base.summary.session, id, key: base.summary.session.key.replace("Ha", ["Ha", "OIII", "SII"][i] ?? "Ha") } }))
+    const reviews: string[][] = []
+    const archived: unknown[] = []
+    // Project C takes S5 once the first read of the selection is done.
+    let s5Taken = false
+    eventHost((command, args) => {
+      if (command === "library_list_sessions") return summaries
+      if (command === "library_session") {
+        const summary = summaries.find((s) => s.session.id === (args as { sessionId: string }).sessionId)
+        return summary ? { ...librarySession(), detail: { ...base, summary } } : null
+      }
+      if (command === "archive_destinations") return ARCHIVE_DESTINATIONS
+      if (command === "sessions_archive_review") {
+        const asked = (args as { sessions: string[] }).sessions
+        reviews.push(asked)
+        const offer = (id: string) => {
+          const n = id === S4 ? "4" : id === S5 ? "5" : "6"
+          const keptBy = id === S4 ? ["B"] : id === S5 && s5Taken ? ["C"] : []
+          return { sessionId: id, files: [archiveFile(`a${n}`, `s${n}.fits`)], keptBy, hold: null }
+        }
+        const reply = { projectId: null, destination: "loc-1", sessions: asked.map(offer), links: [], digest: asked.join("+") }
+        s5Taken = true
+        return reply
+      }
+      if (command === "sessions_archive") {
+        archived.push(args)
+        return { storageOperationId: "op-1", projectId: null, settled: true, moves: [], repointedLinks: [] }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/sessions")
+    const rows = (await screen.findAllByRole("rowheader")).map((cell) => cell.closest("tr") as HTMLElement)
+    for (const row of rows) await user.click(within(row).getByRole("checkbox"))
+    await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.wrapup_archive_title()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    const archive = () => within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
+    // Both reads completed and disagree: Plan changed, S5 named with its new holder, nothing movable, no write.
+    expect(await within(dialog).findByText(m.sessions_archive_plan_drifted_title())).toBeInTheDocument()
+    expect(reviews).toEqual([[S4, S5, S6], [S5, S6]])
+    expect(within(dialog).getByText(m.wrapup_stays_used_by({ names: "C" }))).toBeInTheDocument()
+    expect(within(dialog).queryByText("/Archive/s6.fits")).not.toBeInTheDocument()
+    expect(archive()).toHaveAttribute("aria-disabled", "true")
+    // Refresh reads the whole selection again, then S6 on its own, and lays out S6's paths.
+    await user.click(within(dialog).getByRole("button", { name: m.sessions_archive_refresh() }))
+    expect(await within(dialog).findByText("/Archive/s6.fits")).toBeInTheDocument()
+    expect(reviews.filter((r) => r.length === 3)).toHaveLength(2)
+    expect(reviews.at(-1)).toEqual([S6])
+    expect(within(dialog).queryByText(m.sessions_archive_plan_drifted_title())).not.toBeInTheDocument()
+    expect(within(dialog).getByText(m.wrapup_stays_used_by({ names: "B" }))).toBeInTheDocument()
+    expect(within(dialog).getByText(m.wrapup_stays_used_by({ names: "C" }))).toBeInTheDocument()
+    expect(within(dialog).queryByText("/Archive/s5.fits")).not.toBeInTheDocument()
+    // Still open, still no write until the user confirms the new plan at S6's digest.
+    expect(archived).toEqual([])
+    await waitFor(() => expect(archive()).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(archive())
+    await waitFor(() => expect(archived).toEqual([{ selection: { destination: "loc-1", sessions: [S6], digest: S6 } }]))
+  })
 })
 
 describe("Sessions grouping by night (J19 S8)", () => {

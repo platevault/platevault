@@ -2364,6 +2364,9 @@
     }
   ],
   "sessions_archive_plan_changed": "O plano de arquivamento mudou desde que você o leu. Confira de novo e depois arquive.",
+  "sessions_archive_plan_drifted_title": "O plano mudou",
+  "sessions_archive_plan_drifted": "Uma sessão mudou entre as duas leituras deste plano. Atualize para ler a seleção inteira de novo.",
+  "sessions_archive_refresh": "Atualizar plano",
   "sessions_archive_low_space": "O destino tem menos espaço livre do que o arquivamento precisa.",
   "sessions_archive_some_stayed": [
     {

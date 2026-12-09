@@ -2198,6 +2198,9 @@
     }
   ],
   "sessions_archive_plan_changed": "The archive plan changed since you read it. Check it again, then archive.",
+  "sessions_archive_plan_drifted_title": "Plan changed",
+  "sessions_archive_plan_drifted": "A session changed between the two reads of this plan. Refresh to read the whole selection again.",
+  "sessions_archive_refresh": "Refresh plan",
   "sessions_archive_low_space": "The destination has less free space than the archive needs.",
   "sessions_archive_some_stayed": [
     {

@@ -89,8 +89,12 @@ export function ArchiveSessionsDialog({
   const planRead = useQuery({ ...libraryQuery("sessionsArchiveReview", eligible, chosen), enabled: open && eligible.length > 0 && !whole })
   const plan = eligible.length === 0 ? undefined : whole ? selection : planRead.data
   const planIds = (plan?.sessions.filter(movable).map((s) => s.sessionId) ?? []).sort()
+  const reading = all.isFetching || (!whole && planRead.isFetching)
   // The plan still moves exactly the sessions the selection found eligible; otherwise it is being re-read.
-  const settledPlan = plan && planIds.length === eligible.length && planIds.every((id, i) => id === eligible[i]) ? plan : undefined
+  const matches = planIds.length === eligible.length && planIds.every((id, i) => id === eligible[i])
+  const settledPlan = plan && matches ? plan : undefined
+  // Both reads completed and disagree (a Project took a session in between): the user refreshes the whole selection.
+  const drifted = !whole && !reading && planRead.data !== undefined && !matches
   const moves = settledPlan ? settledPlan.sessions.flatMap((s) => s.files) : []
   const bytes = moves.reduce((t, f) => t + f.sizeBytes, 0)
   const byAsset = new Map(moves.map((f) => [f.assetId, f]))
@@ -103,7 +107,6 @@ export function ArchiveSessionsDialog({
   const refusal = target && offline ? m.wrapup_destination_refused({ name: target.name, reason: m.wrapup_destination_not_online() }) : null
   const label = m.wrapup_archive_title()
   const blocked = (reason: string): Action["unavailable"] => ({ action: m.actions_blocked({ action: label }), reason, blockers: [] })
-  const reading = all.isFetching || (!whole && planRead.isFetching)
   const unavailable: Action["unavailable"] = !locations.data
     ? blocked(locations.isError ? m.home_read_failed() : m.common_loading())
     : destinations.length === 0
@@ -114,11 +117,17 @@ export function ArchiveSessionsDialog({
           ? blocked(m.wrapup_nothing_to_archive())
           : refusal
             ? blocked(refusal)
-            : !settledPlan || reading
-              ? blocked(planRead.isError ? m.home_read_failed() : m.common_loading())
-              : settledPlan.digest === refused
-                ? blocked(m.sessions_archive_plan_changed())
-                : undefined
+            : drifted
+              ? blocked(m.sessions_archive_plan_drifted())
+              : !settledPlan || reading
+                ? blocked(planRead.isError ? m.home_read_failed() : m.common_loading())
+                : settledPlan.digest === refused
+                  ? blocked(m.sessions_archive_plan_changed())
+                  : undefined
+  // The later read's word on a session wins in the table, so a session a Project took shows its new holder.
+  const latest = new Map((planRead.data?.sessions ?? []).map((s) => [s.sessionId, s]))
+  const rows = (selection?.sessions ?? []).map((s) => (!whole && latest.get(s.sessionId)) || s)
+  const refresh = () => client.invalidateQueries({ queryKey: libraryKey("sessionsArchiveReview") })
   const title = ids.length === 1 ? m.op_archive_title({ name: labelOf(m, names, ids[0] ?? "") }) : m.sessions_archive_title_count({ count: ids.length })
   const run = async () => {
     if (!settledPlan) return undefined
@@ -172,6 +181,11 @@ export function ArchiveSessionsDialog({
       {locations.data && destinations.length === 0 ? <Notice tone="warning" title={m.wrapup_no_archive_location()} /> : null}
       {refusal ? <Notice tone="warning" title={refusal} /> : null}
       {refused !== null ? <Notice tone="warning" title={m.sessions_archive_plan_changed()} /> : null}
+      {drifted ? (
+        <Notice tone="warning" title={m.sessions_archive_plan_drifted_title()} actions={<ActionButton action={{ id: "refresh-archive-plan", label: m.sessions_archive_refresh(), run: refresh }} />}>
+          {m.sessions_archive_plan_drifted()}
+        </Notice>
+      ) : null}
       {target ? (
         <KeyValueList
           items={[
@@ -185,7 +199,7 @@ export function ArchiveSessionsDialog({
       ) : null}
       {lowOnSpace ? <Notice tone="warning" title={m.sessions_archive_low_space()} /> : null}
       {all.isError || planRead.isError ? <Notice tone="warning" title={m.home_read_failed()} /> : null}
-      {selection ? <BoxTable label={m.wrapup_archive_title()} rows={selection.sessions} columns={sessionColumns} getRowId={(s) => s.sessionId} empty={m.wrapup_nothing_to_archive()} /> : null}
+      {selection ? <BoxTable label={m.wrapup_archive_title()} rows={rows} columns={sessionColumns} getRowId={(s) => s.sessionId} empty={m.wrapup_nothing_to_archive()} /> : null}
       {moves.length > 0 ? <BoxTable label={m.wrapup_archive_moves()} rows={moves} columns={fileColumns} getRowId={(f) => f.assetId} /> : null}
       {links.length > 0 ? <BoxTable label={m.wrapup_link_updates()} rows={links} columns={linkColumns} getRowId={(r) => `${r.link.projectId}:${r.link.generation}:${r.link.seq}`} /> : null}
     </FormDialog>
