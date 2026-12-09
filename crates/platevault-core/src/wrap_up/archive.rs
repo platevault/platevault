@@ -48,9 +48,9 @@ use crate::{
     inventory, ArchiveFile, ArchiveMoveOutcome, ArchiveProgress, ArchiveReview, ArchiveSelection,
     ArchiveSessionOffer, Availability, CloseReport, CloseRequest, EntryEvidence, EntryKind,
     FileIdentity, ItemChange, ItemOutcome, ItemPhase, ItemReason, KeptViewLink, LibraryError,
-    Location, LocationLifecycle, MeasurementMethod, NamingFallback, NativePath,
-    ObservationFingerprint, ReasonCode, Revision, StorageItem, StorageItemDraft,
-    StorageOperationState, TransferDestination, Writability,
+    Location, MeasurementMethod, NamingFallback, NativePath, ObservationFingerprint, ReasonCode,
+    Revision, StorageItem, StorageItemDraft, StorageOperationState, TransferDestination,
+    Writability,
 };
 
 /// What an archive asks while it runs.
@@ -261,9 +261,9 @@ impl Library {
     ) -> Result<Plan, LibraryError> {
         let catalog = self.catalog();
         let destination = catalog.location(destination_id).await?;
-        if destination.lifecycle != LocationLifecycle::Active {
+        if !destination.is_archive_destination() {
             return Err(LibraryError::InvalidInput(format!(
-                "location '{}' is retired; Archive writes only to an active location",
+                "location '{}' is not an active archive location",
                 destination.name
             )));
         }

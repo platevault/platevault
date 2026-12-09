@@ -2525,6 +2525,7 @@ impl Catalog {
             .bind(location_id.to_string())
             .execute(&mut *conn)
             .await?;
+            workflow_settings::clear_default_archive(conn, location_id).await?;
             sqlx::query(
                 "UPDATE retire_reviews SET state = 'applied', applied_at = ?1 WHERE id = ?2",
             )
@@ -8192,6 +8193,60 @@ mod tests {
         .unwrap();
         assert_eq!(status.state, ScanState::Running);
         assert!(status.issues.is_empty(), "running scan carries a later note: {status:?}");
+        drop(conn);
+        catalog.close().await.unwrap();
+    }
+
+    /// The archive destinations and their Default come from one snapshot: a
+    /// Default moved from A to B and A retired between the reads must not
+    /// read as no Default at all (J28 S1a).
+    #[tokio::test]
+    async fn archive_destinations_read_the_default_and_locations_from_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let mut ids = Vec::new();
+        for name in ["a", "b"] {
+            let root = dir.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            let location = catalog
+                .register_location(&LocationRegistration {
+                    name: name.into(),
+                    path: NativePath::from_path(&root),
+                    role: LocationRole::Captures,
+                    identity: FileIdentity {
+                        volume: plan_volume(&format!("vol-archive-{name}")),
+                        file_id: None,
+                    },
+                    volume_kind: VolumeKind::Local,
+                })
+                .await
+                .unwrap();
+            ids.push(location.id);
+        }
+        let (a, b) = (ids[0], ids[1]);
+        let (mut settings, revision) = catalog.workflow_settings().await.unwrap();
+        settings.storage.default_archive = Some(a);
+        let revision = catalog.save_workflow_settings(revision, &settings).await.unwrap();
+
+        let mut conn = catalog.reader().await.unwrap();
+        let (default, locations) =
+            workflow_settings::read_archive_destinations(&mut conn, || async {
+                let mut moved = settings.clone();
+                moved.storage.default_archive = Some(b);
+                catalog.save_workflow_settings(revision, &moved).await.unwrap();
+                sqlx::query("UPDATE locations SET lifecycle = 'retired' WHERE id = ?1")
+                    .bind(a.to_string())
+                    .execute(&mut *catalog.writer().await.unwrap())
+                    .await
+                    .unwrap();
+            })
+            .await
+            .unwrap();
+        let shown = locations.iter().find(|location| Some(location.id) == default);
+        assert!(
+            shown.is_some_and(|location| location.lifecycle == LocationLifecycle::Active),
+            "the Default {default:?} is not an active listed location: {locations:#?}"
+        );
         drop(conn);
         catalog.close().await.unwrap();
     }

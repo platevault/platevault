@@ -214,6 +214,9 @@ macro_rules! library_commands {
             crate::commands::project_wrap_up::project_trash_review,
             crate::commands::project_wrap_up::project_wrap_up_trash,
             crate::commands::project_wrap_up::project_wrap_up_archive_review,
+            // archive destinations and the Default (071 STO-FR-06, J28 S1a)
+            crate::commands::archive_destinations::archive_destinations,
+            crate::commands::archive_destinations::archive_default_set,
             // sessions archive (064 LIB-FR-17, 071 STO-FR-13)
             crate::commands::sessions_archive::sessions_archive_review,
             crate::commands::sessions_archive::sessions_archive,
