@@ -358,12 +358,14 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
   const mismatch = reviewed && changed ? `${location.availability}|${reviewed.availability}` : null
   const readAgain = useRef<string | null>(null)
   useEffect(() => {
+    // The row and the review agree again: the next disagreement, even the same one, is a new availability change.
+    if (reviewed && !changed) readAgain.current = null
     if (mismatch && readAgain.current !== mismatch) {
       readAgain.current = mismatch
       void client.invalidateQueries({ queryKey: locationsQuery().queryKey })
       void review.refetch()
     }
-  }, [mismatch, client, review])
+  }, [mismatch, reviewed, changed, client, review])
   const blocked = reviewed?.blocked ?? []
   const pinning = (b: RetireBlock) => m.location_retire_pinned_by({ session: labelOf(m, summaries, b.sessionId), projects: b.projects.length > 0 ? formatList(b.projects.map((p) => projectText(m, p))) : m.location_retire_pin_no_project() })
   // Each copy with the Projects whose records name it.

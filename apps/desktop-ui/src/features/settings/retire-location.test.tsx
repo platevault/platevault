@@ -16,6 +16,7 @@ import { setLocale } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
+import { locationsQuery } from "./queries"
 import { catalog, location, nativePath, refusal, scan, settingsHost } from "./__fixtures__/settings-host"
 
 const TEST_MS = 30_000
@@ -64,7 +65,7 @@ function review(over: Partial<RetireReview> = {}): RetireReview {
 }
 
 /** The settings host plus the review commands; `reviews` is answered in order, the last one repeating (`"fail"` refuses the read). `unique` gives each answer a fresh id, as the library does. `retires` records each Retire sent. */
-function serve(reviews: (RetireReview | "fail")[], opts: { stale?: boolean; unique?: boolean } = {}) {
+function serve(reviews: (RetireReview | "fail")[], opts: { stale?: boolean; unique?: boolean; onReview?: (n: number, host: ReturnType<typeof settingsHost>) => void } = {}) {
   const host = settingsHost(catalog({ locations: [location("loc-a", "NGC7000", "captures", { availability: "offline" })], scans: [scan("scan-1", "loc-a")] }))
   const retires: Record<string, unknown>[] = []
   let asked = 0
@@ -74,6 +75,7 @@ function serve(reviews: (RetireReview | "fail")[], opts: { stale?: boolean; uniq
     order.push(command)
     if (command === "library_review_retire_location") {
       const n = asked++
+      opts.onReview?.(n, host)
       const answer = reviews[Math.min(n, reviews.length - 1)]!
       if (answer === "fail") throw refusal("not_found")
       return opts.unique ? { ...answer, id: `${answer.id}-${n}` } : answer
@@ -97,10 +99,10 @@ function serve(reviews: (RetireReview | "fail")[], opts: { stale?: boolean; uniq
   return { host, retires, asked: () => asked, order }
 }
 
-async function open() {
+async function open(client = createQueryClient()) {
   const history = createMemoryHistory({ initialEntries: ["/settings/locations"] })
   const user = userEvent.setup()
-  render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+  render(<AppRoot router={createAppRouter(history)} client={client} />)
   const row = (await screen.findByRole("rowheader", { name: "NGC7000" })).closest("tr") as HTMLElement
   await user.click(within(row).getByRole("button", { name: new RegExp("NGC7000") }))
   await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.location_retire()}`) }))
@@ -238,6 +240,34 @@ describe("Retire location review", () => {
       expect(retireButton(dialog)).toHaveAttribute("aria-disabled", "true")
       await user.click(retireButton(dialog))
       expect(retires).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "reads a fresh review for every availability change, so a second disconnect can retire again (S11a)",
+    async () => {
+      const setAvailability = (host: ReturnType<typeof settingsHost>, availability: "available" | "offline") => {
+        host.state.locations = host.state.locations.map((l) => ({ ...l, location: { ...l.location, availability } }))
+      }
+      // The row starts offline and the first review says available; the row then catches up. Review 3 answers the second disconnect.
+      const { host, asked, retires } = serve([review({ availability: "available" }), review({ availability: "available" }), review({ availability: "offline" })], {
+        unique: true,
+        onReview: (n, h) => {
+          if (n === 0) setAvailability(h, "available")
+        },
+      })
+      const client = createQueryClient()
+      const { user, dialog } = await open(client)
+      await waitFor(() => expect(asked()).toBe(2))
+      await waitFor(() => expect(retireButton(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+      // Disconnect again: the row goes offline while the review on screen still says available.
+      setAvailability(host, "offline")
+      await act(() => client.invalidateQueries({ queryKey: locationsQuery().queryKey }))
+      await waitFor(() => expect(asked()).toBe(3))
+      await waitFor(() => expect(retireButton(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(retireButton(dialog))
+      await waitFor(() => expect(retires).toHaveLength(1))
     },
     TEST_MS,
   )
