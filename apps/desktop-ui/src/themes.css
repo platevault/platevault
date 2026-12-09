@@ -94,12 +94,10 @@
   --dialog-w-lg: 42rem;
   /* A side sheet's edge shadow, cast away from the window edge it hangs from. */
   --sheet-shadow: 0 0 0 0.5px oklch(0 0 0 / 0.35), -12px 0 36px -12px oklch(0 0 0 / 0.45);
-  /* The smallest CSS viewport the minimum window (Q35, D-W163: 1280 × 640) yields at the largest zoom step (150%).
-     Engine zoom shrinks the CSS viewport: 1024 × 512 at 125%, about 853 × 427 at 150%. Below this floor the page
-     scrolls instead of reflowing; the window itself never gets that small. Pixels, not rem, so font size does not move it. */
-  --window-min-w: calc(1280px / 1.5);
-  /* The minimum window's height at 150% zoom (Q35). */
-  --window-min-h: calc(640px / 1.5);
+  /* The page floor: the minimum window (Q35, D-W163: 1280 × 640) at the largest zoom step, 150%. Engine zoom shrinks the CSS viewport (1024 × 512 at 125%), so the page never scrolls in the app; below this floor it scrolls instead of reflowing. Pixels, so the font size does not move it. */
+  --window-min-w: 853.3333333333334px;
+  /* The page floor's height: the minimum window's height at 150% zoom (Q35). */
+  --window-min-h: 426.6666666666667px;
 }
 
 :root,
