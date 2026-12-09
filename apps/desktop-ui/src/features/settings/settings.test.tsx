@@ -671,6 +671,31 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
   )
 
   it(
+    "names no provider when a Test misses after another writer switched, and does not call an ambiguous name a timeout",
+    async () => {
+      const host = serve(catalog({ lookup: { settings: { online: true, provider: "simbad" }, revision: 0 } }))
+      const { user } = renderAt("/settings/targets")
+      const page = await screen.findByRole("main")
+      expect(await within(page).findByText(m.targets_source_simbad())).toBeInTheDocument()
+      // Someone else switched to Sesame since the page read SIMBAD; Sesame knows no such object.
+      host.state.lookup = { settings: { online: true, provider: "sesame" }, revision: 1 }
+      await user.type(within(page).getByRole("textbox", { name: m.settings_lookup_query() }), "PVQ Unknown")
+      await user.click(within(page).getByRole("button", { name: m.settings_lookup_test() }))
+      const miss = await within(page).findByText(m.settings_lookup_not_found({ query: "PVQ Unknown" }))
+      expect(miss.textContent).not.toContain(m.targets_source_simbad())
+      expect(miss.textContent).not.toContain(m.targets_source_sesame())
+
+      // Several objects match: the provider answered, so the notice is not "didn't answer".
+      host.state.resolveRefusal = "invalid_input"
+      await user.click(within(page).getByRole("button", { name: m.settings_lookup_test() }))
+      expect(await within(page).findByText(m.settings_lookup_ambiguous({ query: "PVQ Unknown" }))).toBeInTheDocument()
+      expect(within(page).queryByText(m.settings_lookup_failed())).toBeNull()
+      expect(host.sent("library_resolve_target")).toEqual([{ query: "PVQ Unknown" }, { query: "PVQ Unknown" }])
+    },
+    TEST_MS,
+  )
+
+  it(
     "keeps another writer's offline choice when a stale provider edit is saved again",
     async () => {
       const host = serve(catalog({ lookup: { settings: { online: true, provider: "sesame" }, revision: 0 } }))

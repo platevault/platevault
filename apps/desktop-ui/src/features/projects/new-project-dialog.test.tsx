@@ -282,4 +282,23 @@ describe("New Project", () => {
     expect(screen.getByText(m.targets_source_sesame())).toBeInTheDocument()
     expect(screen.queryByText(m.targets_source_simbad())).toBeNull()
   })
+
+  it.each(LOCALES)("says no online results, not lookup off, when an enabled provider failed after it got the name (%s)", async (locale) => {
+    act(() => setLocale(locale))
+    const failed: TargetsSearchResults = { results: [], simbad: { state: "not_searched", reason: "provider unavailable: CDS Sesame: timed out" } }
+    host(undefined, undefined, { search: failed })
+    const { user } = renderDialog()
+    await user.type(await screen.findByRole("combobox", { name: m.project_subjects() }), "PVQ Unknown")
+    expect(await screen.findByText(m.targets_lookup_no_results())).toBeInTheDocument()
+    expect(screen.queryByText(m.settings_lookup_off_title())).toBeNull()
+  })
+
+  it("says lookup off when the saved setting is off", async () => {
+    const off: TargetsSearchResults = { results: [], simbad: { state: "not_searched", reason: "online lookup is off; local target search remains available" } }
+    host(undefined, undefined, { search: off, lookup: { settings: { online: false, provider: "sesame" }, revision: 0 } })
+    const { user } = renderDialog()
+    await user.type(await screen.findByRole("combobox", { name: m.project_subjects() }), "PVQ Unknown")
+    expect(await screen.findByText(m.settings_lookup_off_title())).toBeInTheDocument()
+    expect(screen.queryByText(m.targets_lookup_no_results())).toBeNull()
+  })
 })

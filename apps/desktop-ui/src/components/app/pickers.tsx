@@ -539,8 +539,8 @@ export interface TargetOption {
 export interface TargetResultGroup {
   source: TargetSource
   items: readonly TargetOption[]
-  /** A remote lookup's state: running, unreachable or turned off. Shown under the field, so it reads without opening the list. */
-  status?: "loading" | "error" | "off"
+  /** A remote lookup's state: running, unreachable, turned off, or skipped for a reason the setting does not confirm. Shown under the field, so it reads without opening the list. */
+  status?: "loading" | "error" | "off" | "unavailable"
 }
 
 export interface TargetPickerProps extends Pick<FieldProps, "label" | "description" | "error" | "required" | "id" | "className"> {
@@ -563,7 +563,7 @@ function sourceLabel(m: ReturnType<typeof useMessages>, source: TargetSource): s
 }
 
 function lookupLine(m: ReturnType<typeof useMessages>, status: NonNullable<TargetResultGroup["status"]>): string {
-  return status === "loading" ? m.targets_lookup_searching() : status === "error" ? m.targets_lookup_unreachable() : m.settings_lookup_off_title()
+  return status === "loading" ? m.targets_lookup_searching() : status === "error" ? m.targets_lookup_unreachable() : status === "unavailable" ? m.targets_lookup_no_results() : m.settings_lookup_off_title()
 }
 
 /** Search across My targets, the catalogues and the online lookup; a result acts when chosen (click or Enter). */

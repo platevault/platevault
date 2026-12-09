@@ -108,6 +108,8 @@ export interface Catalog {
   /** The Target lookup settings; `library_resolve_target` answers `resolved` while they are online. */
   lookup: LookupSettingsRecord
   resolved: TargetCandidate | null
+  /** A library refusal code `library_resolve_target` answers while online instead of `resolved` (`invalid_input` for an ambiguous name). */
+  resolveRefusal: ErrorResponse["code"] | null
 }
 
 export function catalog(over: Partial<Catalog> = {}): Catalog {
@@ -130,6 +132,7 @@ export function catalog(over: Partial<Catalog> = {}): Catalog {
     setup: "finished",
     lookup: { settings: { online: false, provider: "sesame" }, revision: 0 },
     resolved: null,
+    resolveRefusal: null,
     ...over,
   }
 }
@@ -230,6 +233,7 @@ export function settingsHost(state: Catalog = catalog()) {
         return state.lookup
       case "library_resolve_target":
         if (!state.lookup.settings.online) throw refusal("provider_unavailable")
+        if (state.resolveRefusal) throw refusal(state.resolveRefusal, "none")
         if (!state.resolved) throw refusal("not_found", "none")
         return state.resolved
       case "workflow_settings_get":

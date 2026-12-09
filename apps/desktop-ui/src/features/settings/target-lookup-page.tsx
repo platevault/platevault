@@ -8,7 +8,9 @@
  * Edit… saves the fields the user changed over the latest read's other
  * fields and revision; a refusal keeps the dialog open with the user's
  * edits, and a stale revision reads the rest again. Test names the provider
- * that answered and sends nothing while online lookup is off.
+ * that answered and sends nothing while online lookup is off. A failed
+ * Test names no provider: another writer may have switched it since the
+ * page read the settings, and only a resolved Target says who answered.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Pencil, Search } from "lucide-react"
@@ -45,7 +47,7 @@ function LookupValues({ record }: { record: LookupSettingsRecord }) {
 }
 
 /** What the last Test showed: nothing yet, the lookup was off, a resolved Target with the provider that answered it, or why it failed. */
-type Outcome = { kind: "off" } | { kind: "resolved"; candidate: TargetCandidate; provider: string | null } | { kind: "not_found"; query: string; provider: LookupProvider } | { kind: "failed"; provider: LookupProvider }
+type Outcome = { kind: "off" } | { kind: "resolved"; candidate: TargetCandidate; provider: string | null } | { kind: "not_found"; query: string } | { kind: "ambiguous"; query: string } | { kind: "failed" }
 
 /** The provider a candidate's provenance names: the service that answered, which another writer may have changed since the page read the settings. */
 function answeredBy(candidate: TargetCandidate): string | null {
@@ -66,8 +68,9 @@ function coordinatesText(m: Messages, candidate: TargetCandidate): string {
 function OutcomeView({ outcome }: { outcome: Outcome }) {
   const m = useMessages()
   if (outcome.kind === "off") return <Notice tone="info" title={m.settings_lookup_off_title()}>{m.settings_lookup_off()}</Notice>
-  if (outcome.kind === "not_found") return <Notice tone="warning" title={m.settings_lookup_result()}>{m.settings_lookup_not_found({ query: outcome.query, provider: providerText(m, outcome.provider) })}</Notice>
-  if (outcome.kind === "failed") return <Notice tone="warning" title={m.settings_lookup_result()}>{m.settings_lookup_failed({ provider: providerText(m, outcome.provider) })}</Notice>
+  if (outcome.kind === "not_found") return <Notice tone="warning" title={m.settings_lookup_result()}>{m.settings_lookup_not_found({ query: outcome.query })}</Notice>
+  if (outcome.kind === "ambiguous") return <Notice tone="warning" title={m.settings_lookup_result()}>{m.settings_lookup_ambiguous({ query: outcome.query })}</Notice>
+  if (outcome.kind === "failed") return <Notice tone="warning" title={m.settings_lookup_result()}>{m.settings_lookup_failed()}</Notice>
   const { candidate, provider } = outcome
   return (
     <Section title={provider ? m.settings_lookup_resolved({ provider: answeredText(m, provider) }) : m.settings_lookup_result()} level={3}>
@@ -89,7 +92,7 @@ function LookupTest({ record }: { record: LookupSettingsRecord }) {
   const [outcome, setOutcome] = useState<Outcome | null>(null)
   const label = m.settings_lookup_test()
   const text = query.trim()
-  const { online, provider } = record.settings
+  const { online } = record.settings
   return (
     <Section title={m.settings_lookup_test_heading()} level={3}>
       <TextField label={m.settings_lookup_query()} value={query} onChange={setQuery} />
@@ -106,8 +109,10 @@ function LookupTest({ record }: { record: LookupSettingsRecord }) {
             }
             const result = await library.libraryResolveTarget(text)
             if (result.ok) setOutcome({ kind: "resolved", candidate: result.data, provider: answeredBy(result.data) })
-            else if (result.failure.source === "library" && result.failure.error.code === "not_found") setOutcome({ kind: "not_found", query: text, provider })
-            else setOutcome({ kind: "failed", provider })
+            else if (result.failure.source === "library" && result.failure.error.code === "not_found") setOutcome({ kind: "not_found", query: text })
+            // Several provider objects match the name: the provider answered, so this is not a timeout.
+            else if (result.failure.source === "library" && result.failure.error.code === "invalid_input") setOutcome({ kind: "ambiguous", query: text })
+            else setOutcome({ kind: "failed" })
           },
         }}
       />

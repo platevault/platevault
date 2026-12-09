@@ -1,7 +1,9 @@
 /**
  * A Project's subjects as New Project… and Subjects and rigs… edit them
  * (065 PRJ-FR-01/02): a search over My targets, the catalogues and the
- * online provider, and the picked subjects, each with its ×. Picking a result that is not
+ * online provider, and the picked subjects, each with its ×. A lookup that
+ * did not run reads as off only when the saved setting says lookup is off;
+ * otherwise (the provider failed after it got the name) it reads neutral. Picking a result that is not
  * saved yet acts on it first (`targets_search_result_action`, which adds and
  * favourites it), so a subject always names a Target the library holds.
  */
@@ -32,14 +34,17 @@ export function SubjectsField({ subjects, onChange }: { subjects: Subject[]; onC
   const [pickError, setPickError] = useState<string | null>(null)
   const text = query.trim()
   const search = useQuery({ ...libraryQuery("targetsSearch", text), enabled: text.length > 0 })
+  const lookup = useQuery(libraryQuery("lookupProviderGet"))
   const results = search.data?.results ?? []
+  // "Off" only for a confirmed disabled setting: core also skips the online results when an enabled provider fails.
+  const skipped = lookup.data?.settings.online === false ? "off" : "unavailable"
   // Online results group under the provider that answered; the lookup's state shows once, on the first online group.
   const groups: TargetResultGroup[] = (["mine", "catalogue", "sesame", "simbad"] as const).map((source) => ({
     source,
     items: results
       .filter((r) => pickerSource(r) === source)
       .map((r) => ({ id: `${r.source}:${r.target.id}`, name: r.target.designation, detail: r.target.commonName ?? undefined, added: subjects.some((s) => s.targetId === r.target.id) })),
-    status: source === "sesame" && search.isFetching ? "loading" : source === "sesame" && search.data?.simbad.state === "not_searched" ? "off" : undefined,
+    status: source === "sesame" && search.isFetching ? "loading" : source === "sesame" && search.data?.simbad.state === "not_searched" ? skipped : undefined,
   }))
   const add = (targetId: string, name: string) => onChange((was) => (was.some((s) => s.targetId === targetId) ? was : [...was, { targetId, name }]))
   const pick = async (optionId: string) => {
