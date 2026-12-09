@@ -86,6 +86,10 @@ Status backgrounds are tinted but desaturated — never bright. Don't use color 
 
 ## 4. Component primitives
 
+> **Mock parts, not the app's.** The names in sections 4 and 5 are the parts of
+> this wireframe export (`project/*.jsx`). The shared components the app ships on
+> `main` are listed with their paths in [`docs/design/components.md`](../../components.md).
+
 These are the building blocks. Implement them once; reuse everywhere.
 
 ### 4.1 Layout
