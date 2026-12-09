@@ -7,10 +7,10 @@
 import { QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
-import type { Equipment, TargetsSearchResult, TargetsSearchResults } from "@/api/ipc"
+import type { Equipment, GoalTemplate, TargetsSearchResult, TargetsSearchResults } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
 import { LOCALES, m } from "@/lib/i18n"
@@ -68,13 +68,26 @@ afterEach(() => {
 
 const NGC7000 = { id: "t-ngc7000", designation: "NGC 7000", aliases: [], commonName: "North America Nebula", objectType: "HII", coordinates: null, provenance: { source: "user" as const }, providerId: null }
 const SEARCH: TargetsSearchResults = { results: [{ target: NGC7000 as TargetsSearchResult["target"], source: "my_targets", favourite: false, inMyTargets: true, matchedAlias: null }], simbad: { state: "searched" } }
+const HOO: GoalTemplate = {
+  id: "hoo",
+  name: "HOO",
+  builtin: true,
+  revision: 1,
+  goals: [
+    { kind: "integration", channel: "Ha", goalSeconds: 36_000 },
+    { kind: "integration", channel: "OIII", goalSeconds: 36_000 },
+    { kind: "quality_bar", criterion: { criterion: "usable_only" } },
+  ],
+}
+const TEMPLATES = [HOO]
 const UNSAVED = { code: "persistence_failure", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null }
 
 /** The library's answers: `rigs` from `library_list_equipment`, one My targets hit for any search, and `project_create` recorded. */
-function host(rigs: () => Equipment[] = () => RIGS) {
+function host(rigs: () => Equipment[] = () => RIGS, templates: () => GoalTemplate[] = () => TEMPLATES) {
   const created: unknown[] = []
   mockIPC((command, args) => {
     if (command === "library_list_equipment") return rigs()
+    if (command === "goal_template_list") return templates()
     if (command === "targets_search") return SEARCH
     if (command === "project_create") {
       created.push(args)
@@ -171,5 +184,26 @@ describe("New Project", () => {
     expect(await screen.findByRole("checkbox", { name: "Esprit 100" })).toBeInTheDocument()
     expect(screen.getByRole("checkbox", { name: "RedCat 51" })).toBeInTheDocument()
     expect(screen.queryByText(m.action_failure_persistence_failure())).toBeNull()
+  })
+
+  it("copies a template's goals into the sheet and creates the Project with them for its subject", async () => {
+    const created = host()
+    const { user } = renderDialog()
+    await nameIt(user)
+    await pickSubject(user)
+    await user.click(await screen.findByRole("checkbox", { name: "RedCat 51" }))
+    await user.click(screen.getByRole("button", { name: m.goal_add() }))
+    await user.click(await screen.findByRole("menuitem", { name: m.goal_from_template() }))
+    // The submenu item is pressed while the submenu still animates open, so it is clicked directly.
+    fireEvent.click(await screen.findByRole("menuitem", { name: "HOO" }))
+    expect(await screen.findByRole("group", { name: m.goal_channel_goal({ channel: "Ha" }) })).toBeInTheDocument()
+    expect(screen.getByRole("group", { name: m.goal_channel_goal({ channel: "OIII" }) })).toBeInTheDocument()
+    await user.click(createButton())
+    await waitFor(() => expect(created).toHaveLength(1))
+    expect((created[0] as { goals: unknown }).goals).toEqual([
+      { targetId: "t-ngc7000", kind: "integration", channel: "Ha", goalSeconds: 36_000 },
+      { targetId: "t-ngc7000", kind: "integration", channel: "OIII", goalSeconds: 36_000 },
+      { targetId: "t-ngc7000", kind: "quality_bar", criterion: { criterion: "usable_only" } },
+    ])
   })
 })

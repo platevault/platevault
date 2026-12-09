@@ -4,9 +4,9 @@
  * suggests, any of the saved rigs; Create needs a name, a subject and a
  * rig. Picking a search result that is not
  * saved yet acts on it first (`targets_search_result_action`, which adds and
- * favourites it), so the Project names a Target the library holds. Goals
- * can't be set here yet: they wait for goal editing (astro-plan-wre19.3 and
- * the goal dialogs) and stay visibly unavailable.
+ * favourites it), so the Project names a Target the library holds. Goals are
+ * set once for the sheet, by hand or copied from a template
+ * (`goal_template_list`), and Create sets them for every subject.
  * Create Project opens the new Project.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
@@ -14,14 +14,16 @@ import { useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
 import { equipmentQuery } from "@/api/equipment"
 import { failureOf, library } from "@/api/ipc"
+import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
-import { ActionButton } from "@/components/app/actions"
 import type { Action } from "@/components/app/contracts"
 import { ChoiceListField, TextAreaField, TextField } from "@/components/app/fields"
 import { ActionError } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
+import { goalKindsError, GoalValuesEditor } from "@/components/domain/goal-fields"
 import { NoSavedRigs } from "@/components/domain/saved-rigs"
+import { draftOf, type GoalDraft, goalInputsOf, NO_GOALS } from "./goal-draft"
 import { projectWrite } from "./queries"
 import { type Subject, SubjectsField } from "./subjects-field"
 
@@ -39,9 +41,17 @@ function NewProjectForm({ onClose }: { onClose: () => void }) {
   const [rigIds, setRigIds] = useState<string[]>([])
   const rigs = useQuery(equipmentQuery())
   const rigsFailure = rigs.error ? failureOf(rigs.error) : null
+  // Goals are set once for the sheet and copied to every subject on Create; a template copies its values in (PRJ-FR-01/03).
+  const [goals, setGoals] = useState<GoalDraft>(NO_GOALS)
+  const templates = useQuery(libraryQuery("goalTemplateList"))
+  const applyTemplate = (id: string) => {
+    const template = templates.data?.find((t) => t.id === id)
+    if (template) setGoals(draftOf(template))
+  }
+  const goalError = goals.values.map((goal) => goalKindsError(m, goal)).find(Boolean)
   const label = m.newproject_create()
   // The library refuses a Project without a subject or a rig (project_create), so Create says so first.
-  const missing = name.trim() === "" ? m.project_name_required() : subjects.length === 0 ? m.project_subject_required() : rigIds.length === 0 ? m.project_rig_required() : null
+  const missing = name.trim() === "" ? m.project_name_required() : subjects.length === 0 ? m.project_subject_required() : rigIds.length === 0 ? m.project_rig_required() : (goalError ?? null)
   const create: Action = {
     id: "create-project",
     label,
@@ -54,7 +64,7 @@ function NewProjectForm({ onClose }: { onClose: () => void }) {
           notes.trim() === "" ? null : notes.trim(),
           subjects.map((s) => ({ targetId: s.targetId })),
           rigIds,
-          [],
+          goalInputsOf(goals, subjects.map((s) => s.targetId)),
         ),
       )
       if (result.ok) void navigate({ to: "/projects/$projectId", params: { projectId: result.data.id } })
@@ -76,8 +86,12 @@ function NewProjectForm({ onClose }: { onClose: () => void }) {
           empty={rigs.isPending ? m.common_loading() : <NoSavedRigs />}
         />
       )}
-      {/* Goals wait for goal editing (the Project record, astro-plan-wre19.3, and the goal dialogs): a goal set wrong here could not be fixed afterwards. */}
-      <ActionButton action={{ id: "add-goal", label: m.goal_add(), unavailable: { action: m.actions_blocked({ action: m.goal_add() }), reason: m.project_edit_unavailable(), blockers: [] }, run: () => undefined }} />
+      <GoalValuesEditor
+        values={goals.values}
+        channels={[]}
+        onChange={(values) => setGoals((was) => ({ ...was, values }))}
+        templates={{ items: (templates.data ?? []).map((t) => ({ id: t.id, label: t.builtin ? t.name : m.newproject_template_yours({ name: t.name }) })), apply: applyTemplate }}
+      />
       <TextAreaField label={m.newproject_notes()} value={notes} onChange={setNotes} />
     </FormDialog>
   )
