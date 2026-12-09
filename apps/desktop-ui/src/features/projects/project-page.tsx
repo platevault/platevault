@@ -12,7 +12,8 @@
  * `?duplicate=open` opens Duplicate… once and leaves the URL;
  * `?issues=with-issues` (the status-bar counters' link) opens the Project,
  * whose own issues are in the Project ▾ menu with Dismiss and Restore.
- * Planner opens Targets with `?project=` and this Project's rigs.
+ * Planner opens Targets with `?project=`, this Project's rigs and the picked
+ * planning site. The Planning box sits above the tabs on every tab.
  *
  * Moving to another Project remounts the page under its id, so no selection,
  * draft or open sheet carries from one Project to the next (astro-plan-409cm.9).
@@ -31,11 +32,13 @@ import { StatusBadge } from "@/components/app/status"
 import type { ObjectMenu, PageViews } from "@/components/templates/parts"
 import { withIssueItems } from "@/components/app/issue-actions"
 import { formatDateTime } from "@/lib/format"
+import { usePlanningSite } from "@/components/domain/planning-site"
 import { useProjectIssues } from "./issues"
 import { CalibrateTab } from "./calibrate-tab"
 import { DuplicateProjectDialog } from "./duplicate-dialog"
 import { ProjectDetailsDialog } from "./details-dialog"
 import { OutputTab } from "./output-tab"
+import { PlanningLead } from "./planning-box"
 import { closedSnapshotQuery, inputsQuery, isLocked, type ProjectHeader, useProjectHeader, useProjectRecord } from "./queries"
 import { SessionsTab } from "./sessions-tab"
 import { ViewTab } from "./view-tab"
@@ -160,6 +163,7 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, dialogs: { e
   const locked = isLocked(header.lifecycle)
   const inputs = useQuery(inputsQuery(header.id))
   const snapshot = useQuery({ ...closedSnapshotQuery(header.id), enabled: locked })
+  const planningSite = usePlanningSite()
   const duplicateLink = { to: "/projects/$projectId", params: { projectId: header.id }, search: { duplicate: "open" } }
   const editLabel = m.project_edit()
   const edit: Action = {
@@ -185,12 +189,12 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, dialogs: { e
     opensDialog: true,
     run: () => void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: { stage: "view", apply: "open" } }),
   }
-  // Open in Planner (PRJ-FR-07): Targets scoped to this Project, planning for its rigs.
+  // Open in Planner (PRJ-FR-07): Targets scoped to this Project, planning for its rigs at the picked planning site.
   const planner: Action = {
     id: "planner",
     label: m.project_planner(),
     icon: Telescope,
-    run: () => void navigate({ to: "/targets", search: { project: header.id, rig: "project" } }),
+    run: () => void navigate({ to: "/targets", search: { project: header.id, rig: "project", ...(planningSite ? { site: planningSite } : {}) } }),
   }
   const closedAt = snapshot.data?.takenAt ?? null
   const desired = inputs.data?.desired
@@ -220,6 +224,7 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, dialogs: { e
       label: m.project_views(),
       value: tab,
       items: tabs,
+      lead: <PlanningLead header={header} />,
       onChange: (id) => {
         dialogs.tabChosen()
         void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: id === "sessions" ? {} : { stage: id } })

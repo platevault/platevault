@@ -7,17 +7,18 @@
  */
 import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
 import { gradeStripLabel } from "@/components/domain/grade-badges"
+import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
 import { siteTime, siteTimeRange } from "@/components/domain/sky-lines"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createShellRouter } from "@/routes"
-import { candidate, DARKNESS, host as answers, refuse, row, targetsPage } from "./__fixtures__/targets-host"
+import { candidate, DARKNESS, host as answers, refuse, row, SITE, targetDetail, targetsPage } from "./__fixtures__/targets-host"
 import { TargetPage } from "./target"
 import { TargetsPage } from "./targets"
 
@@ -477,6 +478,68 @@ describe("Targets list", () => {
       await waitFor(() => expect(lib.sent("workflow_settings_get").length).toBeGreaterThan(1))
       await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
       await waitFor(() => expect(saves).toBe(2))
+    },
+    TEST_MS,
+  )
+})
+
+describe("Targets planning site", () => {
+  it(
+    "makes the picked site the shared planning site, never the default (J20 S7)",
+    async () => {
+      const user = userEvent.setup()
+      const saved = { ...SITE, timeZone: "Europe/Amsterdam", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        planning_list_sites: () => ({ sites: [saved, { ...saved, id: "site-2", name: "Remote site" }], defaultSiteId: null, settingsRevision: 5 }),
+      })
+      const shared = renderHook(() => usePlanningSite())
+      renderAt("/targets")
+      await user.click(await screen.findByRole("combobox", { name: m.plan_site() }))
+      await user.click(await screen.findByRole("option", { name: "Remote site" }))
+      await waitFor(() => expect(shared.result.current).toBe("site-2"))
+      expect(lib.sent("planning_set_default_site")).toEqual([])
+      act(() => pickPlanningSite(null))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "opens at the shared site when the URL names none, and the URL wins when it does",
+    async () => {
+      const saved = { ...SITE, timeZone: "Europe/Amsterdam", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        planning_list_sites: () => ({ sites: [saved, { ...saved, id: "site-2", name: "Remote site" }], defaultSiteId: null, settingsRevision: 5 }),
+      })
+      act(() => pickPlanningSite("site-2"))
+      renderAt("/targets")
+      await waitFor(() => expect(lib.sent("planning_target_rows").at(-1)?.args.query).toMatchObject({ siteId: "site-2" }))
+      expect(lib.sent("planning_target_rows").some((c) => (c.args.query as { siteId: string | null }).siteId === null)).toBe(false)
+      cleanup()
+      renderAt("/targets?site=site-1")
+      await waitFor(() => expect(lib.sent("planning_target_rows").at(-1)?.args.query).toMatchObject({ siteId: "site-1" }))
+      act(() => pickPlanningSite(null))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "reads the opened Target at the shared site when the URL names none",
+    async () => {
+      const user = userEvent.setup()
+      const saved = { ...SITE, timeZone: "Europe/Amsterdam", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        planning_list_sites: () => ({ sites: [saved, { ...saved, id: "remote", name: "Remote site" }], defaultSiteId: null, settingsRevision: 5 }),
+        targets_get: () => targetDetail(row(M31)),
+      })
+      act(() => pickPlanningSite("remote"))
+      renderAt("/targets")
+      await user.click(await screen.findByText("M 31"))
+      await waitFor(() => expect(lib.sent("targets_get").length).toBeGreaterThan(0))
+      expect(lib.sent("targets_get")[0]?.args).toMatchObject({ context: { siteId: "remote" } })
+      act(() => pickPlanningSite(null))
     },
     TEST_MS,
   )

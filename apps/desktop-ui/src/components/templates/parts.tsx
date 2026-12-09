@@ -23,6 +23,8 @@ export interface PageViews {
   /** The view on screen; the page passes that view's body. */
   value: string
   onChange: (id: string) => void
+  /** Content every view shares, above the tab list (a Project's Planning box, PRJ-FR-07); it scrolls on its own past 40% of the page. */
+  lead?: ReactNode
 }
 
 /**
@@ -54,6 +56,7 @@ export function ViewTabs({ views, children }: { views?: PageViews; children: Rea
   if (!views) return children
   return (
     <Tabs value={views.value} onValueChange={(value) => views.onChange(String(value))} className="min-h-0 flex-1 flex-col gap-0">
+      {views.lead ? <div className="max-h-[40%] shrink-0 overflow-y-auto px-5 pt-4 pb-1">{views.lead}</div> : null}
       <div data-chrome className="shrink-0 border-b border-separator px-5 pt-1.5 pb-1">
         <TabsList variant="line" aria-label={views.label}>
           {views.items.map((item) => (

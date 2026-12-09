@@ -354,7 +354,8 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
     const close = screen.getByRole("button", { name: new RegExp(`^${m.stepflow_close_project()}`) })
     expect(close).toHaveAttribute("aria-disabled", "true")
     expect(close).toHaveAccessibleDescription(`${m.actions_blocked({ action: m.stepflow_close_project() })} · ${m.wrapup_no_archive_location()}`)
-    expect(screen.queryByText(m.common_loading())).toBeNull()
+    // The step has loaded; the Planning box above the steps reads on its own.
+    expect(screen.queryAllByText(m.common_loading()).filter((el) => !el.closest('[aria-labelledby="planning-title"]'))).toHaveLength(0)
     await user.click(screen.getByRole("button", { name: new RegExp(m.wrapup_close_without_archive()) }))
     const title = await screen.findByText(m.stepflow_close_project_title({ name: "Cygnus HOO" }))
     const confirm = title.closest<HTMLElement>("[role=dialog], [role=alertdialog]")!
