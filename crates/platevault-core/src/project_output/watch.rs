@@ -288,6 +288,23 @@ async fn release(watched: Watched) {
     .await;
 }
 
+/// Drop each declined copy whose named file no longer holds its fingerprint,
+/// or that this walk could not fingerprint, and forget the copy's
+/// classification with it, so the copy is read again.
+fn forget_stale_declines(
+    declined: &mut HashMap<PathBuf, (PathBuf, ObservationFingerprint)>,
+    classified: &mut HashMap<PathBuf, ObservationFingerprint>,
+    current: &HashMap<&PathBuf, &ObservationFingerprint>,
+) {
+    declined.retain(|copy, (named, print)| {
+        let keep = current.get(named).copied() == Some(&*print) && current.contains_key(copy);
+        if !keep {
+            classified.remove(copy);
+        }
+        keep
+    });
+}
+
 /// A started folder watcher and the real folders that existed before it
 /// started.
 struct Armed {
@@ -481,14 +498,7 @@ impl Watched {
             .iter()
             .filter_map(|found| found.fingerprint.as_ref().map(|print| (&found.path, print)))
             .collect();
-        let classified = &mut self.classified;
-        self.declined.retain(|copy, (named, print)| {
-            let holds = current.get(named).copied() == Some(&*print);
-            if !holds {
-                classified.remove(copy);
-            }
-            holds && current.contains_key(copy)
-        });
+        forget_stale_declines(&mut self.declined, &mut self.classified, &current);
         for found in walked.files.iter().filter(|found| header_readable(&found.path)) {
             if self.processing.state(found, false, now, window) == OutputState::Settling {
                 settling = true;
@@ -604,5 +614,47 @@ impl Watched {
             let overflow = Arc::clone(&guard.overflow_flag);
             self.armed = Some(Armed { _guard: guard, overflow, events, folders });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{FileIdentity, PathSensitivity, VolumeIdentity};
+
+    fn print(n: u128) -> ObservationFingerprint {
+        ObservationFingerprint {
+            identity: FileIdentity {
+                volume: VolumeIdentity {
+                    filesystem: "ext4".into(),
+                    stable_id: Some("vol".into()),
+                    file_ids_stable: true,
+                    case: PathSensitivity::Sensitive,
+                    normalization: PathSensitivity::Sensitive,
+                },
+                file_id: Some(n.to_string()),
+            },
+            size_bytes: 2880,
+            modified_ns: 1,
+            content_sha256: None,
+        }
+    }
+
+    /// wre19.5 round 4: copy A, declined while Z holds the bytes, cannot be
+    /// fingerprinted for one walk. Its dependency on Z goes, so its
+    /// classification must go too: else A, unchanged once it reads again, is
+    /// never read once Z is deleted.
+    #[test]
+    fn a_declined_copy_without_a_fingerprint_is_read_again() {
+        let (copy, named) = (PathBuf::from("/p/a.fit"), PathBuf::from("/p/z.fit"));
+        let (copy_print, named_print) = (print(1), print(2));
+        let mut declined = HashMap::from([(copy.clone(), (named.clone(), named_print.clone()))]);
+        let mut classified = HashMap::from([(copy.clone(), copy_print)]);
+
+        let current = HashMap::from([(&named, &named_print)]);
+        forget_stale_declines(&mut declined, &mut classified, &current);
+
+        assert!(declined.is_empty(), "A's dependency on Z is dropped");
+        assert!(!classified.contains_key(&copy), "A is read again at its next fingerprint");
     }
 }

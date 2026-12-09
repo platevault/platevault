@@ -415,9 +415,9 @@ impl Library {
 /// Whether `source`, reached from `processing` one folder at a time without
 /// following a link, is a file holding the bytes with `sha256` (blocking):
 /// its fingerprint when it does, `None` when it is known not to (gone,
-/// different bytes, or not reached that way: a link on the way). Restore and
-/// the watcher both decide by it, so the watcher keeps an offer only where
-/// Restore accepts it.
+/// different bytes, not a file, or not reached that way: a link on the way).
+/// Restore and the watcher both decide by it, so the watcher keeps an offer
+/// only where Restore accepts it.
 ///
 /// # Errors
 /// Any other failure, such as a file that cannot be opened or changed while
@@ -432,9 +432,15 @@ pub(crate) fn holding(
             && evidence.sha256.as_deref() == Some(sha256))
         .then_some(evidence.fingerprint)),
         Err(error) if error.code() == LibraryErrorCode::NotFound => Ok(None),
-        Err(error) if error.code() == LibraryErrorCode::IdentityConflict => {
-            // A conflict is also how an unreadable file reports; only one the
-            // path's entries explain is known.
+        Err(error)
+            if matches!(
+                error.code(),
+                LibraryErrorCode::IdentityConflict | LibraryErrorCode::InvalidInput
+            ) =>
+        {
+            // A conflict is also how an unreadable file reports, and a
+            // non-file reports as invalid input; only a path whose entries
+            // explain it (gone, a link, not a file) is known.
             if unreached(processing, source) {
                 Ok(None)
             } else {

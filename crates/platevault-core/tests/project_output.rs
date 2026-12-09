@@ -948,6 +948,29 @@ async fn a_moved_master_takes_its_offer_and_restore_reads_the_new_path() {
     world.library.restore_processing_master(offer.id, &offer.sha256).await.unwrap();
 }
 
+/// wre19.5 round 4: a folder made at the old filename right after the move is
+/// not a file holding the bytes, so the offer still follows the moved file.
+#[tokio::test]
+async fn a_folder_at_a_moved_master_old_name_still_lets_the_offer_follow() {
+    let world = World::new().await;
+    let source = world.processing().join("WBPP/master/masterDark_300s.fit");
+    stack(&source, &MASTER_DARK);
+    let watch = world.watch();
+    world.settled(&watch).await;
+    let [offer] = <[_; 1]>::try_from(world.offers().await).unwrap();
+    let moved = world.processing().join("WBPP/rerun/masterDark_300s.fit");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::rename(&source, &moved).unwrap();
+    fs::create_dir(&source).unwrap();
+    world.settled(&watch).await;
+    world.settled(&watch).await;
+    watch.shutdown().await;
+    let [after] = <[_; 1]>::try_from(world.offers().await).unwrap();
+    assert_eq!((after.id, &after.path), (offer.id, &native("WBPP/rerun/masterDark_300s.fit")));
+    world.library.dismiss_processing_master(offer.id, &offer.sha256).await.unwrap();
+    world.library.restore_processing_master(offer.id, &offer.sha256).await.unwrap();
+}
+
 /// RES-FR-11, CAL-FR-06: Hide on a generated master offer and its Restore
 /// change only the catalog decision; the source keeps its bytes and digest.
 /// A digest or id the offer does not have is refused.
