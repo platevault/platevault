@@ -166,19 +166,21 @@ export interface ActionErrorProps {
   onRetry?: () => void
   /** Defaults to Retry. */
   retryLabel?: string
+  /** Retry button variant; defaults to outline. */
+  retryVariant?: "outline" | "ghost"
   className?: string
   id?: string
 }
 
 /** Error shown directly beside the control that triggered it. */
-export function ActionError({ message, onRetry, retryLabel, className, id }: ActionErrorProps) {
+export function ActionError({ message, onRetry, retryLabel, retryVariant = "outline", className, id }: ActionErrorProps) {
   const m = useMessages()
   return (
     <div id={id} role="alert" className={cn("flex flex-wrap items-start gap-2 text-sm text-destructive", className)}>
       <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
       <span className="min-w-0 flex-1 text-pretty">{message}</span>
       {onRetry ? (
-        <Button size="sm" variant="outline" onClick={onRetry}>
+        <Button size="sm" variant={retryVariant} onClick={onRetry}>
           <RotateCw aria-hidden="true" data-icon="inline-start" />
           {retryLabel ?? m.verb_retry()}
         </Button>
