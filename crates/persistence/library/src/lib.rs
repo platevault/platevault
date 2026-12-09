@@ -2676,16 +2676,24 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
         ));
     }
     let mut txn = conn.begin_with("BEGIN IMMEDIATE").await?;
-    // An older catalog is refused before any DDL of this version touches it.
+    // An older catalog is refused before any DDL of this version touches it,
+    // and so is a nonempty one with no recorded version: it is damaged, and
+    // this version's DDL would stamp it current without its columns.
     if !tables.is_empty() {
         let recorded: Option<i64> =
             sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
                 .fetch_optional(&mut *txn)
                 .await?;
-        if let Some(version) = recorded.filter(|version| *version != SCHEMA_VERSION) {
-            return Err(LibraryError::InvalidInput(format!(
-                "unsupported catalog schema version {version}"
-            )));
+        match recorded {
+            None => {
+                return Err(LibraryError::InvalidInput("catalog has no schema version".into()));
+            }
+            Some(version) if version != SCHEMA_VERSION => {
+                return Err(LibraryError::InvalidInput(format!(
+                    "unsupported catalog schema version {version}"
+                )));
+            }
+            Some(_) => {}
         }
     }
     sqlx::raw_sql(SCHEMA).execute(&mut *txn).await?;

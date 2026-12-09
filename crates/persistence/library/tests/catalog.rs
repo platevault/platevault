@@ -3129,6 +3129,34 @@ async fn a_version_27_catalog_without_hidden_at_is_refused() {
     conn.close().await.unwrap();
 }
 
+/// A nonempty catalog with no recorded schema version is damaged, not current:
+/// it is refused before any DDL of this version touches it.
+#[tokio::test]
+async fn a_catalog_without_a_schema_version_is_refused() {
+    let fx = Fixture::new();
+    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
+    let mut conn = raw_connection(&fx.db).await;
+    sqlx::query("ALTER TABLE adopted_masters DROP COLUMN hidden_at")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM catalog_meta WHERE key = 'schema_version'")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let before = schema_objects(&mut conn).await;
+    let error = Catalog::open(&fx.db).await.err().expect("an unversioned catalog is refused");
+    assert_eq!(error.to_string(), "invalid input: catalog has no schema version");
+    assert_eq!(schema_objects(&mut conn).await, before, "no schema DDL ran");
+    let version: Option<i64> =
+        sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
+            .fetch_optional(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(version, None, "no version was stamped");
+    conn.close().await.unwrap();
+}
+
 /// `live_assets` is the one predicate that keeps Trashed frames out of queries
 /// and totals (LIB-FR-18): every `assets` row and column except rows whose
 /// stored availability is the model's `Trashed` encoding. A Trashed row still
