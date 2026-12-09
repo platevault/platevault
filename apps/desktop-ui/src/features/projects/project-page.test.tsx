@@ -669,3 +669,13 @@ describe("Planner", { timeout: TEST_MS }, () => {
     expect(screen.queryByRole("button", { name: m.project_planner() })).toBeNull()
   })
 })
+
+describe("New Project… with a Target", { timeout: TEST_MS }, () => {
+  it("opens with the Target page's Target as its subject and leaves the URL", async () => {
+    host({ goal_template_list: () => [], library_list_equipment: () => [] })
+    const { history } = renderAt("/projects?new=open&target=t-ngc7000&targetName=NGC%207000")
+    const dialog = await screen.findByRole("dialog", { name: m.newproject_title() })
+    expect(within(dialog).getByRole("rowheader", { name: "NGC 7000" })).toBeInTheDocument()
+    await waitFor(() => expect(history.location.search).toBe(""))
+  })
+})

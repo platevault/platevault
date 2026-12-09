@@ -86,6 +86,7 @@ function renderTarget(path = "/targets/t-m31") {
     createRoute({ getParentRoute: () => appWindow, path: "/targets/$targetId", component: TargetPage }),
   ]
   render(<AppRoot router={createShellRouter(history, pages)} client={createQueryClient()} />)
+  return { history }
 }
 
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
@@ -455,6 +456,21 @@ describe("Target page", () => {
       await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
       await waitFor(() => expect(exports).toBe(2))
       expect(lib.sent("planning_export_calendar")[1]?.args.snapshotDigest).toBe("digest-b")
+    },
+    TEST_MS,
+  )
+})
+
+describe("New Project… from a Target", () => {
+  it(
+    "opens Projects' New Project with this Target as its subject",
+    async () => {
+      const user = userEvent.setup()
+      host({ targets_get: detail })
+      const { history } = renderTarget()
+      await user.click(await screen.findByRole("button", { name: `${m.newproject_title()}…` }))
+      await waitFor(() => expect(history.location.pathname).toBe("/projects"))
+      expect(Object.fromEntries(new URLSearchParams(history.location.search))).toEqual({ new: "open", target: "t-m31", targetName: "M 31" })
     },
     TEST_MS,
   )

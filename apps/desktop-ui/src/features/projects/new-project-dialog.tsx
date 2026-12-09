@@ -27,17 +27,17 @@ import { draftOf, type GoalDraft, goalInputsOf, NO_GOALS } from "./goal-draft"
 import { projectWrite } from "./queries"
 import { type Subject, SubjectsField } from "./subjects-field"
 
-export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  return open ? <NewProjectForm onClose={() => onOpenChange(false)} /> : null
+export function NewProjectDialog({ open, onOpenChange, initialSubjects = [] }: { open: boolean; onOpenChange: (open: boolean) => void; initialSubjects?: Subject[] }) {
+  return open ? <NewProjectForm initialSubjects={initialSubjects} onClose={() => onOpenChange(false)} /> : null
 }
 
-function NewProjectForm({ onClose }: { onClose: () => void }) {
+function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject[]; onClose: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const navigate = useNavigate()
   const [name, setName] = useState("")
   const [notes, setNotes] = useState("")
-  const [subjects, setSubjects] = useState<Subject[]>([])
+  const [subjects, setSubjects] = useState<Subject[]>(initialSubjects)
   const [rigIds, setRigIds] = useState<string[]>([])
   const rigs = useQuery(equipmentQuery())
   const rigsFailure = rigs.error ? failureOf(rigs.error) : null

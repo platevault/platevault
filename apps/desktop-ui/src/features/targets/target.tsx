@@ -3,8 +3,9 @@
  * area on a DetailPage, every planning value as the library computed it.
  *
  * - Header: the path back to Targets (keeping its view, night and site),
- *   the Favourite toggle beside the title, Export calendar… and Add to Plan
- *   (a night's plan waits for astro-plan-wre19.14).
+ *   the Favourite toggle beside the title, Export calendar…, Add to Plan
+ *   (a night's plan waits for astro-plan-wre19.14) and New Project…, which
+ *   opens New Project with this Target as its subject.
  * - Tonight: the page's night at its planning site and zone, with the
  *   Target's Max alt, Img time, each band graded under its Moon curve, the
  *   darkness window, the Moon and the grade of each of its unfinished
@@ -25,7 +26,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
-import { CalendarArrowDown, CalendarClock, Crosshair, Star } from "lucide-react"
+import { CalendarArrowDown, CalendarClock, Crosshair, FolderPlus, Star } from "lucide-react"
 import { useState } from "react"
 import {
   failureOf,
@@ -131,6 +132,14 @@ function TargetBody({
   }
   // astro-plan-wre19.14: a night's plan has no read and no per-night write yet.
   const planAction: Action = { id: "plan", label: m.targets_add_to_plan(), icon: CalendarClock, run: () => undefined, unavailable: notYet(m, m.targets_add_to_plan()) }
+  // New Project… (J20 S1/S2): Projects opens New Project with this Target as its subject.
+  const newProjectAction: Action = {
+    id: "new-project",
+    label: m.newproject_title(),
+    icon: FolderPlus,
+    opensDialog: true,
+    run: () => void navigate({ to: "/projects", search: { new: "open", target: target.id, targetName: target.designation } }),
+  }
   const fav = favouriteAction(m, client, target.id, row.favourite)
   // Grades come from Home's Tonight, which is at the default site: shown only when the page plans there too.
   const grades = tonight.data && basis && tonight.data.site?.id === basis.site.id ? goalGradesFor(tonight.data, target.id) : null
@@ -164,7 +173,7 @@ function TargetBody({
         title={target.commonName ? `${target.designation} · ${target.commonName}` : target.designation}
         status={<ActionToggle label={m.targets_favourite()} pressed={row.favourite} action={fav} icon={Star} pressedIconClassName="fill-warning text-warning" runner={runner} />}
         statusFeedback={runner.feedback}
-        actions={[exportAction, planAction]}
+        actions={[exportAction, planAction, newProjectAction]}
         sections={sections}
         aside={aside}
       />
