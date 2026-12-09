@@ -6,7 +6,7 @@
  */
 import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import type { ArchiveProgress, ApplyPreview_Serialize, ApplyProgress, ApplyReport_Serialize, ApplyStatus_Serialize, NativePathWire, Project, ProjectInputs_Serialize, ProjectSummary, WrapUpStatus } from "@/api/ipc"
@@ -677,5 +677,262 @@ describe("New Project… with a Target", { timeout: TEST_MS }, () => {
     const dialog = await screen.findByRole("dialog", { name: m.newproject_title() })
     expect(within(dialog).getByRole("rowheader", { name: "NGC 7000" })).toBeInTheDocument()
     await waitFor(() => expect(history.location.search).toBe(""))
+  })
+})
+
+describe("Goals…", { timeout: TEST_MS }, () => {
+  const record: Project = {
+    id: P,
+    name: "Cygnus HOO",
+    notes: null,
+    lifecycle: "open",
+    closedAt: null,
+    revision: 4,
+    createdAt: "2026-10-01T00:00:00Z",
+    updatedAt: "2026-10-01T00:00:00Z",
+    subjects: [{ id: "s1", targetId: "t-ngc7000", designation: "NGC 7000", name: null }],
+    rigIds: ["rig-redcat"],
+    goals: [{ id: "g1", subjectId: "s1", kind: "integration", channel: "Ha", goalSeconds: 36_000 }],
+  }
+  const HOO = { id: "hoo", name: "HOO", builtin: true, revision: 1, goals: [{ kind: "integration", channel: "Ha", goalSeconds: 36_000 }, { kind: "integration", channel: "OIII", goalSeconds: 36_000 }] }
+  const answers = (over: Record<string, Answer> = {}) => ({
+    project_get: () => record,
+    goal_template_list: () => [HOO],
+    project_set_goals: () => ({ ...record, revision: 5 }),
+    project_apply_goal_template: () => ({ ...record, revision: 5, goals: HOO.goals.map((g, i) => ({ ...g, id: `h${i}`, subjectId: "s1" })) }),
+    ...over,
+  })
+
+  async function openGoals(user: ReturnType<typeof userEvent.setup>) {
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    const edit = await screen.findByRole("button", { name: `${m.project_goals_edit()}…` })
+    await waitFor(() => expect(edit).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(edit)
+    const dialog = await screen.findByRole("dialog", { name: m.project_goals_edit() })
+    return { dialog, subject: within(dialog).getByRole("region", { name: "NGC 7000" }) }
+  }
+
+  const save = (dialog: HTMLElement, user: ReturnType<typeof userEvent.setup>) => user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+
+  it("adds a goal for the subject and replaces the list at the revision it read", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(answers())
+    const { dialog, subject } = await openGoals(user)
+    await user.click(within(subject).getByRole("button", { name: m.goal_add() }))
+    await user.click(await screen.findByRole("menuitem", { name: "OIII" }))
+    await save(dialog, user)
+    await waitFor(() => expect(sent("project_set_goals")).toHaveLength(1))
+    expect(sent("project_set_goals")[0]!.args).toEqual({
+      projectId: P,
+      expectedRevision: 4,
+      goals: [
+        { targetId: "t-ngc7000", kind: "integration", channel: "Ha", goalSeconds: 36_000 },
+        { targetId: "t-ngc7000", kind: "integration", channel: "OIII", goalSeconds: 36_000 },
+      ],
+    })
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: m.project_goals_edit() })).toBeNull())
+  })
+
+  it("edits the hours of a goal", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(answers())
+    const { dialog, subject } = await openGoals(user)
+    const hours = within(subject).getByRole("spinbutton", { name: m.goal_usable_hours() })
+    await user.clear(hours)
+    await user.type(hours, "12")
+    await save(dialog, user)
+    await waitFor(() => expect(sent("project_set_goals")).toHaveLength(1))
+    expect(sent("project_set_goals")[0]!.args).toMatchObject({ goals: [{ channel: "Ha", goalSeconds: 43_200 }] })
+  })
+
+  it("asks before a template replaces the goals, then shows what the library kept", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(answers())
+    const { subject } = await openGoals(user)
+    await user.click(within(subject).getByRole("button", { name: m.goal_add() }))
+    await user.click(await screen.findByRole("menuitem", { name: m.goal_from_template() }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "HOO" }))
+    const ask = await screen.findByRole("alertdialog", { name: m.project_goals_replace_title({ scope: "NGC 7000", template: "HOO" }) })
+    expect(sent("project_apply_goal_template")).toEqual([])
+    await user.click(within(ask).getByRole("button", { name: m.goal_apply_template() }))
+    await waitFor(() => expect(sent("project_apply_goal_template")).toHaveLength(1))
+    expect(sent("project_apply_goal_template")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, templateId: "hoo", targetId: "t-ngc7000", groupId: null })
+    await waitFor(() => expect(within(subject).getAllByRole("spinbutton", { name: m.goal_usable_hours() })).toHaveLength(2))
+  })
+
+  it("applies a template to a subject without goals at once", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(answers({ project_get: () => ({ ...record, goals: [] }) }))
+    const { subject } = await openGoals(user)
+    await user.click(within(subject).getByRole("button", { name: m.goal_add() }))
+    await user.click(await screen.findByRole("menuitem", { name: m.goal_from_template() }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "HOO" }))
+    await waitFor(() => expect(sent("project_apply_goal_template")).toHaveLength(1))
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+  })
+
+  it("keeps the draft when Save fails", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(
+      answers({
+        project_set_goals: () => {
+          throw { code: "persistence_failure", retry: "retry", successors: [] }
+        },
+      }),
+    )
+    const { dialog, subject } = await openGoals(user)
+    const hours = within(subject).getByRole("spinbutton", { name: m.goal_usable_hours() })
+    await user.clear(hours)
+    await user.type(hours, "12")
+    await save(dialog, user)
+    await waitFor(() => expect(sent("project_set_goals")).toHaveLength(1))
+    expect(screen.getByRole("dialog", { name: m.project_goals_edit() })).toBeInTheDocument()
+    expect(within(subject).getByRole("spinbutton", { name: m.goal_usable_hours() })).toHaveValue(12)
+  })
+
+  it("closes on a stale revision and never sends it again", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(
+      answers({
+        project_set_goals: () => {
+          throw { code: "conflict", retry: "review", successors: [] }
+        },
+      }),
+    )
+    const { dialog } = await openGoals(user)
+    await save(dialog, user)
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: m.project_goals_edit() })).toBeNull())
+    expect(sent("project_set_goals")).toHaveLength(1)
+  })
+
+  const pickHoo = async (subject: HTMLElement, user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(within(subject).getByRole("button", { name: m.goal_add() }))
+    await user.click(await screen.findByRole("menuitem", { name: m.goal_from_template() }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "HOO" }))
+  }
+
+  it("keeps a panel's saved goals and quality bar when the panel list is older than the goals", async () => {
+    const user = userEvent.setup()
+    const panelGoals: Project["goals"] = [
+      { id: "g1", subjectId: "s1", kind: "integration", channel: "Ha", goalSeconds: 36_000 },
+      { id: "g2", subjectId: "s1", groupId: "panel-2", kind: "frame_count", channel: "OIII", goalFrames: 50 },
+      { id: "g3", subjectId: "s1", groupId: "panel-2", kind: "quality_bar", criterion: { criterion: "max_fwhm_median", maxArcsec: 2.5 } },
+    ]
+    // project_inputs still answers revision 4 with no panel; the record is already at 5 with a panel's goals.
+    const { sent } = host(answers({ project_get: () => ({ ...record, revision: 5, goals: panelGoals }) }))
+    const { dialog } = await openGoals(user)
+    await save(dialog, user)
+    await waitFor(() => expect(sent("project_set_goals")).toHaveLength(1))
+    expect(sent("project_set_goals")[0]!.args.goals).toEqual(
+      expect.arrayContaining([
+        { targetId: "t-ngc7000", groupId: "panel-2", kind: "frame_count", channel: "OIII", goalFrames: 50 },
+        { targetId: "t-ngc7000", groupId: "panel-2", kind: "quality_bar", criterion: { criterion: "max_fwhm_median", maxArcsec: 2.5 } },
+      ]),
+    )
+  })
+
+  it("asks before a template changes a saved goal the draft removed", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(answers())
+    const { subject } = await openGoals(user)
+    await user.click(within(subject).getByRole("button", { name: m.goal_remove_goal({ channel: "Ha" }) }))
+    await pickHoo(subject, user)
+    await screen.findByRole("alertdialog", { name: m.project_goals_replace_title({ scope: "NGC 7000", template: "HOO" }) })
+    expect(sent("project_apply_goal_template")).toEqual([])
+  })
+
+  it("asks before a template changes a saved quality bar", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(answers({ project_get: () => ({ ...record, goals: [{ id: "g9", subjectId: "s1", kind: "quality_bar", criterion: { criterion: "usable_only" } }] }) }))
+    const { subject } = await openGoals(user)
+    await pickHoo(subject, user)
+    await screen.findByRole("alertdialog", { name: m.project_goals_replace_title({ scope: "NGC 7000", template: "HOO" }) })
+    expect(sent("project_apply_goal_template")).toEqual([])
+  })
+
+  it("shows a failed template write and retries it", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(
+      answers({
+        project_get: () => ({ ...record, goals: [] }),
+        project_apply_goal_template: () => {
+          throw { code: "persistence_failure", retry: "retry", successors: [] }
+        },
+      }),
+    )
+    const { dialog, subject } = await openGoals(user)
+    await pickHoo(subject, user)
+    await waitFor(() => expect(sent("project_apply_goal_template")).toHaveLength(1))
+    const error = await within(dialog).findByText((text) => text.startsWith(m.project_goals_template_failed({ reason: "" }).trim()))
+    expect(error).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+    await waitFor(() => expect(sent("project_apply_goal_template")).toHaveLength(2))
+  })
+
+  it("names the saved goals a template leaves as they are", async () => {
+    const user = userEvent.setup()
+    host(answers({ project_get: () => ({ ...record, goals: [...record.goals, { id: "g2", subjectId: "s1", kind: "integration", channel: "SII", goalSeconds: 18_000 }] }) }))
+    const { subject } = await openGoals(user)
+    await pickHoo(subject, user)
+    const ask = await screen.findByRole("alertdialog", { name: m.project_goals_replace_title({ scope: "NGC 7000", template: "HOO" }) })
+    expect(within(ask).getByText(m.project_goals_template_keeps({ goals: m.project_goals_keep_hours({ channel: "SII" }) }), { exact: false })).toBeInTheDocument()
+  })
+
+  it("asks before a retry discards a row added after the template failed", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(
+      answers({
+        project_get: () => ({ ...record, goals: [] }),
+        project_apply_goal_template: () => {
+          throw { code: "persistence_failure", retry: "retry", successors: [] }
+        },
+      }),
+    )
+    const { dialog, subject } = await openGoals(user)
+    await pickHoo(subject, user)
+    await within(dialog).findByText((text) => text.startsWith(m.project_goals_template_failed({ reason: "" }).trim()))
+    await user.click(within(subject).getByRole("button", { name: m.goal_add() }))
+    await user.click(await screen.findByRole("menuitem", { name: "SII" }))
+    await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+    await screen.findByRole("alertdialog", { name: m.project_goals_replace_title({ scope: "NGC 7000", template: "HOO" }) })
+    expect(sent("project_apply_goal_template")).toHaveLength(1)
+  })
+
+  it("names the frames goal and the quality bar a template leaves as they are", async () => {
+    const user = userEvent.setup()
+    host(
+      answers({
+        project_get: () => ({
+          ...record,
+          goals: [
+            ...record.goals,
+            { id: "g2", subjectId: "s1", kind: "frame_count", channel: "Ha", goalFrames: 100 },
+            { id: "g3", subjectId: "s1", kind: "quality_bar", criterion: { criterion: "usable_only" } },
+          ],
+        }),
+      }),
+    )
+    const { subject } = await openGoals(user)
+    await pickHoo(subject, user)
+    const ask = await screen.findByRole("alertdialog", { name: m.project_goals_replace_title({ scope: "NGC 7000", template: "HOO" }) })
+    const keeps = [m.project_goals_keep_frames({ channel: "Ha" }), m.project_goals_keep_bar({ criterion: m.goal_usable_frames() })].join(", ")
+    expect(within(ask).getByText(m.project_goals_template_keeps({ goals: keeps }), { exact: false })).toBeInTheDocument()
+  })
+
+  it("edits one of two goals on the same channel and keeps the other", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(answers({ project_get: () => ({ ...record, goals: [...record.goals, { id: "g2", subjectId: "s1", kind: "frame_count", channel: "Ha", goalFrames: 100 }] }) }))
+    const { dialog, subject } = await openGoals(user)
+    const frames = within(subject).getByRole("spinbutton", { name: m.goal_usable_frames() })
+    // Select and overtype: a cleared amount reads as no frames goal, which shows the hours field.
+    await user.tripleClick(frames)
+    await user.keyboard("120")
+    await save(dialog, user)
+    await waitFor(() => expect(sent("project_set_goals")).toHaveLength(1))
+    expect(sent("project_set_goals")[0]!.args.goals).toEqual([
+      { targetId: "t-ngc7000", kind: "integration", channel: "Ha", goalSeconds: 36_000 },
+      { targetId: "t-ngc7000", kind: "frame_count", channel: "Ha", goalFrames: 120 },
+    ])
   })
 })

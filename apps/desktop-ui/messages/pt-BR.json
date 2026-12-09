@@ -8351,5 +8351,15 @@
   "wrapup_link_current": "Alvo atual",
   "wrapup_link_proposed": "Alvo proposto",
   "goal_fwhm_shared": "Um limite para todas as metas: cada alvo guarda um único critério de qualidade.",
-  "newproject_templates_failed": "Não foi possível ler os modelos de meta: {reason}"
+  "newproject_templates_failed": "Não foi possível ler os modelos de meta: {reason}",
+  "project_goals_edit": "Editar metas",
+  "project_goals_scope_panel": "{subject} · {panel}",
+  "project_goals_replace_title": "Aplicar {template} a {scope}?",
+  "project_goals_replace_summary": "As metas salvas que o modelo também define recebem os valores dele agora, e as outras metas do modelo são adicionadas. As edições não salvas desta lista são descartadas; as outras listas mantêm as suas.",
+  "project_goals_template_keeps": "Estas metas salvas ficam como estão: {goals}.",
+  "project_goals_template_failed": "Não foi possível aplicar o modelo: {reason}",
+  "project_goals_duplicate": "{channel} tem duas metas que contam do mesmo jeito. Altere ou remova uma.",
+  "project_goals_keep_hours": "{channel}, horas",
+  "project_goals_keep_frames": "{channel}, quadros",
+  "project_goals_keep_bar": "Barra de qualidade ({criterion})"
 }

@@ -141,20 +141,21 @@ export function GoalValuesEditor({
       ? [{ separator: true } as const, { submenu: m.goal_from_template(), items: templates.items.map((t) => ({ id: `template-${t.id}`, label: t.label, run: () => templates.apply(t.id) })) }]
       : []),
   ]
-  const edit = (channel: GoalChannel | null, patch: Partial<GoalKinds>) => onChange(values.map((v) => (v.channel === channel ? { ...v, ...patch } : v)))
+  // By position: one channel can carry two goals (hours and frames).
+  const edit = (index: number, patch: Partial<GoalKinds>) => onChange(values.map((v, i) => (i === index ? { ...v, ...patch } : v)))
   return (
     <Box title={m.project_goals_title()} count={values.length} actions={<ActionMenu label={m.goal_add()} items={menu} />}>
       {values.length === 0
         ? m.projects_no_goals()
-        : values.map((value) => {
+        : values.map((value, index) => {
             const channel = value.channel ?? m.palette_session_no_filter()
             return (
               <FieldGroup
-                key={channel}
+                key={`${channel}-${index}`}
                 label={m.goal_channel_goal({ channel })}
-                action={<IconButton label={m.goal_remove_goal({ channel })} icon={X} onClick={() => onChange(values.filter((v) => v.channel !== value.channel))} />}
+                action={<IconButton label={m.goal_remove_goal({ channel })} icon={X} onClick={() => onChange(values.filter((_, i) => i !== index))} />}
               >
-                <GoalKindsFields value={value} onChange={(patch) => edit(value.channel, patch)} withFwhm={!bar} />
+                <GoalKindsFields value={value} onChange={(patch) => edit(index, patch)} withFwhm={!bar} />
               </FieldGroup>
             )
           })}

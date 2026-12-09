@@ -38,6 +38,7 @@ import { formatCount, formatDateTime, formatHours, numberText } from "@/lib/form
 import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
+import { GoalsDialog } from "./goals-dialog"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
 
 /** Each rig's saved name, read once per rig. */
@@ -94,6 +95,8 @@ function SessionsBody({ header, chrome, inputs }: { header: ProjectHeader; chrom
       <DetailPage {...chrome} title={header.name} sections={sections} />
       {dialog?.kind === "subjects" ? (
         record.state === "ready" ? <SubjectsRigsDialog project={record.project} onClose={() => setDialog(null)} /> : null
+      ) : dialog?.kind === "goals" ? (
+        record.state === "ready" ? <GoalsDialog project={record.project} panels={desired.groups.filter((g) => g.panel).map((g) => ({ id: g.id, name: g.name }))} onClose={() => setDialog(null)} /> : null
       ) : dialog ? (
         <SessionsDialog ctx={ctx} dialog={dialog} onClose={() => setDialog(null)} />
       ) : null}
@@ -134,7 +137,7 @@ function useWrites(projectId: string, revision: number): Writes {
   }
 }
 
-type Dialog = { kind: "rename"; group: ProjectGroup } | { kind: "new-group"; sessions: string[] } | { kind: "split"; group: ProjectGroup; sessions: string[] } | { kind: "subjects" }
+type Dialog = { kind: "rename"; group: ProjectGroup } | { kind: "new-group"; sessions: string[] } | { kind: "split"; group: ProjectGroup; sessions: string[] } | { kind: "subjects" } | { kind: "goals" }
 
 interface SectionContext {
   m: Messages
@@ -405,21 +408,22 @@ function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjectName: (
     { id: "captured", header: m.project_captured(), cell: (r) => r.line.captured, sortValue: (r) => r.captured.frames, align: "right" },
     { id: "met", header: m.dialog_col_status(), cell: (r) => (r.met ? m.status_done() : r.unknownForBar > 0 ? m.project_goal_unknown_for_bar({ count: r.unknownForBar }) : "–"), sortValue: (r) => (r.met ? 1 : 0) },
   ]
-  const editLabel = m.goal_add()
+  const editLabel = m.project_goals_edit()
+  const blocked = (reason: string) => ({ action: m.actions_blocked({ action: editLabel }), reason, blockers: [] })
+  const { record } = ctx
   return {
     id: "goals",
     title: m.project_goals_title(),
     count: goals.length,
-    // Goal edits replace the whole list by Target: they need the Project record (astro-plan-wre19.3) and the goal dialogs, so
-    // the action stays visibly unavailable until both exist.
+    // Goals are replaced whole against the Project record's revision, so the edit waits for that read.
     actions: [
       {
-        id: "add-goal",
+        id: "edit-goals",
         label: editLabel,
-        icon: Plus,
+        icon: Pencil,
         opensDialog: true,
-        unavailable: { action: m.actions_blocked({ action: editLabel }), reason: m.project_edit_unavailable(), blockers: [] },
-        run: () => undefined,
+        unavailable: ctx.locked ? blocked(m.project_closed()) : record.state === "unavailable" ? blocked(m.project_record_unavailable()) : record.state === "failed" ? blocked(m.project_record_failed()) : undefined,
+        run: () => ctx.open({ kind: "goals" }),
       },
     ],
     flush: true,
@@ -472,7 +476,7 @@ function subjectsSection(ctx: SectionContext): DetailSection {
 // Dialogs: rename, split, new group
 // ---------------------------------------------------------------------------
 
-function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" }>; onClose: () => void }) {
+function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" | "goals" }>; onClose: () => void }) {
   const { m } = ctx
   const initial = dialog.kind === "rename" ? dialog.group.name : ""
   const [name, setName] = useState(initial)
