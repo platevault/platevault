@@ -1705,6 +1705,7 @@
   ],
   "targets_add_to_plan": "Adicionar ao Plano",
   "targets_remove_from_plan": "Remover do Plano",
+  "target_no_open_project": "Nenhum Projeto aberto",
   "target_open_project": "Abrir Projeto",
   "plan_list": "Lista do Plano",
   "plan_targets_count": [

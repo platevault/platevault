@@ -1579,6 +1579,7 @@
   ],
   "targets_add_to_plan": "Add to Plan",
   "targets_remove_from_plan": "Remove from Plan",
+  "target_no_open_project": "No open Project",
   "target_open_project": "Open Project",
   "plan_list": "Plan list",
   "plan_targets_count": [

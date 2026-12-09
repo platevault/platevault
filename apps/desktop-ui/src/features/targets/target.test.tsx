@@ -89,6 +89,14 @@ function renderTarget(path = "/targets/t-m31") {
   return { history }
 }
 
+/** Export calendar… sits in the Target menu: the header takes three standard actions. */
+async function openExport(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: m.target_menu() }))
+  const item = await screen.findByRole("menuitem", { name: `${m.plan_export_calendar()}…` })
+  await waitFor(() => expect(item).not.toHaveAttribute("aria-disabled", "true"))
+  await user.click(item)
+}
+
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
 beforeAll(() => {
   globalThis.ResizeObserver = class {
@@ -290,9 +298,7 @@ describe("Target page", () => {
         planning_export_calendar: () => ({ saved: true, path: { encoding: "unix-bytes", payload: [], display: "/Users/me/M31-Backyard.ics" }, byteCount: 900, sha256: "ab", windowCount: 1 }),
       })
       renderTarget()
-      const trigger = await screen.findByRole("button", { name: `${m.plan_export_calendar()}…` })
-      await waitFor(() => expect(trigger).not.toHaveAttribute("aria-disabled", "true"))
-      await user.click(trigger)
+      await openExport(user)
       const dialog = await screen.findByRole("dialog")
       expect(await within(dialog).findByText("M31-Backyard.ics")).toBeInTheDocument()
       await user.click(within(dialog).getByRole("button", { name: m.plan_export_calendar() }))
@@ -444,9 +450,7 @@ describe("Target page", () => {
         },
       })
       renderTarget()
-      const trigger = await screen.findByRole("button", { name: `${m.plan_export_calendar()}…` })
-      await waitFor(() => expect(trigger).not.toHaveAttribute("aria-disabled", "true"))
-      await user.click(trigger)
+      await openExport(user)
       const dialog = await screen.findByRole("dialog")
       await within(dialog).findByText("M31.ics")
       await user.click(within(dialog).getByRole("button", { name: m.plan_export_calendar() }))
@@ -471,6 +475,112 @@ describe("New Project… from a Target", () => {
       await user.click(await screen.findByRole("button", { name: `${m.newproject_title()}…` }))
       await waitFor(() => expect(history.location.pathname).toBe("/projects"))
       expect(Object.fromEntries(new URLSearchParams(history.location.search))).toEqual({ new: "open", target: "t-m31", targetName: "M 31" })
+    },
+    TEST_MS,
+  )
+})
+
+describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
+  const OPEN = { id: "p1", name: "NGC 7000 HOO", lifecycle: "open", revision: 4, subjects: ["M 31"], rigCount: 1, goalCount: 0 }
+  const contribution = (over: Record<string, unknown>) => ({
+    sessionId: "s-ha",
+    locationId: "loc-1",
+    dateBasis: "2026-09-12",
+    channel: "Ha",
+    capturedSeconds: 3600,
+    usableSeconds: 1800,
+    unreviewedSeconds: 1200,
+    unknownExposureCount: 0,
+    driftedDecisions: 0,
+    verificationPending: 0,
+    duplicateCandidates: 0,
+    conflictingDecisions: 0,
+    conflictingCopies: 0,
+    availability: "available",
+    lastObservedAt: "2026-09-13T08:00:00Z",
+    lastVerifiedAt: null,
+    ...over,
+  })
+  const coverage = () => ({
+    targetId: "t-m31",
+    coveredLocationIds: ["loc-1"],
+    provisional: false,
+    lastVerifiedAt: null,
+    contributions: [
+      contribution({}),
+      contribution({ sessionId: "s-ha-2", dateBasis: "2026-09-18", capturedSeconds: 1800, usableSeconds: 600, unreviewedSeconds: 0 }),
+      contribution({ sessionId: "s-oiii", dateBasis: "2026-09-12", channel: "OIII", capturedSeconds: 2700, usableSeconds: 0, unreviewedSeconds: 2700, availability: "offline" }),
+    ],
+  })
+
+  it(
+    "offers Add to Project unavailable with no open Project, and the Projects box reads No Project",
+    async () => {
+      host({ targets_get: detail, project_list: () => [{ ...OPEN, lifecycle: "closed" }] })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_projects() })
+      expect(within(box).getByText(m.sessions_no_project())).toBeInTheDocument()
+      const add = await screen.findByRole("button", { name: `${m.session_add_to_project()}…` })
+      await waitFor(() => expect(add).toHaveAttribute("aria-disabled", "true"))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "lists the open Projects that have the Target as a subject in the Projects box",
+    async () => {
+      host({ targets_get: () => targetDetail(row(M31, { projects: [{ projectId: "p1", name: "NGC 7000 HOO" }] })) })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_projects() })
+      expect(within(box).getByText("NGC 7000 HOO")).toBeInTheDocument()
+      expect(within(box).queryByText(m.sessions_no_project())).not.toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows captured, usable and Unreviewed integration per channel from the library's coverage",
+    async () => {
+      host({ targets_get: detail, library_target_coverage: coverage })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_library() })
+      expect(await within(box).findByText(`${m.coverage_captured()} 1h30 · ${m.status_usable()} 40m · ${m.status_unreviewed()} 20m`)).toBeInTheDocument()
+      expect(within(box).getByText(`${m.coverage_captured()} 45m · ${m.status_usable()} 0m · ${m.status_unreviewed()} 45m · ${m.status_offline()}`)).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "adds a picked session of this Target to an open Project at the revisions the preview read",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: coverage,
+        project_list: () => [OPEN],
+        project_preview_session_addition: (args) => ({
+          projectId: "p1",
+          projectRevision: 4,
+          session: { sessionId: args.sessionId, groupingRevision: 2, decisionRevision: 9 },
+          targetId: "t-m31",
+          addsSubject: false,
+          addedRig: { rigId: "r1", name: "RedCat" },
+          note: "RedCat",
+        }),
+        project_add_session: () => ({ project: {}, addition: {} }),
+      })
+      renderTarget()
+      const trigger = await screen.findByRole("button", { name: `${m.session_add_to_project()}…` })
+      await waitFor(() => expect(trigger).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(trigger)
+      const dialog = await screen.findByRole("dialog")
+      expect(await within(dialog).findByText(m.session_adds_rig({ name: "RedCat" }))).toBeInTheDocument()
+      const add = within(dialog).getByRole("button", { name: m.session_add_session() })
+      await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(add)
+      await waitFor(() => expect(lib.sent("project_add_session")).toHaveLength(1))
+      expect(lib.sent("project_preview_session_addition")[0]?.args).toEqual({ sessionId: "s-ha", projectId: "p1" })
+      expect(lib.sent("project_add_session")[0]?.args).toEqual({ session: { sessionId: "s-ha", groupingRevision: 2, decisionRevision: 9 }, projectId: "p1", expectedRevision: 4 })
     },
     TEST_MS,
   )

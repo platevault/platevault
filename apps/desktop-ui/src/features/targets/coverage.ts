@@ -1,0 +1,54 @@
+/**
+ * A Target's library coverage on its page (LIB-FR-08): captured, usable and
+ * Unreviewed integration per channel, as `library_target_coverage` counts
+ * them. Usable and Unreviewed come only from library-scope decisions; the
+ * library computes every total and this module only sums its contributions
+ * by channel. A channel any of whose contributions is not available reads
+ * Offline beside its totals, which count its last-observed values.
+ */
+import type { CoverageContribution, TargetCoverage } from "@/api/ipc"
+import { formatHours } from "@/lib/format"
+import type { Messages } from "@/lib/i18n"
+
+export interface ChannelTotals {
+  channel: string | null
+  captured: number | null
+  usable: number | null
+  unreviewed: number | null
+  /** Some contribution is offline, missing or unreadable. */
+  unavailable: boolean
+  /** The distinct sessions behind the channel, in the library's order. */
+  sessionIds: string[]
+}
+
+const add = (total: number | null, seconds: number | null) => (seconds === null ? total : (total ?? 0) + seconds)
+
+/** The coverage's contributions summed per channel, in the order the library lists them. */
+export function coverageByChannel(coverage: TargetCoverage | null | undefined): ChannelTotals[] {
+  const channels = new Map<string | null, ChannelTotals>()
+  for (const c of coverage?.contributions ?? []) {
+    const entry = channels.get(c.channel) ?? { channel: c.channel, captured: null, usable: null, unreviewed: null, unavailable: false, sessionIds: [] }
+    entry.captured = add(entry.captured, c.capturedSeconds)
+    entry.usable = add(entry.usable, c.usableSeconds)
+    entry.unreviewed = add(entry.unreviewed, c.unreviewedSeconds)
+    entry.unavailable ||= c.availability !== "available"
+    if (!entry.sessionIds.includes(c.sessionId)) entry.sessionIds.push(c.sessionId)
+    channels.set(c.channel, entry)
+  }
+  return [...channels.values()]
+}
+
+/** "Captured 1h30 · Usable 40m · Unreviewed 20m", with "· Offline" when a contribution is not available. */
+export function channelCoverageText(m: Messages, c: ChannelTotals): string {
+  const hours = (seconds: number | null) => (seconds === null ? "–" : formatHours(seconds))
+  const parts = [`${m.coverage_captured()} ${hours(c.captured)}`, `${m.status_usable()} ${hours(c.usable)}`, `${m.status_unreviewed()} ${hours(c.unreviewed)}`]
+  if (c.unavailable) parts.push(m.status_offline())
+  return parts.join(" · ")
+}
+
+/** Each session the coverage names once, labelled by its night and channel, for Add to Project's session pick. */
+export function coverageSessions(coverage: TargetCoverage | null | undefined, label: (c: CoverageContribution) => string): { value: string; label: string }[] {
+  const seen = new Map<string, { value: string; label: string }>()
+  for (const c of coverage?.contributions ?? []) if (!seen.has(c.sessionId)) seen.set(c.sessionId, { value: c.sessionId, label: label(c) })
+  return [...seen.values()]
+}
