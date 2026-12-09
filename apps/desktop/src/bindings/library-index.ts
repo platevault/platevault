@@ -678,7 +678,7 @@ export const commands = {
 	 *  `InvalidInput` for a Project that is not open, a blank Channel or a blank
 	 *  Other kind; catalog errors.
 	 */
-	projectOutputSetDetails: (projectId: string, path: NativePathWire, kind: OutputKind | null, channel: string | null) => typedError<OutputObservation_Serialize, ErrorResponse>(__TAURI_INVOKE("project_output_set_details", { projectId, path, kind, channel })),
+	projectOutputSetDetails: (projectId: string, path: NativePathWire, kind: { kind: "final_image" } | { kind: "linear_integration" } | { kind: "channel_product" } | { kind: "calibration_master"; input: InputKind } | { kind: "other"; label: string } | null, channel: string | null) => typedError<OutputObservation_Serialize, ErrorResponse>(__TAURI_INVOKE("project_output_set_details", { projectId, path, kind, channel })),
 	/**
 	 *  Hide, on a generated calibration master offer in the Output step
 	 *  (RES-FR-11, CAL-FR-06): decline the offer of the bytes with
