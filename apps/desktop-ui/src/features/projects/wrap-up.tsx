@@ -27,13 +27,16 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Square } from "lucide-react"
 import { type ReactNode, useEffect, useState } from "react"
 import {
+  type ArchiveFile,
   type ArchiveProgress,
   type ArchiveReview,
   type ArchiveSessionOffer,
   type CleanUpEntry,
   type CleanUpReport,
   failureOf,
+  type KeptViewLink,
   library,
+  type ReasonCode,
   type TrashGroup,
   type TrashGroupOffer,
   type TrashReport,
@@ -380,6 +383,24 @@ function offerStatus(m: Messages, offer: ArchiveSessionOffer): string {
 
 const movable = (s: ArchiveSessionOffer) => s.keptBy.length === 0 && s.hold === null && s.files.length > 0
 
+/** Hold codes that come from the destination itself, not from one session's files (STO-FR-06). */
+const DESTINATION_REFUSALS: ReadonlySet<ReasonCode> = new Set<ReasonCode>(["write_failed", "destination_changed", "destination_mismatch"])
+
+// Each Project's own destination choice, kept across the Project page's remounts (a trip to Settings, J28 S1a).
+// The global Default stays the library's; this only overrides it for one Project.
+// shortcut: held for the window's life only, not across restarts; persist it if a journey needs that.
+const projectDestinations = new Map<string, string>()
+
+/** Forget every Project's destination choice (tests). */
+export function resetArchiveChoices() {
+  projectDestinations.clear()
+}
+
+interface LinkRow {
+  link: KeptViewLink
+  file: ArchiveFile
+}
+
 function useArchiveStep(header: ProjectHeader, status: WrapUpStatus, enabled: boolean): WrapUpStepView {
   const m = useMessages()
   const durable = useQuery({
@@ -394,7 +415,7 @@ function useArchiveStep(header: ProjectHeader, status: WrapUpStatus, enabled: bo
   const locations = useQuery({ ...libraryQuery("archiveDestinations"), enabled })
   // The library lists the Active Captures locations an archive can go to, and which is the Default (STO-FR-06).
   const destinations = locations.data ?? []
-  const [destination, setDestination] = useState("")
+  const [destination, setDestination] = useState(() => projectDestinations.get(header.id) ?? "")
   // Until the user picks one, the Default is preselected (J28 S1, S1a).
   const chosen = destinations.some((l) => l.location.id === destination) ? destination : (destinations.find((l) => l.isDefault)?.location.id ?? "")
   const read = useQuery({ ...libraryQuery("projectWrapUpArchiveReview", header.id, chosen), enabled: enabled && chosen !== "" })
@@ -411,6 +432,14 @@ function useArchiveStep(header: ProjectHeader, status: WrapUpStatus, enabled: bo
     startClose(client, { projectId: header.id, desiredRevision: status.desiredRevision, archive: archive ? { destination: archive.review.destination, sessions: archive.sessions, digest: archive.review.digest } : null })
   const label = m.stepflow_close_project()
   const blocked = (reason: string, blockers: Blocker[] = []): Action["unavailable"] => ({ action: m.actions_blocked({ action: label }), reason, blockers })
+  const target = destinations.find((l) => l.location.id === chosen)?.location
+  // A destination the archive can't write to holds every session it would move (archive.rs write_refusal): say so, and
+  // keep Close project from closing as if nothing needed archiving (J28 S2).
+  const held = review?.sessions.find((s) => s.keptBy.length === 0 && s.hold !== null && DESTINATION_REFUSALS.has(s.hold.code))?.hold
+  const refusal = target && held ? m.wrapup_destination_refused({ name: target.name, reason: reasonText(m, held.code) }) : null
+  const archivable = review?.sessions.filter((s) => s.keptBy.length === 0 && s.files.length > 0) ?? []
+  const firstHold = archivable.find((s) => s.hold !== null)?.hold ?? null
+  const unmoved = review && picked.length === 0 && archivable.length > 0
   // Without a destination nothing tells what would stay unmoved, so Close project never closes as "nothing to archive"
   // then (astro-plan-409cm.7); Skip closes without archiving on the user's explicit choice.
   const unavailable: Action["unavailable"] = !locations.data
@@ -421,8 +450,18 @@ function useArchiveStep(header: ProjectHeader, status: WrapUpStatus, enabled: bo
         ? blocked(m.wrapup_choose_destination())
         : !review
           ? blocked(m.common_loading())
-          : undefined
+          : refusal && !archivable.some(movable)
+            ? blocked(refusal, [{ label: m.common_locations(), link: { to: "/settings/locations" } }])
+            : unmoved
+              ? blocked(archivable.some(movable) || !firstHold ? m.wrapup_choose_sessions() : reasonText(m, firstHold.code))
+              : undefined
   const moves = review ? review.sessions.filter((s) => picked.includes(s.sessionId)).flatMap((s) => s.files) : []
+  // The kept-View links the archive repoints, each from the file's current path to its archive path (J28 S4, D-W111).
+  const byAsset = new Map(moves.map((f) => [f.assetId, f]))
+  const links: LinkRow[] = (review?.links ?? []).flatMap((link) => {
+    const file = byAsset.get(link.assetId)
+    return file ? [{ link, file }] : []
+  })
   const proceed: Action = {
     id: "close-project",
     label,
@@ -448,6 +487,12 @@ function useArchiveStep(header: ProjectHeader, status: WrapUpStatus, enabled: bo
     { id: "size", header: m.dialog_col_size(), cell: (s) => formatBytes(s.files.reduce((t, f) => t + f.sizeBytes, 0)), sortValue: (s) => s.files.reduce((t, f) => t + f.sizeBytes, 0), align: "right" },
     { id: "status", header: m.dialog_col_status(), cell: (s) => offerStatus(m, s), sortValue: (s) => offerStatus(m, s), truncate: true },
   ]
+  const linkColumns: Column<LinkRow>[] = [
+    { id: "link", header: m.wrapup_cleanup_link(), cell: (r) => pathText(r.link.link), sortValue: (r) => pathText(r.link.link), rowHeader: true, truncate: true },
+    { id: "project", header: m.project_noun(), cell: (r) => r.link.project, sortValue: (r) => r.link.project, truncate: true },
+    { id: "current", header: m.wrapup_link_current(), cell: (r) => pathText(r.file.from), sortValue: (r) => pathText(r.file.from), truncate: true },
+    { id: "proposed", header: m.wrapup_link_proposed(), cell: (r) => pathText(r.file.to), sortValue: (r) => pathText(r.file.to), truncate: true },
+  ]
   const body = (editable: boolean) =>
     closing !== null ? (
       <ClosingView
@@ -463,23 +508,28 @@ function useArchiveStep(header: ProjectHeader, status: WrapUpStatus, enabled: bo
           value={chosen}
           options={[{ value: "", label: destinations.length === 0 ? m.wrapup_no_archive_location() : m.wrapup_choose_destination() }, ...destinations.map((l) => ({ value: l.location.id, label: l.isDefault ? m.wrapup_destination_default({ name: l.location.name }) : l.location.name }))]}
           onChange={(value) => {
+            projectDestinations.set(header.id, value)
             setDestination(value)
             setTicked(null)
           }}
           disabled={!editable || destinations.length === 0}
         />
         {locations.data && destinations.length === 0 ? <Notice tone="warning" title={m.wrapup_no_archive_location()} /> : null}
+        {refusal ? <Notice tone="warning" title={refusal} /> : null}
         {chosen !== "" ? (
           <Reviewed read={read}>
             {(data) => (
-              <BoxTable
-                label={m.wrapup_archive_title()}
-                rows={data.sessions}
-                columns={columns}
-                getRowId={(s) => s.sessionId}
-                selection={editable ? { selected: picked, onChange: setTicked, rowLabel: (s) => labelOf(m, sessions, s.sessionId), isSelectable: movable } : undefined}
-                empty={m.wrapup_nothing_to_archive()}
-              />
+              <>
+                <BoxTable
+                  label={m.wrapup_archive_title()}
+                  rows={data.sessions}
+                  columns={columns}
+                  getRowId={(s) => s.sessionId}
+                  selection={editable ? { selected: picked, onChange: setTicked, rowLabel: (s) => labelOf(m, sessions, s.sessionId), isSelectable: movable } : undefined}
+                  empty={m.wrapup_nothing_to_archive()}
+                />
+                {links.length > 0 ? <BoxTable label={m.wrapup_link_updates()} rows={links} columns={linkColumns} getRowId={(r) => `${r.link.projectId}:${r.link.generation}:${r.link.seq}`} /> : null}
+              </>
             )}
           </Reviewed>
         ) : null}
