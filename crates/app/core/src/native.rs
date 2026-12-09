@@ -443,8 +443,6 @@ mod tests {
         assert_eq!(error.code, ErrorCode::InternalError);
     }
 
-    /// Linux falls back to opening the parent folder when the reveal fails.
-    #[cfg(target_os = "linux")]
     /// A link whose original is offline is still an entry to select: only the
     /// entry itself being missing refuses the reveal.
     #[cfg(unix)]
@@ -464,6 +462,8 @@ mod tests {
         );
     }
 
+    /// Linux falls back to opening the parent folder when the reveal fails.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_failed_reveal_opens_the_parent_folder_on_linux() {
         let scratch = tempfile::tempdir().unwrap();

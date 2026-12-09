@@ -623,6 +623,10 @@ impl Library {
         let records =
             catalog.kept_view_links(run.project_id, &BTreeSet::from([step.asset_id])).await?;
         for record in records.iter().filter(|record| !done.contains(&key(&record.link))) {
+            // An Open of this Project holds the guard from its check through
+            // its launch: a link is never swapped under a verified Open, and
+            // an Open never checks a link that is half repointed.
+            let _open = crate::handoff::view_swap_guard(record.link.project_id).await;
             let repointed = match destination_root(destination).await? {
                 Ok(()) => self.repoint(storage, record, locations, &from, &to).await?,
                 Err(reason) => Err(reason),

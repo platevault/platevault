@@ -52,6 +52,14 @@ fn executable(dir: &Path) -> PathBuf {
     path
 }
 
+/// Windows has no execute bit: any file is Ready (the launch is faked).
+#[cfg(windows)]
+fn executable(dir: &Path) -> PathBuf {
+    let path = dir.join("siril.exe");
+    fs::write(&path, b"MZ").unwrap();
+    path
+}
+
 fn read_only() -> CapabilityEvidence {
     CapabilityEvidence {
         input_behavior: InputBehavior::ReadOnly,
@@ -657,7 +665,8 @@ async fn an_executable_only_another_user_may_run_is_not_ready() {
 /// The application is handed the whole `View/`: a hard link to an original
 /// looks like an ordinary file but writes through to it. A write-prone
 /// application is refused it; an independent copy is an ordinary extra file.
-#[cfg(unix)]
+/// On Windows the link count is read from the file's own handle (NTFS).
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn a_write_prone_application_is_not_handed_a_hard_link_to_an_original() {
     let bin = tempfile::tempdir().unwrap();
@@ -673,25 +682,98 @@ async fn a_write_prone_application_is_not_handed_a_hard_link_to_an_original() {
     let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
 
     assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
+    assert!(refused.to_string().contains("hard link"), "{refused}");
     assert_eq!(launcher.count(), 1, "nothing launched with the hard link");
 }
 
-/// A `View` that is a link to the installed folder is not the installed
-/// folder, whatever the application's evidence.
+/// A `View` that is a link to the installed folder, or another folder put at
+/// its name, is not the installed folder, whatever the application's
+/// evidence: a read-only application is refused it too.
 #[cfg(unix)]
 #[tokio::test]
 async fn open_refuses_a_view_that_is_a_link_to_the_installed_folder() {
     let bin = tempfile::tempdir().unwrap();
+    for read_only in [true, false] {
+        let launcher = Recorder::default();
+        let (world, profile) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
+        if !read_only {
+            lose_read_only_evidence(&world, &profile).await;
+        }
+        let aside = world.folder().join("View aside");
+        fs::rename(world.view(), &aside).unwrap();
+        std::os::unix::fs::symlink(&aside, world.view()).unwrap();
+
+        let linked = world.library.open_view(world.project, &launcher).await.unwrap_err();
+        assert_eq!(linked.code(), LibraryErrorCode::NotFound, "read-only {read_only}: {linked:?}");
+        assert!(!linked.to_string().contains("remove"), "{linked}");
+
+        fs::remove_file(world.view()).unwrap();
+        fs::create_dir(world.view()).unwrap();
+        let replaced = world.library.open_view(world.project, &launcher).await.unwrap_err();
+        assert_eq!(replaced.code(), LibraryErrorCode::NotFound, "{replaced:?}");
+        assert_eq!(launcher.count(), 0, "read-only {read_only}: nothing launched");
+
+        fs::remove_dir(world.view()).unwrap();
+        fs::rename(&aside, world.view()).unwrap();
+        world.library.open_view(world.project, &launcher).await.unwrap();
+        assert_eq!(launcher.count(), 1, "the installed folder opens again");
+    }
+}
+
+/// A View on a drive whose folders have no stable ID (FAT, exFAT) can't be
+/// told apart from another folder there: a volume-only match is no proof,
+/// so Open and Reveal report the View unavailable.
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn a_volume_only_match_does_not_prove_the_installed_view() {
+    let bin = tempfile::tempdir().unwrap();
+    let (world, _) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
     let launcher = Recorder::default();
+    world.library.view_folder(world.project).await.unwrap();
+    // The journal is settled; stand in for an Apply that recorded a FAT View.
+    world.sql("DROP TRIGGER apply_operations_forward", &[]).await;
+    world
+        .sql(
+            "UPDATE apply_operations SET expected = json_set(expected, \
+             '$.building.volume.fileIdsStable', json('false'), '$.building.fileId', json('null')) \
+             WHERE project_id = ?1 AND outcome = 'applied'",
+            &[&world.project.to_string()],
+        )
+        .await;
+
+    let reveal = world.library.view_folder(world.project).await.unwrap_err();
+    let open = world.library.open_view(world.project, &launcher).await.unwrap_err();
+
+    assert_eq!(reveal.code(), LibraryErrorCode::NotFound, "{reveal:?}");
+    assert_eq!(open.code(), LibraryErrorCode::NotFound, "{open:?}");
+    assert!(open.to_string().contains("told apart"), "{open}");
+    assert_eq!(launcher.count(), 0);
+}
+
+/// A folder inside the View that can't be read is not shown safe for a
+/// write-prone application, but nothing says to remove it: it may hold no
+/// link at all.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_folder_in_the_view_is_refused_without_advice_to_remove_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if rustix::process::geteuid().is_root() {
+        return; // root reads any folder
+    }
+    let bin = tempfile::tempdir().unwrap();
     let (world, profile) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
     lose_read_only_evidence(&world, &profile).await;
-    let aside = world.folder().join("View aside");
-    fs::rename(world.view(), &aside).unwrap();
-    std::os::unix::fs::symlink(&aside, world.view()).unwrap();
+    let launcher = Recorder::default();
+    let locked = world.view().join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
 
     let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
 
-    assert_eq!(launcher.count(), 0, "{refused:?}");
+    assert_eq!(refused.code(), LibraryErrorCode::InputWriteRisk, "{refused:?}");
+    assert!(!refused.to_string().contains("remove"), "{refused}");
+    assert_eq!(launcher.count(), 0);
 }
 
 /// The input proof qualifies the launch it was observed on: changing the
@@ -745,6 +827,96 @@ async fn a_changed_launch_with_other_evidence_edits_does_not_renew_the_input_pro
         moved.capability_evidence.proofs.iter().any(|p| p.capability == Capability::Layout),
         "other evidence the user gave stays"
     );
+}
+
+/// Removing proofs or relabelling the behaviour observes nothing new: on a
+/// changed launch the surviving old Input proof does not carry over. A new
+/// Input proof given with the change does.
+#[cfg(unix)]
+#[tokio::test]
+async fn removing_or_relabelling_input_proofs_does_not_renew_them_for_a_new_launch() {
+    let bin = tempfile::tempdir().unwrap();
+    let program = executable(bin.path());
+    let (world, profile) = opened(ViewMode::Symlinks, Some(&program)).await;
+    let catalog = world.catalog();
+    let input = |evidence: &str| CapabilityProof {
+        capability: Capability::Input,
+        evidence: evidence.into(),
+    };
+    let with =
+        |behavior: InputBehavior, proofs: Vec<CapabilityProof>, args: &[&str]| ProfileInput {
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            capability_evidence: CapabilityEvidence { input_behavior: behavior, proofs },
+            ..profile_input("Siril", Some(&program))
+        };
+    let launch = ["--dir", "{view}", "two words"];
+    let two = catalog
+        .update_profile(
+            profile.id,
+            profile.revision,
+            &with(InputBehavior::ReadOnly, vec![input("first"), input("second")], &launch),
+        )
+        .await
+        .unwrap();
+    assert!(two.capability_evidence.inputs_read_only(), "same launch keeps both");
+
+    // Two Input proofs become one, on a new launch.
+    let fewer = catalog
+        .update_profile(
+            two.id,
+            two.revision,
+            &with(InputBehavior::ReadOnly, vec![input("second")], &["--a", "{view}"]),
+        )
+        .await
+        .unwrap();
+    assert!(!fewer.capability_evidence.inputs_read_only(), "{fewer:?}");
+    assert!(
+        fewer.capability_evidence.proofs.iter().all(|p| p.capability != Capability::Input),
+        "the surviving old proof is dropped: {fewer:?}"
+    );
+
+    // Back to proven on this launch with a new observation.
+    let proven = catalog
+        .update_profile(
+            fewer.id,
+            fewer.revision,
+            &with(InputBehavior::ReadOnly, vec![input("seen with --a")], &["--a", "{view}"]),
+        )
+        .await
+        .unwrap();
+    assert!(proven.capability_evidence.inputs_read_only(), "a new proof on the same launch");
+
+    // Only the behaviour label changes, on a new launch: the proof was kept
+    // under another label, and relabelling it observes nothing.
+    let unknown = catalog
+        .update_profile(
+            proven.id,
+            proven.revision,
+            &with(InputBehavior::Unknown, vec![input("seen with --a")], &["--a", "{view}"]),
+        )
+        .await
+        .unwrap();
+    assert!(!unknown.capability_evidence.inputs_read_only());
+    let relabelled = catalog
+        .update_profile(
+            unknown.id,
+            unknown.revision,
+            &with(InputBehavior::ReadOnly, vec![input("seen with --a")], &["--b", "{view}"]),
+        )
+        .await
+        .unwrap();
+    assert!(!relabelled.capability_evidence.inputs_read_only(), "{relabelled:?}");
+
+    // A fresh proof with the new launch is the control: it qualifies.
+    let fresh = catalog
+        .update_profile(
+            relabelled.id,
+            relabelled.revision,
+            &with(InputBehavior::ReadOnly, vec![input("seen with --b")], &["--c", "{view}"]),
+        )
+        .await
+        .unwrap();
+    assert!(fresh.capability_evidence.inputs_read_only(), "{fresh:?}");
 }
 
 /// Reveal needs positive evidence of the installed folder: with no journal

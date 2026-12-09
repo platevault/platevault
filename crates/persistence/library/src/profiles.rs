@@ -63,26 +63,13 @@ impl Catalog {
             require_revision(id, current.revision, expected)?;
             refuse_duplicate(conn, id, input).await?;
             // The input proof qualifies the launch it was observed on: another
-            // executable or other arguments keep none unless this update brings
-            // evidence of its own.
+            // executable or other arguments keep none of the old Input proofs.
+            // Only a proof this update adds is evidence for the new launch;
+            // removing proofs or relabelling the behaviour observes nothing.
             let launch_changed =
                 current.executable != input.executable || current.args != input.args;
-            let evidence = if launch_changed
-                && input_claim(&input.capability_evidence)
-                    == input_claim(&current.capability_evidence)
-            {
-                // Only the Input claim is bound to the launch: other evidence
-                // the user edited stays, and the retained Input claim goes.
-                CapabilityEvidence {
-                    input_behavior: InputBehavior::default(),
-                    proofs: input
-                        .capability_evidence
-                        .proofs
-                        .iter()
-                        .filter(|proof| proof.capability != Capability::Input)
-                        .cloned()
-                        .collect(),
-                }
+            let evidence = if launch_changed {
+                renewed_for_launch(&current.capability_evidence, &input.capability_evidence)
             } else {
                 input.capability_evidence.clone()
             };
@@ -216,16 +203,30 @@ fn profile_row(row: &SqliteRow) -> Result<Profile> {
     })
 }
 
-/// What an evidence record says about the application's inputs, apart from
-/// list order and other capabilities.
-fn input_claim(evidence: &CapabilityEvidence) -> (InputBehavior, std::collections::BTreeSet<&str>) {
-    (
-        evidence.input_behavior,
-        evidence
-            .proofs
-            .iter()
-            .filter(|proof| proof.capability == Capability::Input)
-            .map(|proof| proof.evidence.as_str())
-            .collect(),
-    )
+/// The evidence a changed launch keeps: every non-Input proof the update
+/// gives, and only the Input proofs it adds. With no new Input proof the
+/// behaviour falls back to unknown, whatever label the update carries.
+fn renewed_for_launch(
+    current: &CapabilityEvidence,
+    input: &CapabilityEvidence,
+) -> CapabilityEvidence {
+    let inherited: std::collections::BTreeSet<&str> = current
+        .proofs
+        .iter()
+        .filter(|proof| proof.capability == Capability::Input)
+        .map(|proof| proof.evidence.as_str())
+        .collect();
+    let proofs: Vec<_> = input
+        .proofs
+        .iter()
+        .filter(|proof| {
+            proof.capability != Capability::Input || !inherited.contains(proof.evidence.as_str())
+        })
+        .cloned()
+        .collect();
+    let fresh = proofs.iter().any(|proof| proof.capability == Capability::Input);
+    CapabilityEvidence {
+        input_behavior: if fresh { input.input_behavior } else { InputBehavior::default() },
+        proofs,
+    }
 }

@@ -301,6 +301,19 @@ fn unchanged_length(meta: &Metadata, handle_len: u64) -> std::io::Result<()> {
 /// its reader observes it again rather than refusing it as unreadable: a
 /// capture still being written keeps settling. Anything else keeps its I/O
 /// error kind.
+/// How many names the file at `path` has on Windows: the link count
+/// `GetFileInformationByHandle` reports for the entry itself, never a reparse
+/// target. A count above one is a hard link that writes through to another
+/// name (astro-plan-fnxx3).
+///
+/// # Errors
+/// The handle could not be opened or queried, or the entry is a reparse
+/// point: the count is then unknown.
+#[cfg(windows)]
+pub(crate) fn link_count(path: &Path) -> std::io::Result<u64> {
+    windows_handle::information(path).map(|info| info.number_of_links())
+}
+
 pub(super) fn file_id_error(path: &Path, error: &std::io::Error) -> LibraryError {
     match error.kind() {
         std::io::ErrorKind::InvalidInput => {

@@ -203,25 +203,7 @@ impl Library {
             &inputs.name,
         )?
         .join(VIEW_FOLDER);
-        // The application is handed the whole `View/`, not only the entries
-        // the manifest names: a link anywhere in it reaches an original.
-        if !profile.capability_evidence.inputs_read_only() {
-            let tree = view.clone();
-            let installed_view = inputs.installed_view.clone();
-            if let Some((what, path)) =
-                blocking(move || Ok(first_alias(&tree, installed_view.as_ref()))).await?
-            {
-                return Err(LibraryError::InputWriteRisk(format!(
-                    "{}'s input behaviour is {}, not evidenced read-only, and the View holds {} \
-                     at {}; remove it to open the View there",
-                    profile.name,
-                    profile.capability_evidence.input_behavior,
-                    what,
-                    path.display()
-                ))
-                .concerning(profile.id));
-            }
-        }
+        handed_over_safely(project_id, &profile, &view, inputs.installed_view.as_ref()).await?;
         let status = executable_status(profile.executable.as_ref());
         let Some(executable) =
             profile.executable.as_ref().filter(|_| status == ExecutableStatus::Ready)
@@ -319,12 +301,8 @@ impl Library {
         let view = layout::project_folder(&parent.to_path_buf()?, &inputs.name)?.join(VIEW_FOLDER);
         // The folder Apply installed, not whatever is at its name now.
         let (folder, installed_view) = (view.clone(), inputs.installed_view.clone());
-        let installed = blocking(move || {
-            Ok(observe_folder_identity(&folder).is_ok_and(|now| {
-                installed_view.as_ref().is_some_and(|installed| same_identity(&now, installed))
-            }))
-        })
-        .await?;
+        let installed =
+            blocking(move || Ok(installed_root(&folder, installed_view.as_ref()).is_ok())).await?;
         if !installed {
             return Err(LibraryError::NotFound("the Project has no View on disk".into())
                 .concerning(project_id));
@@ -453,61 +431,154 @@ impl Original {
     }
 }
 
-/// The first thing in the View a write could reach an original through,
-/// found without following any link: the root when it is not the folder
-/// Apply installed, a link or junction, or (Unix) a file that shares its data
-/// with another name. A folder that can't be read counts as one: nothing
-/// there is proven safe. Ordinary files and independent clones pass.
-// shortcut: Windows hard links are not detected (no stable link count in std);
-// upgrade when a Windows write-prone application is supported for Symlinks.
-fn first_alias(root: &Path, installed: Option<&FileIdentity>) -> Option<(&'static str, PathBuf)> {
-    // The root first: a link or a replacement at `View/` is not what Apply
-    // installed, and reading through it would inspect another tree.
-    let Ok(meta) = fs::symlink_metadata(root) else {
-        return Some(("an unreadable folder", root.into()));
-    };
+/// The View is safe to hand `profile`'s application: `View/` is the folder
+/// Apply installed, and for an application not evidenced read-only nothing
+/// inside it reaches an original.
+///
+/// # Errors
+/// `NotFound` when the installed folder is not proven; `InputWriteRisk` for
+/// an alias, or something not shown safe, inside it.
+async fn handed_over_safely(
+    project_id: Uuid,
+    profile: &crate::Profile,
+    view: &Path,
+    installed_view: Option<&FileIdentity>,
+) -> Result<(), LibraryError> {
+    // Every Open, whatever the evidence: the folder at `View/` must be
+    // the one Apply installed, told apart from any other folder.
+    let (root, installed_view) = (view.to_path_buf(), installed_view.cloned());
+    if let Err(why) = blocking(move || Ok(installed_root(&root, installed_view.as_ref()))).await? {
+        return Err(LibraryError::NotFound(format!(
+            "the View at {} {why}; apply the View again to open it",
+            view.display()
+        ))
+        .concerning(project_id));
+    }
+    // The application is handed the whole `View/`, not only the entries
+    // the manifest names: a link anywhere in it reaches an original.
+    if !profile.capability_evidence.inputs_read_only() {
+        let tree = view.to_path_buf();
+        match blocking(move || Ok(first_alias(&tree))).await? {
+            None => {}
+            Some(Found::Alias(what, path)) => {
+                return Err(LibraryError::InputWriteRisk(format!(
+                    "{}'s input behaviour is {}, not evidenced read-only, and the View \
+                     holds {} at {}; remove it to open the View there",
+                    profile.name,
+                    profile.capability_evidence.input_behavior,
+                    what,
+                    path.display()
+                ))
+                .concerning(profile.id));
+            }
+            Some(Found::Unproven(what, path)) => {
+                return Err(LibraryError::InputWriteRisk(format!(
+                    "{}'s input behaviour is {}, not evidenced read-only, and the View \
+                     holds {} at {}, so it can't be shown to reach no original",
+                    profile.name,
+                    profile.capability_evidence.input_behavior,
+                    what,
+                    path.display()
+                ))
+                .concerning(profile.id));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `root` is the folder Apply installed as `View/`: a real folder, not
+/// a link or a replacement, whose folder ID matches the one Apply recorded.
+/// A volume whose folders have no stable ID (FAT, `exFAT`) can't tell two
+/// folders on one drive apart, so a volume-only match proves nothing.
+///
+/// # Errors
+/// Why the folder is not proven, as words that follow "the View at ...".
+fn installed_root(root: &Path, installed: Option<&FileIdentity>) -> Result<(), &'static str> {
+    let Some(installed) = installed else { return Err("has no record of what Apply installed") };
+    let Ok(meta) = fs::symlink_metadata(root) else { return Err("can't be read") };
     if fs_pathsafe::is_link_or_junction_metadata(&meta) || !meta.is_dir() {
-        return Some(("a link", root.to_path_buf()));
+        return Err("is not the folder Apply installed");
     }
-    let proven = installed
-        .zip(observe_folder_identity(root).ok())
-        .is_some_and(|(installed, now)| same_identity(&now, installed));
-    if !proven {
-        return Some(("a folder Apply did not install", root.to_path_buf()));
+    if !installed.volume.file_ids_stable || installed.file_id.is_none() {
+        return Err("is on a drive whose folders can't be told apart (such as FAT or exFAT)");
     }
+    let Ok(now) = observe_folder_identity(root) else { return Err("can't be read") };
+    if !same_identity(&now, installed) {
+        return Err("is not the folder Apply installed");
+    }
+    Ok(())
+}
+
+/// What a write-prone application must not be handed inside a proven View.
+enum Found {
+    /// A second path to data elsewhere: removing it makes the View safe.
+    Alias(&'static str, PathBuf),
+    /// Something that can't be shown to be safe: it may be fine, so nothing
+    /// is said about removing it.
+    Unproven(&'static str, PathBuf),
+}
+
+/// The first thing inside the View a write could reach an original through,
+/// found without following any link: a link or junction, or a file that
+/// shares its data with another name (a hard link). A folder or entry that
+/// can't be read, or a file whose link count can't be read, is unproven:
+/// nothing there is shown safe. Ordinary files and independent copies pass.
+/// The root itself is [`installed_root`]'s.
+fn first_alias(root: &Path) -> Option<Found> {
     let mut pending = vec![root.to_path_buf()];
     while let Some(folder) = pending.pop() {
         let Ok(children) = fs::read_dir(&folder) else {
-            return Some(("an unreadable folder", folder));
+            return Some(Found::Unproven("a folder that can't be read", folder));
         };
         for child in children {
-            let Ok(child) = child else { return Some(("an unreadable folder", folder)) };
+            let Ok(child) = child else {
+                return Some(Found::Unproven("a folder that can't be read", folder));
+            };
             let path = child.path();
             let Ok(meta) = fs::symlink_metadata(&path) else {
-                return Some(("an unreadable entry", path));
+                return Some(Found::Unproven("an entry that can't be read", path));
             };
             if fs_pathsafe::is_link_or_junction_metadata(&meta) {
-                return Some(("a link", path));
+                return Some(Found::Alias("a link", path));
             }
             if meta.is_dir() {
                 pending.push(path);
-            } else if shares_data(&meta) {
-                return Some(("a hard link", path));
+            } else if meta.is_file() {
+                match link_count(&path, &meta) {
+                    Ok(1) => {}
+                    Ok(_) => return Some(Found::Alias("a hard link", path)),
+                    Err(_) => {
+                        return Some(Found::Unproven("a file whose link count can't be read", path))
+                    }
+                }
             }
         }
     }
     None
 }
 
+/// How many names the file at `path` has.
+// Only the Windows probe can fail; the shared signature keeps the caller uniform.
 #[cfg(unix)]
-fn shares_data(meta: &fs::Metadata) -> bool {
+#[allow(clippy::unnecessary_wraps)]
+fn link_count(_path: &Path, meta: &fs::Metadata) -> std::io::Result<u64> {
     use std::os::unix::fs::MetadataExt as _;
-    meta.is_file() && meta.nlink() > 1
+    Ok(meta.nlink())
 }
 
-#[cfg(not(unix))]
-fn shares_data(_: &fs::Metadata) -> bool {
-    false
+/// How many names the file at `path` has, read from a handle on the file
+/// itself: `std` exposes no stable count on Windows.
+#[cfg(windows)]
+fn link_count(path: &Path, _meta: &fs::Metadata) -> std::io::Result<u64> {
+    crate::inventory::link_count(path)
+}
+
+/// No platform probe: the count is unknown, so the file is never handed to a
+/// write-prone application.
+#[cfg(not(any(unix, windows)))]
+fn link_count(_path: &Path, _meta: &fs::Metadata) -> std::io::Result<u64> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
 
 /// `{view}` is one argument of text: a path that isn't valid text would be
@@ -630,8 +701,9 @@ fn known() -> [Known; 3] {
 /// Installed applications (PREP-FR-01), one per name: the standard places of
 /// this operating system, then where the system registered the install: the
 /// `PATH`, the Windows `App Paths` registry, a macOS application bundle.
-// shortcut: the Windows and macOS lookups run `reg` and `mdfind` and are
-// untested off those systems; upgrade when a user reports a miss.
+// shortcut: the Windows lookup reads the registry and the macOS one runs
+// `mdfind`; each is tested only on its own system. Upgrade when a user
+// reports a miss.
 #[must_use]
 pub fn detect_applications() -> Vec<DetectedApplication> {
     detect_in(&known(), &|app| registered(app))
@@ -690,10 +762,31 @@ fn system_registered(app: &Known) -> Vec<PathBuf> {
             // A wide-character read: names outside the code page survive.
             let value: std::ffi::OsString =
                 RegKey::predef(hive).open_subkey(&key).ok()?.get_value("").ok()?;
-            let text = value.to_string_lossy().trim().trim_matches('"').to_owned();
-            (!text.is_empty()).then(|| PathBuf::from(text))
+            let path = unquoted(&value);
+            (!path.is_empty()).then(|| PathBuf::from(path))
         })
         .collect()
+}
+
+/// A registered path without surrounding white space and quotes, stripped
+/// on the native UTF-16 units: a name that isn't valid Unicode keeps every
+/// unit instead of being altered by a lossy conversion.
+#[cfg(windows)]
+fn unquoted(value: &std::ffi::OsStr) -> std::ffi::OsString {
+    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+    const QUOTE: u16 = b'"' as u16;
+    let space = |unit: &u16| char::from_u32(u32::from(*unit)).is_some_and(char::is_whitespace);
+    let units: Vec<u16> = value.encode_wide().collect();
+    let start = units.iter().position(|unit| !space(unit)).unwrap_or(units.len());
+    let end = units.iter().rposition(|unit| !space(unit)).map_or(start, |last| last + 1);
+    let mut text = &units[start..end];
+    while let [QUOTE, rest @ ..] = text {
+        text = rest;
+    }
+    while let [rest @ .., QUOTE] = text {
+        text = rest;
+    }
+    std::ffi::OsString::from_wide(text)
 }
 
 #[cfg(target_os = "macos")]
@@ -838,21 +931,47 @@ mod tests {
     }
 
     /// A registered path with characters outside the system code page is read
-    /// whole (Windows `App Paths`, read as wide characters).
+    /// whole (Windows `App Paths`, read as wide characters). The key is new to
+    /// this run and only a key this run created is deleted.
     #[cfg(windows)]
     #[test]
     fn a_non_ascii_registered_path_is_read_from_the_registry() {
-        use winreg::enums::{HKEY_CURRENT_USER, KEY_WRITE};
+        use winreg::enums::{RegDisposition, HKEY_CURRENT_USER, KEY_WRITE};
         use winreg::RegKey;
-        let name = "Üñï-platevault-test.exe";
+        let stamp =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let name = format!("Üñï-platevault-test-{}-{stamp}.exe", std::process::id());
         let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}");
-        let (created, _) =
+        let (created, disposition) =
             RegKey::predef(HKEY_CURRENT_USER).create_subkey_with_flags(&key, KEY_WRITE).unwrap();
+        assert!(
+            matches!(disposition, RegDisposition::REG_CREATED_NEW_KEY),
+            "{key} already existed; it is left alone"
+        );
         let path = r"C:\Programme\Ästro\App.exe";
-        created.set_value("", &path).unwrap();
-        let app = Known { registry: name, ..app("X", "x", &[]) };
+        created.set_value("", &format!("  \"{path}\" ")).unwrap();
+        let app = Known { registry: Box::leak(name.into_boxed_str()), ..app("X", "x", &[]) };
         let found = system_registered(&app);
         RegKey::predef(HKEY_CURRENT_USER).delete_subkey(&key).unwrap();
         assert_eq!(found, vec![PathBuf::from(path)]);
+    }
+
+    /// Quotes and white space are stripped on UTF-16 units: an unpaired
+    /// surrogate in the name survives.
+    #[cfg(windows)]
+    #[test]
+    fn a_registered_path_keeps_units_that_are_not_unicode() {
+        use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+        let mut units: Vec<u16> = " \"C:\\a".encode_utf16().collect();
+        units.push(0xD800);
+        units.extend("b.exe\" ".encode_utf16());
+        let value = std::ffi::OsString::from_wide(&units);
+
+        let stripped: Vec<u16> = unquoted(&value).encode_wide().collect();
+
+        let mut expected: Vec<u16> = "C:\\a".encode_utf16().collect();
+        expected.push(0xD800);
+        expected.extend("b.exe".encode_utf16());
+        assert_eq!(stripped, expected);
     }
 }
