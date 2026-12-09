@@ -7720,5 +7720,13 @@
   "walk_stop_projects": "Projects hold the sessions, goals and Views of each image you build.",
   "walk_stop_sessions": "Sessions lists every night's frames by filter, exposure and rig.",
   "walk_stop_settings": "Settings holds locations, equipment, sites, naming and appearance.",
-  "walk_stop_targets": "Targets lists what you shoot and what is good tonight from your site."
+  "walk_stop_targets": "Targets lists what you shoot and what is good tonight from your site.",
+  "wrapup_destination_default": "{name} · Default",
+  "wrapup_keeps_copy": "Keeps {name}",
+  "wrapup_destination_refused": "{name} can't take the archive: {reason}",
+  "wrapup_destination_not_online": "it isn't connected",
+  "wrapup_choose_sessions": "Choose the sessions to archive",
+  "wrapup_link_updates": "View references to repoint",
+  "wrapup_link_current": "Current target",
+  "wrapup_link_proposed": "Proposed target"
 }

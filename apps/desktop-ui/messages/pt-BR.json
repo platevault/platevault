@@ -8260,5 +8260,13 @@
   "walk_stop_projects": "Projetos reúnem as sessões, metas e Views de cada imagem que você monta.",
   "walk_stop_sessions": "Sessões lista os frames de cada noite por filtro, exposição e setup.",
   "walk_stop_settings": "Configurações reúne locais, equipamentos, locais de observação, nomes e aparência.",
-  "walk_stop_targets": "Alvos lista o que você fotografa e o que está bom esta noite no seu local."
+  "walk_stop_targets": "Alvos lista o que você fotografa e o que está bom esta noite no seu local.",
+  "wrapup_destination_default": "{name} · Padrão",
+  "wrapup_keeps_copy": "Mantém {name}",
+  "wrapup_destination_refused": "{name} não pode receber o arquivamento: {reason}",
+  "wrapup_destination_not_online": "não está conectado",
+  "wrapup_choose_sessions": "Escolha as sessões a arquivar",
+  "wrapup_link_updates": "Referências da View a reapontar",
+  "wrapup_link_current": "Alvo atual",
+  "wrapup_link_proposed": "Alvo proposto"
 }
