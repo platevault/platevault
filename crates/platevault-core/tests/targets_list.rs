@@ -684,6 +684,7 @@ async fn img_time_zero_names_altitude_moon_or_darkness() {
     let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
     let southern = mine(&library, "Southern", Some((84.0, -69.0))).await.candidate.id;
     store_criteria(&library, criteria(MoonCriterion::None)).await;
+    let avoidance = library.workflow_settings().await.unwrap().settings.moon_avoidance;
 
     // A moonless autumn night: Andromeda is up, the southern Target never clears 30°.
     let night = date!(2026 - 10 - 10);
@@ -737,8 +738,23 @@ async fn img_time_zero_names_altitude_moon_or_darkness() {
         assert_eq!(page.basis.as_ref().unwrap().criteria, criteria, "the stored criteria");
         for id in [andromeda, southern] {
             let windows = plan_area(&library, id, site, night, criteria).await;
-            let total: u32 = windows.windows().map(|window| window.duration_minutes).sum();
             let listed = row(&page, id);
+            // Img time is the best band's Plan area total under its own curve
+            // (PLAN-FR-02), not under the stored Moon criterion.
+            let age = planning::NightContext::new(
+                &library.catalog().site(site).await.unwrap(),
+                night,
+                &criteria,
+            )
+            .unwrap()
+            .moon_age_days();
+            let mut total = 0;
+            for band in [Band::L, Band::R, Band::G, Band::B, Band::Ha, Band::Sii, Band::Oiii] {
+                let moon = planning::curve_criterion(avoidance.curve(band), age);
+                let curved =
+                    plan_area(&library, id, site, night, PlanCriteria { moon, ..criteria }).await;
+                total = total.max(curved.windows().map(|window| window.duration_minutes).sum());
+            }
             assert_eq!(listed.img_time_minutes, Some(total), "{night} {criteria:?}");
             let max = listed.max_altitude_deg.unwrap();
             assert!(windows.windows().all(|window| window.peak_altitude_deg <= max + 1e-9));
@@ -1160,4 +1176,39 @@ async fn builtin_presets_follow_their_definitions() {
     let page = library.target_rows(&request).await.unwrap();
     assert!(!page.needs_catalogue_or_preset);
     assert!(page.total > 0);
+}
+
+/// PLAN-FR-02, PLAN-TGT-AC-18: Img time takes the same per-band curves as the
+/// Filters strip, so with an edited curve the two agree: it is the best strip
+/// band's clear time, whatever Moon criterion Home's criteria store.
+#[tokio::test]
+async fn img_time_agrees_with_the_band_strip_under_edited_curves() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
+    let pleiades = mine(&library, "Pleiades", Some((56.75, 24.116_667))).await.candidate.id;
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
+    let mut settings = library.workflow_settings().await.unwrap().settings;
+    for band in [Band::L, Band::R, Band::G, Band::B, Band::Ha, Band::Sii, Band::Oiii] {
+        settings
+            .moon_avoidance
+            .set(band, MoonAvoidanceCurve { distance_deg: 120.0, width_days: 7.0 });
+    }
+    library.save_workflow_settings(0, &settings).await.unwrap();
+    let mut differs = false;
+    for night in [date!(2026 - 10 - 10), date!(2026 - 10 - 18), date!(2026 - 10 - 25)] {
+        let page = library.target_rows(&query(TargetsShow::MyTargets, Some(backyard), night)).await;
+        let page = page.unwrap();
+        for id in [andromeda, pleiades] {
+            let listed = row(&page, id);
+            let best = listed.bands.iter().map(|state| state.clear_minutes).max().unwrap();
+            assert_eq!(listed.img_time_minutes, Some(best), "{night} {id}");
+            let free =
+                plan_area(&library, id, backyard, night, criteria(MoonCriterion::None)).await;
+            let free: u32 = free.windows().map(|window| window.duration_minutes).sum();
+            differs |= best < free;
+        }
+    }
+    assert!(differs, "the sweep must exercise a Moon-limited night");
 }

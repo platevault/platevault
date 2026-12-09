@@ -25,11 +25,11 @@ use crate::planning::{self, NightContext, TargetNight};
 use crate::targets::TargetQuery;
 use crate::{
     AngularSize, Band, BandState, BuiltinPreset, BuiltinPresetInfo, Catalogue, DarknessWindow,
-    FieldOfView, Fit, FitUnknownReason, HomeCriteria, LibraryError, MoonAvoidanceCurve,
-    MoonCriterion, MyTargetMarks, NightMoon, ObservingSite, ObservingWindow, PlanCriteria,
-    PlanningUnknownReason, PresetFilters, PresetRef, Recommendation, Revision, RigFit,
-    RigSelection, SavedPreset, SimbadSearch, TargetActivity, TargetDetail, TargetRecord, TargetRow,
-    TargetsBasis, TargetsColumn, TargetsPage, TargetsPresets, TargetsQuery, TargetsRig,
+    FieldOfView, Fit, FitUnknownReason, HomeCriteria, ImgTimeZeroReason, LibraryError,
+    MoonAvoidanceCurve, MoonCriterion, MyTargetMarks, NightMoon, ObservingSite, ObservingWindow,
+    PlanCriteria, PlanningUnknownReason, PresetFilters, PresetRef, Recommendation, Revision,
+    RigFit, RigSelection, SavedPreset, SimbadSearch, TargetActivity, TargetDetail, TargetRecord,
+    TargetRow, TargetsBasis, TargetsColumn, TargetsPage, TargetsPresets, TargetsQuery, TargetsRig,
     TargetsSearchAction, TargetsSearchResult, TargetsSearchResults, TargetsSearchSource,
     TargetsShow, TargetsSort, WindowUnavailableReason, FIT_MIN_COVERAGE,
 };
@@ -599,6 +599,14 @@ fn graded_night(
         }
     };
     let bands = graded_bands(context, record, site, curves)?;
+    let mut night = night;
+    // PLAN-FR-02: Img time takes the strip's curves, not the stored Moon
+    // criterion, so it is the best band's clear time and agrees with the strip.
+    if let Some(best) = bands.iter().map(|state| state.clear_minutes).max() {
+        night.img_time_minutes = best;
+        night.img_time_zero_reason =
+            (best == 0).then_some(night.img_time_zero_reason.unwrap_or(ImgTimeZeroReason::Moon));
+    }
     Ok(Ok(GradedNight { night, bands }))
 }
 
