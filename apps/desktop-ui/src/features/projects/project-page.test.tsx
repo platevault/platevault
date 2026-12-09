@@ -92,6 +92,7 @@ function host(answers: Record<string, Answer> = {}) {
       case "library_issues":
         return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
       case "library_list_locations":
+      case "archive_destinations":
       case "library_list_operations":
       case "prepare_profiles":
       case "project_previous_items":
@@ -363,6 +364,38 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
     expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: null })
   })
 
+  it("preselects the Default archive destination and reviews it", async () => {
+    const dest = (id: string, name: string, isDefault: boolean) => ({ location: { id, name, lifecycle: "active", availability: "available" }, isDefault })
+    const { sent } = host({
+      project_wrap_up_status: () => status({ records: [recorded("clean_up"), recorded("trash")], current: "archive" }),
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", false), dest("loc-b", "Archive/Long-term", true)],
+      project_wrap_up_archive_review: () => ({ projectId: P, destination: "loc-b", sessions: [], links: [], digest: "d" }),
+    })
+    renderAt(`/projects/${P}?stage=wrap-up&step=archive`)
+    await waitFor(() => expect(sent("project_wrap_up_archive_review")).toHaveLength(1))
+    expect(sent("project_wrap_up_archive_review")[0]!.args.destination).toBe("loc-b")
+    expect(await screen.findByText(m.wrapup_destination_default({ name: "Archive/Long-term" }))).toBeInTheDocument()
+  })
+
+  it("names the kept copy of a duplicate in the Trash confirmation", async () => {
+    const user = userEvent.setup()
+    host({
+      project_wrap_up_status: () => status({ records: [recorded("clean_up")], current: "trash" }),
+      project_trash_review: () => ({
+        projectId: P,
+        desiredRevision: 4,
+        digest: "d",
+        groups: [{ group: "duplicate_copies", items: [{ id: "a", files: [path("/B/x.fit")], sizeBytes: 5, kept: path("/A/x.fit") }], sizeBytes: 5, refused: [], preselected: true }],
+        protectedMasters: [],
+      }),
+    })
+    renderAt(`/projects/${P}?stage=wrap-up&step=trash`)
+    await screen.findByText(m.wrapup_offer_duplicates_label())
+    await user.click(screen.getByRole("button", { name: new RegExp(m.common_move_to_trash()) }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(await within(dialog).findByText(m.wrapup_keeps_copy({ name: "/A/x.fit" }))).toBeInTheDocument()
+  })
+
   it("polls durable archive status every two seconds until it stops", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
@@ -534,5 +567,115 @@ describe("Edit…", { timeout: TEST_MS }, () => {
     await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
     await waitFor(() => expect(screen.queryByRole("dialog", { name: m.project_edit() })).toBeNull())
     expect(sent("project_update")).toHaveLength(1)
+  })
+})
+
+describe("Subjects and rigs…", { timeout: TEST_MS }, () => {
+  const rig = (id: string, name: string) => ({ id, name, camera: null, telescope: null, focalLengthMm: null, pixelSizeUm: null, sensorWidthPx: null, sensorHeightPx: null, colorKind: null, decisionRevision: 1, state: "confirmed", provenance: { source: "user" } })
+  const RIGS = [rig("rig-redcat", "RedCat"), rig("rig-esprit", "Esprit")]
+  const subject = (id: string, targetId: string, designation: string) => ({ id, targetId, designation, name: null })
+  const record: Project = {
+    id: P,
+    name: "Cygnus HOO",
+    notes: null,
+    lifecycle: "open",
+    closedAt: null,
+    revision: 4,
+    createdAt: "2026-10-01T00:00:00Z",
+    updatedAt: "2026-10-01T00:00:00Z",
+    subjects: [subject("s1", "t-ngc7000", "NGC 7000"), subject("s2", "t-ic1396", "IC 1396")],
+    rigIds: ["rig-redcat", "rig-esprit"],
+    goals: [],
+  }
+  const answers = (over: Record<string, Answer> = {}) => ({
+    project_get: () => record,
+    library_list_equipment: () => RIGS,
+    project_set_subjects: () => ({ ...record, revision: 5, subjects: [record.subjects[0]!] }),
+    project_set_rigs: () => ({ ...record, revision: 6, rigIds: ["rig-esprit"] }),
+    ...over,
+  })
+
+  async function openSubjects(user: ReturnType<typeof userEvent.setup>) {
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    await screen.findByRole("heading", { name: m.project_subjects_rigs_title() })
+    // The section's Edit… is the page's only Edit… button: the header's Edit… is in the Project ▾ menu.
+    const edit = screen.getByRole("button", { name: `${m.project_edit()}…` })
+    await waitFor(() => expect(edit).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(edit)
+    return screen.findByRole("dialog", { name: m.project_subjects_rigs_title() })
+  }
+
+  it("replaces the subjects, then the rigs at the revision the first write returned", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(answers())
+    const dialog = await openSubjects(user)
+    const more = within(dialog).getByRole("button", { name: m.actions_for({ name: "IC 1396" }) })
+    act(() => more.focus())
+    await user.keyboard("{Enter}")
+    await user.click(await screen.findByRole("menuitem", { name: m.project_remove_named({ name: "IC 1396" }) }))
+    await waitFor(() => expect(within(dialog).queryByRole("rowheader", { name: "IC 1396" })).toBeNull())
+    await user.click(within(dialog).getByRole("checkbox", { name: "RedCat" }))
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(sent("project_set_rigs")).toHaveLength(1))
+    expect(sent("project_set_subjects")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, subjects: [{ targetId: "t-ngc7000", name: null }] })
+    expect(sent("project_set_rigs")[0]!.args).toEqual({ projectId: P, expectedRevision: 5, rigIds: ["rig-esprit"] })
+    // Editing the criteria never adds or removes a session.
+    expect(sent("project_add_sessions")).toEqual([])
+    expect(sent("project_remove_sessions")).toEqual([])
+  })
+
+  it("sends only the list that changed", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(answers())
+    const dialog = await openSubjects(user)
+    await user.click(within(dialog).getByRole("checkbox", { name: "Esprit" }))
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(sent("project_set_rigs")).toHaveLength(1))
+    expect(sent("project_set_rigs")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, rigIds: ["rig-redcat"] })
+    expect(sent("project_set_subjects")).toEqual([])
+  })
+
+  it("keeps Save unavailable without a rig", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(answers())
+    const dialog = await openSubjects(user)
+    await user.click(within(dialog).getByRole("checkbox", { name: "RedCat" }))
+    await user.click(within(dialog).getByRole("checkbox", { name: "Esprit" }))
+    const save = within(dialog).getByRole("button", { name: m.settings_save() })
+    expect(save).toHaveAttribute("aria-disabled", "true")
+    expect(save).toHaveAccessibleDescription(expect.stringContaining(m.project_rig_required()))
+    await user.click(save)
+    expect(sent("project_set_rigs")).toEqual([])
+  })
+})
+
+describe("Planner", { timeout: TEST_MS }, () => {
+  it("opens Targets scoped to the Project and its rigs", async () => {
+    const user = userEvent.setup()
+    host()
+    const { history } = renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    await user.click(screen.getByRole("button", { name: m.project_planner() }))
+    await waitFor(() => expect(history.location.pathname).toBe("/targets"))
+    expect(new URLSearchParams(history.location.search).get("project")).toBe(P)
+    expect(new URLSearchParams(history.location.search).get("rig")).toBe("project")
+  })
+
+  it("is not offered on a closed Project", async () => {
+    host({ project_list: () => [summary("closed")], project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, lifecycle: "closed" } }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    expect(screen.queryByRole("button", { name: m.project_planner() })).toBeNull()
+  })
+})
+
+describe("New Project… with a Target", { timeout: TEST_MS }, () => {
+  it("opens with the Target page's Target as its subject and leaves the URL", async () => {
+    host({ goal_template_list: () => [], library_list_equipment: () => [] })
+    const { history } = renderAt("/projects?new=open&target=t-ngc7000&targetName=NGC%207000")
+    const dialog = await screen.findByRole("dialog", { name: m.newproject_title() })
+    expect(within(dialog).getByRole("rowheader", { name: "NGC 7000" })).toBeInTheDocument()
+    await waitFor(() => expect(history.location.search).toBe(""))
   })
 })

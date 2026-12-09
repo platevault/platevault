@@ -1,22 +1,24 @@
 import "@/test/jsdom-render"
-import { QueryClientProvider } from "@tanstack/react-query"
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
-import type { Quality } from "@/api/ipc"
-import { createQueryClient } from "@/api/query"
+import type { MeasurementRun, Quality } from "@/api/ipc"
+import { createQueryClient, libraryQuery } from "@/api/query"
 import { setLocale, setSingleKeyShortcuts } from "@/app/preferences"
 import { ZOOM_LABEL } from "@/components/domain/plate"
 import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
 import { commandsSent, type ReviewHost, reviewHost, SESSION_ID } from "./__fixtures__/review-host"
+import { sessionReviewQuery } from "./queries"
 import { type ReviewCommands, useReviewCommands } from "./commands"
 import { reloadReviewPrefs, ROWS_DEFAULT_PX, setReviewPrefs } from "./prefs"
 import { SessionReview } from "./review-workspace"
 
 // Toasts render in the app's toaster, which a component test does not mount: read what was shown instead.
 const toasts = vi.hoisted(() => vi.fn())
-vi.mock("@/components/app/feedback", async (actual) => ({ ...(await actual<typeof import("@/components/app/feedback")>()), toast: toasts }))
+const announcements = vi.hoisted(() => vi.fn())
+vi.mock("@/components/app/feedback", async (actual) => ({ ...(await actual<typeof import("@/components/app/feedback")>()), toast: toasts, announce: announcements }))
 
 // The plots fit their tick labels by measuring them; jsdom lays out no SVG text.
 ;(SVGElement.prototype as unknown as { getComputedTextLength: () => number }).getComputedTextLength ??= () => 24
@@ -47,6 +49,7 @@ function installReviewHost(options?: Parameters<typeof reviewHost>[0]): ReviewHo
 }
 beforeEach(() => {
   toasts.mockClear()
+  announcements.mockClear()
   localStorage.clear()
   reloadReviewPrefs()
   setSingleKeyShortcuts(true)
@@ -65,16 +68,35 @@ function PaletteProbe() {
   return null
 }
 
-async function renderReview({ count = 6, marked = 0, onFinished = vi.fn(), readOnly = null }: { count?: number; marked?: number; onFinished?: () => void; readOnly?: { reason: string } | null } = {}) {
+async function renderReview({
+  count = 6,
+  marked = 0,
+  onFinished = vi.fn(),
+  readOnly = null,
+  prepare,
+}: { count?: number; marked?: number; onFinished?: () => void; readOnly?: { reason: string } | null; prepare?: (host: ReviewHost) => void } = {}) {
   host = installReviewHost({ count, marked })
-  render(
-    <QueryClientProvider client={createQueryClient()}>
+  prepare?.(host)
+  const view = mountReview({ onFinished, readOnly })
+  await waitFor(() => expect(caption()).toContain(`${nameOf(1)} · ${m.review_frame_position({ index: 1, total: count })}`))
+  return { onFinished, view }
+}
+
+/**
+ * Opens Review on the installed host. Each mount gets a fresh query cache unless `client` is given; pass one client
+ * to every mount to keep the cache across visits, as the app's single client does (`src/main.tsx`).
+ */
+function mountReview({
+  onFinished = vi.fn(),
+  readOnly = null,
+  client = createQueryClient(),
+}: { onFinished?: () => void; readOnly?: { reason: string } | null; client?: QueryClient } = {}) {
+  return render(
+    <QueryClientProvider client={client}>
       <SessionReview sessionId={SESSION_ID} onFinished={onFinished} readOnly={readOnly} />
       <PaletteProbe />
     </QueryClientProvider>,
   )
-  await waitFor(() => expect(caption()).toContain(`${nameOf(1)} · ${m.review_frame_position({ index: 1, total: count })}`))
-  return { onFinished }
 }
 
 /** A keydown where the focus is, as the user types it. */
@@ -451,8 +473,8 @@ describe("Finish review (409cm.6)", () => {
     press("Enter", { mod: true })
     await waitFor(() => expect(onFinished).toHaveBeenCalledTimes(1))
     expect(commandsSent(host, "pix_finish_review").map((c) => c.args)).toEqual([{ sessionId: SESSION_ID, expectedGroupingRevision: 4 }])
-    // Nothing of another step: no Target or Rig confirmation, no other write.
-    expect(new Set(host.calls.map((c) => c.command))).toEqual(new Set(["pix_session_review_list", "pix_open_frame", "pix_preview_tile", "pix_finish_review"]))
+    // Nothing of another step: no Target or Rig confirmation, no other write (the run list is read to find a live measurement).
+    expect(new Set(host.calls.map((c) => c.command))).toEqual(new Set(["pix_session_review_list", "pix_list_measurement_runs", "pix_open_frame", "pix_preview_tile", "pix_finish_review"]))
   })
 
   it("does not hand over when the grouping changed since the list was read", async () => {
@@ -648,5 +670,205 @@ describe("Review thumbnails", () => {
     await waitFor(() => expect(listed()).toEqual([nameOf(1), nameOf(2)]))
     expect(document.querySelectorAll("[data-frame-item] img")).toHaveLength(2)
     expect(commandsSent(host, "pix_thumbnails")).toHaveLength(reads)
+  })
+})
+
+describe("Review measurement (PIX-FR-01, J22 S1-S4)", () => {
+  const measureButton = () => screen.getByRole("button", { name: m.measure_frames_action() })
+  const cell = (n: number) => screen.getByRole("row", { name: new RegExp(nameOf(n)) }).textContent ?? ""
+
+  it("opens idle: no run starts, the unmeasured frame reads Not measured and the status line counts it", async () => {
+    await renderReview()
+    expect(statusLine()).toContain(m.measure_frames_not_measured({ count: 1 }))
+    expect(cell(6)).toContain(m.status_not_measured())
+    expect(cell(1)).toContain(m.status_measured())
+    expect(commandsSent(host, "pix_start_measurement")).toEqual([])
+  })
+
+  it("measures the unmeasured frames on Measure frames, shows progress with Cancel, then the new values", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    await user.click(measureButton())
+    await waitFor(() => expect(commandsSent(host, "pix_start_measurement").map((c) => c.args)).toEqual([{ assets: ["asset-6"], priority: [] }]))
+    // The current frame (1) already has a value, so the request names no frame first, and neither does the announcement.
+    await waitFor(() => expect(announcements).toHaveBeenCalledWith(m.measure_started_count({ count: 1 })))
+    expect(announcements).not.toHaveBeenCalledWith(m.measure_started({ count: 1 }))
+    expect(statusLine()).toContain(m.measure_progress_text({ word: m.measure_measuring(), done: "0", total: "1" }))
+    expect(screen.getByRole("button", { name: m.verb_cancel() })).toBeInTheDocument()
+    host.finishRun()
+    await waitFor(() => expect(statusLine()).toContain(m.measure_all_have_value()), { timeout: 3000 })
+    await waitFor(() => expect(cell(6)).toContain(m.review_value_px({ value: "3.00" })))
+    expect(measureButton()).toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("puts the current frame first when it needs a value", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("row", { name: new RegExp(nameOf(6)) }))
+    await expectCurrent(6)
+    await user.click(measureButton())
+    await waitFor(() => expect(commandsSent(host, "pix_start_measurement").map((c) => c.args)).toEqual([{ assets: ["asset-6"], priority: ["asset-6"] }]))
+    await waitFor(() => expect(announcements).toHaveBeenCalledWith(m.measure_started({ count: 1 })))
+  })
+
+  it("finds a run still going when Review opens again, with its progress and Cancel, and starts no other", async () => {
+    const { view } = await renderReview()
+    const user = userEvent.setup()
+    await user.click(measureButton())
+    await screen.findByRole("button", { name: m.verb_cancel() })
+    view.unmount()
+    mountReview()
+    await screen.findByRole("button", { name: m.verb_cancel() })
+    await waitFor(() => expect(statusLine()).toContain(m.measure_progress_text({ word: m.measure_measuring(), done: "0", total: "1" })))
+    expect(statusLine()).not.toContain(m.measure_all_have_value())
+    await user.click(screen.getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(commandsSent(host, "pix_cancel_measurement").map((c) => c.args)).toEqual([{ operationId: "run-1" }]))
+    expect(commandsSent(host, "pix_start_measurement")).toHaveLength(1)
+    // The refresh after Cancel leaves no Pending rows; the recovered run and its result stay for this visit.
+    await waitFor(() => expect(measureButton()).not.toHaveAttribute("aria-disabled", "true"))
+    expect(statusLine()).toContain(m.measure_canceled_summary({ count: 1 }))
+  })
+
+  // Another session's run, holding none of these frames.
+  const otherRun: MeasurementRun = {
+    operationId: "run-other",
+    revision: 3,
+    state: "running",
+    method: { name: "psf", version: 1 },
+    counters: { requested: 40, alreadyCached: 0, measured: 10, failed: 0, unavailable: 0, remaining: 30 },
+    issues: [],
+    startedAt: "2026-10-13T08:00:00Z",
+    finishedAt: null,
+  }
+
+  it("recovers this session's run still going when Review opens again on the same query cache", async () => {
+    host = installReviewHost({ count: 6 })
+    const client = createQueryClient()
+    const first = mountReview({ client })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: m.measure_frames_action() }))
+    await screen.findByRole("button", { name: m.verb_cancel() })
+    first.unmount()
+    mountReview({ client })
+    await user.click(await screen.findByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(commandsSent(host, "pix_cancel_measurement").map((c) => c.args)).toEqual([{ operationId: "run-1" }]))
+    await waitFor(() => expect(measureButton()).not.toHaveAttribute("aria-disabled", "true"))
+    expect(statusLine()).toContain(m.measure_canceled_summary({ count: 1 }))
+  })
+
+  it("offers no Cancel for another session's run when this session's own run ended while Review was away", async () => {
+    host = installReviewHost({ count: 6 })
+    const client = createQueryClient()
+    const first = mountReview({ client })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: m.measure_frames_action() }))
+    await screen.findByRole("button", { name: m.verb_cancel() })
+    // The cache keeps this visit's list, frame 6 Pending.
+    await waitFor(() => expect(client.getQueryData(sessionReviewQuery(SESSION_ID).queryKey)?.frames[5]?.state.state).toBe("pending"))
+    first.unmount()
+    // This session's run completes; another session's run starts, holding none of these frames.
+    host.finishRun()
+    host.run = { ...otherRun }
+    // Review opens on the other session meanwhile, which reads the running run into the shared cache.
+    await client.fetchQuery(libraryQuery("pixListMeasurementRuns", 0, 1))
+    const listsBefore = commandsSent(host, "pix_session_review_list").length
+    mountReview({ client })
+    await waitFor(() => expect(commandsSent(host, "pix_session_review_list").length).toBeGreaterThan(listsBefore))
+    await waitFor(() => expect(cell(6)).toContain(m.review_value_px({ value: "3.00" })))
+    await waitFor(() => expect(statusLine()).toContain(m.measure_all_have_value()))
+    expect(screen.queryByRole("button", { name: m.verb_cancel() })).toBeNull()
+    expect(commandsSent(host, "pix_measurement_status").filter((c) => c.args.operationId === "run-other")).toEqual([])
+    expect(commandsSent(host, "pix_cancel_measurement")).toEqual([])
+  })
+
+
+  it("keeps Measure frames and no Cancel while another session's run holds none of these frames", async () => {
+    await renderReview({ prepare: (h) => (h.run = { ...otherRun }) })
+    await waitFor(() => expect(commandsSent(host, "pix_list_measurement_runs").length).toBeGreaterThan(0))
+    await waitFor(() => expect(measureButton()).not.toHaveAttribute("aria-disabled", "true"))
+    expect(screen.queryByRole("button", { name: m.verb_cancel() })).toBeNull()
+    expect(statusLine()).toContain(m.measure_frames_not_measured({ count: 1 }))
+    expect(commandsSent(host, "pix_measurement_status")).toEqual([])
+  })
+
+  it("joins another session's run from Measure frames, then shows its progress and cancels it", async () => {
+    await renderReview({ prepare: (h) => (h.run = { ...otherRun }) })
+    const user = userEvent.setup()
+    await user.click(measureButton())
+    await screen.findByRole("button", { name: m.verb_cancel() })
+    await waitFor(() => expect(statusLine()).toContain(m.measure_progress_text({ word: m.measure_measuring(), done: "10", total: "41" })))
+    await user.click(screen.getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(commandsSent(host, "pix_cancel_measurement").map((c) => c.args)).toEqual([{ operationId: "run-other" }]))
+  })
+
+  it("sends only the frames the host will measure, and says a failed frame is not measured again", async () => {
+    const fail = (n: number) => (h: ReviewHost) => {
+      const f = h.frames[n - 1]!
+      h.frames[n - 1] = { ...f, state: { ...f.state, state: "failed", reason: "unsupported_format", measurementId: `measurement-${f.asset.id}`, values: [] } }
+    }
+    await renderReview({ prepare: fail(5) })
+    const user = userEvent.setup()
+    await user.click(measureButton())
+    await waitFor(() => expect(commandsSent(host, "pix_start_measurement").map((c) => c.args)).toEqual([{ assets: ["asset-6"], priority: [] }]))
+  })
+
+  it("offers no Measure frames when only failed frames lack a value, and says why", async () => {
+    await renderReview({
+      prepare: (h) => {
+        const f = h.frames[5]!
+        h.frames[5] = { ...f, state: { ...f.state, state: "failed", reason: "unsupported_format", measurementId: "measurement-asset-6" } }
+      },
+    })
+    expect(statusLine()).toContain(m.measure_frames_unreadable({ count: 1 }))
+    expect(measureButton()).toHaveAttribute("aria-disabled", "true")
+    expect(measureButton()).toHaveAccessibleDescription(new RegExp(m.measure_failed_not_retried()))
+    await userEvent.setup().click(measureButton())
+    expect(commandsSent(host, "pix_start_measurement")).toEqual([])
+  })
+
+  it("keeps Measure frames busy until its start answers, whatever a mark does meanwhile", async () => {
+    let resolve = () => {}
+    const promise = new Promise<void>((r) => (resolve = r))
+    await renderReview({ prepare: (h) => (h.startHold = promise) })
+    const user = userEvent.setup()
+    await user.click(measureButton())
+    await waitFor(() => expect(commandsSent(host, "pix_start_measurement")).toHaveLength(1))
+    press("p")
+    await waitFor(() => expect(commandsSent(host, "pix_session_review_mark")).toHaveLength(1))
+    await waitFor(() => expect(host.frames[0]!.label).toBe("picked"))
+    await user.click(measureButton())
+    await user.click(measureButton())
+    resolve()
+    await screen.findByRole("button", { name: m.verb_cancel() })
+    expect(commandsSent(host, "pix_start_measurement")).toHaveLength(1)
+  })
+
+  it("stops on Cancel, names what is left and offers Measure frames again", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    await user.click(measureButton())
+    await user.click(await screen.findByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(statusLine()).toContain(m.measure_canceled_summary({ count: 1 })))
+    expect(commandsSent(host, "pix_cancel_measurement").map((c) => c.args)).toEqual([{ operationId: "run-1" }])
+    expect(measureButton()).not.toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("explains a measured value with a note naming its method and time", async () => {
+    await renderReview()
+    const notes = screen.getAllByRole("button", { name: m.tips_note_named({ number: 1, label: m.review_col_measurement() }) })
+    expect(notes).toHaveLength(5)
+    expect(notes[0]).toHaveAccessibleDescription(new RegExp(`${m.review_note_method()}: ${m.review_note_method_value({ method: "psf", version: 1 })}`))
+  })
+
+  it("puts a note beside each measured value naming its source, method, basis and time (J22 S2)", async () => {
+    await renderReview()
+    const notes = screen.getAllByRole("button", { name: m.tips_note_named({ number: 1, label: m.measure_metric_fwhm() }) })
+    expect(notes).toHaveLength(5)
+    const note = notes[0]!
+    expect(note.closest("td")?.textContent).toContain(m.review_value_px({ value: "2.80" }))
+    expect(note).toHaveAccessibleDescription(new RegExp(`${m.review_note_source()}: ${m.review_note_source_built_in()}`))
+    expect(note).toHaveAccessibleDescription(new RegExp(`${m.review_note_method()}: ${m.review_note_method_value({ method: "psf", version: 1 })}`))
+    expect(note).toHaveAccessibleDescription(new RegExp(`${m.review_note_basis()}: ${m.measure_basis_mono()}`))
+    expect(note).toHaveAccessibleDescription(new RegExp(`${m.review_note_measured()}: `))
   })
 })

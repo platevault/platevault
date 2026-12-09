@@ -3238,6 +3238,12 @@ export type CalendarSnapshot_Deserialize = {
 	lastNight: string,
 	criteria: PlanCriteria,
 	windows: ObservingWindow_Deserialize[],
+	/**
+	 *  The Moon limit of each night planned under a saved Moon-avoidance
+	 *  curve (PLAN-FR-02), by night. A night not listed is planned under
+	 *  `criteria`'s Moon criterion.
+	 */
+	moonLimits?: NightMoonLimit_Deserialize[],
 };
 
 /**
@@ -3255,6 +3261,12 @@ export type CalendarSnapshot_Serialize = {
 	lastNight: string,
 	criteria: PlanCriteria,
 	windows: ObservingWindow_Serialize[],
+	/**
+	 *  The Moon limit of each night planned under a saved Moon-avoidance
+	 *  curve (PLAN-FR-02), by night. A night not listed is planned under
+	 *  `criteria`'s Moon criterion.
+	 */
+	moonLimits: NightMoonLimit_Serialize[],
 };
 
 /**
@@ -5677,8 +5689,10 @@ export type IssueKind =
 "needs-calibration" | 
 /**  A session's pinned calibration file changed or went missing. */
 "pin-drift" | 
-/**  A location that can't be read: unreadable, or another folder now at its root. */
-"location-denied" | 
+/**  A location the app lacks permission to read (remedy: Grant access). */
+"location-unreadable" | 
+/**  A different volume or folder sits at a location's root, or its identity can't be verified (remedy: Re-point). */
+"location-identity-conflict" | 
 /**  A location that is offline or whose root is missing. */
 "location-offline" | 
 /**
@@ -6425,6 +6439,32 @@ export type NextGoodNight_Serialize =
  *  cross that way between the night's local noons.
  */
 export type NightMoon = NightMoon_Serialize | NightMoon_Deserialize;
+
+/**
+ *  The Moon limit one night was planned under: the saved Moon-avoidance
+ *  curve of `band` at that night's Moon age, which gives `moon`.
+ */
+export type NightMoonLimit = NightMoonLimit_Serialize | NightMoonLimit_Deserialize;
+
+/**
+ *  The Moon limit one night was planned under: the saved Moon-avoidance
+ *  curve of `band` at that night's Moon age, which gives `moon`.
+ */
+export type NightMoonLimit_Deserialize = {
+	night: string,
+	band: Band,
+	moon: MoonCriterion,
+};
+
+/**
+ *  The Moon limit one night was planned under: the saved Moon-avoidance
+ *  curve of `band` at that night's Moon age, which gives `moon`.
+ */
+export type NightMoonLimit_Serialize = {
+	night: string,
+	band: Band,
+	moon: MoonCriterion,
+};
 
 /**
  *  The Moon on one night at one site. Illumination and phase are taken at the
@@ -10134,6 +10174,13 @@ export type WindowQuery_Deserialize = {
 	firstNight: string,
 	nights: number,
 	criteria: PlanCriteria,
+	/**
+	 *  The Plan area's rig selection (PLAN-FR-02): when present, each night's
+	 *  Moon limit is the saved Moon-avoidance curve, of the bands this
+	 *  selection's Filters strip shows, that leaves the most window time, and
+	 *  `criteria`'s Moon criterion plans no night. Absent, it plans them all.
+	 */
+	moonCurves?: RigSelection | null,
 };
 
 /**
@@ -10147,6 +10194,13 @@ export type WindowQuery_Serialize = {
 	firstNight: string,
 	nights: number,
 	criteria: PlanCriteria,
+	/**
+	 *  The Plan area's rig selection (PLAN-FR-02): when present, each night's
+	 *  Moon limit is the saved Moon-avoidance curve, of the bands this
+	 *  selection's Filters strip shows, that leaves the most window time, and
+	 *  `criteria`'s Moon criterion plans no night. Absent, it plans them all.
+	 */
+	moonCurves: RigSelection | null,
 };
 
 /**  Windows for one Target and site, one entry per night. */

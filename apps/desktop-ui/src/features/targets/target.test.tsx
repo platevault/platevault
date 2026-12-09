@@ -86,6 +86,7 @@ function renderTarget(path = "/targets/t-m31") {
     createRoute({ getParentRoute: () => appWindow, path: "/targets/$targetId", component: TargetPage }),
   ]
   render(<AppRoot router={createShellRouter(history, pages)} client={createQueryClient()} />)
+  return { history }
 }
 
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
@@ -117,7 +118,7 @@ describe("Target page", () => {
       expect(await screen.findByText(m.targets_no_window_never_dark())).toBeInTheDocument()
       expect(await screen.findByText(/Backyard$/)).toBeInTheDocument()
       expect(screen.getByText(`${SITE.name} · ${BASIS.timeZone}`)).toBeInTheDocument()
-      expect(lib.sent("planning_compute_windows")[0]?.args.query).toEqual({ targetId: "t-m31", siteId: SITE.id, firstNight: NIGHT, nights: 7, criteria: CRITERIA })
+      expect(lib.sent("planning_compute_windows")[0]?.args.query).toEqual({ targetId: "t-m31", siteId: SITE.id, firstNight: NIGHT, nights: 7, criteria: CRITERIA, moonCurves: { kind: "none" } })
     },
     TEST_MS,
   )
@@ -296,7 +297,7 @@ describe("Target page", () => {
       expect(await within(dialog).findByText("M31-Backyard.ics")).toBeInTheDocument()
       await user.click(within(dialog).getByRole("button", { name: m.plan_export_calendar() }))
       await waitFor(() => expect(lib.sent("planning_export_calendar")).toHaveLength(1))
-      expect(lib.sent("planning_export_calendar")[0]?.args).toEqual({ selection: { query: WINDOWS.basis && { targetId: "t-m31", siteId: SITE.id, firstNight: NIGHT, nights: 7, criteria: CRITERIA }, windowKeys: ["w-1"] }, snapshotDigest: "digest-a" })
+      expect(lib.sent("planning_export_calendar")[0]?.args).toEqual({ selection: { query: WINDOWS.basis && { targetId: "t-m31", siteId: SITE.id, firstNight: NIGHT, nights: 7, criteria: CRITERIA, moonCurves: { kind: "none" } }, windowKeys: ["w-1"] }, snapshotDigest: "digest-a" })
     },
     TEST_MS,
   )
@@ -455,6 +456,21 @@ describe("Target page", () => {
       await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
       await waitFor(() => expect(exports).toBe(2))
       expect(lib.sent("planning_export_calendar")[1]?.args.snapshotDigest).toBe("digest-b")
+    },
+    TEST_MS,
+  )
+})
+
+describe("New Project… from a Target", () => {
+  it(
+    "opens Projects' New Project with this Target as its subject",
+    async () => {
+      const user = userEvent.setup()
+      host({ targets_get: detail })
+      const { history } = renderTarget()
+      await user.click(await screen.findByRole("button", { name: `${m.newproject_title()}…` }))
+      await waitFor(() => expect(history.location.pathname).toBe("/projects"))
+      expect(Object.fromEntries(new URLSearchParams(history.location.search))).toEqual({ new: "open", target: "t-m31", targetName: "M 31" })
     },
     TEST_MS,
   )

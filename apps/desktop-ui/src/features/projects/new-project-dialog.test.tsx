@@ -7,10 +7,10 @@
 import { QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
-import type { Equipment, TargetsSearchResult, TargetsSearchResults } from "@/api/ipc"
+import type { Equipment, GoalTemplate, LookupSettingsRecord, TargetsSearchResult, TargetsSearchResults } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
 import { LOCALES, m } from "@/lib/i18n"
@@ -68,14 +68,27 @@ afterEach(() => {
 
 const NGC7000 = { id: "t-ngc7000", designation: "NGC 7000", aliases: [], commonName: "North America Nebula", objectType: "HII", coordinates: null, provenance: { source: "user" as const }, providerId: null }
 const SEARCH: TargetsSearchResults = { results: [{ target: NGC7000 as TargetsSearchResult["target"], source: "my_targets", favourite: false, inMyTargets: true, matchedAlias: null }], simbad: { state: "searched" } }
+// The built-in shapes of crates/platevault-model/src/project.rs (`builtin_goal_templates`): no quality bar, and the OSC ones on the no-filter channel.
+const builtin = (id: string, name: string, goals: GoalTemplate["goals"]): GoalTemplate => ({ id, name, builtin: true, revision: 1, goals })
+const HOO = builtin("hoo", "HOO", [
+  { kind: "integration", channel: "Ha", goalSeconds: 36_000 },
+  { kind: "integration", channel: "OIII", goalSeconds: 36_000 },
+])
+const OSC_BROADBAND = builtin("osc-broadband", "OSC broadband", [{ kind: "integration", channel: null, goalSeconds: 36_000 }])
+const OSC_DUAL_BAND = builtin("osc-dual-band", "OSC dual-band", [{ kind: "integration", channel: null, goalSeconds: 54_000 }])
+const TEMPLATES = [HOO, OSC_BROADBAND, OSC_DUAL_BAND]
 const UNSAVED = { code: "persistence_failure", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null }
 
-/** The library's answers: `rigs` from `library_list_equipment`, `search` for any search (one My targets hit), and `project_create` recorded. */
-function host(rigs: () => Equipment[] = () => RIGS, search: TargetsSearchResults = SEARCH) {
+const ONLINE: LookupSettingsRecord = { settings: { online: true, provider: "sesame" }, revision: 0 }
+
+/** The library's answers: `rigs` from `library_list_equipment`, `search` for any search (one My targets hit), the `lookup` setting, and `project_create` recorded. */
+function host(rigs: () => Equipment[] = () => RIGS, templates: () => GoalTemplate[] = () => TEMPLATES, { search = SEARCH, lookup = ONLINE }: { search?: TargetsSearchResults; lookup?: LookupSettingsRecord } = {}) {
   const created: unknown[] = []
   mockIPC((command, args) => {
     if (command === "library_list_equipment") return rigs()
+    if (command === "goal_template_list") return templates()
     if (command === "targets_search") return search
+    if (command === "lookup_provider_get") return lookup
     if (command === "project_create") {
       created.push(args)
       return { id: "p-new" }
@@ -98,6 +111,25 @@ async function pickSubject(user: User) {
 }
 
 const createButton = () => screen.getByRole("button", { name: m.newproject_create() })
+
+/** A named, subject-picked, rig-ticked sheet, ready for Create. */
+async function readySheet(user: User) {
+  await nameIt(user)
+  await pickSubject(user)
+  await user.click(await screen.findByRole("checkbox", { name: "RedCat 51" }))
+}
+
+async function applyTemplate(user: User, name: string) {
+  await user.click(screen.getByRole("button", { name: m.goal_add() }))
+  await user.click(await screen.findByRole("menuitem", { name: m.goal_from_template() }))
+  // The submenu item is pressed while the submenu still animates open, so it is clicked directly.
+  fireEvent.click(await screen.findByRole("menuitem", { name }))
+}
+
+const createdGoals = async (created: unknown[]) => {
+  await waitFor(() => expect(created).toHaveLength(1))
+  return (created[0] as { goals: unknown }).goals
+}
 
 describe("New Project", () => {
   it("creates the Project with its picked subject and rigs", async () => {
@@ -173,9 +205,77 @@ describe("New Project", () => {
     expect(screen.queryByText(m.action_failure_persistence_failure())).toBeNull()
   })
 
+  it("copies HOO's two goals into the sheet and creates the Project with those two only, adding no quality bar", async () => {
+    const created = host()
+    const { user } = renderDialog()
+    await readySheet(user)
+    await applyTemplate(user, "HOO")
+    expect(await screen.findByRole("group", { name: m.goal_channel_goal({ channel: "Ha" }) })).toBeInTheDocument()
+    expect(screen.getByRole("group", { name: m.goal_channel_goal({ channel: "OIII" }) })).toBeInTheDocument()
+    await user.click(createButton())
+    expect(await createdGoals(created)).toEqual([
+      { targetId: "t-ngc7000", kind: "integration", channel: "Ha", goalSeconds: 36_000 },
+      { targetId: "t-ngc7000", kind: "integration", channel: "OIII", goalSeconds: 36_000 },
+    ])
+  })
+
+  it.each([
+    ["OSC broadband", 10],
+    ["OSC dual-band", 15],
+  ])("shows %s's no-filter goal as an editable row and creates it on the no-filter channel with the edited hours", async (name, hours) => {
+    const created = host()
+    const { user } = renderDialog()
+    await readySheet(user)
+    await applyTemplate(user, name)
+    const row = await screen.findByRole("group", { name: m.goal_channel_goal({ channel: m.palette_session_no_filter() }) })
+    const amount = within(row).getByRole("spinbutton", { name: m.goal_usable_hours() })
+    expect(amount).toHaveValue(hours)
+    await user.clear(amount)
+    await user.type(amount, "12")
+    await user.click(createButton())
+    expect(await createdGoals(created)).toEqual([{ targetId: "t-ngc7000", kind: "integration", channel: null, goalSeconds: 43_200 }])
+  })
+
+  it("takes one FWHM limit for all the goals, as a subject keeps one quality bar, and creates that bar", async () => {
+    const created = host()
+    const { user } = renderDialog()
+    await readySheet(user)
+    await applyTemplate(user, "HOO")
+    await screen.findByRole("group", { name: m.goal_channel_goal({ channel: "Ha" }) })
+    const limits = screen.getAllByRole("spinbutton", { name: m.goal_fwhm_max() })
+    expect(limits).toHaveLength(1)
+    expect(limits[0]).toHaveAccessibleDescription(m.goal_fwhm_shared())
+    await user.type(limits[0]!, "2.5")
+    await user.click(createButton())
+    expect(await createdGoals(created)).toEqual([
+      { targetId: "t-ngc7000", kind: "integration", channel: "Ha", goalSeconds: 36_000 },
+      { targetId: "t-ngc7000", kind: "integration", channel: "OIII", goalSeconds: 36_000 },
+      { targetId: "t-ngc7000", kind: "quality_bar", criterion: { criterion: "max_fwhm_median", maxArcsec: 2.5 } },
+    ])
+  })
+
+  it("words a failed template read with Retry, keeps the goals already set, and offers the templates once a retry reads them", async () => {
+    let reads = 0
+    host(undefined, () => {
+      reads += 1
+      if (reads === 1) throw UNSAVED
+      return TEMPLATES
+    })
+    const { user } = renderDialog()
+    expect(await screen.findByText(m.newproject_templates_failed({ reason: m.action_failure_persistence_failure() }))).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.goal_add() }))
+    await user.click(await screen.findByRole("menuitem", { name: "Ha" }))
+    expect(await screen.findByRole("group", { name: m.goal_channel_goal({ channel: "Ha" }) })).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.verb_retry() }))
+    await waitFor(() => expect(screen.queryByText(m.newproject_templates_failed({ reason: m.action_failure_persistence_failure() }))).toBeNull())
+    expect(screen.getByRole("group", { name: m.goal_channel_goal({ channel: "Ha" }) })).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.goal_add() }))
+    expect(await screen.findByRole("menuitem", { name: m.goal_from_template() })).toBeInTheDocument()
+  })
+
   it("groups a Sesame hit under CDS Sesame, not SIMBAD", async () => {
     const m31 = { ...NGC7000, id: "t-m31", designation: "M 31", commonName: null, provenance: { source: "provider" as const, name: "sesame", id: null } }
-    host(() => RIGS, { results: [{ target: m31 as TargetsSearchResult["target"], source: "sesame", favourite: false, inMyTargets: false, matchedAlias: null }], simbad: { state: "searched" } })
+    host(undefined, undefined, { search: { results: [{ target: m31 as TargetsSearchResult["target"], source: "sesame", favourite: false, inMyTargets: false, matchedAlias: null }], simbad: { state: "searched" } } })
     const { user } = renderDialog()
     await user.type(await screen.findByRole("combobox", { name: m.project_subjects() }), "M 31")
     expect(await screen.findByRole("option", { name: /M 31/ })).toBeInTheDocument()

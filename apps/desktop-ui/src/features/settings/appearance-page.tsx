@@ -5,10 +5,12 @@
  * persists in PlateVault's per-user settings store (`app/preferences.ts`);
  * a save the store refuses says so in a toast and the choice applies until
  * restart. Restore defaults confirms first and resets the theme, the pair,
- * the language and the single-key shortcut preference. The app has one
+ * the language and the single-key shortcut preference, whose switch sits
+ * under Keyboard here as in Settings › Help (LIB-AC-45, J40 S9). The app has one
  * density, so there is no density control.
  */
 import { restoreDefaultPreferences, useMessages, usePreferences } from "@/app/preferences"
+import { SingleKeyShortcutsField } from "@/app/shortcuts"
 import { DEFAULT_SYSTEM_THEMES, DEFAULT_THEME, themeInfo } from "@/app/themes"
 import { ActionButton } from "@/components/app/actions"
 import { SettingsRow, SettingsSection } from "@/components/app/settings"
@@ -47,6 +49,9 @@ export function AppearancePage() {
           <ThemePicker />
         </SettingsRow>
         <LanguageField />
+      </SettingsSection>
+      <SettingsSection title={m.settings_group_keyboard()}>
+        <SingleKeyShortcutsField />
       </SettingsSection>
     </SettingsPage>
   )

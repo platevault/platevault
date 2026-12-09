@@ -21,7 +21,8 @@ export type IssueKind =
   | "not-in-project"
   | "needs-calibration"
   | "pin-drift"
-  | "location-denied"
+  | "location-unreadable"
+  | "location-identity-conflict"
   | "location-offline"
   | "work-failed"
   | "work-interrupted"
@@ -88,8 +89,10 @@ export function issueCopy(m: Messages, issue: Issue): { text: string; action: st
       return { text: m.issue_needs_calibration({ count }), action: m.verb_review() }
     case "pin-drift":
       return { text: m.issue_pin_drift({ name, count }), action: m.verb_open() }
-    case "location-denied":
-      return { text: m.issue_location_unreadable({ name }), action: m.verb_fix() }
+    case "location-unreadable":
+      return { text: m.issue_location_unreadable({ name }), action: m.verb_grant_access() }
+    case "location-identity-conflict":
+      return { text: m.issue_location_identity_conflict({ name }), action: m.verb_repoint() }
     case "location-offline":
       return { text: m.issue_location_offline({ name }), action: m.common_locations() }
     case "work-failed":

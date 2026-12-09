@@ -10,7 +10,7 @@
 //! A dismissal hides one issue until it changes (D-W158): it records the
 //! issue's [`Issue::fingerprint`], which is its kind, its subject, its count
 //! and its bytes. Any change to one of them is a different fingerprint, so
-//! the issue counts again. A location's offline or denied issue, and an
+//! the issue counts again. A location's offline, unreadable or identity-conflict issue, and an
 //! import's interrupted one, have the same fingerprint each time, so the
 //! catalog forgets the dismissal in the write that ends the issue
 //! ([`Issue::fingerprint_prefix`]): going offline again, or an import
@@ -39,8 +39,10 @@ pub enum IssueKind {
     NeedsCalibration,
     /// A session's pinned calibration file changed or went missing.
     PinDrift,
-    /// A location that can't be read: unreadable, or another folder now at its root.
-    LocationDenied,
+    /// A location the app lacks permission to read (remedy: Grant access).
+    LocationUnreadable,
+    /// A different volume or folder sits at a location's root, or its identity can't be verified (remedy: Re-point).
+    LocationIdentityConflict,
     /// A location that is offline or whose root is missing.
     LocationOffline,
     /// A scan, measurement run or Apply that failed, or an import that
@@ -67,7 +69,8 @@ impl IssueKind {
             Self::NotInProject => "not-in-project",
             Self::NeedsCalibration => "needs-calibration",
             Self::PinDrift => "pin-drift",
-            Self::LocationDenied => "location-denied",
+            Self::LocationUnreadable => "location-unreadable",
+            Self::LocationIdentityConflict => "location-identity-conflict",
             Self::LocationOffline => "location-offline",
             Self::WorkFailed => "work-failed",
             Self::WorkInterrupted => "work-interrupted",
@@ -82,7 +85,10 @@ impl IssueKind {
     #[must_use]
     pub const fn severity(self) -> IssueSeverity {
         match self {
-            Self::PinDrift | Self::LocationDenied | Self::WorkFailed => IssueSeverity::Danger,
+            Self::PinDrift
+            | Self::LocationUnreadable
+            | Self::LocationIdentityConflict
+            | Self::WorkFailed => IssueSeverity::Danger,
             Self::NeedsTarget
             | Self::NeedsCalibration
             | Self::LocationOffline
@@ -101,13 +107,14 @@ impl IssueKind {
     }
 
     /// The issue an active location raises while its availability is
-    /// `availability`: offline for an absent volume or root, denied for an
-    /// unreadable one or another folder at its root, none otherwise.
+    /// `availability`: offline for an absent volume or root, unreadable for an
+    /// unreadable one, identity-conflict for another folder at its root, none otherwise.
     #[must_use]
     pub const fn of_location(availability: Availability) -> Option<Self> {
         match availability {
             Availability::Offline | Availability::Missing => Some(Self::LocationOffline),
-            Availability::Unreadable | Availability::IdentityConflict => Some(Self::LocationDenied),
+            Availability::Unreadable => Some(Self::LocationUnreadable),
+            Availability::IdentityConflict => Some(Self::LocationIdentityConflict),
             Availability::Available | Availability::Retired | Availability::Trashed => None,
         }
     }
@@ -229,7 +236,12 @@ impl Issue {
         let fingerprint = format!("{id}|{count}|{}", bytes_text(bytes));
         let page = match (kind, owner) {
             (_, IssueOwner::Project { id }) => IssuePage::Project { id },
-            (IssueKind::LocationDenied | IssueKind::LocationOffline, _) => IssuePage::Locations,
+            (
+                IssueKind::LocationUnreadable
+                | IssueKind::LocationIdentityConflict
+                | IssueKind::LocationOffline,
+                _,
+            ) => IssuePage::Locations,
             (IssueKind::WorkFailed | IssueKind::WorkInterrupted, _) => IssuePage::Activity,
             _ => IssuePage::Sessions,
         };
@@ -356,7 +368,7 @@ mod tests {
         assert_eq!(offline.page, IssuePage::Locations);
         let prefix = Issue::fingerprint_prefix(IssueKind::LocationOffline, Some(id));
         assert!(offline.fingerprint.starts_with(&prefix), "{prefix}");
-        let denied = Issue::fingerprint_prefix(IssueKind::LocationDenied, Some(id));
+        let denied = Issue::fingerprint_prefix(IssueKind::LocationUnreadable, Some(id));
         assert!(!offline.fingerprint.starts_with(&denied));
         assert_eq!(Issue::fingerprint_prefix(IssueKind::Duplicates, None), "duplicates|library|");
     }

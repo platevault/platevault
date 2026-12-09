@@ -341,6 +341,7 @@ fn windows_at(
         first_night,
         nights,
         criteria,
+        moon_curves: None,
     };
     compute_windows(target, site, &query).unwrap()
 }

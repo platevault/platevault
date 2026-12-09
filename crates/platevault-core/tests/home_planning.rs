@@ -184,6 +184,8 @@ async fn plan_area_best(
         first_night: night,
         nights: 1,
         criteria: PlanCriteria { moon, ..criteria() },
+
+        moon_curves: None,
     };
     library.compute_windows(&query).await.unwrap().windows().cloned().max_by(|first, second| {
         first

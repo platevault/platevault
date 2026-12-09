@@ -204,6 +204,13 @@ export function settingsHost(state: Catalog = catalog()) {
         state.locations = [...state.locations, created]
         return created.location
       }
+      case "library_reselect_location": {
+        const old = state.locations.find((s) => s.location.id === a.locationId)
+        if (!old) throw refusal("not_found")
+        const reselected = { ...old.location, path: a.path as NativePathWire, availability: "available" as const, decisionRevision: old.location.decisionRevision + 1 }
+        state.locations = state.locations.map((s) => (s === old ? { ...s, location: reselected, failure: null } : s))
+        return reselected
+      }
       case "library_start_scan": {
         const started = scan(`scan-${next++}`, a.locationId as string, "running")
         state.scans = [started, ...state.scans]

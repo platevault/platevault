@@ -12,9 +12,10 @@
  * remounts per Project, so a bulk action never acts on another Project's
  * ticks (astro-plan-409cm.9).
  *
- * Subjects, rigs and goals are listed from what the library reports; edits
- * that replace a whole list wait for the Project record read
- * (astro-plan-wre19.3) and say so.
+ * Subjects, rigs and goals are listed from what the library reports.
+ * Subjects and rigs… replaces both lists against the Project record
+ * (subjects-rigs-dialog.tsx); goal edits still wait for the goal dialogs and
+ * say so.
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -36,7 +37,8 @@ import { failureOf } from "@/api/ipc"
 import { formatCount, formatDateTime, formatHours, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
-import { inputsQuery, isLocked, type ProjectHeader, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
+import { inputsQuery, isLocked, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
+import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
 
 /** Each rig's saved name, read once per rig. */
 function useRigNames(rigIds: readonly string[]): (rigId: string) => string {
@@ -63,7 +65,7 @@ function SessionsBody({ header, chrome, inputs }: { header: ProjectHeader; chrom
   const locked = isLocked(desired.lifecycle)
   const record = useProjectRecord(header.id)
   const progress = useQuery(progressQuery(header.id))
-  const rigName = useRigNames([...desired.groups.map((g) => g.rigId), ...inputs.suggestions.map((s) => s.rigId)])
+  const rigName = useRigNames([...(record.state === "ready" ? record.project.rigIds : []), ...desired.groups.map((g) => g.rigId), ...inputs.suggestions.map((s) => s.rigId)])
   const sessions = useSessionSummaries([...desired.sessions.map((s) => s.sessionId), ...inputs.suggestions.map((s) => s.sessionId)])
   const sessionName = (id: string) => labelOf(m, sessions, id)
   const groupName = (id: string) => desired.groups.find((g) => g.id === id)?.name ?? m.project_group_missing()
@@ -77,7 +79,7 @@ function SessionsBody({ header, chrome, inputs }: { header: ProjectHeader; chrom
   }
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const writes = useWrites(header.id, desired.revision)
-  const ctx: SectionContext = { m, header, desired, locked, rigName, sessionName, groupName, writes, open: setDialog }
+  const ctx: SectionContext = { m, header, desired, locked, record, rigName, sessionName, groupName, writes, open: setDialog }
 
   const sections: DetailSection[] = [
     groupsSection(ctx, inputs),
@@ -90,7 +92,11 @@ function SessionsBody({ header, chrome, inputs }: { header: ProjectHeader; chrom
   return (
     <>
       <DetailPage {...chrome} title={header.name} sections={sections} />
-      {dialog ? <SessionsDialog ctx={ctx} dialog={dialog} onClose={() => setDialog(null)} /> : null}
+      {dialog?.kind === "subjects" ? (
+        record.state === "ready" ? <SubjectsRigsDialog project={record.project} onClose={() => setDialog(null)} /> : null
+      ) : dialog ? (
+        <SessionsDialog ctx={ctx} dialog={dialog} onClose={() => setDialog(null)} />
+      ) : null}
     </>
   )
 }
@@ -128,13 +134,14 @@ function useWrites(projectId: string, revision: number): Writes {
   }
 }
 
-type Dialog = { kind: "rename"; group: ProjectGroup } | { kind: "new-group"; sessions: string[] } | { kind: "split"; group: ProjectGroup; sessions: string[] }
+type Dialog = { kind: "rename"; group: ProjectGroup } | { kind: "new-group"; sessions: string[] } | { kind: "split"; group: ProjectGroup; sessions: string[] } | { kind: "subjects" }
 
 interface SectionContext {
   m: Messages
   header: ProjectHeader
   desired: ProjectDesired_Serialize
   locked: boolean
+  record: ProjectRecord
   rigName: (rigId: string) => string
   sessionName: (sessionId: string) => string
   groupName: (groupId: string) => string
@@ -425,27 +432,35 @@ function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjectName: (
 // ---------------------------------------------------------------------------
 
 function subjectsSection(ctx: SectionContext): DetailSection {
-  const { m, header, desired } = ctx
-  const rigs = [...new Set(desired.groups.map((g) => g.rigId))]
+  const { m, header, desired, record } = ctx
+  const rigs = record.state === "ready" ? record.project.rigIds : [...new Set(desired.groups.map((g) => g.rigId))]
+  const subjects = record.state === "ready" ? record.project.subjects.map((s) => s.name ?? s.designation) : header.subjects
   const editLabel = m.project_edit()
+  const blocked = (reason: string) => ({ action: m.actions_blocked({ action: editLabel }), reason, blockers: [] })
   return {
     id: "subjects-rigs",
-    title: `${m.project_subjects()} · ${m.project_rigs()}`,
-    // Subject and rig edits replace whole lists too: unavailable until the record (astro-plan-wre19.3) and their dialogs exist.
+    title: m.project_subjects_rigs_title(),
+    // Both lists are replaced whole against the Project record's revision, so the edit waits for that read.
     actions: [
       {
         id: "edit-subjects",
         label: editLabel,
         icon: Pencil,
         opensDialog: true,
-        unavailable: { action: m.actions_blocked({ action: editLabel }), reason: m.project_edit_unavailable(), blockers: [] },
-        run: () => undefined,
+        unavailable: ctx.locked
+          ? blocked(m.project_closed())
+          : record.state === "unavailable"
+            ? blocked(m.project_record_unavailable())
+            : record.state === "failed"
+              ? blocked(m.project_record_failed())
+              : undefined,
+        run: () => ctx.open({ kind: "subjects" }),
       },
     ],
     content: (
       <KeyValueList
         items={[
-          { label: m.project_subjects(), value: header.subjects.join(", ") || m.projects_no_subjects() },
+          { label: m.project_subjects(), value: subjects.join(", ") || m.projects_no_subjects() },
           { label: m.project_rigs(), value: rigs.length > 0 ? rigs.map(ctx.rigName).join(", ") : m.project_rigs_count({ count: header.rigCount }) },
         ]}
       />
@@ -457,7 +472,7 @@ function subjectsSection(ctx: SectionContext): DetailSection {
 // Dialogs: rename, split, new group
 // ---------------------------------------------------------------------------
 
-function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Dialog; onClose: () => void }) {
+function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" }>; onClose: () => void }) {
   const { m } = ctx
   const initial = dialog.kind === "rename" ? dialog.group.name : ""
   const [name, setName] = useState(initial)

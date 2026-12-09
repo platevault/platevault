@@ -128,6 +128,7 @@ async fn plan_area_best(library: &Library, target: Uuid, site: Uuid) -> Observin
         first_night: NIGHT,
         nights: 1,
         criteria: criteria(),
+        moon_curves: None,
     };
     let set = library.compute_windows(&query).await.unwrap();
     set.windows()
