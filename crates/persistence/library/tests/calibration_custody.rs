@@ -800,6 +800,53 @@ async fn hiding_a_master_keeps_its_file_releases_sessions_and_restore_matches_ag
     assert_eq!(kind(&twice), "invalid_input", "{twice}");
 }
 
+/// 1dhpb review, CAL-FR-16: a hidden row leaves the listing before the page
+/// is cut. At the hidden master's own offset, Show hidden pages to it, and the
+/// default listing pages to the next visible row instead.
+#[tokio::test]
+async fn a_hidden_first_row_leaves_before_the_page_is_cut() {
+    let lib = library().await;
+    let catalog = &lib.catalog;
+    let master = adopt(&lib).await;
+    let destination = index_destination(&lib).await;
+    // OIII raw flats sort after the Ha master flat in group order.
+    let mut files = calibration_files(&lib.calibration_root, true);
+    for name in ["flats/Flat_OIII_001.fits", "flats/Flat_OIII_002.fits"] {
+        let metadata = with_train(calibration_frame("Flat", Some("OIII"), 2.0, "2026-09-20"));
+        files.push(frame(&lib.calibration_root, name, metadata));
+    }
+    scan_frames(catalog, &lib.calibration, files).await;
+    catalog.hide_master(master.id).await.unwrap();
+
+    let flats = |show_hidden: bool, offset: u32, limit: u32| InputQuery {
+        kind: Some(InputKind::Flat),
+        show_hidden,
+        offset,
+        limit,
+        ..InputQuery::default()
+    };
+    let all = catalog.calibration_inputs(&flats(true, 0, 0), &rules()).await.unwrap();
+    let at = all
+        .iter()
+        .position(|row| row.member_assets.contains(&destination.id))
+        .expect("Show hidden lists the hidden master");
+    assert_eq!(at, 0, "the hidden master is the first flat: {all:#?}");
+    let next_visible = all[at + 1..]
+        .iter()
+        .find(|row| !row.state.hidden)
+        .expect("a visible flat follows the hidden master");
+    let offset = u32::try_from(at).unwrap();
+
+    let shown = catalog.calibration_inputs(&flats(true, offset, 1), &rules()).await.unwrap();
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].member_assets.contains(&destination.id), "Show hidden: the hidden master");
+    assert!(shown[0].state.hidden);
+    let default = catalog.calibration_inputs(&flats(false, offset, 1), &rules()).await.unwrap();
+    assert_eq!(default.len(), 1, "the page is not cut empty");
+    assert_eq!(default[0].member_assets, next_visible.member_assets, "the next visible flat");
+    assert!(!default[0].state.hidden);
+}
+
 /// 1dhpb review, CAL-FR-16/19: Hide and Restore reconcile in the same call,
 /// without a later scan or a separate matcher call: Hide matches the sessions
 /// it released again (never to the hidden master), Restore offers the master
