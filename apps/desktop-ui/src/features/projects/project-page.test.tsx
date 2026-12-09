@@ -649,3 +649,23 @@ describe("Subjects and rigs…", { timeout: TEST_MS }, () => {
     expect(sent("project_set_rigs")).toEqual([])
   })
 })
+
+describe("Planner", { timeout: TEST_MS }, () => {
+  it("opens Targets scoped to the Project and its rigs", async () => {
+    const user = userEvent.setup()
+    host()
+    const { history } = renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    await user.click(screen.getByRole("button", { name: m.project_planner() }))
+    await waitFor(() => expect(history.location.pathname).toBe("/targets"))
+    expect(new URLSearchParams(history.location.search).get("project")).toBe(P)
+    expect(new URLSearchParams(history.location.search).get("rig")).toBe("project")
+  })
+
+  it("is not offered on a closed Project", async () => {
+    host({ project_list: () => [summary("closed")], project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, lifecycle: "closed" } }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    expect(screen.queryByRole("button", { name: m.project_planner() })).toBeNull()
+  })
+})

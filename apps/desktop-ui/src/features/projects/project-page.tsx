@@ -12,13 +12,14 @@
  * `?duplicate=open` opens Duplicate… once and leaves the URL;
  * `?issues=with-issues` (the status-bar counters' link) opens the Project,
  * whose own issues are in the Project ▾ menu with Dismiss and Restore.
+ * Planner opens Targets with `?project=` and this Project's rigs.
  *
  * Moving to another Project remounts the page under its id, so no selection,
  * draft or open sheet carries from one Project to the next (astro-plan-409cm.9).
  */
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
-import { Copy, FolderKanban, Pencil, RefreshCw } from "lucide-react"
+import { Copy, FolderKanban, Pencil, RefreshCw, Telescope } from "lucide-react"
 import { type ReactNode, useEffect, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -181,6 +182,13 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, dialogs: { e
     opensDialog: true,
     run: () => void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: { stage: "view", apply: "open" } }),
   }
+  // Open in Planner (PRJ-FR-07): Targets scoped to this Project, planning for its rigs.
+  const planner: Action = {
+    id: "planner",
+    label: m.project_planner(),
+    icon: Telescope,
+    run: () => void navigate({ to: "/targets", search: { project: header.id, rig: "project" } }),
+  }
   const closedAt = snapshot.data?.takenAt ?? null
   const desired = inputs.data?.desired
   const tabs: PageViews["items"] = [
@@ -193,7 +201,7 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, dialogs: { e
   return {
     path: [{ label: m.nav_projects(), link: { to: "/projects" } }],
     status: <StatusBadge kind="project" value={header.lifecycle} />,
-    actions: locked ? [] : [apply],
+    actions: locked ? [] : [planner, apply],
     menu: {
       label: m.project_noun(),
       items: withIssueItems(m, [edit, ...(record.state === "failed" ? [{ id: "retry-record", label: m.verb_retry(), run: async () => void (await record.retry()) }] : []), duplicate], issues.of(header.id), issues.callbacks),
