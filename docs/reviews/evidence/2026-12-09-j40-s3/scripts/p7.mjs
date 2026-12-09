@@ -1,12 +1,12 @@
 import fs from "node:fs"
-import { chromium } from "/local/home/sjors/fleet/worktrees/platevault-contrast-audit/node_modules/.pnpm/playwright-core@1.61.1/node_modules/playwright-core/index.mjs"
-const mock = fs.readFileSync("mock.js", "utf8"), meas = fs.readFileSync("measure.js", "utf8")
+import { chromium, MOCK, MEAS, BASE, out as outPath } from "./lib.mjs"
+const mock = MOCK, meas = MEAS
 const b = await chromium.launch(); const out = {}
 for (const theme of ["platevault-dark", "platevault-light"]) {
   const o = out[theme] = {}
   let p = await b.newPage({ viewport: { width: 1280, height: 900 } })
   await p.addInitScript(mock); await p.addInitScript(meas)
-  await p.goto(`http://127.0.0.1:5191/?theme=${theme}#/design-system`); await p.waitForTimeout(3000)
+  await p.goto(`${BASE}?theme=${theme}#/design-system`); await p.waitForSelector("main"); await p.waitForTimeout(2000)
   await p.addStyleTag({ content: "*,*::before,*::after{transition:none!important;animation:none!important}" })
   Object.assign(o, await p.evaluate(() => {
     const M = window.__M__, o = {}
@@ -33,10 +33,10 @@ for (const theme of ["platevault-dark", "platevault-light"]) {
   // Settings nav current and the radio surface
   p = await b.newPage({ viewport: { width: 1280, height: 900 } })
   await p.addInitScript(mock); await p.addInitScript(meas)
-  await p.goto(`http://127.0.0.1:5191/?theme=${theme}#/settings/appearance`); await p.waitForTimeout(2500)
+  await p.goto(`${BASE}?theme=${theme}#/settings/appearance`); await p.waitForSelector("main"); await p.waitForTimeout(2000)
   Object.assign(o, await p.evaluate(() => { const M = window.__M__; const c = document.querySelector("main [aria-current=page]"); const r = document.querySelector("main [data-slot=radio-group-item][data-checked]"); const anc = []; for (let n = r?.parentElement; n && anc.length < 8; n = n.parentElement) { const bg = getComputedStyle(n).backgroundColor; if (bg !== "rgba(0, 0, 0, 0)") anc.push([n.tagName, n.getAttribute("data-slot") || n.getAttribute("data-theme-option") || "", n.className.slice(0, 90), bg]) }
     const navAnc = []; for (let n = c; n && navAnc.length < 3; n = n.parentElement) navAnc.push([n.tagName, n.className.slice(0, 140), getComputedStyle(n).backgroundColor])
     return { setNavFill: M.fill(c), setNavText: M.text(c), setNavWeight: getComputedStyle(c).fontWeight, setNavAnc: navAnc, apRadioOn: r && M.fill(r), apRadioAnc: anc } }))
   await p.close()
 }
-await b.close(); fs.writeFileSync("extra.json", JSON.stringify(out, null, 1)); console.log(JSON.stringify(out, null, 1))
+await b.close(); fs.writeFileSync(outPath("extra.json"), JSON.stringify(out, null, 1)); console.log(JSON.stringify(out, null, 1))

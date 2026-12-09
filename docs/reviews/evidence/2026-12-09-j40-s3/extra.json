@@ -4,18 +4,21 @@
   "toggleBar": {
    "fg": "#60aaf3",
    "bg": "#192634",
+   "raw": 6.266305518322844,
    "ratio": 6.27,
    "need": 3
   },
   "segSel": {
    "fg": "#404246",
    "bg": "#232528",
+   "raw": 1.5219472793571633,
    "ratio": 1.52,
    "need": 3
   },
   "segSelBorder": {
    "fg": "#84868a",
    "bg": "#232528",
+   "raw": 4.213071533953634,
    "ratio": 4.21,
    "vsInner": 2.77,
    "need": 3,
@@ -24,6 +27,7 @@
   "segSelText": {
    "fg": "#eaebed",
    "bg": "#404246",
+   "raw": 8.46341425985024,
    "ratio": 8.46,
    "need": 4.5,
    "size": "13px"
@@ -31,6 +35,7 @@
   "segUnText": {
    "fg": "#a8abaf",
    "bg": "#232528",
+   "raw": 6.6649180928225515,
    "ratio": 6.66,
    "need": 4.5,
    "size": "13px"
@@ -43,12 +48,14 @@
   "cbChecked": {
    "fg": "#106dce",
    "bg": "#212326",
+   "raw": 3.076163781863787,
    "ratio": 3.08,
    "need": 3
   },
   "cbCheckedMark": {
    "fg": "#ffffff",
    "bg": "#106dce",
+   "raw": 5.121034725032648,
    "ratio": 5.12,
    "need": 4.5,
    "size": "11px"
@@ -58,18 +65,21 @@
   "swOn": {
    "fg": "#106dce",
    "bg": "#1a1c1f",
+   "raw": 3.3344455880036743,
    "ratio": 3.33,
    "need": 3
   },
   "radioOn": {
    "fg": "#106dce",
    "bg": "#26282b",
+   "raw": 2.901424739958842,
    "ratio": 2.9,
    "need": 3
   },
   "radioOff": {
    "fg": "#84868a",
    "bg": "#1a1c1f",
+   "raw": 4.682139745922,
    "ratio": 4.68,
    "vsInner": 3.05,
    "need": 3,
@@ -79,6 +89,7 @@
   "primaryHover": {
    "fg": "#ffffff",
    "bg": "#2d79d3",
+   "raw": 4.3867379183020665,
    "ratio": 4.39,
    "need": 4.5,
    "size": "13px"
@@ -87,6 +98,7 @@
   "primaryRest": {
    "fg": "#ffffff",
    "bg": "#106dce",
+   "raw": 5.121034725032648,
    "ratio": 5.12,
    "need": 4.5,
    "size": "13px"
@@ -94,12 +106,14 @@
   "setNavFill": {
    "fg": "#1762b6",
    "bg": "#1a1c1f",
+   "raw": 2.8126174898567458,
    "ratio": 2.81,
    "need": 3
   },
   "setNavText": {
    "fg": "#ffffff",
    "bg": "#1762b6",
+   "raw": 6.0711460788677805,
    "ratio": 6.07,
    "need": 4.5,
    "size": "13px"
@@ -125,6 +139,7 @@
   "apRadioOn": {
    "fg": "#106dce",
    "bg": "#26282b",
+   "raw": 2.901424739958842,
    "ratio": 2.9,
    "need": 3
   },
@@ -148,12 +163,14 @@
   "toggleBar": {
    "fg": "#0267c7",
    "bg": "#dceaf6",
+   "raw": 4.566311453356015,
    "ratio": 4.57,
    "need": 3
   },
   "segSel": {
    "fg": "#fbfcfd",
    "bg": "#eef0f3",
+   "raw": 1.1114894204715633,
    "ratio": 1.11,
    "need": 3
   },
@@ -163,6 +180,7 @@
   "segSelText": {
    "fg": "#191b1d",
    "bg": "#fbfcfd",
+   "raw": 16.81489141903381,
    "ratio": 16.81,
    "need": 4.5,
    "size": "13px"
@@ -170,6 +188,7 @@
   "segUnText": {
    "fg": "#6e7072",
    "bg": "#eef0f3",
+   "raw": 4.34319705879454,
    "ratio": 4.34,
    "need": 4.5,
    "size": "13px"
@@ -182,12 +201,14 @@
   "cbChecked": {
    "fg": "#0267c7",
    "bg": "#edeff1",
+   "raw": 4.835630673021599,
    "ratio": 4.84,
    "need": 3
   },
   "cbCheckedMark": {
    "fg": "#ffffff",
    "bg": "#0267c7",
+   "raw": 5.574158802390734,
    "ratio": 5.57,
    "need": 4.5,
    "size": "11px"
@@ -197,18 +218,21 @@
   "swOn": {
    "fg": "#0267c7",
    "bg": "#fbfcfd",
+   "raw": 5.426676422649436,
    "ratio": 5.43,
    "need": 3
   },
   "radioOn": {
    "fg": "#0267c7",
    "bg": "#f1f2f4",
+   "raw": 4.971843038597202,
    "ratio": 4.97,
    "need": 3
   },
   "radioOff": {
    "fg": "#7f8083",
    "bg": "#fbfcfd",
+   "raw": 3.8445088411594797,
    "ratio": 3.84,
    "vsInner": 3.84,
    "need": 3,
@@ -218,6 +242,7 @@
   "primaryHover": {
    "fg": "#ffffff",
    "bg": "#2774cd",
+   "raw": 4.702216429931909,
    "ratio": 4.7,
    "need": 4.5,
    "size": "13px"
@@ -226,6 +251,7 @@
   "primaryRest": {
    "fg": "#ffffff",
    "bg": "#0267c7",
+   "raw": 5.574158802390734,
    "ratio": 5.57,
    "need": 4.5,
    "size": "13px"
@@ -233,12 +259,14 @@
   "setNavFill": {
    "fg": "#0267c7",
    "bg": "#fbfcfd",
+   "raw": 5.426676422649436,
    "ratio": 5.43,
    "need": 3
   },
   "setNavText": {
    "fg": "#ffffff",
    "bg": "#0267c7",
+   "raw": 5.574158802390734,
    "ratio": 5.57,
    "need": 4.5,
    "size": "13px"
@@ -264,6 +292,7 @@
   "apRadioOn": {
    "fg": "#0267c7",
    "bg": "#f1f2f4",
+   "raw": 4.971843038597202,
    "ratio": 4.97,
    "need": 3
   },

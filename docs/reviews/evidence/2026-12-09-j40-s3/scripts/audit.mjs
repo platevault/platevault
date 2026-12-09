@@ -1,7 +1,6 @@
-import fs from "node:fs"
-import { chromium } from "/local/home/sjors/fleet/worktrees/platevault-contrast-audit/node_modules/.pnpm/playwright-core@1.61.1/node_modules/playwright-core/index.mjs"
-const mock = fs.readFileSync("mock.js", "utf8"), meas = fs.readFileSync("measure.js", "utf8")
-const BASE = "http://127.0.0.1:5191/"
+// Main pass: per page, one element per distinct look, measured in default, hover and keyboard-focus states.
+// Run: see README.md. Writes rows.json and a-*.png to the evidence folder.
+import { chromium, open as openPage, writeJson, out } from "./lib.mjs"
 const THEMES = ["platevault-dark", "platevault-light"]
 const rows = [], sweeps = []
 const b = await chromium.launch()
@@ -20,16 +19,12 @@ const TAG = `(([sel, max, scope]) => {
 async function measure(p, id, kind) { return p.evaluate(([id, kind]) => { const e = document.querySelector(`[data-probe="${id}"]`); if (!e) return { missing: true }; return window.__M__[kind](e) }, [id, kind]) }
 function add(page, element, state, theme, r, note = "") {
   if (!r || r.none || r.missing) return
-  const need = note.startsWith("exempt") ? 0 : r.need
-  rows.push({ page, element, state, theme, fg: r.fg, bg: r.bg, ratio: r.ratio, need: note.startsWith("exempt") ? "exempt" : `${r.need}:1`, pass: need === 0 ? "n/a" : r.ratio >= need ? "pass" : "FAIL", note: [r.how, r.vsInner ? `vs inner ${r.vsInner}` : "", r.size || "", note].filter(Boolean).join("; ") })
+  const exempt = note.startsWith("exempt")
+  rows.push({ page, element, state, theme, fg: r.fg, bg: r.bg, ratio: r.ratio, raw: r.raw, need: exempt ? "exempt" : `${r.need}:1`, pass: exempt ? "n/a" : r.raw >= r.need ? "pass" : "FAIL", note: [r.how, r.adjacent && `vs ${r.adjacent}`, r.vsInner !== undefined && `vs inner ${r.vsInner}`, r.vsOuter !== undefined && `vs outer ${r.vsOuter}`, r.size, note].filter(Boolean).join("; ") })
 }
-async function open(theme, route) {
-  const p = await b.newPage({ viewport: { width: 1280, height: 900 } })
-  await p.addInitScript(mock); await p.addInitScript(meas)
-  await p.goto(`${BASE}?theme=${theme}#${route}`); await p.waitForTimeout(2500)
-  await p.addStyleTag({ content: "*,*::before,*::after{transition:none!important;animation:none!important}" })
-  return p
-}
+// A state the probe could not reach (the element does not match :hover or :focus-visible) is recorded as unmeasured.
+function unmeasured(page, element, state, theme, why) { rows.push({ page, element, state, theme, fg: "-", bg: "-", ratio: "-", raw: null, need: "-", pass: "UNMEASURED", note: why }) }
+const open = (theme, route) => openPage(b, theme, route)
 // Default, hover and keyboard focus for each tagged representative. `kinds` lists what to measure per state.
 async function states(p, page, theme, group, sel, { max = 6, scope, kinds = { default: ["text"], hover: ["text", "fill"], focus: ["ring"] }, disabledToo = true } = {}) {
   const reps = await p.evaluate(new Function("a", `return (${TAG})(a)`), [sel, max, scope])
@@ -40,8 +35,20 @@ async function states(p, page, theme, group, sel, { max = 6, scope, kinds = { de
     await loc.scrollIntoViewIfNeeded().catch(() => {})
     await p.mouse.move(2, 2); await p.waitForTimeout(50)
     for (const k of kinds.default || []) add(page, name, "default", theme, await measure(p, r.id, k))
-    if (kinds.hover) { await loc.hover({ timeout: 2000, force: true }).catch(() => {}); await p.waitForTimeout(80); for (const k of kinds.hover) add(page, name, "hover", theme, await measure(p, r.id, k)) ; await p.mouse.move(2, 2) }
-    if (kinds.focus) { await p.keyboard.press("Shift"); await loc.focus().catch(() => {}); await p.waitForTimeout(80); const fv = await p.evaluate((id) => document.querySelector(`[data-probe="${id}"]`)?.matches(":focus-visible"), r.id); for (const k of kinds.focus) { const m = await measure(p, r.id, k); if (m.none) rows.push({ page, element: name, state: "focus", theme, fg: "-", bg: "-", ratio: "-", need: "3:1", pass: fv ? "CHECK" : "n/a", note: fv ? "focus-visible but no outline or ring drawn on the element" : "not focusable" }); else add(page, name, "focus", theme, m) } ; await p.evaluate(() => document.activeElement?.blur()) }
+    if (kinds.hover) {
+      await loc.hover({ timeout: 2000 }).catch(() => {}); await p.waitForTimeout(80)
+      const hov = await p.evaluate((id) => document.querySelector(`[data-probe="${id}"]`)?.matches(":hover"), r.id)
+      if (!hov) unmeasured(page, name, "hover", theme, "element does not match :hover after pointer move (covered or not hoverable)")
+      else for (const k of kinds.hover) add(page, name, "hover", theme, await measure(p, r.id, k))
+      await p.mouse.move(2, 2)
+    }
+    if (kinds.focus) {
+      await p.keyboard.press("Shift"); await loc.focus().catch(() => {}); await p.waitForTimeout(80)
+      const fv = await p.evaluate((id) => document.querySelector(`[data-probe="${id}"]`)?.matches(":focus-visible"), r.id)
+      if (!fv) unmeasured(page, name, "focus", theme, "element does not match :focus-visible after focus()")
+      else for (const k of kinds.focus) { const m = await measure(p, r.id, k); if (m.none) rows.push({ page, element: name, state: "focus", theme, fg: "-", bg: "-", ratio: "-", raw: null, need: "3:1", pass: "FAIL", note: "focus-visible but no outline or ring drawn on the element" }); else add(page, name, "focus", theme, m) }
+      await p.evaluate(() => document.activeElement?.blur())
+    }
   }
 }
 // Every visible text leaf, grouped by colour pair: the worst pair per page and every failing pair.
@@ -75,7 +82,7 @@ for (const theme of THEMES) {
   await states(p, "Sessions", theme, "Availability status", "main [data-status]", { max: 4, kinds: { default: ["text"] } })
   // placeholder text
   add("Sessions", "Search placeholder", "default", theme, await p.evaluate(() => { const e = document.querySelector("main [data-slot=input]"); const ph = getComputedStyle(e, "::placeholder").color; const M = window.__M__; const bg = M.rgba ? null : null; const s = document.createElement("span"); s.style.color = ph; s.textContent = "x"; e.parentElement.appendChild(s); const r = M.text(s); s.remove(); return r }))
-  await p.screenshot({ path: `a-sessions-${theme}.png` }); await p.close()
+  await p.screenshot({ path: out(`a-sessions-${theme}.png`) }); await p.close()
 
   // Settings > Locations: table with status chips, low-space warning, row actions.
   p = await open(theme, "/settings/locations")
@@ -83,7 +90,7 @@ for (const theme of THEMES) {
   await states(p, "Settings > Locations", theme, "Settings nav link", "[data-nav-link]:not([aria-current])", { max: 1, scope: "main", kinds: { default: ["text"], hover: ["text", "fill"], focus: ["ring"] } })
   await states(p, "Settings > Locations", theme, "Settings nav current", "main [aria-current=page]", { max: 1, kinds: { default: ["text", "fill"] } })
   await states(p, "Settings > Locations", theme, "Status chip", "main [data-status], main [data-slot=badge]", { max: 8, kinds: { default: ["text", "fill"] } })
-  await p.screenshot({ path: `a-locations-${theme}.png` }); await p.close()
+  await p.screenshot({ path: out(`a-locations-${theme}.png`) }); await p.close()
 
   // Settings > Appearance: radios, switches, selects.
   p = await open(theme, "/settings/appearance")
@@ -91,7 +98,7 @@ for (const theme of THEMES) {
   await states(p, "Settings > Appearance", theme, "Radio", "main [data-slot=radio-group-item]", { max: 3, kinds: { default: ["border", "fill"], hover: ["border"], focus: ["ring"] } })
   await states(p, "Settings > Appearance", theme, "Switch", "main [data-slot=switch]", { max: 3, kinds: { default: ["fill", "border"], focus: ["ring"] } })
   await states(p, "Settings > Appearance", theme, "Select", "main [data-slot=select-trigger]", { max: 2, kinds: { default: ["text", "border"], hover: ["fill"], focus: ["ring"] } })
-  await p.screenshot({ path: `a-appearance-${theme}.png` }); await p.close()
+  await p.screenshot({ path: out(`a-appearance-${theme}.png`) }); await p.close()
 
   // Home: dashboard boxes and their status text.
   p = await open(theme, "/")
@@ -129,5 +136,5 @@ for (const theme of THEMES) {
   await p.close()
 }
 await b.close()
-fs.writeFileSync("rows.json", JSON.stringify({ rows, sweeps }, null, 1))
-console.log(rows.length, "rows;", rows.filter((r) => r.pass === "FAIL").length, "fail;", rows.filter((r) => r.pass === "CHECK").length, "check")
+writeJson("rows.json", { rows, sweeps })
+console.log(rows.length, "rows;", rows.filter((r) => r.pass === "FAIL").length, "fail;", rows.filter((r) => r.pass === "UNMEASURED").length, "unmeasured")

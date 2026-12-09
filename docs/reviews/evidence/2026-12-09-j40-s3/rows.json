@@ -8,6 +8,7 @@
    "fg": "#e3e5e6",
    "bg": "#1f2225",
    "ratio": 12.65,
+   "raw": 12.647821221120486,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -20,6 +21,7 @@
    "fg": "#e3e5e6",
    "bg": "#333638",
    "ratio": 9.67,
+   "raw": 9.674258962908187,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -32,6 +34,7 @@
    "fg": "#333638",
    "bg": "#1f2225",
    "ratio": 1.31,
+   "raw": 1.3073684785173887,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -44,9 +47,10 @@
    "fg": "#60aaf3",
    "bg": "#1f2225",
    "ratio": 6.5,
+   "raw": 6.501407975257725,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.5"
+   "note": "outline 2px offset -2px; vs own fill; vs inner 6.5; vs outer 6.5"
   },
   {
    "page": "Shell",
@@ -56,6 +60,7 @@
    "fg": "#ffffff",
    "bg": "#106dce",
    "ratio": 5.12,
+   "raw": 5.121034725032648,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -68,6 +73,7 @@
    "fg": "#106dce",
    "bg": "#1f2225",
    "ratio": 3.12,
+   "raw": 3.1213089727675274,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -80,6 +86,7 @@
    "fg": "#ffffff",
    "bg": "#106dce",
    "ratio": 5.12,
+   "raw": 5.121034725032648,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -90,11 +97,12 @@
    "state": "focus",
    "theme": "platevault-dark",
    "fg": "#ffffff",
-   "bg": "#1f2225",
-   "ratio": 15.98,
+   "bg": "#106dce",
+   "ratio": 5.12,
+   "raw": 5.121034725032648,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 5.12"
+   "note": "outline 2px offset -2px; vs own fill; vs inner 5.12; vs outer 15.98"
   },
   {
    "page": "Shell",
@@ -104,6 +112,7 @@
    "fg": "#106dce",
    "bg": "#ffffff",
    "ratio": 5.12,
+   "raw": 5.121034725032648,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -116,6 +125,7 @@
    "fg": "#ffffff",
    "bg": "#106dce",
    "ratio": 5.12,
+   "raw": 5.121034725032648,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -128,6 +138,7 @@
    "fg": "#a8abaf",
    "bg": "#333639",
    "ratio": 5.25,
+   "raw": 5.251486409357391,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -140,6 +151,7 @@
    "fg": "#3a3d40",
    "bg": "#24272a",
    "ratio": 1.38,
+   "raw": 1.375093474772048,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1.11"
@@ -152,6 +164,7 @@
    "fg": "#eaebed",
    "bg": "#3f4144",
    "ratio": 8.57,
+   "raw": 8.570226389149596,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -164,6 +177,7 @@
    "fg": "#3f4144",
    "bg": "#24272a",
    "ratio": 1.47,
+   "raw": 1.4686756521371673,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -176,9 +190,10 @@
    "fg": "#60aaf3",
    "bg": "#24272a",
    "ratio": 6.11,
+   "raw": 6.106913056973551,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.92"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.92; vs outer 6.11"
   },
   {
    "page": "Shell",
@@ -188,6 +203,7 @@
    "fg": "#eaebed",
    "bg": "#333639",
    "ratio": 10.15,
+   "raw": 10.149219302480601,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -200,6 +216,7 @@
    "fg": "#3a3d40",
    "bg": "#24272a",
    "ratio": 1.38,
+   "raw": 1.375093474772048,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1.11"
@@ -212,6 +229,7 @@
    "fg": "#eaebed",
    "bg": "#3f4144",
    "ratio": 8.57,
+   "raw": 8.570226389149596,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -224,6 +242,7 @@
    "fg": "#3f4144",
    "bg": "#24272a",
    "ratio": 1.47,
+   "raw": 1.4686756521371673,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -236,9 +255,10 @@
    "fg": "#60aaf3",
    "bg": "#24272a",
    "ratio": 6.11,
+   "raw": 6.106913056973551,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.92"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.92; vs outer 6.11"
   },
   {
    "page": "Shell",
@@ -248,6 +268,7 @@
    "fg": "#a8abaf",
    "bg": "#24272a",
    "ratio": 6.51,
+   "raw": 6.512800852304361,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -260,6 +281,7 @@
    "fg": "#eaebed",
    "bg": "#323538",
    "ratio": 10.3,
+   "raw": 10.299983765407012,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -272,6 +294,7 @@
    "fg": "#323538",
    "bg": "#24272a",
    "ratio": 1.22,
+   "raw": 1.2220293854560327,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -284,9 +307,10 @@
    "fg": "#60aaf3",
    "bg": "#24272a",
    "ratio": 6.11,
+   "raw": 6.106913056973551,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.11"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.11; vs outer 6.11"
   },
   {
    "page": "Shell",
@@ -296,6 +320,7 @@
    "fg": "#a8abaf",
    "bg": "#24272a",
    "ratio": 6.51,
+   "raw": 6.512800852304361,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -308,6 +333,7 @@
    "fg": "#eaebed",
    "bg": "#323538",
    "ratio": 10.3,
+   "raw": 10.299983765407012,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -320,6 +346,7 @@
    "fg": "#323538",
    "bg": "#24272a",
    "ratio": 1.22,
+   "raw": 1.2220293854560327,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -332,9 +359,10 @@
    "fg": "#60aaf3",
    "bg": "#24272a",
    "ratio": 6.11,
+   "raw": 6.106913056973551,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.11"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.11; vs outer 6.11"
   },
   {
    "page": "Shell",
@@ -344,6 +372,7 @@
    "fg": "#a8abaf",
    "bg": "#24272a",
    "ratio": 6.51,
+   "raw": 6.512800852304361,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -356,6 +385,7 @@
    "fg": "#eaebed",
    "bg": "#323538",
    "ratio": 10.3,
+   "raw": 10.299983765407012,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -368,6 +398,7 @@
    "fg": "#323538",
    "bg": "#24272a",
    "ratio": 1.22,
+   "raw": 1.2220293854560327,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -380,9 +411,10 @@
    "fg": "#60aaf3",
    "bg": "#24272a",
    "ratio": 6.11,
+   "raw": 6.106913056973551,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.11"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.11; vs outer 6.11"
   },
   {
    "page": "Sessions",
@@ -392,6 +424,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -404,6 +437,7 @@
    "fg": "#84868a",
    "bg": "#1a1c1f",
    "ratio": 4.68,
+   "raw": 4.682139745922,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 4.68"
@@ -416,9 +450,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.95; vs outer 6.95"
   },
   {
    "page": "Sessions",
@@ -428,6 +463,7 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 6.95"
@@ -440,6 +476,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -452,6 +489,7 @@
    "fg": "#eaebed",
    "bg": "#252729",
    "ratio": 12.63,
+   "raw": 12.625807672932309,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -464,6 +502,7 @@
    "fg": "#252729",
    "bg": "#1a1c1f",
    "ratio": 1.13,
+   "raw": 1.1337872704460528,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -476,9 +515,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.95; vs outer 6.95"
   },
   {
    "page": "Sessions",
@@ -488,6 +528,7 @@
    "fg": "#5ccb89",
    "bg": "#1a1c1f",
    "ratio": 8.42,
+   "raw": 8.422981688959684,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -500,6 +541,7 @@
    "fg": "#f3b94c",
    "bg": "#1f2124",
    "ratio": 9.07,
+   "raw": 9.07286202087808,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -512,6 +554,7 @@
    "fg": "#ff8880",
    "bg": "#1a1c1f",
    "ratio": 7.39,
+   "raw": 7.387619254113515,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -524,6 +567,7 @@
    "fg": "#a8abaf",
    "bg": "#1a1c1f",
    "ratio": 7.41,
+   "raw": 7.406966070769437,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -536,6 +580,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -548,6 +593,7 @@
    "fg": "#eaebed",
    "bg": "#2f3134",
    "ratio": 10.92,
+   "raw": 10.91648780586651,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -560,6 +606,7 @@
    "fg": "#2f3134",
    "bg": "#1a1c1f",
    "ratio": 1.31,
+   "raw": 1.3113173644528688,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -572,9 +619,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
+   "note": "outline 2px offset -2px; vs own fill; vs inner 6.95; vs outer 6.95"
   },
   {
    "page": "Settings > Locations",
@@ -584,6 +632,7 @@
    "fg": "#ffffff",
    "bg": "#1762b6",
    "ratio": 6.07,
+   "raw": 6.0711460788677805,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -596,6 +645,7 @@
    "fg": "#1762b6",
    "bg": "#1a1c1f",
    "ratio": 2.81,
+   "raw": 2.8126174898567458,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -608,6 +658,7 @@
    "fg": "#ffffff",
    "bg": "#1762b6",
    "ratio": 6.07,
+   "raw": 6.0711460788677805,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -620,6 +671,7 @@
    "fg": "#1762b6",
    "bg": "#1a1c1f",
    "ratio": 2.81,
+   "raw": 2.8126174898567458,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -632,6 +684,7 @@
    "fg": "#eaebed",
    "bg": "#202225",
    "ratio": 13.37,
+   "raw": 13.36787957301906,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -644,6 +697,7 @@
    "fg": "#202225",
    "bg": "#202225",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -656,6 +710,7 @@
    "fg": "#5ccb89",
    "bg": "#202225",
    "ratio": 7.87,
+   "raw": 7.8657046476417785,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -668,6 +723,7 @@
    "fg": "#202225",
    "bg": "#202225",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -680,6 +736,7 @@
    "fg": "#f3b94c",
    "bg": "#25272a",
    "ratio": 8.43,
+   "raw": 8.431392685564122,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -692,6 +749,7 @@
    "fg": "#25272a",
    "bg": "#25272a",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -704,6 +762,7 @@
    "fg": "#106dce",
    "bg": "#26282b",
    "ratio": 2.9,
+   "raw": 2.901424739958842,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1"
@@ -716,6 +775,7 @@
    "fg": "#106dce",
    "bg": "#26282b",
    "ratio": 2.9,
+   "raw": 2.901424739958842,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -728,6 +788,7 @@
    "fg": "#106dce",
    "bg": "#252729",
    "ratio": 2.94,
+   "raw": 2.9409799130059397,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1"
@@ -740,9 +801,10 @@
    "fg": "#60aaf3",
    "bg": "#26282b",
    "ratio": 6.04,
+   "raw": 6.043408745675436,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 2.08"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 2.08; vs outer 6.04"
   },
   {
    "page": "Settings > Appearance",
@@ -752,6 +814,7 @@
    "fg": "#eaebed",
    "bg": "#222427",
    "ratio": 13.04,
+   "raw": 13.04377206255155,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -764,6 +827,7 @@
    "fg": "#84868a",
    "bg": "#1a1c1f",
    "ratio": 4.68,
+   "raw": 4.682139745922,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 4.27"
@@ -776,6 +840,7 @@
    "fg": "#222427",
    "bg": "#1a1c1f",
    "ratio": 1.1,
+   "raw": 1.0974570814349645,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -788,9 +853,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.33"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.33; vs outer 6.95"
   },
   {
    "page": "Home",
@@ -800,6 +866,7 @@
    "fg": "#eaebed",
    "bg": "#2f3134",
    "ratio": 10.94,
+   "raw": 10.935448412293969,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -812,6 +879,7 @@
    "fg": "#eaebed",
    "bg": "#434547",
    "ratio": 8.08,
+   "raw": 8.083238871206802,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -824,6 +892,7 @@
    "fg": "#434547",
    "bg": "#292b2e",
    "ratio": 1.47,
+   "raw": 1.4713250457296136,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -834,11 +903,12 @@
    "state": "focus",
    "theme": "platevault-dark",
    "fg": "#60aaf3",
-   "bg": "#1f2124",
-   "ratio": 6.54,
+   "bg": "#2f3134",
+   "ratio": 5.31,
+   "raw": 5.3056688927119655,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 5.31"
+   "note": "outline 2px offset -2px; vs own fill; vs inner 5.31; vs outer 6.54"
   },
   {
    "page": "Design system",
@@ -848,6 +918,7 @@
    "fg": "#eaebed",
    "bg": "#2a2c2f",
    "ratio": 11.73,
+   "raw": 11.732465790677631,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -860,6 +931,7 @@
    "fg": "#2a2c2f",
    "bg": "#1a1c1f",
    "ratio": 1.22,
+   "raw": 1.2201169195008548,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -872,6 +944,7 @@
    "fg": "#eaebed",
    "bg": "#36383a",
    "ratio": 9.92,
+   "raw": 9.915877658760948,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -884,6 +957,7 @@
    "fg": "#36383a",
    "bg": "#1a1c1f",
    "ratio": 1.44,
+   "raw": 1.4436422585370523,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -896,9 +970,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 5.69"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 5.69; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -908,6 +983,7 @@
    "fg": "#eaebed",
    "bg": "#2a2c2f",
    "ratio": 11.73,
+   "raw": 11.732465790677631,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -920,6 +996,7 @@
    "fg": "#2a2c2f",
    "bg": "#1a1c1f",
    "ratio": 1.22,
+   "raw": 1.2201169195008548,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -932,6 +1009,7 @@
    "fg": "#eaebed",
    "bg": "#36383a",
    "ratio": 9.92,
+   "raw": 9.915877658760948,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -944,6 +1022,7 @@
    "fg": "#36383a",
    "bg": "#1a1c1f",
    "ratio": 1.44,
+   "raw": 1.4436422585370523,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -956,9 +1035,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 5.69"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 5.69; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -968,6 +1048,7 @@
    "fg": "#ffffff",
    "bg": "#106dce",
    "ratio": 5.12,
+   "raw": 5.121034725032648,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -980,6 +1061,7 @@
    "fg": "#106dce",
    "bg": "#1a1c1f",
    "ratio": 3.33,
+   "raw": 3.3344455880036743,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -992,6 +1074,7 @@
    "fg": "#ffffff",
    "bg": "#2d79d3",
    "ratio": 4.39,
+   "raw": 4.3867379183020665,
    "need": "4.5:1",
    "pass": "FAIL",
    "note": "13px"
@@ -1004,6 +1087,7 @@
    "fg": "#2d79d3",
    "bg": "#1a1c1f",
    "ratio": 3.89,
+   "raw": 3.8925990024742796,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -1016,9 +1100,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 2.08"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 2.08; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -1028,6 +1113,7 @@
    "fg": "#818284",
    "bg": "#16406e",
    "ratio": 2.73,
+   "raw": 2.7328384446837553,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -1040,6 +1126,7 @@
    "fg": "#78797c",
    "bg": "#212326",
    "ratio": 3.61,
+   "raw": 3.609639435048532,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -1052,6 +1139,7 @@
    "fg": "#313336",
    "bg": "#1a1c1f",
    "ratio": 1.35,
+   "raw": 1.3509188187292258,
    "need": "exempt",
    "pass": "n/a",
    "note": "border 1px; vs inner 1.24; exempt: inactive control (1.4.11)"
@@ -1064,6 +1152,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -1076,6 +1165,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1088,6 +1178,7 @@
    "fg": "#eaebed",
    "bg": "#292b2e",
    "ratio": 11.89,
+   "raw": 11.893071801821739,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -1100,6 +1191,7 @@
    "fg": "#292b2e",
    "bg": "#1a1c1f",
    "ratio": 1.2,
+   "raw": 1.203640258564489,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1112,9 +1204,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.95; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -1124,6 +1217,7 @@
    "fg": "#78797c",
    "bg": "#1a1c1f",
    "ratio": 3.92,
+   "raw": 3.923113423628426,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -1136,6 +1230,7 @@
    "fg": "#ffafa8",
    "bg": "#483133",
    "ratio": 6.76,
+   "raw": 6.760609041098771,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -1148,6 +1243,7 @@
    "fg": "#483133",
    "bg": "#1a1c1f",
    "ratio": 1.44,
+   "raw": 1.4372193235810047,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1160,6 +1256,7 @@
    "fg": "#ffafa8",
    "bg": "#5f3d3d",
    "ratio": 5.4,
+   "raw": 5.397396172680091,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -1172,6 +1269,7 @@
    "fg": "#5f3d3d",
    "bg": "#1a1c1f",
    "ratio": 1.8,
+   "raw": 1.8002158155862882,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1184,9 +1282,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.83"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.83; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -1196,6 +1295,7 @@
    "fg": "#815e5d",
    "bg": "#2f2628",
    "ratio": 2.6,
+   "raw": 2.60004030723305,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -1208,6 +1308,7 @@
    "fg": "#73b6fa",
    "bg": "#1a1c1f",
    "ratio": 7.97,
+   "raw": 7.969177621726752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -1220,6 +1321,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1232,6 +1334,7 @@
    "fg": "#73b6fa",
    "bg": "#1a1c1f",
    "ratio": 7.97,
+   "raw": 7.969177621726752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -1244,6 +1347,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1256,9 +1360,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.95; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -1268,6 +1373,7 @@
    "fg": "#426182",
    "bg": "#1a1c1f",
    "ratio": 2.66,
+   "raw": 2.6613174690523236,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -1280,6 +1386,7 @@
    "fg": "#ffffff",
    "bg": "#106dce",
    "ratio": 5.12,
+   "raw": 5.121034725032648,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -1292,6 +1399,7 @@
    "fg": "#106dce",
    "bg": "#1a1c1f",
    "ratio": 3.33,
+   "raw": 3.3344455880036743,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -1304,6 +1412,7 @@
    "fg": "#ffffff",
    "bg": "#2d79d3",
    "ratio": 4.39,
+   "raw": 4.3867379183020665,
    "need": "4.5:1",
    "pass": "FAIL",
    "note": "13px"
@@ -1316,6 +1425,7 @@
    "fg": "#2d79d3",
    "bg": "#1a1c1f",
    "ratio": 3.89,
+   "raw": 3.8925990024742796,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -1328,9 +1438,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 2.08"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 2.08; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -1340,6 +1451,7 @@
    "fg": "#818284",
    "bg": "#16406e",
    "ratio": 2.73,
+   "raw": 2.7328384446837553,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -1352,6 +1464,7 @@
    "fg": "#78797c",
    "bg": "#212326",
    "ratio": 3.61,
+   "raw": 3.609639435048532,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -1364,6 +1477,7 @@
    "fg": "#313336",
    "bg": "#1a1c1f",
    "ratio": 1.35,
+   "raw": 1.3509188187292258,
    "need": "exempt",
    "pass": "n/a",
    "note": "border 1px; vs inner 1.24; exempt: inactive control (1.4.11)"
@@ -1376,6 +1490,7 @@
    "fg": "#73b6fa",
    "bg": "#1a1c1f",
    "ratio": 7.97,
+   "raw": 7.969177621726752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -1388,6 +1503,7 @@
    "fg": "#73b6fa",
    "bg": "#1a1c1f",
    "ratio": 7.97,
+   "raw": 7.969177621726752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -1400,9 +1516,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
+   "note": "outline 2px offset -2px; vs own fill; vs inner 6.95; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -1412,6 +1529,7 @@
    "fg": "#a8abaf",
    "bg": "#1a1c1f",
    "ratio": 7.41,
+   "raw": 7.406966070769437,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -1424,6 +1542,7 @@
    "fg": "#eaebed",
    "bg": "#292b2e",
    "ratio": 11.89,
+   "raw": 11.893071801821739,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -1436,9 +1555,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.95; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -1448,6 +1568,7 @@
    "fg": "#ffffff",
    "bg": "#106dce",
    "ratio": 5.12,
+   "raw": 5.121034725032648,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -1460,6 +1581,7 @@
    "fg": "#ffffff",
    "bg": "#106dce",
    "ratio": 5.12,
+   "raw": 5.121034725032648,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -1470,11 +1592,12 @@
    "state": "focus",
    "theme": "platevault-dark",
    "fg": "#ffffff",
-   "bg": "#1f2225",
-   "ratio": 15.98,
+   "bg": "#106dce",
+   "ratio": 5.12,
+   "raw": 5.121034725032648,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 5.12"
+   "note": "outline 2px offset -2px; vs own fill; vs inner 5.12; vs outer 15.98"
   },
   {
    "page": "Design system",
@@ -1484,6 +1607,7 @@
    "fg": "#e3e5e6",
    "bg": "#1f2225",
    "ratio": 12.65,
+   "raw": 12.647821221120486,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -1496,6 +1620,7 @@
    "fg": "#e3e5e6",
    "bg": "#333638",
    "ratio": 9.67,
+   "raw": 9.674258962908187,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -1508,9 +1633,10 @@
    "fg": "#60aaf3",
    "bg": "#1f2225",
    "ratio": 6.5,
+   "raw": 6.501407975257725,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.5"
+   "note": "outline 2px offset -2px; vs own fill; vs inner 6.5; vs outer 6.5"
   },
   {
    "page": "Design system",
@@ -1520,6 +1646,7 @@
    "fg": "#5ccb89",
    "bg": "#1a1c1f",
    "ratio": 8.42,
+   "raw": 8.422981688959684,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -1532,6 +1659,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1544,6 +1672,7 @@
    "fg": "#f3b94c",
    "bg": "#1a1c1f",
    "ratio": 9.64,
+   "raw": 9.639606766776053,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -1556,6 +1685,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1568,6 +1698,7 @@
    "fg": "#ff8880",
    "bg": "#1a1c1f",
    "ratio": 7.39,
+   "raw": 7.387619254113515,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -1580,6 +1711,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1592,6 +1724,7 @@
    "fg": "#a8abaf",
    "bg": "#1a1c1f",
    "ratio": 7.41,
+   "raw": 7.406966070769437,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -1604,6 +1737,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1616,6 +1750,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -1628,6 +1763,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1640,6 +1776,7 @@
    "fg": "#ffffff",
    "bg": "#106dce",
    "ratio": 5.12,
+   "raw": 5.121034725032648,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -1652,6 +1789,7 @@
    "fg": "#106dce",
    "bg": "#1a1c1f",
    "ratio": 3.33,
+   "raw": 3.3344455880036743,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -1664,6 +1802,7 @@
    "fg": "#eaebed",
    "bg": "#292b2e",
    "ratio": 11.9,
+   "raw": 11.90081447351323,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -1676,6 +1815,7 @@
    "fg": "#292b2e",
    "bg": "#1a1c1f",
    "ratio": 1.2,
+   "raw": 1.2028571700307193,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1688,6 +1828,7 @@
    "fg": "#ff8880",
    "bg": "#362a2b",
    "ratio": 5.99,
+   "raw": 5.988960352136811,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -1700,6 +1841,7 @@
    "fg": "#362a2b",
    "bg": "#1a1c1f",
    "ratio": 1.23,
+   "raw": 1.233539515999246,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1712,6 +1854,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -1724,6 +1867,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1736,6 +1880,7 @@
    "fg": "#2f3033",
    "bg": "#1a1c1f",
    "ratio": 1.3,
+   "raw": 1.299373793177932,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1.3"
@@ -1748,6 +1893,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -1760,6 +1906,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1772,6 +1919,7 @@
    "fg": "#73b6fa",
    "bg": "#1a1c1f",
    "ratio": 7.97,
+   "raw": 7.969177621726752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -1784,6 +1932,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1796,6 +1945,7 @@
    "fg": "#eaebed",
    "bg": "#232528",
    "ratio": 12.88,
+   "raw": 12.880870306851692,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -1808,6 +1958,7 @@
    "fg": "#232528",
    "bg": "#1a1c1f",
    "ratio": 1.11,
+   "raw": 1.111336398679227,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1820,6 +1971,7 @@
    "fg": "#a8abaf",
    "bg": "#232528",
    "ratio": 6.66,
+   "raw": 6.6649180928225515,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -1832,6 +1984,7 @@
    "fg": "#232528",
    "bg": "#1a1c1f",
    "ratio": 1.11,
+   "raw": 1.111336398679227,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1844,6 +1997,7 @@
    "fg": "#73b6fa",
    "bg": "#252f39",
    "ratio": 6.37,
+   "raw": 6.372964650662425,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -1856,6 +2010,7 @@
    "fg": "#252f39",
    "bg": "#1a1c1f",
    "ratio": 1.25,
+   "raw": 1.250466314903914,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1868,6 +2023,7 @@
    "fg": "#5ccb89",
    "bg": "#22322c",
    "ratio": 6.67,
+   "raw": 6.665311841450342,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -1880,6 +2036,7 @@
    "fg": "#22322c",
    "bg": "#1a1c1f",
    "ratio": 1.26,
+   "raw": 1.2637040680645604,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1892,6 +2049,7 @@
    "fg": "#f3b94c",
    "bg": "#352f24",
    "ratio": 7.52,
+   "raw": 7.5190425321322545,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -1904,6 +2062,7 @@
    "fg": "#352f24",
    "bg": "#1a1c1f",
    "ratio": 1.28,
+   "raw": 1.2820258331538452,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1916,6 +2075,7 @@
    "fg": "#ff8880",
    "bg": "#362a2b",
    "ratio": 5.99,
+   "raw": 5.988960352136811,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -1928,6 +2088,7 @@
    "fg": "#362a2b",
    "bg": "#1a1c1f",
    "ratio": 1.23,
+   "raw": 1.233539515999246,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1940,6 +2101,7 @@
    "fg": "#5ccb89",
    "bg": "#22322c",
    "ratio": 6.67,
+   "raw": 6.665311841450342,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -1952,6 +2114,7 @@
    "fg": "#22322c",
    "bg": "#1a1c1f",
    "ratio": 1.26,
+   "raw": 1.2637040680645604,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1964,6 +2127,7 @@
    "fg": "#f3b94c",
    "bg": "#352f24",
    "ratio": 7.52,
+   "raw": 7.5190425321322545,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -1976,6 +2140,7 @@
    "fg": "#352f24",
    "bg": "#1a1c1f",
    "ratio": 1.28,
+   "raw": 1.2820258331538452,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -1988,6 +2153,7 @@
    "fg": "#ff8880",
    "bg": "#362a2b",
    "ratio": 5.99,
+   "raw": 5.988960352136811,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -2000,6 +2166,7 @@
    "fg": "#362a2b",
    "bg": "#1a1c1f",
    "ratio": 1.23,
+   "raw": 1.233539515999246,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2012,6 +2179,7 @@
    "fg": "#eaebed",
    "bg": "#292b2e",
    "ratio": 11.9,
+   "raw": 11.90081447351323,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2024,6 +2192,7 @@
    "fg": "#eaebed",
    "bg": "#37393c",
    "ratio": 9.71,
+   "raw": 9.712144705447775,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2036,6 +2205,7 @@
    "fg": "#37393c",
    "bg": "#292b2e",
    "ratio": 1.23,
+   "raw": 1.2253539083738918,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2048,9 +2218,10 @@
    "fg": "#60aaf3",
    "bg": "#292b2e",
    "ratio": 5.77,
+   "raw": 5.7740459073511365,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 5.77"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 5.77; vs outer 5.77"
   },
   {
    "page": "Design system",
@@ -2060,6 +2231,7 @@
    "fg": "#eaebed",
    "bg": "#2f3134",
    "ratio": 10.92,
+   "raw": 10.91648780586651,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -2072,6 +2244,7 @@
    "fg": "#2f3134",
    "bg": "#1a1c1f",
    "ratio": 1.31,
+   "raw": 1.3113173644528688,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2084,6 +2257,7 @@
    "fg": "#a8abaf",
    "bg": "#2f3134",
    "ratio": 5.65,
+   "raw": 5.648492326539047,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -2096,6 +2270,7 @@
    "fg": "#2f3134",
    "bg": "#1a1c1f",
    "ratio": 1.31,
+   "raw": 1.3113173644528688,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2108,6 +2283,7 @@
    "fg": "#73b6fa",
    "bg": "#283442",
    "ratio": 5.88,
+   "raw": 5.877763084475885,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -2120,6 +2296,7 @@
    "fg": "#283442",
    "bg": "#1a1c1f",
    "ratio": 1.36,
+   "raw": 1.3558181075339066,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2132,6 +2309,7 @@
    "fg": "#5ccb89",
    "bg": "#253830",
    "ratio": 6.11,
+   "raw": 6.110654559462502,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -2144,6 +2322,7 @@
    "fg": "#253830",
    "bg": "#1a1c1f",
    "ratio": 1.38,
+   "raw": 1.3784090733645684,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2156,6 +2335,7 @@
    "fg": "#f3b94c",
    "bg": "#3d3626",
    "ratio": 6.79,
+   "raw": 6.79204342193575,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -2168,6 +2348,7 @@
    "fg": "#3d3626",
    "bg": "#1a1c1f",
    "ratio": 1.42,
+   "raw": 1.4192498734097816,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2180,6 +2361,7 @@
    "fg": "#ff8880",
    "bg": "#3f2e2f",
    "ratio": 5.56,
+   "raw": 5.557598342639356,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -2192,6 +2374,7 @@
    "fg": "#3f2e2f",
    "bg": "#1a1c1f",
    "ratio": 1.33,
+   "raw": 1.329282686270031,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2204,6 +2387,7 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -2216,6 +2400,7 @@
    "fg": "#c0c2c4",
    "bg": "#1a1c1f",
    "ratio": 9.54,
+   "raw": 9.536585849108786,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 1.37"
@@ -2228,6 +2413,7 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -2240,6 +2426,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 2.06"
@@ -2252,9 +2439,10 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "3:1",
    "pass": "pass",
-   "note": "ring 3px; vs inner 2.06"
+   "note": "ring 3px; vs parent background; vs inner 2.06; vs outer 14.31"
   },
   {
    "page": "Design system",
@@ -2264,6 +2452,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2276,6 +2465,7 @@
    "fg": "#c0c2c4",
    "bg": "#1a1c1f",
    "ratio": 9.54,
+   "raw": 9.536585849108786,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 9.54"
@@ -2288,6 +2478,7 @@
    "fg": "#73b6fa",
    "bg": "#232528",
    "ratio": 7.17,
+   "raw": 7.170805915470561,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -2300,6 +2491,7 @@
    "fg": "#f3b94c",
    "bg": "#232528",
    "ratio": 8.67,
+   "raw": 8.673887383003281,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -2312,6 +2504,7 @@
    "fg": "#eaebed",
    "bg": "#192a3b",
    "ratio": 12.33,
+   "raw": 12.32529130849486,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2324,6 +2517,7 @@
    "fg": "#192a3b",
    "bg": "#1a1c1f",
    "ratio": 1.16,
+   "raw": 1.1614313739428255,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2336,6 +2530,7 @@
    "fg": "#eaebed",
    "bg": "#192a3b",
    "ratio": 12.33,
+   "raw": 12.32529130849486,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2348,6 +2543,7 @@
    "fg": "#192a3b",
    "bg": "#1a1c1f",
    "ratio": 1.16,
+   "raw": 1.1614313739428255,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2360,9 +2556,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 5.98"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 5.98; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -2372,6 +2569,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2384,6 +2582,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2396,6 +2595,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2408,9 +2608,10 @@
    "fg": "-",
    "bg": "-",
    "ratio": "-",
-   "need": "3:1",
-   "pass": "n/a",
-   "note": "not focusable"
+   "raw": null,
+   "need": "-",
+   "pass": "UNMEASURED",
+   "note": "element does not match :focus-visible after focus()"
   },
   {
    "page": "Design system",
@@ -2420,6 +2621,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2432,6 +2634,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2444,6 +2647,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2456,9 +2660,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.95; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -2468,6 +2673,7 @@
    "fg": "#a8abaf",
    "bg": "#1a1c1f",
    "ratio": 7.41,
+   "raw": 7.406966070769437,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2480,6 +2686,7 @@
    "fg": "#a8abaf",
    "bg": "#1a1c1f",
    "ratio": 7.41,
+   "raw": 7.406966070769437,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2492,9 +2699,10 @@
    "fg": "-",
    "bg": "-",
    "ratio": "-",
-   "need": "3:1",
-   "pass": "n/a",
-   "note": "not focusable"
+   "raw": null,
+   "need": "-",
+   "pass": "UNMEASURED",
+   "note": "element does not match :focus-visible after focus()"
   },
   {
    "page": "Design system",
@@ -2504,6 +2712,7 @@
    "fg": "#f0f2f4",
    "bg": "#36393d",
    "ratio": 10.34,
+   "raw": 10.341169721227063,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2516,6 +2725,7 @@
    "fg": "#f0f2f4",
    "bg": "#36393d",
    "ratio": 10.34,
+   "raw": 10.341169721227063,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2528,9 +2738,10 @@
    "fg": "-",
    "bg": "-",
    "ratio": "-",
-   "need": "3:1",
-   "pass": "n/a",
-   "note": "not focusable"
+   "raw": null,
+   "need": "-",
+   "pass": "UNMEASURED",
+   "note": "element does not match :focus-visible after focus()"
   },
   {
    "page": "Design system",
@@ -2540,6 +2751,7 @@
    "fg": "#a8abaf",
    "bg": "#1a1c1f",
    "ratio": 7.41,
+   "raw": 7.406966070769437,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2552,6 +2764,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2564,9 +2777,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.95; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -2576,6 +2790,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -2588,6 +2803,7 @@
    "fg": "#232528",
    "bg": "#1a1c1f",
    "ratio": 1.11,
+   "raw": 1.111336398679227,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2600,9 +2816,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.95; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -2612,6 +2829,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -2624,6 +2842,7 @@
    "fg": "#232528",
    "bg": "#1a1c1f",
    "ratio": 1.11,
+   "raw": 1.111336398679227,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2636,9 +2855,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.95; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -2648,6 +2868,7 @@
    "fg": "#84868a",
    "bg": "#212326",
    "ratio": 4.32,
+   "raw": 4.319467308103004,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 2.83"
@@ -2660,6 +2881,7 @@
    "fg": "#3f4044",
    "bg": "#212326",
    "ratio": 1.53,
+   "raw": 1.5267568281474033,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2672,6 +2894,7 @@
    "fg": "#84868a",
    "bg": "#212326",
    "ratio": 4.32,
+   "raw": 4.319467308103004,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 2.83"
@@ -2682,11 +2905,12 @@
    "state": "focus",
    "theme": "platevault-dark",
    "fg": "#60aaf3",
-   "bg": "#212326",
-   "ratio": 6.41,
+   "bg": "#3f4044",
+   "ratio": 4.2,
+   "raw": 4.196722394974146,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.2"
+   "note": "outline 2px offset -2px; vs own fill; vs inner 4.2; vs outer 6.41"
   },
   {
    "page": "Design system",
@@ -2696,6 +2920,7 @@
    "fg": "#eaebed",
    "bg": "#3a3b40",
    "ratio": 9.33,
+   "raw": 9.32931788797606,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -2708,6 +2933,7 @@
    "fg": "#84868a",
    "bg": "#1a1c1f",
    "ratio": 4.68,
+   "raw": 4.682139745922,
    "need": "exempt",
    "pass": "n/a",
    "note": "border 1px; vs inner 3.05; exempt: inactive control (1.4.11)"
@@ -2720,6 +2946,7 @@
    "fg": "#106dce",
    "bg": "#1a1c1f",
    "ratio": 3.33,
+   "raw": 3.3344455880036743,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -2732,9 +2959,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 2.08"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 2.08; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -2744,6 +2972,7 @@
    "fg": "#828486",
    "bg": "#4f5155",
    "ratio": 2.11,
+   "raw": 2.1094448760994937,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -2756,6 +2985,7 @@
    "fg": "#106dce",
    "bg": "#26282b",
    "ratio": 2.9,
+   "raw": 2.901424739958842,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1"
@@ -2768,6 +2998,7 @@
    "fg": "#106dce",
    "bg": "#26282b",
    "ratio": 2.9,
+   "raw": 2.901424739958842,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2780,9 +3011,10 @@
    "fg": "#60aaf3",
    "bg": "#26282b",
    "ratio": 6.04,
+   "raw": 6.043408745675436,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 2.08"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 2.08; vs outer 6.04"
   },
   {
    "page": "Design system",
@@ -2792,6 +3024,7 @@
    "fg": "#ffffff",
    "bg": "#106dce",
    "ratio": 5.12,
+   "raw": 5.121034725032648,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -2804,6 +3037,7 @@
    "fg": "#106dce",
    "bg": "#1a1c1f",
    "ratio": 3.33,
+   "raw": 3.3344455880036743,
    "need": "exempt",
    "pass": "n/a",
    "note": "border 1px; vs inner 1; exempt: inactive control (1.4.11)"
@@ -2816,6 +3050,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2828,6 +3063,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2840,6 +3076,7 @@
    "fg": "#eaebed",
    "bg": "#232528",
    "ratio": 12.88,
+   "raw": 12.880870306851692,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2852,6 +3089,7 @@
    "fg": "#232528",
    "bg": "#1a1c1f",
    "ratio": 1.11,
+   "raw": 1.111336398679227,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2864,9 +3102,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.95; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -2876,6 +3115,7 @@
    "fg": "#eaebed",
    "bg": "#192634",
    "ratio": 12.92,
+   "raw": 12.915404658104544,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2888,6 +3128,7 @@
    "fg": "#192634",
    "bg": "#1a1c1f",
    "ratio": 1.11,
+   "raw": 1.1083648091264382,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2900,6 +3141,7 @@
    "fg": "#eaebed",
    "bg": "#182b3e",
    "ratio": 12.1,
+   "raw": 12.096669510591923,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2912,6 +3154,7 @@
    "fg": "#182b3e",
    "bg": "#1a1c1f",
    "ratio": 1.18,
+   "raw": 1.1833819222833575,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2924,9 +3167,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.27"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.27; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -2936,6 +3180,7 @@
    "fg": "#eaebed",
    "bg": "#192634",
    "ratio": 12.92,
+   "raw": 12.915404658104544,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2948,6 +3193,7 @@
    "fg": "#192634",
    "bg": "#1a1c1f",
    "ratio": 1.11,
+   "raw": 1.1083648091264382,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2960,6 +3206,7 @@
    "fg": "#eaebed",
    "bg": "#182b3e",
    "ratio": 12.1,
+   "raw": 12.096669510591923,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -2972,6 +3219,7 @@
    "fg": "#182b3e",
    "bg": "#1a1c1f",
    "ratio": 1.18,
+   "raw": 1.1833819222833575,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -2984,9 +3232,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.27"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.27; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -2996,6 +3245,7 @@
    "fg": "#828486",
    "bg": "#1a1c1f",
    "ratio": 4.53,
+   "raw": 4.526601868776004,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -3008,6 +3258,7 @@
    "fg": "#84868a",
    "bg": "#1a1c1f",
    "ratio": 4.68,
+   "raw": 4.682139745922,
    "need": "exempt",
    "pass": "n/a",
    "note": "border 1px; vs inner 4.68; exempt: inactive control (1.4.11)"
@@ -3020,6 +3271,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3032,6 +3284,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -3044,6 +3297,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3056,9 +3310,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.95; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -3068,6 +3323,7 @@
    "fg": "#66686c",
    "bg": "#232528",
    "ratio": 2.75,
+   "raw": 2.746459430829819,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -3080,6 +3336,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3092,6 +3349,7 @@
    "fg": "#84868a",
    "bg": "#1a1c1f",
    "ratio": 4.68,
+   "raw": 4.682139745922,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 4.68"
@@ -3104,6 +3362,7 @@
    "fg": "#84868a",
    "bg": "#1a1c1f",
    "ratio": 4.68,
+   "raw": 4.682139745922,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 4.68"
@@ -3116,9 +3375,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.95; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -3128,6 +3388,7 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 6.95"
@@ -3140,6 +3401,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3152,6 +3414,7 @@
    "fg": "#84868a",
    "bg": "#1a1c1f",
    "ratio": 4.68,
+   "raw": 4.682139745922,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 4.68"
@@ -3164,6 +3427,7 @@
    "fg": "#84868a",
    "bg": "#1a1c1f",
    "ratio": 4.68,
+   "raw": 4.682139745922,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 4.68"
@@ -3176,9 +3440,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.95; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -3188,90 +3453,7 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
-   "need": "3:1",
-   "pass": "pass",
-   "note": "border 1px; vs inner 6.95"
-  },
-  {
-   "page": "Design system",
-   "element": "Input",
-   "state": "disabled",
-   "theme": "platevault-dark",
-   "fg": "#828486",
-   "bg": "#1a1c1f",
-   "ratio": 4.53,
-   "need": "exempt",
-   "pass": "n/a",
-   "note": "13px; exempt: inactive control (1.4.3)"
-  },
-  {
-   "page": "Design system",
-   "element": "Input",
-   "state": "disabled",
-   "theme": "platevault-dark",
-   "fg": "#84868a",
-   "bg": "#1a1c1f",
-   "ratio": 4.68,
-   "need": "exempt",
-   "pass": "n/a",
-   "note": "border 1px; vs inner 4.68; exempt: inactive control (1.4.11)"
-  },
-  {
-   "page": "Design system",
-   "element": "Input",
-   "state": "default",
-   "theme": "platevault-dark",
-   "fg": "#eaebed",
-   "bg": "#1a1c1f",
-   "ratio": 14.31,
-   "need": "4.5:1",
-   "pass": "pass",
-   "note": "13px"
-  },
-  {
-   "page": "Design system",
-   "element": "Input",
-   "state": "default",
-   "theme": "platevault-dark",
-   "fg": "#84868a",
-   "bg": "#1a1c1f",
-   "ratio": 4.68,
-   "need": "3:1",
-   "pass": "pass",
-   "note": "border 1px; vs inner 4.68"
-  },
-  {
-   "page": "Design system",
-   "element": "Input",
-   "state": "hover",
-   "theme": "platevault-dark",
-   "fg": "#84868a",
-   "bg": "#1a1c1f",
-   "ratio": 4.68,
-   "need": "3:1",
-   "pass": "pass",
-   "note": "border 1px; vs inner 4.68"
-  },
-  {
-   "page": "Design system",
-   "element": "Input",
-   "state": "focus",
-   "theme": "platevault-dark",
-   "fg": "#60aaf3",
-   "bg": "#1a1c1f",
-   "ratio": 6.95,
-   "need": "3:1",
-   "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
-  },
-  {
-   "page": "Design system",
-   "element": "Input",
-   "state": "focus",
-   "theme": "platevault-dark",
-   "fg": "#60aaf3",
-   "bg": "#1a1c1f",
-   "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 6.95"
@@ -3284,6 +3466,7 @@
    "fg": "#828486",
    "bg": "#1a1c1f",
    "ratio": 4.53,
+   "raw": 4.526601868776004,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -3296,6 +3479,98 @@
    "fg": "#84868a",
    "bg": "#1a1c1f",
    "ratio": 4.68,
+   "raw": 4.682139745922,
+   "need": "exempt",
+   "pass": "n/a",
+   "note": "border 1px; vs inner 4.68; exempt: inactive control (1.4.11)"
+  },
+  {
+   "page": "Design system",
+   "element": "Input",
+   "state": "default",
+   "theme": "platevault-dark",
+   "fg": "#eaebed",
+   "bg": "#1a1c1f",
+   "ratio": 14.31,
+   "raw": 14.314980018670752,
+   "need": "4.5:1",
+   "pass": "pass",
+   "note": "13px"
+  },
+  {
+   "page": "Design system",
+   "element": "Input",
+   "state": "default",
+   "theme": "platevault-dark",
+   "fg": "#84868a",
+   "bg": "#1a1c1f",
+   "ratio": 4.68,
+   "raw": 4.682139745922,
+   "need": "3:1",
+   "pass": "pass",
+   "note": "border 1px; vs inner 4.68"
+  },
+  {
+   "page": "Design system",
+   "element": "Input",
+   "state": "hover",
+   "theme": "platevault-dark",
+   "fg": "#84868a",
+   "bg": "#1a1c1f",
+   "ratio": 4.68,
+   "raw": 4.682139745922,
+   "need": "3:1",
+   "pass": "pass",
+   "note": "border 1px; vs inner 4.68"
+  },
+  {
+   "page": "Design system",
+   "element": "Input",
+   "state": "focus",
+   "theme": "platevault-dark",
+   "fg": "#60aaf3",
+   "bg": "#1a1c1f",
+   "ratio": 6.95,
+   "raw": 6.945352519743846,
+   "need": "3:1",
+   "pass": "pass",
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.95; vs outer 6.95"
+  },
+  {
+   "page": "Design system",
+   "element": "Input",
+   "state": "focus",
+   "theme": "platevault-dark",
+   "fg": "#60aaf3",
+   "bg": "#1a1c1f",
+   "ratio": 6.95,
+   "raw": 6.945352519743846,
+   "need": "3:1",
+   "pass": "pass",
+   "note": "border 1px; vs inner 6.95"
+  },
+  {
+   "page": "Design system",
+   "element": "Input",
+   "state": "disabled",
+   "theme": "platevault-dark",
+   "fg": "#828486",
+   "bg": "#1a1c1f",
+   "ratio": 4.53,
+   "raw": 4.526601868776004,
+   "need": "exempt",
+   "pass": "n/a",
+   "note": "13px; exempt: inactive control (1.4.3)"
+  },
+  {
+   "page": "Design system",
+   "element": "Input",
+   "state": "disabled",
+   "theme": "platevault-dark",
+   "fg": "#84868a",
+   "bg": "#1a1c1f",
+   "ratio": 4.68,
+   "raw": 4.682139745922,
    "need": "exempt",
    "pass": "n/a",
    "note": "border 1px; vs inner 4.68; exempt: inactive control (1.4.11)"
@@ -3308,6 +3583,7 @@
    "fg": "#eaebed",
    "bg": "#1a1c1f",
    "ratio": 14.31,
+   "raw": 14.314980018670752,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3320,6 +3596,7 @@
    "fg": "#84868a",
    "bg": "#1a1c1f",
    "ratio": 4.68,
+   "raw": 4.682139745922,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 4.68"
@@ -3332,6 +3609,7 @@
    "fg": "#84868a",
    "bg": "#1a1c1f",
    "ratio": 4.68,
+   "raw": 4.682139745922,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 4.68"
@@ -3344,9 +3622,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.95"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.95; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -3356,6 +3635,7 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 6.95"
@@ -3368,6 +3648,7 @@
    "fg": "#a8abaf",
    "bg": "#222427",
    "ratio": 6.75,
+   "raw": 6.7492079609022735,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3380,6 +3661,7 @@
    "fg": "#84868a",
    "bg": "#1a1c1f",
    "ratio": 4.68,
+   "raw": 4.682139745922,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 4.27"
@@ -3392,9 +3674,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.33"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.33; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -3404,6 +3687,7 @@
    "fg": "#eaebed",
    "bg": "#222427",
    "ratio": 13.04,
+   "raw": 13.04377206255155,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3416,6 +3700,7 @@
    "fg": "#84868a",
    "bg": "#1a1c1f",
    "ratio": 4.68,
+   "raw": 4.682139745922,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 4.27"
@@ -3428,9 +3713,10 @@
    "fg": "#60aaf3",
    "bg": "#1a1c1f",
    "ratio": 6.95,
+   "raw": 6.945352519743846,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 6.33"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 6.33; vs outer 6.95"
   },
   {
    "page": "Design system",
@@ -3440,6 +3726,7 @@
    "fg": "#828486",
    "bg": "#1e2023",
    "ratio": 4.33,
+   "raw": 4.328553391176773,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -3452,6 +3739,7 @@
    "fg": "#84868a",
    "bg": "#1a1c1f",
    "ratio": 4.68,
+   "raw": 4.682139745922,
    "need": "exempt",
    "pass": "n/a",
    "note": "border 1px; vs inner 4.48; exempt: inactive control (1.4.11)"
@@ -3464,6 +3752,7 @@
    "fg": "#232528",
    "bg": "#1a1c1f",
    "ratio": 1.11,
+   "raw": 1.111336398679227,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -3476,6 +3765,7 @@
    "fg": "#106dce",
    "bg": "#232528",
    "ratio": 3,
+   "raw": 3.000392673151452,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -3488,6 +3778,7 @@
    "fg": "#1a1c1f",
    "bg": "#1a1c1f",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -3500,6 +3791,7 @@
    "fg": "#106dce",
    "bg": "#1a1c1f",
    "ratio": 3.33,
+   "raw": 3.3344455880036743,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 3.33"
@@ -3512,6 +3804,7 @@
    "fg": "#eaebed",
    "bg": "#292722",
    "ratio": 12.5,
+   "raw": 12.500957420286555,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3524,6 +3817,7 @@
    "fg": "#5b4b2d",
    "bg": "#1a1c1f",
    "ratio": 2.03,
+   "raw": 2.0343779091699297,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1.78"
@@ -3536,6 +3830,7 @@
    "fg": "#eaebed",
    "bg": "#212326",
    "ratio": 13.2,
+   "raw": 13.201388420835393,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3548,6 +3843,7 @@
    "fg": "#2f3033",
    "bg": "#1a1c1f",
    "ratio": 1.3,
+   "raw": 1.299373793177932,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1.2"
@@ -3560,6 +3856,7 @@
    "fg": "#eaebed",
    "bg": "#202225",
    "ratio": 13.37,
+   "raw": 13.36787957301906,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3572,6 +3869,7 @@
    "fg": "#2f3033",
    "bg": "#1a1c1f",
    "ratio": 1.3,
+   "raw": 1.299373793177932,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1.21"
@@ -3584,6 +3882,7 @@
    "fg": "#ff8880",
    "bg": "#202225",
    "ratio": 6.9,
+   "raw": 6.8988433369449185,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3596,6 +3895,7 @@
    "fg": "#2f3033",
    "bg": "#1a1c1f",
    "ratio": 1.3,
+   "raw": 1.299373793177932,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1.21"
@@ -3608,6 +3908,7 @@
    "fg": "#a8abaf",
    "bg": "#232528",
    "ratio": 6.66,
+   "raw": 6.6649180928225515,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -3620,6 +3921,7 @@
    "fg": "#232528",
    "bg": "#333639",
    "ratio": 1.27,
+   "raw": 1.2691488796289425,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -3632,6 +3934,7 @@
    "fg": "#191b1d",
    "bg": "#edeff1",
    "ratio": 14.98,
+   "raw": 14.983499729233856,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3644,6 +3947,7 @@
    "fg": "#191b1d",
    "bg": "#d8dadb",
    "ratio": 12.28,
+   "raw": 12.276443372572142,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3656,6 +3960,7 @@
    "fg": "#d8dadb",
    "bg": "#edeff1",
    "ratio": 1.22,
+   "raw": 1.220508193986361,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -3668,9 +3973,10 @@
    "fg": "#1570d1",
    "bg": "#edeff1",
    "ratio": 4.27,
+   "raw": 4.266191973054202,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.27"
+   "note": "outline 2px offset -2px; vs own fill; vs inner 4.27; vs outer 4.27"
   },
   {
    "page": "Shell",
@@ -3680,6 +3986,7 @@
    "fg": "#ffffff",
    "bg": "#0267c7",
    "ratio": 5.57,
+   "raw": 5.574158802390734,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3692,6 +3999,7 @@
    "fg": "#0267c7",
    "bg": "#edeff1",
    "ratio": 4.84,
+   "raw": 4.835630673021599,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -3704,6 +4012,7 @@
    "fg": "#ffffff",
    "bg": "#0267c7",
    "ratio": 5.57,
+   "raw": 5.574158802390734,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3714,11 +4023,12 @@
    "state": "focus",
    "theme": "platevault-light",
    "fg": "#ffffff",
-   "bg": "#edeff1",
-   "ratio": 1.15,
+   "bg": "#0267c7",
+   "ratio": 5.57,
+   "raw": 5.574158802390734,
    "need": "3:1",
-   "pass": "FAIL",
-   "note": "outline 2px; vs inner 5.57"
+   "pass": "pass",
+   "note": "outline 2px offset -2px; vs own fill; vs inner 5.57; vs outer 1.15"
   },
   {
    "page": "Shell",
@@ -3728,6 +4038,7 @@
    "fg": "#0267c7",
    "bg": "#ffffff",
    "ratio": 5.57,
+   "raw": 5.574158802390734,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -3740,6 +4051,7 @@
    "fg": "#ffffff",
    "bg": "#0267c7",
    "ratio": 5.57,
+   "raw": 5.574158802390734,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -3752,6 +4064,7 @@
    "fg": "#5b5e61",
    "bg": "#fbfcfd",
    "ratio": 6.35,
+   "raw": 6.352096708105509,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3764,6 +4077,7 @@
    "fg": "#b8bbbd",
    "bg": "#e8eaec",
    "ratio": 1.6,
+   "raw": 1.6043200190706992,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1.88"
@@ -3776,6 +4090,7 @@
    "fg": "#191b1d",
    "bg": "#eef0f3",
    "ratio": 15.13,
+   "raw": 15.128251433918173,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3788,6 +4103,7 @@
    "fg": "#eef0f3",
    "bg": "#e8eaec",
    "ratio": 1.06,
+   "raw": 1.0564087978858305,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -3800,9 +4116,10 @@
    "fg": "#1570d1",
    "bg": "#e8eaec",
    "ratio": 4.08,
+   "raw": 4.077405030916127,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.08"
   },
   {
    "page": "Shell",
@@ -3812,6 +4129,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3824,6 +4142,7 @@
    "fg": "#b8bbbd",
    "bg": "#e8eaec",
    "ratio": 1.6,
+   "raw": 1.6043200190706992,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1.88"
@@ -3836,6 +4155,7 @@
    "fg": "#191b1d",
    "bg": "#eef0f3",
    "ratio": 15.13,
+   "raw": 15.128251433918173,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -3848,6 +4168,7 @@
    "fg": "#eef0f3",
    "bg": "#e8eaec",
    "ratio": 1.06,
+   "raw": 1.0564087978858305,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -3860,9 +4181,10 @@
    "fg": "#1570d1",
    "bg": "#e8eaec",
    "ratio": 4.08,
+   "raw": 4.077405030916127,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.08"
   },
   {
    "page": "Shell",
@@ -3872,6 +4194,7 @@
    "fg": "#5b5e61",
    "bg": "#e8eaec",
    "ratio": 5.41,
+   "raw": 5.409781927743246,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -3884,6 +4207,7 @@
    "fg": "#191b1d",
    "bg": "#dadbdd",
    "ratio": 12.5,
+   "raw": 12.498917944064637,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -3896,6 +4220,7 @@
    "fg": "#dadbdd",
    "bg": "#e8eaec",
    "ratio": 1.15,
+   "raw": 1.145735336298531,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -3908,9 +4233,10 @@
    "fg": "#1570d1",
    "bg": "#e8eaec",
    "ratio": 4.08,
+   "raw": 4.077405030916127,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.08"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.08; vs outer 4.08"
   },
   {
    "page": "Shell",
@@ -3920,6 +4246,7 @@
    "fg": "#5b5e61",
    "bg": "#e8eaec",
    "ratio": 5.41,
+   "raw": 5.409781927743246,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -3932,6 +4259,7 @@
    "fg": "#191b1d",
    "bg": "#dadbdd",
    "ratio": 12.5,
+   "raw": 12.498917944064637,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -3944,6 +4272,7 @@
    "fg": "#dadbdd",
    "bg": "#e8eaec",
    "ratio": 1.15,
+   "raw": 1.145735336298531,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -3956,9 +4285,10 @@
    "fg": "#1570d1",
    "bg": "#e8eaec",
    "ratio": 4.08,
+   "raw": 4.077405030916127,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.08"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.08; vs outer 4.08"
   },
   {
    "page": "Shell",
@@ -3968,6 +4298,7 @@
    "fg": "#5b5e61",
    "bg": "#e8eaec",
    "ratio": 5.41,
+   "raw": 5.409781927743246,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -3980,6 +4311,7 @@
    "fg": "#191b1d",
    "bg": "#dadbdd",
    "ratio": 12.5,
+   "raw": 12.498917944064637,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -3992,6 +4324,7 @@
    "fg": "#dadbdd",
    "bg": "#e8eaec",
    "ratio": 1.15,
+   "raw": 1.145735336298531,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4004,9 +4337,10 @@
    "fg": "#1570d1",
    "bg": "#e8eaec",
    "ratio": 4.08,
+   "raw": 4.077405030916127,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.08"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.08; vs outer 4.08"
   },
   {
    "page": "Sessions",
@@ -4016,6 +4350,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4028,6 +4363,7 @@
    "fg": "#7f8083",
    "bg": "#fbfcfd",
    "ratio": 3.84,
+   "raw": 3.8445088411594797,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 3.84"
@@ -4040,9 +4376,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Sessions",
@@ -4052,6 +4389,7 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 4.79"
@@ -4064,6 +4402,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4076,6 +4415,7 @@
    "fg": "#191b1d",
    "bg": "#eff0f1",
    "ratio": 15.16,
+   "raw": 15.161353004335188,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4088,6 +4428,7 @@
    "fg": "#eff0f1",
    "bg": "#fbfcfd",
    "ratio": 1.11,
+   "raw": 1.109062721132198,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4100,9 +4441,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Sessions",
@@ -4112,6 +4454,7 @@
    "fg": "#016739",
    "bg": "#fbfcfd",
    "ratio": 6.81,
+   "raw": 6.813721975360158,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -4124,6 +4467,7 @@
    "fg": "#834d00",
    "bg": "#f6f7f8",
    "ratio": 6.47,
+   "raw": 6.472241106846898,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -4136,6 +4480,7 @@
    "fg": "#ad0512",
    "bg": "#fbfcfd",
    "ratio": 7.28,
+   "raw": 7.2826022706318145,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -4148,6 +4493,7 @@
    "fg": "#5b5e61",
    "bg": "#fbfcfd",
    "ratio": 6.35,
+   "raw": 6.352096708105509,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4160,6 +4506,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4172,6 +4519,7 @@
    "fg": "#191b1d",
    "bg": "#e4e5e6",
    "ratio": 13.73,
+   "raw": 13.728680035814799,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4184,6 +4532,7 @@
    "fg": "#e4e5e6",
    "bg": "#fbfcfd",
    "ratio": 1.22,
+   "raw": 1.2248002994583478,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4196,9 +4545,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset -2px; vs own fill; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Settings > Locations",
@@ -4208,6 +4558,7 @@
    "fg": "#ffffff",
    "bg": "#0267c7",
    "ratio": 5.57,
+   "raw": 5.574158802390734,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4220,6 +4571,7 @@
    "fg": "#0267c7",
    "bg": "#fbfcfd",
    "ratio": 5.43,
+   "raw": 5.426676422649436,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -4232,6 +4584,7 @@
    "fg": "#ffffff",
    "bg": "#0267c7",
    "ratio": 5.57,
+   "raw": 5.574158802390734,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4244,6 +4597,7 @@
    "fg": "#0267c7",
    "bg": "#fbfcfd",
    "ratio": 5.43,
+   "raw": 5.426676422649436,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -4256,6 +4610,7 @@
    "fg": "#191b1d",
    "bg": "#f5f7f9",
    "ratio": 16.08,
+   "raw": 16.083168177542316,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -4268,6 +4623,7 @@
    "fg": "#f5f7f9",
    "bg": "#f5f7f9",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4280,6 +4636,7 @@
    "fg": "#016739",
    "bg": "#f5f7f9",
    "ratio": 6.52,
+   "raw": 6.517213445736906,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -4292,6 +4649,7 @@
    "fg": "#f5f7f9",
    "bg": "#f5f7f9",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4304,6 +4662,7 @@
    "fg": "#834d00",
    "bg": "#f0f2f4",
    "ratio": 6.19,
+   "raw": 6.192624873379744,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -4316,6 +4675,7 @@
    "fg": "#f0f2f4",
    "bg": "#f0f2f4",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4328,6 +4688,7 @@
    "fg": "#0267c7",
    "bg": "#f1f2f4",
    "ratio": 4.97,
+   "raw": 4.971843038597202,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 1"
@@ -4340,6 +4701,7 @@
    "fg": "#0267c7",
    "bg": "#f1f2f4",
    "ratio": 4.97,
+   "raw": 4.971843038597202,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -4352,6 +4714,7 @@
    "fg": "#0267c7",
    "bg": "#eff0f1",
    "ratio": 4.89,
+   "raw": 4.893029329404885,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 1"
@@ -4364,9 +4727,10 @@
    "fg": "#1570d1",
    "bg": "#f1f2f4",
    "ratio": 4.39,
+   "raw": 4.386364116036795,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 1.13"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 1.13; vs outer 4.39"
   },
   {
    "page": "Settings > Appearance",
@@ -4376,6 +4740,7 @@
    "fg": "#191b1d",
    "bg": "#eeeff0",
    "ratio": 15,
+   "raw": 15.002089997658596,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4388,6 +4753,7 @@
    "fg": "#7f8083",
    "bg": "#fbfcfd",
    "ratio": 3.84,
+   "raw": 3.8445088411594797,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 3.43"
@@ -4400,6 +4766,7 @@
    "fg": "#eeeff0",
    "bg": "#fbfcfd",
    "ratio": 1.12,
+   "raw": 1.1208365915454541,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4412,9 +4779,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.27"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.27; vs outer 4.79"
   },
   {
    "page": "Home",
@@ -4424,6 +4792,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -4436,6 +4805,7 @@
    "fg": "#191b1d",
    "bg": "#eef0f3",
    "ratio": 15.13,
+   "raw": 15.128251433918173,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -4448,6 +4818,7 @@
    "fg": "#eef0f3",
    "bg": "#ebeced",
    "ratio": 1.03,
+   "raw": 1.0342018366857137,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4458,11 +4829,12 @@
    "state": "focus",
    "theme": "platevault-light",
    "fg": "#1570d1",
-   "bg": "#f6f7f8",
-   "ratio": 4.59,
+   "bg": "#fbfcfd",
+   "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset -2px; vs own fill; vs inner 4.79; vs outer 4.59"
   },
   {
    "page": "Design system",
@@ -4472,6 +4844,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4484,6 +4857,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4496,6 +4870,7 @@
    "fg": "#191b1d",
    "bg": "#eef0f3",
    "ratio": 15.13,
+   "raw": 15.128251433918173,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4508,6 +4883,7 @@
    "fg": "#eef0f3",
    "bg": "#fbfcfd",
    "ratio": 1.11,
+   "raw": 1.1114894204715633,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4520,9 +4896,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -4532,6 +4909,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4544,6 +4922,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4556,6 +4935,7 @@
    "fg": "#191b1d",
    "bg": "#eef0f3",
    "ratio": 15.13,
+   "raw": 15.128251433918173,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4568,6 +4948,7 @@
    "fg": "#eef0f3",
    "bg": "#fbfcfd",
    "ratio": 1.11,
+   "raw": 1.1114894204715633,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4580,9 +4961,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -4592,6 +4974,7 @@
    "fg": "#ffffff",
    "bg": "#0267c7",
    "ratio": 5.57,
+   "raw": 5.574158802390734,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4604,6 +4987,7 @@
    "fg": "#0267c7",
    "bg": "#fbfcfd",
    "ratio": 5.43,
+   "raw": 5.426676422649436,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -4616,6 +5000,7 @@
    "fg": "#ffffff",
    "bg": "#2774cd",
    "ratio": 4.7,
+   "raw": 4.702216429931909,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4628,6 +5013,7 @@
    "fg": "#2774cd",
    "bg": "#fbfcfd",
    "ratio": 4.58,
+   "raw": 4.5778041026678284,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -4640,9 +5026,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 1.13"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 1.13; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -4652,6 +5039,7 @@
    "fg": "#fdfdfe",
    "bg": "#8bb9e5",
    "ratio": 2.04,
+   "raw": 2.0366539813468143,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -4664,6 +5052,7 @@
    "fg": "#959798",
    "bg": "#fbfcfd",
    "ratio": 2.86,
+   "raw": 2.859816970400664,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -4676,6 +5065,7 @@
    "fg": "#c3c5c6",
    "bg": "#fbfcfd",
    "ratio": 1.69,
+   "raw": 1.6938745915407158,
    "need": "exempt",
    "pass": "n/a",
    "note": "border 1px; vs inner 1.69; exempt: inactive control (1.4.11)"
@@ -4688,6 +5078,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4700,6 +5091,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4712,6 +5104,7 @@
    "fg": "#191b1d",
    "bg": "#ebeced",
    "ratio": 14.63,
+   "raw": 14.627948720724943,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4724,6 +5117,7 @@
    "fg": "#ebeced",
    "bg": "#fbfcfd",
    "ratio": 1.15,
+   "raw": 1.1495044001084305,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4736,9 +5130,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -4748,6 +5143,7 @@
    "fg": "#959798",
    "bg": "#fbfcfd",
    "ratio": 2.86,
+   "raw": 2.8598169704006633,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -4760,6 +5156,7 @@
    "fg": "#8c010b",
    "bg": "#f3e3e5",
    "ratio": 8,
+   "raw": 7.995509377407368,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4772,6 +5169,7 @@
    "fg": "#f3e3e5",
    "bg": "#fbfcfd",
    "ratio": 1.2,
+   "raw": 1.2037028534021328,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4784,6 +5182,7 @@
    "fg": "#8c010b",
    "bg": "#f0d7da",
    "ratio": 7.28,
+   "raw": 7.284384847871427,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4796,6 +5195,7 @@
    "fg": "#f0d7da",
    "bg": "#fbfcfd",
    "ratio": 1.32,
+   "raw": 1.3212121068536153,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4808,9 +5208,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 3.98"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 3.98; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -4820,6 +5221,7 @@
    "fg": "#c98b90",
    "bg": "#f8f1f2",
    "ratio": 2.48,
+   "raw": 2.483147073998219,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -4832,6 +5234,7 @@
    "fg": "#0859ac",
    "bg": "#fbfcfd",
    "ratio": 6.74,
+   "raw": 6.736230609051227,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4844,6 +5247,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4856,6 +5260,7 @@
    "fg": "#0859ac",
    "bg": "#fbfcfd",
    "ratio": 6.74,
+   "raw": 6.736230609051227,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4868,6 +5273,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -4880,9 +5286,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -4892,6 +5299,7 @@
    "fg": "#8eb3d9",
    "bg": "#fbfcfd",
    "ratio": 2.14,
+   "raw": 2.1382507938380324,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -4904,6 +5312,7 @@
    "fg": "#ffffff",
    "bg": "#0267c7",
    "ratio": 5.57,
+   "raw": 5.574158802390734,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4916,6 +5325,7 @@
    "fg": "#0267c7",
    "bg": "#fbfcfd",
    "ratio": 5.43,
+   "raw": 5.426676422649436,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -4928,6 +5338,7 @@
    "fg": "#ffffff",
    "bg": "#2774cd",
    "ratio": 4.7,
+   "raw": 4.702216429931909,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -4940,6 +5351,7 @@
    "fg": "#2774cd",
    "bg": "#fbfcfd",
    "ratio": 4.58,
+   "raw": 4.5778041026678284,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -4952,9 +5364,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 1.13"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 1.13; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -4964,6 +5377,7 @@
    "fg": "#fdfdfe",
    "bg": "#8bb9e5",
    "ratio": 2.04,
+   "raw": 2.0366539813468143,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -4976,6 +5390,7 @@
    "fg": "#959798",
    "bg": "#fbfcfd",
    "ratio": 2.86,
+   "raw": 2.859816970400664,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -4988,6 +5403,7 @@
    "fg": "#c3c5c6",
    "bg": "#fbfcfd",
    "ratio": 1.69,
+   "raw": 1.6938745915407158,
    "need": "exempt",
    "pass": "n/a",
    "note": "border 1px; vs inner 1.69; exempt: inactive control (1.4.11)"
@@ -5000,6 +5416,7 @@
    "fg": "#0859ac",
    "bg": "#fbfcfd",
    "ratio": 6.74,
+   "raw": 6.736230609051227,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -5012,6 +5429,7 @@
    "fg": "#0859ac",
    "bg": "#fbfcfd",
    "ratio": 6.74,
+   "raw": 6.736230609051227,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -5024,9 +5442,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset -2px; vs own fill; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -5036,6 +5455,7 @@
    "fg": "#5b5e61",
    "bg": "#fbfcfd",
    "ratio": 6.35,
+   "raw": 6.352096708105509,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -5048,6 +5468,7 @@
    "fg": "#191b1d",
    "bg": "#ebeced",
    "ratio": 14.63,
+   "raw": 14.627948720724943,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -5060,9 +5481,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -5072,6 +5494,7 @@
    "fg": "#ffffff",
    "bg": "#0267c7",
    "ratio": 5.57,
+   "raw": 5.574158802390734,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -5084,6 +5507,7 @@
    "fg": "#ffffff",
    "bg": "#0267c7",
    "ratio": 5.57,
+   "raw": 5.574158802390734,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -5094,11 +5518,12 @@
    "state": "focus",
    "theme": "platevault-light",
    "fg": "#ffffff",
-   "bg": "#edeff1",
-   "ratio": 1.15,
+   "bg": "#0267c7",
+   "ratio": 5.57,
+   "raw": 5.574158802390734,
    "need": "3:1",
-   "pass": "FAIL",
-   "note": "outline 2px; vs inner 5.57"
+   "pass": "pass",
+   "note": "outline 2px offset -2px; vs own fill; vs inner 5.57; vs outer 1.15"
   },
   {
    "page": "Design system",
@@ -5108,6 +5533,7 @@
    "fg": "#191b1d",
    "bg": "#edeff1",
    "ratio": 14.98,
+   "raw": 14.983499729233856,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -5120,6 +5546,7 @@
    "fg": "#191b1d",
    "bg": "#d8dadb",
    "ratio": 12.28,
+   "raw": 12.276443372572142,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -5132,9 +5559,10 @@
    "fg": "#1570d1",
    "bg": "#edeff1",
    "ratio": 4.27,
+   "raw": 4.266191973054202,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.27"
+   "note": "outline 2px offset -2px; vs own fill; vs inner 4.27; vs outer 4.27"
   },
   {
    "page": "Design system",
@@ -5144,6 +5572,7 @@
    "fg": "#016739",
    "bg": "#fbfcfd",
    "ratio": 6.81,
+   "raw": 6.813721975360158,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -5156,6 +5585,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5168,6 +5598,7 @@
    "fg": "#834d00",
    "bg": "#fbfcfd",
    "ratio": 6.75,
+   "raw": 6.754877128478654,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -5180,6 +5611,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5192,6 +5624,7 @@
    "fg": "#ad0512",
    "bg": "#fbfcfd",
    "ratio": 7.28,
+   "raw": 7.2826022706318145,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -5204,6 +5637,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5216,6 +5650,7 @@
    "fg": "#5b5e61",
    "bg": "#fbfcfd",
    "ratio": 6.35,
+   "raw": 6.352096708105509,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -5228,6 +5663,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5240,6 +5676,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "12px"
@@ -5252,6 +5689,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5264,6 +5702,7 @@
    "fg": "#ffffff",
    "bg": "#0267c7",
    "ratio": 5.57,
+   "raw": 5.574158802390734,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5276,6 +5715,7 @@
    "fg": "#0267c7",
    "bg": "#fbfcfd",
    "ratio": 5.43,
+   "raw": 5.426676422649436,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -5288,6 +5728,7 @@
    "fg": "#191b1d",
    "bg": "#ebedef",
    "ratio": 14.72,
+   "raw": 14.716054400150309,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5300,6 +5741,7 @@
    "fg": "#ebedef",
    "bg": "#fbfcfd",
    "ratio": 1.14,
+   "raw": 1.1426222655756195,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5312,6 +5754,7 @@
    "fg": "#ad0512",
    "bg": "#f2dee0",
    "ratio": 5.81,
+   "raw": 5.813858038707534,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5324,6 +5767,7 @@
    "fg": "#f2dee0",
    "bg": "#fbfcfd",
    "ratio": 1.25,
+   "raw": 1.2526281553738787,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5336,6 +5780,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5348,6 +5793,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5360,6 +5806,7 @@
    "fg": "#dfe0e1",
    "bg": "#fbfcfd",
    "ratio": 1.28,
+   "raw": 1.282669781841997,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1.28"
@@ -5372,6 +5819,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5384,6 +5832,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5396,6 +5845,7 @@
    "fg": "#0859ac",
    "bg": "#fbfcfd",
    "ratio": 6.74,
+   "raw": 6.736230609051227,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5408,6 +5858,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5420,6 +5871,7 @@
    "fg": "#191b1d",
    "bg": "#eef0f3",
    "ratio": 15.13,
+   "raw": 15.128251433918173,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5432,6 +5884,7 @@
    "fg": "#eef0f3",
    "bg": "#fbfcfd",
    "ratio": 1.11,
+   "raw": 1.1114894204715633,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5444,6 +5897,7 @@
    "fg": "#5b5e61",
    "bg": "#eef0f3",
    "ratio": 5.71,
+   "raw": 5.714941223111734,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5456,6 +5910,7 @@
    "fg": "#eef0f3",
    "bg": "#fbfcfd",
    "ratio": 1.11,
+   "raw": 1.1114894204715633,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5468,6 +5923,7 @@
    "fg": "#0558ab",
    "bg": "#dde8f3",
    "ratio": 5.67,
+   "raw": 5.672659382197934,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5480,6 +5936,7 @@
    "fg": "#dde8f3",
    "bg": "#fbfcfd",
    "ratio": 1.21,
+   "raw": 1.2051976902405075,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5492,6 +5949,7 @@
    "fg": "#016739",
    "bg": "#dceae5",
    "ratio": 5.67,
+   "raw": 5.667324166444674,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5504,6 +5962,7 @@
    "fg": "#dceae5",
    "bg": "#fbfcfd",
    "ratio": 1.2,
+   "raw": 1.202282025034517,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5516,6 +5975,7 @@
    "fg": "#834d00",
    "bg": "#ede6de",
    "ratio": 5.62,
+   "raw": 5.617237057790764,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5528,6 +5988,7 @@
    "fg": "#ede6de",
    "bg": "#fbfcfd",
    "ratio": 1.2,
+   "raw": 1.2025266263438272,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5540,6 +6001,7 @@
    "fg": "#ad0512",
    "bg": "#f2dee0",
    "ratio": 5.81,
+   "raw": 5.813858038707534,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5552,6 +6014,7 @@
    "fg": "#f2dee0",
    "bg": "#fbfcfd",
    "ratio": 1.25,
+   "raw": 1.2526281553738787,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5564,6 +6027,7 @@
    "fg": "#016739",
    "bg": "#dceae5",
    "ratio": 5.67,
+   "raw": 5.667324166444674,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5576,6 +6040,7 @@
    "fg": "#dceae5",
    "bg": "#fbfcfd",
    "ratio": 1.2,
+   "raw": 1.202282025034517,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5588,6 +6053,7 @@
    "fg": "#834d00",
    "bg": "#ede6de",
    "ratio": 5.62,
+   "raw": 5.617237057790764,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5600,6 +6066,7 @@
    "fg": "#ede6de",
    "bg": "#fbfcfd",
    "ratio": 1.2,
+   "raw": 1.2025266263438272,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5612,6 +6079,7 @@
    "fg": "#ad0512",
    "bg": "#f2dee0",
    "ratio": 5.81,
+   "raw": 5.813858038707534,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5624,6 +6092,7 @@
    "fg": "#f2dee0",
    "bg": "#fbfcfd",
    "ratio": 1.25,
+   "raw": 1.2526281553738787,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5636,6 +6105,7 @@
    "fg": "#191b1d",
    "bg": "#ebedef",
    "ratio": 14.72,
+   "raw": 14.716054400150309,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -5648,6 +6118,7 @@
    "fg": "#191b1d",
    "bg": "#dcdee0",
    "ratio": 12.84,
+   "raw": 12.836745545826574,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -5660,6 +6131,7 @@
    "fg": "#dcdee0",
    "bg": "#ebedef",
    "ratio": 1.15,
+   "raw": 1.1464007249824102,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5672,9 +6144,10 @@
    "fg": "#1570d1",
    "bg": "#ebedef",
    "ratio": 4.19,
+   "raw": 4.190043333765281,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.19"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.19; vs outer 4.19"
   },
   {
    "page": "Design system",
@@ -5684,6 +6157,7 @@
    "fg": "#191b1d",
    "bg": "#e4e5e6",
    "ratio": 13.73,
+   "raw": 13.728680035814799,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5696,6 +6170,7 @@
    "fg": "#e4e5e6",
    "bg": "#fbfcfd",
    "ratio": 1.22,
+   "raw": 1.2248002994583478,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5708,6 +6183,7 @@
    "fg": "#5b5e61",
    "bg": "#e4e5e6",
    "ratio": 5.19,
+   "raw": 5.186230531552484,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5720,6 +6196,7 @@
    "fg": "#e4e5e6",
    "bg": "#fbfcfd",
    "ratio": 1.22,
+   "raw": 1.2248002994583478,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5732,6 +6209,7 @@
    "fg": "#0558ab",
    "bg": "#d4e1ef",
    "ratio": 5.3,
+   "raw": 5.303360789234299,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5744,6 +6222,7 @@
    "fg": "#d4e1ef",
    "bg": "#fbfcfd",
    "ratio": 1.29,
+   "raw": 1.2891214187849316,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5756,6 +6235,7 @@
    "fg": "#016739",
    "bg": "#d3e5dd",
    "ratio": 5.32,
+   "raw": 5.319860357469221,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5768,6 +6248,7 @@
    "fg": "#d3e5dd",
    "bg": "#fbfcfd",
    "ratio": 1.28,
+   "raw": 1.2808084268214894,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5780,6 +6261,7 @@
    "fg": "#834d00",
    "bg": "#e8e0d4",
    "ratio": 5.28,
+   "raw": 5.2825669636599475,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5792,6 +6274,7 @@
    "fg": "#e8e0d4",
    "bg": "#fbfcfd",
    "ratio": 1.28,
+   "raw": 1.2787111218744758,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5804,6 +6287,7 @@
    "fg": "#ad0512",
    "bg": "#efd4d7",
    "ratio": 5.38,
+   "raw": 5.380352694032413,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -5816,6 +6300,7 @@
    "fg": "#efd4d7",
    "bg": "#fbfcfd",
    "ratio": 1.35,
+   "raw": 1.3535548103954729,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5828,6 +6313,7 @@
    "fg": "#0267c7",
    "bg": "#fbfcfd",
    "ratio": 5.43,
+   "raw": 5.426676422649436,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -5840,6 +6326,7 @@
    "fg": "#46484a",
    "bg": "#fbfcfd",
    "ratio": 8.94,
+   "raw": 8.938611090566535,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 1.65"
@@ -5852,6 +6339,7 @@
    "fg": "#0267c7",
    "bg": "#fbfcfd",
    "ratio": 5.43,
+   "raw": 5.426676422649436,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -5864,6 +6352,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 3.1"
@@ -5876,9 +6365,10 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "3:1",
    "pass": "pass",
-   "note": "ring 3px; vs inner 3.1"
+   "note": "ring 3px; vs parent background; vs inner 3.1; vs outer 16.81"
   },
   {
    "page": "Design system",
@@ -5888,6 +6378,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5900,6 +6391,7 @@
    "fg": "#46484a",
    "bg": "#fbfcfd",
    "ratio": 8.94,
+   "raw": 8.938611090566535,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 8.94"
@@ -5912,6 +6404,7 @@
    "fg": "#0558ab",
    "bg": "#eef0f3",
    "ratio": 6.15,
+   "raw": 6.150914132898852,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -5924,6 +6417,7 @@
    "fg": "#834d00",
    "bg": "#eef0f3",
    "ratio": 6.08,
+   "raw": 6.077320219217932,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -5936,6 +6430,7 @@
    "fg": "#191b1d",
    "bg": "#d3e5f4",
    "ratio": 13.34,
+   "raw": 13.344346302396135,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -5948,6 +6443,7 @@
    "fg": "#d3e5f4",
    "bg": "#fbfcfd",
    "ratio": 1.26,
+   "raw": 1.2600760680209937,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5960,6 +6456,7 @@
    "fg": "#191b1d",
    "bg": "#d3e5f4",
    "ratio": 13.34,
+   "raw": 13.344346302396135,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -5972,6 +6469,7 @@
    "fg": "#d3e5f4",
    "bg": "#fbfcfd",
    "ratio": 1.26,
+   "raw": 1.2600760680209937,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -5984,9 +6482,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 3.8"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 3.8; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -5996,6 +6495,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6008,6 +6508,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6020,6 +6521,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -6032,9 +6534,10 @@
    "fg": "-",
    "bg": "-",
    "ratio": "-",
-   "need": "3:1",
-   "pass": "n/a",
-   "note": "not focusable"
+   "raw": null,
+   "need": "-",
+   "pass": "UNMEASURED",
+   "note": "element does not match :focus-visible after focus()"
   },
   {
    "page": "Design system",
@@ -6044,6 +6547,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6056,6 +6560,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6068,6 +6573,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -6080,9 +6586,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -6092,6 +6599,7 @@
    "fg": "#5b5e61",
    "bg": "#fbfcfd",
    "ratio": 6.35,
+   "raw": 6.352096708105509,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6104,6 +6612,7 @@
    "fg": "#5b5e61",
    "bg": "#fbfcfd",
    "ratio": 6.35,
+   "raw": 6.352096708105509,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6116,9 +6625,10 @@
    "fg": "-",
    "bg": "-",
    "ratio": "-",
-   "need": "3:1",
-   "pass": "n/a",
-   "note": "not focusable"
+   "raw": null,
+   "need": "-",
+   "pass": "UNMEASURED",
+   "note": "element does not match :focus-visible after focus()"
   },
   {
    "page": "Design system",
@@ -6128,6 +6638,7 @@
    "fg": "#151618",
    "bg": "#e0e3e7",
    "ratio": 14.06,
+   "raw": 14.063153596730164,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6140,6 +6651,7 @@
    "fg": "#151618",
    "bg": "#e0e3e7",
    "ratio": 14.06,
+   "raw": 14.063153596730164,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6152,9 +6664,10 @@
    "fg": "-",
    "bg": "-",
    "ratio": "-",
-   "need": "3:1",
-   "pass": "n/a",
-   "note": "not focusable"
+   "raw": null,
+   "need": "-",
+   "pass": "UNMEASURED",
+   "note": "element does not match :focus-visible after focus()"
   },
   {
    "page": "Design system",
@@ -6164,6 +6677,7 @@
    "fg": "#5b5e61",
    "bg": "#fbfcfd",
    "ratio": 6.35,
+   "raw": 6.352096708105509,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6176,6 +6690,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6188,9 +6703,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -6200,6 +6716,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -6212,6 +6729,7 @@
    "fg": "#eef0f3",
    "bg": "#fbfcfd",
    "ratio": 1.11,
+   "raw": 1.1114894204715633,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -6224,9 +6742,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -6236,6 +6755,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -6248,6 +6768,7 @@
    "fg": "#eef0f3",
    "bg": "#fbfcfd",
    "ratio": 1.11,
+   "raw": 1.1114894204715633,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -6260,9 +6781,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -6272,6 +6794,7 @@
    "fg": "#7f8083",
    "bg": "#edeff1",
    "ratio": 3.43,
+   "raw": 3.4257846658078623,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 3.43"
@@ -6284,6 +6807,7 @@
    "fg": "#edeff1",
    "bg": "#edeff1",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -6296,6 +6820,7 @@
    "fg": "#7f8083",
    "bg": "#edeff1",
    "ratio": 3.43,
+   "raw": 3.4257846658078623,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 3.43"
@@ -6308,9 +6833,10 @@
    "fg": "#1570d1",
    "bg": "#edeff1",
    "ratio": 4.27,
+   "raw": 4.266191973054202,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.27"
+   "note": "outline 2px offset -2px; vs own fill; vs inner 4.27; vs outer 4.27"
   },
   {
    "page": "Design system",
@@ -6320,6 +6846,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -6332,6 +6859,7 @@
    "fg": "#7f8083",
    "bg": "#fbfcfd",
    "ratio": 3.84,
+   "raw": 3.8445088411594797,
    "need": "exempt",
    "pass": "n/a",
    "note": "border 1px; vs inner 3.84; exempt: inactive control (1.4.11)"
@@ -6344,6 +6872,7 @@
    "fg": "#0267c7",
    "bg": "#fbfcfd",
    "ratio": 5.43,
+   "raw": 5.426676422649436,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -6356,9 +6885,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 1.13"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 1.13; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -6368,6 +6898,7 @@
    "fg": "#8a8c8d",
    "bg": "#bdbec0",
    "ratio": 1.82,
+   "raw": 1.824740249253105,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -6380,6 +6911,7 @@
    "fg": "#0267c7",
    "bg": "#f1f2f4",
    "ratio": 4.97,
+   "raw": 4.971843038597202,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 1"
@@ -6392,6 +6924,7 @@
    "fg": "#0267c7",
    "bg": "#f1f2f4",
    "ratio": 4.97,
+   "raw": 4.971843038597202,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -6404,9 +6937,10 @@
    "fg": "#1570d1",
    "bg": "#f1f2f4",
    "ratio": 4.39,
+   "raw": 4.386364116036795,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 1.13"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 1.13; vs outer 4.39"
   },
   {
    "page": "Design system",
@@ -6416,6 +6950,7 @@
    "fg": "#ffffff",
    "bg": "#0267c7",
    "ratio": 5.57,
+   "raw": 5.574158802390734,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -6428,6 +6963,7 @@
    "fg": "#0267c7",
    "bg": "#fbfcfd",
    "ratio": 5.43,
+   "raw": 5.426676422649436,
    "need": "exempt",
    "pass": "n/a",
    "note": "border 1px; vs inner 1; exempt: inactive control (1.4.11)"
@@ -6440,6 +6976,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6452,6 +6989,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -6464,6 +7002,7 @@
    "fg": "#191b1d",
    "bg": "#eef0f3",
    "ratio": 15.13,
+   "raw": 15.128251433918173,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6476,6 +7015,7 @@
    "fg": "#eef0f3",
    "bg": "#fbfcfd",
    "ratio": 1.11,
+   "raw": 1.1114894204715633,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -6488,9 +7028,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -6500,6 +7041,7 @@
    "fg": "#191b1d",
    "bg": "#dceaf6",
    "ratio": 14.15,
+   "raw": 14.148997525115933,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6512,6 +7054,7 @@
    "fg": "#dceaf6",
    "bg": "#fbfcfd",
    "ratio": 1.19,
+   "raw": 1.1884157438847267,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -6524,6 +7067,7 @@
    "fg": "#191b1d",
    "bg": "#cee1f3",
    "ratio": 12.94,
+   "raw": 12.944239508420983,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6536,6 +7080,7 @@
    "fg": "#cee1f3",
    "bg": "#fbfcfd",
    "ratio": 1.3,
+   "raw": 1.2990250534297316,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -6548,9 +7093,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.03"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.03; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -6560,6 +7106,7 @@
    "fg": "#191b1d",
    "bg": "#dceaf6",
    "ratio": 14.15,
+   "raw": 14.148997525115933,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6572,6 +7119,7 @@
    "fg": "#dceaf6",
    "bg": "#fbfcfd",
    "ratio": 1.19,
+   "raw": 1.1884157438847267,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -6584,6 +7132,7 @@
    "fg": "#191b1d",
    "bg": "#cee1f3",
    "ratio": 12.94,
+   "raw": 12.944239508420983,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6596,6 +7145,7 @@
    "fg": "#cee1f3",
    "bg": "#fbfcfd",
    "ratio": 1.3,
+   "raw": 1.2990250534297316,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -6608,9 +7158,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.03"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.03; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -6620,6 +7171,7 @@
    "fg": "#8a8c8d",
    "bg": "#fbfcfd",
    "ratio": 3.3,
+   "raw": 3.3042238190545623,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -6632,6 +7184,7 @@
    "fg": "#7f8083",
    "bg": "#fbfcfd",
    "ratio": 3.84,
+   "raw": 3.8445088411594797,
    "need": "exempt",
    "pass": "n/a",
    "note": "border 1px; vs inner 3.84; exempt: inactive control (1.4.11)"
@@ -6644,6 +7197,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6656,6 +7210,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -6668,6 +7223,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6680,9 +7236,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -6692,6 +7249,7 @@
    "fg": "#aeb0b3",
    "bg": "#eef0f3",
    "ratio": 1.9,
+   "raw": 1.9027467790783053,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -6704,6 +7262,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6716,6 +7275,7 @@
    "fg": "#7f8083",
    "bg": "#fbfcfd",
    "ratio": 3.84,
+   "raw": 3.8445088411594797,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 3.84"
@@ -6728,6 +7288,7 @@
    "fg": "#7f8083",
    "bg": "#fbfcfd",
    "ratio": 3.84,
+   "raw": 3.8445088411594797,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 3.84"
@@ -6740,9 +7301,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -6752,6 +7314,7 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 4.79"
@@ -6764,6 +7327,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6776,6 +7340,7 @@
    "fg": "#7f8083",
    "bg": "#fbfcfd",
    "ratio": 3.84,
+   "raw": 3.8445088411594797,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 3.84"
@@ -6788,6 +7353,7 @@
    "fg": "#7f8083",
    "bg": "#fbfcfd",
    "ratio": 3.84,
+   "raw": 3.8445088411594797,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 3.84"
@@ -6800,9 +7366,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -6812,90 +7379,7 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
-   "need": "3:1",
-   "pass": "pass",
-   "note": "border 1px; vs inner 4.79"
-  },
-  {
-   "page": "Design system",
-   "element": "Input",
-   "state": "disabled",
-   "theme": "platevault-light",
-   "fg": "#8a8c8d",
-   "bg": "#fbfcfd",
-   "ratio": 3.3,
-   "need": "exempt",
-   "pass": "n/a",
-   "note": "13px; exempt: inactive control (1.4.3)"
-  },
-  {
-   "page": "Design system",
-   "element": "Input",
-   "state": "disabled",
-   "theme": "platevault-light",
-   "fg": "#7f8083",
-   "bg": "#fbfcfd",
-   "ratio": 3.84,
-   "need": "exempt",
-   "pass": "n/a",
-   "note": "border 1px; vs inner 3.84; exempt: inactive control (1.4.11)"
-  },
-  {
-   "page": "Design system",
-   "element": "Input",
-   "state": "default",
-   "theme": "platevault-light",
-   "fg": "#191b1d",
-   "bg": "#fbfcfd",
-   "ratio": 16.81,
-   "need": "4.5:1",
-   "pass": "pass",
-   "note": "13px"
-  },
-  {
-   "page": "Design system",
-   "element": "Input",
-   "state": "default",
-   "theme": "platevault-light",
-   "fg": "#7f8083",
-   "bg": "#fbfcfd",
-   "ratio": 3.84,
-   "need": "3:1",
-   "pass": "pass",
-   "note": "border 1px; vs inner 3.84"
-  },
-  {
-   "page": "Design system",
-   "element": "Input",
-   "state": "hover",
-   "theme": "platevault-light",
-   "fg": "#7f8083",
-   "bg": "#fbfcfd",
-   "ratio": 3.84,
-   "need": "3:1",
-   "pass": "pass",
-   "note": "border 1px; vs inner 3.84"
-  },
-  {
-   "page": "Design system",
-   "element": "Input",
-   "state": "focus",
-   "theme": "platevault-light",
-   "fg": "#1570d1",
-   "bg": "#fbfcfd",
-   "ratio": 4.79,
-   "need": "3:1",
-   "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
-  },
-  {
-   "page": "Design system",
-   "element": "Input",
-   "state": "focus",
-   "theme": "platevault-light",
-   "fg": "#1570d1",
-   "bg": "#fbfcfd",
-   "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 4.79"
@@ -6908,6 +7392,7 @@
    "fg": "#8a8c8d",
    "bg": "#fbfcfd",
    "ratio": 3.3,
+   "raw": 3.3042238190545623,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -6920,6 +7405,98 @@
    "fg": "#7f8083",
    "bg": "#fbfcfd",
    "ratio": 3.84,
+   "raw": 3.8445088411594797,
+   "need": "exempt",
+   "pass": "n/a",
+   "note": "border 1px; vs inner 3.84; exempt: inactive control (1.4.11)"
+  },
+  {
+   "page": "Design system",
+   "element": "Input",
+   "state": "default",
+   "theme": "platevault-light",
+   "fg": "#191b1d",
+   "bg": "#fbfcfd",
+   "ratio": 16.81,
+   "raw": 16.81489141903381,
+   "need": "4.5:1",
+   "pass": "pass",
+   "note": "13px"
+  },
+  {
+   "page": "Design system",
+   "element": "Input",
+   "state": "default",
+   "theme": "platevault-light",
+   "fg": "#7f8083",
+   "bg": "#fbfcfd",
+   "ratio": 3.84,
+   "raw": 3.8445088411594797,
+   "need": "3:1",
+   "pass": "pass",
+   "note": "border 1px; vs inner 3.84"
+  },
+  {
+   "page": "Design system",
+   "element": "Input",
+   "state": "hover",
+   "theme": "platevault-light",
+   "fg": "#7f8083",
+   "bg": "#fbfcfd",
+   "ratio": 3.84,
+   "raw": 3.8445088411594797,
+   "need": "3:1",
+   "pass": "pass",
+   "note": "border 1px; vs inner 3.84"
+  },
+  {
+   "page": "Design system",
+   "element": "Input",
+   "state": "focus",
+   "theme": "platevault-light",
+   "fg": "#1570d1",
+   "bg": "#fbfcfd",
+   "ratio": 4.79,
+   "raw": 4.787636806886907,
+   "need": "3:1",
+   "pass": "pass",
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
+  },
+  {
+   "page": "Design system",
+   "element": "Input",
+   "state": "focus",
+   "theme": "platevault-light",
+   "fg": "#1570d1",
+   "bg": "#fbfcfd",
+   "ratio": 4.79,
+   "raw": 4.787636806886907,
+   "need": "3:1",
+   "pass": "pass",
+   "note": "border 1px; vs inner 4.79"
+  },
+  {
+   "page": "Design system",
+   "element": "Input",
+   "state": "disabled",
+   "theme": "platevault-light",
+   "fg": "#8a8c8d",
+   "bg": "#fbfcfd",
+   "ratio": 3.3,
+   "raw": 3.3042238190545623,
+   "need": "exempt",
+   "pass": "n/a",
+   "note": "13px; exempt: inactive control (1.4.3)"
+  },
+  {
+   "page": "Design system",
+   "element": "Input",
+   "state": "disabled",
+   "theme": "platevault-light",
+   "fg": "#7f8083",
+   "bg": "#fbfcfd",
+   "ratio": 3.84,
+   "raw": 3.8445088411594797,
    "need": "exempt",
    "pass": "n/a",
    "note": "border 1px; vs inner 3.84; exempt: inactive control (1.4.11)"
@@ -6932,6 +7509,7 @@
    "fg": "#191b1d",
    "bg": "#fbfcfd",
    "ratio": 16.81,
+   "raw": 16.81489141903381,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -6944,6 +7522,7 @@
    "fg": "#7f8083",
    "bg": "#fbfcfd",
    "ratio": 3.84,
+   "raw": 3.8445088411594797,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 3.84"
@@ -6956,6 +7535,7 @@
    "fg": "#7f8083",
    "bg": "#fbfcfd",
    "ratio": 3.84,
+   "raw": 3.8445088411594797,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 3.84"
@@ -6968,9 +7548,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.79"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.79; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -6980,6 +7561,7 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 4.79"
@@ -6992,6 +7574,7 @@
    "fg": "#5b5e61",
    "bg": "#eeeff0",
    "ratio": 5.67,
+   "raw": 5.667281703702219,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -7004,6 +7587,7 @@
    "fg": "#7f8083",
    "bg": "#fbfcfd",
    "ratio": 3.84,
+   "raw": 3.8445088411594797,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 3.43"
@@ -7016,9 +7600,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.27"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.27; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -7028,6 +7613,7 @@
    "fg": "#191b1d",
    "bg": "#eeeff0",
    "ratio": 15,
+   "raw": 15.002089997658596,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -7040,6 +7626,7 @@
    "fg": "#7f8083",
    "bg": "#fbfcfd",
    "ratio": 3.84,
+   "raw": 3.8445088411594797,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 3.43"
@@ -7052,9 +7639,10 @@
    "fg": "#1570d1",
    "bg": "#fbfcfd",
    "ratio": 4.79,
+   "raw": 4.787636806886907,
    "need": "3:1",
    "pass": "pass",
-   "note": "outline 2px; vs inner 4.27"
+   "note": "outline 2px offset 1px; vs parent background; vs inner 4.27; vs outer 4.79"
   },
   {
    "page": "Design system",
@@ -7064,6 +7652,7 @@
    "fg": "#8a8c8d",
    "bg": "#f5f6f7",
    "ratio": 3.12,
+   "raw": 3.122986669901839,
    "need": "exempt",
    "pass": "n/a",
    "note": "13px; exempt: inactive control (1.4.3)"
@@ -7076,6 +7665,7 @@
    "fg": "#7f8083",
    "bg": "#fbfcfd",
    "ratio": 3.84,
+   "raw": 3.8445088411594797,
    "need": "exempt",
    "pass": "n/a",
    "note": "border 1px; vs inner 3.63; exempt: inactive control (1.4.11)"
@@ -7088,6 +7678,7 @@
    "fg": "#eef0f3",
    "bg": "#fbfcfd",
    "ratio": 1.11,
+   "raw": 1.1114894204715633,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -7100,6 +7691,7 @@
    "fg": "#0267c7",
    "bg": "#eef0f3",
    "ratio": 4.88,
+   "raw": 4.88234644675889,
    "need": "3:1",
    "pass": "pass",
    "note": ""
@@ -7112,6 +7704,7 @@
    "fg": "#fbfcfd",
    "bg": "#fbfcfd",
    "ratio": 1,
+   "raw": 1,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -7124,6 +7717,7 @@
    "fg": "#0267c7",
    "bg": "#fbfcfd",
    "ratio": 5.43,
+   "raw": 5.426676422649436,
    "need": "3:1",
    "pass": "pass",
    "note": "border 1px; vs inner 5.43"
@@ -7136,6 +7730,7 @@
    "fg": "#191b1d",
    "bg": "#f2efeb",
    "ratio": 15.1,
+   "raw": 15.1011783338781,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -7148,6 +7743,7 @@
    "fg": "#d6c7b1",
    "bg": "#fbfcfd",
    "ratio": 1.62,
+   "raw": 1.6159262429593504,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1.45"
@@ -7160,6 +7756,7 @@
    "fg": "#191b1d",
    "bg": "#f3f4f5",
    "ratio": 15.7,
+   "raw": 15.697980717277735,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -7172,6 +7769,7 @@
    "fg": "#dfe0e1",
    "bg": "#fbfcfd",
    "ratio": 1.28,
+   "raw": 1.282669781841997,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1.2"
@@ -7184,6 +7782,7 @@
    "fg": "#191b1d",
    "bg": "#f5f7f9",
    "ratio": 16.08,
+   "raw": 16.083168177542316,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -7196,6 +7795,7 @@
    "fg": "#dfe0e1",
    "bg": "#fbfcfd",
    "ratio": 1.28,
+   "raw": 1.282669781841997,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1.23"
@@ -7208,6 +7808,7 @@
    "fg": "#ad0512",
    "bg": "#f5f7f9",
    "ratio": 6.97,
+   "raw": 6.965689766877674,
    "need": "4.5:1",
    "pass": "pass",
    "note": "13px"
@@ -7220,6 +7821,7 @@
    "fg": "#dfe0e1",
    "bg": "#fbfcfd",
    "ratio": 1.28,
+   "raw": 1.282669781841997,
    "need": "3:1",
    "pass": "FAIL",
    "note": "border 1px; vs inner 1.23"
@@ -7232,6 +7834,7 @@
    "fg": "#5b5e61",
    "bg": "#eef0f3",
    "ratio": 5.71,
+   "raw": 5.714941223111734,
    "need": "4.5:1",
    "pass": "pass",
    "note": "11px"
@@ -7244,6 +7847,7 @@
    "fg": "#eef0f3",
    "bg": "#fbfcfd",
    "ratio": 1.11,
+   "raw": 1.1114894204715633,
    "need": "3:1",
    "pass": "FAIL",
    "note": ""
@@ -7259,6 +7863,7 @@
    "min": {
     "fg": "#ffffff",
     "bg": "#106dce",
+    "raw": 5.121034725032648,
     "ratio": 5.12,
     "need": 4.5,
     "size": "13px",
@@ -7276,6 +7881,7 @@
    "min": {
     "fg": "#ffffff",
     "bg": "#106dce",
+    "raw": 5.121034725032648,
     "ratio": 5.12,
     "need": 4.5,
     "size": "13px",
@@ -7293,6 +7899,7 @@
    "min": {
     "fg": "#ffffff",
     "bg": "#106dce",
+    "raw": 5.121034725032648,
     "ratio": 5.12,
     "need": 4.5,
     "size": "13px",
@@ -7310,6 +7917,7 @@
    "min": {
     "fg": "#ffffff",
     "bg": "#106dce",
+    "raw": 5.121034725032648,
     "ratio": 5.12,
     "need": 4.5,
     "size": "13px",
@@ -7322,15 +7930,16 @@
    "page": "Design system",
    "theme": "platevault-dark",
    "pairs": 84,
-   "elements": 3007,
+   "elements": 3009,
    "fails": [],
    "min": {
     "fg": "#0078a8",
     "bg": "#f8f8f8",
+    "raw": 4.658522063708093,
     "ratio": 4.66,
     "need": 4.5,
     "size": "12px",
-    "n": 1,
+    "n": 3,
     "ex": "© OpenStreetMap contributors",
     "dis": false
    }
@@ -7344,6 +7953,7 @@
    "min": {
     "fg": "#5b5e61",
     "bg": "#e8eaec",
+    "raw": 5.409781927743246,
     "ratio": 5.41,
     "need": 4.5,
     "size": "11px",
@@ -7361,6 +7971,7 @@
    "min": {
     "fg": "#834d00",
     "bg": "#dcd5ca",
+    "raw": 4.750420233884389,
     "ratio": 4.75,
     "need": 4.5,
     "size": "11px",
@@ -7378,6 +7989,7 @@
    "min": {
     "fg": "#834d00",
     "bg": "#dcd5ca",
+    "raw": 4.750420233884389,
     "ratio": 4.75,
     "need": 4.5,
     "size": "11px",
@@ -7395,6 +8007,7 @@
    "min": {
     "fg": "#834d00",
     "bg": "#dcd5ca",
+    "raw": 4.750420233884389,
     "ratio": 4.75,
     "need": 4.5,
     "size": "11px",
@@ -7407,11 +8020,12 @@
    "page": "Design system",
    "theme": "platevault-light",
    "pairs": 74,
-   "elements": 3002,
+   "elements": 3004,
    "fails": [
     {
      "fg": "#6e7072",
      "bg": "#eef0f3",
+     "raw": 4.34319705879454,
      "ratio": 4.34,
      "need": 4.5,
      "size": "13px",
@@ -7423,6 +8037,7 @@
    "min": {
     "fg": "#6e7072",
     "bg": "#eef0f3",
+    "raw": 4.34319705879454,
     "ratio": 4.34,
     "need": 4.5,
     "size": "13px",

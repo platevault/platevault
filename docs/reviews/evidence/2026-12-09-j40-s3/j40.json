@@ -8,6 +8,7 @@
   "worst": {
    "fg": "#bcc4d3",
    "bg": "#494f5e",
+   "raw": 4.654661385345662,
    "ratio": 4.65,
    "need": 4.5,
    "size": "13px",
@@ -19,10 +20,14 @@
   "ring": {
    "fg": "#88c0d0",
    "bg": "#343b49",
+   "raw": 5.620237266006809,
    "ratio": 5.62,
+   "vsOuter": 5.62,
    "vsInner": 5.62,
    "need": 3,
-   "how": "outline 2px"
+   "how": "outline 2px offset -2px",
+   "inset": true,
+   "adjacent": "own fill"
   }
  },
  {
@@ -34,6 +39,7 @@
   "worst": {
    "fg": "#bcc4d3",
    "bg": "#494f5e",
+   "raw": 4.654661385345662,
    "ratio": 4.65,
    "need": 4.5,
    "size": "13px",
@@ -45,6 +51,7 @@
    {
     "fg": "#848fa5",
     "bg": "#2e3440",
+    "raw": 3.8381233836711672,
     "ratio": 3.84,
     "vsInner": 3.84,
     "need": 3,
@@ -54,10 +61,14 @@
   "ring": {
    "fg": "#88c0d0",
    "bg": "#343b49",
+   "raw": 5.620237266006809,
    "ratio": 5.62,
+   "vsOuter": 5.62,
    "vsInner": 5.62,
    "need": 3,
-   "how": "outline 2px"
+   "how": "outline 2px offset -2px",
+   "inset": true,
+   "adjacent": "own fill"
   }
  },
  {
@@ -69,6 +80,7 @@
   "worst": {
    "fg": "#eff1f5",
    "bg": "#1a62f1",
+   "raw": 4.5727652424083844,
    "ratio": 4.57,
    "need": 4.5,
    "size": "13px",
@@ -80,10 +92,14 @@
   "ring": {
    "fg": "#677aef",
    "bg": "#e6e9ef",
+   "raw": 3.0795065130299526,
    "ratio": 3.08,
+   "vsOuter": 3.08,
    "vsInner": 3.08,
    "need": 3,
-   "how": "outline 2px"
+   "how": "outline 2px offset -2px",
+   "inset": true,
+   "adjacent": "own fill"
   }
  },
  {
@@ -95,6 +111,7 @@
   "worst": {
    "fg": "#eff1f5",
    "bg": "#1a62f1",
+   "raw": 4.5727652424083844,
    "ratio": 4.57,
    "need": 4.5,
    "size": "13px",
@@ -106,6 +123,7 @@
    {
     "fg": "#7f8393",
     "bg": "#eff1f5",
+    "raw": 3.333926636963924,
     "ratio": 3.33,
     "vsInner": 3.33,
     "need": 3,
@@ -115,10 +133,14 @@
   "ring": {
    "fg": "#677aef",
    "bg": "#e6e9ef",
+   "raw": 3.0795065130299526,
    "ratio": 3.08,
+   "vsOuter": 3.08,
    "vsInner": 3.08,
    "need": 3,
-   "how": "outline 2px"
+   "how": "outline 2px offset -2px",
+   "inset": true,
+   "adjacent": "own fill"
   }
  },
  {
@@ -130,6 +152,7 @@
   "worst": {
    "fg": "#715501",
    "bg": "#dad1b3",
+   "raw": 4.567476234448218,
    "ratio": 4.57,
    "need": 4.5,
    "size": "11px",
@@ -141,10 +164,14 @@
   "ring": {
    "fg": "#2389cf",
    "bg": "#eee8d5",
+   "raw": 3.08768387087447,
    "ratio": 3.09,
+   "vsOuter": 3.09,
    "vsInner": 3.09,
    "need": 3,
-   "how": "outline 2px"
+   "how": "outline 2px offset -2px",
+   "inset": true,
+   "adjacent": "own fill"
   }
  },
  {
@@ -156,6 +183,7 @@
   "worst": {
    "fg": "#fdf6e3",
    "bg": "#0175b8",
+   "raw": 4.593747013797961,
    "ratio": 4.59,
    "need": 4.5,
    "size": "13px",
@@ -167,6 +195,7 @@
    {
     "fg": "#7d8b8b",
     "bg": "#fdf6e3",
+    "raw": 3.278630998772948,
     "ratio": 3.28,
     "vsInner": 3.28,
     "need": 3,
@@ -176,10 +205,14 @@
   "ring": {
    "fg": "#2389cf",
    "bg": "#eee8d5",
+   "raw": 3.08768387087447,
    "ratio": 3.09,
+   "vsOuter": 3.09,
    "vsInner": 3.09,
    "need": 3,
-   "how": "outline 2px"
+   "how": "outline 2px offset -2px",
+   "inset": true,
+   "adjacent": "own fill"
   }
  }
 ]

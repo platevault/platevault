@@ -1,11 +1,11 @@
 import fs from "node:fs"
-import { chromium } from "/local/home/sjors/fleet/worktrees/platevault-contrast-audit/node_modules/.pnpm/playwright-core@1.61.1/node_modules/playwright-core/index.mjs"
-const mock = fs.readFileSync("mock.js", "utf8"), meas = fs.readFileSync("measure.js", "utf8")
+import { chromium, MOCK, MEAS, BASE, out as outPath } from "./lib.mjs"
+const mock = MOCK, meas = MEAS
 const b = await chromium.launch(); const out = {}
 for (const theme of ["platevault-dark", "platevault-light"]) {
   const p = await b.newPage({ viewport: { width: 1280, height: 900 } })
   await p.addInitScript(mock); await p.addInitScript(meas)
-  await p.goto(`http://127.0.0.1:5191/?theme=${theme}#/design-system`); await p.waitForTimeout(3000)
+  await p.goto(`${BASE}?theme=${theme}#/design-system`); await p.waitForSelector("main"); await p.waitForTimeout(2000)
   out[theme] = await p.evaluate(() => {
     const M = window.__M__
     return [...document.querySelectorAll("main [aria-current=true]")].slice(0, 9).map((e) => { const s = getComputedStyle(e); const sh = s.boxShadow.match(/(oklch\([^)]*\)|rgba?\([^)]*\))\s+(-?\d+)px\s+0px\s+0px\s+0px\s+inset/); let bar = null
@@ -14,5 +14,5 @@ for (const theme of ["platevault-dark", "platevault-light"]) {
   })
   await p.close()
 }
-await b.close(); fs.writeFileSync("current.json", JSON.stringify(out, null, 1))
+await b.close(); fs.writeFileSync(outPath("current.json"), JSON.stringify(out, null, 1))
 for (const [t, v] of Object.entries(out)) for (const r of v) console.log(t.slice(11), r.tag, r.slot, r.txt, "fill", r.fill.ratio, r.fill.fg, r.fill.bg, "text", r.text.ratio, "bar", r.bar && [r.bar.ratio, r.bar.fg, r.bar.bg].join(" "))
