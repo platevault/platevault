@@ -48,6 +48,31 @@ CREATE TABLE IF NOT EXISTS storage_items (
     CHECK ((phase = 'settled') = (outcome IS NOT NULL))
 ) STRICT;
 
+-- Move items settled before `storage_verified_copies` existed whose blocked
+-- reason is a verification failure. That failure comes both from the copy's
+-- own check and from the re-checks before the source retires, so whether the
+-- copy had verified is unknown: Activity calls such an item unverified, never
+-- a lost copy. Filled once, on the first open that creates the table below;
+-- every later item is told apart by its row there.
+CREATE TABLE IF NOT EXISTS storage_undecided_copies (
+    op_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    PRIMARY KEY (op_id, seq),
+    FOREIGN KEY (op_id, seq) REFERENCES storage_items (op_id, seq)
+) STRICT;
+
+INSERT OR IGNORE INTO storage_undecided_copies (op_id, seq)
+SELECT i.op_id, i.seq FROM storage_items i
+JOIN storage_operations o ON o.id = i.op_id
+WHERE o.kind = 'move' AND i.outcome = 'blocked'
+  AND json_valid(i.reason)
+  AND json_extract(i.reason, '$.code') IN (
+      'destination_mismatch', 'destination_changed', 'source_drift', 'kept_copy_unproven'
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'storage_verified_copies'
+  );
+
 -- The Move items whose destination verified. Settling overwrites an item's
 -- phase, so a Move whose source then failed to reach the OS Trash, or whose
 -- removal outcome is unknown, is told apart from one whose copy never landed
@@ -74,3 +99,17 @@ INSERT OR IGNORE INTO storage_verified_copies (op_id, seq)
 SELECT i.op_id, i.seq FROM storage_items i
 JOIN storage_operations o ON o.id = i.op_id
 WHERE o.kind = 'move' AND i.phase IN ('destination_verified', 'retiring');
+
+-- A settled Move item whose reason only source retirement gives also passed
+-- `destination_verified`: only the OS Trash step reports `trash_failed`, and
+-- recovery reports `interrupted` only for an item it found retiring. This
+-- covers Moves that settled before the table above existed; on any catalog
+-- it adds nothing the trigger did not already record.
+INSERT OR IGNORE INTO storage_verified_copies (op_id, seq)
+SELECT i.op_id, i.seq FROM storage_items i
+JOIN storage_operations o ON o.id = i.op_id
+WHERE o.kind = 'move' AND json_valid(i.reason) AND (
+    (i.outcome IN ('blocked', 'uncertain')
+     AND json_extract(i.reason, '$.code') = 'trash_failed')
+    OR (i.outcome = 'uncertain' AND json_extract(i.reason, '$.code') = 'interrupted')
+);

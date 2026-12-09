@@ -294,7 +294,9 @@ async fn import_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
 // uncertain Move item's copy had verified is read from
 // `storage_verified_copies`. One that had not did not land. One that had is a
 // failed or uncertain source step, unless its reason says the copy or the
-// source then failed verification: that one is unverified.
+// source then failed verification: that one is unverified. So is a blocked
+// Move item that settled before that table existed with a verification reason
+// (`storage_undecided_copies`): whether its copy verified is unknown.
 async fn transfer_rows(
     conn: &mut SqliteConnection,
     ids: &[Uuid],
@@ -307,6 +309,7 @@ async fn transfer_rows(
           WHEN i.outcome = 'source_kept' AND i.code IN (SELECT value FROM json_each(?2)) \
            THEN 'unverified' \
           WHEN i.outcome = 'source_kept' THEN 'landed' \
+          WHEN i.outcome = 'blocked' AND NOT i.verified AND i.undecided THEN 'unverified' \
           WHEN i.outcome IN ('blocked', 'uncertain') AND NOT i.verified THEN 'not_landed' \
           WHEN i.outcome = 'uncertain' THEN 'source_uncertain' \
           WHEN i.outcome = 'blocked' AND i.code IN (SELECT value FROM json_each(?2)) \
@@ -315,7 +318,9 @@ async fn transfer_rows(
          END AS class FROM (SELECT s.op_id, s.outcome, \
           json_extract(CASE WHEN json_valid(s.reason) THEN s.reason END, '$.code') AS code, \
           EXISTS (SELECT 1 FROM storage_verified_copies v \
-           WHERE v.op_id = s.op_id AND v.seq = s.seq) AS verified \
+           WHERE v.op_id = s.op_id AND v.seq = s.seq) AS verified, \
+          EXISTS (SELECT 1 FROM storage_undecided_copies u \
+           WHERE u.op_id = s.op_id AND u.seq = s.seq) AS undecided \
           FROM storage_items s) i) k ON k.op_id = o.id \
          WHERE o.id IN (SELECT value FROM json_each(?1)) GROUP BY o.id"
     ))

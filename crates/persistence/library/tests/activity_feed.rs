@@ -752,3 +752,81 @@ async fn an_import_whose_copy_landed_reports_its_source_step_not_a_lost_copy() {
         ]
     );
 }
+
+/// One settled, one-item Move as the journal leaves it: the item's last phase
+/// is overwritten by `settled`, so only its outcome and reason remain.
+async fn settled_move(conn: &mut SqliteConnection, outcome: &str, code: &str) -> Uuid {
+    let op = transfer(conn, "settled", &[], "2026-12-01T12:00:00Z").await;
+    sqlx::query("UPDATE storage_operations SET kind = 'move' WHERE id = ?1")
+        .bind(op.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO storage_items (op_id, seq, path, identity, relied_on, phase, outcome, \
+         reason, revision, updated_at) VALUES (?1, 0, ?2, '{}', '[]', 'settled', ?3, ?4, 2, \
+         '2026-12-01T12:00:00Z')",
+    )
+    .bind(op.to_string())
+    .bind(format!("s-{op}").into_bytes())
+    .bind(outcome)
+    .bind(format!(r#"{{"code":"{code}","detail":"x"}}"#))
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    op
+}
+
+#[tokio::test]
+async fn a_move_settled_before_the_catalog_upgrades_keeps_what_its_reason_proves() {
+    let fx = Fixture::new();
+    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
+    let mut conn = raw(&fx).await;
+    // The catalog as it was before either copy table existed.
+    sqlx::raw_sql(
+        "DROP TRIGGER storage_verified_copies_on_phase; DROP TABLE storage_verified_copies; \
+         DROP TABLE IF EXISTS storage_undecided_copies;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let before_copy = settled_move(&mut conn, "blocked", "write_failed").await;
+    let refused = settled_move(&mut conn, "blocked", "trash_failed").await;
+    let interrupted = settled_move(&mut conn, "uncertain", "interrupted").await;
+    // No proof either way: a verification failure comes before and after the copy.
+    let unproven = settled_move(&mut conn, "blocked", "destination_mismatch").await;
+    conn.close().await.unwrap();
+
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let rows = feed(&catalog).await;
+    let expect = |id: Uuid, status: OperationStatus, reason: &str| {
+        let got = row(&rows, id);
+        assert_eq!(got.status, status, "{id}");
+        assert_eq!(got.reasons, vec![reason.to_string()], "{id}");
+    };
+    expect(before_copy, OperationStatus::Failed, "1 of 1 items did not land");
+    expect(
+        refused,
+        OperationStatus::Partial,
+        "1 of 1 items were copied and verified, but their source could not be moved to the Trash",
+    );
+    expect(
+        interrupted,
+        OperationStatus::Partial,
+        "1 of 1 items were copied and verified, but whether their source was moved to the Trash \
+         is unknown",
+    );
+    expect(unproven, OperationStatus::Partial, "1 of 1 items could not be verified");
+
+    // Control: once the tables exist, a Move blocked by the copy's own check
+    // never reached `destination_verified`, and did not land.
+    let mut conn = raw(&fx).await;
+    let later = settled_move(&mut conn, "blocked", "destination_mismatch").await;
+    conn.close().await.unwrap();
+    catalog.close().await.unwrap();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let rows = feed(&catalog).await;
+    let got = row(&rows, later);
+    assert_eq!(got.status, OperationStatus::Failed);
+    assert_eq!(got.reasons, vec!["1 of 1 items did not land".to_string()]);
+}
