@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import type { StepFlow } from "./contracts"
-import { StepStrip } from "./step-flow"
+import { StepStrip, stepReached } from "./step-flow"
 
 const FLOW: StepFlow = {
   steps: [
@@ -20,9 +20,22 @@ describe("StepStrip", () => {
     render(<StepStrip flow={FLOW} viewing="cleanup" onSelect={vi.fn()} />)
     const viewed = screen.getByText("Clean up").closest<HTMLElement>("[data-step]")!
     const other = screen.getByText("Archive").closest<HTMLElement>("[data-step]")!
-    expect(viewed).toHaveAttribute("aria-current", "true")
+    // Only the flow's current step carries aria-current; the viewed one shows by its fill.
+    expect(viewed).not.toHaveAttribute("aria-current")
+    expect(screen.getByText("Trash").closest("[data-step]")).toHaveAttribute("aria-current", "step")
     expect(viewed).toHaveClass("text-sm", "rounded-md", "bg-accent")
     expect(other).not.toHaveClass("bg-accent")
     for (const step of [viewed, other]) expect(step.className).not.toMatch(/(^|\s)border-b/)
+  })
+})
+
+describe("stepReached", () => {
+  it("reaches the current step and those before it, never a later one, even while the flow is read-only", () => {
+    for (const flow of [FLOW, { ...FLOW, proceed: null }]) {
+      expect(stepReached(flow, "cleanup")).toBe(true)
+      expect(stepReached(flow, "trash")).toBe(true)
+      expect(stepReached(flow, "archive")).toBe(false)
+    }
+    expect(stepReached({ ...FLOW, steps: FLOW.steps.map((s) => ({ ...s, state: "finished" as const })), proceed: null }, "archive")).toBe(true)
   })
 })

@@ -40,7 +40,7 @@ import { ConfirmDialog } from "./confirm-dialog"
 import { ActionError } from "./feedback"
 import { BlockersPreview } from "./previews"
 import { failureMessage, isPromise, type RunFailure, type RunOutcome, type RunResult, type Settled, settled, settlePending } from "./run-result"
-import { StepStrip, stepAccess, stepEditable, useStepActions } from "./step-flow"
+import { StepStrip, stepEditable, stepReached, useStepActions } from "./step-flow"
 
 /** What a dialog's action runs (run-result.ts): a failure keeps the dialog open; a promise shows it busy until it settles. */
 export type DialogCommit = () => RunOutcome
@@ -286,7 +286,9 @@ function StepsFormDialog({ steps, children, cancel, open, onOpenChange, ...dialo
     setWasOpen(open)
     if (open) setShown(null)
   }
-  const viewing = shown?.at === steps.current ? shown.step : steps.current
+  // Only a step the flow has reached can be shown: a later one has nothing to show, even while the flow is read-only.
+  // Checked on every render, so a record that arrives after the click snaps the view back when that step is not reached.
+  const viewing = shown?.at === steps.current && stepReached(steps, shown.step) ? shown.step : steps.current
   const { access, proceed, skip, reopen } = useStepActions(steps, viewing)
   const last = steps.steps.at(-1)?.id === steps.current
   return (
@@ -298,7 +300,7 @@ function StepsFormDialog({ steps, children, cancel, open, onOpenChange, ...dialo
         onOpenChange?.(next)
       }}
       cancel={steps.proceed === null ? m.verb_close() : cancel}
-      strip={<StepStrip flow={steps} viewing={viewing} onSelect={(step) => setShown({ step, at: steps.current })} selectable={(step) => stepAccess(steps, step) !== "locked"} />}
+      strip={<StepStrip flow={steps} viewing={viewing} onSelect={(step) => setShown({ step, at: steps.current })} selectable={(step) => stepReached(steps, step)} />}
       confirm={proceed ?? reopen}
       skip={skip}
       closeOnConfirm={proceed !== null && last}

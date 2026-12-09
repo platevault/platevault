@@ -439,7 +439,38 @@ describe("Import", () => {
       await user.click(source)
       expect(dialogs()).toHaveLength(1)
       expect(await screen.findByText("Card-1")).toBeInTheDocument()
-      expect(source).toHaveAttribute("aria-current", "true")
+      // Source shows by its fill; only the flow's real current step, Preview, carries aria-current.
+      expect(source).not.toHaveAttribute("aria-current")
+      expect(nav.querySelectorAll("[aria-current]")).toHaveLength(1)
+      expect(item(nav, m.import_preview())).toHaveAttribute("aria-current", "step")
+    })
+
+    it("on a saved import still loading, a later step's label opens nothing, and the arrived record keeps Preview on screen", async () => {
+      let release: () => void = () => {}
+      const arrived = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      mockIPC(async (command) => {
+        if (command === "import_devices_list") return [CARD]
+        if (command === "import_sources_list") return []
+        if (command === "import_status") {
+          await arrived
+          return importOp()
+        }
+        return null
+      })
+      const { user } = renderAt("/import?import=imp-1")
+      const nav = await strip()
+      expect(item(nav, m.import_preview())).toHaveAttribute("aria-current", "step")
+      // Import is not reached: while the read is open it is text, and clicking it shows nothing.
+      expect(item(nav, m.import_flow_title()).tagName).not.toBe("BUTTON")
+      await user.click(item(nav, m.import_flow_title()))
+      expect(dialogs()).toHaveLength(1)
+      release()
+      expect(await screen.findByRole("button", { name: m.import_move() })).toBeInTheDocument()
+      expect(dialogs()).toHaveLength(1)
+      expect(item(nav, m.import_preview())).toHaveAttribute("aria-current", "step")
+      expect(item(nav, m.import_flow_title()).tagName).not.toBe("BUTTON")
     })
   })
 })

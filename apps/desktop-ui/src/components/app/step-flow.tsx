@@ -6,10 +6,13 @@
  *
  * - `StepStrip`: under the page header, one glyph and word per step, never
  *   truncated. `aria-current="step"` marks the flow's current step. When the
- *   step on screen is a different one, its item carries `aria-current="page"`.
+ *   step on screen is a different one, its link carries `aria-current="page"`;
+ *   a local step button shows it by its fill alone, so the list keeps one
+ *   current step.
  *   Each step is a link (`flow.linkFor`) or, for local steps, a button
  *   (`onSelect`), so every step is a Tab stop. With `selectable`, a local step
  *   it refuses is plain text: no button for a step with nothing to show.
+ * - `stepReached`: whether the flow has got to a step, so it has something to show.
  * - `StepFooter`: one fixed-height row at the bottom of the step pane. The
  *   viewed step's summary sits on the left. On the right go a ghost Skip and
  *   Proceed for the current step, Reopen step for an earlier one, or the
@@ -67,6 +70,17 @@ export function stepEditable(flow: StepFlow, stepId: string): boolean {
 
 function indexOf(flow: StepFlow, stepId: string): number {
   return flow.steps.findIndex((step) => step.id === stepId)
+}
+
+/**
+ * Whether the flow has got to a step: the current step, one before it, or one already finished or skipped. A step not
+ * reached yet has nothing to show, even while the flow is read-only (its record still loading), so it cannot be shown.
+ */
+export function stepReached(flow: StepFlow, stepId: string): boolean {
+  const step = stepOf(flow, stepId)
+  if (!step) return false
+  if (step.state === "finished" || step.state === "skipped" || step.state === "current") return true
+  return indexOf(flow, stepId) <= indexOf(flow, flow.current)
 }
 
 function stepOf(flow: StepFlow, stepId: string): FlowStep | undefined {
@@ -240,7 +254,7 @@ export function StepStrip({ flow, viewing = flow.current, onSelect, selectable, 
           return (
             <li key={step.id} className="flex">
               {select ? (
-                <button type="button" {...item} aria-current={isCurrent ? "step" : isViewed ? "true" : undefined} onClick={() => select(step.id)}>
+                <button type="button" {...item} aria-current={isCurrent ? "step" : undefined} onClick={() => select(step.id)}>
                   {content}
                 </button>
               ) : linkFor && !onSelect ? (
