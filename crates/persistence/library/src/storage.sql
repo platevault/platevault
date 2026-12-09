@@ -49,11 +49,12 @@ CREATE TABLE IF NOT EXISTS storage_items (
 ) STRICT;
 
 -- Move items settled before `storage_verified_copies` existed whose blocked
--- reason is a verification failure. That failure comes both from the copy's
--- own check and from the re-checks before the source retires, so whether the
--- copy had verified is unknown: Activity calls such an item unverified, never
--- a lost copy. Filled once, on the first open that creates the table below;
--- every later item is told apart by its row there.
+-- reason a step both before and after `destination_verified` gives: a
+-- verification failure, or a source that cannot be read (the copy reads it,
+-- and so does the check before the source retires). Whether the copy had
+-- verified is unknown: Activity calls such an item unverified, never a lost
+-- copy. Filled once, on the first open that creates the table below; every
+-- later item is told apart by its row there.
 CREATE TABLE IF NOT EXISTS storage_undecided_copies (
     op_id TEXT NOT NULL,
     seq INTEGER NOT NULL,
@@ -67,7 +68,8 @@ JOIN storage_operations o ON o.id = i.op_id
 WHERE o.kind = 'move' AND i.outcome = 'blocked'
   AND json_valid(i.reason)
   AND json_extract(i.reason, '$.code') IN (
-      'destination_mismatch', 'destination_changed', 'source_drift', 'kept_copy_unproven'
+      'destination_mismatch', 'destination_changed', 'source_drift', 'kept_copy_unproven',
+      'source_unavailable'
   )
   AND NOT EXISTS (
       SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'storage_verified_copies'

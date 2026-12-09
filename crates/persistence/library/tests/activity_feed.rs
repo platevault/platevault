@@ -795,6 +795,8 @@ async fn a_move_settled_before_the_catalog_upgrades_keeps_what_its_reason_proves
     let interrupted = settled_move(&mut conn, "uncertain", "interrupted").await;
     // No proof either way: a verification failure comes before and after the copy.
     let unproven = settled_move(&mut conn, "blocked", "destination_mismatch").await;
+    // Nor here: the copy reads the source, and so does the check before Trash.
+    let unreadable = settled_move(&mut conn, "blocked", "source_unavailable").await;
     conn.close().await.unwrap();
 
     let catalog = Catalog::open(&fx.db).await.unwrap();
@@ -817,6 +819,7 @@ async fn a_move_settled_before_the_catalog_upgrades_keeps_what_its_reason_proves
          is unknown",
     );
     expect(unproven, OperationStatus::Partial, "1 of 1 items could not be verified");
+    expect(unreadable, OperationStatus::Partial, "1 of 1 items could not be verified");
 
     // Control: once the tables exist, a Move blocked by the copy's own check
     // never reached `destination_verified`, and did not land.

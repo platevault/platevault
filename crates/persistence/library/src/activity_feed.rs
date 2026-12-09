@@ -295,8 +295,9 @@ async fn import_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
 // `storage_verified_copies`. One that had not did not land. One that had is a
 // failed or uncertain source step, unless its reason says the copy or the
 // source then failed verification: that one is unverified. So is a blocked
-// Move item that settled before that table existed with a verification reason
-// (`storage_undecided_copies`): whether its copy verified is unknown.
+// Move item that settled before that table existed with a reason a step
+// gives both before and after verification (`storage_undecided_copies`):
+// whether its copy verified is unknown.
 async fn transfer_rows(
     conn: &mut SqliteConnection,
     ids: &[Uuid],
