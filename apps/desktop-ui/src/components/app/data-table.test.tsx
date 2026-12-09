@@ -4,6 +4,7 @@ import { type ReactNode, useState } from "react"
 import { describe, expect, it, vi } from "vitest"
 import { libraryFailure, SUCCEEDED } from "@/app/catalogue/fixtures/results"
 import { setSingleKeyShortcuts } from "@/app/preferences"
+import { Button } from "@/components/ui/button"
 import { m } from "@/lib/i18n"
 import type { Action, Column, MenuItem } from "./contracts"
 import { DataTable, sortRows } from "./data-table"
@@ -36,6 +37,17 @@ const rowOrder = () => screen.getAllByRole("rowheader").map((cell) => cell.textC
 const header = (name: string) => screen.getByRole("columnheader", { name })
 
 describe("DataTable", () => {
+  it("shows a load failure with a ghost sm Retry that calls onRetry", async () => {
+    const onRetry = vi.fn()
+    render(<DataTable label="Frames" rows={[]} columns={COLUMNS} getRowId={(row) => row.id} error={{ message: "Could not load frames.", onRetry }} />)
+    const retry = screen.getByRole("button", { name: m.verb_retry() })
+    // The census counts variant/size combinations by class: ghost/sm is one /projects already renders.
+    const { getByRole } = render(<Button variant="ghost" size="sm">ref</Button>)
+    expect(retry.className).toBe(getByRole("button", { name: "ref" }).className)
+    await userEvent.click(retry)
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
   it("names a pinned table's scroll frame and lets the keyboard reach it", () => {
     // jsdom has no ResizeObserver; the pinned column measures with one.
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
