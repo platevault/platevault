@@ -235,13 +235,16 @@ pub fn build_app() -> tauri::App {
     // Only those flags are set: the defaults also block Ctrl+F in inputs and
     // Shift+Tab focus movement. The plugin's handler covers F5/Ctrl+R/
     // Ctrl+Shift+I; F12, Cmd+R and Cmd+Option+I are added explicitly. Debug
-    // builds keep all of them for development.
+    // builds keep all of them for development. CONTEXT_MENU cancels the native
+    // WebKit menu (Reload / Inspect) only: the plugin listens on window and
+    // calls preventDefault, so app-owned menus (data-table.tsx row menu) still
+    // open from their own handlers.
     #[cfg(not(debug_assertions))]
     {
         use tauri_plugin_prevent_default::{Flags, KeyboardShortcut};
         tb = tb.plugin(
             tauri_plugin_prevent_default::Builder::new()
-                .with_flags(Flags::RELOAD | Flags::DEV_TOOLS | Flags::SOURCE)
+                .with_flags(Flags::RELOAD | Flags::DEV_TOOLS | Flags::SOURCE | Flags::CONTEXT_MENU)
                 .shortcut(KeyboardShortcut::new("F12"))
                 .shortcut(KeyboardShortcut::with_meta("r"))
                 .shortcut(KeyboardShortcut::with_modifiers(
