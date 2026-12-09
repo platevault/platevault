@@ -214,13 +214,14 @@ fn renewed_for_launch(
         .proofs
         .iter()
         .filter(|proof| proof.capability == Capability::Input)
-        .map(|proof| proof.evidence.as_str())
+        .map(|proof| proof.evidence.trim())
         .collect();
+    // Padding is not an observation: compare the text without it.
     let proofs: Vec<_> = input
         .proofs
         .iter()
         .filter(|proof| {
-            proof.capability != Capability::Input || !inherited.contains(proof.evidence.as_str())
+            proof.capability != Capability::Input || !inherited.contains(proof.evidence.trim())
         })
         .cloned()
         .collect();

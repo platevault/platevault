@@ -520,12 +520,35 @@ enum Found {
 }
 
 /// The first thing inside the View a write could reach an original through,
-/// found without following any link: a link or junction, or a file that
+/// found without following any link: a link or junction, a mounted folder
+/// (another drive, or a bind mount of a folder on this one), or a file that
 /// shares its data with another name (a hard link). A folder or entry that
 /// can't be read, or a file whose link count can't be read, is unproven:
 /// nothing there is shown safe. Ordinary files and independent copies pass.
 /// The root itself is [`installed_root`]'s.
 fn first_alias(root: &Path) -> Option<Found> {
+    match mount_points() {
+        Ok(mounts) => first_alias_among(root, &mounts),
+        Err(_) => Some(Found::Unproven("a folder whose mounts can't be read", root.to_path_buf())),
+    }
+}
+
+/// [`first_alias`], given every mount point on the system.
+fn first_alias_among(root: &Path, mounts: &[PathBuf]) -> Option<Found> {
+    // A bind mount of a folder on the same drive keeps the device number
+    // and every file's link count: only the mount table shows it.
+    let real_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    if let Some(mount) = mounts
+        .iter()
+        .find(|mount| mount.starts_with(&real_root) && mount.as_path() != real_root.as_path())
+    {
+        let inside =
+            mount.strip_prefix(&real_root).map_or_else(|_| mount.clone(), |r| root.join(r));
+        return Some(Found::Alias("a mounted folder", inside));
+    }
+    let Ok(root_meta) = fs::symlink_metadata(root) else {
+        return Some(Found::Unproven("a folder that can't be read", root.to_path_buf()));
+    };
     let mut pending = vec![root.to_path_buf()];
     while let Some(folder) = pending.pop() {
         let Ok(children) = fs::read_dir(&folder) else {
@@ -542,6 +565,9 @@ fn first_alias(root: &Path) -> Option<Found> {
             if fs_pathsafe::is_link_or_junction_metadata(&meta) {
                 return Some(Found::Alias("a link", path));
             }
+            if !same_device(&root_meta, &meta) {
+                return Some(Found::Alias("a mounted folder", path));
+            }
             if meta.is_dir() {
                 pending.push(path);
             } else if meta.is_file() {
@@ -556,6 +582,67 @@ fn first_alias(root: &Path) -> Option<Found> {
         }
     }
     None
+}
+
+/// Whether two entries are on one drive. Windows mounts a drive in a folder
+/// as a reparse point, which [`first_alias`] already refuses as a link.
+#[cfg(unix)]
+fn same_device(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    a.dev() == b.dev()
+}
+
+#[cfg(not(unix))]
+fn same_device(_: &fs::Metadata, _: &fs::Metadata) -> bool {
+    true
+}
+
+/// Every mount point on the system, from the kernel's mount table.
+///
+/// # Errors
+/// The table can't be read.
+#[cfg(target_os = "linux")]
+fn mount_points() -> std::io::Result<Vec<PathBuf>> {
+    Ok(parse_mountinfo(&fs::read_to_string("/proc/self/mountinfo")?))
+}
+
+/// shortcut: outside Linux only a mount on another drive is seen, by its
+/// device number; macOS has no same-drive bind mount, add one if a BSD does.
+#[cfg(not(target_os = "linux"))]
+#[allow(clippy::unnecessary_wraps)]
+fn mount_points() -> std::io::Result<Vec<PathBuf>> {
+    Ok(Vec::new())
+}
+
+/// The mount point (fifth field) of each line of `/proc/self/mountinfo`,
+/// with the kernel's octal escapes (`\040` for a space) undone.
+#[cfg(target_os = "linux")]
+fn parse_mountinfo(table: &str) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStringExt as _;
+    table
+        .lines()
+        .filter_map(|line| line.split(' ').nth(4))
+        .map(|field| {
+            let raw = field.as_bytes();
+            let mut bytes = Vec::with_capacity(raw.len());
+            let mut i = 0;
+            while i < raw.len() {
+                let octal =
+                    raw.get(i + 1..i + 4).filter(|d| d.iter().all(|b| (b'0'..=b'7').contains(b)));
+                match (raw[i], octal) {
+                    (b'\\', Some(d)) => {
+                        bytes.push((d[0] - b'0') * 64 + (d[1] - b'0') * 8 + (d[2] - b'0'));
+                        i += 4;
+                    }
+                    (byte, _) => {
+                        bytes.push(byte);
+                        i += 1;
+                    }
+                }
+            }
+            PathBuf::from(std::ffi::OsString::from_vec(bytes))
+        })
+        .collect()
 }
 
 /// How many names the file at `path` has.
@@ -973,5 +1060,46 @@ mod tests {
         expected.push(0xD800);
         expected.extend("b.exe".encode_utf16());
         assert_eq!(stripped, expected);
+    }
+
+    /// The mount table's escapes are undone, so a mount point with a space
+    /// in its name is still recognised.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_mount_table_names_each_mount_point() {
+        let table = "22 1 8:1 / / rw - xfs /dev/sda1 rw\n\
+                     40 22 8:1 /originals /work/My\\040Project/View/lights rw - xfs /dev/sda1 rw\n";
+        assert_eq!(
+            parse_mountinfo(table),
+            [PathBuf::from("/"), PathBuf::from("/work/My Project/View/lights")]
+        );
+    }
+
+    /// A folder mounted inside the View, even a bind mount on the same drive
+    /// whose files each have one name, is refused; the same tree with no
+    /// mount, ordinary copies only, passes.
+    #[cfg(unix)]
+    #[test]
+    fn a_mounted_folder_inside_the_view_is_an_alias_and_ordinary_copies_are_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let view = temp.path().join("View");
+        fs::create_dir_all(view.join("lights")).unwrap();
+        fs::write(view.join("lights/a.fits"), b"copy").unwrap();
+        let real = fs::canonicalize(&view).unwrap();
+
+        let mounted = first_alias_among(&view, &[PathBuf::from("/"), real.join("lights")]);
+        match mounted {
+            Some(Found::Alias(what, path)) => {
+                assert_eq!(what, "a mounted folder");
+                assert_eq!(path, view.join("lights"));
+            }
+            _ => panic!("a bind mount inside the View was not refused"),
+        }
+        let elsewhere = [PathBuf::from("/"), real, temp.path().join("Other")];
+        assert!(
+            first_alias_among(&view, &elsewhere).is_none(),
+            "the View's own mount and others pass"
+        );
+        assert!(first_alias(&view).is_none(), "ordinary copies on one drive pass");
     }
 }

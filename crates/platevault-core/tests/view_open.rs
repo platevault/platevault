@@ -917,6 +917,28 @@ async fn removing_or_relabelling_input_proofs_does_not_renew_them_for_a_new_laun
         .await
         .unwrap();
     assert!(fresh.capability_evidence.inputs_read_only(), "{fresh:?}");
+
+    // Padding the old proof with spaces observes nothing on a new launch.
+    let padded = catalog
+        .update_profile(
+            fresh.id,
+            fresh.revision,
+            &with(InputBehavior::ReadOnly, vec![input("  seen with --b ")], &["--d", "{view}"]),
+        )
+        .await
+        .unwrap();
+    assert!(!padded.capability_evidence.inputs_read_only(), "{padded:?}");
+
+    // A new observation for that launch still does.
+    let observed = catalog
+        .update_profile(
+            padded.id,
+            padded.revision,
+            &with(InputBehavior::ReadOnly, vec![input("seen with --d")], &["--d", "{view}"]),
+        )
+        .await
+        .unwrap();
+    assert!(observed.capability_evidence.inputs_read_only(), "{observed:?}");
 }
 
 /// Reveal needs positive evidence of the installed folder: with no journal

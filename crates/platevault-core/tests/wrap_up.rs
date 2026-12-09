@@ -1128,6 +1128,87 @@ async fn a_repointed_kept_view_opens_and_a_link_replaced_since_does_not() {
     assert_eq!(*launches.0.lock().unwrap(), 1, "nothing more launched");
 }
 
+/// An Open that has verified the View starts its process before Clean up can
+/// reserve the Project and remove an input from under it: Clean up waits for
+/// the launch, then removes what was ticked.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn clean_up_waits_until_a_pending_open_has_started_its_process() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::time::Duration;
+
+    struct Gate {
+        entered: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl platevault_core::handoff::ViewLauncher for Gate {
+        fn launch(&self, _: &platevault_core::handoff::ViewLaunch) -> Result<(), String> {
+            self.entered.send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+            Ok(())
+        }
+    }
+
+    let world = world(ViewMode::Copies).await;
+    let program = world.temp.path().join("siril");
+    fs::write(&program, b"#!/bin/sh\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let profile = world
+        .catalog()
+        .create_profile(&ProfileInput {
+            name: "Siril".into(),
+            kind: ProfileKind::Generic,
+            executable: Some(NativePath::from_path(&program)),
+            args: vec!["{view}".into()],
+            capability_evidence: CapabilityEvidence {
+                input_behavior: InputBehavior::ReadOnly,
+                proofs: vec![CapabilityProof {
+                    capability: Capability::Input,
+                    evidence: "opens View/ read-only".into(),
+                }],
+            },
+        })
+        .await
+        .unwrap();
+    world
+        .sql(
+            "UPDATE projects SET profile_id = ?2 WHERE id = ?1",
+            &[&world.project.to_string(), &profile.id.to_string()],
+        )
+        .await;
+    world.apply().await;
+    let trash = bin(&world);
+    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let chosen = review.entries[0].path.clone();
+    let request = CleanUpRequest {
+        project_id: world.project,
+        desired_revision: review.desired_revision,
+        generation: review.generation,
+        selected: vec![chosen.clone()],
+    };
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let gate = Arc::new(Gate { entered: entered_tx, release: Mutex::new(release_rx) });
+    let library = Arc::clone(&world.library);
+    let project = world.project;
+    let open = tokio::spawn(async move { library.open_view(project, gate.as_ref()).await });
+    tokio::task::spawn_blocking(move || entered_rx.recv().unwrap()).await.unwrap();
+
+    let library = Arc::clone(&world.library);
+    let dyn_trash = trash.dyn_trash();
+    let mut clean_up =
+        tokio::spawn(async move { library.clean_up(&request, dyn_trash).await.map(drop) });
+    let early = tokio::time::timeout(Duration::from_millis(400), &mut clean_up).await;
+    assert!(early.is_err(), "Clean up ran while a verified Open was still starting: {early:?}");
+    assert!(world.folder().join(chosen.to_path_buf().unwrap()).exists(), "the input is kept");
+
+    release_tx.send(()).unwrap();
+    open.await.unwrap().unwrap();
+    clean_up.await.unwrap().unwrap();
+    assert_eq!(trash.moved(), [world.folder().join(chosen.to_path_buf().unwrap())]);
+}
+
 /// STO-FR-06: the archive's own record says what the archived copy must hold,
 /// and Open checks against it, not against Apply's digest: a copy the record
 /// vouches for opens even when its digest differs from Apply's, and one that
