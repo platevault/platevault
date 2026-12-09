@@ -1283,6 +1283,29 @@ async fn moon_presets_read_the_band_curve_windows() {
     assert!(found, "a night must have Andromeda only while the Moon is up");
 }
 
+/// PLAN-TGT-FR-09: a selected mono rig without filters has no strip band, so
+/// its Img time is the stored rule's windows; Galaxies dark sky reads their
+/// Moon-down minutes and keeps a galaxy with Img time under Moon below the
+/// horizon.
+#[tokio::test]
+async fn galaxies_dark_sky_keeps_a_galaxy_for_a_rig_without_bands() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
+    store_criteria(&library, criteria(MoonCriterion::BelowHorizon)).await;
+    let equipment_id = rig(&library).await;
+    let mut request = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 11 - 09));
+    request.rigs = RigSelection::Rig { equipment_id };
+    let page = library.target_rows(&request).await.unwrap();
+    let listed = row(&page, andromeda);
+    assert!(listed.bands.is_empty(), "a mono rig with no filters has no strip band");
+    assert!(listed.img_time_minutes.unwrap_or(0) > 0, "{:?}", listed.img_time_minutes);
+    request.preset = Some(BuiltinPreset::GalaxiesDarkSky);
+    let galaxies = library.target_rows(&request).await.unwrap();
+    assert!(designations(&galaxies).contains(&"Andromeda"));
+}
+
 /// Andromeda at Backyard, seen only while the Moon is up on the nights
 /// [`MOON_UP_NIGHTS`] probes, with a 0 degree Ha curve and Home's criteria
 /// storing Moon below the horizon. Returns the library, the site, the Target

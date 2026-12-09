@@ -595,6 +595,9 @@ struct GradedNight {
     /// Each band's window minutes under its curve while the Moon is up, then
     /// down, in `bands` order.
     moon: Vec<(u32, u32)>,
+    /// The stored-rule windows' minutes while the Moon is below the horizon:
+    /// with no strip band they supply Img time, so Galaxies dark sky reads them.
+    rule_moon_down: u32,
 }
 
 fn graded_night(
@@ -614,6 +617,7 @@ fn graded_night(
     };
     let (bands, moon) = graded_bands(context, record, site, curves)?.into_iter().unzip();
     let bands: Vec<BandState> = bands;
+    let (_, rule_moon_down) = planning::moon_split_minutes(context, &night.plan.windows);
     let mut night = night;
     // PLAN-FR-02: Img time takes the strip's curves, not the stored Moon
     // criterion, so it is the best band's clear time and agrees with the strip.
@@ -622,7 +626,7 @@ fn graded_night(
         night.img_time_zero_reason =
             (best == 0).then_some(night.img_time_zero_reason.unwrap_or(ImgTimeZeroReason::Moon));
     }
-    Ok(Ok(GradedNight { night, bands, moon }))
+    Ok(Ok(GradedNight { night, bands, moon, rule_moon_down }))
 }
 
 /// A record and its graded night, or why it has none.
@@ -634,6 +638,8 @@ struct Listed {
     /// Each of `row.bands`' window minutes under its curve while the Moon is
     /// up, then down.
     moon: Vec<(u32, u32)>,
+    /// As [`GradedNight::rule_moon_down`]; zero without a night.
+    rule_moon_down: u32,
 }
 
 fn listed(
@@ -673,9 +679,10 @@ fn listed(
         target: record.candidate,
     };
     let mut band_moon = Vec::new();
+    let mut rule_down = 0;
     match night {
         Err(reason) => row.unknown_reason = Some(reason),
-        Ok(GradedNight { night, bands, moon }) => {
+        Ok(GradedNight { night, bands, moon, rule_moon_down }) => {
             row.recommendation = Some(recommendation(&bands));
             row.bands = bands;
             row.altitude_samples_deg = night.altitude_samples_deg;
@@ -685,9 +692,10 @@ fn listed(
             row.img_time_zero_reason = night.img_time_zero_reason;
             row.next_opposition = Some(night.next_opposition);
             band_moon = moon;
+            rule_down = rule_moon_down;
         }
     }
-    Listed { row, moon: band_moon }
+    Listed { row, moon: band_moon, rule_moon_down: rule_down }
 }
 
 // ---------------------------------------------------------------------------
@@ -831,7 +839,16 @@ fn admits(preset: BuiltinPreset, listed: &Listed) -> bool {
         BuiltinPreset::EmissionNebulaeHa => {
             kind == "emission_nebula" && suits(row, |band| band == Band::Ha)
         }
-        BuiltinPreset::GalaxiesDarkSky => kind == "galaxy" && moon_suits(listed, |_| true, false),
+        // A rig without bands has no strip: its Img time is the stored rule's
+        // windows, so their Moon-down minutes decide.
+        BuiltinPreset::GalaxiesDarkSky => {
+            kind == "galaxy"
+                && if row.bands.is_empty() {
+                    listed.rule_moon_down > 0
+                } else {
+                    moon_suits(listed, |_| true, false)
+                }
+        }
         BuiltinPreset::PlanetaryNebulaeOiii => {
             kind == "planetary_nebula" && suits(row, |band| band == Band::Oiii)
         }
