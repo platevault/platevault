@@ -460,31 +460,41 @@ async fn handed_over_safely(
         let tree = view.to_path_buf();
         match blocking(move || Ok(first_alias(&tree))).await? {
             None => {}
-            Some(Found::Alias(what, path)) => {
-                return Err(LibraryError::InputWriteRisk(format!(
-                    "{}'s input behaviour is {}, not evidenced read-only, and the View \
-                     holds {} at {}; remove it to open the View there",
-                    profile.name,
-                    profile.capability_evidence.input_behavior,
-                    what,
-                    path.display()
-                ))
-                .concerning(profile.id));
-            }
-            Some(Found::Unproven(what, path)) => {
-                return Err(LibraryError::InputWriteRisk(format!(
-                    "{}'s input behaviour is {}, not evidenced read-only, and the View \
-                     holds {} at {}, so it can't be shown to reach no original",
-                    profile.name,
-                    profile.capability_evidence.input_behavior,
-                    what,
-                    path.display()
+            Some(found) => {
+                return Err(LibraryError::InputWriteRisk(refusal(
+                    &profile.name,
+                    &profile.capability_evidence.input_behavior,
+                    &found,
                 ))
                 .concerning(profile.id));
             }
         }
     }
     Ok(())
+}
+
+/// Why Open won't hand a write-prone application this View, and what the
+/// user can safely do about `found`.
+fn refusal(app: &str, behaviour: &dyn std::fmt::Display, found: &Found) -> String {
+    let head = format!(
+        "{app}'s input behaviour is {behaviour}, not evidenced read-only, and the View holds"
+    );
+    match found {
+        Found::Alias(what, path) => {
+            format!("{head} {what} at {}; remove it to open the View there", path.display())
+        }
+        // Deleting a mounted folder's contents deletes the files on the
+        // mounted storage, which may be the originals.
+        Found::Mount(path) => format!(
+            "{head} a mounted folder at {}. Unmount this folder before opening the View. \
+             Do not delete its contents.",
+            path.display()
+        ),
+        Found::Unproven(what, path) => format!(
+            "{head} {what} at {}, so it can't be shown to reach no original",
+            path.display()
+        ),
+    }
 }
 
 /// Whether `root` is the folder Apply installed as `View/`: a real folder, not
@@ -514,6 +524,9 @@ fn installed_root(root: &Path, installed: Option<&FileIdentity>) -> Result<(), &
 enum Found {
     /// A second path to data elsewhere: removing it makes the View safe.
     Alias(&'static str, PathBuf),
+    /// A mounted folder: removing its contents would delete what is on the
+    /// mounted storage, so the advice is to unmount it.
+    Mount(PathBuf),
     /// Something that can't be shown to be safe: it may be fine, so nothing
     /// is said about removing it.
     Unproven(&'static str, PathBuf),
@@ -527,7 +540,13 @@ enum Found {
 /// nothing there is shown safe. Ordinary files and independent copies pass.
 /// The root itself is [`installed_root`]'s.
 fn first_alias(root: &Path) -> Option<Found> {
-    match mount_points() {
+    first_alias_given(root, mount_points())
+}
+
+/// [`first_alias`], given the mount table as read: one that can't be read
+/// leaves the View unproven.
+fn first_alias_given(root: &Path, mounts: std::io::Result<Vec<PathBuf>>) -> Option<Found> {
+    match mounts {
         Ok(mounts) => first_alias_among(root, &mounts),
         Err(_) => Some(Found::Unproven("a folder whose mounts can't be read", root.to_path_buf())),
     }
@@ -544,7 +563,7 @@ fn first_alias_among(root: &Path, mounts: &[PathBuf]) -> Option<Found> {
     {
         let inside =
             mount.strip_prefix(&real_root).map_or_else(|_| mount.clone(), |r| root.join(r));
-        return Some(Found::Alias("a mounted folder", inside));
+        return Some(Found::Mount(inside));
     }
     let Ok(root_meta) = fs::symlink_metadata(root) else {
         return Some(Found::Unproven("a folder that can't be read", root.to_path_buf()));
@@ -566,7 +585,7 @@ fn first_alias_among(root: &Path, mounts: &[PathBuf]) -> Option<Found> {
                 return Some(Found::Alias("a link", path));
             }
             if !same_device(&root_meta, &meta) {
-                return Some(Found::Alias("a mounted folder", path));
+                return Some(Found::Mount(path));
             }
             if meta.is_dir() {
                 pending.push(path);
@@ -603,7 +622,17 @@ fn same_device(_: &fs::Metadata, _: &fs::Metadata) -> bool {
 /// The table can't be read.
 #[cfg(target_os = "linux")]
 fn mount_points() -> std::io::Result<Vec<PathBuf>> {
-    Ok(parse_mountinfo(&fs::read_to_string("/proc/self/mountinfo")?))
+    mount_points_at(Path::new("/proc/self/mountinfo"))
+}
+
+/// The mount points in the mount table at `table`.
+///
+/// # Errors
+/// The table can't be read.
+#[cfg(target_os = "linux")]
+fn mount_points_at(table: &Path) -> std::io::Result<Vec<PathBuf>> {
+    // Bytes, not text: a mount path need not be UTF-8.
+    Ok(parse_mountinfo(&fs::read(table)?))
 }
 
 /// shortcut: outside Linux only a mount on another drive is seen, by its
@@ -615,15 +644,15 @@ fn mount_points() -> std::io::Result<Vec<PathBuf>> {
 }
 
 /// The mount point (fifth field) of each line of `/proc/self/mountinfo`,
-/// with the kernel's octal escapes (`\040` for a space) undone.
+/// with the kernel's octal escapes (`\040` for a space) undone. The kernel
+/// writes other bytes as they are, so a field is native path bytes, not text.
 #[cfg(target_os = "linux")]
-fn parse_mountinfo(table: &str) -> Vec<PathBuf> {
+fn parse_mountinfo(table: &[u8]) -> Vec<PathBuf> {
     use std::os::unix::ffi::OsStringExt as _;
     table
-        .lines()
-        .filter_map(|line| line.split(' ').nth(4))
-        .map(|field| {
-            let raw = field.as_bytes();
+        .split(|&b| b == b'\n')
+        .filter_map(|line| line.split(|&b| b == b' ').nth(4))
+        .map(|raw| {
             let mut bytes = Vec::with_capacity(raw.len());
             let mut i = 0;
             while i < raw.len() {
@@ -1067,8 +1096,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_mount_table_names_each_mount_point() {
-        let table = "22 1 8:1 / / rw - xfs /dev/sda1 rw\n\
-                     40 22 8:1 /originals /work/My\\040Project/View/lights rw - xfs /dev/sda1 rw\n";
+        let table = b"22 1 8:1 / / rw - xfs /dev/sda1 rw\n\
+                      40 22 8:1 /originals /work/My\\040Project/View/lights rw - xfs /dev/sda1 rw\n";
         assert_eq!(
             parse_mountinfo(table),
             [PathBuf::from("/"), PathBuf::from("/work/My Project/View/lights")]
@@ -1089,10 +1118,7 @@ mod tests {
 
         let mounted = first_alias_among(&view, &[PathBuf::from("/"), real.join("lights")]);
         match mounted {
-            Some(Found::Alias(what, path)) => {
-                assert_eq!(what, "a mounted folder");
-                assert_eq!(path, view.join("lights"));
-            }
+            Some(Found::Mount(path)) => assert_eq!(path, view.join("lights")),
             _ => panic!("a bind mount inside the View was not refused"),
         }
         let elsewhere = [PathBuf::from("/"), real, temp.path().join("Other")];
@@ -1101,5 +1127,78 @@ mod tests {
             "the View's own mount and others pass"
         );
         assert!(first_alias(&view).is_none(), "ordinary copies on one drive pass");
+    }
+
+    /// The user is told to unmount a mounted folder and not to delete its
+    /// contents, which may be the originals; a link is still to be removed.
+    #[cfg(unix)]
+    #[test]
+    fn a_mounted_folder_is_refused_with_advice_to_unmount_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let view = temp.path().join("View");
+        fs::create_dir_all(view.join("lights")).unwrap();
+        let real = fs::canonicalize(&view).unwrap();
+        let found = first_alias_among(&view, &[real.join("lights")]).expect("mount refused");
+
+        let message = refusal("Siril", &"unknown", &found);
+
+        assert!(
+            message.ends_with(
+                "holds a mounted folder at {}. Unmount this folder before opening the View. \
+                 Do not delete its contents."
+                    .replace("{}", &view.join("lights").display().to_string())
+                    .as_str()
+            ),
+            "{message}"
+        );
+        assert!(!message.contains("remove it"), "{message}");
+        let link = refusal("Siril", &"unknown", &Found::Alias("a link", view.join("l")));
+        assert!(link.ends_with("; remove it to open the View there"), "{link}");
+    }
+
+    /// A mount path that is not UTF-8 is read as bytes: one elsewhere lets
+    /// ordinary copies open, one under the View is still refused, and a
+    /// table that can't be read still refuses.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_mount_path_that_is_not_text_is_still_read() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let temp = tempfile::tempdir().unwrap();
+        let view = temp.path().join("View");
+        fs::create_dir_all(view.join("lights")).unwrap();
+        fs::write(view.join("lights/a.fits"), b"copy").unwrap();
+        let real = fs::canonicalize(&view).unwrap();
+        let line = |mount: &[u8]| {
+            let mut l = b"40 22 8:1 /x ".to_vec();
+            l.extend_from_slice(mount);
+            l.extend_from_slice(b" rw - xfs /dev/sda1 rw\n");
+            l
+        };
+        let mut elsewhere = line(b"/");
+        elsewhere.extend(line(b"/media/caf\xe9"));
+        let table = temp.path().join("mountinfo");
+        fs::write(&table, &elsewhere).unwrap();
+
+        assert!(
+            first_alias_given(&view, mount_points_at(&table)).is_none(),
+            "an unrelated mount that is not text stopped ordinary copies"
+        );
+
+        let mut inside = real.join("lights").as_os_str().as_bytes().to_vec();
+        inside.extend_from_slice(b"/\xff");
+        fs::create_dir(view.join(std::ffi::OsStr::from_bytes(b"lights/\xff"))).unwrap();
+        elsewhere.extend(line(&inside));
+        fs::write(&table, &elsewhere).unwrap();
+        match first_alias_given(&view, mount_points_at(&table)) {
+            Some(Found::Mount(path)) => {
+                assert_eq!(path, view.join(std::ffi::OsStr::from_bytes(b"lights/\xff")));
+            }
+            _ => panic!("a mount under the View that is not text was not refused"),
+        }
+
+        assert!(matches!(
+            first_alias_given(&view, mount_points_at(&temp.path().join("missing"))),
+            Some(Found::Unproven(..))
+        ));
     }
 }
