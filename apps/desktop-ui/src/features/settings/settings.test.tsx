@@ -12,7 +12,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
-import type { LocationState } from "@/api/ipc"
+import type { LocationState, Rig } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale, setSingleKeyShortcuts } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
@@ -246,6 +246,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
             { id: null, name: "OIII 3nm", matchValues: ["OIII", "O3"], bands: ["OIII"] },
           ],
           expectedRevision: 2,
+          edits: [],
         },
       ])
 
@@ -276,8 +277,12 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       expect(name).toHaveValue("H-alpha")
       await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
       await waitFor(() => expect(host.sent("rig_filters_save").map((args) => args.expectedRevision)).toEqual([2, 5]))
-      // The rename is saved once, as the filter record's edit; the list save selects it.
-      expect(host.sent("library_save_filter").map((args) => args.expectedRevision)).toEqual([1])
+      // The rename goes with each list save as the record's edit, only the changed field, saved once.
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([
+        [{ id: "f-ha", revision: 1, name: "H-alpha", matchValues: null, bands: null }],
+        [{ id: "f-ha", revision: 1, name: "H-alpha", matchValues: null, bands: null }],
+      ])
+      expect(host.sent("library_save_filter")).toEqual([])
       expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["H-alpha"])
     },
     TEST_MS,
@@ -296,9 +301,67 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       await user.type(name, "H-alpha")
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
       expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
-      expect(host.sent("library_save_filter").map((args) => args.expectedRevision)).toEqual([1, 0])
-      expect(host.sent("rig_filters_save")).toEqual([])
+      // Revision 0 because the name no longer reads as opened: the library refuses it.
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([[{ id: "f-ha", revision: 0, name: "H-alpha", matchValues: null, bands: null }]])
       expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha 3nm"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "never sends a filter the user left untouched, even after the rig is read again",
+    async () => {
+      const host = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      // Elsewhere: the shared filter is renamed and the list saved, so this Save is refused and the rig read again.
+      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha 3nm", matchValues: ["Ha"], bands: ["Ha"] }, expectedRevision: 1 })
+      const [rig] = host.state.rigs
+      if (rig) host.state.rigs = [{ ...rig, filters: { ...rig.filters, revision: 5 } }]
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_add_filter() }))
+      const added = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "2" }) })
+      await user.type(within(added).getByRole("textbox", { name: m.equipment_name() }), "OIII")
+      await user.type(within(added).getByRole("textbox", { name: m.equipment_matches_filter() }), "OIII")
+      await user.click(within(added).getByRole("checkbox", { name: "OIII" }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      // The parent rig now reads Ha 3nm; the dialog's untouched draft still says Ha.
+      await waitFor(() => expect(host.sent("library_list_rig_filters").length).toBeGreaterThan(1))
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([[], []])
+      expect(host.sent("library_save_filter")).toHaveLength(1)
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha 3nm", "OIII"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a refused save changes no shared filter and no rig (PLAN-EQ-FR-06)",
+    async () => {
+      const host = serve()
+      const [rig] = host.state.rigs
+      if (!rig) throw new Error("fixture rig")
+      const other: Rig = { ...structuredClone(rig), equipment: { ...rig.equipment, id: "rig-2", name: "Esprit 100" } }
+      host.state.rigs = [rig, { ...other, filters: { ...other.filters, equipmentId: "rig-2" } }]
+      const before = structuredClone(host.state.rigs)
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      const name = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(name)
+      await user.type(name, "Ha 3nm")
+      // A new filter matching the FILTER value Ha already matches: the library refuses the list.
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_add_filter() }))
+      const added = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "2" }) })
+      await user.type(within(added).getByRole("textbox", { name: m.equipment_name() }), "Ha too")
+      await user.type(within(added).getByRole("textbox", { name: m.equipment_matches_filter() }), "ha")
+      await user.click(within(added).getByRole("checkbox", { name: "Ha" }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_invalid_input())).toBeInTheDocument()
+      expect(host.sent("rig_filters_save")).toHaveLength(1)
+      expect(host.sent("library_save_filter")).toEqual([])
+      expect(host.state.rigs).toEqual(before)
+      expect(host.handler("library_list_filters", {})).toEqual([{ id: "f-ha", name: "Ha", matchValues: ["Ha"], bands: ["Ha"], revision: 1 }])
     },
     TEST_MS,
   )

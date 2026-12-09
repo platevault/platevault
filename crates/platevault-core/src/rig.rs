@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use crate::library::Library;
 use crate::{
-    Band, ColorKind, Equipment, FieldOfView, LibraryError, Revision, Rig, RigFilter,
-    RigFilterValues, RigFilters,
+    Band, ColorKind, Equipment, FieldOfView, FilterRecordEdit, LibraryError, Revision, Rig,
+    RigFilter, RigFilterValues, RigFilters,
 };
 
 /// Bands a rig captures: R, G and B without a filter on an OSC camera, plus
@@ -88,6 +88,26 @@ impl Library {
     ) -> Result<Rig, LibraryError> {
         let filters =
             self.catalog().save_rig_filters(equipment_id, filters, expected_revision).await?;
+        let equipment = self.catalog().equipment(equipment_id).await?;
+        Ok(rig(equipment, filters))
+    }
+
+    /// Save edits of the list's filter records with the list, in one
+    /// transaction: any refusal saves no record and no rig's list.
+    ///
+    /// # Errors
+    /// As for [`persistence_library::Catalog::save_rig_filters_editing`].
+    pub async fn save_rig_filters_editing(
+        &self,
+        equipment_id: Uuid,
+        filters: &[RigFilter],
+        expected_revision: Revision,
+        edits: &[FilterRecordEdit],
+    ) -> Result<Rig, LibraryError> {
+        let filters = self
+            .catalog()
+            .save_rig_filters_editing(equipment_id, filters, expected_revision, edits)
+            .await?;
         let equipment = self.catalog().equipment(equipment_id).await?;
         Ok(rig(equipment, filters))
     }

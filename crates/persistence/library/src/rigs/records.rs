@@ -8,7 +8,9 @@
 //! rig, rig version, filter list or session changes. Deleting one is in
 //! `inventory`, refused while a rig or rig version uses it.
 
-use platevault_model::{normalize_rig_filters, FilterRecord, LibraryError, Reducer, Telescope};
+use platevault_model::{
+    normalize_rig_filters, FilterRecord, FilterRecordEdit, LibraryError, Reducer, Telescope,
+};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
 use uuid::Uuid;
@@ -163,7 +165,10 @@ async fn current_revision(
 /// rules (`normalize_rig_filters`) with the records as written so far: the
 /// edited record's FILTER values then match a value another filter of that
 /// rig matches, which the refusal names.
-async fn check_rigs_selecting(conn: &mut SqliteConnection, filter_id: Uuid) -> Result<()> {
+pub(super) async fn check_rigs_selecting(
+    conn: &mut SqliteConnection,
+    filter_id: Uuid,
+) -> Result<()> {
     let rigs = sqlx::query(
         "SELECT DISTINCT e.id, e.name FROM rig_filters r JOIN equipment e \
          ON e.id = r.equipment_id WHERE r.filter_id = ?1 ORDER BY e.name, e.id",
@@ -183,6 +188,31 @@ async fn check_rigs_selecting(conn: &mut SqliteConnection, filter_id: Uuid) -> R
         })?;
     }
     Ok(())
+}
+
+/// Write the fields `edit` changed onto its record, at the revision the edit
+/// was read at. Rig lists are not checked here: the caller checks each list
+/// selecting the record once every write of its transaction is done.
+pub(super) async fn apply_filter_edit(
+    conn: &mut SqliteConnection,
+    edit: &FilterRecordEdit,
+) -> Result<FilterRecord> {
+    let record = find_filter(conn, edit.id)
+        .await?
+        .ok_or_else(|| LibraryError::NotFound(format!("filter {}", edit.id)))?;
+    if record.revision != edit.revision {
+        return Err(crate::conflict(edit.id, record.revision));
+    }
+    let changed = FilterRecord {
+        id: record.id,
+        name: edit.name.clone().unwrap_or(record.name),
+        match_values: edit.match_values.clone().unwrap_or(record.match_values),
+        bands: edit.bands.clone().unwrap_or(record.bands),
+        revision: record.revision + 1,
+    }
+    .normalized()?;
+    write_filter(conn, &changed).await?;
+    Ok(changed)
 }
 
 /// Insert or overwrite a filter record at its revision.

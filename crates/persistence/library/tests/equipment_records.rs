@@ -20,8 +20,8 @@ use calibration_support::dump_tables;
 
 use persistence_library::Catalog;
 use platevault_model::{
-    AssociationState, Band, ColorKind, Equipment, FilterRecord, LibraryError, OpticsSignature,
-    Provenance, Reducer, RigFilter, RigVersion, RotatorPresence, Telescope,
+    AssociationState, Band, ColorKind, Equipment, FilterRecord, FilterRecordEdit, LibraryError,
+    OpticsSignature, Provenance, Reducer, RigFilter, RigVersion, RotatorPresence, Telescope,
 };
 use support::{kind, Fixture};
 use time::macros::date;
@@ -367,4 +367,101 @@ async fn a_filter_record_edit_that_makes_a_rig_list_ambiguous_is_refused() {
         ),
         rigs_before
     );
+}
+
+fn rename(record: &FilterRecord, name: &str) -> FilterRecordEdit {
+    FilterRecordEdit {
+        id: record.id,
+        name: Some(name.into()),
+        revision: record.revision,
+        ..FilterRecordEdit::default()
+    }
+}
+
+/// A record edit saved with a rig's list commits with it: every rig selecting
+/// the record shows the edit, and only the edited fields change.
+#[tokio::test]
+async fn a_record_edit_saved_with_a_rig_list_reaches_every_rig() {
+    let (_fx, catalog) = open().await;
+    let (redcat, esprit) = (rig(&catalog, "RedCat").await, rig(&catalog, "Esprit").await);
+    let ha = catalog.save_filter_record(&filter_record("Ha", &["Ha"], &[Band::Ha])).await.unwrap();
+    catalog.save_rig_filters(redcat.id, &[as_rig_filter(&ha)], 0).await.unwrap();
+    catalog.save_rig_filters(esprit.id, &[as_rig_filter(&ha)], 0).await.unwrap();
+
+    let saved = catalog
+        .save_rig_filters_editing(redcat.id, &[as_rig_filter(&ha)], 1, &[rename(&ha, "Ha 3nm")])
+        .await
+        .unwrap();
+
+    let renamed = FilterRecord { name: "Ha 3nm".into(), revision: 2, ..ha };
+    assert_eq!(saved.revision, 2);
+    assert_eq!(saved.filters, [as_rig_filter(&renamed)]);
+    assert_eq!(catalog.filter_records().await.unwrap(), std::slice::from_ref(&renamed));
+    assert_eq!(catalog.rig_filters(esprit.id).await.unwrap().filters, [as_rig_filter(&renamed)]);
+}
+
+/// PLAN-EQ-FR-06 (spec 072): a refused list save keeps the last saved state.
+/// A rename of a shared filter saved with a list the library refuses (a new
+/// filter matching a FILTER value another filter matches), a rename read at a
+/// stale revision, and an edit that makes another rig's list ambiguous each
+/// write nothing: no record, no revision, no rig's list.
+#[tokio::test]
+async fn a_refused_list_save_writes_no_record_edit_and_no_rig() {
+    let (fx, catalog) = open().await;
+    let (redcat, esprit) = (rig(&catalog, "RedCat").await, rig(&catalog, "Esprit").await);
+    let ha = catalog.save_filter_record(&filter_record("Ha", &["Ha"], &[Band::Ha])).await.unwrap();
+    let oiii =
+        catalog.save_filter_record(&filter_record("OIII", &["OIII"], &[Band::Oiii])).await.unwrap();
+    catalog.save_rig_filters(redcat.id, &[as_rig_filter(&ha)], 0).await.unwrap();
+    catalog
+        .save_rig_filters(esprit.id, &[as_rig_filter(&ha), as_rig_filter(&oiii)], 0)
+        .await
+        .unwrap();
+    let rigs = || async {
+        (
+            catalog.rig_filters(redcat.id).await.unwrap(),
+            catalog.rig_filters(esprit.id).await.unwrap(),
+        )
+    };
+    let (rigs_before, records_before, before) =
+        (rigs().await, catalog.filter_records().await.unwrap(), dump(&fx).await);
+
+    let duplicate = RigFilter {
+        id: Uuid::new_v4(),
+        name: "Ha too".into(),
+        match_values: vec!["ha".into()],
+        bands: vec![Band::Ha],
+    };
+    let list = [as_rig_filter(&ha), duplicate];
+    let error = catalog
+        .save_rig_filters_editing(redcat.id, &list, 1, &[rename(&ha, "Ha 3nm")])
+        .await
+        .unwrap_err();
+    assert_eq!(kind(&error), "invalid_input", "{error}");
+
+    let stale = FilterRecordEdit { revision: 0, ..rename(&ha, "Ha 3nm") };
+    let error = catalog
+        .save_rig_filters_editing(redcat.id, &[as_rig_filter(&ha)], 1, &[stale])
+        .await
+        .unwrap_err();
+    assert_eq!(kind(&error), "conflict", "{error}");
+
+    let widened = FilterRecordEdit {
+        id: ha.id,
+        match_values: Some(vec!["Ha".into(), "OIII".into()]),
+        revision: ha.revision,
+        ..FilterRecordEdit::default()
+    };
+    let error = catalog
+        .save_rig_filters_editing(redcat.id, &[as_rig_filter(&ha)], 1, &[widened])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "invalid input: rig Esprit: FILTER value OIII is matched by both Ha and OIII"
+    );
+
+    assert_eq!(dump(&fx).await, before, "a refused save writes nothing");
+    assert_eq!(catalog.filter_records().await.unwrap(), records_before, "records and revisions");
+    assert_eq!(rigs().await, rigs_before, "both rigs and their revisions");
 }

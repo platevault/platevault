@@ -5,7 +5,7 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilterInput, ScanOperation, SetupState, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, ScanOperation, SetupState, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 
 export const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "below_horizon" }, minDurationMinutes: 60 }
 
@@ -272,13 +272,34 @@ export function settingsHost(state: Catalog = catalog()) {
         const old = state.rigs.find((r) => r.equipment.id === a.equipmentId)
         if (!old) throw refusal("not_found")
         if (a.expectedRevision !== old.filters.revision) throw refusal("conflict", "review", old.filters.revision)
+        // Record edits and the list commit together: every check runs before anything is written.
+        const edits = (a.edits ?? []) as RigFilterEditInput[]
+        const records = new Map(state.rigs.flatMap((r) => r.filters.filters).map((f) => [f.id, f]))
+        const revisions = new Map(filterRevisions)
+        for (const edit of edits) {
+          const record = records.get(edit.id)
+          if (!record) throw refusal("not_found")
+          const current = revisions.get(edit.id) ?? 1
+          if (edit.revision !== current) throw refusal("conflict", "review", current)
+          records.set(edit.id, { id: edit.id, name: edit.name ?? record.name, matchValues: edit.matchValues ?? record.matchValues, bands: edit.bands ?? record.bands })
+          revisions.set(edit.id, current + 1)
+        }
         // A listed filter keeps its record's fields; only a new one takes the input's.
-        const known = (id: string) => state.rigs.flatMap((r) => r.filters.filters).find((f) => f.id === id)
-        const filters = (a.filters as RigFilterInput[]).map((f) => (f.id !== null && known(f.id)) || { ...f, id: f.id ?? `f-${next++}` })
-        const bands = (["L", "R", "G", "B", "Ha", "SII", "OIII"] as Band[]).filter((band) => filters.some((f) => f.bands.includes(band)))
-        const saved: Rig = { ...old, filters: { equipmentId: old.equipment.id, revision: old.filters.revision + 1, filters }, bands }
-        state.rigs = state.rigs.map((r) => (r === old ? saved : r))
-        return saved
+        const filters = (a.filters as RigFilterInput[]).map((f) => (f.id !== null && records.get(f.id)) || { ...f, id: f.id ?? `f-${next++}` })
+        const bandsOf = (list: RigFilter[]) => (["L", "R", "G", "B", "Ha", "SII", "OIII"] as Band[]).filter((band) => list.some((f) => f.bands.includes(band)))
+        const rigs = state.rigs.map((r) =>
+          r === old
+            ? { ...old, filters: { equipmentId: old.equipment.id, revision: old.filters.revision + 1, filters }, bands: bandsOf(filters) }
+            : { ...r, filters: { ...r.filters, filters: r.filters.filters.map((f) => records.get(f.id) ?? f) } },
+        )
+        for (const rig of rigs) {
+          const values = rig.filters.filters.flatMap((f) => f.matchValues.map((value) => value.toLowerCase()))
+          if (new Set(values).size !== values.length) throw refusal("invalid_input", "none")
+        }
+        filterRevisions.clear()
+        for (const [id, revision] of revisions) filterRevisions.set(id, revision)
+        state.rigs = rigs
+        return rigs.find((r) => r.equipment.id === old.equipment.id)
       }
       case "library_list_filters": {
         const records = new Map(state.rigs.flatMap((r) => r.filters.filters).map((f) => [f.id, { ...f, revision: filterRevisions.get(f.id) ?? 1 }]))

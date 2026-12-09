@@ -1511,14 +1511,16 @@ export const commands = {
 	/**
 	 *  Replace a rig's filter list whole. Each filter selects the filter record
 	 *  of its id, which keeps its saved fields; only a new id creates a record,
-	 *  from the fields given. `library_save_filter` edits a record.
+	 *  from the fields given. `edits` change listed filters' records in the same
+	 *  transaction, so a refused save changes no record and no rig's list.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for an invalid list, `Conflict` for a stale revision,
+	 *  `InvalidInput` for an invalid list or an edit that leaves any rig's list
+	 *  invalid, `Conflict` for a stale list or record revision,
 	 *  `NotFound` for unknown equipment and a retryable `PersistenceFailure` when
 	 *  the save did not commit; the previous list then stays in effect.
 	 */
-	rigFiltersSave: (equipmentId: string, filters: RigFilterInput[], expectedRevision: number) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_save", { equipmentId, filters, expectedRevision })),
+	rigFiltersSave: (equipmentId: string, filters: RigFilterInput[], expectedRevision: number, edits: RigFilterEditInput[]) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_save", { equipmentId, filters, expectedRevision, edits })),
 	/**
 	 *  FILTER values on sessions confirmed to a rig that none of its filters
 	 *  match, for one rig or, without `equipment_id`, every rig.
@@ -8474,6 +8476,15 @@ export type RigFilter = {
 	matchValues: string[],
 	/**  Bands the filter passes, at least one, in [`Band`] order. */
 	bands: Band[],
+};
+
+/**  An edit of a listed filter's record, saved with the list: the fields the user changed (`null` keeps the saved one), at the record revision read. */
+export type RigFilterEditInput = {
+	id: string,
+	revision: number,
+	name: string | null,
+	matchValues: string[] | null,
+	bands: Band[] | null,
 };
 
 /**  One filter on a saved list. `id` is absent for a filter new to the list. */

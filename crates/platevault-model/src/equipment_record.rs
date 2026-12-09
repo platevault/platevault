@@ -116,6 +116,19 @@ impl FilterRecord {
     }
 }
 
+/// An edit of a filter record saved with a rig's list
+/// (`Catalog::save_rig_filters_editing`): the fields the user changed, each
+/// `None` keeping the saved field, at the record revision the edit was read
+/// at.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FilterRecordEdit {
+    pub id: Uuid,
+    pub name: Option<String>,
+    pub match_values: Option<Vec<String>>,
+    pub bands: Option<Vec<Band>>,
+    pub revision: Revision,
+}
+
 fn record_name(name: &str, what: &str) -> Result<String, LibraryError> {
     let name = name.trim();
     if name.is_empty() {

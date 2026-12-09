@@ -17,8 +17,8 @@ mod records;
 pub mod versions;
 
 use platevault_model::{
-    normalize_rig_filters, FilterRecord, LibraryError, Revision, RigFilter, RigFilterValue,
-    RigFilterValues, RigFilters,
+    normalize_rig_filters, FilterRecord, FilterRecordEdit, LibraryError, Revision, RigFilter,
+    RigFilterValue, RigFilterValues, RigFilters,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -60,6 +60,33 @@ impl Catalog {
         filters: &[RigFilter],
         expected_revision: Revision,
     ) -> Result<RigFilters> {
+        self.save_rig_filters_editing(equipment_id, filters, expected_revision, &[]).await
+    }
+
+    /// Save edits of filter records on a rig's list together with the list,
+    /// in one writer transaction (PLAN-EQ-FR-06): each edit at the record
+    /// revision it was read at, then the list as [`Self::save_rig_filters`]
+    /// saves it. Every rig list selecting an edited record is checked as it
+    /// will read. Any refusal saves nothing: no record, no list of any rig.
+    ///
+    /// # Errors
+    /// As for [`Self::save_rig_filters`]; also `InvalidInput` for an edit of a
+    /// filter not on `filters` or one that leaves a rig list selecting it
+    /// invalid, `NotFound` for an edit of an unknown filter and `Conflict` for
+    /// an edit read at a stale revision.
+    pub async fn save_rig_filters_editing(
+        &self,
+        equipment_id: Uuid,
+        filters: &[RigFilter],
+        expected_revision: Revision,
+        edits: &[FilterRecordEdit],
+    ) -> Result<RigFilters> {
+        if let Some(edit) = edits.iter().find(|edit| filters.iter().all(|f| f.id != edit.id)) {
+            return Err(LibraryError::InvalidInput(format!(
+                "filter {} is edited but not on the list",
+                edit.id
+            )));
+        }
         let saved = write_txn!(self, |conn| {
             load_equipment(conn, equipment_id).await?;
             let current: Option<i64> =
@@ -70,6 +97,9 @@ impl Catalog {
             let current = current.map(revision).transpose()?.unwrap_or(0);
             if current != expected_revision {
                 return Err(conflict(equipment_id, current));
+            }
+            for edit in edits {
+                records::apply_filter_edit(conn, edit).await?;
             }
             let mut selected = Vec::with_capacity(filters.len());
             let mut created = Vec::new();
@@ -87,6 +117,9 @@ impl Catalog {
                 records::write_filter(conn, &record).await?;
             }
             replace_rig_filters(conn, equipment_id, &selected, current + 1).await?;
+            for edit in edits {
+                records::check_rigs_selecting(conn, edit.id).await?;
+            }
             load_rig_filters(conn, equipment_id).await?
         });
         Ok(saved)
