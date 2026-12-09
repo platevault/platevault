@@ -3,6 +3,9 @@
 Synthesis of three parallel reviews (`design-system-patterns`, `/impeccable` UX, and an
 extraction/override sweep) of `apps/desktop/`, plus direct verification.
 
+> Scope: this review covers the legacy `apps/desktop/` frontend. The rebuild's
+> shared components (`apps/desktop-ui`) are listed in [`components.md`](components.md).
+
 **Overall:** a genuinely professional, well-governed data tool — strong token system, 4-theme
 infrastructure, and an excellent reviewable-mutation core (**UX health 28/40, Good**). The debt is
 **accessibility + consistency + an under-exported design-system tier** — not aesthetics.
