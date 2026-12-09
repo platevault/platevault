@@ -1945,6 +1945,22 @@ export const commands = {
 	 */
 	workflowSettingsSave: (settings: WorkflowSettings_Deserialize, expectedRevision: number) => typedError<WorkflowSettingsRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("workflow_settings_save", { settings, expectedRevision })),
 	/**
+	 *  The lookup settings at their revision; online off with CDS Sesame at
+	 *  revision 0 while none are saved.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog or its saved setting can't be read.
+	 */
+	lookupProviderGet: () => typedError<LookupSettingsRecord, ErrorResponse>(__TAURI_INVOKE("lookup_provider_get")),
+	/**
+	 *  Save the lookup settings over `expected_revision`.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision and a retryable `PersistenceFailure` when
+	 *  the save did not commit; nothing is stored on either.
+	 */
+	lookupProviderSave: (settings: LookupSettings, expectedRevision: number) => typedError<LookupSettingsRecord, ErrorResponse>(__TAURI_INVOKE("lookup_provider_save", { settings, expectedRevision })),
+	/**
 	 *  Pick a folder.
 	 * 
 	 *  # Errors
@@ -5965,6 +5981,21 @@ export type LocationState = {
 	failure: LocationFailure | null,
 };
 
+/**  The online provider an explicit Target lookup asks. */
+export type LookupProvider = "sesame" | "simbad";
+
+/**  The saved lookup choice: online lookup is off until the user turns it on. */
+export type LookupSettings = {
+	online: boolean,
+	provider: LookupProvider,
+};
+
+/**  The lookup settings at their revision, 0 while none are saved. */
+export type LookupSettingsRecord = {
+	settings: LookupSettings,
+	revision: number,
+};
+
 /**  Masked samples per category. */
 export type MaskCounts = {
 	nan: number,
@@ -8900,8 +8931,12 @@ export type SetupLeft = {
 /**  Where a library stands with first-run setup. */
 export type SetupState = "not_started" | "finished" | "deferred";
 
-/**  Whether SIMBAD was searched. */
-export type SimbadSearch = { state: "searched" } | { state: "not_searched"; reason: string };
+/**
+ *  Whether SIMBAD was searched. `Off` means the saved setting this search read
+ *  had online lookup off, so the name never left the machine; `NotSearched`
+ *  means lookup was on but no provider answered.
+ */
+export type SimbadSearch = { state: "searched" } | { state: "not_searched"; reason: string } | { state: "off" };
 
 /**  The site a window set, review or calendar snapshot was computed for. */
 export type SiteBasis = {
@@ -9614,7 +9649,11 @@ export type TargetsSearchSource = "my_targets" |
 /**  A saved library Target outside My targets. */
 "library" | 
 /**  A bundled catalogue. */
-"catalogue" | "simbad";
+"catalogue" | 
+/**  The online lookup, answered by SIMBAD. */
+"simbad" | 
+/**  The online lookup, answered by CDS Sesame. */
+"sesame";
 
 /**  What the Targets page lists: My targets (the default) or Browse catalogues. */
 export type TargetsShow = "my_targets" | "browse";

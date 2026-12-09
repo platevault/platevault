@@ -21,13 +21,15 @@ use crate::inventory;
 use crate::patched_copy::{self, EntryFrame};
 use crate::projects::{CalibrationReferences, ProjectReferences};
 use crate::targets::{
-    SimbadConfig, SimbadTargetResolver, TargetAssessment, TargetIndex, TargetQuery, TargetSearchHit,
+    SesameTargetResolver, SimbadConfig, SimbadTargetResolver, TargetAssessment, TargetIndex,
+    TargetQuery, TargetSearchHit,
 };
 use crate::{
     AssetReference, AssociationKind, AssociationState, Availability, CorrectionInput,
     ExpectedAsset, FileIdentity, FramingMargins, LibraryError, Location, LocationLifecycle,
-    LocationRole, NativePath, ObservationFingerprint, ReferenceKind, RemapReview, RetireReview,
-    Revision, ScanOperation, ScanOptions, ScanState, StorageSettings, TargetCandidate,
+    LocationRole, LookupProvider, NativePath, ObservationFingerprint, ReferenceKind, RemapReview,
+    RetireReview, Revision, ScanOperation, ScanOptions, ScanState, StorageSettings,
+    TargetCandidate,
 };
 use persistence_library::{
     Catalog, CorrectionOutcome, CorrectionPreview, LocationFailure, LocationReferences,
@@ -57,7 +59,14 @@ pub struct Library {
     patched_entry_refusals: Mutex<PatchedEntryRefusalCache>,
     catalog: Arc<Catalog>,
     targets: Arc<TargetIndex>,
-    provider: Option<SimbadTargetResolver>,
+    /// SIMBAD at the launch endpoint, or the default one.
+    simbad: SimbadTargetResolver,
+    /// CDS Sesame at its default endpoint.
+    sesame: SesameTargetResolver,
+    /// A launch endpoint was configured: it serves lookups until the user
+    /// saves a lookup setting (revision 0), so a dev or test endpoint works
+    /// without one.
+    launch_endpoint: bool,
     saved_targets: Mutex<Option<(u64, Arc<Vec<TargetCandidate>>)>>,
     scans: Mutex<HashMap<Uuid, ScanControl>>,
     progress: broadcast::Sender<ScanOperation>,
@@ -190,9 +199,24 @@ impl Library {
         path: &Path,
         provider: Option<&SimbadConfig>,
     ) -> Result<Arc<Self>, LibraryError> {
+        Self::open_with_lookup(path, provider, None).await
+    }
+
+    /// [`Self::open`] with the CDS Sesame endpoint as well; `None` keeps the
+    /// default CDS endpoint.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub async fn open_with_lookup(
+        path: &Path,
+        provider: Option<&SimbadConfig>,
+        sesame: Option<&SimbadConfig>,
+    ) -> Result<Arc<Self>, LibraryError> {
         let catalog = Arc::new(Catalog::open(path).await?);
         let targets = blocking(TargetIndex::bundled).await?;
-        let provider = provider.map(SimbadTargetResolver::simbad).transpose()?;
+        let launch_endpoint = provider.is_some();
+        let simbad = SimbadTargetResolver::simbad(&provider.cloned().unwrap_or_default())?;
+        let sesame = SesameTargetResolver::sesame(sesame)?;
         let (progress, _) = broadcast::channel(128);
         let (location_changes, _) = broadcast::channel(64);
         let (recorded_paths, _) = broadcast::channel(64);
@@ -207,7 +231,9 @@ impl Library {
             patched_entry_refusals: Mutex::new(PatchedEntryRefusalCache::new()),
             catalog,
             targets: Arc::new(targets),
-            provider,
+            simbad,
+            sesame,
+            launch_endpoint,
             scans: Mutex::new(HashMap::new()),
             saved_targets: Mutex::new(None),
             progress,
@@ -608,17 +634,50 @@ impl Library {
         self.targets.search(query, &saved)
     }
 
-    /// Return explicit provider evidence; local search does not require a provider.
+    /// Return explicit provider evidence from the saved lookup provider
+    /// (CDS Sesame by default); local search does not require a provider.
     ///
     /// # Errors
-    /// Returns invalid/unknown/ambiguous queries or `ProviderUnavailable`.
+    /// Returns invalid/unknown/ambiguous queries or `ProviderUnavailable`,
+    /// which includes online lookup being off.
     pub async fn resolve_target(&self, query: &str) -> Result<TargetCandidate, LibraryError> {
-        let provider = self.provider.as_ref().ok_or_else(|| {
-            LibraryError::ProviderUnavailable(
-                "no online provider configured; local target search remains available".into(),
-            )
-        })?;
-        provider.resolve(query).await
+        let (settings, _) = self.effective_lookup_settings().await?;
+        self.resolve_target_with(&settings, query).await
+    }
+
+    /// [`Self::resolve_target`] against settings the caller already read, so
+    /// one read decides both whether lookup is off and which provider asks.
+    pub(crate) async fn resolve_target_with(
+        &self,
+        settings: &crate::LookupSettings,
+        query: &str,
+    ) -> Result<TargetCandidate, LibraryError> {
+        if !settings.online {
+            return Err(LibraryError::ProviderUnavailable(
+                "online lookup is off; local target search remains available".into(),
+            ));
+        }
+        match settings.provider {
+            LookupProvider::Sesame => self.sesame.resolve(query).await,
+            LookupProvider::Simbad => self.simbad.resolve(query).await,
+        }
+    }
+
+    /// The lookup settings that [`Self::resolve_target`] acts on, at their
+    /// saved revision. A launch endpoint serves until the user saves a
+    /// setting: unsaved, it reads as online SIMBAD.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog or its saved setting can't be read.
+    pub(crate) async fn effective_lookup_settings(
+        &self,
+    ) -> Result<(crate::LookupSettings, Revision), LibraryError> {
+        let (settings, revision) = self.catalog.lookup_settings().await?;
+        if self.launch_endpoint && revision == 0 {
+            let simbad = crate::LookupSettings { online: true, provider: LookupProvider::Simbad };
+            return Ok((simbad, revision));
+        }
+        Ok((settings, revision))
     }
 
     /// Inspect recorded membership and non-confirming target evidence.

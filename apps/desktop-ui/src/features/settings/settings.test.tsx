@@ -645,15 +645,130 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
   )
 
   it(
-    "shows the native catalog directory on About and keeps unrelated gaps named",
+    "shows the native catalog directory on About",
     async () => {
       const host = serve()
-      const { user } = renderAt("/settings/about")
+      renderAt("/settings/about")
       expect(await screen.findByText(m.about_stored_in())).toBeInTheDocument()
       expect(await screen.findByText("/PlateVault/Data")).toBeInTheDocument()
       expect(host.sent("library_data_location")).toEqual([{}])
-      await user.click(screen.getByRole("link", { name: m.settings_target_lookup() }))
-      expect(await screen.findByText(m.settings_gap_target_lookup())).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "saves Target lookup over its revision, shows it after a remount, and names the provider that answered the test",
+    async () => {
+      const resolved = {
+        id: "t-ned",
+        designation: "PVQ NED Galaxy",
+        aliases: [],
+        commonName: null,
+        objectType: "galaxy",
+        coordinates: { raDeg: 200.5, decDeg: -20.25, frame: "icrs" },
+        provenance: { source: "provider" as const, name: "sesame", id: null },
+        providerId: null,
+      }
+      const host = serve(catalog({ resolved }))
+      const { user } = renderAt("/settings/targets")
+      const page = await screen.findByRole("main")
+      expect(await within(page).findByText(m.status_off())).toBeInTheDocument()
+      expect(within(page).getByText(m.targets_source_sesame())).toBeInTheDocument()
+
+      // Off: Test sends nothing.
+      await user.type(within(page).getByRole("textbox", { name: m.settings_lookup_query() }), "PVQ NED Galaxy")
+      await user.click(within(page).getByRole("button", { name: m.settings_lookup_test() }))
+      expect(await within(page).findByText(m.settings_lookup_off())).toBeInTheDocument()
+      expect(host.sent("library_resolve_target")).toEqual([])
+
+      await user.click(within(page).getByRole("button", { name: named(m.settings_edit()) }))
+      const dialog = await screen.findByRole("dialog")
+      await user.click(within(dialog).getByRole("switch", { name: m.settings_lookup_online() }))
+      await user.click(within(dialog).getByRole("button", { name: m.targets_source_simbad() }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("lookup_provider_save")).toEqual([{ settings: { online: true, provider: "simbad" }, expectedRevision: 0 }])
+      expect(host.state.lookup).toEqual({ settings: { online: true, provider: "simbad" }, revision: 1 })
+
+      cleanup()
+      renderAt("/settings/targets")
+      const reloaded = await screen.findByRole("main")
+      expect(await within(reloaded).findByText(m.status_on())).toBeInTheDocument()
+      expect(within(reloaded).getByText(m.targets_source_simbad())).toBeInTheDocument()
+
+      await user.type(within(reloaded).getByRole("textbox", { name: m.settings_lookup_query() }), "PVQ NED Galaxy")
+      await user.click(within(reloaded).getByRole("button", { name: m.settings_lookup_test() }))
+      // The saved choice is SIMBAD, but Sesame answered (another writer switched): the heading names Sesame.
+      expect(await within(reloaded).findByText(m.settings_lookup_resolved({ provider: m.targets_source_sesame() }))).toBeInTheDocument()
+      expect(host.sent("library_resolve_target")).toEqual([{ query: "PVQ NED Galaxy" }])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "names no provider when a Test misses after another writer switched, and does not call an ambiguous name a timeout",
+    async () => {
+      const host = serve(catalog({ lookup: { settings: { online: true, provider: "simbad" }, revision: 0 } }))
+      const { user } = renderAt("/settings/targets")
+      const page = await screen.findByRole("main")
+      expect(await within(page).findByText(m.targets_source_simbad())).toBeInTheDocument()
+      // Someone else switched to Sesame since the page read SIMBAD; Sesame knows no such object.
+      host.state.lookup = { settings: { online: true, provider: "sesame" }, revision: 1 }
+      await user.type(within(page).getByRole("textbox", { name: m.settings_lookup_query() }), "PVQ Unknown")
+      await user.click(within(page).getByRole("button", { name: m.settings_lookup_test() }))
+      const miss = await within(page).findByText(m.settings_lookup_not_found({ query: "PVQ Unknown" }))
+      expect(miss.textContent).not.toContain(m.targets_source_simbad())
+      expect(miss.textContent).not.toContain(m.targets_source_sesame())
+
+      // Several objects match: the provider answered, so the notice is not "didn't answer".
+      host.state.resolveRefusal = "invalid_input"
+      await user.click(within(page).getByRole("button", { name: m.settings_lookup_test() }))
+      expect(await within(page).findByText(m.settings_lookup_ambiguous({ query: "PVQ Unknown" }))).toBeInTheDocument()
+      expect(within(page).queryByText(m.settings_lookup_failed())).toBeNull()
+      expect(host.sent("library_resolve_target")).toEqual([{ query: "PVQ Unknown" }, { query: "PVQ Unknown" }])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "calls a punctuation-only Test name invalid, not ambiguous, and sends nothing",
+    async () => {
+      const host = serve(catalog({ lookup: { settings: { online: true, provider: "sesame" }, revision: 1 } }))
+      host.state.resolveRefusal = "invalid_input"
+      const { user } = renderAt("/settings/targets")
+      const page = await screen.findByRole("main")
+      await user.type(await within(page).findByRole("textbox", { name: m.settings_lookup_query() }), "?!")
+      await user.click(within(page).getByRole("button", { name: m.settings_lookup_test() }))
+      expect(await within(page).findByText(m.settings_lookup_invalid_name({ query: "?!" }))).toBeInTheDocument()
+      expect(within(page).queryByText(m.settings_lookup_ambiguous({ query: "?!" }))).toBeNull()
+      expect(host.sent("library_resolve_target")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps another writer's offline choice when a stale provider edit is saved again",
+    async () => {
+      const host = serve(catalog({ lookup: { settings: { online: true, provider: "sesame" }, revision: 0 } }))
+      const { user } = renderAt("/settings/targets")
+      const page = await screen.findByRole("main")
+      expect(await within(page).findByText(m.status_on())).toBeInTheDocument()
+      await user.click(within(page).getByRole("button", { name: named(m.settings_edit()) }))
+      const dialog = await screen.findByRole("dialog")
+      await user.click(within(dialog).getByRole("button", { name: m.targets_source_simbad() }))
+      // Someone else turned online lookup off since the page read it.
+      host.state.lookup = { settings: { online: false, provider: "sesame" }, revision: 1 }
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      // The fresh read shows the other writer's choice; the user's own edit stays.
+      await waitFor(() => expect(within(dialog).getByRole("switch", { name: m.settings_lookup_online() })).not.toBeChecked())
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("lookup_provider_save")).toEqual([
+        { settings: { online: true, provider: "simbad" }, expectedRevision: 0 },
+        { settings: { online: false, provider: "simbad" }, expectedRevision: 1 },
+      ])
+      expect(host.state.lookup).toEqual({ settings: { online: false, provider: "simbad" }, revision: 2 })
     },
     TEST_MS,
   )

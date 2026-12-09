@@ -218,12 +218,12 @@ describe("Targets list", () => {
   )
 
   it(
-    "says when SIMBAD wasn't searched, and keeps a failed add visible with Retry",
+    "says when a failed Sesame search left the online lookup out, without naming SIMBAD, and keeps a failed add visible with Retry",
     async () => {
       const user = userEvent.setup()
       let attempts = 0
       host({
-        targets_search: () => ({ results: [{ target: M33, source: "catalogue", inMyTargets: false, matchedAlias: null }], simbad: { state: "not_searched", reason: "offline" } }),
+        targets_search: () => ({ results: [{ target: M33, source: "catalogue", inMyTargets: false, matchedAlias: null }], simbad: { state: "not_searched", reason: "the target lookup provider cds sesame is unavailable" } }),
         targets_search_result_action: () => {
           attempts += 1
           if (attempts === 1) refuse("provider_unavailable")
@@ -231,7 +231,9 @@ describe("Targets list", () => {
         },
       })
       renderAt("/targets?q=m%2033")
-      expect(await screen.findByText(m.targets_simbad_not_searched())).toBeInTheDocument()
+      expect(await screen.findByText(m.targets_lookup_not_searched())).toBeInTheDocument()
+      // The search failed at Sesame: no line credits (or blames) SIMBAD.
+      expect(screen.queryByText(/SIMBAD/)).toBeNull()
       const results = await screen.findByRole("table", { name: m.targets_caption_search({ query: "m 33" }) })
       await user.click(await within(results).findByText("M 33"))
       expect(await screen.findByText(m.targets_add_failed({ name: "M 33" }))).toBeInTheDocument()

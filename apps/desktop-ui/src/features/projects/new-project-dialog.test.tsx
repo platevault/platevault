@@ -10,7 +10,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
-import type { Equipment, GoalTemplate, TargetsSearchResult, TargetsSearchResults } from "@/api/ipc"
+import type { Equipment, GoalTemplate, LookupSettingsRecord, TargetsSearchResult, TargetsSearchResults } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
 import { LOCALES, m } from "@/lib/i18n"
@@ -79,13 +79,16 @@ const OSC_DUAL_BAND = builtin("osc-dual-band", "OSC dual-band", [{ kind: "integr
 const TEMPLATES = [HOO, OSC_BROADBAND, OSC_DUAL_BAND]
 const UNSAVED = { code: "persistence_failure", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null }
 
-/** The library's answers: `rigs` from `library_list_equipment`, one My targets hit for any search, and `project_create` recorded. */
-function host(rigs: () => Equipment[] = () => RIGS, templates: () => GoalTemplate[] = () => TEMPLATES) {
+const ONLINE: LookupSettingsRecord = { settings: { online: true, provider: "sesame" }, revision: 0 }
+
+/** The library's answers: `rigs` from `library_list_equipment`, `search` for any search (one My targets hit), the `lookup` setting, and `project_create` recorded. */
+function host(rigs: () => Equipment[] = () => RIGS, templates: () => GoalTemplate[] = () => TEMPLATES, { search = SEARCH, lookup = ONLINE }: { search?: TargetsSearchResults; lookup?: LookupSettingsRecord } = {}) {
   const created: unknown[] = []
   mockIPC((command, args) => {
     if (command === "library_list_equipment") return rigs()
     if (command === "goal_template_list") return templates()
-    if (command === "targets_search") return SEARCH
+    if (command === "targets_search") return search
+    if (command === "lookup_provider_get") return lookup
     if (command === "project_create") {
       created.push(args)
       return { id: "p-new" }
@@ -268,5 +271,45 @@ describe("New Project", () => {
     expect(screen.getByRole("group", { name: m.goal_channel_goal({ channel: "Ha" }) })).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: m.goal_add() }))
     expect(await screen.findByRole("menuitem", { name: m.goal_from_template() })).toBeInTheDocument()
+  })
+
+  it("groups a Sesame hit under CDS Sesame, not SIMBAD", async () => {
+    const m31 = { ...NGC7000, id: "t-m31", designation: "M 31", commonName: null, provenance: { source: "provider" as const, name: "sesame", id: null } }
+    host(undefined, undefined, { search: { results: [{ target: m31 as TargetsSearchResult["target"], source: "sesame", favourite: false, inMyTargets: false, matchedAlias: null }], simbad: { state: "searched" } } })
+    const { user } = renderDialog()
+    await user.type(await screen.findByRole("combobox", { name: m.project_subjects() }), "M 31")
+    expect(await screen.findByRole("option", { name: /M 31/ })).toBeInTheDocument()
+    expect(screen.getByText(m.targets_source_sesame())).toBeInTheDocument()
+    expect(screen.queryByText(m.targets_source_simbad())).toBeNull()
+  })
+
+  it.each(LOCALES)("says no online results, not lookup off, when an enabled provider failed after it got the name (%s)", async (locale) => {
+    act(() => setLocale(locale))
+    const failed: TargetsSearchResults = { results: [], simbad: { state: "not_searched", reason: "provider unavailable: CDS Sesame: timed out" } }
+    host(undefined, undefined, { search: failed })
+    const { user } = renderDialog()
+    await user.type(await screen.findByRole("combobox", { name: m.project_subjects() }), "PVQ Unknown")
+    expect(await screen.findByText(m.targets_lookup_no_results())).toBeInTheDocument()
+    expect(screen.queryByText(m.settings_lookup_off_title())).toBeNull()
+  })
+
+  // Regression: the picker's own settings read said off, then another writer enabled Sesame and it timed out.
+  it.each(LOCALES)("trusts the search reply over a stale settings read that says off (%s)", async (locale) => {
+    act(() => setLocale(locale))
+    const failed: TargetsSearchResults = { results: [], simbad: { state: "not_searched", reason: "provider unavailable: CDS Sesame: timed out" } }
+    host(undefined, undefined, { search: failed, lookup: { settings: { online: false, provider: "sesame" }, revision: 0 } })
+    const { user } = renderDialog()
+    await user.type(await screen.findByRole("combobox", { name: m.project_subjects() }), "PVQ Unknown")
+    expect(await screen.findByText(m.targets_lookup_no_results())).toBeInTheDocument()
+    expect(screen.queryByText(m.settings_lookup_off_title())).toBeNull()
+  })
+
+  it.each(LOCALES)("says lookup off when the search reply says off, whatever an earlier settings read said (%s)", async (locale) => {
+    act(() => setLocale(locale))
+    host(undefined, undefined, { search: { results: [], simbad: { state: "off" } }, lookup: { settings: { online: true, provider: "sesame" }, revision: 1 } })
+    const { user } = renderDialog()
+    await user.type(await screen.findByRole("combobox", { name: m.project_subjects() }), "PVQ Unknown")
+    expect(await screen.findByText(m.settings_lookup_off_title())).toBeInTheDocument()
+    expect(screen.queryByText(m.targets_lookup_no_results())).toBeNull()
   })
 })

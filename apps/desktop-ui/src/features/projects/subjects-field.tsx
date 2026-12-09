@@ -1,7 +1,10 @@
 /**
  * A Project's subjects as New Project… and Subjects and rigs… edit them
- * (065 PRJ-FR-01/02): a search over My targets, the catalogues and SIMBAD,
- * and the picked subjects, each with its ×. Picking a result that is not
+ * (065 PRJ-FR-01/02): a search over My targets, the catalogues and the
+ * online provider, and the picked subjects, each with its ×. The search reply
+ * alone says whether the name left the machine: "off" only when core read the
+ * setting as off for this search, neutral when an enabled provider did not
+ * answer. Picking a result that is not
  * saved yet acts on it first (`targets_search_result_action`, which adds and
  * favourites it), so a subject always names a Target the library holds.
  */
@@ -23,7 +26,7 @@ export interface Subject {
 }
 
 function pickerSource(result: TargetsSearchResult): TargetSource {
-  return result.source === "simbad" ? "simbad" : result.source === "catalogue" ? "catalogue" : "mine"
+  return result.source === "simbad" || result.source === "sesame" || result.source === "catalogue" ? result.source : "mine"
 }
 
 export function SubjectsField({ subjects, onChange }: { subjects: Subject[]; onChange: (update: (was: Subject[]) => Subject[]) => void }) {
@@ -33,19 +36,23 @@ export function SubjectsField({ subjects, onChange }: { subjects: Subject[]; onC
   const text = query.trim()
   const search = useQuery({ ...libraryQuery("targetsSearch", text), enabled: text.length > 0 })
   const results = search.data?.results ?? []
-  const groups: TargetResultGroup[] = (["mine", "catalogue", "simbad"] as const).map((source) => ({
+  // From the search reply alone: a separate settings read can be stale by the time the name is sent.
+  const state = search.data?.simbad.state
+  const skipped = state === "off" ? "off" : state === "not_searched" ? "unavailable" : undefined
+  // Online results group under the provider that answered; the lookup's state shows once, on the first online group.
+  const groups: TargetResultGroup[] = (["mine", "catalogue", "sesame", "simbad"] as const).map((source) => ({
     source,
     items: results
       .filter((r) => pickerSource(r) === source)
       .map((r) => ({ id: `${r.source}:${r.target.id}`, name: r.target.designation, detail: r.target.commonName ?? undefined, added: subjects.some((s) => s.targetId === r.target.id) })),
-    status: source === "simbad" && search.isFetching ? "loading" : source === "simbad" && search.data?.simbad.state === "not_searched" ? "off" : undefined,
+    status: source === "sesame" ? (search.isFetching ? "loading" : skipped) : undefined,
   }))
   const add = (targetId: string, name: string) => onChange((was) => (was.some((s) => s.targetId === targetId) ? was : [...was, { targetId, name }]))
   const pick = async (optionId: string) => {
     const result = results.find((r) => `${r.source}:${r.target.id}` === optionId)
     if (!result) return
     setPickError(null)
-    // A Project's subject is a saved Target: save a catalogue or SIMBAD result first.
+    // A Project's subject is a saved Target: save a catalogue or online result first.
     if (result.source === "my_targets" || result.source === "library") {
       add(result.target.id, result.target.designation)
       return
