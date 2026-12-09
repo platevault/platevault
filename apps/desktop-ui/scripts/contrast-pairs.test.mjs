@@ -69,6 +69,12 @@ const SEGMENT = { light: ["background", []], dark: ["muted", [["input", SEGMENT_
 /** Backdrops that depend on the scheme: [token, layers]. A selected row paints the row tint over the page or a card (pinned cells). */
 const row = (bg, state) => (scheme) => [bg, [["primary", ROW_TINT[scheme][state]]]]
 const segment = (scheme) => SEGMENT[scheme]
+/**
+ * A grouped field (components/ui/input-group.tsx, used by the pickers' ComboboxInput): its control is
+ * transparent, so its text sits on the group's fill: none in light, `--input` at 30% in dark, over the page or a card.
+ */
+const GROUPED_ALPHA = 0.3
+const grouped = (bg) => (scheme) => [bg, scheme === "dark" ? [["input", GROUPED_ALPHA]] : []]
 
 /** [bead, what, fg, on, floor]; `on` is a backdrop token, or a function of the scheme for a composited one. */
 const PAIRS = [
@@ -80,8 +86,12 @@ const PAIRS = [
   ["ztwu4", "current table row bar on the row fill", "ring", "accent", 3],
   ["ztwu4", "current row bar on a selected row (page)", "ring", row("background", "rest"), 3],
   ["ztwu4", "current row bar on a selected row (card)", "ring", row("card", "rest"), 3],
-  ["tjvkf", "selected segment border on the tab list", "input", "muted", 3],
-  ["tjvkf", "selected segment border on its own fill, as rendered", "input", segment, 3],
+  ["tjvkf", "selected segment border on the tab list", "tab-edge", "muted", 3],
+  ["tjvkf", "selected segment border on its own fill, as rendered", "tab-edge", segment, 3],
+  ["tjvkf", "grouped field placeholder on the page", "muted-foreground", grouped("background"), 4.5],
+  ["tjvkf", "grouped field placeholder on a card", "muted-foreground", grouped("card"), 4.5],
+  ["tjvkf", "grouped field value on the page", "foreground", grouped("background"), 4.5],
+  ["tjvkf", "grouped field value on a card", "foreground", grouped("card"), 4.5],
   ["wxb4t", "unselected tab label on the tab list", "muted-foreground", "muted", 4.5],
   ["wxb4t", "unselected tab label on the page", "muted-foreground", "background", 4.5],
   ["wxb4t", "selected tab label on its own fill, as rendered", "foreground", segment, 4.5],
@@ -138,8 +148,13 @@ test("components draw each audited state with the token measured above", () => {
 
   const tabs = read("src/components/ui/tabs.tsx")
   assert.doesNotMatch(tabs, /text-foreground\/60/, "wxb4t: unselected tabs use --muted-foreground")
-  assert.match(tabs, /(^|[\s"])data-active:border-input/, "tjvkf: the selected segment carries a --input border in every scheme")
+  assert.match(tabs, /(^|[\s"])data-active:border-\(--tab-edge\)/, "tjvkf: the selected segment carries a --tab-edge border in every scheme")
   assert.match(tabs, /(^|[\s"])data-active:bg-background /, "tjvkf: the light segment fills with --background, as SEGMENT")
   assert.ok(tabs.includes(` dark:data-active:bg-input/${SEGMENT_ALPHA * 100} `), "tjvkf: the dark segment fills with --input at SEGMENT_ALPHA")
   assert.match(tabs, /default: "bg-muted"/, "tjvkf: the tab list the segment sits on is --muted")
+
+  const group = read("src/components/ui/input-group.tsx")
+  assert.ok(group.includes(` dark:bg-input/${GROUPED_ALPHA * 100} `), "tjvkf: the dark grouped field fills with --input at GROUPED_ALPHA")
+  assert.match(group, /data-slot="input-group-control"[\s\S]*?bg-transparent[^"]*dark:bg-transparent/, "tjvkf: the grouped control is transparent, so its text sits on the group fill")
+  assert.match(read("src/components/ui/input.tsx"), /placeholder:text-muted-foreground/, "tjvkf: placeholders are --muted-foreground")
 })

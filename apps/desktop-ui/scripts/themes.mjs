@@ -464,6 +464,9 @@ function complete(spec, scheme) {
   const tokens = { ...spec }
   // Destructive-button text starts from the tone and is then raised on its own.
   tokens.destructiveForeground ??= dark ? shade(spec.destructive, 0.08, 0.7) : spec.destructive
+  // The selected tab segment's edge starts from the control boundary and is then raised on its own, so
+  // lifting it never lightens the grouped fields that fill with `--input`.
+  tokens.tabEdge ??= spec.input
   for (const [key, source] of Object.entries(follow)) tokens[key] = source(tokens)
   return { tokens, follow }
 }
@@ -499,8 +502,9 @@ const TINT = { tones: ["success", "warning", "info", "destructive"], alpha: 0.16
 /** Destructive buttons: their text over the strongest destructive tint they draw (dark hover, 30%). */
 const DESTRUCTIVE_BUTTON = { alpha: 0.3, surfaces: ["background", "card", "popover", "chrome"] }
 const GLYPHS = [
-  // muted: the selected segment's border on a segmented tab list.
-  ["input", ["background", "card", "popover", "muted"]],
+  ["input", ["background", "card", "popover"]],
+  // The selected segment's border on a segmented tab list.
+  ["tabEdge", ["muted"]],
   // accent: the current table row's bar on the row's own fill.
   ["ring", ["background", "card", "popover", "sidebar", "chrome", "accent"]],
   // The current row of a section nav is its fill alone, on the page or the sidebar.
@@ -515,11 +519,17 @@ const GLYPHS = [
  */
 const STATE_TINT = { tint: "primary", tokens: ["primary", "ring"], alpha: { light: [0.16, 0.22], dark: [0.08, 0.12] }, surfaces: ["background", "card"] }
 /**
- * The selected segment of a tab list (components/ui/tabs.tsx): its `--input` border against the fill
- * inside it, as rendered. Light fills with `--background` (a GLYPHS row); dark fills with `--input` at
- * 30% over the `--muted` list.
+ * The selected segment of a tab list (components/ui/tabs.tsx): its `--tab-edge` border against the fill
+ * inside it, as rendered. Light fills with `--background`; dark fills with `--input` at 30% over the
+ * `--muted` list.
  */
-const SEGMENT = { token: "input", fill: "input", alpha: 0.3, surface: "muted" }
+const SEGMENT = { token: "tabEdge", fill: "input", alpha: 0.3, surface: "muted" }
+/**
+ * A grouped field (components/ui/input-group.tsx, the pickers' combobox): its control is transparent,
+ * so placeholder (`--muted-foreground`) and value (`--foreground`) text sit on the group's fill. Light
+ * groups have none (the TEXT rows cover them); dark groups fill with `--input` at 30% over the page or a card.
+ */
+const GROUPED_FIELD = { fill: "input", alpha: 0.3, tokens: ["mutedForeground", "foreground"], surfaces: ["background", "card"] }
 
 function textChecks(t, scheme) {
   const rows = []
@@ -549,6 +559,12 @@ function textChecks(t, scheme) {
   if (scheme === "dark") {
     const fill = over(alpha(t[SEGMENT.fill], SEGMENT.alpha), over(t[SEGMENT.surface], [1, 1, 1]))
     rows.push({ kind: "state", token: SEGMENT.token, surface: `${SEGMENT.fill}/${SEGMENT.alpha * 100}% on ${SEGMENT.surface}`, value: ratio(over(t[SEGMENT.token], fill), fill) })
+    for (const surface of GROUPED_FIELD.surfaces) {
+      const group = over(alpha(t[GROUPED_FIELD.fill], GROUPED_FIELD.alpha), over(t[surface], [1, 1, 1]))
+      for (const token of GROUPED_FIELD.tokens) {
+        rows.push({ kind: "text", token, surface: `${GROUPED_FIELD.fill}/${GROUPED_FIELD.alpha * 100}% on ${surface}`, value: ratio(over(t[token], group), group) })
+      }
+    }
   }
   return rows
 }
@@ -638,7 +654,7 @@ function validateThemeRoles() {
 const ORDER = [
   "background", "foreground", "card", "cardForeground", "popover", "popoverForeground", "primary", "primaryForeground", "link", "secondary", "secondaryForeground",
   "muted", "mutedForeground", "accent", "accentForeground", "destructive", "destructiveForeground", "success", "warning", "info", "border", "separator", "input", "ring",
-  "chrome", "selected", "selectedForeground", "plate", "mount", "scrollbar", "primaryHover", "sidebar", "sidebarForeground", "sidebarPrimary", "sidebarPrimaryForeground", "sidebarAccent",
+  "chrome", "selected", "selectedForeground", "plate", "mount", "scrollbar", "primaryHover", "tabEdge", "sidebar", "sidebarForeground", "sidebarPrimary", "sidebarPrimaryForeground", "sidebarAccent",
   "sidebarAccentForeground", "sidebarBorder", "sidebarRing",
 ]
 
@@ -691,7 +707,7 @@ md.push("# Theme contrast")
 md.push("")
 md.push("Generated output from `scripts/themes.mjs`; do not edit by hand.")
 md.push("")
-md.push(`Method: OKLCH to linear sRGB through OKLab (Ottosson's matrices), chroma reduced until the colour is inside sRGB, WCAG 2.x relative luminance and contrast ratio. Tints are composited over their surface in gamma-encoded sRGB, as the browser blends an alpha fill. Floors: 4.5:1 for every text and tone token on every surface, for fill text (primary, selection), for tone text on its own ${TINT.alpha * 100}% tint (status pills and tinted badges at hover strength) and for destructive-button text on a ${DESTRUCTIVE_BUTTON.alpha * 100}% destructive tint; 3:1 for UI glyphs, control boundaries and state fills (\`--input\`, \`--ring\`, \`--selected\`) and for a checked checkbox (\`--primary\`) on a selected row's tint (${STATE_TINT.alpha.light * 100}% light, ${STATE_TINT.alpha.dark * 100}% dark). The primary button's hover fill (\`--primary-hover\`) steps ${PRIMARY_HOVER_DL} OKLCH lightness from \`--primary\`, away from its text. Hover fills sit at least ${STATE_DELTA_L} OKLCH lightness from the surface they hover on.`)
+md.push(`Method: OKLCH to linear sRGB through OKLab (Ottosson's matrices), chroma reduced until the colour is inside sRGB, WCAG 2.x relative luminance and contrast ratio. Tints are composited over their surface in gamma-encoded sRGB, as the browser blends an alpha fill. Floors: 4.5:1 for every text and tone token on every surface, for fill text (primary, selection), for tone text on its own ${TINT.alpha * 100}% tint (status pills and tinted badges at hover strength) and for destructive-button text on a ${DESTRUCTIVE_BUTTON.alpha * 100}% destructive tint, and for placeholder and value text in a dark grouped field (\`--input\` at ${GROUPED_FIELD.alpha * 100}% over the page or a card); 3:1 for UI glyphs, control boundaries and state fills (\`--input\`, \`--tab-edge\`, \`--ring\`, \`--selected\`) and for a checked checkbox (\`--primary\`) on a selected row's tint (${STATE_TINT.alpha.light * 100}% light, ${STATE_TINT.alpha.dark * 100}% dark). The primary button's hover fill (\`--primary-hover\`) steps ${PRIMARY_HOVER_DL} OKLCH lightness from \`--primary\`, away from its text. Hover fills sit at least ${STATE_DELTA_L} OKLCH lightness from the surface they hover on.`)
 md.push("")
 md.push(`Surfaces: ${SURFACES.map((s) => `\`--${kebab(s)}\``).join(", ")}. The frame plate is an image well and carries no text.`)
 md.push("")
@@ -724,6 +740,11 @@ for (const r of results) {
   md.push(`UI glyphs: ${r.rows.filter((row) => row.kind === "glyph").map((row) => `\`--${kebab(row.token)}\` on \`--${kebab(row.surface)}\` ${fmt(row.value)}`).join("; ")}.`)
   md.push("")
   md.push(`State cues: ${r.rows.filter((row) => row.kind === "state").map((row) => `\`--${kebab(row.token)}\` on ${row.surface} ${fmt(row.value)}`).join("; ")}.`)
+  const grouped = r.rows.filter((row) => row.kind === "text" && row.surface.startsWith(`${GROUPED_FIELD.fill}/`))
+  if (grouped.length > 0) {
+    md.push("")
+    md.push(`Grouped field text: ${grouped.map((row) => `\`--${kebab(row.token)}\` on ${row.surface} ${fmt(row.value)}`).join("; ")}.`)
+  }
   if (r.changed.length > 0) {
     md.push("")
     md.push(`Adjusted: ${r.changed.map((key) => `\`--${kebab(key)}\` ${css(r.original[key])} → ${css(r.tokens[key])}`).join("; ")}.`)
