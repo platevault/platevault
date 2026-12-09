@@ -420,6 +420,25 @@ describe("Review views share one list (PIX-FR-11, PIX-AC-16)", () => {
   })
 })
 
+describe("Review opened again (J22 S13)", () => {
+  it("rejects a frame, leaves Review, reopens it and picks the same frame again", async () => {
+    const { view } = await renderReview()
+    press("x")
+    await waitFor(() => expect(marksSent()).toEqual([{ assetId: "asset-1", quality: "unusable" }]))
+    view.unmount()
+    mountReview()
+    await waitFor(() => expect(caption()).toContain(nameOf(1)))
+    await expectCurrent(1)
+    press("p")
+    await waitFor(() =>
+      expect(marksSent()).toEqual([
+        { assetId: "asset-1", quality: "unusable" },
+        { assetId: "asset-1", quality: "usable" },
+      ]),
+    )
+  })
+})
+
 describe("Review refusals and sources", () => {
   it("keeps the current frame and says why when the library refuses a stale mark", async () => {
     await renderReview()
@@ -605,8 +624,123 @@ describe("Review command palette (FR-042)", () => {
         [m.review_cmd_view(), "V"],
         [m.review_cmd_height(), "T"],
         [m.review_cmd_fullscreen(), "F"],
+        [m.review_show_inspector(), "I"],
+        [m.review_select_by_threshold_ellipsis(), undefined],
       ]),
     )
+  })
+})
+
+describe("Review frame inspector (PIX-FR-02, PIX-FR-16, J22 S2, S5b)", () => {
+  it("opens with I and the toolbar, shows the current frame's header metadata and full path, and follows the current frame", async () => {
+    await renderReview()
+    press("i")
+    const inspector = await screen.findByRole("complementary", { name: m.review_frame_inspector() })
+    expect(inspector.textContent).toContain(nameOf(1))
+    expect(inspector.textContent).toContain(`/Volumes/Captures/2026-10-12/${nameOf(1)}`)
+    expect(inspector.textContent).toContain("ASI2600MM")
+    expect(inspector.textContent).toContain(m.session_filter())
+    press("j")
+    await waitFor(() => expect(inspector.textContent).toContain(`/Volumes/Captures/2026-10-12/${nameOf(2)}`))
+    press("i")
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: m.review_frame_inspector() })).toBeNull())
+    await userEvent.setup().click(screen.getByRole("button", { name: m.review_show_inspector() }))
+    expect(await screen.findByRole("complementary", { name: m.review_frame_inspector() })).toBeTruthy()
+  })
+})
+
+describe("Review select by threshold (PIX-FR-15, J22 S7a)", () => {
+  // FWHM 2.8, 2.9, 3.0, 3.1, 3.2 px on frames 1-5; frame 6 has none.
+  it("selects exactly the measured frames above the value, names the unmeasured one, and asks before a mark", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: m.review_select_by_threshold_ellipsis() }))
+    const dialog = await screen.findByRole("dialog", { name: m.review_select_by_threshold() })
+    await user.type(within(dialog).getByRole("spinbutton"), "2.95")
+    expect(dialog.textContent).toContain(m.review_frames_count({ count: 3 }))
+    expect(dialog.textContent).toContain(m.status_not_measured())
+    await user.click(within(dialog).getByRole("button", { name: m.review_select_frames({ count: 3 }) }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: m.review_select_by_threshold() })).toBeNull())
+    expect(statusLine()).toContain(m.status_bar_selected({ count: 3 }))
+    expect(announcements).toHaveBeenCalledWith(m.review_announce_threshold_above({ count: 3, metric: m.measure_metric_fwhm(), value: m.review_value_px({ value: "2.95" }) }))
+
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    press("x")
+    const said = { count: 3, n: 3, quality: m.status_unusable() }
+    const confirm = await screen.findByRole("alertdialog", { name: m.review_bulk_mark_title(said) })
+    await user.click(within(confirm).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(marksSent()).toEqual([])
+  })
+
+  it("marks only the one frame a threshold selects, not the current frame, and asks first", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    expect(currentId()).toBe("asset-1")
+    await user.click(screen.getByRole("button", { name: m.review_select_by_threshold_ellipsis() }))
+    const dialog = await screen.findByRole("dialog", { name: m.review_select_by_threshold() })
+    await user.type(within(dialog).getByRole("spinbutton"), "3.15")
+    await user.click(within(dialog).getByRole("button", { name: m.review_select_frames({ count: 1 }) }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: m.review_select_by_threshold() })).toBeNull())
+    expect(currentId()).toBe("asset-1")
+
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    const said = { count: 1, n: 1, quality: m.status_unusable() }
+    press("x")
+    const cancel = await screen.findByRole("alertdialog", { name: m.review_bulk_mark_title(said) })
+    await user.click(within(cancel).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(marksSent()).toEqual([])
+
+    press("x")
+    const confirm = await screen.findByRole("alertdialog", { name: m.review_bulk_mark_title(said) })
+    await user.click(within(confirm).getByRole("button", { name: m.store_label_mark_frames(said) }))
+    await waitFor(() => expect(marksSent()).toEqual([{ assetId: "asset-5", quality: "unusable" }]))
+  })
+
+  it("says the counts in one polite status region as the value changes, keeping focus in the field", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: m.review_select_by_threshold_ellipsis() }))
+    const dialog = await screen.findByRole("dialog", { name: m.review_select_by_threshold() })
+    const input = within(dialog).getByRole("spinbutton")
+    const status = within(dialog).getByRole("status")
+    expect(status).toHaveAttribute("aria-live", "polite")
+    await user.type(input, "2.95")
+    expect(status.textContent).toContain(m.review_frames_count({ count: 3 }))
+    expect(status.textContent).toContain(m.status_not_measured())
+    await user.clear(input)
+    await user.type(input, "3.15")
+    expect(status.textContent).toContain(m.review_frames_count({ count: 1 }))
+    expect(document.activeElement).toBe(input)
+  })
+
+  it("shows the source and unit, and compares an arcsecond cutoff through each frame's pixel scale", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: m.review_select_by_threshold_ellipsis() }))
+    const dialog = await screen.findByRole("dialog", { name: m.review_select_by_threshold() })
+    expect(dialog.textContent).toContain(m.review_note_source_built_in())
+    expect(within(dialog).getByRole("spinbutton", { name: m.fields_label_unit({ label: m.review_threshold_value(), unit: m.review_unit_px_symbol() }) })).toBeTruthy()
+    await user.click(within(dialog).getByRole("button", { name: m.review_unit_arcsec() }))
+    const input = within(dialog).getByRole("spinbutton", { name: m.fields_label_unit({ label: m.review_threshold_value(), unit: m.review_unit_arcsec_symbol() }) })
+    // 2.8-3.2 px at 3.76 µm / 530 mm (1.463″/px) are 4.10-4.68″: a 4.3″ cutoff takes frames 3-5, where 4.3 px takes none.
+    await user.type(input, "4.3")
+    await user.click(within(dialog).getByRole("button", { name: m.review_select_frames({ count: 3 }) }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: m.review_select_by_threshold() })).toBeNull())
+    expect(statusLine()).toContain(m.status_bar_selected({ count: 3 }))
+    expect(announcements).toHaveBeenCalledWith(m.review_announce_threshold_above({ count: 3, metric: m.measure_metric_fwhm(), value: m.review_value_arcsec({ value: "4.30" }) }))
+  })
+
+  it("marks a hand-picked selection at once, without asking", async () => {
+    await renderReview()
+    press(" ")
+    press("j")
+    press(" ")
+    expect(statusLine()).toContain(m.status_bar_selected({ count: 2 }))
+    press("x")
+    await waitFor(() => expect(marksSent()).toHaveLength(2))
+    expect(screen.queryByRole("alertdialog")).toBeNull()
   })
 })
 
