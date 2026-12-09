@@ -306,6 +306,20 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
     },
   )
 
+  it("says a failed read of the Default archive failed, never \"No default set\"; a read with none says so", async () => {
+    const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
+    host.fail("archive_destinations", "persistence_failure")
+    renderAt("/settings/locations")
+    const section = (await screen.findByRole("heading", { name: m.location_default_archive() })).closest("section") as HTMLElement
+    expect(await within(section).findByText(m.home_read_failed())).toBeInTheDocument()
+    expect(within(section).queryByText(m.location_default_archive_none())).toBeNull()
+    cleanup()
+    serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
+    renderAt("/settings/locations")
+    const read = (await screen.findByRole("heading", { name: m.location_default_archive() })).closest("section") as HTMLElement
+    expect(await within(read).findByText(m.location_default_archive_none())).toBeInTheDocument()
+  })
+
   // Read in the locale the test runs in, not when the suite is collected.
   const remapTitle = () => m.location_remap_title({ name: "Lights", path: "/Volumes/Cold-1/Lights" })
   const remapOne = () => m.location_remap_confirm({ count: 1, frames: formatCount(1) })

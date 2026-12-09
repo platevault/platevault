@@ -33,9 +33,11 @@ export function DefaultArchiveSection() {
   const m = useMessages()
   const destinations = useQuery(libraryQuery("archiveDestinations"))
   const current = destinations.data?.find((d) => d.isDefault)
+  // Loading, a failed read and a read with no Default each say so; only a successful read says "No default set".
+  const value = destinations.isError ? m.home_read_failed() : !destinations.data ? m.common_loading() : current ? current.location.name : m.location_default_archive_none()
   return (
     <Section title={m.location_default_archive()} description={m.location_default_archive_help()}>
-      <KeyValueList items={[{ label: m.location_default_archive(), value: current ? current.location.name : m.location_default_archive_none() }]} />
+      <KeyValueList items={[{ label: m.location_default_archive(), value }]} />
     </Section>
   )
 }
