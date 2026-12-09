@@ -830,6 +830,24 @@ export const commands = {
 	 */
 	projectWrapUpArchiveReview: (projectId: string, destination: string) => typedError<ArchiveReview, ErrorResponse>(__TAURI_INVOKE("project_wrap_up_archive_review", { projectId, destination })),
 	/**
+	 *  Every location an archive can go to, the Default marked. Read-only.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog can't be read.
+	 */
+	archiveDestinations: () => typedError<ArchiveDestination[], ErrorResponse>(__TAURI_INVOKE("archive_destinations")),
+	/**
+	 *  Make `location` the Default archive destination over the workflow
+	 *  settings' `expected_revision`, or clear it with `None`. Returns the
+	 *  settings at their new revision.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown location; `InvalidInput` for a retired one or
+	 *  one that is not a Captures location; `Conflict` naming the settings for a
+	 *  stale revision.
+	 */
+	archiveDefaultSet: (location: string | null, expectedRevision: number) => typedError<WorkflowSettingsRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("archive_default_set", { location, expectedRevision })),
+	/**
 	 *  Archive's review of the selected sessions for `destination`. Read-only.
 	 * 
 	 *  # Errors
@@ -2584,6 +2602,15 @@ export type ApplyWaiting = {
 	operationId: string,
 	projectId: string,
 	held: NativePathWire | null,
+};
+
+/**
+ *  One place an archive can go (STO-FR-06): an Active Captures location, and
+ *  whether it is the Default the Archive step preselects.
+ */
+export type ArchiveDestination = {
+	location: Location,
+	isDefault: boolean,
 };
 
 /**  One file an archive moves: from its path to the templated one. */
@@ -8716,6 +8743,14 @@ export type StorageSettings = {
 	 *  default (owner's answer, 2026-11-02).
 	 */
 	lowSpacePercent: number,
+	/**
+	 *  The Archive location a review preselects when the user has not picked
+	 *  one (STO-FR-06, J28 S1a); `None` until chosen. It names an Active
+	 *  location only while it is one: a retired location reads as no default.
+	 *  A catalog row saved before it existed reads `None` (serde's rule for a
+	 *  missing `Option`), so the type stays one wire shape.
+	 */
+	defaultArchive: string | null,
 };
 
 /**  A display stretch in plane units (linear) or normalized units (MTF). */

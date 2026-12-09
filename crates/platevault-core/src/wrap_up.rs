@@ -23,6 +23,7 @@
 
 mod archive;
 mod clean_up;
+mod destinations;
 mod trash;
 
 use std::path::PathBuf;
