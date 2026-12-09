@@ -33,8 +33,8 @@
     },
     "window": {
       "$type": "dimension",
-      "min-w": { "$description": "The app window's minimum width (Q35): below it the window scrolls instead of reflowing.", "$value": { "value": 80, "unit": "rem" } },
-      "min-h": { "$description": "The app window's minimum height (Q35).", "$value": { "value": 40, "unit": "rem" } }
+      "min-w": { "$description": "The page floor: the minimum window (Q35, D-W163: 1280 × 640) at the largest zoom step, 150%. Engine zoom shrinks the CSS viewport (1024 × 512 at 125%), so the page never scrolls in the app; below this floor it scrolls instead of reflowing. Pixels, so the font size does not move it.", "$value": { "value": 853.3333333333334, "unit": "px" }, "$extensions": { "app.platevault.calc": "1280 / 1.5" } },
+      "min-h": { "$description": "The page floor's height: the minimum window's height at 150% zoom (Q35).", "$value": { "value": 426.6666666666667, "unit": "px" }, "$extensions": { "app.platevault.calc": "640 / 1.5" } }
     }
   }
 }
