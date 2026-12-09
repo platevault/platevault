@@ -383,8 +383,11 @@ function offerStatus(m: Messages, offer: ArchiveSessionOffer): string {
 
 const movable = (s: ArchiveSessionOffer) => s.keptBy.length === 0 && s.hold === null && s.files.length > 0
 
-/** Hold codes that come from the destination itself, not from one session's files (STO-FR-06). */
-const DESTINATION_REFUSALS: ReadonlySet<ReasonCode> = new Set<ReasonCode>(["write_failed", "destination_changed", "destination_mismatch"])
+/**
+ * Hold codes only the destination itself produces (STO-FR-06). `write_failed` is not one: the planner also uses it for a
+ * file it can't name (archive.rs), so it says nothing about the destination on its own.
+ */
+const DESTINATION_REFUSALS: ReadonlySet<ReasonCode> = new Set<ReasonCode>(["destination_changed"])
 
 // Each Project's own destination choice, kept across the Project page's remounts (a trip to Settings, J28 S1a).
 // The global Default stays the library's; this only overrides it for one Project.
@@ -433,13 +436,19 @@ function useArchiveStep(header: ProjectHeader, status: WrapUpStatus, enabled: bo
   const label = m.stepflow_close_project()
   const blocked = (reason: string, blockers: Blocker[] = []): Action["unavailable"] => ({ action: m.actions_blocked({ action: label }), reason, blockers })
   const target = destinations.find((l) => l.location.id === chosen)?.location
-  // A destination the archive can't write to holds every session it would move (archive.rs write_refusal): say so, and
-  // keep Close project from closing as if nothing needed archiving (J28 S2).
+  // A destination the archive can't write to: told by the location itself (offline), or by a hold only a destination
+  // gives. A session's own hold (a naming error, a source offline) never blames it, and can't hide it (J28 S2).
+  // shortcut: an online but unwritable destination shows only as per-session write_failed holds; the planner should
+  // name a destination refusal itself (astro_plan-rdq5a).
   const held = review?.sessions.find((s) => s.keptBy.length === 0 && s.hold !== null && DESTINATION_REFUSALS.has(s.hold.code))?.hold
-  const refusal = target && held ? m.wrapup_destination_refused({ name: target.name, reason: reasonText(m, held.code) }) : null
+  const offline = target !== undefined && target.availability !== "available"
+  const reason = offline ? m.wrapup_destination_not_online() : held ? reasonText(m, held.code) : null
+  const refusal = target && reason ? m.wrapup_destination_refused({ name: target.name, reason }) : null
   const archivable = review?.sessions.filter((s) => s.keptBy.length === 0 && s.files.length > 0) ?? []
   const firstHold = archivable.find((s) => s.hold !== null)?.hold ?? null
-  const unmoved = review && picked.length === 0 && archivable.length > 0
+  // Every archivable session held: Close project never closes as if nothing needed archiving. A user who unticks every
+  // movable session closes with no archive, which is valid (STO-FR-13).
+  const unmoved = review && picked.length === 0 && archivable.length > 0 && !archivable.some(movable)
   // Without a destination nothing tells what would stay unmoved, so Close project never closes as "nothing to archive"
   // then (astro-plan-409cm.7); Skip closes without archiving on the user's explicit choice.
   const unavailable: Action["unavailable"] = !locations.data
@@ -450,10 +459,10 @@ function useArchiveStep(header: ProjectHeader, status: WrapUpStatus, enabled: bo
         ? blocked(m.wrapup_choose_destination())
         : !review
           ? blocked(m.common_loading())
-          : refusal && !archivable.some(movable)
+          : refusal && archivable.length > 0
             ? blocked(refusal, [{ label: m.common_locations(), link: { to: "/settings/locations" } }])
             : unmoved
-              ? blocked(archivable.some(movable) || !firstHold ? m.wrapup_choose_sessions() : reasonText(m, firstHold.code))
+              ? blocked(firstHold ? reasonText(m, firstHold.code) : m.wrapup_choose_sessions())
               : undefined
   const moves = review ? review.sessions.filter((s) => picked.includes(s.sessionId)).flatMap((s) => s.files) : []
   // The kept-View links the archive repoints, each from the file's current path to its archive path (J28 S4, D-W111).

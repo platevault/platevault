@@ -365,7 +365,7 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
   })
 
   it("preselects the Default archive destination and reviews it", async () => {
-    const dest = (id: string, name: string, isDefault: boolean) => ({ location: { id, name, lifecycle: "active" }, isDefault })
+    const dest = (id: string, name: string, isDefault: boolean) => ({ location: { id, name, lifecycle: "active", availability: "available" }, isDefault })
     const { sent } = host({
       project_wrap_up_status: () => status({ records: [recorded("clean_up"), recorded("trash")], current: "archive" }),
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", false), dest("loc-b", "Archive/Long-term", true)],

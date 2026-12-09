@@ -123,7 +123,7 @@ describe("Wrap up Archive step", { timeout: TEST_MS }, () => {
       project_wrap_up_archive_review: ({ destination }) => review(String(destination), destination === "loc-a" ? { sessions: [{ sessionId: S1, files: [file("a1", "loc-a")], keptBy: [], hold: offline }] } : {}),
     })
     renderAt(`/projects/${P}?stage=wrap-up&step=archive`)
-    const refusal = m.wrapup_destination_refused({ name: "Archive/NGC7000", reason: m.project_reason_write_failed() })
+    const refusal = m.wrapup_destination_refused({ name: "Archive/NGC7000", reason: m.wrapup_destination_not_online() })
     expect(await screen.findByText(refusal)).toBeInTheDocument()
     expect(screen.getByRole("combobox", { name: m.wrapup_destination() })).toHaveTextContent(m.wrapup_destination_default({ name: "Archive/NGC7000" }))
     await waitFor(() => expect(closeButton()).toHaveAttribute("aria-disabled", "true"))
@@ -153,7 +153,59 @@ describe("Wrap up Archive step", { timeout: TEST_MS }, () => {
     const field = await screen.findByRole("combobox", { name: m.wrapup_destination() })
     await waitFor(() => expect(field).toHaveTextContent("Archive/NGC7000"))
     expect(sent("project_wrap_up_archive_review").slice(before).map((c) => c.args.destination)).not.toContain("loc-b")
-    expect(sent("set_archive_default")).toHaveLength(0)
+    expect(sent("archive_default_set")).toHaveLength(0)
+  })
+
+  it("doesn't blame a healthy destination for one session's naming error, and moves the other session", async () => {
+    const naming = { code: "write_failed" as const, detail: "naming: frame has no IMAGETYP" }
+    host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      project_wrap_up_archive_review: () =>
+        review("loc-a", {
+          sessions: [
+            { sessionId: S1, files: [file("a1", "Archive/NGC7000")], keptBy: [], hold: naming },
+            { sessionId: OTHER, files: [file("b1", "Archive/NGC7000")], keptBy: [], hold: null },
+          ],
+        }),
+    })
+    renderAt(`/projects/${P}?stage=wrap-up&step=archive`)
+    expect(await screen.findByText(m.project_reason_write_failed())).toBeInTheDocument()
+    await waitFor(() => expect(closeButton()).not.toHaveAttribute("aria-disabled", "true"))
+    expect(screen.queryByText(new RegExp(m.wrapup_destination_refused({ name: "Archive/NGC7000", reason: "" }).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))).toBeNull()
+  })
+
+  it("names an offline destination even when a session's source is offline too", async () => {
+    const source = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online" }
+    const { sent } = host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true, "offline")],
+      project_wrap_up_archive_review: () => review("loc-a", { sessions: [{ sessionId: S1, files: [file("a1", "Archive/NGC7000")], keptBy: [], hold: source }] }),
+    })
+    renderAt(`/projects/${P}?stage=wrap-up&step=archive`)
+    const refusal = m.wrapup_destination_refused({ name: "Archive/NGC7000", reason: m.wrapup_destination_not_online() })
+    expect(await screen.findByText(refusal)).toBeInTheDocument()
+    await waitFor(() => expect(closeButton()).toHaveAttribute("aria-disabled", "true"))
+    expect(closeButton()).toHaveAccessibleDescription(new RegExp(refusal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+    expect(sent("project_close")).toHaveLength(0)
+  })
+
+  it("closes with no archive after the user unticks every session on a healthy destination", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      project_wrap_up_archive_review: () => review("loc-a"),
+    })
+    renderAt(`/projects/${P}?stage=wrap-up&step=archive`)
+    const box = await screen.findByRole("checkbox", { name: m.table_select_row({ name: "–" }) })
+    expect(box).toBeChecked()
+    await user.click(box)
+    await waitFor(() => expect(closeButton()).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(closeButton())
+    const title = await screen.findByText(m.stepflow_close_project_title({ name: "Cygnus HOO" }))
+    const confirm = title.closest<HTMLElement>("[role=dialog], [role=alertdialog]")!
+    expect(sent("project_close")).toHaveLength(0)
+    await user.click(within(confirm).getByRole("button", { name: m.stepflow_close_project() }))
+    await waitFor(() => expect(sent("project_close")).toHaveLength(1))
+    expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: null })
   })
 
   it("lists each repointed View link with its current and proposed target", async () => {
