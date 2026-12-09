@@ -1,9 +1,9 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Rig filter-list and camera IPC (spec 072 PLAN-EQ-FR-01..06, -08, LIB-FR-05
-//! unknown filter part), registered by the isolated library shell under its
-//! planning block.
+//! Rig filter-list, camera, telescope, reducer and filter-record IPC (spec 072
+//! PLAN-EQ-FR-01..06, -08, LIB-FR-05 unknown filter part; D-W87, D-W155),
+//! registered by the isolated library shell under its planning block.
 //!
 //! A failed save returns its [`platevault_core::ErrorResponse`] with the last
 //! saved list still in effect; the UI keeps the edit unsaved and retries it
@@ -13,7 +13,10 @@
 use std::sync::Arc;
 
 use platevault_core::library::Library;
-use platevault_core::{Band, Camera, Revision, Rig, RigFilter, RigFilterValues};
+use platevault_core::{
+    Band, Camera, FilterRecord, LibraryError, Reducer, Revision, Rig, RigFilter, RigFilterValues,
+    Telescope,
+};
 use serde::Deserialize;
 use tauri::State;
 use uuid::Uuid;
@@ -41,6 +44,49 @@ pub struct CameraSaveInput {
     pub alias: Option<String>,
     pub no_darks: bool,
     pub no_bias: bool,
+}
+
+/// Editable fields for one telescope create or update.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(specta::Type)]
+pub struct TelescopeSaveInput {
+    pub id: Option<Uuid>,
+    pub name: String,
+    pub focal_length_mm: Option<f64>,
+}
+
+/// Editable fields for one reducer create or update.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(specta::Type)]
+pub struct ReducerSaveInput {
+    pub id: Option<Uuid>,
+    pub name: String,
+    pub factor: f64,
+}
+
+/// Editable fields for one filter record create or update.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(specta::Type)]
+pub struct FilterRecordSaveInput {
+    pub id: Option<Uuid>,
+    pub name: String,
+    pub match_values: Vec<String>,
+    pub bands: Vec<Band>,
+}
+
+/// The id a record save writes: the input's for an edit, a new one for a
+/// create; an update without an id is refused.
+fn record_id(id: Option<Uuid>, expected_revision: Option<Revision>, what: &str) -> Reply<Uuid> {
+    match (id, expected_revision) {
+        (Some(id), _) => Ok(id),
+        (None, None) => Ok(Uuid::new_v4()),
+        (None, Some(_)) => Err(fail(None)(LibraryError::InvalidInput(format!(
+            "a {what} update needs the {what} id"
+        )))),
+    }
 }
 
 /// A rig with its filter list, the bands it captures and its field of view.
@@ -137,7 +183,171 @@ pub async fn library_delete_camera(
         .map_err(fail(Some(camera_id)))
 }
 
-/// Replace a rig's filter list whole; only that rig's settings change.
+/// Every telescope record, by name.
+///
+/// # Errors
+/// A retryable `PersistenceFailure` for an unreadable catalog.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_list_telescopes(library: State<'_, Arc<Library>>) -> Reply<Vec<Telescope>> {
+    library.catalog().telescopes().await.map_err(fail(None))
+}
+
+/// Create a telescope or edit it at its expected revision; no rig or rig
+/// version changes.
+///
+/// # Errors
+/// `InvalidInput` for a blank name, a focal length that is not positive or
+/// an edit without an id; `Conflict` for a stale revision or a new id already
+/// in use; `NotFound` for an edit of an unknown telescope.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_save_telescope(
+    library: State<'_, Arc<Library>>,
+    input: TelescopeSaveInput,
+    expected_revision: Option<Revision>,
+) -> Reply<Telescope> {
+    let id = record_id(input.id, expected_revision, "telescope")?;
+    let telescope = Telescope {
+        id,
+        name: input.name,
+        focal_length_mm: input.focal_length_mm,
+        revision: expected_revision.unwrap_or_default(),
+    };
+    library.catalog().save_telescope(&telescope).await.map_err(fail(Some(id)))
+}
+
+/// Delete a telescope nothing refers to; nothing cascades.
+///
+/// # Errors
+/// `InvalidInput` while a rig version or a Project group names it, and then
+/// nothing changes; `Conflict` for a stale revision; `NotFound` for an
+/// unknown telescope.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_delete_telescope(
+    library: State<'_, Arc<Library>>,
+    telescope_id: Uuid,
+    expected_revision: Revision,
+) -> Reply<()> {
+    library
+        .catalog()
+        .delete_telescope(telescope_id, expected_revision)
+        .await
+        .map_err(fail(Some(telescope_id)))
+}
+
+/// Every reducer record, by name.
+///
+/// # Errors
+/// A retryable `PersistenceFailure` for an unreadable catalog.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_list_reducers(library: State<'_, Arc<Library>>) -> Reply<Vec<Reducer>> {
+    library.catalog().reducers().await.map_err(fail(None))
+}
+
+/// Create a reducer or edit it at its expected revision; no rig or rig
+/// version changes.
+///
+/// # Errors
+/// `InvalidInput` for a blank name, a factor that is not positive or an edit
+/// without an id; `Conflict` for a stale revision or a new id already in use;
+/// `NotFound` for an edit of an unknown reducer.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_save_reducer(
+    library: State<'_, Arc<Library>>,
+    input: ReducerSaveInput,
+    expected_revision: Option<Revision>,
+) -> Reply<Reducer> {
+    let id = record_id(input.id, expected_revision, "reducer")?;
+    let reducer = Reducer {
+        id,
+        name: input.name,
+        factor: input.factor,
+        revision: expected_revision.unwrap_or_default(),
+    };
+    library.catalog().save_reducer(&reducer).await.map_err(fail(Some(id)))
+}
+
+/// Delete a reducer nothing refers to; nothing cascades.
+///
+/// # Errors
+/// `InvalidInput` while a rig version or a Project group names it, and then
+/// nothing changes; `Conflict` for a stale revision; `NotFound` for an
+/// unknown reducer.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_delete_reducer(
+    library: State<'_, Arc<Library>>,
+    reducer_id: Uuid,
+    expected_revision: Revision,
+) -> Reply<()> {
+    library
+        .catalog()
+        .delete_reducer(reducer_id, expected_revision)
+        .await
+        .map_err(fail(Some(reducer_id)))
+}
+
+/// Every filter record, by name; rigs select them in their filter lists.
+///
+/// # Errors
+/// A retryable `PersistenceFailure` for an unreadable catalog.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_list_filters(library: State<'_, Arc<Library>>) -> Reply<Vec<FilterRecord>> {
+    library.catalog().filter_records().await.map_err(fail(None))
+}
+
+/// Create a filter record or edit it at its expected revision; every rig
+/// selecting it shows the edit, and no rig list's revision changes.
+///
+/// # Errors
+/// `InvalidInput` for a blank name or FILTER value, no band or an edit
+/// without an id; `Conflict` for a stale revision or a new id already in use;
+/// `NotFound` for an edit of an unknown filter.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_save_filter(
+    library: State<'_, Arc<Library>>,
+    input: FilterRecordSaveInput,
+    expected_revision: Option<Revision>,
+) -> Reply<FilterRecord> {
+    let id = record_id(input.id, expected_revision, "filter")?;
+    let filter = FilterRecord {
+        id,
+        name: input.name,
+        match_values: input.match_values,
+        bands: input.bands,
+        revision: expected_revision.unwrap_or_default(),
+    };
+    library.catalog().save_filter_record(&filter).await.map_err(fail(Some(id)))
+}
+
+/// Delete a filter record no rig selects; nothing cascades.
+///
+/// # Errors
+/// `InvalidInput` while a rig's filter list selects it, and then nothing
+/// changes; `Conflict` for a stale revision; `NotFound` for an unknown filter.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_delete_filter(
+    library: State<'_, Arc<Library>>,
+    filter_id: Uuid,
+    expected_revision: Revision,
+) -> Reply<()> {
+    library
+        .catalog()
+        .delete_filter_record(filter_id, expected_revision)
+        .await
+        .map_err(fail(Some(filter_id)))
+}
+
+/// Replace a rig's filter list whole. Each filter selects the filter record
+/// of its id: a new id creates the record, and a changed filter saves its
+/// record, which every rig selecting it shows.
 ///
 /// # Errors
 /// `InvalidInput` for an invalid list, `Conflict` for a stale revision,

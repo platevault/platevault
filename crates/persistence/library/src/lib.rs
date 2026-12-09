@@ -112,10 +112,16 @@ const SCHEMA: &str = schema_modules![
 /// which version 25 has neither of.
 /// Version 28 adds `adopted_masters.hidden_at` (Hide and Restore of a master);
 /// a version 27 catalog lacks the column and is refused.
+/// Version 29 adds telescope, reducer and filter records (`telescopes`,
+/// `reducers`, `filters`): `rig_filters` selects filter records instead of
+/// holding per-rig filters, and a rig version names its telescope and
+/// reducer by id (`OpticsSignature` JSON, D-W155) where version 28 stored the
+/// reducer as text. A version 28 catalog is refused, with no migration
+/// (D-W115).
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 29;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 const READER_CONNECTIONS: u32 = 4;
 const MAX_PAGE: u32 = 1000;

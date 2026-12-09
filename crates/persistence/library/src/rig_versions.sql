@@ -6,8 +6,9 @@
 -- unique editable label, and its defaults settle its sessions as No darks or
 -- No bias. Editing a rig (an `equipment` row) adds an immutable dated version;
 -- a session keeps the version of its confirmed rig it was captured with.
--- Optics are shared-model JSON (`OpticsSignature`); `camera_id` repeats its
--- camera for the foreign key and must agree with it.
+-- Optics are shared-model JSON (`OpticsSignature`); `camera_id`,
+-- `telescope_id` and `reducer_id` repeat its records for the foreign keys and
+-- must agree with it.
 
 CREATE TABLE IF NOT EXISTS cameras (
     id TEXT PRIMARY KEY NOT NULL,
@@ -29,12 +30,18 @@ CREATE TABLE IF NOT EXISTS rig_versions (
     equipment_id TEXT NOT NULL REFERENCES equipment (id),
     valid_from TEXT NOT NULL CHECK (date(valid_from) IS valid_from),
     camera_id TEXT REFERENCES cameras (id),
+    telescope_id TEXT REFERENCES telescopes (id),
+    reducer_id TEXT REFERENCES reducers (id),
     optics TEXT NOT NULL,
     rotator TEXT NOT NULL CHECK (rotator IN ('present', 'absent', 'unknown')),
     created_at TEXT NOT NULL,
     UNIQUE (equipment_id, valid_from),
-    CHECK (json_extract(optics, '$.cameraId') IS camera_id)
+    CHECK (json_extract(optics, '$.cameraId') IS camera_id),
+    CHECK (json_extract(optics, '$.telescopeId') IS telescope_id),
+    CHECK (json_extract(optics, '$.reducerId') IS reducer_id)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS rig_versions_telescope ON rig_versions (telescope_id);
+CREATE INDEX IF NOT EXISTS rig_versions_reducer ON rig_versions (reducer_id);
 
 CREATE TRIGGER IF NOT EXISTS rig_versions_immutable_update
 BEFORE UPDATE ON rig_versions

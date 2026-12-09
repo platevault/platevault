@@ -1509,7 +1509,9 @@ export const commands = {
 	 */
 	rigFiltersGet: (equipmentId: string) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_get", { equipmentId })),
 	/**
-	 *  Replace a rig's filter list whole; only that rig's settings change.
+	 *  Replace a rig's filter list whole. Each filter selects the filter record
+	 *  of its id: a new id creates the record, and a changed filter saves its
+	 *  record, which every rig selecting it shows.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for an invalid list, `Conflict` for a stale revision,
@@ -1557,6 +1559,83 @@ export const commands = {
 	 *  `Conflict` for a stale revision; `NotFound` for an unknown camera.
 	 */
 	libraryDeleteCamera: (cameraId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_delete_camera", { cameraId, expectedRevision })),
+	/**
+	 *  Every telescope record, by name.
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListTelescopes: () => typedError<Telescope[], ErrorResponse>(__TAURI_INVOKE("library_list_telescopes")),
+	/**
+	 *  Create a telescope or edit it at its expected revision; no rig or rig
+	 *  version changes.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a blank name, a focal length that is not positive or
+	 *  an edit without an id; `Conflict` for a stale revision or a new id already
+	 *  in use; `NotFound` for an edit of an unknown telescope.
+	 */
+	librarySaveTelescope: (input: TelescopeSaveInput, expectedRevision: number | null) => typedError<Telescope, ErrorResponse>(__TAURI_INVOKE("library_save_telescope", { input, expectedRevision })),
+	/**
+	 *  Delete a telescope nothing refers to; nothing cascades.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` while a rig version or a Project group names it, and then
+	 *  nothing changes; `Conflict` for a stale revision; `NotFound` for an
+	 *  unknown telescope.
+	 */
+	libraryDeleteTelescope: (telescopeId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_delete_telescope", { telescopeId, expectedRevision })),
+	/**
+	 *  Every reducer record, by name.
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListReducers: () => typedError<Reducer[], ErrorResponse>(__TAURI_INVOKE("library_list_reducers")),
+	/**
+	 *  Create a reducer or edit it at its expected revision; no rig or rig
+	 *  version changes.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a blank name, a factor that is not positive or an edit
+	 *  without an id; `Conflict` for a stale revision or a new id already in use;
+	 *  `NotFound` for an edit of an unknown reducer.
+	 */
+	librarySaveReducer: (input: ReducerSaveInput, expectedRevision: number | null) => typedError<Reducer, ErrorResponse>(__TAURI_INVOKE("library_save_reducer", { input, expectedRevision })),
+	/**
+	 *  Delete a reducer nothing refers to; nothing cascades.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` while a rig version or a Project group names it, and then
+	 *  nothing changes; `Conflict` for a stale revision; `NotFound` for an
+	 *  unknown reducer.
+	 */
+	libraryDeleteReducer: (reducerId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_delete_reducer", { reducerId, expectedRevision })),
+	/**
+	 *  Every filter record, by name; rigs select them in their filter lists.
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListFilters: () => typedError<FilterRecord[], ErrorResponse>(__TAURI_INVOKE("library_list_filters")),
+	/**
+	 *  Create a filter record or edit it at its expected revision; every rig
+	 *  selecting it shows the edit, and no rig list's revision changes.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a blank name or FILTER value, no band or an edit
+	 *  without an id; `Conflict` for a stale revision or a new id already in use;
+	 *  `NotFound` for an edit of an unknown filter.
+	 */
+	librarySaveFilter: (input: FilterRecordSaveInput, expectedRevision: number | null) => typedError<FilterRecord, ErrorResponse>(__TAURI_INVOKE("library_save_filter", { input, expectedRevision })),
+	/**
+	 *  Delete a filter record no rig selects; nothing cascades.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` while a rig's filter list selects it, and then nothing
+	 *  changes; `Conflict` for a stale revision; `NotFound` for an unknown filter.
+	 */
+	libraryDeleteFilter: (filterId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_delete_filter", { filterId, expectedRevision })),
 	/**
 	 *  Every saved site with its revision, the default site or null, and the
 	 *  settings revision.
@@ -4299,6 +4378,26 @@ export type FileIdentity = {
 };
 
 /**
+ *  A filter: its name, the FITS FILTER values it matches and the bands it
+ *  passes. A rig's list shows it as a [`RigFilter`].
+ */
+export type FilterRecord = {
+	id: string,
+	name: string,
+	matchValues: string[],
+	bands: Band[],
+	revision: number,
+};
+
+/**  Editable fields for one filter record create or update. */
+export type FilterRecordSaveInput = {
+	id: string | null,
+	name: string,
+	matchValues: string[],
+	bands: Band[],
+};
+
+/**
  *  A Target's fit in one rig's field (PLAN-TGT-FR-11). `coverage` is the
  *  Target's major axis as a share of the field's shorter side.
  */
@@ -6576,13 +6675,16 @@ export type ObservingWindow_Serialize = {
 export type OperationStatus = "running" | "paused" | "succeeded" | "partial" | "failed" | "canceled" | "interrupted";
 
 /**
- *  What makes two rig versions one optical setup: camera, focal length and
- *  reducer. Focal length is canonical decimal text, compared exactly.
+ *  What makes two rig versions one optical setup: camera, telescope, focal
+ *  length and reducer (PRJ-FR-31, D-W155). The telescope and reducer are
+ *  records named by id; focal length is the telescope's as the version was
+ *  saved, canonical decimal text compared exactly.
  */
 export type OpticsSignature = {
 	cameraId: string | null,
+	telescopeId: string | null,
 	focalLengthMm: string | null,
-	reducer: string | null,
+	reducerId: string | null,
 };
 
 /**  One corner of a [`PanelOutline`], in ICRS degrees. */
@@ -7799,6 +7901,24 @@ export type RecoveryAction =
 "settings" | 
 /**  Repeat activation with the shown values. */
 "retry";
+
+/**
+ *  A reducer or flattener: its name and the factor it scales a telescope's
+ *  focal length by (D-W155).
+ */
+export type Reducer = {
+	id: string,
+	name: string,
+	factor: number,
+	revision: number,
+};
+
+/**  Editable fields for one reducer create or update. */
+export type ReducerSaveInput = {
+	id: string | null,
+	name: string,
+	factor: number,
+};
 
 /**  Kind of a record outside the library that holds library asset ids. */
 export type ReferenceKind = 
@@ -9626,6 +9746,21 @@ export type TargetsShow = "my_targets" | "browse";
 export type TargetsSort = {
 	column: TargetsColumn,
 	descending?: boolean,
+};
+
+/**  A telescope: its name and focal length, `None` while unknown. */
+export type Telescope = {
+	id: string,
+	name: string,
+	focalLengthMm: number | null,
+	revision: number,
+};
+
+/**  Editable fields for one telescope create or update. */
+export type TelescopeSaveInput = {
+	id: string | null,
+	name: string,
+	focalLengthMm: number | null,
 };
 
 /**

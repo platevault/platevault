@@ -1,14 +1,17 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Equipment inventory (spec 072 PLAN-EQ-FR-01, D-W87): every saved rig,
-//! with its filter list, and safe deletion of a rig or a camera. A record is
+//! Equipment inventory (spec 072 PLAN-EQ-FR-01, D-W87, D-W155): every saved
+//! rig, with its filter list, and safe deletion of a rig, a camera, or a
+//! telescope, reducer or filter record. A record is
 //! deleted only while nothing refers to it; otherwise the delete is refused
 //! naming what uses it, and nothing is written. Nothing cascades: sessions,
 //! associations, rig versions, camera links, masters and Projects stay as
-//! they were. A rig's own filter list is part of the rig and goes with it.
-//! Cameras are listed by [`Catalog::cameras`]; a filter is deleted by saving
-//! its rig's list without it ([`Catalog::save_rig_filters`]).
+//! they were. A rig's own filter list is part of the rig and goes with it;
+//! the filter records it selects stay. Cameras are listed by
+//! [`Catalog::cameras`], the other records by [`Catalog::telescopes`],
+//! [`Catalog::reducers`] and [`Catalog::filter_records`]; a rig drops a
+//! filter by saving its list without it ([`Catalog::save_rig_filters`]).
 
 use platevault_model::{Equipment, LibraryError, Revision, RigFilters};
 use sqlx::sqlite::SqliteConnection;
@@ -17,6 +20,7 @@ use uuid::Uuid;
 
 use super::cameras::load_camera;
 use super::load_rig_filters;
+use super::records::{find_filter, load_reducer, load_telescope};
 use crate::{load_all_equipment, load_equipment, require_revision, Catalog, Result};
 
 impl Catalog {
@@ -125,6 +129,104 @@ macro_rules! project_groups_sql {
          UNION ALL SELECT s.project_id, g.value FROM project_snapshots s, \
          json_each(s.snapshot, '$.basis.groups') g"
     };
+}
+
+fn refuse_used(what: &str, name: &str, uses: &[String]) -> Result<()> {
+    if uses.is_empty() {
+        return Ok(());
+    }
+    Err(LibraryError::InvalidInput(format!("{what} {name} is used by {}", uses.join(", "))))
+}
+
+async fn delete_row(conn: &mut SqliteConnection, sql: &'static str, id: Uuid) -> Result<()> {
+    sqlx::query(sql).bind(id.to_string()).execute(&mut *conn).await?;
+    Ok(())
+}
+
+/// Counts what names a telescope or reducer in its optics: rig versions by
+/// their `column` and Project groups by the optics JSON `key`, as for cameras.
+macro_rules! optics_uses_sql {
+    ($column:literal, $key:literal) => {
+        concat!(
+            "SELECT (SELECT count(*) FROM rig_versions WHERE ",
+            $column,
+            " = ?1), (SELECT count(DISTINCT project_id) FROM (",
+            project_groups_sql!(),
+            ") WHERE json_extract(grp, '$.optics.",
+            $key,
+            "') = ?1)"
+        )
+    };
+}
+
+impl Catalog {
+    /// Delete a telescope record nothing refers to.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown telescope; `Conflict` when `expected` is not
+    /// its current revision; `InvalidInput` naming it while a rig version or
+    /// a Project group's optics name it. Nothing is then written.
+    pub async fn delete_telescope(&self, id: Uuid, expected: Revision) -> Result<()> {
+        write_txn!(self, |conn| {
+            let telescope = load_telescope(conn, id).await?;
+            require_revision(id, telescope.revision, expected)?;
+            let uses =
+                optics_uses(conn, optics_uses_sql!("telescope_id", "telescopeId"), id).await?;
+            refuse_used("telescope", &telescope.name, &uses)?;
+            delete_row(conn, "DELETE FROM telescopes WHERE id = ?1", id).await?;
+        });
+        Ok(())
+    }
+
+    /// Delete a reducer record nothing refers to.
+    ///
+    /// # Errors
+    /// As [`Self::delete_telescope`], for a reducer.
+    pub async fn delete_reducer(&self, id: Uuid, expected: Revision) -> Result<()> {
+        write_txn!(self, |conn| {
+            let reducer = load_reducer(conn, id).await?;
+            require_revision(id, reducer.revision, expected)?;
+            let uses = optics_uses(conn, optics_uses_sql!("reducer_id", "reducerId"), id).await?;
+            refuse_used("reducer", &reducer.name, &uses)?;
+            delete_row(conn, "DELETE FROM reducers WHERE id = ?1", id).await?;
+        });
+        Ok(())
+    }
+
+    /// Delete a filter record no rig's list selects.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown filter; `Conflict` when `expected` is not
+    /// its current revision; `InvalidInput` naming it while a rig selects it.
+    /// Nothing is then written.
+    pub async fn delete_filter_record(&self, id: Uuid, expected: Revision) -> Result<()> {
+        write_txn!(self, |conn| {
+            let filter = find_filter(conn, id)
+                .await?
+                .ok_or_else(|| LibraryError::NotFound(format!("filter {id}")))?;
+            require_revision(id, filter.revision, expected)?;
+            let rigs: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT equipment_id) FROM rig_filters WHERE filter_id = ?1",
+            )
+            .bind(id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+            refuse_used("filter", &filter.name, &uses(&[(rigs, "rig(s)")]))?;
+            delete_row(conn, "DELETE FROM filters WHERE id = ?1", id).await?;
+        });
+        Ok(())
+    }
+}
+
+/// What names a telescope or reducer in its optics, as "N kind" phrases.
+async fn optics_uses(
+    conn: &mut SqliteConnection,
+    sql: &'static str,
+    id: Uuid,
+) -> Result<Vec<String>> {
+    let (versions, projects): (i64, i64) =
+        sqlx::query_as(sql).bind(id.to_string()).fetch_one(&mut *conn).await?;
+    Ok(uses(&[(versions, "rig version(s)"), (projects, "Project(s)")]))
 }
 
 /// What refers to a rig, as "N kind" phrases; empty when nothing does.

@@ -23,8 +23,8 @@ use persistence_library::{Catalog, SourceProbe};
 use platevault_model::{
     Asset, AssociationState, Camera, CameraBasis, CameraLink, CameraResolution, CaptureKey,
     CaptureMetadata, CorrectionInput, Equipment, GroupingResult, ImageFormat, Location,
-    OpticsSignature, Provenance, RigVersion, RotatorPresence, ScanBatch, ScanFile, ScanObservation,
-    ScanProgress, ScanState, Session, SessionCandidate,
+    OpticsSignature, Provenance, Reducer, RigVersion, RotatorPresence, ScanBatch, ScanFile,
+    ScanObservation, ScanProgress, ScanState, Session, SessionCandidate,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
@@ -223,6 +223,12 @@ impl Rigs {
         self.catalog.confirm_equipment(&[expected_session(&current)], rig.id).await.unwrap();
     }
 
+    /// A saved reducer record.
+    async fn reducer(&self, name: &str, factor: f64) -> Uuid {
+        let reducer = Reducer { id: Uuid::new_v4(), name: name.into(), factor, revision: 0 };
+        self.catalog.save_reducer(&reducer).await.unwrap().id
+    }
+
     async fn recorded(&self, session: &Session) -> Option<Uuid> {
         self.catalog.session_rig_version(session.id).await.unwrap().map(|version| version.id)
     }
@@ -234,8 +240,8 @@ impl Rigs {
     }
 }
 
-fn optics(camera: &Camera, focal_mm: f64, reducer: Option<&str>) -> OpticsSignature {
-    OpticsSignature::new(Some(camera.id), Some(focal_mm), reducer).unwrap()
+fn optics(camera: &Camera, focal_mm: f64, reducer: Option<Uuid>) -> OpticsSignature {
+    OpticsSignature::new(Some(camera.id), None, Some(focal_mm), reducer).unwrap()
 }
 
 /// Each calibration kind's state and the session's generation, by kind.
@@ -287,8 +293,13 @@ async fn a_session_keeps_the_version_it_was_captured_with() {
     assert_eq!(fx.recorded(&oct_5).await, Some(first.id));
 
     // Edited from 8 Oct: the 9 Oct session records the new version.
-    let second =
-        fx.version(&redcat, date!(2026 - 10 - 08), optics(&camera, 250.0, Some("0.8x"))).await;
+    let second = fx
+        .version(
+            &redcat,
+            date!(2026 - 10 - 08),
+            optics(&camera, 250.0, Some(fx.reducer("0.8x", 0.8).await)),
+        )
+        .await;
     assert_eq!(fx.recorded(&oct_5).await, Some(first.id), "a later version never rebinds");
     fx.confirm(&oct_9, &redcat).await;
     assert_eq!(fx.recorded(&oct_9).await, Some(second.id));
@@ -343,7 +354,7 @@ async fn a_rig_version_is_immutable_and_dated_once() {
     let unknown_camera = RigVersion {
         id: Uuid::new_v4(),
         valid_from: date!(2026 - 11 - 01),
-        optics: OpticsSignature::new(Some(Uuid::new_v4()), Some(250.0), None).unwrap(),
+        optics: OpticsSignature::new(Some(Uuid::new_v4()), None, Some(250.0), None).unwrap(),
         ..first.clone()
     };
     assert_eq!(kind(&fx.catalog.add_rig_version(&unknown_camera).await.unwrap_err()), "not_found");
@@ -354,8 +365,9 @@ async fn a_rig_version_is_immutable_and_dated_once() {
         valid_from: date!(2026 - 11 - 02),
         optics: OpticsSignature {
             camera_id: None,
+            telescope_id: None,
             focal_length_mm: Some("-1".into()),
-            reducer: None,
+            reducer_id: None,
         },
         ..first.clone()
     };
@@ -376,8 +388,9 @@ async fn a_remount_is_a_new_version_but_not_a_new_group() {
     let redcat = fx.rig("RedCat").await;
     let first = fx.version(&redcat, date!(2026 - 10 - 01), optics(&camera, 250.0, None)).await;
     let remount = fx.version(&redcat, date!(2026 - 10 - 04), optics(&camera, 250.0, None)).await;
+    let flattener = fx.reducer("0.8x", 0.8).await;
     let reducer =
-        fx.version(&redcat, date!(2026 - 10 - 08), optics(&camera, 250.0, Some(" 0.8x "))).await;
+        fx.version(&redcat, date!(2026 - 10 - 08), optics(&camera, 250.0, Some(flattener))).await;
     let oct_1 = fx.session("LIGHT", "Ha", OCT_1).await;
     let oct_5 = fx.session("LIGHT", "Ha", OCT_5).await;
     let oct_9 = fx.session("LIGHT", "Ha", OCT_9).await;
@@ -392,7 +405,7 @@ async fn a_remount_is_a_new_version_but_not_a_new_group() {
     assert_ne!(v1.id, v5.id, "the remount is a version of its own: earlier flats stop matching");
     assert!(!v5.starts_new_group(&v1), "the same optics keep the Project group");
     assert!(v9.starts_new_group(&v5), "a reducer changes the optics");
-    assert_eq!(v9.optics.reducer.as_deref(), Some("0.8x"), "stored canonical");
+    assert_eq!(v9.optics.reducer_id, Some(flattener), "the reducer is named by id");
     assert_eq!(v1.optics, optics(&camera, 250.0, None), "focal length 250 reads back as saved");
 }
 
@@ -436,7 +449,8 @@ async fn a_rigs_first_version_fills_sessions_confirmed_before_it() {
         "a night before the first version reads the first"
     );
     assert_eq!(fx.recorded(&oct_9).await, Some(first.id));
-    fx.version(&redcat, date!(2026 - 10 - 09), optics(&camera, 250.0, Some("0.8x"))).await;
+    let flattener = fx.reducer("0.8x", 0.8).await;
+    fx.version(&redcat, date!(2026 - 10 - 09), optics(&camera, 250.0, Some(flattener))).await;
     assert_eq!(fx.recorded(&oct_9).await, Some(first.id), "recorded sessions never rebind");
 }
 

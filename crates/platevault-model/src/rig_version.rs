@@ -216,30 +216,34 @@ impl RotatorPresence {
     }
 }
 
-/// What makes two rig versions one optical setup: camera, focal length and
-/// reducer. Focal length is canonical decimal text, compared exactly.
+/// What makes two rig versions one optical setup: camera, telescope, focal
+/// length and reducer (PRJ-FR-31, D-W155). The telescope and reducer are
+/// records named by id; focal length is the telescope's as the version was
+/// saved, canonical decimal text compared exactly.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct OpticsSignature {
     pub camera_id: Option<Uuid>,
+    pub telescope_id: Option<Uuid>,
     pub focal_length_mm: Option<String>,
-    pub reducer: Option<String>,
+    pub reducer_id: Option<Uuid>,
 }
 
 impl OpticsSignature {
     /// # Errors
-    /// `InvalidInput` for a focal length that is not a positive finite number
-    /// or a blank reducer.
+    /// `InvalidInput` for a focal length that is not a positive finite number.
     pub fn new(
         camera_id: Option<Uuid>,
+        telescope_id: Option<Uuid>,
         focal_length_mm: Option<f64>,
-        reducer: Option<&str>,
+        reducer_id: Option<Uuid>,
     ) -> Result<Self, LibraryError> {
         let signature = Self {
             camera_id,
+            telescope_id,
             focal_length_mm: focal_length_mm.map(canonical_decimal),
-            reducer: reducer.map(|reducer| reducer.trim().to_owned()),
+            reducer_id,
         };
         signature.validate()?;
         Ok(signature)
@@ -247,7 +251,7 @@ impl OpticsSignature {
 
     /// # Errors
     /// `InvalidInput` for a focal length that is not canonical positive
-    /// decimal text, or a reducer that is blank or untrimmed.
+    /// decimal text.
     pub fn validate(&self) -> Result<(), LibraryError> {
         if let Some(text) = &self.focal_length_mm {
             let canonical = text
@@ -260,11 +264,6 @@ impl OpticsSignature {
                     "focalLengthMm",
                     format!("focal length {text} mm is not a positive length"),
                 ));
-            }
-        }
-        if let Some(reducer) = &self.reducer {
-            if reducer.is_empty() || reducer.trim() != reducer {
-                return Err(LibraryError::invalid_field("reducer", "the reducer is blank"));
             }
         }
         Ok(())

@@ -3,27 +3,29 @@
 
 //! Rigs (spec 072 PLAN-EQ-FR-01, -04, -06, -07, -08): each saved equipment
 //! row's list of filters, replaced whole in one writer transaction, and the
-//! FILTER values observed on the sessions confirmed to each rig. Physical
-//! cameras and calibration camera links live in [`cameras`]; rig versions
-//! and the version each session recorded in [`versions`]; listing every rig
-//! and deleting an unused rig or camera in `inventory`. Their
-//! connection-level functions run inside other units' transactions.
+//! FILTER values observed on the sessions confirmed to each rig. A list
+//! selects filter records, so one filter serves several rigs. Physical
+//! cameras and calibration camera links live in [`cameras`]; telescope,
+//! reducer and filter records in `records`; rig versions and the version
+//! each session recorded in [`versions`]; listing every rig and deleting an
+//! unused rig, camera or record in `inventory`. Their connection-level
+//! functions run inside other units' transactions.
 
 pub mod cameras;
 mod inventory;
+mod records;
 pub mod versions;
 
 use platevault_model::{
-    normalize_rig_filters, LibraryError, Revision, RigFilter, RigFilterValue, RigFilterValues,
-    RigFilters,
+    normalize_rig_filters, FilterRecord, LibraryError, Revision, RigFilter, RigFilterValue,
+    RigFilterValues, RigFilters,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
 use uuid::Uuid;
 
 use super::{
-    conflict, db_revision, from_json, load_equipment, now, parse_uuid, revision, to_json, Catalog,
-    Result,
+    conflict, db_revision, from_json, load_equipment, now, parse_uuid, revision, Catalog, Result,
 };
 
 impl Catalog {
@@ -38,12 +40,15 @@ impl Catalog {
     }
 
     /// Replace a rig's filter list. The list is replaced whole or not at all, so
-    /// a failed save leaves the previous list in effect. Only this rig's list
-    /// changes: neither the equipment record nor any session, association or
-    /// observation is written.
+    /// a failed save leaves the previous list in effect. Each filter selects
+    /// the filter record of its id: a new id creates the record (the
+    /// unknown-filter prompt's add), and a filter that differs from its record
+    /// saves it at its next revision, so every rig selecting it shows the
+    /// edit. Only this rig's list and those records are written: neither the
+    /// equipment record nor any session, association or observation.
     ///
     /// # Errors
-    /// `InvalidInput` for an invalid list or a filter id another rig holds;
+    /// `InvalidInput` for an invalid list;
     /// `NotFound` for unknown equipment; `Conflict` when `expected_revision` is
     /// not the list's current revision.
     pub async fn save_rig_filters(
@@ -126,8 +131,8 @@ async fn load_rig_filters(conn: &mut SqliteConnection, equipment_id: Uuid) -> Re
             .fetch_optional(&mut *conn)
             .await?;
     let rows = sqlx::query(
-        "SELECT id, name, match_values, bands FROM rig_filters WHERE equipment_id = ?1 \
-         ORDER BY position",
+        "SELECT f.id, f.name, f.match_values, f.bands FROM rig_filters r \
+         JOIN filters f ON f.id = r.filter_id WHERE r.equipment_id = ?1 ORDER BY r.position",
     )
     .bind(equipment_id.to_string())
     .fetch_all(&mut *conn)
@@ -158,17 +163,12 @@ async fn replace_rig_filters(
 ) -> Result<()> {
     let rig = equipment_id.to_string();
     for filter in filters {
-        let owner: Option<String> =
-            sqlx::query_scalar("SELECT equipment_id FROM rig_filters WHERE id = ?1")
-                .bind(filter.id.to_string())
-                .fetch_optional(&mut *conn)
-                .await?;
-        if let Some(owner) = owner.filter(|owner| *owner != rig) {
-            return Err(LibraryError::InvalidInput(format!(
-                "filter {} belongs to another rig ({owner})",
-                filter.id
-            )));
-        }
+        let next = match records::find_filter(conn, filter.id).await? {
+            Some(record) if record.as_rig_filter() == *filter => continue,
+            Some(record) => record.revision + 1,
+            None => 1,
+        };
+        records::write_filter(conn, &FilterRecord::from_rig_filter(filter.clone(), next)).await?;
     }
     sqlx::query(
         "INSERT INTO rig_filter_lists (equipment_id, revision, updated_at) VALUES (?1, ?2, ?3) \
@@ -186,14 +186,10 @@ async fn replace_rig_filters(
         .await?;
     for (position, filter) in filters.iter().enumerate() {
         sqlx::query(
-            "INSERT INTO rig_filters (id, equipment_id, name, match_values, bands, position) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO rig_filters (equipment_id, filter_id, position) VALUES (?1, ?2, ?3)",
         )
-        .bind(filter.id.to_string())
         .bind(&rig)
-        .bind(&filter.name)
-        .bind(to_json(&filter.match_values)?)
-        .bind(to_json(&filter.bands)?)
+        .bind(filter.id.to_string())
         .bind(
             i64::try_from(position)
                 .map_err(|_| LibraryError::InvalidInput("filter list too long".into()))?,

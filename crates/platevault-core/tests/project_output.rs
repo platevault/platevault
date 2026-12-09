@@ -31,7 +31,8 @@ use uuid::Uuid;
 
 const PROJECT: &str = "NGC 7000 HOO";
 const AT: &str = "2026-10-16T08:00:00Z";
-const OPTICS: &str = r#"{"cameraId":null,"focalLengthMm":"250","reducer":null}"#;
+const OPTICS: &str =
+    r#"{"cameraId":null,"telescopeId":null,"focalLengthMm":"250","reducerId":null}"#;
 const MASTER_DARK: [(&str, &str); 2] = [("IMAGETYP", "'Dark'"), ("STACKCNT", "20")];
 
 /// Fast pacing: a 300 ms stable-size window and a sweep far beyond any test,

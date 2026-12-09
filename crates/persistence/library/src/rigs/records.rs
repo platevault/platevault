@@ -1,0 +1,235 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Telescope, reducer and filter records (spec 072 PLAN-EQ-FR-01, -05, -06;
+//! D-W87, D-W155): listed by name, created at revision 0 and edited at the
+//! revision they were read at, one record per writer transaction, so a failed
+//! save leaves the saved record in effect. A save writes only the record: no
+//! rig, rig version, filter list or session changes. Deleting one is in
+//! `inventory`, refused while a rig or rig version uses it.
+
+use platevault_model::{FilterRecord, LibraryError, Reducer, Telescope};
+use sqlx::sqlite::{SqliteConnection, SqliteRow};
+use sqlx::{Connection, Row};
+use uuid::Uuid;
+
+use crate::{
+    db_revision, from_json, next_revision, now, parse_uuid, revision, to_json, Catalog, Result,
+};
+
+impl Catalog {
+    /// Every telescope record, by name and then id.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn telescopes(&self) -> Result<Vec<Telescope>> {
+        let mut conn = self.reader().await?;
+        let rows = sqlx::query(
+            "SELECT id, name, focal_length_mm, revision FROM telescopes ORDER BY name, id",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        rows.iter().map(telescope_from_row).collect()
+    }
+
+    /// Create a telescope (`revision` 0) or edit it at its read revision.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a blank name or a focal length that is not
+    /// positive; `NotFound` for an edit of an unknown telescope; `Conflict`
+    /// for a stale revision or a new telescope whose id is taken.
+    pub async fn save_telescope(&self, telescope: &Telescope) -> Result<Telescope> {
+        let edit = telescope.normalized()?;
+        let saved = write_txn!(self, |conn| {
+            let current =
+                current_revision(conn, "SELECT revision FROM telescopes WHERE id = ?1", edit.id)
+                    .await?;
+            let next = next(edit.id, current, edit.revision, "telescope")?;
+            sqlx::query(
+                "INSERT INTO telescopes (id, name, focal_length_mm, revision, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
+                 focal_length_mm = excluded.focal_length_mm, revision = excluded.revision, \
+                 updated_at = excluded.updated_at",
+            )
+            .bind(edit.id.to_string())
+            .bind(&edit.name)
+            .bind(edit.focal_length_mm)
+            .bind(db_revision(next)?)
+            .bind(now()?)
+            .execute(&mut *conn)
+            .await?;
+            Telescope { revision: next, ..edit }
+        });
+        Ok(saved)
+    }
+
+    /// Every reducer record, by name and then id.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn reducers(&self) -> Result<Vec<Reducer>> {
+        let mut conn = self.reader().await?;
+        let rows = sqlx::query("SELECT id, name, factor, revision FROM reducers ORDER BY name, id")
+            .fetch_all(&mut *conn)
+            .await?;
+        rows.iter().map(reducer_from_row).collect()
+    }
+
+    /// Create a reducer (`revision` 0) or edit it at its read revision.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a blank name or a factor that is not positive;
+    /// `NotFound` for an edit of an unknown reducer; `Conflict` for a stale
+    /// revision or a new reducer whose id is taken.
+    pub async fn save_reducer(&self, reducer: &Reducer) -> Result<Reducer> {
+        let edit = reducer.normalized()?;
+        let saved = write_txn!(self, |conn| {
+            let current =
+                current_revision(conn, "SELECT revision FROM reducers WHERE id = ?1", edit.id)
+                    .await?;
+            let next = next(edit.id, current, edit.revision, "reducer")?;
+            sqlx::query(
+                "INSERT INTO reducers (id, name, factor, revision, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
+                 factor = excluded.factor, revision = excluded.revision, \
+                 updated_at = excluded.updated_at",
+            )
+            .bind(edit.id.to_string())
+            .bind(&edit.name)
+            .bind(edit.factor)
+            .bind(db_revision(next)?)
+            .bind(now()?)
+            .execute(&mut *conn)
+            .await?;
+            Reducer { revision: next, ..edit }
+        });
+        Ok(saved)
+    }
+
+    /// Every filter record, by name and then id.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn filter_records(&self) -> Result<Vec<FilterRecord>> {
+        let mut conn = self.reader().await?;
+        let rows = sqlx::query(
+            "SELECT id, name, match_values, bands, revision FROM filters ORDER BY name, id",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        rows.iter().map(filter_from_row).collect()
+    }
+
+    /// Create a filter record (`revision` 0) or edit it at its read revision.
+    /// Every rig list that selects it shows the edit; no list's revision
+    /// changes.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a blank name or FILTER value or no band;
+    /// `NotFound` for an edit of an unknown filter; `Conflict` for a stale
+    /// revision or a new filter whose id is taken.
+    pub async fn save_filter_record(&self, filter: &FilterRecord) -> Result<FilterRecord> {
+        let edit = filter.normalized()?;
+        let saved = write_txn!(self, |conn| {
+            let current =
+                current_revision(conn, "SELECT revision FROM filters WHERE id = ?1", edit.id)
+                    .await?;
+            let next = next(edit.id, current, edit.revision, "filter")?;
+            let saved = FilterRecord { revision: next, ..edit };
+            write_filter(conn, &saved).await?;
+            saved
+        });
+        Ok(saved)
+    }
+}
+
+fn next(id: Uuid, current: Option<i64>, read: u64, what: &str) -> Result<u64> {
+    next_revision(id, current, (read > 0).then_some(read), what)
+}
+
+async fn current_revision(
+    conn: &mut SqliteConnection,
+    sql: &'static str,
+    id: Uuid,
+) -> Result<Option<i64>> {
+    Ok(sqlx::query_scalar(sql).bind(id.to_string()).fetch_optional(&mut *conn).await?)
+}
+
+/// Insert or overwrite a filter record at its revision.
+pub(super) async fn write_filter(conn: &mut SqliteConnection, filter: &FilterRecord) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO filters (id, name, match_values, bands, revision, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
+         match_values = excluded.match_values, bands = excluded.bands, \
+         revision = excluded.revision, updated_at = excluded.updated_at",
+    )
+    .bind(filter.id.to_string())
+    .bind(&filter.name)
+    .bind(to_json(&filter.match_values)?)
+    .bind(to_json(&filter.bands)?)
+    .bind(db_revision(filter.revision)?)
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn load_telescope(conn: &mut SqliteConnection, id: Uuid) -> Result<Telescope> {
+    let row =
+        sqlx::query("SELECT id, name, focal_length_mm, revision FROM telescopes WHERE id = ?1")
+            .bind(id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or_else(|| LibraryError::NotFound(format!("telescope {id}")))?;
+    telescope_from_row(&row)
+}
+
+pub(super) async fn load_reducer(conn: &mut SqliteConnection, id: Uuid) -> Result<Reducer> {
+    let row = sqlx::query("SELECT id, name, factor, revision FROM reducers WHERE id = ?1")
+        .bind(id.to_string())
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or_else(|| LibraryError::NotFound(format!("reducer {id}")))?;
+    reducer_from_row(&row)
+}
+
+/// A filter record; `None` for an unknown id.
+pub(super) async fn find_filter(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+) -> Result<Option<FilterRecord>> {
+    let row =
+        sqlx::query("SELECT id, name, match_values, bands, revision FROM filters WHERE id = ?1")
+            .bind(id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
+    row.as_ref().map(filter_from_row).transpose()
+}
+
+fn telescope_from_row(row: &SqliteRow) -> Result<Telescope> {
+    Ok(Telescope {
+        id: parse_uuid(&row.try_get::<String, _>("id")?)?,
+        name: row.try_get("name")?,
+        focal_length_mm: row.try_get("focal_length_mm")?,
+        revision: revision(row.try_get("revision")?)?,
+    })
+}
+
+fn reducer_from_row(row: &SqliteRow) -> Result<Reducer> {
+    Ok(Reducer {
+        id: parse_uuid(&row.try_get::<String, _>("id")?)?,
+        name: row.try_get("name")?,
+        factor: row.try_get("factor")?,
+        revision: revision(row.try_get("revision")?)?,
+    })
+}
+
+fn filter_from_row(row: &SqliteRow) -> Result<FilterRecord> {
+    Ok(FilterRecord {
+        id: parse_uuid(&row.try_get::<String, _>("id")?)?,
+        name: row.try_get("name")?,
+        match_values: from_json(&row.try_get::<String, _>("match_values")?)?,
+        bands: from_json(&row.try_get::<String, _>("bands")?)?,
+        revision: revision(row.try_get("revision")?)?,
+    })
+}

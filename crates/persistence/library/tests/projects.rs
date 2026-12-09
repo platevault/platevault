@@ -747,7 +747,7 @@ async fn panel_groups_take_their_own_goals() {
         rig_id: world.redcat.id,
         name: GroupName::new("RedCat 51 · 2").unwrap(),
         origin: GroupOrigin::User,
-        optics: OpticsSignature::new(None, Some(250.0), None).unwrap(),
+        optics: OpticsSignature::new(None, None, Some(250.0), None).unwrap(),
         framing: None,
     };
     let desired =

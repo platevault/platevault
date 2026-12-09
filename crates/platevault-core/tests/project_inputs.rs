@@ -381,7 +381,7 @@ async fn nothing_joins_by_itself_and_a_regroup_never_rekeys_held_frames() {
 // ── Groups ───────────────────────────────────────────────────────────────────
 
 fn optics(focal_mm: f64) -> OpticsSignature {
-    OpticsSignature::new(None, Some(focal_mm), None).unwrap()
+    OpticsSignature::new(None, None, Some(focal_mm), None).unwrap()
 }
 
 fn evidence(ra_deg: f64, rotator_deg: Option<f64>, sky_angle_deg: Option<f64>) -> FramingEvidence {
@@ -1175,7 +1175,7 @@ async fn a_group_the_view_recorded_keeps_its_rig_and_camera_in_use() {
         rig_id: esprit.id,
         name: GroupName::new("Esprit nights").unwrap(),
         origin: GroupOrigin::User,
-        optics: OpticsSignature::new(Some(camera.id), Some(550.0), None).unwrap(),
+        optics: OpticsSignature::new(Some(camera.id), None, Some(550.0), None).unwrap(),
         framing: None,
     };
     let revision = desired(&world).await.revision;

@@ -1,0 +1,294 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Standalone telescope, reducer and filter records (astro-plan-wre19.16;
+//! spec 072 PLAN-EQ-FR-01, -05, -06; D-W87, D-W155). Each record has an id
+//! and a revision and is listed, created, edited and deleted on its own. A
+//! rig version names its telescope and reducer by id and a rig's filter list
+//! selects filter records, so one filter can serve several rigs. A delete is
+//! refused while a rig or rig version refers to the record, and writes
+//! nothing: no cascade.
+#![cfg(unix)]
+
+#[path = "support/calibration.rs"]
+mod calibration_support;
+mod support;
+
+use std::collections::BTreeMap;
+
+use calibration_support::dump_tables;
+
+use persistence_library::Catalog;
+use platevault_model::{
+    AssociationState, Band, ColorKind, Equipment, FilterRecord, LibraryError, OpticsSignature,
+    Provenance, Reducer, RigFilter, RigVersion, RotatorPresence, Telescope,
+};
+use support::{kind, Fixture};
+use time::macros::date;
+use uuid::Uuid;
+
+async fn open() -> (Fixture, Catalog) {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    (fx, catalog)
+}
+
+async fn rig(catalog: &Catalog, name: &str) -> Equipment {
+    let equipment = Equipment {
+        id: Uuid::new_v4(),
+        name: name.into(),
+        camera: Some("ASI2600MM".into()),
+        telescope: Some(name.into()),
+        focal_length_mm: Some(250.0),
+        pixel_size_um: Some(3.76),
+        sensor_width_px: Some(6248),
+        sensor_height_px: Some(4176),
+        color_kind: Some(ColorKind::Mono),
+        decision_revision: 0,
+        state: AssociationState::Confirmed,
+        provenance: Provenance::User,
+    };
+    catalog.save_equipment(&equipment, None).await.unwrap()
+}
+
+fn telescope(name: &str, focal_length_mm: Option<f64>) -> Telescope {
+    Telescope { id: Uuid::new_v4(), name: name.into(), focal_length_mm, revision: 0 }
+}
+
+fn reducer(name: &str, factor: f64) -> Reducer {
+    Reducer { id: Uuid::new_v4(), name: name.into(), factor, revision: 0 }
+}
+
+fn filter_record(name: &str, values: &[&str], bands: &[Band]) -> FilterRecord {
+    FilterRecord {
+        id: Uuid::new_v4(),
+        name: name.into(),
+        match_values: values.iter().map(|value| (*value).to_owned()).collect(),
+        bands: bands.to_vec(),
+        revision: 0,
+    }
+}
+
+fn as_rig_filter(record: &FilterRecord) -> RigFilter {
+    RigFilter {
+        id: record.id,
+        name: record.name.clone(),
+        match_values: record.match_values.clone(),
+        bands: record.bands.clone(),
+    }
+}
+
+/// Every row of the equipment tables, for "nothing was written" checks.
+async fn dump(fx: &Fixture) -> BTreeMap<String, Vec<String>> {
+    dump_tables(
+        &fx.db,
+        &["telescopes", "reducers", "filters", "rig_filter_lists", "rig_filters", "rig_versions"],
+    )
+    .await
+}
+
+async fn add_version(
+    catalog: &Catalog,
+    rig: &Equipment,
+    telescope_id: Option<Uuid>,
+    reducer_id: Option<Uuid>,
+) -> RigVersion {
+    let version = RigVersion {
+        id: Uuid::new_v4(),
+        rig_id: rig.id,
+        valid_from: date!(2026 - 10 - 01),
+        optics: OpticsSignature::new(None, telescope_id, Some(250.0), reducer_id).unwrap(),
+        rotator: RotatorPresence::Absent,
+    };
+    catalog.add_rig_version(&version).await.unwrap()
+}
+
+#[tokio::test]
+async fn telescopes_are_created_listed_edited_and_deleted() {
+    let (_fx, catalog) = open().await;
+    assert_eq!(catalog.telescopes().await.unwrap(), Vec::<Telescope>::new());
+    let created = catalog.save_telescope(&telescope("  RedCat 51 ", Some(250.0))).await.unwrap();
+    assert_eq!((created.name.as_str(), created.revision), ("RedCat 51", 1), "trimmed, revision 1");
+    let esprit = catalog.save_telescope(&telescope("Esprit 100", None)).await.unwrap();
+    let listed = catalog.telescopes().await.unwrap();
+    assert_eq!(
+        listed.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        ["Esprit 100", "RedCat 51"],
+        "listed by name"
+    );
+
+    let edited = catalog
+        .save_telescope(&Telescope { focal_length_mm: Some(550.0), ..esprit.clone() })
+        .await
+        .unwrap();
+    assert_eq!((edited.focal_length_mm, edited.revision), (Some(550.0), 2));
+    let stale = catalog.save_telescope(&esprit).await.unwrap_err();
+    assert_eq!(kind(&stale), "conflict", "an edit at a stale revision is refused");
+
+    let stale = catalog.delete_telescope(esprit.id, 1).await.unwrap_err();
+    assert_eq!(kind(&stale), "conflict");
+    catalog.delete_telescope(esprit.id, 2).await.unwrap();
+    assert_eq!(catalog.telescopes().await.unwrap(), [created]);
+    let gone = catalog.delete_telescope(esprit.id, 2).await.unwrap_err();
+    assert_eq!(kind(&gone), "not_found");
+}
+
+#[tokio::test]
+async fn invalid_records_are_refused_naming_the_field() {
+    let (_fx, catalog) = open().await;
+    for (bad, field) in [
+        (catalog.save_telescope(&telescope(" ", None)).await, "name"),
+        (catalog.save_telescope(&telescope("RedCat", Some(0.0))).await, "focalLengthMm"),
+    ] {
+        let LibraryError::InvalidField { field: got, .. } = bad.unwrap_err() else {
+            panic!("an invalid telescope names its field");
+        };
+        assert_eq!(got.as_str(), field);
+    }
+    for (bad, field) in [
+        (catalog.save_reducer(&reducer("", 0.8)).await, "name"),
+        (catalog.save_reducer(&reducer("0.8x", -1.0)).await, "factor"),
+        (catalog.save_reducer(&reducer("0.8x", f64::NAN)).await, "factor"),
+    ] {
+        let LibraryError::InvalidField { field: got, .. } = bad.unwrap_err() else {
+            panic!("an invalid reducer names its field");
+        };
+        assert_eq!(got.as_str(), field);
+    }
+    let bad = catalog.save_filter_record(&filter_record("Ha", &["Ha"], &[])).await.unwrap_err();
+    assert_eq!(kind(&bad), "invalid_input", "a filter passes at least one band");
+    assert_eq!(catalog.telescopes().await.unwrap(), Vec::<Telescope>::new());
+    assert_eq!(catalog.reducers().await.unwrap(), Vec::<Reducer>::new());
+    assert_eq!(catalog.filter_records().await.unwrap(), Vec::<FilterRecord>::new());
+}
+
+#[tokio::test]
+async fn reducers_and_filters_have_crud() {
+    let (_fx, catalog) = open().await;
+    let reducer = catalog.save_reducer(&reducer("RedCat 0.8x", 0.8)).await.unwrap();
+    assert_eq!(catalog.reducers().await.unwrap(), std::slice::from_ref(&reducer));
+    let edited = catalog.save_reducer(&Reducer { factor: 0.75, ..reducer.clone() }).await.unwrap();
+    assert_eq!((edited.factor, edited.revision), (0.75, 2));
+    catalog.delete_reducer(reducer.id, 2).await.unwrap();
+    assert_eq!(catalog.reducers().await.unwrap(), Vec::<Reducer>::new());
+
+    let ha = catalog
+        .save_filter_record(&filter_record(" Ha 7nm ", &["Ha", "Halpha", "ha"], &[Band::Ha]))
+        .await
+        .unwrap();
+    assert_eq!(ha.name, "Ha 7nm");
+    assert_eq!(ha.match_values, ["Ha", "Halpha"], "repeated values are dropped");
+    assert_eq!(catalog.filter_records().await.unwrap(), std::slice::from_ref(&ha));
+    catalog.delete_filter_record(ha.id, 1).await.unwrap();
+    assert_eq!(catalog.filter_records().await.unwrap(), Vec::<FilterRecord>::new());
+}
+
+/// A rig version names its telescope and reducer by id; neither can be
+/// deleted while it does, and the refused delete writes nothing.
+#[tokio::test]
+async fn a_telescope_or_reducer_a_rig_version_uses_is_not_deleted() {
+    let (fx, catalog) = open().await;
+    let redcat = rig(&catalog, "RedCat").await;
+    let scope = catalog.save_telescope(&telescope("RedCat 51", Some(250.0))).await.unwrap();
+    let flattener = catalog.save_reducer(&reducer("0.8x", 0.8)).await.unwrap();
+    let version = add_version(&catalog, &redcat, Some(scope.id), Some(flattener.id)).await;
+    assert_eq!(version.optics.telescope_id, Some(scope.id));
+    assert_eq!(version.optics.reducer_id, Some(flattener.id));
+    assert_eq!(catalog.rig_versions(redcat.id).await.unwrap(), [version]);
+
+    let before = dump(&fx).await;
+    let refused = catalog.delete_telescope(scope.id, 1).await.unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "invalid input: telescope RedCat 51 is used by 1 rig version(s)"
+    );
+    let refused = catalog.delete_reducer(flattener.id, 1).await.unwrap_err();
+    assert_eq!(refused.to_string(), "invalid input: reducer 0.8x is used by 1 rig version(s)");
+    assert_eq!(dump(&fx).await, before, "a refused delete writes nothing");
+    assert_eq!(catalog.telescopes().await.unwrap(), [scope]);
+    assert_eq!(catalog.reducers().await.unwrap(), [flattener]);
+}
+
+#[tokio::test]
+async fn a_rig_version_naming_an_unknown_telescope_or_reducer_is_refused() {
+    let (_fx, catalog) = open().await;
+    let redcat = rig(&catalog, "RedCat").await;
+    for optics in [
+        OpticsSignature::new(None, Some(Uuid::new_v4()), None, None).unwrap(),
+        OpticsSignature::new(None, None, None, Some(Uuid::new_v4())).unwrap(),
+    ] {
+        let version = RigVersion {
+            id: Uuid::new_v4(),
+            rig_id: redcat.id,
+            valid_from: date!(2026 - 10 - 01),
+            optics,
+            rotator: RotatorPresence::Absent,
+        };
+        let error = catalog.add_rig_version(&version).await.unwrap_err();
+        assert_eq!(kind(&error), "not_found");
+    }
+    assert_eq!(catalog.rig_versions(redcat.id).await.unwrap(), Vec::<RigVersion>::new());
+}
+
+/// Filters stop being per-rig only: two rigs select one filter record, an
+/// edit of the record shows on both, and it cannot be deleted while a rig
+/// selects it.
+#[tokio::test]
+async fn rigs_share_filter_records_and_a_selected_filter_is_not_deleted() {
+    let (fx, catalog) = open().await;
+    let (redcat, esprit) = (rig(&catalog, "RedCat").await, rig(&catalog, "Esprit").await);
+    let ha = catalog.save_filter_record(&filter_record("Ha", &["Ha"], &[Band::Ha])).await.unwrap();
+    catalog.save_rig_filters(redcat.id, &[as_rig_filter(&ha)], 0).await.unwrap();
+    catalog.save_rig_filters(esprit.id, &[as_rig_filter(&ha)], 0).await.unwrap();
+
+    let ha =
+        catalog.save_filter_record(&FilterRecord { name: "Ha 3nm".into(), ..ha }).await.unwrap();
+    for rig in [redcat.id, esprit.id] {
+        let filters = catalog.rig_filters(rig).await.unwrap();
+        assert_eq!(filters.filters, [as_rig_filter(&ha)], "the edit shows on every rig");
+        assert_eq!(filters.revision, 1, "editing the record changes no rig's list");
+    }
+
+    let before = dump(&fx).await;
+    let refused = catalog.delete_filter_record(ha.id, ha.revision).await.unwrap_err();
+    assert_eq!(refused.to_string(), "invalid input: filter Ha 3nm is used by 2 rig(s)");
+    assert_eq!(dump(&fx).await, before, "a refused delete writes nothing");
+
+    catalog.save_rig_filters(redcat.id, &[], 1).await.unwrap();
+    catalog.delete_equipment(esprit.id, esprit.decision_revision).await.unwrap();
+    assert_eq!(
+        catalog.filter_records().await.unwrap(),
+        std::slice::from_ref(&ha),
+        "the record outlives rigs"
+    );
+    catalog.delete_filter_record(ha.id, ha.revision).await.unwrap();
+}
+
+/// A rig list save creates the records of new filters (the unknown-filter
+/// prompt's "Add `Halpha` to `RedCat`"), selects unchanged ones as saved, and
+/// saves a changed filter as its record's next revision, which every rig
+/// selecting it shows.
+#[tokio::test]
+async fn a_rig_list_save_creates_and_updates_filter_records() {
+    let (_fx, catalog) = open().await;
+    let (redcat, esprit) = (rig(&catalog, "RedCat").await, rig(&catalog, "Esprit").await);
+    let halpha = RigFilter {
+        id: Uuid::new_v4(),
+        name: "Halpha".into(),
+        match_values: vec!["Halpha".into()],
+        bands: vec![Band::Ha],
+    };
+    catalog.save_rig_filters(redcat.id, std::slice::from_ref(&halpha), 0).await.unwrap();
+    let records = catalog.filter_records().await.unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!((records[0].id, records[0].revision), (halpha.id, 1), "a new filter is a record");
+
+    catalog.save_rig_filters(esprit.id, std::slice::from_ref(&halpha), 0).await.unwrap();
+    assert_eq!(catalog.filter_records().await.unwrap(), records, "selecting writes no record");
+
+    let renamed = RigFilter { name: "Ha".into(), ..halpha.clone() };
+    catalog.save_rig_filters(redcat.id, std::slice::from_ref(&renamed), 1).await.unwrap();
+    let records = catalog.filter_records().await.unwrap();
+    assert_eq!((records[0].name.as_str(), records[0].revision), ("Ha", 2));
+    assert_eq!(catalog.rig_filters(esprit.id).await.unwrap().filters, [renamed]);
+}

@@ -101,7 +101,7 @@ impl Inventory {
             id: Uuid::new_v4(),
             rig_id: rig.id,
             valid_from: date!(2026 - 09 - 01),
-            optics: OpticsSignature::new(Some(camera.id), Some(250.0), None).unwrap(),
+            optics: OpticsSignature::new(Some(camera.id), None, Some(250.0), None).unwrap(),
             rotator: RotatorPresence::Absent,
         };
         self.catalog.add_rig_version(&version).await.unwrap()
@@ -281,7 +281,7 @@ async fn deletes_an_unreferenced_camera_and_refuses_a_used_one() {
         rig_id: rig.id,
         name: GroupName::new("ASI183 nights").unwrap(),
         origin: GroupOrigin::User,
-        optics: OpticsSignature::new(Some(grouped.id), Some(250.0), None).unwrap(),
+        optics: OpticsSignature::new(Some(grouped.id), None, Some(250.0), None).unwrap(),
         framing: None,
     };
     inv.catalog.create_project_group(project.id, project.revision, &group, &[]).await.unwrap();

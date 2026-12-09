@@ -241,7 +241,7 @@ async fn world(no_darks: bool) -> World {
             id: Uuid::new_v4(),
             rig_id: rig.id,
             valid_from: date!(2026 - 01 - 01),
-            optics: OpticsSignature::new(Some(camera.id), Some(250.0), None).unwrap(),
+            optics: OpticsSignature::new(Some(camera.id), None, Some(250.0), None).unwrap(),
             rotator: RotatorPresence::Present,
         })
         .await

@@ -377,16 +377,19 @@ async fn confirming_a_rig_records_the_version_of_the_sessions_night() {
     };
     let camera = catalog.save_cameras(&[camera]).await.unwrap().remove(0);
     let rig = saved(&library, &redcat()).await;
+    let flattener = Reducer { id: Uuid::new_v4(), name: "0.8x".into(), factor: 0.8, revision: 0 };
+    let flattener = catalog.save_reducer(&flattener).await.unwrap();
     let version = |valid_from, reducer| RigVersion {
         id: Uuid::new_v4(),
         rig_id: rig.id,
         valid_from,
-        optics: OpticsSignature::new(Some(camera.id), Some(250.0), reducer).unwrap(),
+        optics: OpticsSignature::new(Some(camera.id), None, Some(250.0), reducer).unwrap(),
         rotator: RotatorPresence::Absent,
     };
     let first = catalog.add_rig_version(&version(time::macros::date!(2026 - 10 - 01), None)).await;
-    let second =
-        catalog.add_rig_version(&version(time::macros::date!(2026 - 10 - 08), Some("0.8x"))).await;
+    let second = catalog
+        .add_rig_version(&version(time::macros::date!(2026 - 10 - 08), Some(flattener.id)))
+        .await;
     let (first, second) = (first.unwrap(), second.unwrap());
 
     let sessions = catalog.list_sessions(&SessionQuery::default()).await.unwrap();
