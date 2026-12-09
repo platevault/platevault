@@ -17,13 +17,15 @@
  *
  * The list is saved over the revision the dialog read it at, never a later
  * one the page read meanwhile, so a filter another save added is never
- * dropped unseen. After a conflict the dialog reads the rig again: each
- * filter's untouched fields and its comparison snapshot take the record as
- * read, a filter added elsewhere joins the list, one removed elsewhere leaves
- * it unless the user edited it, and the user's own edits, additions and
- * removals stay. Save then saves them over that read. Any refusal keeps the
- * dialog and the draft (PLAN-EQ-FR-06). The library checks the rest, such as
- * a FILTER value two filters both match, and its refusal shows in the dialog.
+ * dropped unseen. After a conflict the dialog reads the rig again and takes
+ * that read's order: each filter's comparison snapshot takes the record as
+ * read, and so does each field the user left or changed back to the old
+ * snapshot. A filter added elsewhere joins in its saved place, one removed
+ * elsewhere leaves it unless the user changed it, and the user's own edits,
+ * additions and removals stay. Save then saves them over that read. Any
+ * refusal keeps the dialog and the draft (PLAN-EQ-FR-06). The library checks
+ * the rest, such as a FILTER value two filters both match, and its refusal
+ * shows in the dialog.
  */
 import { useQueryClient } from "@tanstack/react-query"
 import { Plus, X } from "lucide-react"
@@ -158,33 +160,46 @@ async function saveFilters(equipmentId: string, draft: FiltersDraft): Promise<Ac
 }
 
 /**
- * The draft over the rig as read again after a conflict: each listed
- * filter's snapshot and untouched fields take the record, a filter added
- * elsewhere joins, one removed elsewhere leaves unless the user edited it,
- * and the list revision is the one read. Undefined when the read fails.
+ * The draft over the rig as read again after a conflict, in the order that
+ * read saved: each listed filter's snapshot takes the record, and so does
+ * every field that no longer differs from the old snapshot (an edit the user
+ * undid is no edit, so it is refreshed and no longer counts as changed). A
+ * filter added elsewhere joins in its saved place, one the user removed stays
+ * out, one removed elsewhere leaves unless the user changed it, and the
+ * user's additions follow. The list revision is the one read. Undefined when
+ * the read fails.
  */
 async function rebased(equipmentId: string, draft: FiltersDraft): Promise<FiltersDraft | undefined> {
   const read = await library.libraryListRigFilters()
   const rig = read.ok ? read.data.find((r) => r.equipment.id === equipmentId) : undefined
   if (rig === undefined) return undefined
   const current = new Map(rig.filters.filters.map((f) => [f.id, f]))
-  const kept = draft.filters.flatMap((f) => {
-    if (f.id === null) return [f]
-    const record = current.get(f.id)
-    if (record === undefined) return f.touched.length > 0 ? [f] : []
-    const mine = (field: FilterField) => f.touched.includes(field)
-    return [
-      {
-        ...f,
-        base: fieldsOf(record),
-        name: mine("name") ? f.name : record.name,
-        matchValues: mine("matchValues") ? f.matchValues : formatValues(record.matchValues),
-        bands: mine("bands") ? f.bands : [...record.bands],
-      },
-    ]
+  const merged = (f: FilterDraft, record: RigFilter | undefined): FilterDraft => {
+    const input = inputOf(f)
+    const touched = f.base === null ? f.touched : f.touched.filter((field) => !sameField(input, f.base as FilterFields, field))
+    if (record === undefined) return { ...f, touched }
+    const mine = (field: FilterField) => touched.includes(field)
+    return {
+      ...f,
+      touched,
+      base: fieldsOf(record),
+      name: mine("name") ? f.name : record.name,
+      matchValues: mine("matchValues") ? f.matchValues : formatValues(record.matchValues),
+      bands: mine("bands") ? f.bands : [...record.bands],
+    }
+  }
+  const byId = new Map(draft.filters.flatMap((f) => (f.id === null ? [] : [[f.id, f] as const])))
+  const listed = rig.filters.filters.flatMap((record) => {
+    const mine = byId.get(record.id)
+    if (mine !== undefined) return [merged(mine, record)]
+    return draft.listed.includes(record.id) ? [] : [filterDraftOf(record)]
   })
-  const added = rig.filters.filters.filter((f) => !draft.listed.includes(f.id) && !draft.filters.some((d) => d.id === f.id)).map(filterDraftOf)
-  return { ...draft, filters: [...kept, ...added], listRevision: rig.filters.revision, listed: rig.filters.filters.map((f) => f.id) }
+  const goneElsewhere = draft.filters
+    .filter((f) => f.id !== null && !current.has(f.id))
+    .map((f) => merged(f, undefined))
+    .filter((f) => f.touched.length > 0)
+  const additions = draft.filters.filter((f) => f.id === null)
+  return { ...draft, filters: [...listed, ...goneElsewhere, ...additions], listRevision: rig.filters.revision, listed: rig.filters.filters.map((f) => f.id) }
 }
 
 export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: boolean; onOpenChange: (open: boolean) => void }) {
