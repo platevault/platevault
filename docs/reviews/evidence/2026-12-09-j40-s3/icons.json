@@ -1,0 +1,913 @@
+{
+ "platevault-dark": {
+  "/": [
+   {
+    "fg": "#ffffff",
+    "bg": "#106dce",
+    "raw": 5.121034725032648,
+    "ratio": 5.12,
+    "need": 3,
+    "n": 1,
+    "ex": "Home"
+   },
+   {
+    "fg": "#a8abaf",
+    "bg": "#333639",
+    "raw": 5.251486409357391,
+    "ratio": 5.25,
+    "need": 3,
+    "n": 1,
+    "ex": "Search or jump to…Ctrl K"
+   },
+   {
+    "fg": "#ff8880",
+    "bg": "#24272a",
+    "raw": 6.495789573623969,
+    "ratio": 6.5,
+    "need": 3,
+    "n": 1,
+    "ex": "1 error"
+   },
+   {
+    "fg": "#a8abaf",
+    "bg": "#24272a",
+    "raw": 6.512800852304361,
+    "ratio": 6.51,
+    "need": 3,
+    "n": 1,
+    "ex": "Locations: 2 of 3 online"
+   },
+   {
+    "fg": "#a8abaf",
+    "bg": "#212326",
+    "raw": 6.833232139810152,
+    "ratio": 6.83,
+    "need": 3,
+    "n": 5,
+    "ex": "Location"
+   },
+   {
+    "fg": "#73b6fa",
+    "bg": "#24272a",
+    "raw": 7.0071425076144935,
+    "ratio": 7.01,
+    "need": 3,
+    "n": 1,
+    "ex": "1 info"
+   },
+   {
+    "fg": "#73b6fa",
+    "bg": "#1f2225",
+    "raw": 7.4597905288255335,
+    "ratio": 7.46,
+    "need": 3,
+    "n": 6,
+    "ex": "Sidebar"
+   },
+   {
+    "fg": "#5ccb89",
+    "bg": "#1a1c1f",
+    "raw": 8.422981688959684,
+    "ratio": 8.42,
+    "need": 3,
+    "n": 2,
+    "ex": "Online"
+   },
+   {
+    "fg": "#f3b94c",
+    "bg": "#24272a",
+    "raw": 8.47591828647546,
+    "ratio": 8.48,
+    "need": 3,
+    "n": 1,
+    "ex": "1 warning"
+   },
+   {
+    "fg": "#f3b94c",
+    "bg": "#1f2124",
+    "raw": 9.07286202087808,
+    "ratio": 9.07,
+    "need": 3,
+    "n": 1,
+    "ex": "Offline"
+   },
+   {
+    "fg": "#f3b94c",
+    "bg": "#1a1c1f",
+    "raw": 9.639606766776053,
+    "ratio": 9.64,
+    "need": 3,
+    "n": 2,
+    "ex": "Offline"
+   },
+   {
+    "fg": "#eaebed",
+    "bg": "#333639",
+    "raw": 10.149219302480601,
+    "ratio": 10.15,
+    "need": 3,
+    "n": 2,
+    "ex": "Import…"
+   },
+   {
+    "fg": "#eaebed",
+    "bg": "#24272a",
+    "raw": 12.586882831047443,
+    "ratio": 12.59,
+    "need": 3,
+    "n": 1,
+    "ex": "Hide sidebar"
+   },
+   {
+    "fg": "#eaebed",
+    "bg": "#1f2124",
+    "raw": 13.473354430666662,
+    "ratio": 13.47,
+    "need": 3,
+    "n": 2,
+    "ex": "Actions for Captures"
+   },
+   {
+    "fg": "#eaebed",
+    "bg": "#1a1c1f",
+    "raw": 14.314980018670752,
+    "ratio": 14.31,
+    "need": 3,
+    "n": 3,
+    "ex": "Actions for Astro-T7"
+   }
+  ],
+  "/sessions": [
+   {
+    "fg": "#ffffff",
+    "bg": "#106dce",
+    "raw": 5.121034725032648,
+    "ratio": 5.12,
+    "need": 3,
+    "n": 1,
+    "ex": "Sessions55 need attention"
+   },
+   {
+    "fg": "#a8abaf",
+    "bg": "#333639",
+    "raw": 5.251486409357391,
+    "ratio": 5.25,
+    "need": 3,
+    "n": 1,
+    "ex": "Search or jump to…Ctrl K"
+   },
+   {
+    "fg": "#ff8880",
+    "bg": "#24272a",
+    "raw": 6.495789573623969,
+    "ratio": 6.5,
+    "need": 3,
+    "n": 1,
+    "ex": "1 error"
+   },
+   {
+    "fg": "#a8abaf",
+    "bg": "#24272a",
+    "raw": 6.512800852304361,
+    "ratio": 6.51,
+    "need": 3,
+    "n": 1,
+    "ex": "Locations: 2 of 3 online"
+   },
+   {
+    "fg": "#a8abaf",
+    "bg": "#212326",
+    "raw": 6.833232139810152,
+    "ratio": 6.83,
+    "need": 3,
+    "n": 6,
+    "ex": "Session"
+   },
+   {
+    "fg": "#73b6fa",
+    "bg": "#24272a",
+    "raw": 7.0071425076144935,
+    "ratio": 7.01,
+    "need": 3,
+    "n": 1,
+    "ex": "1 info"
+   },
+   {
+    "fg": "#ff8880",
+    "bg": "#1a1c1f",
+    "raw": 7.387619254113515,
+    "ratio": 7.39,
+    "need": 3,
+    "n": 1,
+    "ex": "Not found"
+   },
+   {
+    "fg": "#a8abaf",
+    "bg": "#1a1c1f",
+    "raw": 7.406966070769437,
+    "ratio": 7.41,
+    "need": 3,
+    "n": 1,
+    "ex": "Filters"
+   },
+   {
+    "fg": "#73b6fa",
+    "bg": "#1f2225",
+    "raw": 7.4597905288255335,
+    "ratio": 7.46,
+    "need": 3,
+    "n": 6,
+    "ex": "Sidebar"
+   },
+   {
+    "fg": "#5ccb89",
+    "bg": "#1f2124",
+    "raw": 7.927766403470473,
+    "ratio": 7.93,
+    "need": 3,
+    "n": 1,
+    "ex": "Online"
+   },
+   {
+    "fg": "#5ccb89",
+    "bg": "#1a1c1f",
+    "raw": 8.422981688959684,
+    "ratio": 8.42,
+    "need": 3,
+    "n": 2,
+    "ex": "Online"
+   },
+   {
+    "fg": "#f3b94c",
+    "bg": "#24272a",
+    "raw": 8.47591828647546,
+    "ratio": 8.48,
+    "need": 3,
+    "n": 1,
+    "ex": "1 warning"
+   },
+   {
+    "fg": "#f3b94c",
+    "bg": "#1f2124",
+    "raw": 9.07286202087808,
+    "ratio": 9.07,
+    "need": 3,
+    "n": 1,
+    "ex": "Offline"
+   },
+   {
+    "fg": "#eaebed",
+    "bg": "#333639",
+    "raw": 10.149219302480601,
+    "ratio": 10.15,
+    "need": 3,
+    "n": 2,
+    "ex": "Import…"
+   },
+   {
+    "fg": "#eaebed",
+    "bg": "#2a2c2f",
+    "raw": 11.732465790677631,
+    "ratio": 11.73,
+    "need": 3,
+    "n": 4,
+    "ex": "Status"
+   },
+   {
+    "fg": "#eaebed",
+    "bg": "#24272a",
+    "raw": 12.586882831047443,
+    "ratio": 12.59,
+    "need": 3,
+    "n": 1,
+    "ex": "Hide sidebar"
+   },
+   {
+    "fg": "#eaebed",
+    "bg": "#1f2124",
+    "raw": 13.473354430666662,
+    "ratio": 13.47,
+    "need": 3,
+    "n": 2,
+    "ex": "Actions for 13 Sep · OIII · 30"
+   },
+   {
+    "fg": "#eaebed",
+    "bg": "#1a1c1f",
+    "raw": 14.314980018670752,
+    "ratio": 14.31,
+    "need": 3,
+    "n": 3,
+    "ex": "Actions for 12 Sep · Ha · 300 "
+   }
+  ],
+  "/settings/locations": [
+   {
+    "fg": "#ffffff",
+    "bg": "#106dce",
+    "raw": 5.121034725032648,
+    "ratio": 5.12,
+    "need": 3,
+    "n": 1,
+    "ex": "Settings"
+   },
+   {
+    "fg": "#a8abaf",
+    "bg": "#333639",
+    "raw": 5.251486409357391,
+    "ratio": 5.25,
+    "need": 3,
+    "n": 1,
+    "ex": "Search or jump to…Ctrl K"
+   },
+   {
+    "fg": "#a8abaf",
+    "bg": "#25272a",
+    "raw": 6.47858787835115,
+    "ratio": 6.48,
+    "need": 3,
+    "n": 1,
+    "ex": "Captures"
+   },
+   {
+    "fg": "#ff8880",
+    "bg": "#24272a",
+    "raw": 6.495789573623969,
+    "ratio": 6.5,
+    "need": 3,
+    "n": 1,
+    "ex": "1 error"
+   },
+   {
+    "fg": "#a8abaf",
+    "bg": "#24272a",
+    "raw": 6.512800852304361,
+    "ratio": 6.51,
+    "need": 3,
+    "n": 1,
+    "ex": "Locations: 2 of 3 online"
+   },
+   {
+    "fg": "#a8abaf",
+    "bg": "#212326",
+    "raw": 6.833232139810152,
+    "ratio": 6.83,
+    "need": 3,
+    "n": 7,
+    "ex": "Role"
+   },
+   {
+    "fg": "#a8abaf",
+    "bg": "#202225",
+    "raw": 6.91691013933237,
+    "ratio": 6.92,
+    "need": 3,
+    "n": 3,
+    "ex": "Name"
+   },
+   {
+    "fg": "#73b6fa",
+    "bg": "#24272a",
+    "raw": 7.0071425076144935,
+    "ratio": 7.01,
+    "need": 3,
+    "n": 1,
+    "ex": "1 info"
+   },
+   {
+    "fg": "#73b6fa",
+    "bg": "#212326",
+    "raw": 7.349238981949556,
+    "ratio": 7.35,
+    "need": 3,
+    "n": 1,
+    "ex": ""
+   },
+   {
+    "fg": "#73b6fa",
+    "bg": "#1f2225",
+    "raw": 7.4597905288255335,
+    "ratio": 7.46,
+    "need": 3,
+    "n": 6,
+    "ex": "Sidebar"
+   },
+   {
+    "fg": "#5ccb89",
+    "bg": "#202225",
+    "raw": 7.8657046476417785,
+    "ratio": 7.87,
+    "need": 3,
+    "n": 2,
+    "ex": "Online"
+   },
+   {
+    "fg": "#f3b94c",
+    "bg": "#25272a",
+    "raw": 8.431392685564122,
+    "ratio": 8.43,
+    "need": 3,
+    "n": 1,
+    "ex": "Offline"
+   },
+   {
+    "fg": "#f3b94c",
+    "bg": "#24272a",
+    "raw": 8.47591828647546,
+    "ratio": 8.48,
+    "need": 3,
+    "n": 1,
+    "ex": "1 warning"
+   },
+   {
+    "fg": "#f3b94c",
+    "bg": "#202225",
+    "raw": 9.001835994283669,
+    "ratio": 9,
+    "need": 3,
+    "n": 1,
+    "ex": "Low space"
+   },
+   {
+    "fg": "#eaebed",
+    "bg": "#333639",
+    "raw": 10.149219302480601,
+    "ratio": 10.15,
+    "need": 3,
+    "n": 2,
+    "ex": "Import…"
+   },
+   {
+    "fg": "#eaebed",
+    "bg": "#2a2c2f",
+    "raw": 11.732465790677631,
+    "ratio": 11.73,
+    "need": 3,
+    "n": 2,
+    "ex": "Add location…"
+   },
+   {
+    "fg": "#eaebed",
+    "bg": "#24272a",
+    "raw": 12.586882831047443,
+    "ratio": 12.59,
+    "need": 3,
+    "n": 1,
+    "ex": "Hide sidebar"
+   },
+   {
+    "fg": "#eaebed",
+    "bg": "#202225",
+    "raw": 13.36787957301906,
+    "ratio": 13.37,
+    "need": 3,
+    "n": 3,
+    "ex": "Actions for Captures"
+   }
+  ],
+  "curCls": [
+   "aria-[current=true]:bg-accent",
+   "aria-[current=true]:shadow-[inset_2px_0_0_var(--primary)]",
+   "aria-[current=true]:[--row-bg:var(--accent)]"
+  ],
+  "navCls": [
+   "bg-foreground/10",
+   "bg-selected",
+   "bg-selected",
+   "bg-selected"
+  ]
+ },
+ "platevault-light": {
+  "/": [
+   {
+    "fg": "#5b5e61",
+    "bg": "#e8eaec",
+    "raw": 5.409781927743246,
+    "ratio": 5.41,
+    "need": 3,
+    "n": 1,
+    "ex": "Locations: 2 of 3 online"
+   },
+   {
+    "fg": "#ffffff",
+    "bg": "#0267c7",
+    "raw": 5.574158802390734,
+    "ratio": 5.57,
+    "need": 3,
+    "n": 1,
+    "ex": "Home"
+   },
+   {
+    "fg": "#5b5e61",
+    "bg": "#edeff1",
+    "raw": 5.660258929666942,
+    "ratio": 5.66,
+    "need": 3,
+    "n": 5,
+    "ex": "Location"
+   },
+   {
+    "fg": "#834d00",
+    "bg": "#e8eaec",
+    "raw": 5.75281106270636,
+    "ratio": 5.75,
+    "need": 3,
+    "n": 1,
+    "ex": "1 warning"
+   },
+   {
+    "fg": "#0558ab",
+    "bg": "#e8eaec",
+    "raw": 5.822475300478898,
+    "ratio": 5.82,
+    "need": 3,
+    "n": 1,
+    "ex": "1 info"
+   },
+   {
+    "fg": "#0859ac",
+    "bg": "#edeff1",
+    "raw": 6.002554937257839,
+    "ratio": 6,
+    "need": 3,
+    "n": 6,
+    "ex": "Sidebar"
+   },
+   {
+    "fg": "#ad0512",
+    "bg": "#e8eaec",
+    "raw": 6.2022497391032365,
+    "ratio": 6.2,
+    "need": 3,
+    "n": 1,
+    "ex": "1 error"
+   },
+   {
+    "fg": "#5b5e61",
+    "bg": "#fbfcfd",
+    "raw": 6.352096708105509,
+    "ratio": 6.35,
+    "need": 3,
+    "n": 1,
+    "ex": "Search or jump to…Ctrl K"
+   },
+   {
+    "fg": "#834d00",
+    "bg": "#f6f7f8",
+    "raw": 6.472241106846898,
+    "ratio": 6.47,
+    "need": 3,
+    "n": 1,
+    "ex": "Offline"
+   },
+   {
+    "fg": "#834d00",
+    "bg": "#fbfcfd",
+    "raw": 6.754877128478654,
+    "ratio": 6.75,
+    "need": 3,
+    "n": 2,
+    "ex": "Offline"
+   },
+   {
+    "fg": "#016739",
+    "bg": "#fbfcfd",
+    "raw": 6.813721975360158,
+    "ratio": 6.81,
+    "need": 3,
+    "n": 2,
+    "ex": "Online"
+   },
+   {
+    "fg": "#191b1d",
+    "bg": "#e8eaec",
+    "raw": 14.32045195401064,
+    "ratio": 14.32,
+    "need": 3,
+    "n": 1,
+    "ex": "Hide sidebar"
+   },
+   {
+    "fg": "#191b1d",
+    "bg": "#f6f7f8",
+    "raw": 16.111326583663363,
+    "ratio": 16.11,
+    "need": 3,
+    "n": 2,
+    "ex": "Actions for Captures"
+   },
+   {
+    "fg": "#191b1d",
+    "bg": "#fbfcfd",
+    "raw": 16.81489141903381,
+    "ratio": 16.81,
+    "need": 3,
+    "n": 5,
+    "ex": "Import…"
+   }
+  ],
+  "/sessions": [
+   {
+    "fg": "#5b5e61",
+    "bg": "#e8eaec",
+    "raw": 5.409781927743246,
+    "ratio": 5.41,
+    "need": 3,
+    "n": 1,
+    "ex": "Locations: 2 of 3 online"
+   },
+   {
+    "fg": "#ffffff",
+    "bg": "#0267c7",
+    "raw": 5.574158802390734,
+    "ratio": 5.57,
+    "need": 3,
+    "n": 1,
+    "ex": "Sessions55 need attention"
+   },
+   {
+    "fg": "#5b5e61",
+    "bg": "#edeff1",
+    "raw": 5.660258929666942,
+    "ratio": 5.66,
+    "need": 3,
+    "n": 6,
+    "ex": "Session"
+   },
+   {
+    "fg": "#834d00",
+    "bg": "#e8eaec",
+    "raw": 5.75281106270636,
+    "ratio": 5.75,
+    "need": 3,
+    "n": 1,
+    "ex": "1 warning"
+   },
+   {
+    "fg": "#0558ab",
+    "bg": "#e8eaec",
+    "raw": 5.822475300478898,
+    "ratio": 5.82,
+    "need": 3,
+    "n": 1,
+    "ex": "1 info"
+   },
+   {
+    "fg": "#0859ac",
+    "bg": "#edeff1",
+    "raw": 6.002554937257839,
+    "ratio": 6,
+    "need": 3,
+    "n": 6,
+    "ex": "Sidebar"
+   },
+   {
+    "fg": "#ad0512",
+    "bg": "#e8eaec",
+    "raw": 6.2022497391032365,
+    "ratio": 6.2,
+    "need": 3,
+    "n": 1,
+    "ex": "1 error"
+   },
+   {
+    "fg": "#5b5e61",
+    "bg": "#fbfcfd",
+    "raw": 6.352096708105509,
+    "ratio": 6.35,
+    "need": 3,
+    "n": 2,
+    "ex": "Search or jump to…Ctrl K"
+   },
+   {
+    "fg": "#834d00",
+    "bg": "#f6f7f8",
+    "raw": 6.472241106846898,
+    "ratio": 6.47,
+    "need": 3,
+    "n": 1,
+    "ex": "Offline"
+   },
+   {
+    "fg": "#016739",
+    "bg": "#f6f7f8",
+    "raw": 6.5286237811233665,
+    "ratio": 6.53,
+    "need": 3,
+    "n": 1,
+    "ex": "Online"
+   },
+   {
+    "fg": "#016739",
+    "bg": "#fbfcfd",
+    "raw": 6.813721975360158,
+    "ratio": 6.81,
+    "need": 3,
+    "n": 2,
+    "ex": "Online"
+   },
+   {
+    "fg": "#ad0512",
+    "bg": "#fbfcfd",
+    "raw": 7.2826022706318145,
+    "ratio": 7.28,
+    "need": 3,
+    "n": 1,
+    "ex": "Not found"
+   },
+   {
+    "fg": "#191b1d",
+    "bg": "#e8eaec",
+    "raw": 14.32045195401064,
+    "ratio": 14.32,
+    "need": 3,
+    "n": 1,
+    "ex": "Hide sidebar"
+   },
+   {
+    "fg": "#191b1d",
+    "bg": "#f6f7f8",
+    "raw": 16.111326583663363,
+    "ratio": 16.11,
+    "need": 3,
+    "n": 2,
+    "ex": "Actions for 13 Sep · OIII · 30"
+   },
+   {
+    "fg": "#191b1d",
+    "bg": "#fbfcfd",
+    "raw": 16.81489141903381,
+    "ratio": 16.81,
+    "need": 3,
+    "n": 9,
+    "ex": "Import…"
+   }
+  ],
+  "/settings/locations": [
+   {
+    "fg": "#5b5e61",
+    "bg": "#e8eaec",
+    "raw": 5.409781927743246,
+    "ratio": 5.41,
+    "need": 3,
+    "n": 1,
+    "ex": "Locations: 2 of 3 online"
+   },
+   {
+    "fg": "#ffffff",
+    "bg": "#0267c7",
+    "raw": 5.574158802390734,
+    "ratio": 5.57,
+    "need": 3,
+    "n": 1,
+    "ex": "Settings"
+   },
+   {
+    "fg": "#5b5e61",
+    "bg": "#edeff1",
+    "raw": 5.660258929666942,
+    "ratio": 5.66,
+    "need": 3,
+    "n": 7,
+    "ex": "Role"
+   },
+   {
+    "fg": "#834d00",
+    "bg": "#e8eaec",
+    "raw": 5.75281106270636,
+    "ratio": 5.75,
+    "need": 3,
+    "n": 1,
+    "ex": "1 warning"
+   },
+   {
+    "fg": "#5b5e61",
+    "bg": "#f0f2f4",
+    "raw": 5.823370480994542,
+    "ratio": 5.82,
+    "need": 3,
+    "n": 1,
+    "ex": "Captures"
+   },
+   {
+    "fg": "#0558ab",
+    "bg": "#e8eaec",
+    "raw": 5.822475300478898,
+    "ratio": 5.82,
+    "need": 3,
+    "n": 1,
+    "ex": "1 info"
+   },
+   {
+    "fg": "#0859ac",
+    "bg": "#edeff1",
+    "raw": 6.002554937257839,
+    "ratio": 6,
+    "need": 3,
+    "n": 6,
+    "ex": "Sidebar"
+   },
+   {
+    "fg": "#5b5e61",
+    "bg": "#f5f7f9",
+    "raw": 6.075676440041151,
+    "ratio": 6.08,
+    "need": 3,
+    "n": 3,
+    "ex": "Name"
+   },
+   {
+    "fg": "#834d00",
+    "bg": "#f0f2f4",
+    "raw": 6.192624873379744,
+    "ratio": 6.19,
+    "need": 3,
+    "n": 1,
+    "ex": "Offline"
+   },
+   {
+    "fg": "#ad0512",
+    "bg": "#e8eaec",
+    "raw": 6.2022497391032365,
+    "ratio": 6.2,
+    "need": 3,
+    "n": 1,
+    "ex": "1 error"
+   },
+   {
+    "fg": "#5b5e61",
+    "bg": "#fbfcfd",
+    "raw": 6.352096708105509,
+    "ratio": 6.35,
+    "need": 3,
+    "n": 1,
+    "ex": "Search or jump to…Ctrl K"
+   },
+   {
+    "fg": "#0558ab",
+    "bg": "#f3f4f5",
+    "raw": 6.382557288504116,
+    "ratio": 6.38,
+    "need": 3,
+    "n": 1,
+    "ex": ""
+   },
+   {
+    "fg": "#834d00",
+    "bg": "#f5f7f9",
+    "raw": 6.4609293137022705,
+    "ratio": 6.46,
+    "need": 3,
+    "n": 1,
+    "ex": "Low space"
+   },
+   {
+    "fg": "#016739",
+    "bg": "#f5f7f9",
+    "raw": 6.517213445736906,
+    "ratio": 6.52,
+    "need": 3,
+    "n": 2,
+    "ex": "Online"
+   },
+   {
+    "fg": "#191b1d",
+    "bg": "#e8eaec",
+    "raw": 14.32045195401064,
+    "ratio": 14.32,
+    "need": 3,
+    "n": 1,
+    "ex": "Hide sidebar"
+   },
+   {
+    "fg": "#191b1d",
+    "bg": "#f5f7f9",
+    "raw": 16.083168177542316,
+    "ratio": 16.08,
+    "need": 3,
+    "n": 3,
+    "ex": "Actions for Captures"
+   },
+   {
+    "fg": "#191b1d",
+    "bg": "#fbfcfd",
+    "raw": 16.81489141903381,
+    "ratio": 16.81,
+    "need": 3,
+    "n": 4,
+    "ex": "Import…"
+   }
+  ],
+  "curCls": [
+   "aria-[current=true]:bg-accent",
+   "aria-[current=true]:shadow-[inset_2px_0_0_var(--primary)]",
+   "aria-[current=true]:[--row-bg:var(--accent)]"
+  ],
+  "navCls": [
+   "bg-foreground/10",
+   "bg-selected",
+   "bg-selected",
+   "bg-selected"
+  ]
+ }
+}

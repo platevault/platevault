@@ -1,0 +1,70 @@
+{
+ "platevault-dark": {
+  "lineTabBar": {
+   "fg": "#eaebed",
+   "bg": "#1a1c1f",
+   "raw": 14.314980018670752,
+   "ratio": 14.31,
+   "need": 3
+  },
+  "radioOptionBorder": {
+   "fg": "#60aaf3",
+   "bg": "#1a1c1f",
+   "raw": 6.945352519743846,
+   "ratio": 6.95,
+   "vsInner": 6.04,
+   "need": 3,
+   "how": "border 1px"
+  },
+  "selectedRowCheckbox": {
+   "fg": "#106dce",
+   "bg": "#192a3b",
+   "raw": 2.870979433493262,
+   "ratio": 2.87,
+   "need": 3
+  },
+  "checkboxBorder": {
+   "fg": "#84868a",
+   "bg": "#212326",
+   "raw": 4.319467308103004,
+   "ratio": 4.32,
+   "vsInner": 2.83,
+   "need": 3,
+   "how": "border 1px"
+  }
+ },
+ "platevault-light": {
+  "lineTabBar": {
+   "fg": "#191b1d",
+   "bg": "#fbfcfd",
+   "raw": 16.81489141903381,
+   "ratio": 16.81,
+   "need": 3
+  },
+  "radioOptionBorder": {
+   "fg": "#1570d1",
+   "bg": "#fbfcfd",
+   "raw": 4.787636806886907,
+   "ratio": 4.79,
+   "vsInner": 4.39,
+   "need": 3,
+   "how": "border 1px"
+  },
+  "selectedRowCheckbox": {
+   "fg": "#0267c7",
+   "bg": "#d3e5f4",
+   "raw": 4.306626052482907,
+   "ratio": 4.31,
+   "need": 3
+  },
+  "checkboxBorder": {
+   "fg": "#7f8083",
+   "bg": "#edeff1",
+   "raw": 3.4257846658078623,
+   "ratio": 3.43,
+   "vsInner": 3.43,
+   "need": 3,
+   "how": "border 1px"
+  }
+ }
+}

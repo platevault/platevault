@@ -1,0 +1,474 @@
+{
+ "platevault-dark": [
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "18 SepHa300 s121h 00mNGC 7000C",
+   "fill": {
+    "fg": "#36393d",
+    "bg": "#1a1c1f",
+    "raw": 1.4713570730583114,
+    "ratio": 1.47,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#36393d",
+    "raw": 9.729099945070528,
+    "ratio": 9.73,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#106dce",
+    "bg": "#36393d",
+    "raw": 2.2662381885811116,
+    "ratio": 2.27,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.54 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "BUTTON",
+   "slot": null,
+   "txt": "Light_0002.fitsUsable",
+   "fill": {
+    "fg": "#36393d",
+    "bg": "#1a1c1f",
+    "raw": 1.4713570730583114,
+    "ratio": 1.47,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#36393d",
+    "raw": 9.729099945070528,
+    "ratio": 9.73,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": null,
+   "shadow": "255) 0px 0px 0px 2px inset, rgba(0, 0, 0, 0) 0px 0px 0px 0px"
+  },
+  {
+   "tag": "BUTTON",
+   "slot": null,
+   "txt": "Light_0002.fitsUsable",
+   "fill": {
+    "fg": "#36393d",
+    "bg": "#1a1c1f",
+    "raw": 1.4713570730583114,
+    "ratio": 1.47,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#36393d",
+    "raw": 9.729099945070528,
+    "ratio": 9.73,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": null,
+   "shadow": "255) 0px 0px 0px 2px inset, rgba(0, 0, 0, 0) 0px 0px 0px 0px"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#36393d",
+    "bg": "#1a1c1f",
+    "raw": 1.4713570730583114,
+    "ratio": 1.47,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#36393d",
+    "raw": 9.729099945070528,
+    "ratio": 9.73,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#106dce",
+    "bg": "#36393d",
+    "raw": 2.2662381885811116,
+    "ratio": 2.27,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.54 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#36393d",
+    "bg": "#1a1c1f",
+    "raw": 1.4713570730583114,
+    "ratio": 1.47,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#36393d",
+    "raw": 9.729099945070528,
+    "ratio": 9.73,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#106dce",
+    "bg": "#36393d",
+    "raw": 2.2662381885811116,
+    "ratio": 2.27,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.54 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#36393d",
+    "bg": "#1a1c1f",
+    "raw": 1.4713570730583114,
+    "ratio": 1.47,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#36393d",
+    "raw": 9.729099945070528,
+    "ratio": 9.73,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#106dce",
+    "bg": "#36393d",
+    "raw": 2.2662381885811116,
+    "ratio": 2.27,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.54 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#36393d",
+    "bg": "#1a1c1f",
+    "raw": 1.4713570730583114,
+    "ratio": 1.47,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#36393d",
+    "raw": 9.729099945070528,
+    "ratio": 9.73,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#106dce",
+    "bg": "#36393d",
+    "raw": 2.2662381885811116,
+    "ratio": 2.27,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.54 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#36393d",
+    "bg": "#1a1c1f",
+    "raw": 1.4713570730583114,
+    "ratio": 1.47,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#36393d",
+    "raw": 9.729099945070528,
+    "ratio": 9.73,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#106dce",
+    "bg": "#36393d",
+    "raw": 2.2662381885811116,
+    "ratio": 2.27,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.54 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "BUTTON",
+   "slot": "button",
+   "txt": "Sessions",
+   "fill": {
+    "fg": "#1a1c1f",
+    "bg": "#1a1c1f",
+    "raw": 1,
+    "ratio": 1,
+    "need": 3
+   },
+   "text": {
+    "fg": "#eaebed",
+    "bg": "#1a1c1f",
+    "raw": 14.314980018670752,
+    "ratio": 14.31,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": null,
+   "shadow": "none"
+  }
+ ],
+ "platevault-light": [
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "18 SepHa300 s121h 00mNGC 7000C",
+   "fill": {
+    "fg": "#e0e3e7",
+    "bg": "#fbfcfd",
+    "raw": 1.2534106330694623,
+    "ratio": 1.25,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#e0e3e7",
+    "raw": 13.415309376988468,
+    "ratio": 13.42,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#0267c7",
+    "bg": "#e0e3e7",
+    "raw": 4.3295279930409665,
+    "ratio": 4.33,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.52 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "BUTTON",
+   "slot": null,
+   "txt": "Light_0002.fitsUsable",
+   "fill": {
+    "fg": "#e0e3e7",
+    "bg": "#fbfcfd",
+    "raw": 1.2534106330694623,
+    "ratio": 1.25,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#e0e3e7",
+    "raw": 13.415309376988468,
+    "ratio": 13.42,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": null,
+   "shadow": "255) 0px 0px 0px 2px inset, rgba(0, 0, 0, 0) 0px 0px 0px 0px"
+  },
+  {
+   "tag": "BUTTON",
+   "slot": null,
+   "txt": "Light_0002.fitsUsable",
+   "fill": {
+    "fg": "#e0e3e7",
+    "bg": "#fbfcfd",
+    "raw": 1.2534106330694623,
+    "ratio": 1.25,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#e0e3e7",
+    "raw": 13.415309376988468,
+    "ratio": 13.42,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": null,
+   "shadow": "255) 0px 0px 0px 2px inset, rgba(0, 0, 0, 0) 0px 0px 0px 0px"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#e0e3e7",
+    "bg": "#fbfcfd",
+    "raw": 1.2534106330694623,
+    "ratio": 1.25,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#e0e3e7",
+    "raw": 13.415309376988468,
+    "ratio": 13.42,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#0267c7",
+    "bg": "#e0e3e7",
+    "raw": 4.3295279930409665,
+    "ratio": 4.33,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.52 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#e0e3e7",
+    "bg": "#fbfcfd",
+    "raw": 1.2534106330694623,
+    "ratio": 1.25,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#e0e3e7",
+    "raw": 13.415309376988468,
+    "ratio": 13.42,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#0267c7",
+    "bg": "#e0e3e7",
+    "raw": 4.3295279930409665,
+    "ratio": 4.33,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.52 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#e0e3e7",
+    "bg": "#fbfcfd",
+    "raw": 1.2534106330694623,
+    "ratio": 1.25,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#e0e3e7",
+    "raw": 13.415309376988468,
+    "ratio": 13.42,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#0267c7",
+    "bg": "#e0e3e7",
+    "raw": 4.3295279930409665,
+    "ratio": 4.33,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.52 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#e0e3e7",
+    "bg": "#fbfcfd",
+    "raw": 1.2534106330694623,
+    "ratio": 1.25,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#e0e3e7",
+    "raw": 13.415309376988468,
+    "ratio": 13.42,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#0267c7",
+    "bg": "#e0e3e7",
+    "raw": 4.3295279930409665,
+    "ratio": 4.33,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.52 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "TR",
+   "slot": "table-row",
+   "txt": "Light_0001.fits1",
+   "fill": {
+    "fg": "#e0e3e7",
+    "bg": "#fbfcfd",
+    "raw": 1.2534106330694623,
+    "ratio": 1.25,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#e0e3e7",
+    "raw": 13.415309376988468,
+    "ratio": 13.42,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": {
+    "fg": "#0267c7",
+    "bg": "#e0e3e7",
+    "raw": 4.3295279930409665,
+    "ratio": 4.33,
+    "need": 3
+   },
+   "shadow": " 0px 0px 0px 0px, oklch(0.52 0.17 255) 2px 0px 0px 0px inset"
+  },
+  {
+   "tag": "BUTTON",
+   "slot": "button",
+   "txt": "Sessions",
+   "fill": {
+    "fg": "#fbfcfd",
+    "bg": "#fbfcfd",
+    "raw": 1,
+    "ratio": 1,
+    "need": 3
+   },
+   "text": {
+    "fg": "#191b1d",
+    "bg": "#fbfcfd",
+    "raw": 16.81489141903381,
+    "ratio": 16.81,
+    "need": 4.5,
+    "size": "13px"
+   },
+   "bar": null,
+   "shadow": "none"
+  }
+ ]
+}
