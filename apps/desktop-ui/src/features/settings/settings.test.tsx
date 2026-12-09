@@ -31,10 +31,10 @@ function serve(...args: Parameters<typeof settingsHost>) {
   return host
 }
 
-function renderAt(url: string) {
+function renderAt(url: string, client = createQueryClient()) {
   const history = createMemoryHistory({ initialEntries: [url] })
-  render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
-  return { history, user: userEvent.setup() }
+  render(<AppRoot router={createAppRouter(history)} client={client} />)
+  return { history, user: userEvent.setup(), client }
 }
 
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
@@ -713,12 +713,57 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
         return broken.handler(command, args)
       })
       const { user } = renderAt("/settings/applications")
-      const failed = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
-      const again = await within(failed).findByRole("button", { name: m.apps_check_again() })
+      // The row is replaced by the failure view, so look it up again rather than hold the old node.
+      const again = await screen.findByRole("button", { name: m.apps_check_again() })
       failing = false
       await user.click(again)
       const healed = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
       expect(await within(healed).findByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "runs the writing symlink check once, on click, and not again when a saved profile refreshes the library reads (J18 S7a)",
+    async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), location("loc-2", "Results", "results")] }))
+      const { user, client } = renderAt("/settings/applications")
+      const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      await user.click(await within(row).findByRole("button", { name: m.settings_developer_mode_check() }))
+      expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
+      const reads = host.sent("library_list_locations").length
+      // What a saved profile does: every library read is refreshed.
+      await act(() => client.invalidateQueries())
+      await waitFor(() => expect(host.sent("library_list_locations").length).toBeGreaterThan(reads))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(host.sent("library_check_symlinks")).toHaveLength(1)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows a failed locations refresh with Check again over the cached Developer Mode row, then recovers (J18 S7a)",
+    async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
+      let failing = false
+      mockIPC((command, args) => {
+        if (failing && command === "library_list_locations") host.fail(command, "persistence_failure")
+        return host.handler(command, args)
+      })
+      const { user, client } = renderAt("/settings/applications")
+      const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(row).findByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
+      failing = true
+      await act(() => client.invalidateQueries())
+      // The row is replaced by the failure view, so look it up again rather than hold the old node.
+      const again = await screen.findByRole("button", { name: m.apps_check_again() })
+      failing = false
+      await user.click(again)
+      const healed = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(healed).findByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
+      expect(within(healed).queryByRole("button", { name: m.apps_check_again() })).toBeNull()
     },
     TEST_MS,
   )

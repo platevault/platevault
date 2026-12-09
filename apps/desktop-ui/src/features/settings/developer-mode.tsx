@@ -12,10 +12,8 @@
  * and the row names the folder the check writes to.
  * shortcut: probe on request only; switch to a read-only status read once the host has one.
  */
-import { useQuery } from "@tanstack/react-query"
-import { useState } from "react"
-import { type LocationState, library, type NativePathWire } from "@/api/ipc"
-import { libraryQuery } from "@/api/query"
+import { useMutation, useQuery } from "@tanstack/react-query"
+import { data, type LocationState, library, type NativePathWire } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { onWindows } from "@/app/shortcuts"
 import { ActionBar } from "@/components/app/actions"
@@ -32,11 +30,15 @@ export function DeveloperModeCheck({ rows }: { rows: { state: LocationState }[] 
   const target = rows.find((r) => r.state.location.role === "results") ?? rows.find((r) => r.state.location.role === "captures")
   const path = target?.state.location.path ?? null
   const name = target?.state.location.name ?? ""
-  const [asked, setAsked] = useState(false)
-  const checked = useQuery({ ...libraryQuery("libraryCheckSymlinks", path as NativePathWire), enabled: asked && path !== null })
+  // A mutation, not a query: the probe writes, so a library refetch (a saved profile invalidates every library query) must never run it.
+  const checked = useMutation({ mutationFn: (folder: NativePathWire) => data(library.libraryCheckSymlinks(folder)) })
+  const asked = !checked.isIdle
+  const probe = () => {
+    if (path !== null) checked.mutate(path)
+  }
   const check: Action = asked
-    ? { id: "check-symlinks", label: m.apps_check_again(), run: () => void checked.refetch() }
-    : { id: "check-symlinks", label: m.settings_developer_mode_check(), run: () => setAsked(true) }
+    ? { id: "check-symlinks", label: m.apps_check_again(), run: probe }
+    : { id: "check-symlinks", label: m.settings_developer_mode_check(), run: probe }
   const openSettings: Action = {
     id: "open-windows-settings",
     label: m.settings_open_windows_settings(),
@@ -75,7 +77,7 @@ export function DeveloperModeSection() {
   const windows = onWindows()
   const locations = useQuery({ ...locationsQuery(), enabled: windows })
   if (!windows) return null
-  if (locations.data) return <DeveloperModeCheck rows={locations.data.filter((state) => state.location.lifecycle === "active").map((state) => ({ state }))} />
+  if (locations.data && !locations.isError) return <DeveloperModeCheck rows={locations.data.filter((state) => state.location.lifecycle === "active").map((state) => ({ state }))} />
   const again: Action = { id: "check-locations", label: m.apps_check_again(), run: () => void locations.refetch() }
   return (
     <Section
