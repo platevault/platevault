@@ -895,10 +895,11 @@ export function DataTable<T>({
   const sortHeader = (column: Column<T>, active: boolean, direction: "asc" | "desc") => {
     const Arrow = active && direction === "desc" ? ArrowDown : ArrowUp
     return (
-      <button
+      <Button
         type="button"
-        data-slot="data-table-sort"
-        className={cn("group/sort inline-flex h-6 items-center gap-1 rounded-sm hover:text-foreground", column.align === "right" && "flex-row-reverse", active && "text-foreground")}
+        variant="ghost"
+        size="xs"
+        className={cn("group/sort -mx-2 h-6 font-[inherit] text-[length:inherit] hover:text-foreground", column.align === "right" && "flex-row-reverse", active && "text-foreground")}
         onClick={() => {
           const next: TableSort = sort?.columnId === column.id ? { columnId: column.id, direction: sort.direction === "asc" ? "desc" : "asc" } : { columnId: column.id, direction: "asc" }
           if (controlledSort === undefined) setOwnSort(next)
@@ -908,7 +909,7 @@ export function DataTable<T>({
         {column.header}
         {/* Only the active column shows its arrow; the others keep its room, and hint it on hover and focus. */}
         <Arrow aria-hidden="true" className={cn("size-3", !active && "opacity-0 group-hover/sort:opacity-50 group-focus-visible/sort:opacity-50")} />
-      </button>
+      </Button>
     )
   }
 
