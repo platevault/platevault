@@ -27,7 +27,7 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default:
-          "bg-primary text-primary-foreground shadow-[inset_0_1px_0_oklch(1_0_0/0.18),0_1px_1px_oklch(0_0_0/0.18)] hover:bg-[color-mix(in_oklch,var(--primary),white_8%)]",
+          "bg-primary text-primary-foreground shadow-[inset_0_1px_0_oklch(1_0_0/0.18),0_1px_1px_oklch(0_0_0/0.18)] hover:bg-(--primary-hover)",
         outline:
           "border-input/45 bg-background shadow-[0_1px_1px_oklch(0_0_0/0.06)] hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-white/10 dark:bg-white/[0.07] dark:shadow-[inset_0_1px_0_oklch(1_0_0/0.06)] dark:hover:bg-white/[0.12]",
         ghost:
