@@ -835,8 +835,8 @@ export function DataTable<T>({
           position === "last" ? "left-10" : "left-0",
           position !== "first" && "shadow-[inset_-1px_0_0_var(--border)]",
           position !== "first" && EDGE_CUE_START,
-          !head && position !== "last" && "group-aria-[current=true]/row:shadow-[inset_2px_0_0_var(--primary)]",
-          !head && position === "only" && "group-aria-[current=true]/row:shadow-[inset_2px_0_0_var(--primary),inset_-1px_0_0_var(--border)]",
+          !head && position !== "last" && "group-aria-[current=true]/row:shadow-[inset_2px_0_0_var(--ring)]",
+          !head && position === "only" && "group-aria-[current=true]/row:shadow-[inset_2px_0_0_var(--ring),inset_-1px_0_0_var(--border)]",
         )
       : undefined
   const pinnedEnd = (head = false) =>

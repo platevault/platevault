@@ -21,9 +21,11 @@ use persistence_library::{SessionFilter, SessionQuery, SessionSummary};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::goal_grades::HomePlanningUnavailable;
 use crate::library::Library;
 use crate::project_progress::progress_method;
 use crate::tonight::{Tonight, TonightQuery};
+use crate::ObservingSite;
 use crate::{
     AdmissionBlocker, ApplyJournal, ApplyOutcome, GoalProgress, GoalShortfall, HomeAction,
     HomeProject, ImportState, LibraryError, NextAction, PreviousItemReview, Project, ProjectQuery,
@@ -110,6 +112,37 @@ fn count(items: usize) -> u64 {
 }
 
 impl Library {
+    /// Tonight when Home's recorded criteria are corrupt: nothing computed and
+    /// `NoCriteria` as the reason, so Home offers the criteria dialog, whose
+    /// save replaces the row. The other sections still render.
+    /// shortcut: reuses `NoCriteria` instead of a distinct wire reason, to
+    /// leave the shared bindings alone; add one when the UI must tell them apart.
+    async fn criteria_unreadable_tonight(&self) -> Result<Tonight, LibraryError> {
+        let catalog = self.catalog();
+        let site = match catalog.list_sites().await?.default_site_id {
+            Some(id) => Some(catalog.site(id).await?),
+            None => None,
+        };
+        let reason = if site.is_some() {
+            HomePlanningUnavailable::NoCriteria
+        } else {
+            HomePlanningUnavailable::NoSite
+        };
+        Ok(Tonight {
+            site: site.as_ref().map(ObservingSite::basis),
+            time_zone: site.as_ref().map(|site| site.time_zone.clone()),
+            night: None,
+            criteria: None,
+            goals: Vec::new(),
+            next_good_night: None,
+            windows: Vec::new(),
+            moon: None,
+            darkness: None,
+            method: crate::planning::METHOD.into(),
+            unavailable_reason: Some(reason),
+        })
+    }
+
     /// Home: the top line, then Actions, the open Projects, New sessions,
     /// Tonight for `tonight` under Home's stored criteria, Target status and
     /// Running work. Read-only.
@@ -138,7 +171,11 @@ impl Library {
         }
         let goals: Vec<(&Project, &[GoalProgress])> =
             open.iter().map(|(_, reads)| (&reads.project, reads.goals.as_slice())).collect();
-        let tonight = self.tonight_of(tonight, &goals).await?;
+        let tonight = if catalog.home_criteria_corrupt().await? {
+            self.criteria_unreadable_tonight().await?
+        } else {
+            self.tonight_of(tonight, &goals).await?
+        };
         let mut projects = Vec::new();
         let mut unreviewed = Vec::new();
         let mut ready_to_add = Vec::new();
