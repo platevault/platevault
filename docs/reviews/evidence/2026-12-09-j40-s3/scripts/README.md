@@ -8,7 +8,7 @@ Re-run from a repository checkout:
 
 `run.sh` writes the JSON, the screenshots and `table.md` to `CONTRAST_OUT`. Without `CONTRAST_OUT` it overwrites the evidence folder. `CONTRAST_BASE` overrides the server address.
 
-`lib.mjs` loads Chromium from the `@playwright/test` dependency of `apps/desktop-ui`. It reads `mock.js` and `measure.js` from its own folder. `report.py` exits 1 when a row fails without a bead or a passing second cue.
+`lib.mjs` loads Chromium from the `@playwright/test` dependency of `apps/desktop-ui`. It reads `mock.js` and `measure.js` from its own folder. `report.py` exits 1 when a row fails without a bead or a passing second cue. It also exits 1 when a probe value is null, missing or empty. After you change `report.py`, run `python3 test_report.py`. It needs no browser.
 
 | Script | Writes |
 |---|---|
@@ -20,3 +20,4 @@ Re-run from a repository checkout:
 | `p12.mjs` | `cues.json`: second cues (line tab bar, theme option border, selected-row checkbox, checkbox border) |
 | `other.mjs` | `o-*.png`: palette, go-to keys, Issues menu, calibration chips |
 | `report.py` | `table.md`, `sweep.md`, `table.json` |
+| `test_report.py` | nothing: nulls each nullable probe value on a copy and checks that report.py records a failed row, never a traceback |
