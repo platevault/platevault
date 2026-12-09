@@ -71,6 +71,8 @@ mod preferences;
 pub use preferences::*;
 mod home;
 pub use home::*;
+mod setup;
+pub use setup::*;
 
 // The F4 Project model (D-W93 to D-W116): canonical types and invariants the
 // persistence schema and every F4 unit share.

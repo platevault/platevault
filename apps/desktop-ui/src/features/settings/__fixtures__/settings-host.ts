@@ -5,7 +5,7 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationState, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilterInput, ScanOperation, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationState, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilterInput, ScanOperation, SetupState, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 
 export const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "below_horizon" }, minDurationMinutes: 60 }
 
@@ -103,6 +103,8 @@ export interface Catalog {
   /** What the next `library_review_remap` blocks; the reviews it made, by id. */
   remapBlocked: RemapBlock[]
   reviews: RemapReview_Serialize[]
+  /** Where the library stands with first-run setup; `library_leave_setup` moves it forward only. */
+  setup: SetupState
 }
 
 export function catalog(over: Partial<Catalog> = {}): Catalog {
@@ -122,6 +124,7 @@ export function catalog(over: Partial<Catalog> = {}): Catalog {
     picked: null,
     remapBlocked: [],
     reviews: [],
+    setup: "finished",
     ...over,
   }
 }
@@ -265,6 +268,11 @@ export function settingsHost(state: Catalog = catalog()) {
         return { settings: { defaultSiteId: state.defaultSiteId, revision: state.settingsRevision }, needsReconfirmation: [] }
       case "naming_get":
         return state.naming
+      case "library_setup_state":
+        return state.setup
+      case "library_leave_setup":
+        state.setup = a.exit === "finish" || state.setup === "finished" ? "finished" : "deferred"
+        return state.setup
       case "goal_template_list":
         return state.templates
       case "prepare_profiles":

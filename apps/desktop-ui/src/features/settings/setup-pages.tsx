@@ -21,19 +21,21 @@
  *   changed here first. The strip's steps read finished from the library's
  *   state, not from the order they were visited.
  *
- * Every exit (Open library, Index later, Configure later) hands over to
- * Home and starts the orientation walk (walk.tsx). Index later and
+ * Every exit (Open library, Index later, Configure later) records how the
+ * user left in the library (`library_leave_setup`: Open library and Index
+ * later finish setup, Configure later defers it), then hands over to Home.
+ * The first exit of a library that had not started setup starts the
+ * orientation walk (walk.tsx); a later one does not. Index later and
  * Configure later leave the criteria unset, so Home keeps asking for them.
- * Opening setup at first launch and remembering that it finished need the
- * durable first-run state of astro-plan-ocyuc.9; until it lands, setup
- * opens from Settings › Help.
+ * The shell opens setup at launch while the library has not started it
+ * (app/shell.tsx); Settings › Help also opens it.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Aperture, FolderPlus, Play } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { useRefreshOnEvent } from "@/api/events"
-import { type ActionResult, library, type LocationRole, type NativePathWire, type PlanCriteria, SCAN_PROGRESS_EVENT } from "@/api/ipc"
+import { type ActionResult, library, type LocationRole, type SetupExit, type NativePathWire, type PlanCriteria, SCAN_PROGRESS_EVENT } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { onWindows } from "@/app/shortcuts"
@@ -99,12 +101,22 @@ function setupFlow(m: Messages, current: SetupStepId, step: SetupStep, progress:
   return { steps, current, ordered: false, proceed: step.proceed, next: step.next, skip: step.skip, linkFor: (id) => ({ to: ROUTE[id as SetupStepId] }) }
 }
 
-/** Leave setup for Home, where the orientation walk starts (LIB-FR-27). */
-function useExitSetup(): () => void {
+/**
+ * Leave setup for Home by `exit` (LIB-FR-01, LIB-FR-27): the library records
+ * it first, so a refused write keeps the user in setup. The walk opens only on
+ * the first exit, while the library had not started setup.
+ */
+function useExitSetup(): (exit: SetupExit) => Promise<ActionResult<unknown> | undefined> {
   const navigate = useNavigate()
-  return () => {
+  const client = useQueryClient()
+  return async (exit) => {
+    const before = await client.fetchQuery(libraryQuery("librarySetupState")).catch(() => null)
+    const left = await library.libraryLeaveSetup(exit)
+    if (!left.ok) return left
+    client.setQueryData(libraryKey("librarySetupState"), left.data)
     void navigate({ to: "/" })
-    openWalk()
+    if (before === "not_started") openWalk()
+    return undefined
   }
 }
 
@@ -124,11 +136,13 @@ function registeredSummary(m: Messages, count: number): string | undefined {
 export function WelcomePage() {
   const m = useMessages()
   const exit = useExitSetup()
+  const navigate = useNavigate()
   const progress = useSetupProgress(useLocationRows().rows)
+  // Continue opens the next step itself: a flow's `next` would also follow Set up later.
   const flow = setupFlow(m, "welcome", {
-    proceed: { id: "setup-welcome-continue", label: m.setup_continue_short(), run: () => undefined },
-    next: { to: ROUTE.locations },
-    skip: { id: "setup-later", label: m.setup_later(), run: exit },
+    proceed: { id: "setup-welcome-continue", label: m.setup_continue_short(), run: () => void navigate({ to: ROUTE.locations }) },
+    next: null,
+    skip: { id: "setup-later", label: m.setup_later(), run: () => exit("defer") },
   }, progress)
   return (
     <Frame>
@@ -167,15 +181,16 @@ export function WelcomePage() {
 export function SetupLocationsPage() {
   const m = useMessages()
   const exit = useExitSetup()
+  const navigate = useNavigate()
   const { rows, error, retry } = useLocationRows()
   const actions = useLocationActions(rows)
   const progress = useSetupProgress(rows)
   const [adding, setAdding] = useState<LocationRole | null>(null)
   const active = activeRows(rows)
   const flow = setupFlow(m, "locations", {
-    proceed: { id: "setup-locations-continue", label: m.setup_continue_short(), run: () => undefined },
-    next: { to: ROUTE.index },
-    skip: { id: "setup-later", label: m.setup_later(), run: exit },
+    proceed: { id: "setup-locations-continue", label: m.setup_continue_short(), run: () => void navigate({ to: ROUTE.index }) },
+    next: null,
+    skip: { id: "setup-later", label: m.setup_later(), run: () => exit("defer") },
     gate: progress.hasCaptures ? null : { reason: m.setup_continue_reason(), blockers: [] },
     summary: registeredSummary(m, active.length),
   }, progress)
@@ -298,7 +313,7 @@ export function SetupIndexPage() {
         const saved = await saveCriteria(criteria, record.revision)
         if (!saved.ok) return saved
       }
-      exit()
+      return exit("finish")
     },
   }
   const gate: FlowStep["gate"] = !progress.hasCaptures
@@ -309,7 +324,7 @@ export function SetupIndexPage() {
   const status = running ? m.setup_footer_running() : unscanned.length > 0 ? m.setup_footer_unindexed({ count: unscanned.length, n: formatCount(unscanned.length) }) : finished ? m.setup_footer_finished() : undefined
   const flow = finished
     ? setupFlow(m, "index", { proceed: openLibrary, next: null, gate: valid ? null : { reason: m.setup_criteria_needed(), blockers }, summary: status }, progress)
-    : setupFlow(m, "index", { proceed: start, next: null, skip: { id: "setup-index-later", label: m.setup_index_later(), run: exit }, gate, summary: status }, progress)
+    : setupFlow(m, "index", { proceed: start, next: null, skip: { id: "setup-index-later", label: m.setup_index_later(), run: () => exit("finish") }, gate, summary: status }, progress)
   const counts = scanCounts(active)
   const provisional = running || counts.complete < counts.scans
 

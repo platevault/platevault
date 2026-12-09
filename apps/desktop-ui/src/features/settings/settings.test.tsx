@@ -21,7 +21,7 @@ import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { CRITERIA, catalog, location, nativePath, scan, settingsHost } from "./__fixtures__/settings-host"
 import { argsText, parseArgs } from "./applications-page"
-import { endWalk, walkStops } from "./walk"
+import { endWalk, walkIsOpen, walkStops } from "./walk"
 
 const TEST_MS = 30_000
 
@@ -715,6 +715,52 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       await waitFor(() => expect(history.location.pathname).not.toBe("/setup/index"))
       expect(host.sent("planning_save_home_criteria")).toEqual([])
       expect(host.state.criteria.criteria).toBeNull()
+      expect(host.sent("library_leave_setup")).toEqual([{ exit: "finish" }])
+      expect(host.state.setup).toBe("finished")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "records Set up later as deferred and opens the walk on the first exit from setup",
+    async () => {
+      const host = serve(catalog({ setup: "not_started" }))
+      const { user, history } = renderAt("/setup")
+      await user.click(await screen.findByRole("button", { name: m.setup_later() }))
+      await waitFor(() => expect(history.location.pathname).toBe("/"))
+      expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
+      expect(host.state.setup).toBe("deferred")
+      expect(walkIsOpen()).toBe(true)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "opens no walk when a library that already left setup leaves it again",
+    async () => {
+      const host = serve(catalog({ setup: "finished" }))
+      const { user, history } = renderAt("/setup")
+      await user.click(await screen.findByRole("button", { name: m.setup_later() }))
+      console.log("DBG", JSON.stringify(host.calls.map((c) => c.command)), history.location.pathname)
+      await waitFor(() => expect(history.location.pathname).toBe("/"))
+      expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
+      expect(host.state.setup).toBe("finished")
+      expect(walkIsOpen()).toBe(false)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps the user in setup when the library refuses to record the exit",
+    async () => {
+      const host = serve(catalog({ setup: "not_started" }))
+      host.fail("library_leave_setup", "persistence_failure")
+      const { user, history } = renderAt("/setup")
+      await user.click(await screen.findByRole("button", { name: m.setup_later() }))
+      await waitFor(() => expect(host.sent("library_leave_setup")).toHaveLength(1))
+      expect(history.location.pathname).toBe("/setup")
+      expect(host.state.setup).toBe("not_started")
+      expect(walkIsOpen()).toBe(false)
     },
     TEST_MS,
   )

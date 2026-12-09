@@ -40,6 +40,7 @@ pub mod rig;
 #[cfg(test)]
 #[path = "../tests/support/scan.rs"]
 mod scan_support;
+pub mod setup;
 pub mod storage;
 pub mod subframe_csv;
 pub mod targets;

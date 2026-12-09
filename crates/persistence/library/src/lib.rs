@@ -76,6 +76,7 @@ const SCHEMA: &str = schema_modules![
     "targets_list.sql",
     "profiles.sql",
     "workflow_settings.sql",
+    "setup.sql",
     "project_inputs.sql",
     "project_lifecycle.sql",
     "project_view.sql",
@@ -237,6 +238,8 @@ pub use project_inputs::{NewGroup, SessionAdd};
 // The F4 workflow settings: read by intake and matching, saved by Settings.
 mod workflow_settings;
 pub use workflow_settings::WORKFLOW_SETTINGS_ID;
+// First-run setup: not started, finished or deferred (setup.sql).
+mod setup;
 // Wrap up's catalog side: step records, Clean up removals, Trash and archive
 // journals, Close with its snapshot, and kept-View repoints
 // (project_wrap_up.sql).

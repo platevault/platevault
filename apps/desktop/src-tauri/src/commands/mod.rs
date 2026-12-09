@@ -75,6 +75,7 @@ pub mod session_filters;
 pub mod sessions;
 pub mod sessions_archive;
 pub mod settings;
+pub mod setup;
 pub mod status;
 pub(crate) mod stops;
 pub mod target_favourites;

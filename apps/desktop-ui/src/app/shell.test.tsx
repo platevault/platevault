@@ -15,6 +15,7 @@ import type { Issue, IssueView, LocationState, NativeQuitRequest, ScanOperation,
 import { NATIVE_QUIT_CONFIRM_EVENT, SCAN_PROGRESS_EVENT } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { SessionReview } from "@/features/review/review-workspace"
+import { endWalk } from "@/features/settings/walk"
 import { commandsSent, reviewHost as createReviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
 import { createAppRouter, createShellRouter } from "@/routes"
 import { setSingleKeyShortcuts } from "./preferences"
@@ -104,6 +105,7 @@ function libraryHost(answers: Record<string, (args: Record<string, unknown>) => 
     calls.push(command)
     const answer = answers[command]
     if (answer) return answer(fields)
+    if (command === "library_setup_state") return "finished"
     if (command === "library_issues") return ISSUES
     if (command === "library_list_locations") return [location("Astro-T7", "offline"), location("Captures", "available")]
     if (command === "library_list_operations") return []
@@ -197,6 +199,8 @@ afterEach(() => {
   cleanup()
   clearMocks()
   closePanel()
+  // Leaving setup opens the orientation walk, whose state outlives the render.
+  endWalk()
   setSingleKeyShortcuts(true)
 })
 
@@ -328,6 +332,65 @@ describe("boot", () => {
     await user.click(within(dialog).getByRole("button", { name: m.shell_quit_app() }))
     expect(await within(dialog).findByRole("alert")).toBeInTheDocument()
     expect(host.calls).toContain("library_native_quit_answer")
+  })
+})
+
+describe("first-run routing", () => {
+  it("sends a library that has not started setup to Setup", async () => {
+    libraryHost({ library_setup_state: () => "not_started" })
+    const history = createMemoryHistory({ initialEntries: ["/"] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    await waitFor(() => expect(history.location.pathname).toBe("/setup"))
+  })
+
+  it.each(["finished", "deferred"])("never redirects a %s library", async (state) => {
+    const host = libraryHost({ library_setup_state: () => state })
+    const history = createMemoryHistory({ initialEntries: ["/design-system"] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    expect(await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
+    expect(host.calls).toContain("library_setup_state")
+    await quiet(() => host.calls.length)
+    expect(history.location.pathname).toBe("/design-system")
+  })
+
+  it("never redirects while the setup state can't be read", async () => {
+    libraryHost({
+      library_setup_state: () => {
+        throw new Error("transport failed")
+      },
+    })
+    const history = createMemoryHistory({ initialEntries: ["/design-system"] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    expect(await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
+    expect(history.location.pathname).toBe("/design-system")
+  })
+
+  it("leaves a not-started library where it is while no Setup route is registered", async () => {
+    libraryHost({ library_setup_state: () => "not_started" })
+    const { history } = renderShell(["/"], "/")
+    expect(await screen.findByRole("heading", { level: 1, name: "page /" })).toBeInTheDocument()
+    expect(history.location.pathname).toBe("/")
+  })
+
+  it("records Set up later, then opens Home and stays there", async () => {
+    let state = "not_started"
+    const exits: unknown[] = []
+    libraryHost({
+      library_setup_state: () => state,
+      library_leave_setup: (args) => {
+        exits.push(args.exit)
+        state = "deferred"
+        return state
+      },
+    })
+    const history = createMemoryHistory({ initialEntries: ["/"] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    const later = await screen.findByRole("button", { name: m.setup_later() })
+    await userEvent.setup().click(later)
+    await waitFor(() => expect(history.location.pathname).toBe("/"))
+    expect(exits).toEqual(["defer"])
+    await quiet(() => history.location.pathname)
+    expect(history.location.pathname).toBe("/")
   })
 })
 

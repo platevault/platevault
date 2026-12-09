@@ -16,12 +16,18 @@
  *   Import… (once `/import` is registered) and More ▾ (the app Actions the
  *   palette also lists, then the Theme choices). Quit is the native menu's
  *   and the tray's: the host asks first while work runs (D-W157).
+ * - First-run routing (064 LIB-FR-01; J18, J40 S1): the app window reads
+ *   the library's setup state (`library_setup_state`) and sends a library
+ *   that has not started setup to `/setup`, once that route is registered.
+ *   A finished or deferred library, or one whose state can't be read, is
+ *   never redirected. The page waits for the answer, so a first run never
+ *   shows Home first.
  * - Errors: a page that fails to render shows why inside the window, with
  *   Retry; a failure of the window itself shows in the bare frame, with
  *   Reload. Neither discards library state.
  */
 import { useQuery } from "@tanstack/react-query"
-import { type ErrorComponentProps, Outlet, useRouter, useRouterState } from "@tanstack/react-router"
+import { type ErrorComponentProps, Navigate, Outlet, useRouter, useRouterState } from "@tanstack/react-router"
 import { Aperture, ChevronDown, Download, MapPinOff, Palette, RotateCw, TriangleAlert } from "lucide-react"
 import { type ReactNode, useEffect, useState } from "react"
 import { NativeShellHost } from "@/api/native-shell-host"
@@ -38,6 +44,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuSeparator, DropdownMenuS
 import { Toaster } from "@/components/ui/toast"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import type { IssueView } from "@/api/ipc"
+import { libraryQuery } from "@/api/query"
 import { useMediaQuery } from "@/lib/use-media-query"
 import { CommandPalette, useAppActions } from "./command-palette"
 import { SHELLS } from "./contributions"
@@ -255,10 +262,21 @@ function AppWindow({ children }: { children: ReactNode }) {
   )
 }
 
+/** The app window's route guard: Setup for a library that has not started it, otherwise the page. */
+function FirstRunGuard({ children }: { children: ReactNode }) {
+  const setup = useQuery(libraryQuery("librarySetupState"))
+  const routable = useRoutable()
+  if (setup.isPending) return null
+  if (setup.data === "not_started" && routable("/setup")) return <Navigate to="/setup" replace />
+  return children
+}
+
 export function AppShell() {
   return (
     <AppWindow>
-      <Outlet />
+      <FirstRunGuard>
+        <Outlet />
+      </FirstRunGuard>
     </AppWindow>
   )
 }
