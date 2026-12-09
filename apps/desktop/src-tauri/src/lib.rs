@@ -106,6 +106,14 @@ fn build_mcp_bridge_plugin() -> Option<tauri::plugin::TauriPlugin<tauri::Wry>> {
     Some(tauri_plugin_mcp_bridge::init_with_config(tauri_plugin_mcp_bridge::Config::new(bind)))
 }
 
+/// Release-only capture-phase `contextmenu` cancel; see `context_menu_guard.js`.
+#[cfg(not(debug_assertions))]
+fn context_menu_guard() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::<tauri::Wry, ()>::new("pv-context-menu-guard")
+        .js_init_script(include_str!("context_menu_guard.js").to_string())
+        .build()
+}
+
 /// Build the Tauri `App` **without** starting the event loop.
 ///
 /// The returned handle exposes the platform path resolver (needed to locate
@@ -257,11 +265,7 @@ pub fn build_app() -> tauri::App {
                 ))
                 .build(),
         );
-        tb = tb.plugin(
-            tauri::plugin::Builder::<tauri::Wry, ()>::new("pv-context-menu-guard")
-                .js_init_script(include_str!("context_menu_guard.js").to_string())
-                .build(),
-        );
+        tb = tb.plugin(context_menu_guard());
     }
 
     #[cfg(feature = "dev-tools")]
