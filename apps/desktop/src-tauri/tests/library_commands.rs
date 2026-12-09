@@ -58,7 +58,20 @@ struct Shell {
 
 impl Shell {
     fn new() -> Self {
-        let dir = tempfile::tempdir().expect("temp dir");
+        Self::over(tempfile::tempdir().expect("temp dir"))
+    }
+
+    /// A second shell over this one's catalog, as after a restart. The first
+    /// shell's window and app drop first; its Library stays open (see
+    /// [`Shell`]), so the new one reads only what the catalog committed.
+    fn restart(self) -> Self {
+        let Self { webview, _app: app, dir } = self;
+        drop(webview);
+        drop(app);
+        Self::over(dir)
+    }
+
+    fn over(dir: tempfile::TempDir) -> Self {
         // Opened on Tauri's runtime, where the handlers run, so the catalog's
         // connections belong to it.
         let library =
@@ -118,6 +131,8 @@ impl Shell {
                 desktop_shell::commands::project_wrap_up::project_wrap_up_archive_review,
                 desktop_shell::commands::workflow_settings::workflow_settings_get,
                 desktop_shell::commands::workflow_settings::workflow_settings_save,
+                desktop_shell::commands::setup::library_setup_state,
+                desktop_shell::commands::setup::library_leave_setup,
                 desktop_shell::commands::rigs::library_save_camera,
                 desktop_shell::commands::targets_list::targets_get,
                 desktop_shell::commands::targets_list::targets_presets_list,
@@ -854,6 +869,42 @@ fn workflow_settings_family_reads_and_saves_with_revisions() {
     );
     assert_eq!(refused["field"], json!("moonAvoidance.SII.widthDays"), "{refused}");
     assert_eq!(shell.call("workflow_settings_get", &json!({})), saved, "nothing else stored");
+}
+
+/// First-run setup state (064 LIB-FR-01, LIB-FR-27): a new library reads not
+/// started, Set up later defers it, finishing finishes it, Set up later never
+/// undoes that, and the state survives a restart.
+#[test]
+fn setup_state_moves_forward_on_each_exit_and_survives_a_restart() {
+    let shell = Shell::new();
+    assert_eq!(shell.call("library_setup_state", &json!({})), json!("not_started"));
+    assert_eq!(
+        shell.call("library_leave_setup", &json!({"exit": "defer"})),
+        json!({"state": "deferred", "firstExit": true})
+    );
+    assert_eq!(shell.call("library_setup_state", &json!({})), json!("deferred"));
+
+    let shell = shell.restart();
+    assert_eq!(
+        shell.call("library_setup_state", &json!({})),
+        json!("deferred"),
+        "deferred survives"
+    );
+    assert_eq!(
+        shell.call("library_leave_setup", &json!({"exit": "finish"})),
+        json!({"state": "finished", "firstExit": false})
+    );
+    assert_eq!(
+        shell.call("library_leave_setup", &json!({"exit": "defer"})),
+        json!({"state": "finished", "firstExit": false})
+    );
+
+    let shell = shell.restart();
+    assert_eq!(
+        shell.call("library_setup_state", &json!({})),
+        json!("finished"),
+        "finished survives"
+    );
 }
 
 /// Camera IPC accepts one create, one revision-checked edit and refuses stale or invalid saves.

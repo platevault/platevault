@@ -340,6 +340,9 @@ macro_rules! library_commands {
             crate::commands::appearance::library_preferences,
             crate::commands::appearance::library_change_preference,
             crate::commands::appearance::library_restore_default_preferences,
+            // first-run setup state: the shell's route guard (064 LIB-FR-01, LIB-FR-27)
+            crate::commands::setup::library_setup_state,
+            crate::commands::setup::library_leave_setup,
             // workflow settings: matching, View mode, calibration, Moon curves
             // (D-W114; 068 CAL-FR-15/20/21, J36 S8, 072 PLAN-FR-02)
             crate::commands::workflow_settings::workflow_settings_get,

@@ -13,8 +13,9 @@ import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { Issue, IssueView, LocationState, NativeQuitRequest, ScanOperation, ScanProgressEvent } from "@/api/ipc"
 import { NATIVE_QUIT_CONFIRM_EVENT, SCAN_PROGRESS_EVENT } from "@/api/ipc"
-import { createQueryClient } from "@/api/query"
+import { createQueryClient, libraryKey } from "@/api/query"
 import { SessionReview } from "@/features/review/review-workspace"
+import { endWalk } from "@/features/settings/walk"
 import { commandsSent, reviewHost as createReviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
 import { createAppRouter, createShellRouter } from "@/routes"
 import { setSingleKeyShortcuts } from "./preferences"
@@ -104,6 +105,7 @@ function libraryHost(answers: Record<string, (args: Record<string, unknown>) => 
     calls.push(command)
     const answer = answers[command]
     if (answer) return answer(fields)
+    if (command === "library_setup_state") return "finished"
     if (command === "library_issues") return ISSUES
     if (command === "library_list_locations") return [location("Astro-T7", "offline"), location("Captures", "available")]
     if (command === "library_list_operations") return []
@@ -197,6 +199,8 @@ afterEach(() => {
   cleanup()
   clearMocks()
   closePanel()
+  // Leaving setup opens the orientation walk, whose state outlives the render.
+  endWalk()
   setSingleKeyShortcuts(true)
 })
 
@@ -328,6 +332,90 @@ describe("boot", () => {
     await user.click(within(dialog).getByRole("button", { name: m.shell_quit_app() }))
     expect(await within(dialog).findByRole("alert")).toBeInTheDocument()
     expect(host.calls).toContain("library_native_quit_answer")
+  })
+})
+
+describe("first-run routing", () => {
+  it("sends a library that has not started setup to Setup without drawing Home first", async () => {
+    let answer: (state: string) => void = () => {}
+    const host = libraryHost({ library_setup_state: () => new Promise((resolve) => (answer = resolve)) })
+    const history = createMemoryHistory({ initialEntries: ["/"] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    await waitFor(() => expect(host.calls).toContain("library_setup_state"))
+    await quiet(() => host.calls.length)
+    expect(host.calls).not.toContain("home_dashboard")
+    act(() => answer("not_started"))
+    await waitFor(() => expect(history.location.pathname).toBe("/setup"))
+    expect(await screen.findByRole("button", { name: m.setup_later() })).toBeInTheDocument()
+    expect(host.calls).not.toContain("home_dashboard")
+  })
+
+  it.each(["finished", "deferred"])("never redirects a %s library", async (state) => {
+    const host = libraryHost({ library_setup_state: () => state })
+    const history = createMemoryHistory({ initialEntries: ["/design-system"] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    expect(await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
+    expect(host.calls).toContain("library_setup_state")
+    await quiet(() => host.calls.length)
+    expect(history.location.pathname).toBe("/design-system")
+  })
+
+  it("never redirects while the setup state can't be read", async () => {
+    libraryHost({
+      library_setup_state: () => {
+        throw new Error("transport failed")
+      },
+    })
+    const history = createMemoryHistory({ initialEntries: ["/design-system"] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    expect(await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
+    expect(history.location.pathname).toBe("/design-system")
+  })
+
+  it("leaves a not-started library where it is while no Setup route is registered", async () => {
+    libraryHost({ library_setup_state: () => "not_started" })
+    const { history } = renderShell(["/"], "/")
+    expect(await screen.findByRole("heading", { level: 1, name: "page /" })).toBeInTheDocument()
+    expect(history.location.pathname).toBe("/")
+  })
+
+  it("records Set up later, then lands on Home and is not sent back to Setup", async () => {
+    let state = "not_started"
+    const exits: unknown[] = []
+    const host = libraryHost({
+      library_setup_state: () => state,
+      library_leave_setup: (args) => {
+        exits.push(args.exit)
+        state = "deferred"
+        return { state, firstExit: true }
+      },
+    })
+    const history = createMemoryHistory({ initialEntries: ["/"] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    const later = await screen.findByRole("button", { name: m.setup_later() })
+    await userEvent.setup().click(later)
+    await waitFor(() => expect(host.calls).toContain("home_dashboard"))
+    expect(exits).toEqual(["defer"])
+    // The walk moves on from Home; close it to test the guard alone.
+    act(endWalk)
+    history.push("/design-system")
+    expect(await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
+    await quiet(() => history.location.pathname)
+    expect(history.location.pathname).toBe("/design-system")
+  })
+
+  it("waits for a fresh read before acting on a cached not-started state", async () => {
+    let state = "not_started"
+    const host = libraryHost({ library_setup_state: () => state })
+    const client = createQueryClient()
+    client.setQueryData(libraryKey("librarySetupState"), "not_started")
+    state = "finished"
+    const history = createMemoryHistory({ initialEntries: ["/design-system"] })
+    render(<AppRoot router={createAppRouter(history)} client={client} />)
+    expect(await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
+    expect(host.calls).toContain("library_setup_state")
+    await quiet(() => history.location.pathname)
+    expect(history.location.pathname).toBe("/design-system")
   })
 })
 

@@ -21,7 +21,7 @@ import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { CRITERIA, catalog, location, nativePath, scan, settingsHost } from "./__fixtures__/settings-host"
 import { argsText, parseArgs } from "./applications-page"
-import { endWalk, walkStops } from "./walk"
+import { endWalk, walkIsOpen, walkStops } from "./walk"
 
 const TEST_MS = 30_000
 
@@ -670,10 +670,10 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
-    "asks for Home's criteria with no value filled in, keeps Start indexing unavailable until they are set, then saves them and scans",
+    "asks for Home's criteria with no value filled in, keeps Start indexing unavailable until they are set, then saves them, scans and finishes setup on Open library",
     async () => {
-      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), location("loc-2", "Darks", "calibration")] }))
-      const { user } = renderAt("/setup/index")
+      const host = serve(catalog({ setup: "not_started", locations: [location("loc-1", "Lights", "captures"), location("loc-2", "Darks", "calibration")] }))
+      const { user, history } = renderAt("/setup/index")
       const start = await screen.findByRole("button", { name: m.setup_start_indexing() })
       expect(start).toHaveAttribute("aria-disabled", "true")
       const criteria = screen.getByRole("region", { name: m.setup_step_index() })
@@ -689,7 +689,10 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
 
       await waitFor(() => expect(host.sent("library_start_scan")).toEqual([{ locationId: "loc-1" }, { locationId: "loc-2" }]))
       expect(host.sent("planning_save_home_criteria")).toEqual([{ criteria: CRITERIA, expectedRevision: 0 }])
-      expect(await screen.findByRole("button", { name: m.setup_open_library() })).toBeInTheDocument()
+      await user.click(await screen.findByRole("button", { name: m.setup_open_library() }))
+      await waitFor(() => expect(history.location.pathname).toBe("/"))
+      expect(host.sent("library_leave_setup")).toEqual([{ exit: "finish" }])
+      expect(host.state.setup).toBe("finished")
     },
     TEST_MS,
   )
@@ -707,14 +710,75 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
-    "leaves the criteria unset when the user picks Index later, and hands over to Home",
+    "leaves the criteria unset when the user picks Index later, so setup is deferred, not finished (LIB-FR-31)",
     async () => {
-      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures")], scans: [scan("scan-0", "loc-1")] }))
+      const host = serve(catalog({ setup: "not_started", locations: [location("loc-1", "Lights", "captures")], scans: [scan("scan-0", "loc-1")] }))
       const { user, history } = renderAt("/setup/index")
       await user.click(await screen.findByRole("button", { name: m.setup_index_later() }))
       await waitFor(() => expect(history.location.pathname).not.toBe("/setup/index"))
       expect(host.sent("planning_save_home_criteria")).toEqual([])
       expect(host.state.criteria.criteria).toBeNull()
+      expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
+      expect(host.state.setup).toBe("deferred")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "records Set up later as deferred and opens the walk on the first exit from setup",
+    async () => {
+      const host = serve(catalog({ setup: "not_started" }))
+      const { user, history } = renderAt("/setup")
+      await user.click(await screen.findByRole("button", { name: m.setup_later() }))
+      await waitFor(() => expect(history.location.pathname).toBe("/"))
+      expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
+      expect(host.state.setup).toBe("deferred")
+      expect(walkIsOpen()).toBe(true)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "opens no walk when a library that already left setup leaves it again",
+    async () => {
+      const host = serve(catalog({ setup: "finished" }))
+      const { user, history } = renderAt("/setup")
+      await user.click(await screen.findByRole("button", { name: m.setup_later() }))
+      await waitFor(() => expect(history.location.pathname).toBe("/"))
+      expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
+      expect(host.state.setup).toBe("finished")
+      expect(walkIsOpen()).toBe(false)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "opens no walk when another window left setup after this one read it, trusting the write over the read",
+    async () => {
+      const host = serve(catalog({ setup: "not_started" }))
+      const { user, history } = renderAt("/setup")
+      // Every read says not_started; another window leaves first, so this write is not the first exit.
+      host.exitElsewhere()
+      await user.click(await screen.findByRole("button", { name: m.setup_later() }))
+      await waitFor(() => expect(history.location.pathname).toBe("/"))
+      expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
+      expect(host.state.setup).toBe("deferred")
+      expect(walkIsOpen()).toBe(false)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps the user in setup when the library refuses to record the exit",
+    async () => {
+      const host = serve(catalog({ setup: "not_started" }))
+      host.fail("library_leave_setup", "persistence_failure")
+      const { user, history } = renderAt("/setup")
+      await user.click(await screen.findByRole("button", { name: m.setup_later() }))
+      await waitFor(() => expect(host.sent("library_leave_setup")).toHaveLength(1))
+      expect(history.location.pathname).toBe("/setup")
+      expect(host.state.setup).toBe("not_started")
+      expect(walkIsOpen()).toBe(false)
     },
     TEST_MS,
   )

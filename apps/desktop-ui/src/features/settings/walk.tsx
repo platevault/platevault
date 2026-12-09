@@ -7,10 +7,9 @@
  * not on screen (a collapsed source list), is passed over. The walk creates
  * and changes no record.
  *
- * Leaving setup by any exit opens it (setup-pages.tsx), and Settings › Help
- * replays it from its first stop. "Opens once and never by itself again"
- * needs the durable first-run state of astro-plan-ocyuc.9; until that lands
- * the walk opens on each setup exit, never at launch.
+ * The first exit from setup of a library that had not started it opens the
+ * walk (setup-pages.tsx), so it opens once and never at launch; Settings ›
+ * Help replays it from its first stop.
  */
 import { useRouter } from "@tanstack/react-router"
 import { useSyncExternalStore } from "react"
@@ -30,6 +29,11 @@ function setOpen(next: boolean): void {
 /** Start the walk from its first stop. */
 export function openWalk(): void {
   setOpen(true)
+}
+
+/** Whether the walk is open. */
+export function walkIsOpen(): boolean {
+  return open
 }
 
 /** End the walk: Done, Skip or Escape, or no stop left on screen. */
