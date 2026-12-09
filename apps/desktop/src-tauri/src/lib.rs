@@ -231,11 +231,28 @@ pub fn build_app() -> tauri::App {
         // dispatch.
         .plugin(tauri_plugin_log::Builder::new().skip_logger().build());
 
-    // Release builds only: suppress the webview's browser shortcuts (reload,
-    // devtools, print). Debug builds keep them for development.
+    // Release builds only: block reload, devtools and view-source shortcuts.
+    // Only those flags are set: the defaults also block Ctrl+F in inputs and
+    // Shift+Tab focus movement. The plugin's handler covers F5/Ctrl+R/
+    // Ctrl+Shift+I; F12, Cmd+R and Cmd+Option+I are added explicitly. Debug
+    // builds keep all of them for development.
     #[cfg(not(debug_assertions))]
     {
-        tb = tb.plugin(tauri_plugin_prevent_default::init());
+        use tauri_plugin_prevent_default::{Flags, KeyboardShortcut};
+        tb = tb.plugin(
+            tauri_plugin_prevent_default::Builder::new()
+                .with_flags(Flags::RELOAD | Flags::DEV_TOOLS | Flags::SOURCE)
+                .shortcut(KeyboardShortcut::new("F12"))
+                .shortcut(KeyboardShortcut::with_meta("r"))
+                .shortcut(KeyboardShortcut::with_modifiers(
+                    "i",
+                    &[
+                        tauri_plugin_prevent_default::ModifierKey::MetaKey,
+                        tauri_plugin_prevent_default::ModifierKey::AltKey,
+                    ],
+                ))
+                .build(),
+        );
     }
 
     #[cfg(feature = "dev-tools")]
