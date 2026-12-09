@@ -569,3 +569,83 @@ describe("Edit…", { timeout: TEST_MS }, () => {
     expect(sent("project_update")).toHaveLength(1)
   })
 })
+
+describe("Subjects and rigs…", { timeout: TEST_MS }, () => {
+  const rig = (id: string, name: string) => ({ id, name, camera: null, telescope: null, focalLengthMm: null, pixelSizeUm: null, sensorWidthPx: null, sensorHeightPx: null, colorKind: null, decisionRevision: 1, state: "confirmed", provenance: { source: "user" } })
+  const RIGS = [rig("rig-redcat", "RedCat"), rig("rig-esprit", "Esprit")]
+  const subject = (id: string, targetId: string, designation: string) => ({ id, targetId, designation, name: null })
+  const record: Project = {
+    id: P,
+    name: "Cygnus HOO",
+    notes: null,
+    lifecycle: "open",
+    closedAt: null,
+    revision: 4,
+    createdAt: "2026-10-01T00:00:00Z",
+    updatedAt: "2026-10-01T00:00:00Z",
+    subjects: [subject("s1", "t-ngc7000", "NGC 7000"), subject("s2", "t-ic1396", "IC 1396")],
+    rigIds: ["rig-redcat", "rig-esprit"],
+    goals: [],
+  }
+  const answers = (over: Record<string, Answer> = {}) => ({
+    project_get: () => record,
+    library_list_equipment: () => RIGS,
+    project_set_subjects: () => ({ ...record, revision: 5, subjects: [record.subjects[0]!] }),
+    project_set_rigs: () => ({ ...record, revision: 6, rigIds: ["rig-esprit"] }),
+    ...over,
+  })
+
+  async function openSubjects(user: ReturnType<typeof userEvent.setup>) {
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    await screen.findByRole("heading", { name: m.project_subjects_rigs_title() })
+    // The section's Edit… is the page's only Edit… button: the header's Edit… is in the Project ▾ menu.
+    const edit = screen.getByRole("button", { name: `${m.project_edit()}…` })
+    await waitFor(() => expect(edit).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(edit)
+    return screen.findByRole("dialog", { name: m.project_subjects_rigs_title() })
+  }
+
+  it("replaces the subjects, then the rigs at the revision the first write returned", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(answers())
+    const dialog = await openSubjects(user)
+    const more = within(dialog).getByRole("button", { name: m.actions_for({ name: "IC 1396" }) })
+    act(() => more.focus())
+    await user.keyboard("{Enter}")
+    await user.click(await screen.findByRole("menuitem", { name: m.project_remove_named({ name: "IC 1396" }) }))
+    await waitFor(() => expect(within(dialog).queryByRole("rowheader", { name: "IC 1396" })).toBeNull())
+    await user.click(within(dialog).getByRole("checkbox", { name: "RedCat" }))
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(sent("project_set_rigs")).toHaveLength(1))
+    expect(sent("project_set_subjects")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, subjects: [{ targetId: "t-ngc7000", name: null }] })
+    expect(sent("project_set_rigs")[0]!.args).toEqual({ projectId: P, expectedRevision: 5, rigIds: ["rig-esprit"] })
+    // Editing the criteria never adds or removes a session.
+    expect(sent("project_add_sessions")).toEqual([])
+    expect(sent("project_remove_sessions")).toEqual([])
+  })
+
+  it("sends only the list that changed", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(answers())
+    const dialog = await openSubjects(user)
+    await user.click(within(dialog).getByRole("checkbox", { name: "Esprit" }))
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(sent("project_set_rigs")).toHaveLength(1))
+    expect(sent("project_set_rigs")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, rigIds: ["rig-redcat"] })
+    expect(sent("project_set_subjects")).toEqual([])
+  })
+
+  it("keeps Save unavailable without a rig", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(answers())
+    const dialog = await openSubjects(user)
+    await user.click(within(dialog).getByRole("checkbox", { name: "RedCat" }))
+    await user.click(within(dialog).getByRole("checkbox", { name: "Esprit" }))
+    const save = within(dialog).getByRole("button", { name: m.settings_save() })
+    expect(save).toHaveAttribute("aria-disabled", "true")
+    expect(save).toHaveAccessibleDescription(expect.stringContaining(m.project_rig_required()))
+    await user.click(save)
+    expect(sent("project_set_rigs")).toEqual([])
+  })
+})

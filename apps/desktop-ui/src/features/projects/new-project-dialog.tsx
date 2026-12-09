@@ -11,31 +11,19 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { X } from "lucide-react"
 import { useState } from "react"
 import { equipmentQuery } from "@/api/equipment"
-import { failureOf, library, type TargetsSearchResult } from "@/api/ipc"
-import { libraryQuery } from "@/api/query"
+import { failureOf, library } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
-import { BoxTable } from "@/components/app/box"
 import type { Action } from "@/components/app/contracts"
 import { ChoiceListField, TextAreaField, TextField } from "@/components/app/fields"
 import { ActionError } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
-import { TargetPicker, type TargetResultGroup, type TargetSource } from "@/components/app/pickers"
 import { failureMessage } from "@/components/app/run-result"
 import { NoSavedRigs } from "@/components/domain/saved-rigs"
 import { projectWrite } from "./queries"
-
-interface Subject {
-  targetId: string
-  name: string
-}
-
-function pickerSource(result: TargetsSearchResult): TargetSource {
-  return result.source === "simbad" ? "simbad" : result.source === "catalogue" ? "catalogue" : "mine"
-}
+import { type Subject, SubjectsField } from "./subjects-field"
 
 export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   return open ? <NewProjectForm onClose={() => onOpenChange(false)} /> : null
@@ -47,39 +35,10 @@ function NewProjectForm({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate()
   const [name, setName] = useState("")
   const [notes, setNotes] = useState("")
-  const [query, setQuery] = useState("")
   const [subjects, setSubjects] = useState<Subject[]>([])
   const [rigIds, setRigIds] = useState<string[]>([])
   const rigs = useQuery(equipmentQuery())
   const rigsFailure = rigs.error ? failureOf(rigs.error) : null
-  const [pickError, setPickError] = useState<string | null>(null)
-  const text = query.trim()
-  const search = useQuery({ ...libraryQuery("targetsSearch", text), enabled: text.length > 0 })
-  const results = search.data?.results ?? []
-  const groups: TargetResultGroup[] = (["mine", "catalogue", "simbad"] as const).map((source) => ({
-    source,
-    items: results
-      .filter((r) => pickerSource(r) === source)
-      .map((r) => ({ id: `${r.source}:${r.target.id}`, name: r.target.designation, detail: r.target.commonName ?? undefined, added: subjects.some((s) => s.targetId === r.target.id) })),
-    status: source === "simbad" && search.isFetching ? "loading" : source === "simbad" && search.data?.simbad.state === "not_searched" ? "off" : undefined,
-  }))
-  const pick = async (optionId: string) => {
-    const result = results.find((r) => `${r.source}:${r.target.id}` === optionId)
-    if (!result) return
-    setPickError(null)
-    // A Project's subject is a saved Target: save a catalogue or SIMBAD result first.
-    if (result.source === "my_targets" || result.source === "library") {
-      setSubjects((was) => [...was, { targetId: result.target.id, name: result.target.designation }])
-      return
-    }
-    const acted = await library.targetsSearchResultAction(result)
-    if (!acted.ok) {
-      setPickError(failureMessage(m, acted.failure))
-      return
-    }
-    const target = acted.data.target.candidate
-    setSubjects((was) => (was.some((s) => s.targetId === target.id) ? was : [...was, { targetId: target.id, name: target.designation }]))
-  }
   const label = m.newproject_create()
   // The library refuses a Project without a subject or a rig (project_create), so Create says so first.
   const missing = name.trim() === "" ? m.project_name_required() : subjects.length === 0 ? m.project_subject_required() : rigIds.length === 0 ? m.project_rig_required() : null
@@ -105,25 +64,7 @@ function NewProjectForm({ onClose }: { onClose: () => void }) {
   return (
     <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.newproject_title()} size="md" confirm={create}>
       <TextField label={m.newproject_field_name()} value={name} onChange={setName} placeholder={m.newproject_name_placeholder()} autoFocus required />
-      <TargetPicker
-        label={m.project_subjects()}
-        query={query}
-        onQueryChange={setQuery}
-        groups={groups}
-        onPick={(option) => void pick(option.id)}
-        error={pickError ?? undefined}
-        description={m.newproject_subjects_hint()}
-      />
-      {subjects.length > 0 ? (
-        <BoxTable
-          label={m.project_subjects()}
-          rows={subjects}
-          columns={[{ id: "subject", header: m.project_col_subject(), cell: (s) => s.name, sortValue: (s) => s.name, rowHeader: true, truncate: true }]}
-          getRowId={(s) => s.targetId}
-          rowLabel={(s) => s.name}
-          rowActions={(s) => [{ id: "remove", label: m.project_remove_named({ name: s.name }), icon: X, run: () => setSubjects((was) => was.filter((x) => x.targetId !== s.targetId)) }]}
-        />
-      ) : null}
+      <SubjectsField subjects={subjects} onChange={setSubjects} />
       {rigs.error ? (
         <ActionError message={rigsFailure ? failureMessage(m, rigsFailure) : m.action_failure_unreachable()} onRetry={() => void rigs.refetch()} />
       ) : (

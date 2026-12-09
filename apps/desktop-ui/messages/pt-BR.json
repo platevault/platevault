@@ -1380,6 +1380,7 @@
   "project_open_target": "Abrir Alvo",
   "project_remove": "Remover",
   "project_subjects": "Objetos",
+  "project_subjects_rigs_title": "Objetos e setups",
   "project_subjects_count": [
     {
       "declarations": [
