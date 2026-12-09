@@ -45,7 +45,7 @@ export function DeveloperModeCheck({ rows }: { rows: { state: LocationState }[] 
     label: m.settings_open_windows_settings(),
     run: () => library.libraryOpenDeveloperSettings(),
   }
-  const result = checked.data
+  const result = asked ? checked.data : undefined
   const value =
     path === null
       ? m.setup_no_locations()

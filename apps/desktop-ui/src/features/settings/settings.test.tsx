@@ -757,6 +757,12 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       expect(within(next).getByText(m.status_not_checked())).toBeInTheDocument()
       expect(within(next).queryByText(m.status_off())).toBeNull()
       expect(within(next).getByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
+      // The Captures result must not drive actions for the unchecked Results folder.
+      expect(within(next).queryByRole("button", { name: m.settings_open_windows_settings() })).toBeNull()
+      host.state.locations = host.state.locations.filter((l) => l.location.role !== "results")
+      await act(() => client.invalidateQueries())
+      const back = (await screen.findByText(m.settings_symlinks_in({ name: "Lights" }))).closest("section") as HTMLElement
+      expect(within(back).getByRole("button", { name: m.settings_open_windows_settings() })).toBeInTheDocument()
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(host.sent("library_check_symlinks")).toHaveLength(1)
     },
