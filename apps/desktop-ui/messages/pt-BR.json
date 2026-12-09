@@ -2139,6 +2139,9 @@
   "location_retire_pinned_by": "{session} fixa calibração aqui · {projects}",
   "location_retire_project_state": "{name} ({state})",
   "location_retire_pin_no_project": "Em nenhum Projeto",
+  "location_retire_copy": "{path} · {projects}",
+  "location_retire_view_entries": "Entradas da Visualização",
+  "location_retire_view_entries_unchecked": "Não verificado. Esta revisão ainda não lista entradas da Visualização.",
   "location_retire_pinned": [
     {
       "declarations": [
@@ -8344,5 +8347,23 @@
   "project_goals_duplicate": "{channel} tem duas metas que contam do mesmo jeito. Altere ou remova uma.",
   "project_goals_keep_hours": "{channel}, horas",
   "project_goals_keep_frames": "{channel}, quadros",
-  "project_goals_keep_bar": "Barra de qualidade ({criterion})"
+  "project_goals_keep_bar": "Barra de qualidade ({criterion})",
+  "location_retire_projects_count": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{n} projetos",
+        "count=*, countPlural=one": "{n} projeto",
+        "count=*, countPlural=*": "{n} projetos"
+      }
+    }
+  ]
 }
