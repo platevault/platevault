@@ -4,6 +4,12 @@ Status: in progress (foundation landed; per-page work ongoing)
 Branch: `redesign-ui-platevault` (Windows checkout `/mnt/c/dev/astro-plan`, the
 running dev app). Validated live via the Tauri MCP across light + dark.
 
+> **Scope (amended 2026-12-09, astro-plan-eush8).** Sections 1 to 6 describe the
+> legacy frontend in `apps/desktop/src/`, which is still on `main` and is what
+> `apps/desktop/src-tauri/tauri.conf.json` builds. The clean rebuild in
+> `apps/desktop-ui/` (spec 063) has its own shared component set, app shell and
+> step flow: see section 7 and `docs/design/components.md`.
+
 ## 1. Goal
 
 Make the desktop UI consistent, fluid, professional, and themeable. Treat it as
@@ -257,6 +263,8 @@ Gate after the round: `tsc` 0 · `check-tokens` pass · `eslint` 0 errors ·
   `api/mocks.ts` itself notes "STUB-OFFSET-REQUIRED closed".)*
 - **Calibration rail**: master-fingerprint now uses shared `RailCard` + `KV`
   (was bespoke PropertyTable box) — matches TargetDetail; bespoke classes deleted.
+  *(Reconciliation note, 2026-12-09, astro-plan-eush8: `RailCard` is no longer on
+  `main`; `git grep RailCard -- apps` finds nothing.)*
 - **Sessions review-state**: Confirm/Reject live only in the top action bar;
   rail shows a read-only state Pill; dead `SessionInspector.tsx` removed.
 - **Inbox counts**: header/footer/stats all split folders vs masters via
@@ -308,3 +316,88 @@ Backend (coordinate / other agent's lane — do not edit concurrently):
 `platevault-targets-mock.png`, `platevault-project-detail-mock.png`,
 `platevault-archive-detail-mock.png`, `platevault-settings-kit.html`,
 `platevault-settings-menu.html` (interactive, theme-switching).
+
+## 7. Rebuild: shared components, shell and step flow (apps/desktop-ui)
+
+Added 2026-12-09 (astro-plan-eush8). It records the astro-plan-42eka decision
+(one component set, one page shell, one step flow) as `apps/desktop-ui` ships it
+on `main`. `docs/design/components.md` lists every shared component file with
+its exports and path. Spec 063 FR-023 to FR-031 hold the requirements; spec 054
+holds the detail dock. Paths below are under `apps/desktop-ui/src/`.
+
+### 7.1 Component layers
+
+- L1 primitives: `components/ui/` (shadcn `base-nova` on `@base-ui/react`).
+- L2 composed: `components/app/` (actions, `DataTable`, fields, dialogs,
+  feedback, status, step flow).
+- L2 domain: `components/domain/` (calibration, frames, goals, sky and site views).
+- L3 templates: `components/templates/` (`AppFrame`, `SetupFrame`, `ListPage`,
+  `DetailPage`, `StepPage`, `SettingsPage`, `Workspace`, `DetailDock`).
+
+The rules from section 3 carry over as these parts:
+
+| Section 3 rule (legacy part) | Rebuild part |
+| --- | --- |
+| One pill system (`apps/desktop/src/ui/Pill.tsx`) | `Pill`, `CountBadge` in `components/app/pill.tsx`; state reads through `StatusBadge` in `components/app/status.tsx` |
+| PropertyTable (`apps/desktop/src/components/PropertyTable.tsx`) | `KeyValueList` in `components/app/data.tsx`, inside a `Box` (`components/app/box.tsx`) |
+| Settings form-row grid | `SettingsSection`, `SettingsRow` in `components/app/settings.tsx`; help is visible text |
+| On-demand info tooltip | `InfoTip` in `components/ui/info-tip.tsx`, `HelpTip` in `components/app/tips.tsx` |
+| Bottom inspector, list + detail (`ListPageLayout.tsx`) | `ListPage` in `components/templates/list-page.tsx` with `DetailDock`, `DetailPanel` in `components/templates/detail-panel.tsx` (spec 054) |
+| Primary button | `Button` in `components/ui/button.tsx`; at most one primary per view through `ActionBar` in `components/app/actions.tsx` |
+
+### 7.2 Row menus, selection bar and refusals
+
+- Row actions: `RowActions` (the ⋯ button) and `RowContextMenu` in
+  `components/app/row-actions.tsx` render one `MenuItem[]` list through
+  `MenuItems` (`components/app/actions.tsx`); destructive items go last after
+  one separator.
+- Selection bar: `DataTable` `batchActions` (`components/app/data-table.tsx`)
+  replaces the toolbar row while rows are selected, at the same height. The count
+  also shows in the status bar (`components/app/status-selection.ts`).
+- Errors and refusals: one route per situation (`components/app/feedback.tsx`).
+  A disabled control shows its `BlockersPreview` (`components/app/previews.tsx`).
+  A refused control gets a `Refusal` beside it (`components/app/refusal.tsx`).
+  A field error is an `ActionError` under the field. An off-screen effect gets a
+  `toast`, and a standing page state a notice in the template's `NoticeSlot`.
+- Confirmation: `ConfirmDialog` with fold-out `FileTable`
+  (`components/app/confirm-dialog.tsx`); dialog buttons in one order through
+  `DialogFooter` (`components/app/form-dialog.tsx`).
+
+### 7.3 App shell
+
+`app/shell.tsx` wires `AppFrame` (`components/templates/app-frame.tsx`):
+
+- Root (`RootLayout`): global shortcuts, `LiveAnnouncer`, `Toaster`,
+  `CommandPalette` (`app/command-palette.tsx`), `ShortcutsDialog`
+  (`app/shortcuts.tsx`), `NativeShellHost` and contributed overlays.
+- Source list: `NavList` (`components/app/nav-list.tsx`) over the rows in
+  `app/navigation.ts`: Home, Projects, Targets, the Library group (Sessions,
+  Calibration), and Activity and Settings in the footer.
+- Toolbar: sidebar button, `HistoryControl` (`app/history.tsx`),
+  `PaletteTrigger` (`components/app/palette.tsx`), Import… and More ▾.
+- Content: `MainArea`, the one scroll container.
+- Status bar: `StatusBar` (`app/status-bar.tsx`, parts in
+  `components/app/status-bar.tsx`): locations and selection, running scans,
+  issue counters.
+- Error surfaces: `NotFoundPage`, `RouteErrorPage` inside the window;
+  `ShellErrorPage` in `SetupFrame`.
+
+### 7.4 Step flow
+
+Every staged flow renders one `StepFlow` (`components/app/contracts.ts`):
+
+- `StepStrip` under the header and `StepFooter` at the bottom
+  (`components/app/step-flow.tsx`), hosted by `StepPage`
+  (`components/templates/step-page.tsx`), or by `FormDialog` `steps`
+  (`components/app/form-dialog.tsx`) for short flows on local state.
+- One Proceed per step, the page's only primary; the last step names its action
+  (spec 063 FR-024). Skip shows only for an optional step. Reopen step shows for
+  an earlier step of an unfinished flow.
+- Step states: `todo`, `current`, `finished`, `skipped`, `blocked`, `redo`. The
+  order rule is `stepAccess` in `components/app/step-flow.tsx`.
+
+### 7.5 Legacy names no longer on main
+
+These names in sections 5 and 5b are not on `main` any more: `RailCard`,
+`TargetDetailV2` and `SessionInspector.tsx` (`git grep` over `apps/` finds none
+of them). The other legacy names in this spec are in `apps/desktop/src/`.
