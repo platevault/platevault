@@ -78,7 +78,7 @@ rustix = { version = "1.1.6", features = ["fs", "process"] }
 # The kernel file handle in a Linux file ID (astro-plan-yju9s).
 fs_file_handle_linux = { path = "../fs/file-handle-linux" }
 
-[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
 trash.workspace = true
 
 [dev-dependencies]
