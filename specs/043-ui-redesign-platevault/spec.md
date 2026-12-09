@@ -357,7 +357,8 @@ The rules from section 3 carry over as these parts:
 - Errors and refusals: one route per situation (`components/app/feedback.tsx`).
   A disabled control shows its `BlockersPreview` (`components/app/previews.tsx`).
   A refused control gets a `Refusal` beside it (`components/app/refusal.tsx`).
-  A field error is an `ActionError` under the field. An off-screen effect gets a
+  An action that fails shows an `ActionError` beside its control. A field shows
+  its own validation messages under it (`FieldErrors`, `components/app/fields.tsx`). An off-screen effect gets a
   `toast`, and a standing page state a notice in the template's `NoticeSlot`.
 - Confirmation: `ConfirmDialog` with fold-out `FileTable`
   (`components/app/confirm-dialog.tsx`); dialog buttons in one order through
@@ -372,7 +373,7 @@ The rules from section 3 carry over as these parts:
   (`app/shortcuts.tsx`), `NativeShellHost` and contributed overlays.
 - Source list: `NavList` (`components/app/nav-list.tsx`) over the rows in
   `app/navigation.ts`. It shows Home, Projects and Targets. Then comes the
-  Library group with Sessions. Activity and Settings sit in the footer. `app/navigation.ts` also
+  Library group with Sessions. Activity and Settings are the utilities rows. `app/navigation.ts` also
   declares Calibration, but a row shows only once `routes.tsx` registers its
   route, and `/calibration` is not registered on `main`.
 - Toolbar: sidebar button, `HistoryControl` (`app/history.tsx`),
