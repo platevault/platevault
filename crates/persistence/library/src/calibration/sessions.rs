@@ -21,6 +21,7 @@
 //! changed or went missing. Hide and Move to Trash of a master or raw set
 //! read who uses it through the pin indexes and the Closed snapshots.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
@@ -415,12 +416,40 @@ impl Catalog {
             let calibration = read_calibration(&mut snapshot, session_id).await?;
             for kind in KINDS {
                 let PinState::Pinned { target, .. } = calibration.kind(kind) else { continue };
-                let Some(pinned) = facts.inputs.iter().find(|input| input.input == target.input)
-                else {
-                    continue;
+                let exact = facts.inputs.iter().find(|input| input.input == target.input);
+                // A raw set that grew since it was pinned is listed only at its
+                // new revision. Rank against the recorded pin: its revision,
+                // capture date and files, the set's current evidence. The new
+                // revision is not a candidate, so its new frames count as
+                // neither pinned nor better.
+                let grown = exact.is_none().then(|| {
+                    facts.inputs.iter().find(|input| {
+                        input.input.form() == target.input.form()
+                            && input.input.id() == target.input.id()
+                    })
+                });
+                let (pinned, candidates) = match (exact, grown.flatten()) {
+                    (Some(pinned), _) => {
+                        (Cow::Borrowed(pinned), Cow::Borrowed(facts.inputs.as_slice()))
+                    }
+                    (None, Some(current)) => {
+                        let recorded = SessionInput {
+                            input: target.input,
+                            captured: target.captured,
+                            files: target.files.clone(),
+                            ..current.clone()
+                        };
+                        let others = facts
+                            .inputs
+                            .iter()
+                            .filter(|input| input.input != current.input)
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        (Cow::Owned(recorded), Cow::Owned(others))
+                    }
+                    (None, None) => continue,
                 };
-                let better =
-                    rules.better_than(kind, &light, pinned, &facts.inputs, &facts.settings);
+                let better = rules.better_than(kind, &light, &pinned, &candidates, &facts.settings);
                 if !better.is_empty() {
                     found.push(platevault_model::BetterMatch {
                         session_id,

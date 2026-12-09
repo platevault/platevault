@@ -35,6 +35,7 @@ const FARTHER_DARKS: [&str; 2] =
     ["darks/2026-08-01/Dark_300s_001.fits", "darks/2026-08-01/Dark_300s_002.fits"];
 const TIED_DARKS: [&str; 2] =
     ["darks/2026-10-12/Dark_300s_001.fits", "darks/2026-10-12/Dark_300s_002.fits"];
+const GROWN_DARK: &str = "darks/2026-09-20/Dark_300s_003.fits";
 const BIAS: [&str; 2] = ["bias/2026-09-20/Bias_001.fits", "bias/2026-09-20/Bias_002.fits"];
 
 /// ASI2600MM, gain 100, offset 50, 6248 x 4176, binning 1, -10 C, on the
@@ -697,24 +698,36 @@ async fn a_strictly_closer_dark_is_a_better_match_and_never_replaces_the_pin() {
 
     let mut closer = tied.clone();
     closer.extend(frames(&CLOSER_DARKS, "DARK", None, 300.0, "2026-09-30"));
+    // The same scan grows the pinned set by one frame, which advances its
+    // revision; the pin still names the old one and is still ranked.
+    closer.extend(frames(&[GROWN_DARK], "DARK", None, 300.0, "2026-09-20"));
     world.ingest(true, &closer).await;
     world.library.match_pending_calibration().await.unwrap();
     let better = world.library.better_matches().await.unwrap();
     let closer_set = world.raw_set(CLOSER_DARKS[0]).await;
     let light = world.light().await.id;
+    let pinned = pin.dark.target().expect("the dark is pinned").clone();
+    let grown = world.raw_set(DARKS[0]).await;
+    assert_eq!(grown.id(), pinned.input.id(), "the same raw set");
+    assert_ne!(grown.revision(), pinned.input.revision(), "adding a frame advanced it");
     assert_eq!(better.len(), 1, "{better:#?}");
     for offer in &better[0].better {
         offer.target.validate().expect("a hint carries a target a pin could record");
         assert!(offer.target.files.iter().all(|file| file.sha256.len() == 64), "{offer:#?}");
     }
     assert_eq!((better[0].session_id, better[0].kind), (light, InputKind::Dark));
-    assert_eq!(better[0].pinned, world.raw_set(DARKS[0]).await);
+    assert_eq!(better[0].pinned, pinned.input, "the recorded pin, at its own revision");
     assert_eq!(
         better[0].better.iter().map(|offer| offer.target.input).collect::<Vec<_>>(),
         [closer_set]
     );
     let after = world.status().await;
     assert_eq!(after.calibration.dark, pin.dark, "the pin stays");
+    assert_eq!(
+        after.calibration.dark.target().map(|target| (&target.input, &target.files)),
+        Some((&pinned.input, &pinned.files)),
+        "its revision and files stay: the new frame is not pinned"
+    );
     let needs = world.catalog().needs_calibration().await.unwrap();
     assert!(
         needs.iter().all(|queued| queued
