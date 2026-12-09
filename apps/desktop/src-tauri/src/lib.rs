@@ -231,6 +231,13 @@ pub fn build_app() -> tauri::App {
         // dispatch.
         .plugin(tauri_plugin_log::Builder::new().skip_logger().build());
 
+    // Release builds only: suppress the webview's browser shortcuts (reload,
+    // devtools, print). Debug builds keep them for development.
+    #[cfg(not(debug_assertions))]
+    {
+        tb = tb.plugin(tauri_plugin_prevent_default::init());
+    }
+
     #[cfg(feature = "dev-tools")]
     if let Some(bridge) = build_mcp_bridge_plugin() {
         tb = tb.plugin(bridge);
