@@ -62,6 +62,9 @@ for r in rows:
     st, why = classify(r); out.append(dict(r, st=st, why=why))
 
 def add(page, el, state, theme, m, need, bead_if_fail="", cue_ok=None):
+    if not m or m.get("none"):  # nothing measured, or a focused control drew no ring: no ring is a failure
+        out.append(dict(page=page, element=el, state=state, theme=theme, fg="-", bg="-", ratio="-", raw=None, need=f"{need}:1", note="no measurement (no ring drawn)", st="FAIL", why=bead_if_fail))
+        return
     if m and m.get("unmeasured"):  # the probe could not reach the state
         out.append(dict(page=page, element=el, state=state, theme=theme, fg="-", bg="-", ratio="-", raw=None, need=f"{need}:1", note=m["unmeasured"], st="UNMEASURED", why=""))
         return
@@ -95,9 +98,13 @@ for th in ["platevault-dark", "platevault-light"]:
 # (the element did not match :focus-visible) stays unmeasured and is skipped.
 J40_THEME = {"nord": "Nord", "catppuccin-latte": "Catppuccin Latte", "solarized-light": "Solarized Light"}
 for o in load("j40.json"):
-    m = o["ring"]
+    m = o["ring"] or {}
     if m.get("unmeasured") or ok(m): continue
-    out.append(dict(page={"/": "Home", "/sessions": "Sessions"}[o["r"]], element="Focus ring", state="focus", theme=J40_THEME[o["theme"]], fg=m["fg"], bg=m["bg"], ratio=m["ratio"], raw=m["raw"], need=f'{m["need"]}:1', note="", st="FAIL", why=""))
+    page, theme = {"/": "Home", "/sessions": "Sessions"}[o["r"]], J40_THEME[o["theme"]]
+    if "raw" not in m:  # {none: true}: the focused control drew no ring, which fails like a ring under 3:1
+        out.append(dict(page=page, element="Focus ring", state="focus", theme=theme, fg="-", bg="-", ratio="-", raw=None, need="3:1", note="no ring drawn", st="FAIL", why=""))
+        continue
+    out.append(dict(page=page, element="Focus ring", state="focus", theme=theme, fg=m["fg"], bg=m["bg"], ratio=m["ratio"], raw=m["raw"], need=f'{m["need"]}:1', note="", st="FAIL", why=""))
 
 fails = [r for r in out if r["st"] == "FAIL"]
 unfiled = [r for r in fails if not re.match(r"astro_plan-\w+", r["why"])]
