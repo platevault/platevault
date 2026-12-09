@@ -36,13 +36,20 @@ export const MEASURE_POLL_MS = 500
 /**
  * The session's measurement from Review (PIX-FR-01): `start` queues the
  * frames with no valid record, `priority` first; `cancel` stops it. Opening
- * Review starts nothing, so `run` is null until `start`. While the run reads
+ * Review starts nothing, so `run` is null until `start`, unless a run is
+ * still going: it is read back from the host when Review opens again, so its
+ * progress and Cancel return. While the run reads
  * Running its status is read again, and every new revision re-reads the list,
  * so values appear as they are computed.
  */
 export function useMeasurement(sessionId: string) {
   const client = useQueryClient()
-  const [operationId, setOperationId] = useState<string | null>(null)
+  const [started, setStarted] = useState<string | null>(null)
+  // shortcut: the library runs one measurement at a time and a run names no session, so a Running newest run is
+  // taken as this session's too; name the session on the run if Review must tell runs of other sessions apart.
+  const live = useQuery({ ...libraryQuery("pixListMeasurementRuns", 0, 1), enabled: started === null, refetchOnMount: "always" })
+  const newest = live.data?.[0]
+  const operationId = started ?? (newest?.state === "running" ? newest.operationId : null)
   const status = useQuery({
     ...libraryQuery("pixMeasurementStatus", operationId ?? ""),
     enabled: operationId !== null,
@@ -59,7 +66,7 @@ export function useMeasurement(sessionId: string) {
       const result = await library.pixStartMeasurement([...assets], [...priority])
       if (result.ok) {
         client.setQueryData(libraryKey("pixMeasurementStatus", result.data.operationId), result.data)
-        setOperationId(result.data.operationId)
+        setStarted(result.data.operationId)
       }
       return result
     },

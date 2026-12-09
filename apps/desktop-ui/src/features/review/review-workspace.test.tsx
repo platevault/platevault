@@ -16,7 +16,8 @@ import { SessionReview } from "./review-workspace"
 
 // Toasts render in the app's toaster, which a component test does not mount: read what was shown instead.
 const toasts = vi.hoisted(() => vi.fn())
-vi.mock("@/components/app/feedback", async (actual) => ({ ...(await actual<typeof import("@/components/app/feedback")>()), toast: toasts }))
+const announcements = vi.hoisted(() => vi.fn())
+vi.mock("@/components/app/feedback", async (actual) => ({ ...(await actual<typeof import("@/components/app/feedback")>()), toast: toasts, announce: announcements }))
 
 // The plots fit their tick labels by measuring them; jsdom lays out no SVG text.
 ;(SVGElement.prototype as unknown as { getComputedTextLength: () => number }).getComputedTextLength ??= () => 24
@@ -47,6 +48,7 @@ function installReviewHost(options?: Parameters<typeof reviewHost>[0]): ReviewHo
 }
 beforeEach(() => {
   toasts.mockClear()
+  announcements.mockClear()
   localStorage.clear()
   reloadReviewPrefs()
   setSingleKeyShortcuts(true)
@@ -65,16 +67,28 @@ function PaletteProbe() {
   return null
 }
 
-async function renderReview({ count = 6, marked = 0, onFinished = vi.fn(), readOnly = null }: { count?: number; marked?: number; onFinished?: () => void; readOnly?: { reason: string } | null } = {}) {
+async function renderReview({
+  count = 6,
+  marked = 0,
+  onFinished = vi.fn(),
+  readOnly = null,
+  prepare,
+}: { count?: number; marked?: number; onFinished?: () => void; readOnly?: { reason: string } | null; prepare?: (host: ReviewHost) => void } = {}) {
   host = installReviewHost({ count, marked })
-  render(
+  prepare?.(host)
+  const view = mountReview({ onFinished, readOnly })
+  await waitFor(() => expect(caption()).toContain(`${nameOf(1)} · ${m.review_frame_position({ index: 1, total: count })}`))
+  return { onFinished, view }
+}
+
+/** Opens Review on the installed host, with a fresh query cache, as returning to the step does. */
+function mountReview({ onFinished = vi.fn(), readOnly = null }: { onFinished?: () => void; readOnly?: { reason: string } | null } = {}) {
+  return render(
     <QueryClientProvider client={createQueryClient()}>
       <SessionReview sessionId={SESSION_ID} onFinished={onFinished} readOnly={readOnly} />
       <PaletteProbe />
     </QueryClientProvider>,
   )
-  await waitFor(() => expect(caption()).toContain(`${nameOf(1)} · ${m.review_frame_position({ index: 1, total: count })}`))
-  return { onFinished }
 }
 
 /** A keydown where the focus is, as the user types it. */
@@ -451,8 +465,8 @@ describe("Finish review (409cm.6)", () => {
     press("Enter", { mod: true })
     await waitFor(() => expect(onFinished).toHaveBeenCalledTimes(1))
     expect(commandsSent(host, "pix_finish_review").map((c) => c.args)).toEqual([{ sessionId: SESSION_ID, expectedGroupingRevision: 4 }])
-    // Nothing of another step: no Target or Rig confirmation, no other write.
-    expect(new Set(host.calls.map((c) => c.command))).toEqual(new Set(["pix_session_review_list", "pix_open_frame", "pix_preview_tile", "pix_finish_review"]))
+    // Nothing of another step: no Target or Rig confirmation, no other write (the run list is read to find a live measurement).
+    expect(new Set(host.calls.map((c) => c.command))).toEqual(new Set(["pix_session_review_list", "pix_list_measurement_runs", "pix_open_frame", "pix_preview_tile", "pix_finish_review"]))
   })
 
   it("does not hand over when the grouping changed since the list was read", async () => {
@@ -668,6 +682,9 @@ describe("Review measurement (PIX-FR-01, J22 S1-S4)", () => {
     const user = userEvent.setup()
     await user.click(measureButton())
     await waitFor(() => expect(commandsSent(host, "pix_start_measurement").map((c) => c.args)).toEqual([{ assets: ["asset-6"], priority: [] }]))
+    // The current frame (1) already has a value, so the request names no frame first, and neither does the announcement.
+    await waitFor(() => expect(announcements).toHaveBeenCalledWith(m.measure_started_count({ count: 1 })))
+    expect(announcements).not.toHaveBeenCalledWith(m.measure_started({ count: 1 }))
     expect(statusLine()).toContain(m.measure_progress_text({ word: m.measure_measuring(), done: "0", total: "1" }))
     expect(screen.getByRole("button", { name: m.verb_cancel() })).toBeInTheDocument()
     host.finishRun()
@@ -683,6 +700,64 @@ describe("Review measurement (PIX-FR-01, J22 S1-S4)", () => {
     await expectCurrent(6)
     await user.click(measureButton())
     await waitFor(() => expect(commandsSent(host, "pix_start_measurement").map((c) => c.args)).toEqual([{ assets: ["asset-6"], priority: ["asset-6"] }]))
+    await waitFor(() => expect(announcements).toHaveBeenCalledWith(m.measure_started({ count: 1 })))
+  })
+
+  it("finds a run still going when Review opens again, with its progress and Cancel, and starts no other", async () => {
+    const { view } = await renderReview()
+    const user = userEvent.setup()
+    await user.click(measureButton())
+    await screen.findByRole("button", { name: m.verb_cancel() })
+    view.unmount()
+    mountReview()
+    await screen.findByRole("button", { name: m.verb_cancel() })
+    await waitFor(() => expect(statusLine()).toContain(m.measure_progress_text({ word: m.measure_measuring(), done: "0", total: "1" })))
+    expect(statusLine()).not.toContain(m.measure_all_have_value())
+    await user.click(screen.getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(commandsSent(host, "pix_cancel_measurement").map((c) => c.args)).toEqual([{ operationId: "run-1" }]))
+    expect(commandsSent(host, "pix_start_measurement")).toHaveLength(1)
+  })
+
+  it("sends only the frames the host will measure, and says a failed frame is not measured again", async () => {
+    const fail = (n: number) => (h: ReviewHost) => {
+      const f = h.frames[n - 1]!
+      h.frames[n - 1] = { ...f, state: { ...f.state, state: "failed", reason: "unsupported_format", measurementId: `measurement-${f.asset.id}`, values: [] } }
+    }
+    await renderReview({ prepare: fail(5) })
+    const user = userEvent.setup()
+    await user.click(measureButton())
+    await waitFor(() => expect(commandsSent(host, "pix_start_measurement").map((c) => c.args)).toEqual([{ assets: ["asset-6"], priority: [] }]))
+  })
+
+  it("offers no Measure frames when only failed frames lack a value, and says why", async () => {
+    await renderReview({
+      prepare: (h) => {
+        const f = h.frames[5]!
+        h.frames[5] = { ...f, state: { ...f.state, state: "failed", reason: "unsupported_format", measurementId: "measurement-asset-6" } }
+      },
+    })
+    expect(statusLine()).toContain(m.measure_frames_unreadable({ count: 1 }))
+    expect(measureButton()).toHaveAttribute("aria-disabled", "true")
+    expect(measureButton()).toHaveAccessibleDescription(new RegExp(m.measure_failed_not_retried()))
+    await userEvent.setup().click(measureButton())
+    expect(commandsSent(host, "pix_start_measurement")).toEqual([])
+  })
+
+  it("keeps Measure frames busy until its start answers, whatever a mark does meanwhile", async () => {
+    let resolve = () => {}
+    const promise = new Promise<void>((r) => (resolve = r))
+    await renderReview({ prepare: (h) => (h.startHold = promise) })
+    const user = userEvent.setup()
+    await user.click(measureButton())
+    await waitFor(() => expect(commandsSent(host, "pix_start_measurement")).toHaveLength(1))
+    press("p")
+    await waitFor(() => expect(commandsSent(host, "pix_session_review_mark")).toHaveLength(1))
+    await waitFor(() => expect(host.frames[0]!.label).toBe("picked"))
+    await user.click(measureButton())
+    await user.click(measureButton())
+    resolve()
+    await screen.findByRole("button", { name: m.verb_cancel() })
+    expect(commandsSent(host, "pix_start_measurement")).toHaveLength(1)
   })
 
   it("stops on Cancel, names what is left and offers Measure frames again", async () => {
@@ -700,5 +775,17 @@ describe("Review measurement (PIX-FR-01, J22 S1-S4)", () => {
     const notes = screen.getAllByRole("button", { name: m.tips_note_named({ number: 1, label: m.review_col_measurement() }) })
     expect(notes).toHaveLength(5)
     expect(notes[0]).toHaveAccessibleDescription(new RegExp(`${m.review_note_method()}: ${m.review_note_method_value({ method: "psf", version: 1 })}`))
+  })
+
+  it("puts a note beside each measured value naming its source, method, basis and time (J22 S2)", async () => {
+    await renderReview()
+    const notes = screen.getAllByRole("button", { name: m.tips_note_named({ number: 1, label: m.measure_metric_fwhm() }) })
+    expect(notes).toHaveLength(5)
+    const note = notes[0]!
+    expect(note.closest("td")?.textContent).toContain(m.review_value_px({ value: "2.80" }))
+    expect(note).toHaveAccessibleDescription(new RegExp(`${m.review_note_source()}: ${m.review_note_source_built_in()}`))
+    expect(note).toHaveAccessibleDescription(new RegExp(`${m.review_note_method()}: ${m.review_note_method_value({ method: "psf", version: 1 })}`))
+    expect(note).toHaveAccessibleDescription(new RegExp(`${m.review_note_basis()}: ${m.measure_basis_mono()}`))
+    expect(note).toHaveAccessibleDescription(new RegExp(`${m.review_note_measured()}: `))
   })
 })

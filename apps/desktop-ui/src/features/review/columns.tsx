@@ -123,9 +123,37 @@ function metricColumn(m: Messages, metric: MetricId): Column<Frame> {
     cell: (f) => {
       const value = metricOf(f, metric)
       // A frame with no built-in record reads its state (Not measured, Measuring, Failed); a measured frame without this metric reads "–".
-      return value ? formatMetric(m, value.value!, value.units) : f.state.state === "cached" ? "–" : measurementWord(m, f)
+      if (!value) return f.state.state === "cached" ? "–" : measurementWord(m, f)
+      return (
+        <>
+          {formatMetric(m, value.value!, value.units)}
+          <ValueNote frame={f} value={value} label={metricLabel(m, metric)} />
+        </>
+      )
     },
   }
+}
+
+/** The ① beside a measured value: its source, method, basis and time (PIX-FR-02, J22 S2). */
+function ValueNote({ frame, value, label }: { frame: Frame; value: MetricValue; label: string }) {
+  const m = useMessages()
+  const source = value.source
+  const plane = frame.state.basis?.plane ?? null
+  const basis =
+    plane === null
+      ? null
+      : plane.kind === "mono"
+        ? m.measure_basis_mono()
+        : plane.kind === "cfa_mosaic"
+          ? m.measure_basis_cfa({ pattern: plane.pattern ?? "–" })
+          : m.measure_basis_channel({ index: formatCount(plane.index + 1), count: formatCount(plane.count) })
+  const rows = [
+    { label: m.review_note_source(), value: source.kind === "built_in" ? m.review_note_source_built_in() : m.review_note_source_imported() },
+    ...(source.kind === "built_in" ? [{ label: m.review_note_method(), value: m.review_note_method_value({ method: source.method, version: source.version }) }] : []),
+    ...(basis !== null ? [{ label: m.review_note_basis(), value: basis }] : []),
+    ...(frame.state.measuredAt ? [{ label: m.review_note_measured(), value: formatDateTime(frame.state.measuredAt) }] : []),
+  ]
+  return <NoteMarker label={label} rows={rows} />
 }
 
 /** The frame's built-in measurement state in words (PIX-FR-01). */

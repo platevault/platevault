@@ -105,7 +105,7 @@ function frame(a: Asset_Serialize, fwhm: number | null): ReviewFrame_Serialize {
       measurementId: fwhm === null ? null : `measurement-${a.id}`,
       measuredAt: fwhm === null ? null : "2026-10-13T08:10:00Z",
       verification: fwhm === null ? null : "current",
-      basis: null,
+      basis: fwhm === null ? null : { fingerprint: a.fingerprint, plane: { kind: "mono" }, saturation: null },
       values:
         fwhm === null
           ? []
@@ -168,6 +168,8 @@ export interface ReviewHost {
   calls: { command: string; args: Record<string, unknown> }[]
   /** While set, marks wait for it before they answer. */
   hold: Promise<void> | null
+  /** While set, `pix_start_measurement` answers once it settles, as a slow catalog write would. */
+  startHold: Promise<void> | null
   /** Each mark answers this many ms later, after a timer, as a catalog write over IPC does. */
   markDelayMs: number
   /** Commands that answer with a refusal instead. */
@@ -195,6 +197,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
     groupingRevision: 4,
     calls: [],
     hold: null,
+    startHold: null,
     markDelayMs: 0,
     refuse: {},
     run: null,
@@ -240,11 +243,17 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
       }
       case "pix_start_measurement": {
         const { assets } = args as { assets: string[] }
-        queued = assets
-        const counters = { requested: assets.length, alreadyCached: 0, measured: 0, failed: 0, unavailable: 0, remaining: assets.length }
-        host.run = { operationId: "run-1", revision: 1, state: "running", method: { name: "psf", version: 1 }, counters, issues: [], startedAt: "2026-10-13T08:15:00Z", finishedAt: null }
-        return structuredClone(host.run)
+        // The host skips a frame with a valid record, a failure included (platevault-core start_measurement).
+        queued = assets.filter((id) => host.frames.find((f) => f.asset.id === id)?.state.state === "not_measured")
+        const counters = { requested: queued.length, alreadyCached: assets.length - queued.length, measured: 0, failed: 0, unavailable: 0, remaining: queued.length }
+        const started = { operationId: "run-1", revision: 1, state: "running", method: { name: "psf", version: 1 }, counters, issues: [], startedAt: "2026-10-13T08:15:00Z", finishedAt: null } satisfies MeasurementRun
+        return Promise.resolve(host.startHold).then(() => {
+          host.run = started
+          return structuredClone(started)
+        })
       }
+      case "pix_list_measurement_runs":
+        return host.run ? [structuredClone(host.run)] : []
       case "pix_measurement_status":
         return structuredClone(host.run)
       case "pix_cancel_measurement": {

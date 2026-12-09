@@ -2876,6 +2876,22 @@
     }
   ],
   "measure_all_have_value": "Todo frame legível tem um valor integrado.",
+  "measure_started_count": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Medindo {count} frame.",
+        "countPlural=*": "Medindo {count} frames."
+      }
+    }
+  ],
+  "measure_failed_not_retried": "Frames que não puderam ser lidos só são medidos de novo depois que o arquivo muda.",
   "measure_canceled_summary": [
     {
       "declarations": [
@@ -3027,6 +3043,11 @@
   "review_note_method": "Método",
   "review_note_method_value": "{method} v{version}",
   "review_note_measured": "Medido",
+  "review_note_source": "Origem",
+  "review_note_source_built_in": "Medição integrada",
+  "review_note_source_imported": "Importado de CSV do SubframeSelector",
+  "review_note_basis": "Base",
+  "measure_basis_channel": "linear, plano {index} de {count}",
   "review_histogram_range": "ADU linear 0-{max}",
   "review_note_samples": "Amostras",
   "review_note_samples_value": "{count}, região exibida",

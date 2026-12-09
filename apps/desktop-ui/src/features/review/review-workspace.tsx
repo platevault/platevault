@@ -101,6 +101,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const m = useMessages()
   const prefs = useReviewPrefs()
   const runner = useAction()
+  // Measure frames and Cancel have their own runner, so a mark that settles meanwhile cannot clear their pending start (J22 S1).
+  const measureRunner = useAction()
   const review = useSessionReview(sessionId)
   const writes = useReviewWrites(sessionId)
   const measurement = useMeasurement(sessionId)
@@ -209,9 +211,10 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   // Measurement from Review (PIX-FR-01, J22 S1-S4): only Measure frames starts it, the current frame first; Cancel stops it.
   const run = measurement.run
   const measuring = run?.state === "running"
-  const toMeasure = frames.filter((f) => f.state.state === "not_measured" || f.state.state === "failed")
+  // The host queues only frames without a valid record; a failed frame keeps its failure until its file changes.
+  const toMeasure = frames.filter((f) => f.state.state === "not_measured")
   const unreadable = frames.filter((f) => f.state.state === "failed").length
-  const notMeasured = toMeasure.length - unreadable
+  const notMeasured = toMeasure.length
   const leftLine = notMeasured > 0 ? m.measure_frames_not_measured({ count: notMeasured }) : m.measure_all_have_value()
   const measureLine = !review.data
     ? null
@@ -224,11 +227,13 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const measureAction: Action = {
     id: "measure-frames",
     label: measureLabel,
-    unavailable: toMeasure.length === 0 ? { action: measureLabel, reason: m.measure_all_have_value(), blockers: [] } : undefined,
+    unavailable:
+      toMeasure.length === 0 ? { action: measureLabel, reason: unreadable > 0 ? m.measure_failed_not_retried() : m.measure_all_have_value(), blockers: [] } : undefined,
     run: async () => {
       const assets = toMeasure.map((f) => f.asset.id)
-      const result = await measurement.start(assets, currentId !== null && assets.includes(currentId) ? [currentId] : [])
-      if (result.ok) announce(m.measure_started({ count: assets.length }))
+      const priority = currentId !== null && assets.includes(currentId) ? [currentId] : []
+      const result = await measurement.start(assets, priority)
+      if (result.ok) announce(priority.length > 0 ? m.measure_started({ count: assets.length }) : m.measure_started_count({ count: assets.length }))
       return result
     },
   }
@@ -643,7 +648,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       {hiddenSelected > 0 ? ` (${m.review_hidden_count({ count: hiddenSelected })})` : null}
     </>,
     <span role="status">{measureLine}</span>,
-    <ActionButton action={measuring ? cancelAction : measureAction} runner={runner} />,
+    <ActionButton action={measuring ? cancelAction : measureAction} runner={measureRunner} />,
+    measureRunner.feedback,
     runner.feedback,
     <ActionButton action={finishAction} runner={runner} />,
   ]
@@ -723,6 +729,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         }
       />
       {runner.dialog}
+      {measureRunner.dialog}
     </>
   )
 }
