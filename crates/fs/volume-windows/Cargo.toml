@@ -12,9 +12,11 @@ license.workspace = true
 [target.'cfg(windows)'.dependencies]
 # `GetVolumePathNameW`, `GetVolumeInformationW` and `GetDriveTypeW`
 # (`Win32_Storage_FileSystem`), and `SetThreadErrorMode` for the
-# no-disk dialog (`Win32_System_Diagnostics_Debug`); the version
+# no-disk dialog (`Win32_System_Diagnostics_Debug`), and the drive and
+# volume mount point lists (`Win32_Foundation` for their handle); the version
 # `platevault_eject_windows` and `fs_noreplace_windows` already lock.
 windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation",
   "Win32_Storage_FileSystem",
   "Win32_System_Diagnostics_Debug",
 ] }

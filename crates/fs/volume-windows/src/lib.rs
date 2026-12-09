@@ -16,6 +16,8 @@
 //! path names; a caller that needs the volume an entry is actually on
 //! compares the serial with the one a handle on the entry reports.
 //! [`drive_type`] is `GetDriveTypeW` alone, for a drive letter's root.
+//! [`logical_drives`] and [`volume_mount_points`] list the drive letters and
+//! every folder a volume is mounted at, for the folder chooser's side list.
 //! [`without_error_dialogs`] runs a query with this thread's critical-error
 //! dialogs off (`SetThreadErrorMode`), so an empty card-reader slot answers
 //! `ERROR_NOT_READY` instead of asking the user to insert a disk.
@@ -31,9 +33,13 @@ use std::path::{Path, PathBuf};
 
 use fs_pathsafe::long_path;
 
+use windows_sys::Win32::Foundation::{
+    ERROR_MORE_DATA, ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskSpaceInformationW, GetDriveTypeW, GetVolumeInformationW,
-    GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, DISK_SPACE_INFORMATION,
+    FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetDiskSpaceInformationW, GetDriveTypeW,
+    GetLogicalDrives, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
+    GetVolumePathNamesForVolumeNameW, DISK_SPACE_INFORMATION,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     GetThreadErrorMode, SetThreadErrorMode, SEM_FAILCRITICALERRORS, THREAD_ERROR_MODE,
@@ -207,6 +213,116 @@ pub fn capacity(root: &Path) -> io::Result<u64> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "volume capacity overflowed u64"))
 }
 
+/// The drive letters the system has, as roots (`C:\`), in letter order
+/// (`GetLogicalDrives`). A letter is listed whether or not a volume is in it:
+/// an empty card-reader slot has a letter and no volume. Nothing is opened.
+#[must_use]
+pub fn logical_drives() -> Vec<PathBuf> {
+    // SAFETY: takes no arguments and only returns a bit mask.
+    #[allow(unsafe_code)]
+    let mask = unsafe { GetLogicalDrives() };
+    (0_u8..26)
+        .filter(|bit| mask & (1_u32 << bit) != 0)
+        .map(|bit| PathBuf::from(format!(r"{}:\", char::from(b'A' + bit))))
+        .collect()
+}
+
+/// Every folder a mounted volume is reachable at, drive roots included
+/// (`FindFirstVolumeW`, `GetVolumePathNamesForVolumeNameW`), so a volume
+/// mounted in a folder such as `C:\Volumes\Captures\` is listed too, each as
+/// `(volume, folder)`: the volume's own `\\?\Volume{GUID}\` root and the
+/// folder it is mounted at. Nothing is opened.
+///
+/// # Errors
+/// The volume list cannot be read.
+pub fn volume_mount_points() -> io::Result<Vec<(PathBuf, PathBuf)>> {
+    struct Close(HANDLE);
+    impl Drop for Close {
+        fn drop(&mut self) {
+            // SAFETY: the handle came from `FindFirstVolumeW` and is closed once.
+            #[allow(unsafe_code)]
+            unsafe {
+                FindVolumeClose(self.0);
+            }
+        }
+    }
+    let mut name = [0_u16; MAX_PATH as usize + 1];
+    // SAFETY: `name` is a writable buffer of the length passed.
+    #[allow(unsafe_code)]
+    let find = unsafe { FindFirstVolumeW(name.as_mut_ptr(), MAX_PATH + 1) };
+    if find == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let close = Close(find);
+    let mut volumes = Vec::new();
+    loop {
+        volumes.push(until_nul(&name).to_vec());
+        // SAFETY: the handle is open and `name` is a writable buffer of the
+        // length passed.
+        #[allow(unsafe_code)]
+        let next = unsafe { FindNextVolumeW(close.0, name.as_mut_ptr(), MAX_PATH + 1) };
+        if next == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == i32::try_from(ERROR_NO_MORE_FILES).ok() {
+                return Ok(mount_pairs(&volumes, paths_of_volume));
+            }
+            return Err(error);
+        }
+    }
+}
+
+/// Each volume's `(volume, folder)` pairs, `paths_of` giving its folders. A
+/// volume whose folders can't be read is left out; the others are kept.
+fn mount_pairs(
+    volumes: &[Vec<u16>],
+    mut paths_of: impl FnMut(&[u16]) -> io::Result<Vec<PathBuf>>,
+) -> Vec<(PathBuf, PathBuf)> {
+    volumes
+        .iter()
+        .flat_map(|name| {
+            let volume = PathBuf::from(OsString::from_wide(name));
+            let points = paths_of(name).unwrap_or_default();
+            points.into_iter().map(move |point| (volume.clone(), point))
+        })
+        .collect()
+}
+
+/// The folders the volume `\\?\Volume{GUID}\` is mounted at; none for a
+/// volume with no letter or folder.
+fn paths_of_volume(volume: &[u16]) -> io::Result<Vec<PathBuf>> {
+    let volume = wide(&OsString::from_wide(volume))?;
+    let mut buffer = vec![0_u16; MAX_PATH as usize + 1];
+    loop {
+        let capacity = u32::try_from(buffer.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too many mount points"))?;
+        let mut needed = 0_u32;
+        // SAFETY: `volume` is NUL-terminated UTF-16; `buffer` is writable for
+        // `capacity` units and `needed` is a writable `u32`.
+        #[allow(unsafe_code)]
+        let read = unsafe {
+            GetVolumePathNamesForVolumeNameW(
+                volume.as_ptr(),
+                buffer.as_mut_ptr(),
+                capacity,
+                &raw mut needed,
+            )
+        };
+        if read != 0 {
+            // A list of NUL-terminated paths, ended by an empty one.
+            return Ok(buffer
+                .split(|&unit| unit == 0)
+                .take_while(|path| !path.is_empty())
+                .map(|path| PathBuf::from(OsString::from_wide(path)))
+                .collect());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != i32::try_from(ERROR_MORE_DATA).ok() {
+            return Err(error);
+        }
+        buffer = vec![0_u16; usize::try_from(needed).unwrap_or(0).max(buffer.len() * 2)];
+    }
+}
+
 /// A `\\?\X:\…` mount point in its plain `X:\…` form, which every volume
 /// call takes; any other root is returned as given.
 fn plain_drive_root(root: &[u16]) -> &[u16] {
@@ -244,6 +360,22 @@ mod tests {
 
     use super::*;
 
+    /// One volume whose folders can't be read, between two that can: the
+    /// two are still listed.
+    #[test]
+    fn a_volume_whose_folders_cannot_be_read_hides_no_other() {
+        let wide = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        let volumes = [wide(r"\\?\Volume{a}\"), wide(r"\\?\Volume{b}\"), wide(r"\\?\Volume{c}\")];
+        let pairs = mount_pairs(&volumes, |name| {
+            if name == wide(r"\\?\Volume{b}\").as_slice() {
+                return Err(io::Error::from_raw_os_error(21));
+            }
+            Ok(vec![PathBuf::from(OsString::from_wide(name)).join("at")])
+        });
+        let volumes: Vec<_> = pairs.iter().map(|(volume, _)| volume.clone()).collect();
+        assert_eq!(volumes, [PathBuf::from(r"\\?\Volume{a}\"), PathBuf::from(r"\\?\Volume{c}\")]);
+    }
+
     #[test]
     fn error_dialogs_are_off_inside_and_the_mode_is_restored_after() {
         // SAFETY: takes no arguments and only reads this thread's mode.
@@ -253,6 +385,17 @@ mod tests {
         let inside = without_error_dialogs(mode);
         assert_ne!(inside & SEM_FAILCRITICALERRORS, 0);
         assert_eq!(mode(), before);
+    }
+
+    #[test]
+    fn the_system_drive_is_a_logical_drive_and_a_volume_mount_point() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = volume(temp.path()).unwrap().root;
+        assert!(logical_drives().contains(&root), "{root:?}");
+        let points = volume_mount_points().unwrap();
+        let (volume, _) = points.iter().find(|(_, point)| *point == root).expect("listed");
+        assert!(volume.to_string_lossy().starts_with(r"\\?\Volume{"), "{volume:?}");
+        assert!(volume.to_string_lossy().ends_with('\\'), "{volume:?}");
     }
 
     #[cfg(windows)]

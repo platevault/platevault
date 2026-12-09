@@ -1961,6 +1961,23 @@ export const commands = {
 	 */
 	lookupProviderSave: (settings: LookupSettings, expectedRevision: number) => typedError<LookupSettingsRecord, ErrorResponse>(__TAURI_INVOKE("lookup_provider_save", { settings, expectedRevision })),
 	/**
+	 *  The mounted volumes the folder chooser lists (spec 064 LIB-FR-01).
+	 * 
+	 *  # Errors
+	 *  `SourceUnavailable` when the read was interrupted.
+	 */
+	libraryBrowseRoots: () => typedError<FolderRoot[], ErrorResponse>(__TAURI_INVOKE("library_browse_roots")),
+	/**
+	 *  The direct entries of one folder for the folder chooser. Read-only, never
+	 *  follows a link, and indexes nothing.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a relative path, `..`, a network address or a path
+	 *  through a link; `NotFound` for a missing path or a file;
+	 *  `SourceUnavailable` for any other read failure.
+	 */
+	libraryBrowseFolder: (path: NativePathWire) => typedError<FolderListing, ErrorResponse>(__TAURI_INVOKE("library_browse_folder", { path })),
+	/**
 	 *  Pick a folder.
 	 * 
 	 *  # Errors
@@ -4346,6 +4363,38 @@ export type FlatRules = {
 	offeredWithinDeg: number | null,
 	/**  0 is the same night only; the default 1 is the same or the next. */
 	windowNights: number,
+};
+
+/**  One entry directly inside a browsed folder. */
+export type FolderEntry = {
+	path: NativePathWire,
+	name: string,
+	kind: FolderEntryKind,
+	/**  Read access denied: listed, not opened. */
+	denied: boolean,
+};
+
+/**  What one entry of a browsed folder is to the chooser; an app is a macOS `.app` bundle. */
+export type FolderEntryKind = "folder" | "file" | "app";
+
+/**  A folder's direct entries; denied when the folder itself cannot be read. */
+export type FolderListing = {
+	denied: boolean,
+	entries: FolderEntry[],
+};
+
+/**  A place in the chooser's side list: one mount the operating system lists. */
+export type FolderRoot = {
+	id: string,
+	name: string,
+	mountPath: NativePathWire,
+	/**
+	 *  A volume is in it now; false for a drive letter with no volume (an
+	 *  empty card-reader slot).
+	 */
+	mounted: boolean,
+	/**  Mounted, but its top folder cannot be read. */
+	denied: boolean,
 };
 
 /**

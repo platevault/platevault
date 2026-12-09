@@ -361,6 +361,8 @@ macro_rules! library_commands {
             crate::commands::lookup_provider::lookup_provider_get,
             crate::commands::lookup_provider::lookup_provider_save,
             // native shell (menu bar, tray, OS pickers)
+            crate::commands::library_dialogs::library_browse_roots,
+            crate::commands::library_dialogs::library_browse_folder,
             crate::commands::library_dialogs::library_pick_folder,
             crate::commands::library_dialogs::library_pick_file,
             crate::commands::library_dialogs::library_reveal,
