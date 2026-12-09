@@ -36,20 +36,25 @@ export const MEASURE_POLL_MS = 500
 /**
  * The session's measurement from Review (PIX-FR-01): `start` queues the
  * frames with no valid record, `priority` first; `cancel` stops it. Opening
- * Review starts nothing, so `run` is null until `start`, unless a run is
- * still going: it is read back from the host when Review opens again, so its
- * progress and Cancel return. While the run reads
+ * Review starts nothing, so `run` is null until `start`, unless a run that
+ * holds this session's frames is still going: it is read back from the host
+ * when Review opens again, so its progress and Cancel return. A run of other
+ * frames is left alone, so Measure frames stays offered and joins it. While the run reads
  * Running its status is read again, and every new revision re-reads the list,
  * so values appear as they are computed.
  */
 export function useMeasurement(sessionId: string) {
   const client = useQueryClient()
   const [started, setStarted] = useState<string | null>(null)
-  // shortcut: the library runs one measurement at a time and a run names no session, so a Running newest run is
-  // taken as this session's too; name the session on the run if Review must tell runs of other sessions apart.
+  // The library runs one measurement at a time and a run names no session: the Running newest run is this session's
+  // only while the host reads one of its frames Pending, which it does for a frame that run holds and has not settled.
+  // shortcut: a joined run whose frames here have all settled is not recovered; store the operation id per session if
+  // Review must show the rest of that run's progress.
+  const review = useSessionReview(sessionId)
   const live = useQuery({ ...libraryQuery("pixListMeasurementRuns", 0, 1), enabled: started === null, refetchOnMount: "always" })
   const newest = live.data?.[0]
-  const operationId = started ?? (newest?.state === "running" ? newest.operationId : null)
+  const holdsOurs = review.data?.frames.some((f) => f.state.state === "pending") ?? false
+  const operationId = started ?? (newest?.state === "running" && holdsOurs ? newest.operationId : null)
   const status = useQuery({
     ...libraryQuery("pixMeasurementStatus", operationId ?? ""),
     enabled: operationId !== null,

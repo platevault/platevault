@@ -4,7 +4,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
-import type { Quality } from "@/api/ipc"
+import type { MeasurementRun, Quality } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale, setSingleKeyShortcuts } from "@/app/preferences"
 import { ZOOM_LABEL } from "@/components/domain/plate"
@@ -716,6 +716,37 @@ describe("Review measurement (PIX-FR-01, J22 S1-S4)", () => {
     await user.click(screen.getByRole("button", { name: m.verb_cancel() }))
     await waitFor(() => expect(commandsSent(host, "pix_cancel_measurement").map((c) => c.args)).toEqual([{ operationId: "run-1" }]))
     expect(commandsSent(host, "pix_start_measurement")).toHaveLength(1)
+  })
+
+  // Another session's run, holding none of these frames.
+  const otherRun: MeasurementRun = {
+    operationId: "run-other",
+    revision: 3,
+    state: "running",
+    method: { name: "psf", version: 1 },
+    counters: { requested: 40, alreadyCached: 0, measured: 10, failed: 0, unavailable: 0, remaining: 30 },
+    issues: [],
+    startedAt: "2026-10-13T08:00:00Z",
+    finishedAt: null,
+  }
+
+  it("keeps Measure frames and no Cancel while another session's run holds none of these frames", async () => {
+    await renderReview({ prepare: (h) => (h.run = { ...otherRun }) })
+    await waitFor(() => expect(commandsSent(host, "pix_list_measurement_runs").length).toBeGreaterThan(0))
+    await waitFor(() => expect(measureButton()).not.toHaveAttribute("aria-disabled", "true"))
+    expect(screen.queryByRole("button", { name: m.verb_cancel() })).toBeNull()
+    expect(statusLine()).toContain(m.measure_frames_not_measured({ count: 1 }))
+    expect(commandsSent(host, "pix_measurement_status")).toEqual([])
+  })
+
+  it("joins another session's run from Measure frames, then shows its progress and cancels it", async () => {
+    await renderReview({ prepare: (h) => (h.run = { ...otherRun }) })
+    const user = userEvent.setup()
+    await user.click(measureButton())
+    await screen.findByRole("button", { name: m.verb_cancel() })
+    await waitFor(() => expect(statusLine()).toContain(m.measure_progress_text({ word: m.measure_measuring(), done: "10", total: "41" })))
+    await user.click(screen.getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(commandsSent(host, "pix_cancel_measurement").map((c) => c.args)).toEqual([{ operationId: "run-other" }]))
   })
 
   it("sends only the frames the host will measure, and says a failed frame is not measured again", async () => {

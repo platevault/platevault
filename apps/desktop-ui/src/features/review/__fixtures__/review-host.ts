@@ -219,6 +219,8 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         const counts = { all: host.frames.length, picked: 0, rejected: 0, unreviewed: 0 }
         for (const f of host.frames) counts[f.label] += 1
         const list: SessionReviewList_Serialize = { sessionId: SESSION_ID, groupingRevision: host.groupingRevision, filter: "all", counts, frames: structuredClone(host.frames) }
+        // The host reads a frame Pending while the Running run holds it and it has no record yet.
+        if (host.run?.state === "running") for (const f of list.frames) if (queued.includes(f.asset.id) && f.state.state === "not_measured") f.state.state = "pending"
         return list
       }
       case "pix_session_review_mark": {
@@ -244,9 +246,23 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
       case "pix_start_measurement": {
         const { assets } = args as { assets: string[] }
         // The host skips a frame with a valid record, a failure included (platevault-core start_measurement).
-        queued = assets.filter((id) => host.frames.find((f) => f.asset.id === id)?.state.state === "not_measured")
-        const counters = { requested: queued.length, alreadyCached: assets.length - queued.length, measured: 0, failed: 0, unavailable: 0, remaining: queued.length }
-        const started = { operationId: "run-1", revision: 1, state: "running", method: { name: "psf", version: 1 }, counters, issues: [], startedAt: "2026-10-13T08:15:00Z", finishedAt: null } satisfies MeasurementRun
+        const fresh = assets.filter((id) => host.frames.find((f) => f.asset.id === id)?.state.state === "not_measured")
+        const joined = host.run?.state === "running" ? host.run : null
+        queued = joined ? [...queued, ...fresh.filter((id) => !queued.includes(id))] : fresh
+        const added = { requested: fresh.length, alreadyCached: assets.length - fresh.length, measured: 0, failed: 0, unavailable: 0, remaining: fresh.length }
+        // A start while a run is Running joins it (platevault-core join): same operation, its counters extended.
+        const started = joined
+          ? {
+              ...joined,
+              revision: joined.revision + 1,
+              counters: {
+                ...joined.counters,
+                requested: joined.counters.requested + added.requested,
+                alreadyCached: joined.counters.alreadyCached + added.alreadyCached,
+                remaining: joined.counters.remaining + added.remaining,
+              },
+            }
+          : ({ operationId: "run-1", revision: 1, state: "running", method: { name: "psf", version: 1 }, counters: added, issues: [], startedAt: "2026-10-13T08:15:00Z", finishedAt: null } satisfies MeasurementRun)
         return Promise.resolve(host.startHold).then(() => {
           host.run = started
           return structuredClone(started)
