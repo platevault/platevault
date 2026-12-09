@@ -6103,6 +6103,32 @@ export type NextGoodNight_Serialize =
 export type NightMoon = NightMoon_Serialize | NightMoon_Deserialize;
 
 /**
+ *  The Moon limit one night was planned under: the saved Moon-avoidance
+ *  curve of `band` at that night's Moon age, which gives `moon`.
+ */
+export type NightMoonLimit = NightMoonLimit_Serialize | NightMoonLimit_Deserialize;
+
+/**
+ *  The Moon limit one night was planned under: the saved Moon-avoidance
+ *  curve of `band` at that night's Moon age, which gives `moon`.
+ */
+export type NightMoonLimit_Deserialize = {
+	night: string,
+	band: Band,
+	moon: MoonCriterion,
+};
+
+/**
+ *  The Moon limit one night was planned under: the saved Moon-avoidance
+ *  curve of `band` at that night's Moon age, which gives `moon`.
+ */
+export type NightMoonLimit_Serialize = {
+	night: string,
+	band: Band,
+	moon: MoonCriterion,
+};
+
+/**
  *  The Moon on one night at one site. Illumination and phase are taken at the
  *  night's midpoint. `rise_utc` and `set_utc` are the first topocentric
  *  horizon crossings within the night, each absent when the Moon does not
@@ -6128,32 +6154,6 @@ export type NightMoon_Serialize = {
 	phase: MoonPhase,
 	riseUtc: string | null,
 	setUtc: string | null,
-};
-
-/**
- *  The Moon limit one night was planned under: the saved Moon-avoidance
- *  curve of `band` at that night's Moon age, which gives `moon`.
- */
-export type NightMoonLimit = NightMoonLimit_Serialize | NightMoonLimit_Deserialize;
-
-/**
- *  The Moon limit one night was planned under: the saved Moon-avoidance
- *  curve of `band` at that night's Moon age, which gives `moon`.
- */
-export type NightMoonLimit_Deserialize = {
-	night: string,
-	band: Band,
-	moon: MoonCriterion,
-};
-
-/**
- *  The Moon limit one night was planned under: the saved Moon-avoidance
- *  curve of `band` at that night's Moon age, which gives `moon`.
- */
-export type NightMoonLimit_Serialize = {
-	night: string,
-	band: Band,
-	moon: MoonCriterion,
 };
 
 /**
