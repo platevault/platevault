@@ -13,9 +13,9 @@ const messages = JSON.parse(readFileSync(path.join(root, "messages/en-GB.json"),
  * Every production page of the app window (src/routes.tsx). Detail pages use
  * the seeded IDs of the test fixtures: review-host SESSION_ID, targets-host
  * t-m31 and the projects tests' prj_cygnus. Not measured: `/design-system`
- * (the component catalogue, reached from the palette only), `/setup/*`
- * (frameless, no #main), `/import` (a sheet over another page) and bare
- * `/settings` (redirects to its first section, measured below).
+ * (the component catalogue, reached from the palette only), `/import` (a sheet
+ * over another page) and bare `/settings` (redirects to its first section,
+ * measured below).
  */
 export const PRODUCTION_ROUTES = [
   "/",
@@ -26,6 +26,9 @@ export const PRODUCTION_ROUTES = [
   "/targets",
   "/targets/t-m31",
   "/activity",
+  "/setup",
+  "/setup/locations",
+  "/setup/index",
   ...["appearance", "help", "locations", "equipment", "matching", "naming", "sites", "targets", "goal-templates", "applications", "about"].map((section) => `/settings/${section}`),
 ]
 
