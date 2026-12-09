@@ -350,6 +350,37 @@ async fn dump(db: &Path, tables: &[&str]) -> BTreeMap<String, Vec<String>> {
 /// names its subject and rig. A confirmed Target on another rig, a session with
 /// no confirmed rig and another Target stay out.
 #[tokio::test]
+async fn a_project_read_never_mixes_revisions() {
+    // Odd revision: one subject; even revision: two. A torn read would pair
+    // a revision with the other parity's subject list.
+    let world = world().await;
+    let catalog = &world.catalog;
+    let project = catalog.create_project(&hoo(&world)).await.unwrap();
+    let id = project.id;
+    let writer = async {
+        let mut revision = project.revision;
+        for round in 0..60 {
+            let subjects = if round % 2 == 0 {
+                vec![subject(&world.ngc7000), subject(&world.m81)]
+            } else {
+                vec![subject(&world.ngc7000)]
+            };
+            revision =
+                catalog.set_project_subjects(id, revision, &subjects).await.unwrap().revision;
+        }
+    };
+    let reader = async {
+        for _ in 0..300 {
+            let read = catalog.project(id).await.unwrap();
+            let expected = if read.revision % 2 == 1 { 1 } else { 2 };
+            assert_eq!(read.subjects.len(), expected, "revision {}", read.revision);
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::join!(writer, reader);
+}
+
+#[tokio::test]
 async fn candidates_require_confirmed_target_and_project_rig() {
     let world = world().await;
     let catalog = &world.catalog;
