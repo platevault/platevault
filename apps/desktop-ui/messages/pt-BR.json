@@ -200,6 +200,9 @@
     }
   ],
   "issue_location_unreadable": "{name} ilegível",
+  "issue_location_identity_conflict": "Outra unidade está em {name}",
+  "verb_grant_access": "Conceder acesso",
+  "verb_repoint": "Reapontar",
   "issue_row_dismiss": "Dispensar problema: {issue}",
   "issue_row_restore": "Restaurar problema: {issue}",
   "issues_filter_with_issues": "Com problemas",

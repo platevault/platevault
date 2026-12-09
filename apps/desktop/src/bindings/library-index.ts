@@ -5660,8 +5660,10 @@ export type IssueKind =
 "needs-calibration" | 
 /**  A session's pinned calibration file changed or went missing. */
 "pin-drift" | 
-/**  A location that can't be read: unreadable, or another folder now at its root. */
-"location-denied" | 
+/**  A location PlateVault lacks permission to read (remedy: Grant access). */
+"location-unreadable" | 
+/**  A different volume or folder now sits at a location's root (remedy: Re-point / This is the same drive). */
+"location-identity-conflict" | 
 /**  A location that is offline or whose root is missing. */
 "location-offline" | 
 /**
