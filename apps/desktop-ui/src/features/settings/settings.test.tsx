@@ -588,7 +588,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
   )
 
   it(
-    "saves Target lookup over its revision, shows it after a remount, and tests the saved provider",
+    "saves Target lookup over its revision, shows it after a remount, and names the provider that answered the test",
     async () => {
       const resolved = {
         id: "t-ned",
@@ -629,8 +629,36 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
 
       await user.type(within(reloaded).getByRole("textbox", { name: m.settings_lookup_query() }), "PVQ NED Galaxy")
       await user.click(within(reloaded).getByRole("button", { name: m.settings_lookup_test() }))
-      expect(await within(reloaded).findByText(m.settings_lookup_resolved({ provider: m.targets_source_simbad() }))).toBeInTheDocument()
+      // The saved choice is SIMBAD, but Sesame answered (another writer switched): the heading names Sesame.
+      expect(await within(reloaded).findByText(m.settings_lookup_resolved({ provider: m.targets_source_sesame() }))).toBeInTheDocument()
       expect(host.sent("library_resolve_target")).toEqual([{ query: "PVQ NED Galaxy" }])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps another writer's offline choice when a stale provider edit is saved again",
+    async () => {
+      const host = serve(catalog({ lookup: { settings: { online: true, provider: "sesame" }, revision: 0 } }))
+      const { user } = renderAt("/settings/targets")
+      const page = await screen.findByRole("main")
+      expect(await within(page).findByText(m.status_on())).toBeInTheDocument()
+      await user.click(within(page).getByRole("button", { name: named(m.settings_edit()) }))
+      const dialog = await screen.findByRole("dialog")
+      await user.click(within(dialog).getByRole("button", { name: m.targets_source_simbad() }))
+      // Someone else turned online lookup off since the page read it.
+      host.state.lookup = { settings: { online: false, provider: "sesame" }, revision: 1 }
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      // The fresh read shows the other writer's choice; the user's own edit stays.
+      await waitFor(() => expect(within(dialog).getByRole("switch", { name: m.settings_lookup_online() })).not.toBeChecked())
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("lookup_provider_save")).toEqual([
+        { settings: { online: true, provider: "simbad" }, expectedRevision: 0 },
+        { settings: { online: false, provider: "simbad" }, expectedRevision: 1 },
+      ])
+      expect(host.state.lookup).toEqual({ settings: { online: false, provider: "simbad" }, revision: 2 })
     },
     TEST_MS,
   )

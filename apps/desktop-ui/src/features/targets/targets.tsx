@@ -12,7 +12,7 @@
  *   Planned (`?view=planned`). The night's plan has no library read yet
  *   (astro-plan-wre19.14), so Planned shows that it isn't available.
  * - Toolbar: search over My targets, the library, the bundled catalogues and
- *   SIMBAD (`?q=`); the facets Catalogues (Browse), Suitable filters and
+ *   the online lookup (`?q=`); the facets Catalogues (Browse), Suitable filters and
  *   Favourite; Presets ▾; with a Project context (`?project=`, "Open in
  *   Planner") Clear Project; the rig selector (no rig, each saved rig from
  *   `library_list_equipment`, or this Project's rigs) picks the rigs Fit,
@@ -78,7 +78,7 @@ import { activePreset, parsePresetId, presetItems, RenamePresetDialog, usePreset
 
 /** Searches start at two characters, as the library's search does. */
 const MIN_QUERY = 2
-/** The pause after typing before the search runs (each search may ask SIMBAD). */
+/** The pause after typing before the search runs (each search may ask the online lookup). */
 const SEARCH_DELAY_MS = 300
 
 /** A row with its place in the library's order, so the table keeps that order. */
@@ -358,7 +358,7 @@ function listSummary(m: Messages, data: TargetsPage_Serialize, projectName: stri
   return projectName ? `${m.targets_caption_project({ name: projectName })} · ${count}` : count
 }
 
-/** The page's one standing notice: a failed add (with Retry), a refused preset write, no planning site or criteria, or SIMBAD left out. */
+/** The page's one standing notice: a failed add (with Retry), a refused preset write, no planning site or criteria, or the online lookup left out. */
 function pageNotice(
   m: Messages,
   input: {
@@ -398,7 +398,7 @@ function pageNotice(
     return { tone: "info", title: m.home_no_site_yet(), actions: <ActionButton action={{ id: "add-site", label: m.tonight_add_site(), run: input.onAddSite }} /> }
   if (input.page?.planningUnavailable === "no_criteria")
     return { tone: "info", title: m.targets_needs_criteria(), actions: <ActionButton action={{ id: "set-criteria", label: m.shell_not_found_home(), run: input.onSetCriteria }} /> }
-  if (input.simbadSkipped) return { tone: "offline", title: m.targets_simbad_not_searched() }
+  if (input.simbadSkipped) return { tone: "offline", title: m.targets_lookup_not_searched() }
   return null
 }
 

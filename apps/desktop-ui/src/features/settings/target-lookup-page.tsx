@@ -5,9 +5,10 @@
  * under one revision (`lookup_provider_get`, `lookup_provider_save`), and a
  * test lookup through the saved choice (`library_resolve_target`).
  *
- * Edit… saves the settings at the revision read; a refusal keeps the dialog
- * open with the user's values, and a stale revision reads them again. Test
- * sends nothing while online lookup is off.
+ * Edit… saves the fields the user changed over the latest read's other
+ * fields and revision; a refusal keeps the dialog open with the user's
+ * edits, and a stale revision reads the rest again. Test names the provider
+ * that answered and sends nothing while online lookup is off.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Pencil, Search } from "lucide-react"
@@ -43,8 +44,18 @@ function LookupValues({ record }: { record: LookupSettingsRecord }) {
   )
 }
 
-/** What the last Test showed: nothing yet, the lookup was off, a resolved Target, or why it failed. */
-type Outcome = { kind: "off" } | { kind: "resolved"; candidate: TargetCandidate; provider: LookupProvider } | { kind: "not_found"; query: string; provider: LookupProvider } | { kind: "failed"; provider: LookupProvider }
+/** What the last Test showed: nothing yet, the lookup was off, a resolved Target with the provider that answered it, or why it failed. */
+type Outcome = { kind: "off" } | { kind: "resolved"; candidate: TargetCandidate; provider: string | null } | { kind: "not_found"; query: string; provider: LookupProvider } | { kind: "failed"; provider: LookupProvider }
+
+/** The provider a candidate's provenance names: the service that answered, which another writer may have changed since the page read the settings. */
+function answeredBy(candidate: TargetCandidate): string | null {
+  return candidate.provenance.source === "provider" ? candidate.provenance.name : null
+}
+
+/** A provider's name as the user reads it; an unknown provider shows as recorded. */
+function answeredText(m: Messages, provider: string): string {
+  return provider === "simbad" || provider === "sesame" ? providerText(m, provider) : provider
+}
 
 function coordinatesText(m: Messages, candidate: TargetCandidate): string {
   const c = candidate.coordinates
@@ -57,9 +68,9 @@ function OutcomeView({ outcome }: { outcome: Outcome }) {
   if (outcome.kind === "off") return <Notice tone="info" title={m.settings_lookup_off_title()}>{m.settings_lookup_off()}</Notice>
   if (outcome.kind === "not_found") return <Notice tone="warning" title={m.settings_lookup_result()}>{m.settings_lookup_not_found({ query: outcome.query, provider: providerText(m, outcome.provider) })}</Notice>
   if (outcome.kind === "failed") return <Notice tone="warning" title={m.settings_lookup_result()}>{m.settings_lookup_failed({ provider: providerText(m, outcome.provider) })}</Notice>
-  const { candidate } = outcome
+  const { candidate, provider } = outcome
   return (
-    <Section title={m.settings_lookup_resolved({ provider: providerText(m, outcome.provider) })} level={3}>
+    <Section title={provider ? m.settings_lookup_resolved({ provider: answeredText(m, provider) }) : m.settings_lookup_result()} level={3}>
       <KeyValueList
         items={[
           { label: m.settings_lookup_name(), value: formatList(candidate.commonName ? [candidate.designation, candidate.commonName] : [candidate.designation]) },
@@ -94,7 +105,7 @@ function LookupTest({ record }: { record: LookupSettingsRecord }) {
               return
             }
             const result = await library.libraryResolveTarget(text)
-            if (result.ok) setOutcome({ kind: "resolved", candidate: result.data, provider })
+            if (result.ok) setOutcome({ kind: "resolved", candidate: result.data, provider: answeredBy(result.data) })
             else if (result.failure.source === "library" && result.failure.error.code === "not_found") setOutcome({ kind: "not_found", query: text, provider })
             else setOutcome({ kind: "failed", provider })
           },
@@ -108,7 +119,10 @@ function LookupTest({ record }: { record: LookupSettingsRecord }) {
 function LookupDialog({ record, open, onOpenChange }: { record: LookupSettingsRecord; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
-  const { values, set, refusing } = useDialogForm<LookupSettings>(open, () => record.settings)
+  // Only the fields the user changed: the rest, and the revision, come from the latest read, so a
+  // save after a conflict (which reads again) cannot undo another writer's change to a field left alone.
+  const { values: edits, set, refusing } = useDialogForm<Partial<LookupSettings>>(open, () => ({}))
+  const values: LookupSettings = { ...record.settings, ...edits }
   return (
     <FormDialog
       open={open}

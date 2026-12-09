@@ -70,12 +70,12 @@ const NGC7000 = { id: "t-ngc7000", designation: "NGC 7000", aliases: [], commonN
 const SEARCH: TargetsSearchResults = { results: [{ target: NGC7000 as TargetsSearchResult["target"], source: "my_targets", favourite: false, inMyTargets: true, matchedAlias: null }], simbad: { state: "searched" } }
 const UNSAVED = { code: "persistence_failure", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null }
 
-/** The library's answers: `rigs` from `library_list_equipment`, one My targets hit for any search, and `project_create` recorded. */
-function host(rigs: () => Equipment[] = () => RIGS) {
+/** The library's answers: `rigs` from `library_list_equipment`, `search` for any search (one My targets hit), and `project_create` recorded. */
+function host(rigs: () => Equipment[] = () => RIGS, search: TargetsSearchResults = SEARCH) {
   const created: unknown[] = []
   mockIPC((command, args) => {
     if (command === "library_list_equipment") return rigs()
-    if (command === "targets_search") return SEARCH
+    if (command === "targets_search") return search
     if (command === "project_create") {
       created.push(args)
       return { id: "p-new" }
@@ -171,5 +171,15 @@ describe("New Project", () => {
     expect(await screen.findByRole("checkbox", { name: "Esprit 100" })).toBeInTheDocument()
     expect(screen.getByRole("checkbox", { name: "RedCat 51" })).toBeInTheDocument()
     expect(screen.queryByText(m.action_failure_persistence_failure())).toBeNull()
+  })
+
+  it("groups a Sesame hit under CDS Sesame, not SIMBAD", async () => {
+    const m31 = { ...NGC7000, id: "t-m31", designation: "M 31", commonName: null, provenance: { source: "provider" as const, name: "sesame", id: null } }
+    host(() => RIGS, { results: [{ target: m31 as TargetsSearchResult["target"], source: "sesame", favourite: false, inMyTargets: false, matchedAlias: null }], simbad: { state: "searched" } })
+    const { user } = renderDialog()
+    await user.type(await screen.findByRole("combobox", { name: m.project_subjects() }), "M 31")
+    expect(await screen.findByRole("option", { name: /M 31/ })).toBeInTheDocument()
+    expect(screen.getByText(m.targets_source_sesame())).toBeInTheDocument()
+    expect(screen.queryByText(m.targets_source_simbad())).toBeNull()
   })
 })

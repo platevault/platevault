@@ -34,7 +34,7 @@ interface Subject {
 }
 
 function pickerSource(result: TargetsSearchResult): TargetSource {
-  return result.source === "simbad" || result.source === "sesame" ? "simbad" : result.source === "catalogue" ? "catalogue" : "mine"
+  return result.source === "simbad" || result.source === "sesame" || result.source === "catalogue" ? result.source : "mine"
 }
 
 export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -56,18 +56,19 @@ function NewProjectForm({ onClose }: { onClose: () => void }) {
   const text = query.trim()
   const search = useQuery({ ...libraryQuery("targetsSearch", text), enabled: text.length > 0 })
   const results = search.data?.results ?? []
-  const groups: TargetResultGroup[] = (["mine", "catalogue", "simbad"] as const).map((source) => ({
+  // Online results group under the provider that answered; the lookup's state shows once, on the first online group.
+  const groups: TargetResultGroup[] = (["mine", "catalogue", "sesame", "simbad"] as const).map((source) => ({
     source,
     items: results
       .filter((r) => pickerSource(r) === source)
       .map((r) => ({ id: `${r.source}:${r.target.id}`, name: r.target.designation, detail: r.target.commonName ?? undefined, added: subjects.some((s) => s.targetId === r.target.id) })),
-    status: source === "simbad" && search.isFetching ? "loading" : source === "simbad" && search.data?.simbad.state === "not_searched" ? "off" : undefined,
+    status: source === "sesame" && search.isFetching ? "loading" : source === "sesame" && search.data?.simbad.state === "not_searched" ? "off" : undefined,
   }))
   const pick = async (optionId: string) => {
     const result = results.find((r) => `${r.source}:${r.target.id}` === optionId)
     if (!result) return
     setPickError(null)
-    // A Project's subject is a saved Target: save a catalogue or SIMBAD result first.
+    // A Project's subject is a saved Target: save a catalogue or online result first.
     if (result.source === "my_targets" || result.source === "library") {
       setSubjects((was) => [...was, { targetId: result.target.id, name: result.target.designation }])
       return
