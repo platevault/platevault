@@ -177,6 +177,22 @@ impl Catalog {
     }
 }
 
+/// The copies of `assets` a session's calibration pin holds.
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be read.
+pub async fn pinned_assets(
+    conn: &mut SqliteConnection,
+    assets: &BTreeSet<Uuid>,
+) -> Result<BTreeSet<Uuid>> {
+    if assets.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let rows: Vec<SqliteRow> =
+        sqlx::query(PINNED_FILES).bind(json_ids(assets)?).fetch_all(&mut *conn).await?;
+    rows.iter().map(|row| parse_uuid(&row.try_get::<String, _>("asset_id")?)).collect()
+}
+
 /// Pinned calibration kinds whose recorded files intersect `assets`.
 ///
 /// Read by Retire location in the same writer transaction as its review or

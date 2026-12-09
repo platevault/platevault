@@ -12,7 +12,7 @@
 mod adoption;
 mod contained_write;
 mod custody;
-pub use custody::pinned_calibration_kinds;
+pub use custody::{pinned_assets, pinned_calibration_kinds};
 mod inventory;
 mod sessions;
 

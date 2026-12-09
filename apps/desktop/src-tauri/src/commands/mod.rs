@@ -43,6 +43,7 @@ pub mod inventory;
 pub mod inventory_frame;
 pub mod issues;
 pub mod library;
+pub mod library_cleanup;
 pub mod library_dialogs;
 pub mod lifecycle;
 pub mod log;
