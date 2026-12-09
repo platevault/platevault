@@ -741,7 +741,6 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const host = serve(catalog({ setup: "finished" }))
       const { user, history } = renderAt("/setup")
       await user.click(await screen.findByRole("button", { name: m.setup_later() }))
-      console.log("DBG", JSON.stringify(host.calls.map((c) => c.command)), history.location.pathname)
       await waitFor(() => expect(history.location.pathname).toBe("/"))
       expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
       expect(host.state.setup).toBe("finished")
