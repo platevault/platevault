@@ -391,11 +391,7 @@ async fn load_operation(conn: &mut SqliteConnection, id: Uuid) -> Result<Storage
     })
 }
 
-pub async fn load_item(
-    conn: &mut SqliteConnection,
-    id: Uuid,
-    seq: u32,
-) -> Result<StorageItem> {
+pub async fn load_item(conn: &mut SqliteConnection, id: Uuid, seq: u32) -> Result<StorageItem> {
     let row = sqlx::query(
         "SELECT seq, path, root, identity, sha256, relied_on, destination, written, phase, \
          outcome, reason, revision, updated_at FROM storage_items WHERE op_id = ?1 AND seq = ?2",
