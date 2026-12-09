@@ -200,7 +200,11 @@ impl Catalog {
     /// `NotFound` for an unknown Project.
     pub async fn project(&self, id: Uuid) -> Result<Project> {
         let mut conn = self.reader().await?;
-        load_project(&mut conn, id).await
+        // One snapshot, so the revision matches the lists (as `wrap_up_status`).
+        let mut snapshot = conn.begin().await?;
+        let project = load_project(&mut snapshot, id).await?;
+        snapshot.rollback().await?;
+        Ok(project)
     }
 
     /// Project summaries by name, optionally only those with `target_id` as a
