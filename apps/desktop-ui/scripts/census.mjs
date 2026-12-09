@@ -27,8 +27,6 @@ export const PRODUCTION_ROUTES = [
   "/targets/t-m31",
   "/activity",
   "/setup",
-  "/setup/locations",
-  "/setup/index",
   ...["appearance", "help", "locations", "equipment", "matching", "naming", "sites", "targets", "goal-templates", "applications", "about"].map((section) => `/settings/${section}`),
 ]
 
