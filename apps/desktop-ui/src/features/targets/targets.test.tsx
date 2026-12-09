@@ -18,7 +18,7 @@ import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-
 import { siteTime, siteTimeRange } from "@/components/domain/sky-lines"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createShellRouter } from "@/routes"
-import { candidate, DARKNESS, host as answers, refuse, row, SITE, targetsPage } from "./__fixtures__/targets-host"
+import { candidate, DARKNESS, host as answers, refuse, row, SITE, targetDetail, targetsPage } from "./__fixtures__/targets-host"
 import { TargetPage } from "./target"
 import { TargetsPage } from "./targets"
 
@@ -519,6 +519,26 @@ describe("Targets planning site", () => {
       cleanup()
       renderAt("/targets?site=site-1")
       await waitFor(() => expect(lib.sent("planning_target_rows").at(-1)?.args.query).toMatchObject({ siteId: "site-1" }))
+      act(() => pickPlanningSite(null))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "reads the opened Target at the shared site when the URL names none",
+    async () => {
+      const user = userEvent.setup()
+      const saved = { ...SITE, timeZone: "Europe/Amsterdam", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        planning_list_sites: () => ({ sites: [saved, { ...saved, id: "remote", name: "Remote site" }], defaultSiteId: null, settingsRevision: 5 }),
+        targets_get: () => targetDetail(row(M31)),
+      })
+      act(() => pickPlanningSite("remote"))
+      renderAt("/targets")
+      await user.click(await screen.findByText("M 31"))
+      await waitFor(() => expect(lib.sent("targets_get").length).toBeGreaterThan(0))
+      expect(lib.sent("targets_get")[0]?.args).toMatchObject({ context: { siteId: "remote" } })
       act(() => pickPlanningSite(null))
     },
     TEST_MS,
