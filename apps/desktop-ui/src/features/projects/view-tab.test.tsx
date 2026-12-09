@@ -16,6 +16,7 @@ import { setLocale } from "@/app/preferences"
 import { m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { resetApplyRuns } from "./apply-run"
+import { inputsQuery } from "./queries"
 import { kindText } from "./words"
 
 const P = "11111111-1111-1111-1111-111111111111"
@@ -596,6 +597,31 @@ describe("Apply sheet: the changes it applies (J21 S9, J25 S5)", { timeout: TEST
     const rejected = { ...inputs(null), pending: [{ change: "library_rejected" as const, sessionId: S1, captureKeys: [`${S1}-0`] }] }
     await act(async () => release(rejected))
     expect(await within(dialog).findByText(m.project_change_frames_rejected({ frames: m.project_frames_count({ count: 1, n: 1 }), session: "–" }))).toBeInTheDocument()
+    await waitFor(() => expect(dialogApply(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+  })
+
+  it("keeps Apply disabled when a change list read started before the sheet opened finishes after it", async () => {
+    let reads = 0
+    const held: Array<(value: ProjectInputs_Serialize) => void> = []
+    host({
+      // Read 1 fills the cache; read 2 is a View refresh still in flight when the sheet opens; read 3 is the sheet's own.
+      project_inputs: () => {
+        reads++
+        return reads === 1 ? inputs(null) : new Promise<ProjectInputs_Serialize>((resolve) => held.push(resolve))
+      },
+    })
+    const client = createQueryClient()
+    const history = createMemoryHistory({ initialEntries: [`/projects/${P}?stage=view`] })
+    render(<AppRoot router={createAppRouter(history)} client={client} />)
+    await waitFor(() => expect(reads).toBe(1))
+    await act(async () => void client.refetchQueries({ queryKey: inputsQuery(P).queryKey }))
+    await waitFor(() => expect(reads).toBe(2))
+    await act(async () => history.push(`/projects/${P}?stage=view&apply=open`))
+    const dialog = await screen.findByRole("dialog")
+    await waitFor(() => expect(reads).toBe(3))
+    await act(async () => held[0]?.(inputs(null)))
+    expect(dialogApply(dialog)).toHaveAttribute("aria-disabled", "true")
+    await act(async () => held[1]?.(inputs(null)))
     await waitFor(() => expect(dialogApply(dialog)).not.toHaveAttribute("aria-disabled", "true"))
   })
 

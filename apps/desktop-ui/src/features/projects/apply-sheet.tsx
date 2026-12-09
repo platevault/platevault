@@ -15,7 +15,7 @@
  */
 import { useMutationState, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import { RefreshCw } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { ApplyPreview_Serialize, ForeignFile_Serialize, LocationState, NativePathWire, ProjectInputs_Serialize, SymlinkCapability, ViewPlanEntry } from "@/api/ipc"
 import { library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
@@ -53,15 +53,15 @@ function sameBasis(a: ApplyPreview_Serialize, b: ApplyPreview_Serialize): boolea
  */
 type ChangeReview = { state: "loading" } | { state: "unread"; message: string } | { state: "mismatch" } | { state: "ready"; inputs: ProjectInputs_Serialize }
 
-function changeReview(m: Messages, inputs: UseQueryResult<ProjectInputs_Serialize>, reviewed: ApplyPreview_Serialize | null, readSince: number): ChangeReview {
+function changeReview(m: Messages, inputs: UseQueryResult<ProjectInputs_Serialize>, reviewed: ApplyPreview_Serialize | null, read: ProjectInputs_Serialize | null): ChangeReview {
   if (inputs.error) {
     const failure = failureOf(inputs.error)
     return { state: "unread", message: failure ? failureMessage(m, failure) : "" }
   }
   // A cached list never stands in: the asset revision (a light marked Unusable) moves the plan without moving the Project revision.
-  if (!inputs.data || !reviewed || inputs.isFetching || inputs.dataUpdatedAt < readSince) return { state: "loading" }
-  if (inputs.data.desired.revision !== reviewed.desiredRevision) return { state: "mismatch" }
-  return { state: "ready", inputs: inputs.data }
+  if (!read || !reviewed) return { state: "loading" }
+  if (read.desired.revision !== reviewed.desiredRevision) return { state: "mismatch" }
+  return { state: "ready", inputs: read }
 }
 
 export function ApplySheet({ header, developerMode, onClose }: { header: ProjectHeader; onClose: () => void } & ProjectPageProps) {
@@ -77,8 +77,19 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   const stale = reviewed !== null && preview.data !== undefined && !sameBasis(reviewed, preview.data)
   // Like the preview, the change list counts only when read after the sheet opened (or after Show latest).
   const inputs = useQuery({ ...inputsQuery(header.id), staleTime: 0, refetchOnMount: "always" })
-  const [readSince, setReadSince] = useState(() => Date.now())
-  const changes = changeReview(m, inputs, reviewed, readSince)
+  // Only a read issued after this open, carrying the latest token, may enable Apply. An earlier in-flight read (the View's) is cancelled by the refetch and its result is ignored.
+  const readToken = useRef(0)
+  const [read, setRead] = useState<ProjectInputs_Serialize | null>(null)
+  const readChanges = async () => {
+    const token = ++readToken.current
+    setRead(null)
+    const result = await inputs.refetch({ cancelRefetch: true })
+    if (token === readToken.current && !result.isError && result.data) setRead(result.data)
+  }
+  useEffect(() => {
+    void readChanges()
+  }, [])
+  const changes = changeReview(m, inputs, reviewed, read)
   const label = m.project_apply()
   const blockers = useBlockers(header, shown)
   const blocked = (reason: string) => ({ action: m.actions_blocked({ action: label }), reason, blockers: [] })
@@ -110,8 +121,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
     },
   }
   const refresh = async () => {
-    setReadSince(Date.now())
-    const [next] = await Promise.all([preview.refetch(), inputs.refetch()])
+    const [next] = await Promise.all([preview.refetch(), readChanges()])
     if (next.data) setReviewed(next.data)
     setTicked([])
   }
@@ -126,8 +136,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
               label: m.view_sheet_refresh(),
               icon: RefreshCw,
               run: () => {
-                setReadSince(Date.now())
-                void inputs.refetch()
+                void readChanges()
                 setReviewed(preview.data ?? null)
                 setTicked([])
               },
