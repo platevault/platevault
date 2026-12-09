@@ -13,11 +13,11 @@
  * that the user did not see; the library refuses a stale basis anyway.
  * Starting Apply closes the sheet: the View tab follows the run.
  */
-import { useMutationState, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
+import { hashKey, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
 import { RefreshCw } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useReducer, useRef, useState } from "react"
 import type { ApplyPreview_Serialize, ForeignFile_Serialize, LocationState, NativePathWire, ProjectInputs_Serialize, SymlinkCapability, ViewPlanEntry } from "@/api/ipc"
-import { library } from "@/api/ipc"
+import { data, library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
@@ -36,6 +36,7 @@ import type { ProjectPageProps } from "@/app/shell-contract"
 import { formatBytes, formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { startApply } from "./apply-run"
+import { gateReducer, type Gate, openGate } from "./apply-gate"
 import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeText, pendingGroupName, sourceText } from "./apply-words"
 import { applyPreviewQuery, inputsQuery, type ProjectHeader, projectWrite } from "./queries"
 import { modeText, pathText } from "./words"
@@ -53,15 +54,52 @@ function sameBasis(a: ApplyPreview_Serialize, b: ApplyPreview_Serialize): boolea
  */
 type ChangeReview = { state: "loading" } | { state: "unread"; message: string } | { state: "mismatch" } | { state: "ready"; inputs: ProjectInputs_Serialize }
 
-function changeReview(m: Messages, inputs: UseQueryResult<ProjectInputs_Serialize>, reviewed: ApplyPreview_Serialize | null, read: ProjectInputs_Serialize | null): ChangeReview {
-  if (inputs.error) {
-    const failure = failureOf(inputs.error)
+function changeReview(m: Messages, gate: Gate, reviewed: ApplyPreview_Serialize | null): ChangeReview {
+  if (gate.phase === "failed") {
+    const failure = failureOf(gate.error)
     return { state: "unread", message: failure ? failureMessage(m, failure) : "" }
   }
   // A cached list never stands in: the asset revision (a light marked Unusable) moves the plan without moving the Project revision.
-  if (!read || !reviewed) return { state: "loading" }
-  if (read.desired.revision !== reviewed.desiredRevision) return { state: "mismatch" }
-  return { state: "ready", inputs: read }
+  if (gate.phase !== "ready" || !reviewed) return { state: "loading" }
+  if (gate.rows.desired.revision !== reviewed.desiredRevision) return { state: "mismatch" }
+  return { state: "ready", inputs: gate.rows }
+}
+
+/**
+ * The change-list gate of one open sheet (see `apply-gate`). The sheet reads
+ * `project_inputs` itself, outside the shared query, so its read never joins
+ * a fetch the View started before the open. A shared-query read counts only
+ * when the cache saw it start after the open.
+ * shortcut: a refresh that cancels and restarts an in-flight read starts no new fetch in TanStack Query, so it is not counted; the sheet's own read or Retry covers it.
+ */
+function useChangeGate(projectId: string) {
+  const client = useQueryClient()
+  const [gate, dispatch] = useReducer(gateReducer, openGate)
+  const token = useRef(0)
+  useEffect(() => {
+    const hash = hashKey(inputsQuery(projectId).queryKey)
+    return client.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.query.queryHash !== hash) return
+      if (event.action.type === "fetch") dispatch({ type: "background-start" })
+      else if (event.action.type === "success" && event.action.data) dispatch({ type: "background-success", rows: event.action.data as ProjectInputs_Serialize })
+      else if (event.action.type === "success" || event.action.type === "error") dispatch({ type: "background-error" })
+    })
+  }, [client, projectId])
+  const read = async () => {
+    const current = ++token.current
+    dispatch({ type: "issue", token: current })
+    try {
+      const rows = await data(library.projectInputs(projectId))
+      // A read with no list is no list: it never enables Apply.
+      dispatch(rows ? { type: "result", token: current, ok: true, rows } : { type: "result", token: current, ok: false, error: null })
+    } catch (error) {
+      dispatch({ type: "result", token: current, ok: false, error })
+    }
+  }
+  useEffect(() => {
+    void read()
+  }, [])
+  return { gate, read }
 }
 
 export function ApplySheet({ header, developerMode, onClose }: { header: ProjectHeader; onClose: () => void } & ProjectPageProps) {
@@ -76,20 +114,8 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   const shown = reviewed
   const stale = reviewed !== null && preview.data !== undefined && !sameBasis(reviewed, preview.data)
   // Like the preview, the change list counts only when read after the sheet opened (or after Show latest).
-  const inputs = useQuery({ ...inputsQuery(header.id), staleTime: 0, refetchOnMount: "always" })
-  // Only a read issued after this open, carrying the latest token, may enable Apply. An earlier in-flight read (the View's) is cancelled by the refetch and its result is ignored.
-  const readToken = useRef(0)
-  const [read, setRead] = useState<ProjectInputs_Serialize | null>(null)
-  const readChanges = async () => {
-    const token = ++readToken.current
-    setRead(null)
-    const result = await inputs.refetch({ cancelRefetch: true })
-    if (token === readToken.current && !result.isError && result.data) setRead(result.data)
-  }
-  useEffect(() => {
-    void readChanges()
-  }, [])
-  const changes = changeReview(m, inputs, reviewed, read)
+  const { gate, read: readChanges } = useChangeGate(header.id)
+  const changes = changeReview(m, gate, reviewed)
   const label = m.project_apply()
   const blockers = useBlockers(header, shown)
   const blocked = (reason: string) => ({ action: m.actions_blocked({ action: label }), reason, blockers: [] })

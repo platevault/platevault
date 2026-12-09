@@ -625,6 +625,55 @@ describe("Apply sheet: the changes it applies (J21 S9, J25 S5)", { timeout: TEST
     await waitFor(() => expect(dialogApply(dialog)).not.toHaveAttribute("aria-disabled", "true"))
   })
 
+  it("keeps Apply disabled when the View's first change list read, in flight on a cold open, finishes after the sheet opened", async () => {
+    let reads = 0
+    const held: Array<(value: ProjectInputs_Serialize) => void> = []
+    host({
+      // Read 1 is the View's first, still in flight with nothing cached when the sheet opens; read 2 is the sheet's own.
+      project_inputs: () => {
+        reads++
+        return new Promise<ProjectInputs_Serialize>((resolve) => held.push(resolve))
+      },
+    })
+    const history = createMemoryHistory({ initialEntries: [`/projects/${P}?stage=view`] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    await waitFor(() => expect(reads).toBe(1))
+    await act(async () => history.push(`/projects/${P}?stage=view&apply=open`))
+    const dialog = await screen.findByRole("dialog")
+    await waitFor(() => expect(reads).toBe(2))
+    await act(async () => held[0]?.(inputs(null)))
+    await act(async () => new Promise((r) => setTimeout(r, 20)))
+    expect(dialogApply(dialog)).toHaveAttribute("aria-disabled", "true")
+    await act(async () => held[1]?.(inputs(null)))
+    await waitFor(() => expect(dialogApply(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+  })
+
+  it("enables Apply and hides Retry when a refresh started after a failed read succeeds", async () => {
+    let reads = 0
+    host({
+      // Read 1 is the View's; read 2, the sheet's own, fails; read 3 is the app's refresh.
+      project_inputs: () => {
+        reads++
+        if (reads === 2) throw { code: "persistence_failure", retry: "retry", successors: [] }
+        return inputs(null)
+      },
+    })
+    const client = createQueryClient()
+    const history = createMemoryHistory({ initialEntries: [`/projects/${P}?stage=view`] })
+    render(<AppRoot router={createAppRouter(history)} client={client} />)
+    await waitFor(() => expect(reads).toBe(1))
+    await act(async () => history.push(`/projects/${P}?stage=view&apply=open`))
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.view_changes_unread())).toBeInTheDocument()
+    expect(within(dialog).getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+    expect(dialogApply(dialog)).toHaveAttribute("aria-disabled", "true")
+    await act(async () => void client.refetchQueries({ queryKey: inputsQuery(P).queryKey }))
+    await waitFor(() => expect(reads).toBe(3))
+    await waitFor(() => expect(dialogApply(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+    expect(within(dialog).queryByRole("button", { name: m.verb_retry() })).not.toBeInTheDocument()
+    expect(within(dialog).queryByText(m.view_changes_unread())).not.toBeInTheDocument()
+  })
+
   it("says nothing about re-adding the View when only a session is added", async () => {
     host({ project_inputs: () => ({ ...inputs(null), pending: [{ change: "session_added", sessionId: S1, groupId: G1 }] }) })
     renderView("stage=view&apply=open")
