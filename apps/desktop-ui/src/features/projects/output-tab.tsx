@@ -34,6 +34,10 @@ export function outputKindText(m: Messages, kind: OutputKind | null): string {
       return m.domain_result_linear_integration()
     case "channel_product":
       return m.domain_result_channel_product()
+    case "mosaic_panel":
+      return m.common_mosaic_panel()
+    case "assembled_mosaic":
+      return m.domain_result_assembled_mosaic()
     case "calibration_master":
       return m.output_kind_master({ kind: kindText(m, kind.input) })
     case "other":
@@ -42,6 +46,12 @@ export function outputKindText(m: Messages, kind: OutputKind | null): string {
 }
 
 type KindChoice = "none" | OutputKind["kind"]
+
+/** The Channels the dropdown offers: the bands a filter passes (Targets, Settings). */
+const BANDS: readonly string[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
+
+/** A Channel dropdown value: none, a named Other, or `channel:<name>`. */
+type ChannelChoice = "none" | "other" | `channel:${string}`
 
 /** The Kind a choice in the dialog stands for; a master keeps the input it had. */
 function kindOf(choice: KindChoice, label: string, was: OutputKind | null): OutputKind | null {
@@ -55,6 +65,11 @@ function kindOf(choice: KindChoice, label: string, was: OutputKind | null): Outp
     default:
       return { kind: choice }
   }
+}
+
+/** A row's identity: its path's encoding and units, never the lossy display text. */
+function pathKey(path: NativePathWire): string {
+  return `${path.encoding}:${path.payload.join(",")}`
 }
 
 function stateText(m: Messages, file: OutputObservation_Serialize): string {
@@ -111,7 +126,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
     const failure = failureOf(output.error)
     content = <ActionError message={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void output.refetch()} />
   } else if (!output.data) content = <TableSkeleton rows={4} columns={5} label={m.common_loading()} />
-  else content = <BoxTable label={m.project_output_of({ name: header.name })} rows={output.data} columns={columns} getRowId={(f) => pathText(f.path)} empty={m.project_output_empty()} rowLabel={(f) => pathText(f.path)} primaryRowAction={editAction} />
+  else content = <BoxTable label={m.project_output_of({ name: header.name })} rows={output.data} columns={columns} getRowId={(f) => pathKey(f.path)} empty={m.project_output_empty()} rowLabel={(f) => pathText(f.path)} primaryRowAction={editAction} />
   const sections: DetailSection[] = [
     { id: "output", title: m.project_tab_output(), count: output.data?.length, actions: [copy], more: locked ? [] : [rescan], flush: output.data !== undefined && !locked, content },
   ]
@@ -122,11 +137,9 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
         <CopyToOutputDialog
           onClose={() => setCopying(false)}
           run={async (source, name) => {
+            // The write refetched the list; a reply patched over it could undo a later rescan.
             const result = await projectWrite(client, () => library.projectCopyToOutput(header.id, source, outputName(name, source)))
-            if (result.ok) {
-              client.setQueryData(libraryKey("projectOutputList", header.id), (was: OutputObservation_Serialize[] | undefined) => [...(was ?? []).filter((f) => pathText(f.path) !== pathText(result.data.path)), result.data])
-              toast({ message: m.output_copied({ name }) })
-            }
+            if (result.ok) toast({ message: m.output_copied({ name }) })
             return result
           }}
         />
@@ -135,45 +148,55 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
         <KindChannelDialog
           file={editing}
           onClose={() => setEditing(null)}
-          run={async (kind, channel) => {
-            const result = await projectWrite(client, () => library.projectOutputSetDetails(header.id, editing.path, kind, channel))
-            if (result.ok) client.setQueryData(libraryKey("projectOutputList", header.id), (was: OutputObservation_Serialize[] | undefined) => (was ?? []).map((f) => (pathText(f.path) === pathText(result.data.path) ? result.data : f)))
-            return result
-          }}
+          // projectWrite refetches the list, which holds the saved row; a reply patched over it could undo a later rescan.
+          run={(kind, channel) => projectWrite(client, () => library.projectOutputSetDetails(header.id, editing.path, kind, channel))}
         />
       ) : null}
     </>
   )
 }
 
-/** Kind and channel of one Result: the Kind from the list, a name for Other, and the Channel (blank clears it). */
+/** Kind and channel of one Result: both dropdowns, each with a name for Other (RES-FR-01, J26 S5). */
 function KindChannelDialog({ file, onClose, run }: { file: OutputObservation_Serialize; onClose: () => void; run: (kind: OutputKind | null, channel: string | null) => ReturnType<Action["run"]> }) {
   const m = useMessages()
   const name = pathText(file.path)
   const [choice, setChoice] = useState<KindChoice>(file.kind?.kind ?? "none")
   const [label, setLabel] = useState(file.kind?.kind === "other" ? file.kind.label : "")
-  const [channel, setChannel] = useState(file.channel ?? "")
+  const [channelChoice, setChannelChoice] = useState<ChannelChoice>(file.channel === null ? "none" : `channel:${file.channel}`)
+  const [channelName, setChannelName] = useState("")
   const options: { value: KindChoice; label: string }[] = [
     { value: "none", label: m.status_not_set() },
     { value: "final_image", label: m.domain_result_final_image() },
     { value: "linear_integration", label: m.domain_result_linear_integration() },
     { value: "channel_product", label: m.domain_result_channel_product() },
+    { value: "mosaic_panel", label: m.common_mosaic_panel() },
+    { value: "assembled_mosaic", label: m.domain_result_assembled_mosaic() },
     ...(file.kind?.kind === "calibration_master" ? [{ value: "calibration_master" as const, label: outputKindText(m, file.kind) }] : []),
     { value: "other", label: m.domain_result_other() },
   ]
+  const known = file.channel !== null && !BANDS.includes(file.channel) ? [file.channel] : []
+  const channelOptions: { value: ChannelChoice; label: string }[] = [
+    { value: "none", label: m.status_not_set() },
+    ...[...BANDS, ...known].map((band) => ({ value: `channel:${band}` as const, label: band })),
+    { value: "other", label: m.domain_result_other() },
+  ]
+  const channel = channelChoice === "none" ? null : channelChoice === "other" ? channelName.trim() : channelChoice.slice("channel:".length)
   const save = m.settings_save()
+  const blocked =
+    choice === "other" && label.trim() === "" ? m.output_refused_kind_name() : channel === "" ? m.output_refused_channel_name() : null
   const confirm: Action = {
     id: "kind-channel-save",
     label: save,
     kind: "primary",
-    unavailable: choice === "other" && label.trim() === "" ? { action: m.actions_blocked({ action: save }), reason: m.output_refused_kind_name(), blockers: [] } : undefined,
-    run: () => run(kindOf(choice, label, file.kind), channel.trim() === "" ? null : channel.trim()),
+    unavailable: blocked ? { action: m.actions_blocked({ action: save }), reason: blocked, blockers: [] } : undefined,
+    run: () => run(kindOf(choice, label, file.kind), channel),
   }
   return (
     <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.output_kind_channel_title({ name })} size="md" confirm={confirm}>
       <SelectField label={m.output_label_kind({ name })} value={choice} options={options} onChange={setChoice} />
       {choice === "other" ? <TextField label={m.output_kind_name()} value={label} onChange={setLabel} autoFocus /> : null}
-      <TextField label={m.output_label_channel({ name })} value={channel} onChange={setChannel} />
+      <SelectField label={m.output_label_channel({ name })} value={channelChoice} options={channelOptions} onChange={setChannelChoice} />
+      {channelChoice === "other" ? <TextField label={m.output_channel_name()} value={channelName} onChange={setChannelName} autoFocus /> : null}
     </FormDialog>
   )
 }

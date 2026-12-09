@@ -7289,6 +7289,8 @@
   "output_kind_channel": "Tipo e canal",
   "output_kind_name": "Nome do tipo",
   "output_refused_kind_name": "Dê um nome ao tipo primeiro",
+  "output_channel_name": "Nome do canal",
+  "output_refused_channel_name": "Dê um nome ao canal primeiro",
   "output_kind_channel_title": "Tipo e canal de {name}",
   "output_name_in_output": "Nome em Output",
   "output_no_folder": "Ainda não há pasta do projeto",

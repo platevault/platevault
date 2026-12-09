@@ -6803,6 +6803,8 @@
   "output_kind_channel": "Kind and channel",
   "output_kind_name": "Name of the kind",
   "output_refused_kind_name": "Name the kind first",
+  "output_channel_name": "Name of the channel",
+  "output_refused_channel_name": "Name the channel first",
   "output_kind_channel_title": "Kind and channel of {name}",
   "output_name_in_output": "Name in Output",
   "output_no_folder": "No Project folder yet",
