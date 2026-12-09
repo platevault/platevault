@@ -2573,6 +2573,29 @@
   "location_link_symlinks": "Links simbólicos",
   "location_links_none": "Sem suporte",
   "location_unreadable_folders": "Pastas ilegíveis na última varredura",
+  "location_scope_retry": "Escanear {path} de novo",
+  "location_scan_status_running": "Escaneando {name}: {found} encontrados, {read} lidos",
+  "location_scan_status_completed": "{name}: varredura concluída",
+  "location_scan_status_partial": [
+    {
+      "declarations": [
+        "input name",
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{name}: varredura incompleta, {n} pasta não pôde ser lida",
+        "countPlural=*": "{name}: varredura incompleta, {n} pastas não puderam ser lidas"
+      }
+    }
+  ],
+  "location_scan_status_failed": "{name}: a varredura falhou",
+  "location_scan_status_canceled": "{name}: varredura cancelada",
+  "location_scan_status_unread": "{name}: não foi possível ler o status da varredura",
   "settings_none": "Nenhum",
   "location_label": "Local",
   "location_copies_count": [

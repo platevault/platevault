@@ -2395,6 +2395,29 @@
   "location_link_symlinks": "Symlinks",
   "location_links_none": "Not supported",
   "location_unreadable_folders": "Unreadable folders at the last scan",
+  "location_scope_retry": "Scan {path} again",
+  "location_scan_status_running": "Scanning {name}: {found} found, {read} read",
+  "location_scan_status_completed": "{name}: scan complete",
+  "location_scan_status_partial": [
+    {
+      "declarations": [
+        "input name",
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{name}: scan incomplete, {n} folder could not be read",
+        "countPlural=*": "{name}: scan incomplete, {n} folders could not be read"
+      }
+    }
+  ],
+  "location_scan_status_failed": "{name}: scan failed",
+  "location_scan_status_canceled": "{name}: scan cancelled",
+  "location_scan_status_unread": "{name}: couldn't read the scan status",
   "settings_none": "None",
   "location_label": "Location",
   "location_copies_count": [
