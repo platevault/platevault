@@ -1468,6 +1468,8 @@
   "project_none_tonight": "Nenhuma hoje à noite",
   "project_planning": "Planejamento",
   "project_planning_of": "Planejamento de {name}",
+  "project_planning_pick_site": "Escolha um local de planejamento para ver as janelas desta noite.",
+  "project_planning_criteria_failed": "Não foi possível ler os critérios de Início",
   "project_next_window": "Próxima janela",
   "project_next_window_line": "{night}, {range}",
   "project_goal_gaps": "Metas pendentes",

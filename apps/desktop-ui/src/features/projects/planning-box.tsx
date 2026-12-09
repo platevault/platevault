@@ -1,9 +1,10 @@
 /**
  * The Project page's Planning box (065 PRJ-FR-07, J20 S7): planning for the
- * Project's own subjects, above its steps, on the Sessions tab.
+ * Project's own subjects, above its steps on every tab.
  *
  * - The header line: the planning site (the default until the user picks
- *   another, kept in `?site=`), tonight's darkness window and the Moon.
+ *   another here or on Targets; `planning-site.ts`), tonight's darkness
+ *   window and the Moon. The site row stays mounted while the box reads.
  * - One row per subject: its best window tonight, its next window after
  *   tonight, and what its goals still need, in the subject's order. Panel
  *   goals of a mosaic follow under their panel's name.
@@ -11,7 +12,8 @@
  *
  * The library computes every value (`planning.ts`); the box only words them.
  * Without a site or Home's criteria it names the gap and the way to close
- * it; a failed read shows the library's reason with Retry.
+ * it; each failed read (the site list, the planning, Home's criteria) shows
+ * the library's reason with its own Retry.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -21,13 +23,14 @@ import { failureOf, type GoalGap, library, type NoWindowReason, type ObservingWi
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
-import { BoxTable } from "@/components/app/box"
+import { BoxTable, Box } from "@/components/app/box"
 import type { Action, Column } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { ActionError, EmptyState, TableSkeleton, UnknownValue } from "@/components/app/feedback"
 import { SitePicker } from "@/components/app/pickers"
 import { failureMessage } from "@/components/app/run-result"
 import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
+import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
 import { DarkLine, MoonLine, moonOf, siteTimeRange } from "@/components/domain/sky-lines"
 import type { DetailSection } from "@/components/templates/detail-page"
@@ -35,8 +38,6 @@ import { formatHours, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { type ProjectPlanningState, useProjectPlanning } from "./planning"
 import type { ProjectHeader } from "./queries"
-
-type Search = Record<string, string | undefined>
 
 const NO_WINDOW: Record<NoWindowReason, (m: Messages) => string> = {
   never_dark: (m) => m.targets_no_window_never_dark(),
@@ -51,14 +52,22 @@ const NO_POSITION = {
   unsupported_coordinate_frame: (m: Messages) => m.targets_reason_unsupported_frame(),
 }
 
-/** The Planning box as a Sessions tab section; the site is `?site=`, the default site while it is absent. */
-export function usePlanningSection(header: ProjectHeader, search: Search): DetailSection {
+/** The Planning box above the Project's steps (PRJ-FR-07), shared by every tab; the site is the shared planning site, the default while none is picked. */
+export function PlanningLead({ header }: { header: ProjectHeader }) {
+  const section = usePlanningSection(header)
+  return (
+    <Box id={section.id} level={2} title={section.title} count={section.count} actions={section.actions?.map((a) => <ActionButton key={a.id} action={a} />)}>
+      {section.content}
+    </Box>
+  )
+}
+
+function usePlanningSection(header: ProjectHeader): DetailSection {
   const m = useMessages()
   const navigate = useNavigate()
-  const picked = search.site ?? null
+  const picked = usePlanningSite()
   const state = useProjectPlanning(header.id, picked)
   const siteId = state.state === "ready" ? state.basis.site.id : picked
-  const pickSite = (site: string | null) => void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: { ...search, site: site ?? undefined }, replace: true })
   const planner: Action = {
     id: "planning-planner",
     label: m.target_open_planner(),
@@ -70,72 +79,74 @@ export function usePlanningSection(header: ProjectHeader, search: Search): Detai
     title: m.project_planning(),
     count: state.state === "ready" ? state.planning.subjects.length : undefined,
     actions: [planner],
-    content: <PlanningBox header={header} state={state} siteId={siteId} onSite={pickSite} />,
+    content: <PlanningBox header={header} state={state} siteId={siteId} />,
   }
 }
 
-function PlanningBox({ header, state, siteId, onSite }: { header: ProjectHeader; state: ProjectPlanningState; siteId: string | null; onSite: (site: string | null) => void }) {
+function PlanningBox({ header, state, siteId }: { header: ProjectHeader; state: ProjectPlanningState; siteId: string | null }) {
   const m = useMessages()
   const sites = useQuery(libraryQuery("planningListSites"))
   const navigate = useNavigate()
-  const picker = sites.data ? (
+  const manage = () => void navigate({ to: "/settings/sites" })
+  // The site row keeps its place, and the picker its node, through every state, so focus stays on it after a pick.
+  const site = sites.error ? (
+    <ActionError message={readFailure(m, sites.error)} onRetry={() => void sites.refetch()} />
+  ) : sites.data ? (
     <SitePicker
       value={siteId ?? sites.data.defaultSiteId}
       sites={sites.data.sites}
       defaultSiteId={sites.data.defaultSiteId}
-      onChange={(site) => onSite(site === sites.data.defaultSiteId ? null : site)}
-      onManage={() => void navigate({ to: "/settings/sites" })}
+      onChange={(next) => pickPlanningSite(next === sites.data.defaultSiteId ? null : next)}
+      onManage={manage}
     />
   ) : null
-  switch (state.state) {
-    case "loading":
-      return <TableSkeleton rows={2} columns={4} label={m.common_loading()} />
-    case "failed": {
-      const failure = failureOf(state.error)
-      return (
-        <>
-          {picker}
-          <ActionError message={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} onRetry={state.retry} />
-        </>
-      )
-    }
-    case "unavailable":
-      return (
-        <>
-          {state.reason === "no_site" ? null : picker}
-          <Unavailable reason={state.reason} onAddSite={() => void navigate({ to: "/settings/sites" })} />
-        </>
-      )
-    case "ready": {
-      const { basis, moon, darkness, planning } = state
-      const timeZone = planning.timeZone ?? basis.timeZone
-      return (
-        <>
-          <KeyValueList
-            columns={2}
-            items={[
-              { label: m.plan_site(), value: picker ?? planning.site?.name ?? basis.site.name },
-              { label: m.plan_dark(), value: <DarkLine darkness={darkness ? { start: darkness.startUtc, end: darkness.endUtc } : null} timeZone={timeZone} /> },
-              ...(moon ? [{ label: m.tonight_moon(), value: <MoonLine moon={moonOf(moon)} timeZone={timeZone} /> }] : []),
-            ]}
-          />
-          <SubjectsTable name={header.name} tonight={basis.night} subjects={planning.subjects} timeZone={timeZone} />
-        </>
-      )
-    }
+  const ready = state.state === "ready" ? state : null
+  const timeZone = ready ? (ready.planning.timeZone ?? ready.basis.timeZone) : null
+  const items = [{ label: m.plan_site(), value: site }]
+  if (ready && timeZone) {
+    items.push({ label: m.plan_dark(), value: <DarkLine darkness={ready.darkness ? { start: ready.darkness.startUtc, end: ready.darkness.endUtc } : null} timeZone={timeZone} /> })
+    if (ready.moon) items.push({ label: m.tonight_moon(), value: <MoonLine moon={moonOf(ready.moon)} timeZone={timeZone} /> })
   }
+  return (
+    <>
+      <KeyValueList columns={2} items={items} />
+      {state.state === "loading" ? (
+        <TableSkeleton rows={2} columns={4} label={m.common_loading()} />
+      ) : state.state === "failed" ? (
+        <ActionError message={readFailure(m, state.error)} onRetry={state.retry} />
+      ) : state.state === "unavailable" ? (
+        <Unavailable reason={state.reason} hasSites={(sites.data?.sites.length ?? 0) > 0} />
+      ) : ready && timeZone ? (
+        <SubjectsTable name={header.name} tonight={ready.basis.night} subjects={ready.planning.subjects} timeZone={timeZone} />
+      ) : null}
+    </>
+  )
 }
 
-/** What the library could not plan without: a site, then Home's criteria, each with the way to set it. */
-function Unavailable({ reason, onAddSite }: { reason: PlanningUnknownReason; onAddSite: () => void }) {
+function readFailure(m: Messages, error: unknown): string {
+  const failure = failureOf(error)
+  return failure ? failureMessage(m, failure) : m.action_failure_unreachable()
+}
+
+/** What the library could not plan without: a site (picked in the site row, or added from it), then Home's criteria with the way to set them. */
+function Unavailable({ reason, hasSites }: { reason: PlanningUnknownReason; hasSites: boolean }) {
   const m = useMessages()
   const client = useQueryClient()
   const criteria = useQuery(homeCriteriaQuery())
   const [editing, setEditing] = useState(false)
-  if (reason !== "no_criteria") return <EmptyState icon={MapPin} title={m.home_no_site_yet()} action={<ActionButton action={{ id: "planning-add-site", label: m.tonight_add_site(), run: onAddSite }} />} />
+  if (reason !== "no_criteria") return <EmptyState icon={MapPin} title={hasSites ? m.project_planning_pick_site() : m.home_no_site_yet()} action={null} />
+  const label = m.home_set_criteria()
+  const setCriteria: Action = {
+    id: "planning-set-criteria",
+    label,
+    opensDialog: true,
+    unavailable: criteria.data ? undefined : { action: m.actions_blocked({ action: label }), reason: criteria.error ? m.project_planning_criteria_failed() : m.common_loading(), blockers: [] },
+    run: () => setEditing(true),
+  }
   return (
     <>
-      <EmptyState icon={SlidersHorizontal} title={m.home_no_criteria_yet()} action={<ActionButton action={{ id: "planning-set-criteria", label: m.home_set_criteria(), opensDialog: true, run: () => setEditing(true) }} />} />
+      <EmptyState icon={SlidersHorizontal} title={m.home_no_criteria_yet()} action={<ActionButton action={setCriteria} />} />
+      {criteria.error ? <ActionError message={readFailure(m, criteria.error)} onRetry={() => void criteria.refetch()} /> : null}
       {criteria.data ? (
         <PlanCriteriaDialog
           record={criteria.data}
@@ -195,13 +206,21 @@ function SubjectsTable({ name, tonight, subjects, timeZone }: { name: string; to
 function rowOf(m: Messages, s: SubjectPlanning_Serialize, tonight: string): SubjectRow {
   const nights = s.windows?.nights ?? []
   const tonightNight = nights.find((n) => n.night === tonight)
-  const best = tonightNight?.windows.reduce<ObservingWindow_Serialize | null>((a, w) => (a && a.durationMinutes >= w.durationMinutes ? a : w), null) ?? null
+  const best = tonightNight?.windows.reduce<ObservingWindow_Serialize | null>((a, w) => (a && !isBetter(w, a) ? a : w), null) ?? null
   const next = nights.filter((n) => n.night > tonight).flatMap((n) => n.windows)[0] ?? null
   const unavailable = s.windows?.unavailableReason
   const tonightWhy = unavailable ? NO_POSITION[unavailable](m) : tonightNight?.noWindowReason ? NO_WINDOW[tonightNight.noWindowReason](m) : null
   const gaps = [...s.gaps.filter((g) => !g.met).map((g) => gapText(m, g)), ...s.panels.flatMap((p) => p.gaps.filter((g) => !g.met).map((g) => `${p.name}: ${gapText(m, g)}`))]
   const hasGoals = s.gaps.length > 0 || s.panels.some((p) => p.gaps.length > 0)
   return { id: s.subjectId, name: s.name ?? s.designation, tonight: best, tonightWhy, next, gaps, hasGoals }
+}
+
+/** The library's order for one night's windows (`tonight.rs` `better`): the longer, then the higher peak, then the earlier. */
+function isBetter(w: ObservingWindow_Serialize, than: ObservingWindow_Serialize): boolean {
+  if (w.durationMinutes !== than.durationMinutes) return w.durationMinutes > than.durationMinutes
+  const peak = (x: ObservingWindow_Serialize) => x.peakAltitudeDeg ?? Number.NEGATIVE_INFINITY
+  if (peak(w) !== peak(than)) return peak(w) > peak(than)
+  return w.startUtc < than.startUtc
 }
 
 /** "Ha 10h to go": what one goal still needs, by the goal's own measure. */

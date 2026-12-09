@@ -13,6 +13,7 @@ import type { PlanCriteria, PlanningSites, ProjectInputs_Serialize, ProjectPlann
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
+import { pickPlanningSite } from "@/components/domain/planning-site"
 import { siteTime, siteTimeRange } from "@/components/domain/sky-lines"
 import { formatNight } from "@/lib/format"
 import { LOCALES, m } from "@/lib/i18n"
@@ -176,8 +177,14 @@ function renderAt(url: string) {
   return { history }
 }
 
+const planningHeading = () => screen.findByRole("heading", { name: new RegExp(`^${m.project_planning()}\\d*$`) })
+
 const box = async () => {
-  const heading = await screen.findByRole("heading", { name: m.project_planning() })
+  await planningHeading()
+  // The tab body's first read swaps the page around the box once (loading, then loaded); let the mocked reads land.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 30)))
+  // Its name carries the subject count once the windows land.
+  const heading = await planningHeading()
   return heading.closest("section") ?? heading.parentElement!.parentElement!
 }
 
@@ -201,14 +208,21 @@ afterEach(() => {
   cleanup()
   clearMocks()
   act(() => setLocale("en-GB"))
+  act(() => pickPlanningSite(null))
 })
+
+/** The Project page with `siteId` already picked as the planning site, as Targets or the box leaves it. */
+function renderPicked(siteId: string, url = `/projects/${P}`) {
+  act(() => pickPlanningSite(siteId))
+  return renderAt(url)
+}
 
 describe("Planning box", { timeout: TEST_MS }, () => {
   it("shows tonight's Moon and darkness, each subject's windows and goal gaps at the picked site in both locales", async () => {
     for (const locale of LOCALES as readonly ("en-GB" | "pt-BR")[]) {
       act(() => setLocale(locale))
       const { sent } = host()
-      renderAt(`/projects/${P}?site=backyard`)
+      renderPicked("backyard")
       const planningBox = await box()
       const ngc = await within(planningBox).findByRole("row", { name: /NGC 7000/ })
       expect(within(ngc).getByText(m.home_window_peak({ range: siteTimeRange("2026-12-09T17:40:00Z", "2026-12-09T21:10:00Z", TZ), altitude: "71" }))).toBeInTheDocument()
@@ -232,13 +246,12 @@ describe("Planning box", { timeout: TEST_MS }, () => {
   it("recomputes at another site and opens the Planner at it", async () => {
     const user = userEvent.setup()
     const { sent } = host()
-    const { history } = renderAt(`/projects/${P}?site=backyard`)
+    const { history } = renderPicked("backyard")
     const planningBox = await box()
     await within(planningBox).findByRole("row", { name: /NGC 7000/ })
     await user.click(within(planningBox).getByRole("combobox", { name: m.plan_site() }))
     await user.click(await screen.findByRole("option", { name: "Remote site" }))
     await waitFor(() => expect(sent("planning_project_windows").at(-1)?.args.query).toMatchObject({ siteId: "remote" }))
-    expect(history.location.search).toContain("site=remote")
     await user.click(within(planningBox).getByRole("button", { name: m.target_open_planner() }))
     await waitFor(() => expect(history.location.pathname).toBe("/targets"))
     expect(history.location.search).toContain(`project=${P}`)
@@ -246,16 +259,17 @@ describe("Planning box", { timeout: TEST_MS }, () => {
   })
 
   it("names the missing site and computes nothing without one", async () => {
-    const { sent } = host()
+    const { sent } = host({ planning_list_sites: () => ({ ...SITES, sites: [] }) })
     renderAt(`/projects/${P}`)
     const planningBox = await box()
     expect(await within(planningBox).findByText(m.home_no_site_yet())).toBeInTheDocument()
+    expect(within(planningBox).getByRole("button", { name: m.tonight_add_site() })).toBeInTheDocument()
     expect(sent("planning_project_windows")).toHaveLength(0)
   })
 
   it("names missing criteria with the way to set them", async () => {
     host({ planning_target_rows: () => ({ ...nightPage(null), planningUnavailable: "no_criteria" }) })
-    renderAt(`/projects/${P}?site=backyard`)
+    renderPicked("backyard")
     const planningBox = await box()
     expect(await within(planningBox).findByText(m.home_no_criteria_yet())).toBeInTheDocument()
     expect(within(planningBox).getByRole("button", { name: new RegExp(`^${m.home_set_criteria()}`) })).toBeInTheDocument()
@@ -270,7 +284,7 @@ describe("Planning box", { timeout: TEST_MS }, () => {
         return planning((args.query as { siteId: string }).siteId)
       },
     })
-    renderAt(`/projects/${P}?site=backyard`)
+    renderPicked("backyard")
     const planningBox = await box()
     const alert = await within(planningBox).findByRole("alert")
     failing = false
@@ -281,8 +295,133 @@ describe("Planning box", { timeout: TEST_MS }, () => {
 
   it("shows a loading state while the windows are read", async () => {
     host({ planning_project_windows: () => new Promise(() => {}) })
-    renderAt(`/projects/${P}?site=backyard`)
+    renderPicked("backyard")
     const planningBox = await box()
     expect(await within(planningBox).findByRole("status")).toHaveTextContent(m.common_loading())
+  })
+})
+
+const CRITERIA_RECORD = { criteria, revision: 3 }
+
+describe("Planning box after review", { timeout: TEST_MS }, () => {
+  it("picks tonight's best window the way the library does: longest, then highest peak, then earliest", async () => {
+    host({
+      planning_project_windows: (args) => {
+        const p = planning((args.query as { siteId: string }).siteId)
+        const ngc = p.subjects[0]!.windows!
+        ngc.nights[0]!.windows = [win("2026-12-09", "2026-12-09T17:40:00Z", "2026-12-09T21:10:00Z", 210, 71), win("2026-12-09", "2026-12-10T01:00:00Z", "2026-12-10T04:30:00Z", 210, 85)]
+        return p
+      },
+    })
+    renderPicked("backyard")
+    const ngc = await within(await box()).findByRole("row", { name: /NGC 7000/ })
+    expect(within(ngc).getByText(m.home_window_peak({ range: siteTimeRange("2026-12-10T01:00:00Z", "2026-12-10T04:30:00Z", TZ), altitude: "85" }))).toBeInTheDocument()
+  })
+
+  it("offers the saved sites when none is the default, and plans at the one picked", async () => {
+    const user = userEvent.setup()
+    const { sent } = host()
+    renderAt(`/projects/${P}`)
+    const planningBox = await box()
+    const picker = await within(planningBox).findByRole("combobox", { name: m.plan_site() })
+    expect(within(planningBox).queryByRole("button", { name: m.tonight_add_site() })).toBeNull()
+    expect(sent("planning_project_windows")).toHaveLength(0)
+    await user.click(picker)
+    await user.click(await screen.findByRole("option", { name: "Backyard" }))
+    expect(await within(planningBox).findByRole("row", { name: /NGC 7000/ })).toBeInTheDocument()
+    expect(sent("planning_project_windows").at(-1)?.args.query).toMatchObject({ siteId: "backyard" })
+  })
+
+  it("carries the planning site to the page's Planner and back from Targets (J20 S7)", async () => {
+    const user = userEvent.setup()
+    const { sent } = host()
+    const { history } = renderAt(`/projects/${P}`)
+    const planningBox = await box()
+    await user.click(await within(planningBox).findByRole("combobox", { name: m.plan_site() }))
+    await user.click(await screen.findByRole("option", { name: "Remote site" }))
+    await within(planningBox).findByRole("row", { name: /NGC 7000/ })
+    // The page's own Planner button, not the box's.
+    const header = screen.getByRole("heading", { level: 1 }).closest("header") ?? document.body
+    await user.click(within(header).getByRole("button", { name: m.project_planner() }))
+    await waitFor(() => expect(history.location.pathname).toBe("/targets"))
+    expect(history.location.search).toContain("site=remote")
+    // Targets picks Backyard; the plain Project URL then plans there.
+    act(() => pickPlanningSite("backyard"))
+    act(() => history.push(`/projects/${P}`))
+    const back = await box()
+    await within(back).findByRole("row", { name: /NGC 7000/ })
+    expect(sent("planning_project_windows").at(-1)?.args.query).toMatchObject({ siteId: "backyard" })
+    expect(within(back).getByRole("combobox", { name: m.plan_site() })).toHaveTextContent("Backyard")
+  })
+
+  it("shows a failed site list with Retry, and Retry brings the picker back", async () => {
+    const user = userEvent.setup()
+    let failing = true
+    const { sent } = host({
+      planning_list_sites: () => {
+        if (failing) throw { code: "persistence_failure", message: "catalog unreadable" }
+        return SITES
+      },
+    })
+    renderPicked("backyard")
+    const planningBox = await box()
+    const alert = await within(planningBox).findByRole("alert")
+    failing = false
+    await user.click(within(alert).getByRole("button", { name: m.verb_retry() }))
+    expect(await within(planningBox).findByRole("combobox", { name: m.plan_site() })).toBeInTheDocument()
+    expect(sent("planning_list_sites").length).toBeGreaterThanOrEqual(2)
+  })
+
+  it("shows a failed criteria read with Retry and opens the editor once they arrive", async () => {
+    const user = userEvent.setup()
+    let failing = true
+    host({
+      planning_target_rows: () => ({ ...nightPage(null), planningUnavailable: "no_criteria" }),
+      planning_home_criteria: () => {
+        if (failing) throw { code: "persistence_failure", message: "catalog unreadable" }
+        return CRITERIA_RECORD
+      },
+    })
+    renderPicked("backyard")
+    const planningBox = await box()
+    const alert = await within(planningBox).findByRole("alert")
+    const setCriteria = within(planningBox).getByRole("button", { name: new RegExp(`^${m.home_set_criteria()}`) })
+    expect(setCriteria).toHaveAttribute("aria-disabled", "true")
+    failing = false
+    await user.click(within(alert).getByRole("button", { name: m.verb_retry() }))
+    await waitFor(() => expect(setCriteria).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(setCriteria)
+    expect(await screen.findByRole("dialog")).toBeInTheDocument()
+  })
+
+  it("keeps keyboard focus on the site picker after a site change", async () => {
+    const user = userEvent.setup()
+    const { sent } = host()
+    renderPicked("backyard")
+    const planningBox = await box()
+    await within(planningBox).findByRole("row", { name: /NGC 7000/ })
+    within(planningBox).getByRole("combobox", { name: m.plan_site() }).focus()
+    await user.keyboard("{Enter}")
+    await screen.findByRole("option", { name: "Remote site" })
+    await user.keyboard("{ArrowDown}{Enter}")
+    await waitFor(() => expect(sent("planning_project_windows").at(-1)?.args.query).toMatchObject({ siteId: "remote" }))
+    await within(planningBox).findByRole("row", { name: /NGC 7000/ })
+    expect(document.activeElement).toBe(within(planningBox).getByRole("combobox", { name: m.plan_site() }))
+  })
+
+  it("sits above the steps on every tab, and a failed Sessions read leaves it in place", async () => {
+    host({
+      project_inputs: () => {
+        throw { code: "persistence_failure", message: "catalog unreadable" }
+      },
+    })
+    renderPicked("backyard", `/projects/${P}?stage=calibrate`)
+    const planningBox = await box()
+    await within(planningBox).findByRole("row", { name: /NGC 7000/ })
+    const steps = screen.getByRole("tablist", { name: m.project_views() })
+    expect(planningBox.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    cleanup()
+    renderPicked("backyard", `/projects/${P}`)
+    expect(await within(await box()).findByRole("row", { name: /NGC 7000/ })).toBeInTheDocument()
   })
 })
