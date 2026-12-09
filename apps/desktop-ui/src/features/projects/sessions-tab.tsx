@@ -39,6 +39,7 @@ import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
 import { GoalsDialog } from "./goals-dialog"
+import { usePlanningSection } from "./planning-box"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
 
 /** Each rig's saved name, read once per rig. */
@@ -49,7 +50,7 @@ function useRigNames(rigIds: readonly string[]): (rigId: string) => string {
   return (rigId) => reads[unique.indexOf(rigId)]?.data?.equipment.name ?? m.project_col_rig()
 }
 
-export function SessionsTab({ header, chrome }: ProjectTabProps) {
+export function SessionsTab({ header, chrome, search }: ProjectTabProps) {
   const m = useMessages()
   const inputs = useQuery(inputsQuery(header.id))
   if (inputs.error) {
@@ -57,11 +58,13 @@ export function SessionsTab({ header, chrome }: ProjectTabProps) {
     return <DetailPage {...chrome} title={header.name} sections={[{ id: "sessions-error", title: m.project_tab_sessions(), content: <ActionError message={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void inputs.refetch()} /> }]} />
   }
   if (!inputs.data) return <DetailPage {...chrome} title={header.name} sections={[{ id: "sessions-loading", title: m.project_tab_sessions(), content: <TableSkeleton rows={4} columns={4} label={m.common_loading()} /> }]} />
-  return <SessionsBody header={header} chrome={chrome} inputs={inputs.data} />
+  return <SessionsBody header={header} chrome={chrome} search={search} inputs={inputs.data} />
 }
 
-function SessionsBody({ header, chrome, inputs }: { header: ProjectHeader; chrome: ProjectTabProps["chrome"]; inputs: ProjectInputs_Serialize }) {
+function SessionsBody({ header, chrome, search, inputs }: { header: ProjectHeader; chrome: ProjectTabProps["chrome"]; search: ProjectTabProps["search"]; inputs: ProjectInputs_Serialize }) {
   const m = useMessages()
+  // Planning sits above the steps' content (PRJ-FR-07).
+  const planning = usePlanningSection(header, search)
   const desired = inputs.desired
   const locked = isLocked(desired.lifecycle)
   const record = useProjectRecord(header.id)
@@ -83,6 +86,7 @@ function SessionsBody({ header, chrome, inputs }: { header: ProjectHeader; chrom
   const ctx: SectionContext = { m, header, desired, locked, record, rigName, sessionName, groupName, writes, open: setDialog }
 
   const sections: DetailSection[] = [
+    planning,
     groupsSection(ctx, inputs),
     heldSection(ctx),
     suggestionsSection(ctx, inputs.suggestions, subjectName),

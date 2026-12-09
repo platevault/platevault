@@ -5,10 +5,11 @@
  * basis through the zone abbreviation.
  */
 import { Moon } from "lucide-react"
+import type { MoonPhase, NightMoon_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { formatTime, zoneAbbreviation } from "@/lib/format"
-import { type MessageRef, type Messages, say } from "@/lib/i18n"
+import { type MessageRef, type Messages, msg, say } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 
 /** The Moon on one night at one site. */
@@ -24,6 +25,22 @@ export interface MoonTonight {
 
 /** Astronomical (or the site's) darkness window of a night; null when the Sun never gets low enough. */
 export type Darkness = { start: string; end: string } | null
+
+const PHASE: Record<MoonPhase, MessageRef> = {
+  new: msg("tonight_moon_phase_new"),
+  waxing_crescent: msg("tonight_moon_phase_waxing_crescent"),
+  first_quarter: msg("tonight_moon_phase_first_quarter"),
+  waxing_gibbous: msg("tonight_moon_phase_waxing_gibbous"),
+  full: msg("tonight_moon_phase_full"),
+  waning_gibbous: msg("tonight_moon_phase_waning_gibbous"),
+  last_quarter: msg("tonight_moon_phase_last_quarter"),
+  waning_crescent: msg("tonight_moon_phase_waning_crescent"),
+}
+
+/** The library's Moon of a night in the shape MoonLine takes. */
+export function moonOf(moon: NightMoon_Serialize): MoonTonight {
+  return { illuminationPct: moon.illumination === null ? null : Math.round(moon.illumination * 100), phase: PHASE[moon.phase], rise: moon.riseUtc, set: moon.setUtc }
+}
 
 /** "21:40 CEST" in the site's zone. */
 export function siteTime(iso: string, timeZone: string): string {
