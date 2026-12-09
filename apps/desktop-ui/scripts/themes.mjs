@@ -507,11 +507,19 @@ const GLYPHS = [
   ["selected", ["background", "card", "sidebar"]],
 ]
 /**
- * State cues on a tint: a checked checkbox (`--primary`) on a selected table row, 3:1 against the row's
- * tint (`bg-primary/16`, `dark:bg-primary/12` in components/ui/table.tsx). Dark tints less, because
- * white text caps how light a dark theme's `--primary` can be.
+ * State cues on a tint, as components/ui/table.tsx paints a selected row (`bg-primary/16`, hover
+ * `bg-primary/22`; dark `bg-primary/8`, hover `bg-primary/12`) on the page and on a card (pinned cells
+ * paint the row tint over `--card`): the checked checkbox (`--primary`) and the current row's bar
+ * (`--ring`), 3:1 against the tint at rest and on hover. Dark tints less, because white text caps how
+ * light a dark theme's `--primary` can be.
  */
-const STATE_TINT = { token: "primary", alpha: { light: 0.16, dark: 0.12 }, surfaces: ["background", "card"] }
+const STATE_TINT = { tint: "primary", tokens: ["primary", "ring"], alpha: { light: [0.16, 0.22], dark: [0.08, 0.12] }, surfaces: ["background", "card"] }
+/**
+ * The selected segment of a tab list (components/ui/tabs.tsx): its `--input` border against the fill
+ * inside it, as rendered. Light fills with `--background` (a GLYPHS row); dark fills with `--input` at
+ * 30% over the `--muted` list.
+ */
+const SEGMENT = { token: "input", fill: "input", alpha: 0.3, surface: "muted" }
 
 function textChecks(t, scheme) {
   const rows = []
@@ -530,10 +538,17 @@ function textChecks(t, scheme) {
     rows.push({ kind: "tint", token: "destructiveForeground", surface: `destructive/${DESTRUCTIVE_BUTTON.alpha * 100}% on ${surface}`, value: ratio(over(t.destructiveForeground, tint), tint) })
   }
   for (const [token, surfaces] of GLYPHS) for (const surface of surfaces) rows.push({ kind: "glyph", token, surface, value: ratio(over(t[token], t[surface]), over(t[surface], [1, 1, 1])) })
-  const tintAlpha = STATE_TINT.alpha[scheme]
-  for (const surface of STATE_TINT.surfaces) {
-    const tint = over(alpha(t[STATE_TINT.token], tintAlpha), over(t[surface], [1, 1, 1]))
-    rows.push({ kind: "state", token: STATE_TINT.token, surface: `${STATE_TINT.token}/${Math.round(tintAlpha * 100)}% on ${surface}`, value: ratio(over(t[STATE_TINT.token], tint), tint) })
+  for (const tintAlpha of STATE_TINT.alpha[scheme]) {
+    for (const surface of STATE_TINT.surfaces) {
+      const tint = over(alpha(t[STATE_TINT.tint], tintAlpha), over(t[surface], [1, 1, 1]))
+      for (const token of STATE_TINT.tokens) {
+        rows.push({ kind: "state", token, surface: `${STATE_TINT.tint}/${Math.round(tintAlpha * 100)}% on ${surface}`, value: ratio(over(t[token], tint), tint) })
+      }
+    }
+  }
+  if (scheme === "dark") {
+    const fill = over(alpha(t[SEGMENT.fill], SEGMENT.alpha), over(t[SEGMENT.surface], [1, 1, 1]))
+    rows.push({ kind: "state", token: SEGMENT.token, surface: `${SEGMENT.fill}/${SEGMENT.alpha * 100}% on ${SEGMENT.surface}`, value: ratio(over(t[SEGMENT.token], fill), fill) })
   }
   return rows
 }
