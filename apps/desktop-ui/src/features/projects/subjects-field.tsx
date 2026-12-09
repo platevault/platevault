@@ -1,0 +1,84 @@
+/**
+ * A Project's subjects as New Project… and Subjects and rigs… edit them
+ * (065 PRJ-FR-01/02): a search over My targets, the catalogues and SIMBAD,
+ * and the picked subjects, each with its ×. Picking a result that is not
+ * saved yet acts on it first (`targets_search_result_action`, which adds and
+ * favourites it), so a subject always names a Target the library holds.
+ */
+import { useQuery } from "@tanstack/react-query"
+import { X } from "lucide-react"
+import { useState } from "react"
+import { library, type TargetsSearchResult } from "@/api/ipc"
+import { libraryQuery } from "@/api/query"
+import { useMessages } from "@/app/preferences"
+import { BoxTable } from "@/components/app/box"
+import { TargetPicker, type TargetResultGroup, type TargetSource } from "@/components/app/pickers"
+import { failureMessage } from "@/components/app/run-result"
+
+/** One picked subject: its saved Target, the name shown, and the label it already carries on the Project, if any. */
+export interface Subject {
+  targetId: string
+  name: string
+  label?: string | null
+}
+
+function pickerSource(result: TargetsSearchResult): TargetSource {
+  return result.source === "simbad" ? "simbad" : result.source === "catalogue" ? "catalogue" : "mine"
+}
+
+export function SubjectsField({ subjects, onChange }: { subjects: Subject[]; onChange: (update: (was: Subject[]) => Subject[]) => void }) {
+  const m = useMessages()
+  const [query, setQuery] = useState("")
+  const [pickError, setPickError] = useState<string | null>(null)
+  const text = query.trim()
+  const search = useQuery({ ...libraryQuery("targetsSearch", text), enabled: text.length > 0 })
+  const results = search.data?.results ?? []
+  const groups: TargetResultGroup[] = (["mine", "catalogue", "simbad"] as const).map((source) => ({
+    source,
+    items: results
+      .filter((r) => pickerSource(r) === source)
+      .map((r) => ({ id: `${r.source}:${r.target.id}`, name: r.target.designation, detail: r.target.commonName ?? undefined, added: subjects.some((s) => s.targetId === r.target.id) })),
+    status: source === "simbad" && search.isFetching ? "loading" : source === "simbad" && search.data?.simbad.state === "not_searched" ? "off" : undefined,
+  }))
+  const add = (targetId: string, name: string) => onChange((was) => (was.some((s) => s.targetId === targetId) ? was : [...was, { targetId, name }]))
+  const pick = async (optionId: string) => {
+    const result = results.find((r) => `${r.source}:${r.target.id}` === optionId)
+    if (!result) return
+    setPickError(null)
+    // A Project's subject is a saved Target: save a catalogue or SIMBAD result first.
+    if (result.source === "my_targets" || result.source === "library") {
+      add(result.target.id, result.target.designation)
+      return
+    }
+    const acted = await library.targetsSearchResultAction(result)
+    if (!acted.ok) {
+      setPickError(failureMessage(m, acted.failure))
+      return
+    }
+    const target = acted.data.target.candidate
+    add(target.id, target.designation)
+  }
+  return (
+    <>
+      <TargetPicker
+        label={m.project_subjects()}
+        query={query}
+        onQueryChange={setQuery}
+        groups={groups}
+        onPick={(option) => void pick(option.id)}
+        error={pickError ?? undefined}
+        description={m.newproject_subjects_hint()}
+      />
+      {subjects.length > 0 ? (
+        <BoxTable
+          label={m.project_subjects()}
+          rows={subjects}
+          columns={[{ id: "subject", header: m.project_col_subject(), cell: (s) => s.name, sortValue: (s) => s.name, rowHeader: true, truncate: true }]}
+          getRowId={(s) => s.targetId}
+          rowLabel={(s) => s.name}
+          rowActions={(s) => [{ id: "remove", label: m.project_remove_named({ name: s.name }), icon: X, run: () => onChange((was) => was.filter((x) => x.targetId !== s.targetId)) }]}
+        />
+      ) : null}
+    </>
+  )
+}

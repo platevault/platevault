@@ -905,6 +905,10 @@
   "session_copy_path": "Copy path",
   "session_header_source": "Header {keyword}",
   "session_observing_night": "Observing night",
+  "sessions_group": "Group",
+  "sessions_group_none": "No grouping",
+  "sessions_group_night": "By night",
+  "sessions_group_night_count": [{"declarations": ["input count", "input night", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{night} · {count} session", "countPlural=*": "{night} · {count} sessions"}}],
   "session_started": "Started",
   "session_ended": "Ended",
   "session_frame_type": "Frame type",
@@ -1283,6 +1287,7 @@
   "project_open_target": "Open Target",
   "project_remove": "Remove",
   "project_subjects": "Subjects",
+  "project_subjects_rigs_title": "Subjects and rigs",
   "project_subjects_count": [
     {
       "declarations": [
@@ -7762,5 +7767,7 @@
   "wrapup_choose_sessions": "Choose the sessions to archive",
   "wrapup_link_updates": "View references to repoint",
   "wrapup_link_current": "Current target",
-  "wrapup_link_proposed": "Proposed target"
+  "wrapup_link_proposed": "Proposed target",
+  "goal_fwhm_shared": "One limit for every goal: a subject keeps one quality bar.",
+  "newproject_templates_failed": "Goal templates could not be read: {reason}"
 }

@@ -959,6 +959,10 @@
   "session_copy_path": "Copiar caminho",
   "session_header_source": "Cabeçalho {keyword}",
   "session_observing_night": "Noite de observação",
+  "sessions_group": "Agrupar",
+  "sessions_group_none": "Sem agrupamento",
+  "sessions_group_night": "Por noite",
+  "sessions_group_night_count": [{"declarations": ["input count", "input night", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{night} · {count} sessão", "countPlural=*": "{night} · {count} sessões"}}],
   "session_started": "Início",
   "session_ended": "Fim",
   "session_frame_type": "Tipo de frame",
@@ -1385,6 +1389,7 @@
   "project_open_target": "Abrir Alvo",
   "project_remove": "Remover",
   "project_subjects": "Objetos",
+  "project_subjects_rigs_title": "Objetos e setups",
   "project_subjects_count": [
     {
       "declarations": [
@@ -8302,5 +8307,7 @@
   "wrapup_choose_sessions": "Escolha as sessões a arquivar",
   "wrapup_link_updates": "Referências da View a reapontar",
   "wrapup_link_current": "Alvo atual",
-  "wrapup_link_proposed": "Alvo proposto"
+  "wrapup_link_proposed": "Alvo proposto",
+  "goal_fwhm_shared": "Um limite para todas as metas: cada alvo guarda um único critério de qualidade.",
+  "newproject_templates_failed": "Não foi possível ler os modelos de meta: {reason}"
 }
