@@ -96,11 +96,22 @@ fn root_of(mount: &Mount) -> FolderRoot {
         Presence::Mounted => enter(&mount.at).is_err(),
     };
     FolderRoot {
-        id: shown.to_string_lossy().into_owned(),
+        id: root_id(&NativePath::from_path(shown)),
         name,
         mount_path: NativePath::from_path(&mount.at),
         mounted: mount.presence != Presence::Empty,
         denied,
+    }
+}
+
+/// A root's id: the hex of its shown folder's native bytes, so two folders
+/// whose display text is the same never share one.
+fn root_id(shown: &NativePath) -> String {
+    match shown {
+        NativePath::UnixBytes(bytes) => hex::encode(bytes),
+        NativePath::WindowsUtf16(units) => {
+            hex::encode(units.iter().flat_map(|unit| unit.to_le_bytes()).collect::<Vec<u8>>())
+        }
     }
 }
 
@@ -185,7 +196,7 @@ fn with_slash_first(mut listed: Vec<PathBuf>) -> Vec<Mount> {
 }
 
 /// The mount points of a `mountinfo` listing a person browses: a disk device
-/// (not a loop device, as snaps are) or a network share, outside the kernel's
+/// (not a loop device, as snaps are), a ZFS dataset or a network share, outside the kernel's
 /// own trees. It is read as bytes: a mount point need not be UTF-8, and one
 /// that is not costs no other entry.
 #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -200,7 +211,8 @@ fn linux_mounts(mountinfo: &[u8]) -> Vec<PathBuf> {
             let kind = *fields.get(separator + 1)?;
             let source = *fields.get(separator + 2)?;
             let disk = source.starts_with(b"/dev/") && !source.starts_with(b"/dev/loop");
-            if !disk && !NETWORK.contains(&kind) {
+            // A ZFS mount names its dataset (`tank/captures`), not a device.
+            if !disk && kind != b"zfs" && !NETWORK.contains(&kind) {
                 return None;
             }
             let point = crate::import::devices::unescape_mount_point(fields.get(4)?);
@@ -518,6 +530,32 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_zfs_dataset_mount_is_a_root_beside_a_disk() {
+        let mountinfo = "\
+25 22 8:17 / /media/card rw - vfat /dev/sdb1 rw
+26 22 0:50 / /data/captures rw - zfs tank/captures rw,xattr
+27 22 0:51 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw
+28 22 0:52 / /var/lib/docker/overlay2/x/merged rw - overlay overlay rw
+";
+        assert_eq!(
+            linux_mounts(mountinfo.as_bytes()),
+            vec![PathBuf::from("/media/card"), PathBuf::from("/data/captures")]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_ids_tell_apart_folders_whose_display_text_is_the_same() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let latin1 = PathBuf::from(OsStr::from_bytes(b"/mnt/caf\xe9"));
+        let replaced = PathBuf::from("/mnt/caf\u{fffd}");
+        let roots = roots_of(vec![Mount::at(latin1), Mount::at(replaced)]);
+        assert_eq!(roots.len(), 2);
+        assert_ne!(roots[0].id, roots[1].id);
+    }
+
     #[test]
     fn mac_roots_are_the_browsable_mounts_wherever_they_are() {
         let listing = "\
@@ -570,7 +608,7 @@ map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
             at: volume.clone(),
             presence: Presence::Mounted,
         }]);
-        assert_eq!(roots[0].id, folder.to_string_lossy());
+        assert_eq!(roots[0].id, root_id(&NativePath::from_path(&folder)));
         assert_eq!(roots[0].name, "Captures");
         assert_eq!(roots[0].mount_path, NativePath::from_path(&volume));
         assert!(roots[0].mounted && !roots[0].denied, "checked at the volume, not the folder");
