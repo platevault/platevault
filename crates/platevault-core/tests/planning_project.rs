@@ -155,6 +155,7 @@ async fn project_planning_lists_only_its_subjects() {
             first_night: NIGHT,
             nights: 2,
             criteria: criteria(),
+            moon_curves: None,
         };
         let plan_area = library.compute_windows(&query).await.unwrap();
         assert_eq!(listed.windows.as_ref(), Some(&plan_area), "the same Target planning");

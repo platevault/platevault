@@ -281,6 +281,7 @@ fn best_windows(
             first_night: night,
             nights: 1,
             criteria,
+            moon_curves: None,
         };
         let set = planning::compute_windows(&record, site, &query)?;
         if let Some(window) = set.nights.into_iter().flat_map(|night| night.windows).reduce(better)

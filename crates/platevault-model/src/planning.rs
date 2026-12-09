@@ -358,6 +358,12 @@ pub struct WindowQuery {
     pub first_night: Date,
     pub nights: u32,
     pub criteria: PlanCriteria,
+    /// The Plan area's rig selection (PLAN-FR-02): when present, each night's
+    /// Moon limit is the saved Moon-avoidance curve, of the bands this
+    /// selection's Filters strip shows, that leaves the most window time, and
+    /// `criteria`'s Moon criterion plans no night. Absent, it plans them all.
+    #[serde(default)]
+    pub moon_curves: Option<crate::RigSelection>,
 }
 
 impl WindowQuery {

@@ -52,6 +52,8 @@ fn an_enclosing_value_names_the_field_from_its_own_value_down() {
         first_night: time::Date::from_calendar_date(2026, time::Month::October, 29).expect("date"),
         nights: 1,
         criteria: PlanCriteria { min_altitude_deg: -1.0, ..criteria() },
+
+        moon_curves: None,
     };
     assert_eq!(field(query.validate()), "criteria.minAltitudeDeg");
     assert_eq!(field(WindowQuery { nights: 0, ..query }.validate()), "nights");

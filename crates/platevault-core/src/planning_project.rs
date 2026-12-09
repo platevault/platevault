@@ -206,6 +206,7 @@ impl Library {
             first_night: query.first_night,
             nights: query.nights,
             criteria: query.criteria,
+            moon_curves: None,
         };
         probe.validate()?;
         let site = match query.site_id {
@@ -384,6 +385,7 @@ fn subject_windows(
                 first_night: query.first_night,
                 nights: query.nights,
                 criteria: query.criteria,
+                moon_curves: None,
             };
             planning::compute_windows(target, site, &query)
         })

@@ -9768,6 +9768,13 @@ export type WindowQuery_Deserialize = {
 	firstNight: string,
 	nights: number,
 	criteria: PlanCriteria,
+	/**
+	 *  The Plan area's rig selection (PLAN-FR-02): when present, each night's
+	 *  Moon limit is the saved Moon-avoidance curve, of the bands this
+	 *  selection's Filters strip shows, that leaves the most window time, and
+	 *  `criteria`'s Moon criterion plans no night. Absent, it plans them all.
+	 */
+	moonCurves?: RigSelection | null,
 };
 
 /**
@@ -9781,6 +9788,13 @@ export type WindowQuery_Serialize = {
 	firstNight: string,
 	nights: number,
 	criteria: PlanCriteria,
+	/**
+	 *  The Plan area's rig selection (PLAN-FR-02): when present, each night's
+	 *  Moon limit is the saved Moon-avoidance curve, of the bands this
+	 *  selection's Filters strip shows, that leaves the most window time, and
+	 *  `criteria`'s Moon criterion plans no night. Absent, it plans them all.
+	 */
+	moonCurves: RigSelection | null,
 };
 
 /**  Windows for one Target and site, one entry per night. */

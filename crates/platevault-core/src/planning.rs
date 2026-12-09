@@ -97,7 +97,10 @@ pub fn night_of(instant: OffsetDateTime, site: &ObservingSite) -> Result<Date, L
 /// only the Moon below the horizon.
 #[must_use]
 pub fn curve_criterion(curve: MoonAvoidanceCurve, moon_age_days: f64) -> MoonCriterion {
-    let min_separation_deg = curve.min_separation_deg(moon_age_days);
+    separation_criterion(curve.min_separation_deg(moon_age_days))
+}
+
+fn separation_criterion(min_separation_deg: f64) -> MoonCriterion {
     if min_separation_deg <= 0.0 {
         MoonCriterion::None
     } else if min_separation_deg >= 180.0 {
@@ -117,6 +120,24 @@ pub fn compute_windows(
     target: &TargetRecord,
     site: &ObservingSite,
     query: &WindowQuery,
+) -> Result<WindowSet, LibraryError> {
+    compute_windows_under(target, site, query, &[])
+}
+
+/// [`compute_windows`] with each night's Moon limit taken from `curves`
+/// (PLAN-FR-02): per night, each curve's criterion at that night's Moon age
+/// plans the night as the Targets list grades a band, and the night lists
+/// the windows of the curve that leaves the most window time, the band whose
+/// clear minutes are the row's Img time. With no curves, `query.criteria`'s
+/// Moon criterion plans every night. The basis keeps `query.criteria`.
+///
+/// # Errors
+/// As [`compute_windows`].
+pub fn compute_windows_under(
+    target: &TargetRecord,
+    site: &ObservingSite,
+    query: &WindowQuery,
+    curves: &[MoonAvoidanceCurve],
 ) -> Result<WindowSet, LibraryError> {
     query.validate()?;
     if query.target_id != target.candidate.id || query.site_id != site.id {
@@ -148,10 +169,45 @@ pub fn compute_windows(
         if index > 0 {
             night = night.next_day().ok_or_else(|| out_of_range(night))?;
         }
-        let spans = sky.night(&zone, night)?;
-        nights.push(plan_night(&sky, &zone, target, site, &spans)?);
+        let plan = if curves.is_empty() {
+            plan_night(&sky, &zone, target, site, &sky.night(&zone, night)?)?
+        } else {
+            best_curve_night(&sky, &zone, target, site, night, curves)?
+        };
+        nights.push(plan);
     }
     Ok(WindowSet { basis, nights, unavailable_reason: None })
+}
+
+/// The night's plan under the curve, of `curves`, that leaves the most
+/// window minutes; the first such curve on a tie.
+fn best_curve_night(
+    sky: &Sky,
+    zone: &TimeZone,
+    target: &TargetRecord,
+    site: &ObservingSite,
+    night: Date,
+    curves: &[MoonAvoidanceCurve],
+) -> Result<NightPlan, LibraryError> {
+    let context = NightContext::of(zone.clone(), sky.location, sky.criteria, night)?;
+    let age = context.moon_age_days();
+    let mut best: Option<(u32, NightPlan)> = None;
+    let mut tried: Vec<MoonCriterion> = Vec::new();
+    for curve in curves {
+        let moon = curve_criterion(*curve, age);
+        if tried.contains(&moon) {
+            continue;
+        }
+        tried.push(moon);
+        let banded = Sky { criteria: PlanCriteria { moon, ..sky.criteria }, ..*sky };
+        let plan = plan_night(&banded, zone, target, site, &banded.spans(&context))?;
+        let total: u32 = plan.windows.iter().map(|window| window.duration_minutes).sum();
+        if best.as_ref().is_none_or(|(most, _)| total > *most) {
+            best = Some((total, plan));
+        }
+    }
+    best.map(|(_, plan)| plan)
+        .ok_or_else(|| LibraryError::InvalidInput("no Moon-avoidance curve".into()))
 }
 
 /// The unrounded intervals of one night, for qualification against an
@@ -475,8 +531,6 @@ pub struct TargetNight {
     pub peak_dark_altitude_deg: Option<f64>,
     /// Topocentric separation from the Moon at the night's midpoint.
     pub lunar_separation_deg: f64,
-    /// Window minutes while the Moon is above the horizon.
-    pub moon_up_window_minutes: u32,
     /// The first night, from this one, the Sun is opposite the Target in right
     /// ascension, to the day within the next year.
     pub next_opposition: Date,
@@ -501,12 +555,6 @@ pub fn target_night(
         Err(reason) => return Ok(Err(reason)),
     };
     let img_time_minutes = plan.windows.iter().map(|window| window.duration_minutes).sum();
-    let windows: Vec<Span> = plan
-        .windows
-        .iter()
-        .map(|window| Span { start: window.start_utc, end: window.end_utc })
-        .collect();
-    let moon_up_window_minutes = whole_minutes(&intersect(&windows, &context.moon_up));
     let peak_dark_altitude_deg = spans
         .dark
         .iter()
@@ -521,10 +569,23 @@ pub fn target_night(
         peak_dark_altitude_deg,
         lunar_separation_deg: lunar_separation(sky.position, context.middle(), &context.location)
             .degrees(),
-        moon_up_window_minutes,
         next_opposition: next_opposition(sky.position, context)?,
         altitude_samples_deg: context.sample_instants().map(|at| sky.altitude(at)).collect(),
     }))
+}
+
+/// The minutes of `windows` while the Moon is above the horizon, then while
+/// it is below, over the context's night.
+#[must_use]
+pub fn moon_split_minutes(context: &NightContext, windows: &[ObservingWindow]) -> (u32, u32) {
+    let spans: Vec<Span> = windows
+        .iter()
+        .map(|window| Span { start: window.start_utc, end: window.end_utc })
+        .collect();
+    (
+        whole_minutes(&intersect(&spans, &context.moon_up)),
+        whole_minutes(&intersect(&spans, &context.moon_down)),
+    )
 }
 
 /// One Target's windows of the context's night, exactly as

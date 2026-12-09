@@ -667,8 +667,14 @@ async fn plan_area(
     night: Date,
     criteria: PlanCriteria,
 ) -> WindowSet {
-    let query =
-        WindowQuery { target_id: target, site_id: site, first_night: night, nights: 1, criteria };
+    let query = WindowQuery {
+        target_id: target,
+        site_id: site,
+        first_night: night,
+        nights: 1,
+        criteria,
+        moon_curves: None,
+    };
     library.compute_windows(&query).await.unwrap()
 }
 
@@ -1178,11 +1184,13 @@ async fn builtin_presets_follow_their_definitions() {
     assert!(page.total > 0);
 }
 
-/// PLAN-FR-02, PLAN-TGT-AC-18: Img time takes the same per-band curves as the
-/// Filters strip, so with an edited curve the two agree: it is the best strip
-/// band's clear time, whatever Moon criterion Home's criteria store.
+/// PLAN-FR-02, PLAN-TGT-AC-18: the Plan area windows, Img time and the
+/// Filters strip take the same per-band curves. Asked as the Plan area asks,
+/// with the page's own criteria and rig selection, each night's windows total
+/// the row's Img time, the best strip band's clear time, whatever Moon
+/// criterion Home's criteria store.
 #[tokio::test]
-async fn img_time_agrees_with_the_band_strip_under_edited_curves() {
+async fn plan_area_windows_and_img_time_take_the_band_curves() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
     let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
@@ -1190,25 +1198,84 @@ async fn img_time_agrees_with_the_band_strip_under_edited_curves() {
     let pleiades = mine(&library, "Pleiades", Some((56.75, 24.116_667))).await.candidate.id;
     store_criteria(&library, criteria(MoonCriterion::None)).await;
     let mut settings = library.workflow_settings().await.unwrap().settings;
-    for band in [Band::L, Band::R, Band::G, Band::B, Band::Ha, Band::Sii, Band::Oiii] {
+    for band in [Band::L, Band::R, Band::G, Band::B, Band::Sii, Band::Oiii] {
         settings
             .moon_avoidance
-            .set(band, MoonAvoidanceCurve { distance_deg: 120.0, width_days: 7.0 });
+            .set(band, MoonAvoidanceCurve { distance_deg: 140.0, width_days: 7.0 });
     }
+    settings
+        .moon_avoidance
+        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 60.0, width_days: 4.0 });
     library.save_workflow_settings(0, &settings).await.unwrap();
-    let mut differs = false;
-    for night in [date!(2026 - 10 - 10), date!(2026 - 10 - 18), date!(2026 - 10 - 25)] {
-        let page = library.target_rows(&query(TargetsShow::MyTargets, Some(backyard), night)).await;
-        let page = page.unwrap();
-        for id in [andromeda, pleiades] {
+    let first = date!(2026 - 10 - 20);
+    let page = library.target_rows(&query(TargetsShow::MyTargets, Some(backyard), first)).await;
+    let basis = page.unwrap().basis.unwrap();
+    let mut limited = false;
+    for id in [andromeda, pleiades] {
+        let request = WindowQuery {
+            target_id: id,
+            site_id: backyard,
+            first_night: basis.night,
+            nights: 7,
+            criteria: basis.criteria,
+            moon_curves: Some(RigSelection::None),
+        };
+        let windows = library.compute_windows(&request).await.unwrap();
+        let stored =
+            library.compute_windows(&WindowQuery { moon_curves: None, ..request }).await.unwrap();
+        assert_eq!(windows.nights.len(), 7);
+        for (night, unlimited) in windows.nights.iter().zip(&stored.nights) {
+            let total: u32 = night.windows.iter().map(|window| window.duration_minutes).sum();
+            let request = query(TargetsShow::MyTargets, Some(backyard), night.night);
+            let page = library.target_rows(&request).await.unwrap();
             let listed = row(&page, id);
             let best = listed.bands.iter().map(|state| state.clear_minutes).max().unwrap();
-            assert_eq!(listed.img_time_minutes, Some(best), "{night} {id}");
-            let free =
-                plan_area(&library, id, backyard, night, criteria(MoonCriterion::None)).await;
-            let free: u32 = free.windows().map(|window| window.duration_minutes).sum();
-            differs |= best < free;
+            assert_eq!(listed.img_time_minutes, Some(best), "{} {id}", night.night);
+            assert_eq!(total, best, "{} {id}", night.night);
+            let unlimited: u32 = unlimited.windows.iter().map(|w| w.duration_minutes).sum();
+            limited |= total < unlimited;
         }
     }
-    assert!(differs, "the sweep must exercise a Moon-limited night");
+    assert!(limited, "the sweep must exercise a night the curves limit");
+}
+
+/// PLAN-TGT-FR-09: Narrowband (Moon up) and Galaxies dark sky read each
+/// band's Moon-up or Moon-down minutes under its own curve. A Target visible
+/// only while the Moon is up, with a permissive Ha curve and Home's criteria
+/// storing Moon below the horizon, is Narrowband (Moon up) and not Galaxies
+/// dark sky.
+#[tokio::test]
+async fn moon_presets_read_the_band_curve_windows() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
+    let stored = criteria(MoonCriterion::BelowHorizon);
+    store_criteria(&library, stored).await;
+    let mut settings = library.workflow_settings().await.unwrap().settings;
+    settings
+        .moon_avoidance
+        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
+    library.save_workflow_settings(0, &settings).await.unwrap();
+    let mut found = false;
+    for night in [date!(2026 - 10 - 24), date!(2026 - 10 - 25), date!(2026 - 10 - 26)] {
+        // Visible only while the Moon is up: no window with the Moon below
+        // the horizon, yet Ha has clear time.
+        let below = plan_area(&library, andromeda, backyard, night, stored).await;
+        let request = query(TargetsShow::MyTargets, Some(backyard), night);
+        let page = library.target_rows(&request).await.unwrap();
+        let ha = row(&page, andromeda).bands.iter().find(|state| state.band == Band::Ha).copied();
+        if below.windows().next().is_some() || ha.map_or(0, |state| state.clear_minutes) == 0 {
+            continue;
+        }
+        found = true;
+        let mut request = query(TargetsShow::MyTargets, Some(backyard), night);
+        request.preset = Some(BuiltinPreset::NarrowbandMoonUp);
+        let narrowband = library.target_rows(&request).await.unwrap();
+        assert!(designations(&narrowband).contains(&"Andromeda"), "{night}");
+        request.preset = Some(BuiltinPreset::GalaxiesDarkSky);
+        let galaxies = library.target_rows(&request).await.unwrap();
+        assert!(!designations(&galaxies).contains(&"Andromeda"), "{night}");
+    }
+    assert!(found, "a night must have Andromeda only while the Moon is up");
 }

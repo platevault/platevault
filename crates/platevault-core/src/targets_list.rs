@@ -206,6 +206,17 @@ impl Library {
         })
     }
 
+    /// The saved Moon-avoidance curve of each band the selection's Filters
+    /// strip shows, in strip order.
+    pub(crate) async fn strip_curves(
+        &self,
+        selection: RigSelection,
+    ) -> Result<Vec<MoonAvoidanceCurve>, LibraryError> {
+        let (_, strip) = self.targets_rigs(selection).await?;
+        let avoidance = self.catalog().workflow_settings().await?.0.moon_avoidance;
+        Ok(strip.iter().map(|band| avoidance.curve(*band)).collect())
+    }
+
     /// The rigs a selection names, each with its bands and field of view,
     /// and the Filters strip: all seven bands with no rig, else the union of
     /// the rigs' bands in display order (PLAN-TGT-FR-06).
@@ -581,6 +592,9 @@ type Planned = Result<GradedNight, PlanningUnknownReason>;
 struct GradedNight {
     night: TargetNight,
     bands: Vec<BandState>,
+    /// Each band's window minutes under its curve while the Moon is up, then
+    /// down, in `bands` order.
+    moon: Vec<(u32, u32)>,
 }
 
 fn graded_night(
@@ -598,7 +612,8 @@ fn graded_night(
             return Ok(Err(PlanningUnknownReason::UnsupportedCoordinateFrame));
         }
     };
-    let bands = graded_bands(context, record, site, curves)?;
+    let (bands, moon) = graded_bands(context, record, site, curves)?.into_iter().unzip();
+    let bands: Vec<BandState> = bands;
     let mut night = night;
     // PLAN-FR-02: Img time takes the strip's curves, not the stored Moon
     // criterion, so it is the best band's clear time and agrees with the strip.
@@ -607,7 +622,7 @@ fn graded_night(
         night.img_time_zero_reason =
             (best == 0).then_some(night.img_time_zero_reason.unwrap_or(ImgTimeZeroReason::Moon));
     }
-    Ok(Ok(GradedNight { night, bands }))
+    Ok(Ok(GradedNight { night, bands, moon }))
 }
 
 /// A record and its graded night, or why it has none.
@@ -616,7 +631,9 @@ type Computed = (TargetRecord, Planned);
 /// A row with the values its preset filters read that no column shows.
 struct Listed {
     row: TargetRow,
-    moon_up_window_minutes: u32,
+    /// Each of `row.bands`' window minutes under its curve while the Moon is
+    /// up, then down.
+    moon: Vec<(u32, u32)>,
 }
 
 fn listed(
@@ -655,10 +672,10 @@ fn listed(
             .collect(),
         target: record.candidate,
     };
-    let mut moon_up_window_minutes = 0;
+    let mut band_moon = Vec::new();
     match night {
         Err(reason) => row.unknown_reason = Some(reason),
-        Ok(GradedNight { night, bands }) => {
+        Ok(GradedNight { night, bands, moon }) => {
             row.recommendation = Some(recommendation(&bands));
             row.bands = bands;
             row.altitude_samples_deg = night.altitude_samples_deg;
@@ -667,10 +684,10 @@ fn listed(
             row.img_time_minutes = Some(night.img_time_minutes);
             row.img_time_zero_reason = night.img_time_zero_reason;
             row.next_opposition = Some(night.next_opposition);
-            moon_up_window_minutes = night.moon_up_window_minutes;
+            band_moon = moon;
         }
     }
-    Listed { row, moon_up_window_minutes }
+    Listed { row, moon: band_moon }
 }
 
 // ---------------------------------------------------------------------------
@@ -736,13 +753,14 @@ fn offer(preset: BuiltinPreset, rigs: &[TargetsRig], strip: &[Band]) -> Result<(
 /// criterion at the night's Moon age against the Moon-free windows, the
 /// band's clear minutes their total. Bands whose curves set the same Moon
 /// criterion share one computation, and a Target without a Moon-free window
-/// has none under any curve. `record` has a usable position. Blocking.
+/// has none under any curve. Each band comes with its windows' minutes while
+/// the Moon is up, then down. `record` has a usable position. Blocking.
 fn graded_bands(
     context: &NightContext,
     record: &TargetRecord,
     site: &ObservingSite,
     curves: &[(Band, MoonAvoidanceCurve)],
-) -> Result<Vec<BandState>, LibraryError> {
+) -> Result<Vec<(BandState, (u32, u32))>, LibraryError> {
     // A position target_night accepted always yields windows.
     let windows = |moon| -> Result<Vec<ObservingWindow>, LibraryError> {
         Ok(planning::night_windows(&context.with_moon(moon), record, site)?.unwrap_or_default())
@@ -750,22 +768,27 @@ fn graded_bands(
     let longest = |windows: &[ObservingWindow]| windows.iter().map(|w| w.duration_minutes).max();
     let free = longest(&windows(MoonCriterion::None)?);
     let age = context.moon_age_days();
-    let mut computed: Vec<(MoonKey, Option<u32>, u32)> = Vec::new();
+    let mut computed: Vec<(MoonKey, Option<u32>, u32, (u32, u32))> = Vec::new();
     let mut bands = Vec::with_capacity(curves.len());
     for (band, curve) in curves {
         let moon = planning::curve_criterion(*curve, age);
         let key = MoonKey::of(moon);
-        let (under_moon, clear_minutes) = match computed.iter().find(|(known, ..)| *known == key) {
-            Some((_, longest_under_moon, clear)) => (*longest_under_moon, *clear),
-            None if free.is_none() => (None, 0),
+        let (under_moon, clear_minutes, split) = match computed
+            .iter()
+            .find(|(known, ..)| *known == key)
+        {
+            Some((_, longest_under_moon, clear, split)) => (*longest_under_moon, *clear, *split),
+            None if free.is_none() => (None, 0, (0, 0)),
             None => {
                 let found = windows(moon)?;
                 let clear = found.iter().map(|w| w.duration_minutes).sum();
-                computed.push((key, longest(&found), clear));
-                (longest(&found), clear)
+                let split = planning::moon_split_minutes(context, &found);
+                computed.push((key, longest(&found), clear, split));
+                (longest(&found), clear, split)
             }
         };
-        bands.push(BandState { band: *band, grade: band_grade(under_moon, free), clear_minutes });
+        let state = BandState { band: *band, grade: band_grade(under_moon, free), clear_minutes };
+        bands.push((state, split));
     }
     Ok(bands)
 }
@@ -800,19 +823,30 @@ fn admits(preset: BuiltinPreset, listed: &Listed) -> bool {
     let kind = row.target.object_type.as_str();
     match preset {
         BuiltinPreset::BestTonightBroadband => img > 0 && suits(row, broadband),
+        // Each band's Moon-up or Moon-down minutes are under its own curve,
+        // the windows its clear minutes and the row's Img time come from.
         BuiltinPreset::NarrowbandMoonUp => {
-            img > 0 && listed.moon_up_window_minutes > 0 && suits(row, |band| !broadband(band))
+            img > 0 && moon_suits(listed, |band| !broadband(band), true)
         }
         BuiltinPreset::EmissionNebulaeHa => {
             kind == "emission_nebula" && suits(row, |band| band == Band::Ha)
         }
-        BuiltinPreset::GalaxiesDarkSky => kind == "galaxy" && img > listed.moon_up_window_minutes,
+        BuiltinPreset::GalaxiesDarkSky => kind == "galaxy" && moon_suits(listed, |_| true, false),
         BuiltinPreset::PlanetaryNebulaeOiii => {
             kind == "planetary_nebula" && suits(row, |band| band == Band::Oiii)
         }
         BuiltinPreset::MosaicCandidates => row.fit.iter().any(|rig| rig.fit.is_mosaic_candidate()),
         BuiltinPreset::FitsNicely => row.fit.iter().any(|rig| rig.fit.fits_nicely()),
     }
+}
+
+/// Whether a band `admit` accepts has window minutes under its curve while
+/// the Moon is up (`moon_up`) or below the horizon; Moon up also asks the
+/// band to suit the night.
+fn moon_suits(listed: &Listed, admit: impl Fn(Band) -> bool, moon_up: bool) -> bool {
+    listed.row.bands.iter().zip(&listed.moon).any(|(state, (up, down))| {
+        admit(state.band) && if moon_up { *up > 0 && state.suits() } else { *down > 0 }
+    })
 }
 
 /// One column's value; `None` is unknown and sorts last either way.
