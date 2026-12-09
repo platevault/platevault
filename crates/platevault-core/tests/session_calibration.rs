@@ -806,3 +806,58 @@ async fn a_grown_flat_set_is_ranked_by_its_recorded_files_only() {
     let after = world.status().await;
     assert_eq!(after.calibration.flat, pin.flat, "the pin stays");
 }
+
+/// A quality mark changes a raw set's listing, not its grouping revision. A
+/// frame marked Unusable when the flat was pinned is not the pin's, so
+/// clearing the mark never makes a farther flat look better.
+#[tokio::test]
+async fn clearing_a_quality_mark_never_counts_against_the_pin() {
+    let margins = FramingMargins::default();
+    let world = world(false).await;
+    let mut scan = calibration();
+    scan.extend(frames(&[EARLIER_FLAT], "FLAT", Some("Ha"), 2.0, "2026-09-30"));
+    let mut turned = frames(&[GROWN_FLAT], "FLAT", Some("Ha"), 2.0, "2026-10-01");
+    turned[0].1.mechanical_rotation_deg = Some(13.0);
+    scan.extend(turned);
+    world.ingest_with(true, &scan, Intake(&margins)).await;
+    let mark = |asset: Asset| ExpectedAsset {
+        asset_id: asset.id,
+        decision_revision: asset.decision_revision,
+        fingerprint: asset.fingerprint,
+    };
+    let frame = world.asset(true, GROWN_FLAT).await;
+    world
+        .catalog()
+        .set_quality(&[mark(frame)], Quality::Unusable, InventoryProbe::default())
+        .await
+        .unwrap();
+    world.ingest_with(false, &lights(), Intake(&margins)).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    let pin = world.status().await.calibration;
+    let pinned = pin.flat.target().expect("the flat is pinned").clone();
+    assert_eq!(pinned.input, world.raw_set(FLATS[0]).await);
+    assert_eq!(pinned.files.len(), 2, "the Unusable frame is not pinned");
+    assert_eq!(world.library.better_matches().await.unwrap(), [], "a farther flat is not better");
+
+    // Clear the mark without a rescan: the frame is listed again at 13°.
+    let frame = world.asset(true, GROWN_FLAT).await;
+    world
+        .catalog()
+        .set_quality(&[mark(frame)], Quality::Unreviewed, InventoryProbe::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        world.raw_set(GROWN_FLAT).await,
+        pinned.input,
+        "the frame is back in the pinned set at the same revision"
+    );
+    assert_eq!(
+        world.library.better_matches().await.unwrap(),
+        [],
+        "the unmarked frame's angle does not count against the pin"
+    );
+    let after = world.status().await.calibration;
+    assert_eq!(after.flat, pin.flat, "the pin stays");
+    assert_eq!(after.flat.target().unwrap().files.len(), 2);
+}

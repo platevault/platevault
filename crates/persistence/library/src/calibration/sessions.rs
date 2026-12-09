@@ -21,17 +21,17 @@
 //! changed or went missing. Hide and Move to Trash of a master or raw set
 //! read who uses it through the pin indexes and the Closed snapshots.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use platevault_model::{
     Asset, Availability, CalibrationHealth, CalibrationInputProject, CalibrationInputUse,
     CalibrationNeed, CalibrationRules, Camera, CameraBasis, CameraLink, CameraResolution,
-    CaptureKey, DeclineOrigin, InputKind, InputRef, LibraryError, LightRig, MatchCamera,
-    ObservationFingerprint, PendingChange, PinHealth, PinOrigin, PinState, PinTarget, PinnedFile,
-    ProcessingMasterOffer, ProjectBasis, ProjectLifecycle, Revision, SessionCalibration,
-    SessionCalibrationStatus, SessionInput, SessionLight, SessionNeeds, WorkflowSettings,
+    CaptureEvidence, CaptureKey, DeclineOrigin, InputKind, InputRef, LibraryError, LightRig,
+    MatchCamera, ObservationFingerprint, PendingChange, PinHealth, PinOrigin, PinState, PinTarget,
+    PinnedFile, ProcessingMasterOffer, ProjectBasis, ProjectLifecycle, Revision,
+    SessionCalibration, SessionCalibrationStatus, SessionInput, SessionLight, SessionNeeds,
+    WorkflowSettings,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -416,45 +416,38 @@ impl Catalog {
             let calibration = read_calibration(&mut snapshot, session_id).await?;
             for kind in KINDS {
                 let PinState::Pinned { target, .. } = calibration.kind(kind) else { continue };
-                let exact = facts.inputs.iter().find(|input| input.input == target.input);
-                // A raw set that grew since it was pinned is listed only at its
-                // new revision. Rank against the recorded pin: its revision,
-                // capture date and files, the set's current evidence. The new
-                // revision is not a candidate, so its new frames count as
-                // neither pinned nor better.
-                let grown = exact.is_none().then(|| {
-                    facts.inputs.iter().find(|input| {
-                        input.input.form() == target.input.form()
-                            && input.input.id() == target.input.id()
-                    })
-                });
-                let (pinned, candidates) = match (exact, grown.flatten()) {
-                    (Some(pinned), _) => {
-                        (Cow::Borrowed(pinned), Cow::Borrowed(facts.inputs.as_slice()))
-                    }
-                    (None, Some(current)) => {
-                        // The angles and availability are the recorded files'
-                        // own: a frame the set gained since is not the pin's.
-                        let (rotator_deg, available) =
-                            recorded_files(&mut snapshot, &target.files).await?;
-                        let recorded = SessionInput {
-                            input: target.input,
-                            captured: target.captured,
-                            files: target.files.clone(),
-                            rotator_deg,
-                            available,
-                            ..current.clone()
+                // The pin is ranked as recorded, never as the set is now. A raw
+                // set's grouping revision can stay while its listing changes
+                // (a quality mark), or move on as it grows; either way only the
+                // recorded files count as pinned. Kind and rig version are the
+                // set's own. Any listing of the pinned set is not a candidate,
+                // so a frame it gained is neither pinned nor better.
+                let pinned = match target.input {
+                    InputRef::RawSet { session_id: set_id, .. } => {
+                        let Some(current) = facts.inputs.iter().find(|input| {
+                            matches!(input.input, InputRef::RawSet { session_id, .. } if session_id == set_id)
+                        }) else {
+                            continue;
                         };
-                        let others = facts
-                            .inputs
-                            .iter()
-                            .filter(|input| input.input != current.input)
-                            .cloned()
-                            .collect::<Vec<_>>();
-                        (Cow::Owned(recorded), Cow::Owned(others))
+                        recorded_raw_set(&mut snapshot, set_id, target, current, &facts.cameras)
+                            .await?
                     }
-                    (None, None) => continue,
+                    InputRef::Master { .. } => {
+                        match facts.inputs.iter().find(|input| input.input == target.input) {
+                            Some(pinned) => pinned.clone(),
+                            None => continue,
+                        }
+                    }
                 };
+                let candidates = facts
+                    .inputs
+                    .iter()
+                    .filter(|input| {
+                        input.input.form() != target.input.form()
+                            || input.input.id() != target.input.id()
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
                 let better = rules.better_than(kind, &light, &pinned, &candidates, &facts.settings);
                 if !better.is_empty() {
                     found.push(platevault_model::BetterMatch {
@@ -1173,19 +1166,53 @@ struct InputSide {
     files: Vec<PinnedFile>,
 }
 
-/// The ROTATANG of each recorded file of a raw-set pin, and whether every
-/// one is readable now.
-async fn recorded_files(
+/// A raw-set pin as its recorded files make it: their angles, availability,
+/// capture evidence and camera, the pin's date and files. Only the kind and
+/// rig version, which are the set's own, come from `current`.
+async fn recorded_raw_set(
     conn: &mut SqliteConnection,
-    files: &[PinnedFile],
-) -> Result<(Vec<Option<f64>>, bool)> {
+    session_id: Uuid,
+    target: &PinTarget,
+    current: &SessionInput,
+    cameras: &[Camera],
+) -> Result<SessionInput> {
+    let files = &target.files;
     let ids: BTreeSet<Uuid> = files.iter().filter_map(|file| file.asset_id).collect();
     let assets = load_assets(conn, &ids).await?;
     let available = !files.is_empty()
         && ids.len() == files.len()
         && assets.iter().all(|asset| asset.availability == Availability::Available);
-    let rotator_deg = assets.iter().map(|asset| asset.effective.mechanical_rotation_deg).collect();
-    Ok((rotator_deg, available))
+    let model = assets.iter().find_map(|asset| asset.effective.camera.clone());
+    let link = load_session_camera_link(conn, session_id).await?;
+    let first = files
+        .iter()
+        .find_map(|file| file.asset_id)
+        .and_then(|id| assets.iter().find(|asset| asset.id == id));
+    let capture = match first {
+        Some(asset) => {
+            let row = load_session_row(conn, session_id).await?;
+            CaptureEvidence::from_metadata(
+                &asset.effective,
+                &super::corrected_fields(conn, asset.id).await?,
+                night_of(&row.session.key).as_deref(),
+                super::confirmed_equipment(conn, session_id).await?,
+            )
+        }
+        // shortcut: a pin with no recorded asset has no file to read; it ranks
+        // as unavailable on the set's evidence. Upgrade if such pins appear.
+        None => current.capture.clone(),
+    };
+    Ok(SessionInput {
+        input: target.input,
+        kind: current.kind,
+        capture,
+        captured: target.captured,
+        camera: match_camera(cameras, link, model.as_deref()),
+        rig_version_id: current.rig_version_id,
+        rotator_deg: assets.iter().map(|asset| asset.effective.mechanical_rotation_deg).collect(),
+        files: files.clone(),
+        available,
+    })
 }
 
 async fn raw_set_side(
