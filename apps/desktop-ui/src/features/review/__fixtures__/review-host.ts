@@ -9,15 +9,21 @@
  */
 import type {
   Asset_Serialize,
+  ConfirmedImport_Serialize,
   ErrorResponse,
   FramePreview_Serialize,
   FrameStars_Serialize,
+  ImportedValue,
+  ImportReview_Serialize,
+  ImportRow_Serialize,
   LibraryErrorCode,
   MeasurementRun,
+  NativePathWire,
   PreviewTile,
   Quality,
   ReviewFrame_Serialize,
   ReviewMark_Deserialize,
+  RowResolution,
   SessionReviewList_Serialize,
   StarRecord,
   ThumbnailEntry_Serialize,
@@ -134,6 +140,63 @@ function refusal(code: LibraryErrorCode, retry: ErrorResponse["retry"], currentR
   return { code, identity: null, scope: null, retry, currentRevision, successors: [], window: null, correction: null, field: null }
 }
 
+/** A refusal the library sends, for a test's `refuse` map. */
+export function refusalOf(code: LibraryErrorCode, retry: ErrorResponse["retry"] = "none"): ErrorResponse {
+  return refusal(code, retry)
+}
+
+const wirePath = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
+
+/** The SubframeSelector CSV the picker answers. */
+export const IMPORT_CSV = "/Volumes/Captures/2026-10-12/M42_Ha_SubframeSelector.csv"
+
+const cells = (fwhm: string, ecc: string) => [
+  { position: 3, raw: fwhm, value: Number(fwhm), reason: null },
+  { position: 4, raw: ecc, value: Number(ecc), reason: null },
+  { position: 5, raw: "0.0123", value: 0.0123, reason: null },
+]
+
+/**
+ * The reviewed proposal `pix_review_import` answers for a host of at least
+ * four frames: row 1 matched by path (frame 1), row 2 by unique file name
+ * (frame 2), row 3 ambiguous between frames 3 and 4, row 4 matches no frame.
+ * FWHM and eccentricity map; PSFSignalWeight has no units or PlateVault
+ * equivalent and Approved is a rejection decision, so neither imports.
+ */
+export function importReview(frames: readonly ReviewFrame_Serialize[]): ImportReview_Serialize {
+  const basis = (f: ReviewFrame_Serialize) => ({ fingerprint: f.asset.fingerprint, sha256: f.asset.fingerprint.contentSha256 })
+  const at = (n: number) => frames[n - 1]!
+  const rows: ImportRow_Serialize[] = [
+    { line: 8, index: 1, file: at(1).display.path.display, match: "matched_path", reason: null, candidates: [], assetId: at(1).asset.id, basis: basis(at(1)), values: cells("2.81", "0.42") },
+    { line: 9, index: 2, file: `D:/capture/${at(2).display.name}`, match: "matched_name", reason: null, candidates: [], assetId: at(2).asset.id, basis: basis(at(2)), values: cells("2.92", "0.44") },
+    { line: 10, index: 3, file: "D:/capture/M42_Ha_300s.fits", match: "ambiguous", reason: null, candidates: [at(3).asset.id, at(4).asset.id], assetId: null, basis: null, values: cells("3.05", "0.47") },
+    { line: 11, index: 4, file: "D:/capture/M42_Ha_300s_9999.fits", match: "unmatched", reason: null, candidates: [], assetId: null, basis: null, values: cells("3.40", "0.51") },
+  ]
+  return {
+    reviewId: "import-1",
+    revision: 1,
+    state: "reviewed",
+    format: "subframe_selector_csv",
+    source: { path: wirePath(IMPORT_CSV), sizeBytes: 2048, sha256: "c".repeat(64) },
+    moduleVersion: "1.9.3",
+    psfType: "Moffat4",
+    preamble: [{ key: "Subframe scale", value: "1.46" }],
+    layout: "columns30",
+    scope: frames.map((f) => f.asset.id),
+    columns: [
+      { header: "Index", position: 1, class: "identity", units: null, unitsBasis: [], reason: null, warnings: [] },
+      { header: "File", position: 2, class: "identity", units: null, unitsBasis: [], reason: null, warnings: [] },
+      { header: "FWHM", position: 3, class: "mapped", units: "px", unitsBasis: [{ key: "Scale unit", value: "Pixel" }], reason: null, warnings: [] },
+      { header: "Eccentricity", position: 4, class: "mapped", units: "dimensionless", unitsBasis: [], reason: null, warnings: [] },
+      { header: "PSFSignalWeight", position: 5, class: "unavailable", units: null, unitsBasis: [], reason: "no_declared_units", warnings: [] },
+      { header: "Approved", position: 6, class: "excluded", units: null, unitsBasis: [], reason: "decision_not_imported", warnings: [] },
+    ],
+    rows,
+    reviewedAt: "2026-10-13T09:00:00Z",
+    confirmedAt: null,
+  }
+}
+
 const STARS: StarRecord[] = [
   [40, 40],
   [60, 70],
@@ -178,6 +241,12 @@ export interface ReviewHost {
   run: MeasurementRun | null
   /** Measures every queued frame (FWHM 3.0 px) and completes the run. */
   finishRun: () => void
+  /** What `library_pick_file` answers: the chosen file, or null when the user cancels the picker. */
+  picked: NativePathWire | null
+  /** The proposal `pix_review_import` stores and answers, built from the scope it is asked about unless a test sets it. */
+  importReview: ImportReview_Serialize | null
+  /** While set, `pix_review_import` answers once it settles, as a slow read of the export would. */
+  importHold: Promise<void> | null
   /** Answers one IPC call; the test hands it to `mockIPC`. */
   handle: (command: string, payload?: unknown) => unknown
 }
@@ -207,6 +276,9 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
       host.run = { ...run, revision: run.revision + 1, state: "completed", counters: { ...run.counters, measured: run.counters.remaining, remaining: 0 }, finishedAt: "2026-10-13T08:20:00Z" }
     },
     handle: (command, payload) => answer(command, payload),
+    picked: wirePath(IMPORT_CSV),
+    importReview: null,
+    importHold: null,
   }
   let queued: string[] = []
   function answer(command: string, payload: unknown): unknown {
@@ -310,6 +382,65 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         const { assetId } = args as { assetId: string }
         const stars: FrameStars_Serialize = { assetId, state: host.frames.find((f) => f.asset.id === assetId)!.state, measurementId: `measurement-${assetId}`, stars: STARS }
         return stars
+      }
+      case "library_pick_file":
+        return structuredClone(host.picked)
+      case "pix_review_import": {
+        const { scope } = args as { scope: string[] }
+        return Promise.resolve(host.importHold).then(() => {
+          host.importReview ??= importReview(host.frames.filter((f) => scope.includes(f.asset.id)))
+          return structuredClone(host.importReview)
+        })
+      }
+      case "pix_import_review":
+        return host.importReview ? structuredClone(host.importReview) : Promise.reject(refusal("not_found", "none"))
+      case "pix_confirm_import": {
+        const { reviewId, resolutions } = args as { reviewId: string; resolutions: RowResolution[] }
+        const reviewed = host.importReview
+        if (!reviewed || reviewed.reviewId !== reviewId) return Promise.reject(refusal("not_found", "none"))
+        if (reviewed.state === "confirmed") return Promise.reject(refusal("conflict", "review", reviewed.revision))
+        const rows = reviewed.rows.map((row): ImportRow_Serialize => {
+          const chosen = resolutions.find((r) => r.index === row.index)
+          if (!chosen) return row
+          if (row.match !== "ambiguous" || !row.candidates.includes(chosen.assetId)) throw refusal("invalid_input", "none")
+          const f = host.frames.find((x) => x.asset.id === chosen.assetId)!
+          return { ...row, match: "resolved", assetId: chosen.assetId, basis: { fingerprint: f.asset.fingerprint, sha256: f.asset.fingerprint.contentSha256 } }
+        })
+        const mapped = reviewed.columns.filter((c) => c.class === "mapped")
+        const values = rows.flatMap((row) =>
+          row.assetId === null
+            ? []
+            : mapped.map((column): ImportedValue => {
+                const cell = row.values.find((c) => c.position === column.position)!
+                return {
+                  importId: reviewId,
+                  assetId: row.assetId!,
+                  column: column.header,
+                  position: column.position,
+                  label: `${column.header} (imported)`,
+                  value: cell.value,
+                  raw: cell.raw,
+                  reason: cell.reason,
+                  units: column.units,
+                  unitsBasis: column.unitsBasis,
+                  warnings: column.warnings,
+                  source: { kind: "imported", format: reviewed.format, moduleVersion: reviewed.moduleVersion, psfType: reviewed.psfType },
+                  match: row.match,
+                  verification: "unverified",
+                  drift: "matches",
+                  importedAt: "2026-10-13T09:01:00Z",
+                }
+              }),
+        )
+        host.importReview = { ...reviewed, rows, state: "confirmed", revision: reviewed.revision + 1, confirmedAt: "2026-10-13T09:01:00Z" }
+        host.frames = host.frames.map((f) => ({ ...f, state: { ...f.state, imported: values.filter((v) => v.assetId === f.asset.id) } }))
+        const confirmed: ConfirmedImport_Serialize = {
+          review: structuredClone(host.importReview),
+          attached: rows.filter((r) => r.assetId !== null),
+          unattached: rows.filter((r) => r.assetId === null),
+          values,
+        }
+        return confirmed
       }
       default:
         return Promise.reject(`unknown command ${command}`)

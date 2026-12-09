@@ -17,7 +17,7 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
-import { type ActionResult, type Asset_Serialize, data, type ExpectedAsset_Deserialize, library, type MeasurementRun, type Quality, type ReviewFrame_Serialize, type SessionReviewList_Serialize } from "@/api/ipc"
+import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, library, type MeasurementRun, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 import { labelAfterMark } from "./model"
@@ -187,6 +187,13 @@ export function useReviewWrites(sessionId: string) {
         await queue
         const result = await library.pixFinishReview(sessionId, groupingRevision)
         if (result.ok) await refresh()
+        return result
+      },
+      /** Confirms a reviewed import once; the list re-reads so imported values show beside the built-in ones. */
+      async confirmImport(reviewId: string, resolutions: RowResolution[]): Promise<ActionResult<ConfirmedImport_Serialize>> {
+        await queue
+        const result = await library.pixConfirmImport(reviewId, resolutions)
+        if (result.ok) await client.invalidateQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) })
         return result
       },
     }

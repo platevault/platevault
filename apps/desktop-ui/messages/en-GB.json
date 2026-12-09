@@ -4367,6 +4367,10 @@
   "review_histogram_bin_last": "≥ {from} ADU · {count} px · {percent} %",
   "review_histogram_extremes": "Min {min} · Max {max}",
   "review_import_measurements_ellipsis": "Import measurements…",
+  "review_import_reading": "Reading the export",
+  "review_import_imported_unverified": "Imported, unverified",
+  "review_import_reason_units": "no units",
+  "review_import_reason_unknown": "no PlateVault equivalent",
   "review_imported_measurements_ellipsis": [
     {
       "declarations": [
