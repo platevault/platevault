@@ -393,6 +393,55 @@ describe("Import", () => {
       vi.useRealTimers()
     }
   })
+
+  describe("step labels show progress only (pj9t5)", () => {
+    const strip = async () => within(await screen.findByRole("dialog", { name: m.import_flow_title() })).getByRole("navigation", { name: m.stepflow_steps() })
+    const item = (nav: HTMLElement, label: string) => within(nav).getByText(label).closest<HTMLElement>("[data-step]")!
+    const dialogs = () => screen.getAllByRole("dialog")
+
+    it("on a new import, clicking a later step's label opens nothing and keeps Source on screen", async () => {
+      mockIPC((command) => {
+        if (command === "import_devices_list") return [CARD]
+        if (command === "import_sources_list") return []
+        return null
+      })
+      const { user } = renderAt("/import")
+      expect(await screen.findByText("Card-1")).toBeInTheDocument()
+      const nav = await strip()
+      expect(item(nav, m.import_step_source())).toHaveAttribute("aria-current", "step")
+      for (const label of [m.import_step_source(), m.import_preview(), m.import_flow_title()]) {
+        await user.click(item(nav, label))
+        expect(dialogs()).toHaveLength(1)
+        expect(screen.getByText("Card-1")).toBeInTheDocument()
+      }
+      // A step not reached yet is text, not a control: no fake button for a step with nothing to show.
+      for (const label of [m.import_preview(), m.import_flow_title()]) expect(item(nav, label).tagName).not.toBe("BUTTON")
+    })
+
+    it("on a previewed import, a done step's label shows it inside the same dialog, and a later one opens nothing", async () => {
+      mockIPC((command) => {
+        if (command === "import_devices_list") return [CARD]
+        if (command === "import_sources_list") return []
+        if (command === "import_status") return importOp()
+        return null
+      })
+      const { user } = renderAt("/import?import=imp-1")
+      expect(await screen.findByRole("button", { name: m.import_move() })).toBeInTheDocument()
+      const nav = await strip()
+      expect(item(nav, m.import_preview())).toHaveAttribute("aria-current", "step")
+      await user.click(item(nav, m.import_flow_title()))
+      expect(dialogs()).toHaveLength(1)
+      expect(screen.getByRole("button", { name: m.import_move() })).toBeInTheDocument()
+      expect(item(nav, m.import_flow_title()).tagName).not.toBe("BUTTON")
+      // Source is done: its label is a button that shows it read-only, in the same dialog.
+      const source = item(nav, m.import_step_source())
+      expect(source.tagName).toBe("BUTTON")
+      await user.click(source)
+      expect(dialogs()).toHaveLength(1)
+      expect(await screen.findByText("Card-1")).toBeInTheDocument()
+      expect(source).toHaveAttribute("aria-current", "true")
+    })
+  })
 })
 
 describe("Session intake", () => {

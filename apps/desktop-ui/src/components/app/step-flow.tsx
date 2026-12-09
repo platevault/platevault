@@ -8,7 +8,8 @@
  *   truncated. `aria-current="step"` marks the flow's current step. When the
  *   step on screen is a different one, its item carries `aria-current="page"`.
  *   Each step is a link (`flow.linkFor`) or, for local steps, a button
- *   (`onSelect`), so every step is a Tab stop.
+ *   (`onSelect`), so every step is a Tab stop. With `selectable`, a local step
+ *   it refuses is plain text: no button for a step with nothing to show.
  * - `StepFooter`: one fixed-height row at the bottom of the step pane. The
  *   viewed step's summary sits on the left. On the right go a ghost Skip and
  *   Proceed for the current step, Reopen step for an earlier one, or the
@@ -194,6 +195,8 @@ export interface StepStripProps {
    * steps are plain text.
    */
   onSelect?: (stepId: string) => void
+  /** With `onSelect`: whether a step can be shown. A refused step is plain text. Default: every step. */
+  selectable?: (stepId: string) => boolean
   /** The name of the step list ("Run steps"). Default "Steps". */
   label?: string
 }
@@ -205,7 +208,7 @@ export interface StepStripProps {
 const ITEM =
   "flex h-7 items-center gap-1.5 rounded-md px-2 text-sm font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
 
-export function StepStrip({ flow, viewing = flow.current, onSelect, label }: StepStripProps) {
+export function StepStrip({ flow, viewing = flow.current, onSelect, selectable, label }: StepStripProps) {
   const m = useMessages()
   const lockedId = useId()
   const current = stepOf(flow, flow.current)
@@ -217,13 +220,14 @@ export function StepStrip({ flow, viewing = flow.current, onSelect, label }: Ste
         {flow.steps.map((step) => {
           const isCurrent = step.id === flow.current
           const isViewed = step.id === viewing
+          const select = onSelect && (selectable?.(step.id) ?? true) ? onSelect : undefined
           const glyph = GLYPH[step.state]
           const Icon = glyph.icon
           const item = {
             "aria-describedby": stepAccess(flow, step.id) === "locked" ? lockedId : undefined,
             "data-step": step.id,
             "data-state": step.state,
-            className: cn(ITEM, isViewed ? "bg-accent text-accent-foreground" : "text-muted-foreground", (onSelect || linkFor) && !isViewed && "hover:text-foreground"),
+            className: cn(ITEM, isViewed ? "bg-accent text-accent-foreground" : "text-muted-foreground", (select || linkFor) && !isViewed && "hover:text-foreground"),
           }
           // The name is the label, then the state, as text: it reads the same on a link, a button and plain text.
           const content: ReactNode = (
@@ -235,11 +239,11 @@ export function StepStrip({ flow, viewing = flow.current, onSelect, label }: Ste
           )
           return (
             <li key={step.id} className="flex">
-              {onSelect ? (
-                <button type="button" {...item} aria-current={isCurrent ? "step" : isViewed ? "true" : undefined} onClick={() => onSelect(step.id)}>
+              {select ? (
+                <button type="button" {...item} aria-current={isCurrent ? "step" : isViewed ? "true" : undefined} onClick={() => select(step.id)}>
                   {content}
                 </button>
-              ) : linkFor ? (
+              ) : linkFor && !onSelect ? (
                 <StepItemLink link={linkFor(step.id)} current={isCurrent ? "step" : isViewed ? "page" : false} {...item}>
                   {content}
                 </StepItemLink>
