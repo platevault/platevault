@@ -311,12 +311,13 @@ async fn going_offline_again_counts_again_with_no_read_in_between() {
     assert!(catalog.issue_dismissals().await.unwrap().is_empty());
 }
 
-/// An unreadable location, or another folder at its root, is a danger on
-/// its row opening Settings > Locations. Both are the same issue, so a
-/// dismissal holds across them; it ends when the location is back and
-/// counts again when it is unreadable again.
+/// An unreadable location and another folder at its root are two issues
+/// (J38, wre19.30): each a danger on its row opening Settings > Locations,
+/// with its own fingerprint, so a dismissal of one does not hide the other.
+/// A dismissal ends when the location is back and counts again when it is
+/// unreadable again.
 #[tokio::test]
-async fn an_unreadable_location_is_a_danger_on_its_row() {
+async fn unreadable_and_identity_conflict_are_separate_issues() {
     let indexed = indexed().await;
     let library = &indexed.library;
     let catalog = library.catalog();
@@ -326,9 +327,15 @@ async fn an_unreadable_location_is_a_danger_on_its_row() {
     };
     mark(Availability::Unreadable).await;
     let view = library.issues().await.unwrap();
-    let denied = find(&view, IssueKind::LocationDenied).clone();
+    let unreadable = find(&view, IssueKind::LocationUnreadable).clone();
     assert_eq!(
-        (denied.owner, denied.page, denied.severity, denied.count, denied.name.as_deref()),
+        (
+            unreadable.owner,
+            unreadable.page,
+            unreadable.severity,
+            unreadable.count,
+            unreadable.name.as_deref()
+        ),
         (
             IssueOwner::Location { id: location.id },
             IssuePage::Locations,
@@ -337,23 +344,36 @@ async fn an_unreadable_location_is_a_danger_on_its_row() {
             Some("Captures")
         )
     );
+    assert!(!kinds(&view.issues).contains(&IssueKind::LocationIdentityConflict));
     assert_eq!(page_count(&view, IssueSeverity::Danger, IssuePage::Locations), 1);
-    dismiss(library, &denied).await;
+    assert_eq!(location_wire_kinds(&view), ["location-unreadable"], "library_issues reply");
+    dismiss(library, &unreadable).await;
 
     mark(Availability::IdentityConflict).await;
     let view = library.issues().await.unwrap();
-    assert_eq!(
-        view.dismissed,
-        std::slice::from_ref(&denied),
-        "another folder at its root: the same issue"
-    );
-    assert_eq!(view.counts.danger, 0);
+    let conflict = find(&view, IssueKind::LocationIdentityConflict).clone();
+    assert_ne!(conflict.fingerprint, unreadable.fingerprint, "own fingerprint per kind");
+    assert_eq!(view.counts.danger, 1, "the dismissed unreadable issue does not hide the conflict");
+    assert_eq!(location_wire_kinds(&view), ["location-identity-conflict"], "library_issues reply");
+    assert!(view.dismissed.is_empty(), "unreadable ended when the state changed: {view:#?}");
 
     assert_eq!(scan_to_end(library, location.id).await.state, ScanState::Completed);
     mark(Availability::Unreadable).await;
     let view = library.issues().await.unwrap();
-    assert!(view.issues.contains(&denied), "{view:#?}");
+    assert!(view.issues.iter().any(|i| i.kind == IssueKind::LocationUnreadable), "{view:#?}");
     assert_eq!(view.counts.danger, 1, "it counts again");
+}
+
+/// The `kind` of each counted location issue as the `library_issues` reply serializes it.
+fn location_wire_kinds(view: &IssueView) -> Vec<String> {
+    let reply = serde_json::to_value(view).unwrap();
+    reply["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["kind"].as_str().unwrap().to_owned())
+        .filter(|kind| kind.starts_with("location-"))
+        .collect()
 }
 
 /// D-W158 with bytes: the duplicates issue counts the copies beyond one per

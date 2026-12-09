@@ -70,7 +70,7 @@ function emptyTitle(m: Messages, filter: FilterParam): string {
   }
 }
 
-type Search = { filter?: string; issues?: string; q?: string }
+type Search = { filter?: string; issues?: string; q?: string; group?: string }
 
 export function SessionsPage() {
   const m = useMessages()
@@ -84,6 +84,8 @@ export function SessionsPage() {
   const [archiving, setArchiving] = useState<string[] | null>(null)
   const [report, setReport] = useState<ArchiveProgress | null>(null)
   const reportNotice = useArchiveReport(report, () => setReport(null))
+  // `?group=night` shows the same rows under one header per observing night; sessions and counts do not change (J19 S8).
+  const byNight = search.group === "night"
   const sessions = useQuery(sessionsQuery(filter === "all" ? null : FILTERS[filter]))
   const counts = useQuery(filterCountsQuery())
   const issues = useQuery({ ...issuesQuery(), enabled: withIssues })
@@ -130,44 +132,60 @@ export function SessionsPage() {
   const listed = sessions.data?.length ?? 0
   return (
     <>
-      <ListPage
-        title={m.nav_sessions()}
-        notice={reportNotice}
-        summary={sessions.data ? (listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed })) : undefined}
-        table={{
-          label: m.sessions_table_label({ filter: filterLabel(m, filter) }),
-          rows,
-          columns,
-          columnsId: "sessions",
-          getRowId: (s) => s.session.id,
-          rowLabel: (s) => sessionLabel(m, s.session),
-          rowActions: (s) => [
-            { id: "open", label: m.project_open_session(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }) },
-            { id: "review", label: m.session_review_frames(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id }, search: { step: "review" } }) },
-            { id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving([s.session.id]) },
-          ],
-          selection: { selected, onChange: setSelected, rowLabel: (s) => sessionLabel(m, s.session) },
-          batchActions: (ids) => [{ id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving(ids) }],
-          onRowClick: (s) => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }),
-          loading: sessions.isPending,
-          error: sessions.error ? { message: readError(m, sessions.error), onRetry: () => void sessions.refetch() } : undefined,
-          toolbar: {
-            search: { label: m.sessions_search(), placeholder: m.sessions_search_placeholder(), value: query, onChange: (q) => setParams({ q }) },
-            facets: {
-              items: facets,
-              onChange: (patch) => {
-                const next: Partial<Search> = {}
-                if ("filter" in patch) next.filter = typeof patch.filter === "string" ? patch.filter : ""
-                if ("issues" in patch) next.issues = typeof patch.issues === "string" ? patch.issues : ""
-                setParams(next)
-              },
+    <ListPage
+      title={m.nav_sessions()}
+      notice={reportNotice}
+      summary={sessions.data ? (listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed })) : undefined}
+      table={{
+        label: m.sessions_table_label({ filter: filterLabel(m, filter) }),
+        rows,
+        columns,
+        columnsId: "sessions",
+        getRowId: (s) => s.session.id,
+        rowLabel: (s) => sessionLabel(m, s.session),
+        rowActions: (s) => [
+          { id: "open", label: m.project_open_session(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }) },
+          { id: "review", label: m.session_review_frames(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id }, search: { step: "review" } }) },
+          { id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving([s.session.id]) },
+        ],
+        selection: { selected, onChange: setSelected, rowLabel: (s) => sessionLabel(m, s.session) },
+        batchActions: (ids) => [{ id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving(ids) }],
+        onRowClick: (s) => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }),
+        groups: byNight
+          ? {
+              key: (s) => night(s) ?? "",
+              label: (key, group) => m.sessions_group_night_count({ night: key ? formatNight(key, true) : "–", count: group.length }),
+              compare: (a, b) => b.localeCompare(a),
+            }
+          : undefined,
+        loading: sessions.isPending,
+        error: sessions.error ? { message: readError(m, sessions.error), onRetry: () => void sessions.refetch() } : undefined,
+        toolbar: {
+          search: { label: m.sessions_search(), placeholder: m.sessions_search_placeholder(), value: query, onChange: (q) => setParams({ q }) },
+          facets: {
+            items: facets,
+            onChange: (patch) => {
+              const next: Partial<Search> = {}
+              if ("filter" in patch) next.filter = typeof patch.filter === "string" ? patch.filter : ""
+              if ("issues" in patch) next.issues = typeof patch.issues === "string" ? patch.issues : ""
+              setParams(next)
             },
-            matchCount: rows.length,
           },
-          empty: <EmptyState icon={Layers} title={emptyText} action={emptyAction} />,
-        }}
-      />
-      {archiving ? <ArchiveSessionsDialog sessionIds={archiving} open onOpenChange={(open) => !open && setArchiving(null)} onReport={setReport} /> : null}
+          matchCount: rows.length,
+          select: {
+            label: m.sessions_group(),
+            value: byNight ? "night" : "none",
+            options: [
+              { value: "none", label: m.sessions_group_none() },
+              { value: "night", label: m.sessions_group_night() },
+            ],
+            onChange: (value) => setParams({ group: value === "night" ? "night" : "" }),
+          },
+        },
+        empty: <EmptyState icon={Layers} title={emptyText} action={emptyAction} />,
+      }}
+    />
+    {archiving ? <ArchiveSessionsDialog sessionIds={archiving} open onOpenChange={(open) => !open && setArchiving(null)} onReport={setReport} /> : null}
     </>
   )
 }

@@ -34,6 +34,7 @@
   "nav_welcome": "Boas-vindas e configuração",
   "nav_design_system": "Referência do design system",
   "settings_group_general": "Geral",
+  "settings_group_keyboard": "Teclado",
   "settings_group_processing": "Processamento",
   "settings_appearance": "Aparência",
   "settings_equipment": "Equipamento",
@@ -200,6 +201,9 @@
     }
   ],
   "issue_location_unreadable": "{name} ilegível",
+  "issue_location_identity_conflict": "Não é possível verificar a pasta em {name}",
+  "verb_grant_access": "Conceder acesso",
+  "verb_repoint": "Reapontar",
   "issue_row_dismiss": "Dispensar problema: {issue}",
   "issue_row_restore": "Restaurar problema: {issue}",
   "issues_filter_with_issues": "Com problemas",
@@ -273,6 +277,7 @@
   "status_online": "Online",
   "status_offline": "Offline",
   "status_unreadable": "Ilegível",
+  "status_unverified": "Não verificada",
   "status_low_space": "Pouco espaço",
   "status_not_found": "Não encontrado",
   "status_retired": "Aposentado",
@@ -954,6 +959,10 @@
   "session_copy_path": "Copiar caminho",
   "session_header_source": "Cabeçalho {keyword}",
   "session_observing_night": "Noite de observação",
+  "sessions_group": "Agrupar",
+  "sessions_group_none": "Sem agrupamento",
+  "sessions_group_night": "Por noite",
+  "sessions_group_night_count": [{"declarations": ["input count", "input night", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{night} · {count} sessão", "countPlural=*": "{night} · {count} sessões"}}],
   "session_started": "Início",
   "session_ended": "Fim",
   "session_frame_type": "Tipo de frame",
@@ -1380,6 +1389,7 @@
   "project_open_target": "Abrir Alvo",
   "project_remove": "Remover",
   "project_subjects": "Objetos",
+  "project_subjects_rigs_title": "Objetos e setups",
   "project_subjects_count": [
     {
       "declarations": [
@@ -2682,13 +2692,16 @@
     }
   ],
   "setup_set_up_locations": "Configurar locais",
+  "setup_welcome_set_up_locations": "Configurar locais",
   "setup_later": "Configurar depois",
+  "setup_set_up_later": "Configurar mais tarde",
   "setup_locations_title": "Escolher locais",
   "setup_required": "Obrigatório",
   "setup_add_another": "Adicionar outro local",
   "setup_captures_needed": "Adicione uma pasta de light frames",
   "setup_deferred": "Não definido · depois",
   "setup_continue_reason": "Adicione um local de capturas",
+  "setup_continue_reason_captures": "Adicione um local de capturas para continuar. Capturas é a única função obrigatória.",
   "setup_continue_short": "Continuar",
   "setup_footer_running": "Indexando",
   "setup_footer_interrupted": "Interrompida",
@@ -2915,6 +2928,22 @@
     }
   ],
   "measure_all_have_value": "Todo frame legível tem um valor integrado.",
+  "measure_started_count": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Medindo {count} frame.",
+        "countPlural=*": "Medindo {count} frames."
+      }
+    }
+  ],
+  "measure_failed_not_retried": "Frames que não puderam ser lidos só são medidos de novo depois que o arquivo muda.",
   "measure_canceled_summary": [
     {
       "declarations": [
@@ -3063,6 +3092,14 @@
   ],
   "review_histogram_note": "Nota do histograma",
   "review_note_data": "Dados",
+  "review_note_method": "Método",
+  "review_note_method_value": "{method} v{version}",
+  "review_note_measured": "Medido",
+  "review_note_source": "Origem",
+  "review_note_source_built_in": "Medição integrada",
+  "review_note_source_imported": "Importado de CSV do SubframeSelector",
+  "review_note_basis": "Base",
+  "measure_basis_channel": "linear, plano {index} de {count}",
   "review_histogram_range": "ADU linear 0-{max}",
   "review_note_samples": "Amostras",
   "review_note_samples_value": "{count}, região exibida",
@@ -8278,6 +8315,8 @@
   "settings_retire_files": "Arquivos no disco",
   "settings_symlinks_in": "Symlinks em {name}",
   "settings_symlinks_note": "Views com symlinks precisam do Modo de desenvolvedor no Windows. Cópias sempre funcionam, então a configuração inicial nunca espera por ele.",
+  "settings_developer_mode_check": "Verificar agora",
+  "settings_developer_mode_check_note": "A verificação grava e remove um arquivo de teste em {name}.",
   "settings_template_required": "Digite um modelo",
   "settings_unit_arcmin": "′",
   "settings_unit_percent": "%",
@@ -8307,5 +8346,7 @@
   "wrapup_choose_sessions": "Escolha as sessões a arquivar",
   "wrapup_link_updates": "Referências da View a reapontar",
   "wrapup_link_current": "Alvo atual",
-  "wrapup_link_proposed": "Alvo proposto"
+  "wrapup_link_proposed": "Alvo proposto",
+  "goal_fwhm_shared": "Um limite para todas as metas: cada alvo guarda um único critério de qualidade.",
+  "newproject_templates_failed": "Não foi possível ler os modelos de meta: {reason}"
 }

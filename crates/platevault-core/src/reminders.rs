@@ -109,7 +109,14 @@ pub fn schedule_query(
     let first_night = night_of(now, site)?.previous_day().ok_or_else(|| {
         LibraryError::InvalidInput(format!("no night before {now} at site {}", site.id))
     })?;
-    Ok(WindowQuery { target_id, site_id: site.id, first_night, nights: SCHEDULED_NIGHTS, criteria })
+    Ok(WindowQuery {
+        target_id,
+        site_id: site.id,
+        first_night,
+        nights: SCHEDULED_NIGHTS,
+        criteria,
+        moon_curves: None,
+    })
 }
 
 /// The notification for one window: the Target at the site, the local start

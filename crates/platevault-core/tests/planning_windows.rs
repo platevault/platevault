@@ -101,6 +101,7 @@ fn query(
         first_night: first,
         nights,
         criteria,
+        moon_curves: None,
     }
 }
 

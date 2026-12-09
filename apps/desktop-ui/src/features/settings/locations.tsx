@@ -12,7 +12,8 @@
  *   a display name. Registering records access only; it indexes nothing.
  * - Rename…, Rescan (Index now before the first scan; Retry for a location
  *   that is not available, whose recorded access failure the row unfolds),
- *   Choose folder again… for a location that is not available, and Retire
+ *   Choose folder again… for a location that is offline or missing, Grant
+ *   access… (the same re-pick) for one that is unreadable, and Retire
  *   location… after the library's review, which a pinned calibration file
  *   blocks. A dialog keeps only the location's id and reads the row from the
  *   current read on every render, so a Save after `conflict` names the
@@ -22,6 +23,9 @@
  *   (`library_review_remap`: the frames whose bytes match, and what blocks
  *   the move), then Remap at that review's revision (`library_apply_remap`).
  *   No file changes; a refusal of either shows and the row keeps its path.
+ *   A location whose folder is not the registered one, or can't be
+ *   verified, offers it as Re-point… and not Choose folder again…, which
+ *   the library refuses for a folder that doesn't match.
  *
  * Each location's volume used and free space and Low space badge come from
  * the same read (`library_list_locations`), under the share the Locations
@@ -117,7 +121,18 @@ function volumeText(m: Messages, kind: VolumeKind): string {
 }
 
 export function AvailabilityBadge({ availability }: { availability: Availability }) {
-  const value = availability === "available" ? "online" : availability === "missing" ? "absent" : availability === "offline" ? "offline" : availability === "retired" ? "retired" : "unreadable"
+  const value =
+    availability === "available"
+      ? "online"
+      : availability === "missing"
+        ? "absent"
+        : availability === "offline"
+          ? "offline"
+          : availability === "retired"
+            ? "retired"
+            : availability === "identity_conflict"
+              ? "unverified"
+              : "unreadable"
   return <StatusBadge kind="availability" value={value} />
 }
 
@@ -189,10 +204,12 @@ export function useLocationActions(rows: LocationRow[] | null): { rowActions: (r
       },
       { id: "rename", label: m.equipment_rename(), opensDialog: true, run: () => setDialog({ kind: "rename", locationId: location.id }) },
     ]
-    if (location.availability !== "available") {
+    if (location.availability !== "available" && location.availability !== "identity_conflict") {
+      // Unreadable: Grant access re-picks the folder, so the OS grants access to it again; the library restores it only when its volume and folder still match.
+      const label = location.availability === "unreadable" ? m.verb_grant_access() : m.location_choose_folder_again()
       items.push({
         id: "choose-again",
-        label: m.location_choose_folder_again(),
+        label,
         icon: FolderSearch,
         opensDialog: true,
         run: async () => {
@@ -204,9 +221,10 @@ export function useLocationActions(rows: LocationRow[] | null): { rowActions: (r
         },
       })
     }
+    // Another folder, or one whose identity can't be verified, is at the path: only a reviewed remap moves the location (LIB-FR-07), so Re-point is that remap.
     items.push({
       id: "remap",
-      label: m.location_remap(),
+      label: location.availability === "identity_conflict" ? m.verb_repoint() : m.location_remap(),
       opensDialog: true,
       run: async () => {
         const picked = await library.libraryPickFolder()

@@ -10,8 +10,9 @@ import type { Availability, MetricId, MetricValue, ReviewFrame_Serialize, Thumbn
 import type { Column } from "@/components/app/contracts"
 import { failureMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
+import { NoteMarker } from "@/components/app/tips"
 import { useMessages } from "@/app/preferences"
-import { formatCount, formatDecimal, formatExposure, formatTime } from "@/lib/format"
+import { formatCount, formatDateTime, formatDecimal, formatExposure, formatTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 
 type Frame = ReviewFrame_Serialize
@@ -121,8 +122,79 @@ function metricColumn(m: Messages, metric: MetricId): Column<Frame> {
     sortValue: (f) => metricOf(f, metric)?.value ?? null,
     cell: (f) => {
       const value = metricOf(f, metric)
-      return value ? formatMetric(m, value.value!, value.units) : "–"
+      // A frame with no built-in record reads its state (Not measured, Measuring, Failed); a measured frame without this metric reads "–".
+      if (!value) return f.state.state === "cached" ? "–" : measurementWord(m, f)
+      return (
+        <>
+          {formatMetric(m, value.value!, value.units)}
+          <ValueNote frame={f} value={value} label={metricLabel(m, metric)} />
+        </>
+      )
     },
+  }
+}
+
+/** The ① beside a measured value: its source, method, basis and time (PIX-FR-02, J22 S2). */
+function ValueNote({ frame, value, label }: { frame: Frame; value: MetricValue; label: string }) {
+  const m = useMessages()
+  const source = value.source
+  const plane = frame.state.basis?.plane ?? null
+  const basis =
+    plane === null
+      ? null
+      : plane.kind === "mono"
+        ? m.measure_basis_mono()
+        : plane.kind === "cfa_mosaic"
+          ? m.measure_basis_cfa({ pattern: plane.pattern ?? "–" })
+          : m.measure_basis_channel({ index: formatCount(plane.index + 1), count: formatCount(plane.count) })
+  const rows = [
+    { label: m.review_note_source(), value: source.kind === "built_in" ? m.review_note_source_built_in() : m.review_note_source_imported() },
+    ...(source.kind === "built_in" ? [{ label: m.review_note_method(), value: m.review_note_method_value({ method: source.method, version: source.version }) }] : []),
+    ...(basis !== null ? [{ label: m.review_note_basis(), value: basis }] : []),
+    ...(frame.state.measuredAt ? [{ label: m.review_note_measured(), value: formatDateTime(frame.state.measuredAt) }] : []),
+  ]
+  return <NoteMarker label={label} rows={rows} />
+}
+
+/** The frame's built-in measurement state in words (PIX-FR-01). */
+export function measurementWord(m: Messages, frame: Frame): string {
+  switch (frame.state.state) {
+    case "cached":
+      return frame.state.verification === "last_observed" ? m.status_verifying() : m.status_measured()
+    case "pending":
+      return m.measure_measuring()
+    case "failed":
+      return m.status_failed()
+    case "unavailable":
+      return availabilityWord(m, frame.state.availability)
+    case "not_measured":
+      return m.status_not_measured()
+  }
+}
+
+/** The ① beside a measured frame: the method and the time of its built-in record (PIX-FR-02). */
+function MeasurementNote({ frame }: { frame: Frame }) {
+  const m = useMessages()
+  const source = frame.state.values.find((v) => v.source.kind === "built_in")?.source
+  const rows = [
+    ...(source?.kind === "built_in" ? [{ label: m.review_note_method(), value: m.review_note_method_value({ method: source.method, version: source.version }) }] : []),
+    ...(frame.state.measuredAt ? [{ label: m.review_note_measured(), value: formatDateTime(frame.state.measuredAt) }] : []),
+  ]
+  return rows.length > 0 ? <NoteMarker label={m.review_col_measurement()} rows={rows} /> : null
+}
+
+function measurementColumn(m: Messages): Column<Frame> {
+  return {
+    id: "measurement",
+    header: m.review_col_measurement(),
+    sortValue: (f) => measurementWord(m, f),
+    cell: (f) => (
+      <>
+        {measurementWord(m, f)}
+        {f.state.state === "cached" ? <MeasurementNote frame={f} /> : null}
+      </>
+    ),
+    hideable: true,
   }
 }
 
@@ -141,6 +213,7 @@ export function frameColumns(m: Messages): Column<Frame>[] {
       hideable: true,
     },
     { id: "quality", header: m.review_col_quality(), sortValue: (f) => qualityWord(m, f, true), cell: (f) => <QualityLabel frame={f} short /> },
+    measurementColumn(m),
     ...FRAME_METRICS.map((metric) => metricColumn(m, metric)),
   ]
 }

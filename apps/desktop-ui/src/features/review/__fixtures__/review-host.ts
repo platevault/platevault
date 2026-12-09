@@ -4,7 +4,8 @@
  * declares, with the host's rules the workspace depends on. A mark names the
  * asset's decision revision and is refused with `conflict` when it is stale;
  * Finish review is refused while a frame is Unreviewed or at a stale grouping
- * revision. Test only.
+ * revision. Measure frames starts a run that reads Running until the test
+ * finishes it (`finishRun`) or the workspace cancels it. Test only.
  */
 import type {
   Asset_Serialize,
@@ -12,6 +13,7 @@ import type {
   FramePreview_Serialize,
   FrameStars_Serialize,
   LibraryErrorCode,
+  MeasurementRun,
   PreviewTile,
   Quality,
   ReviewFrame_Serialize,
@@ -103,7 +105,7 @@ function frame(a: Asset_Serialize, fwhm: number | null): ReviewFrame_Serialize {
       measurementId: fwhm === null ? null : `measurement-${a.id}`,
       measuredAt: fwhm === null ? null : "2026-10-13T08:10:00Z",
       verification: fwhm === null ? null : "current",
-      basis: null,
+      basis: fwhm === null ? null : { fingerprint: a.fingerprint, plane: { kind: "mono" }, saturation: null },
       values:
         fwhm === null
           ? []
@@ -166,10 +168,16 @@ export interface ReviewHost {
   calls: { command: string; args: Record<string, unknown> }[]
   /** While set, marks wait for it before they answer. */
   hold: Promise<void> | null
+  /** While set, `pix_start_measurement` answers once it settles, as a slow catalog write would. */
+  startHold: Promise<void> | null
   /** Each mark answers this many ms later, after a timer, as a catalog write over IPC does. */
   markDelayMs: number
   /** Commands that answer with a refusal instead. */
   refuse: Partial<Record<string, ErrorResponse>>
+  /** The measurement run `pix_start_measurement` began, as its status reads. */
+  run: MeasurementRun | null
+  /** Measures every queued frame (FWHM 3.0 px) and completes the run. */
+  finishRun: () => void
   /** Answers one IPC call; the test hands it to `mockIPC`. */
   handle: (command: string, payload?: unknown) => unknown
 }
@@ -189,10 +197,18 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
     groupingRevision: 4,
     calls: [],
     hold: null,
+    startHold: null,
     markDelayMs: 0,
     refuse: {},
+    run: null,
+    finishRun: () => {
+      const run = host.run!
+      host.frames = host.frames.map((f) => (queued.includes(f.asset.id) ? { ...f, state: frame(f.asset, 3.0).state } : f))
+      host.run = { ...run, revision: run.revision + 1, state: "completed", counters: { ...run.counters, measured: run.counters.remaining, remaining: 0 }, finishedAt: "2026-10-13T08:20:00Z" }
+    },
     handle: (command, payload) => answer(command, payload),
   }
+  let queued: string[] = []
   function answer(command: string, payload: unknown): unknown {
     const args = (payload ?? {}) as Record<string, unknown>
     host.calls.push({ command, args })
@@ -203,6 +219,8 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         const counts = { all: host.frames.length, picked: 0, rejected: 0, unreviewed: 0 }
         for (const f of host.frames) counts[f.label] += 1
         const list: SessionReviewList_Serialize = { sessionId: SESSION_ID, groupingRevision: host.groupingRevision, filter: "all", counts, frames: structuredClone(host.frames) }
+        // The host reads a frame Pending while the Running run holds it and it has no record yet.
+        if (host.run?.state === "running") for (const f of list.frames) if (queued.includes(f.asset.id) && f.state.state === "not_measured") f.state.state = "pending"
         return list
       }
       case "pix_session_review_mark": {
@@ -224,6 +242,39 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         if (expectedGroupingRevision !== host.groupingRevision) return Promise.reject(refusal("conflict", "review", host.groupingRevision))
         if (host.frames.some((f) => f.label === "unreviewed")) return Promise.reject(refusal("invalid_input", "none"))
         return host.groupingRevision
+      }
+      case "pix_start_measurement": {
+        const { assets } = args as { assets: string[] }
+        // The host skips a frame with a valid record, a failure included (platevault-core start_measurement).
+        const fresh = assets.filter((id) => host.frames.find((f) => f.asset.id === id)?.state.state === "not_measured")
+        const joined = host.run?.state === "running" ? host.run : null
+        queued = joined ? [...queued, ...fresh.filter((id) => !queued.includes(id))] : fresh
+        const added = { requested: fresh.length, alreadyCached: assets.length - fresh.length, measured: 0, failed: 0, unavailable: 0, remaining: fresh.length }
+        // A start while a run is Running joins it (platevault-core join): same operation, its counters extended.
+        const started = joined
+          ? {
+              ...joined,
+              revision: joined.revision + 1,
+              counters: {
+                ...joined.counters,
+                requested: joined.counters.requested + added.requested,
+                alreadyCached: joined.counters.alreadyCached + added.alreadyCached,
+                remaining: joined.counters.remaining + added.remaining,
+              },
+            }
+          : ({ operationId: "run-1", revision: 1, state: "running", method: { name: "psf", version: 1 }, counters: added, issues: [], startedAt: "2026-10-13T08:15:00Z", finishedAt: null } satisfies MeasurementRun)
+        return Promise.resolve(host.startHold).then(() => {
+          host.run = started
+          return structuredClone(started)
+        })
+      }
+      case "pix_list_measurement_runs":
+        return host.run ? [structuredClone(host.run)] : []
+      case "pix_measurement_status":
+        return structuredClone(host.run)
+      case "pix_cancel_measurement": {
+        host.run = { ...host.run!, revision: host.run!.revision + 1, state: "canceled", finishedAt: "2026-10-13T08:16:00Z" }
+        return structuredClone(host.run)
       }
       case "pix_thumbnails": {
         const { assets } = args as { assets: string[] }
