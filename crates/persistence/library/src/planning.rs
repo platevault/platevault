@@ -243,6 +243,44 @@ impl Catalog {
         load_home_criteria(&mut conn).await
     }
 
+    /// Home's criteria for the criteria dialog, which repairs them: as
+    /// [`Self::home_criteria`], but recorded criteria that are not valid
+    /// criteria read as none at the row's own revision, so a save at that
+    /// revision replaces them and a competing save still conflicts.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog or a row whose
+    /// revision is not valid.
+    pub async fn editable_home_criteria(&self) -> Result<HomeCriteria> {
+        let mut conn = self.reader().await?;
+        let row = sqlx::query("SELECT criteria, revision FROM home_criteria WHERE id = 1")
+            .fetch_optional(&mut *conn)
+            .await?;
+        let Some(row) = row else {
+            return Ok(HomeCriteria { criteria: None, revision: 0 });
+        };
+        let revision = revision(row.try_get("revision")?)?;
+        let stored: String = row.try_get("criteria")?;
+        let criteria =
+            from_json::<PlanCriteria>(&stored).ok().filter(|criteria| criteria.validate().is_ok());
+        Ok(HomeCriteria { criteria, revision })
+    }
+
+    /// Whether Home's recorded criteria are present but not valid criteria,
+    /// so Home can offer the criteria dialog instead of failing as a whole.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn home_criteria_corrupt(&self) -> Result<bool> {
+        let mut conn = self.reader().await?;
+        let row = sqlx::query("SELECT criteria FROM home_criteria WHERE id = 1")
+            .fetch_optional(&mut *conn)
+            .await?;
+        let Some(row) = row else { return Ok(false) };
+        let stored: String = row.try_get("criteria")?;
+        Ok(from_json::<PlanCriteria>(&stored).map_or(true, |criteria| criteria.validate().is_err()))
+    }
+
     /// Save Home's criteria over revision `expected` (0 when never saved).
     ///
     /// # Errors
@@ -256,7 +294,9 @@ impl Catalog {
     ) -> Result<HomeCriteria> {
         criteria.validate()?;
         let saved = write_txn!(self, |conn| {
-            let current = load_home_criteria(conn).await?.revision;
+            // The revision alone: a corrupt recorded row must not stop the
+            // save that replaces it (the criteria dialog is its repair).
+            let current = home_criteria_revision(conn).await?;
             if current != expected {
                 return Err(conflict(HOME_CRITERIA_ID, current));
             }
@@ -709,6 +749,15 @@ async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettings> 
         default_site_id: default.as_deref().map(parse_uuid).transpose()?,
         revision: revision(row.try_get("revision")?)?,
     })
+}
+
+/// The recorded revision of Home's criteria without parsing them; 0 when
+/// never saved.
+async fn home_criteria_revision(conn: &mut SqliteConnection) -> Result<Revision> {
+    let row = sqlx::query("SELECT revision FROM home_criteria WHERE id = 1")
+        .fetch_optional(&mut *conn)
+        .await?;
+    row.map_or(Ok(0), |row| revision(row.try_get("revision")?))
 }
 
 async fn load_home_criteria(conn: &mut SqliteConnection) -> Result<HomeCriteria> {

@@ -163,6 +163,15 @@ impl Library {
         self.catalog().home_criteria().await
     }
 
+    /// Home's criteria for the criteria dialog: unreadable recorded criteria
+    /// read as none at the row's own revision, so the dialog can repair them.
+    ///
+    /// # Errors
+    /// See [`Catalog::editable_home_criteria`].
+    pub async fn editable_home_criteria(&self) -> Result<HomeCriteria, LibraryError> {
+        self.catalog().editable_home_criteria().await
+    }
+
     /// Save Home's criteria over revision `expected` (0 when never saved).
     ///
     /// # Errors

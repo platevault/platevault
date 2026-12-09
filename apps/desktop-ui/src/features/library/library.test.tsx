@@ -751,6 +751,31 @@ describe("Home", () => {
     expect(within(veil).getByRole("button", { name: m.project_add_sessions() })).toBeInTheDocument()
   })
 
+  it("repairs criteria the dialog read reports unusable, saving at the stored row's revision", async () => {
+    const saved: { criteria: unknown; expectedRevision: unknown }[] = []
+    eventHost((command, args) => {
+      if (command === "home_dashboard") return dashboard({ ...tonight(), night: null, criteria: null, windows: [], nextGoodNight: null, unavailableReason: "no_criteria" })
+      // A corrupt stored row: no usable criteria, but its own revision.
+      if (command === "planning_home_criteria") return { criteria: null, revision: 3 }
+      if (command === "planning_save_home_criteria") {
+        saved.push({ criteria: args.criteria, expectedRevision: args.expectedRevision })
+        return { criteria: args.criteria, revision: 4 }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/")
+    await user.click(await screen.findByRole("button", { name: m.home_set_criteria() }))
+    const dialog = await screen.findByRole("dialog", { name: m.home_criteria_title() })
+    await user.type(within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_altitude(), unit: m.criteria_unit_degrees() })), "30")
+    for (const [field, option] of [[m.criteria_darkness(), m.criteria_darkness_astronomical()], [m.criteria_moon(), m.criteria_moon_none()]]) {
+      await user.click(within(dialog).getByRole("combobox", { name: field }))
+      await user.click(await screen.findByRole("option", { name: option }))
+    }
+    await user.type(within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_duration(), unit: m.criteria_unit_minutes() })), "30")
+    await user.click(within(dialog).getByRole("button", { name: m.home_save_criteria() }))
+    await waitFor(() => expect(saved).toEqual([{ criteria: CRITERIA, expectedRevision: 3 }]))
+  })
+
   it("saves the criteria at the revision read; a conflict reads them again and the next save names the new revision", async () => {
     let revision = 2
     const saved: { criteria: unknown; expectedRevision: unknown }[] = []

@@ -222,6 +222,9 @@ macro_rules! library_commands {
             // sessions archive (064 LIB-FR-17, 071 STO-FR-13)
             crate::commands::sessions_archive::sessions_archive_review,
             crate::commands::sessions_archive::sessions_archive,
+            // library clean-ups (071 STO-FR-18, D-W156)
+            crate::commands::library_cleanup::library_cleanup_review,
+            crate::commands::library_cleanup::library_cleanup,
             // view previous (066, 071 STO-FR-10; D-W110)
             crate::commands::view_previous::project_previous_items,
             crate::commands::view_previous::project_review_previous_item,
@@ -459,6 +462,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 Err(error) => {
                     tracing::error!(%error, "wrap up recovery stopped; the next start resumes it");
                 }
+            }
+        }
+    });
+    // STO-FR-18: finish a library clean-up a stop interrupted.
+    tauri::async_runtime::spawn({
+        let library = Arc::clone(&library);
+        let trash = trash.get();
+        async move {
+            if let Err(error) = library.recover_library_cleanups(trash).await {
+                tracing::error!(%error, "library clean-up recovery stopped; the next start resumes it");
             }
         }
     });

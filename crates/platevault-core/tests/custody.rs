@@ -620,3 +620,34 @@ fn identity(path: &Path) -> (u64, Option<std::time::SystemTime>) {
     let metadata = fs::symlink_metadata(path).unwrap();
     (metadata.len(), metadata.created().ok())
 }
+
+/// Two drivers share one operation: each checks the item it is about to move
+/// and steps only that item. When the other driver moved the operation on
+/// first, the stale step moves nothing, so an item neither driver checked
+/// (here the second, which a hold could name) stays where it is.
+#[tokio::test]
+async fn a_stale_item_step_moves_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = library(temp.path()).await;
+    let first = write_file(&temp.path().join("run/copy_a.fits"), b"approved bytes A");
+    let second = write_file(&temp.path().join("run/copy_b.fits"), b"approved bytes B");
+    let trash = Arc::new(FakeTrash::new(&temp.path().join("bin")));
+    let id = record(
+        &library,
+        StorageOperationKind::Trash,
+        vec![draft(&library, &first).await, draft(&library, &second).await],
+    )
+    .await;
+    let operation = library.catalog().start_storage_operation(id).await.unwrap();
+    // Both drivers checked item 0 at this revision.
+    let checked = (operation.items[0].seq, operation.items[0].revision);
+    let moved = library.step_storage_item(id, checked.0, checked.1, as_dyn(&trash)).await.unwrap();
+    assert_eq!(moved.items[0].outcome, Some(ItemOutcome::Trashed), "{moved:?}");
+
+    let stale = library.step_storage_item(id, checked.0, checked.1, as_dyn(&trash)).await.unwrap();
+
+    assert_eq!(stale.items[1].phase, ItemPhase::Pending, "{stale:?}");
+    assert_eq!(stale.items[1].outcome, None, "{stale:?}");
+    assert!(second.exists(), "the unchecked item stays on disk");
+    assert_eq!(trash.moved(), vec![first]);
+}

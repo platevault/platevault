@@ -865,6 +865,21 @@ export const commands = {
 	 */
 	sessionsArchive: (selection: ArchiveSelection) => typedError<ArchiveProgress, ErrorResponse>(__TAURI_INVOKE("sessions_archive", { selection })),
 	/**
+	 *  Both library clean-ups as they open. Read-only.
+	 * 
+	 *  # Errors
+	 *  Catalog failures.
+	 */
+	libraryCleanupReview: () => typedError<LibraryCleanupReview, ErrorResponse>(__TAURI_INVOKE("library_cleanup_review")),
+	/**
+	 *  Move the ticked items of the review whose digest the request echoes.
+	 * 
+	 *  # Errors
+	 *  `Conflict` when the review moved since the user saw it; `InvalidInput`
+	 *  for an item the review did not offer; journal and catalog failures.
+	 */
+	libraryCleanup: (request: LibraryCleanupRequest) => typedError<LibraryCleanupReport, ErrorResponse>(__TAURI_INVOKE("library_cleanup", { request })),
+	/**
 	 *  What `View (previous)/` holds that still waits for review or was kept,
 	 *  relative to the Project folder. Read-only; empty for a Project with none.
 	 * 
@@ -1568,12 +1583,13 @@ export const commands = {
 	 */
 	planningSetDefaultSite: (siteId: string | null, expectedRevision: number) => typedError<DefaultSiteSaved, ErrorResponse>(__TAURI_INVOKE("planning_set_default_site", { siteId, expectedRevision })),
 	/**
-	 *  Home's stored criteria at their revision: none at revision 0 until the
-	 *  user sets them, because no criterion has a default.
+	 *  Home's stored criteria at their revision, for the criteria dialogs: none
+	 *  at revision 0 until the user sets them, because no criterion has a
+	 *  default, and none at the row's own revision when the recorded criteria are
+	 *  not valid, so the dialog can save over them.
 	 * 
 	 *  # Errors
-	 *  `PersistenceFailure` when the catalog or the recorded criteria can't be
-	 *  read.
+	 *  `PersistenceFailure` when the catalog can't be read.
 	 */
 	planningHomeCriteria: () => typedError<HomeCriteria, ErrorResponse>(__TAURI_INVOKE("planning_home_criteria")),
 	/**
@@ -5833,6 +5849,56 @@ export type LayoutRecognition = {
 	 *  order, such as `[autorun_folder, plan_folder]`; never empty.
 	 */
 	matched: LayoutMarker[],
+};
+
+/**
+ *  One ticked item: a rejected frame's or an extra copy's
+ *  `TrashCandidate::id` in its row. The row keeps a frame's key apart from a
+ *  copy's id.
+ */
+export type LibraryCleanupPick = {
+	group: TrashGroup,
+	id: string,
+};
+
+export type LibraryCleanupReport = {
+	/**  The files that reached the OS Trash. */
+	moved: NativePathWire[],
+	/**  Every approved item that stayed, with its reason. Nothing of it moved. */
+	refused: TrashRefusal[],
+	/**
+	 *  The copies of Unusable frames that stayed while other copies of the
+	 *  same frame moved, each with the frame's id and its reason: the OS
+	 *  Trash takes one file at a time, so a frame is never moved atomically.
+	 */
+	partial: TrashRefusal[],
+	/**
+	 *  Items whose recorded state cannot prove where the file is: it may be
+	 *  in place or already in the OS Trash.
+	 */
+	uncertain: TrashRefusal[],
+	/**
+	 *  Copies that reached the OS Trash but whose reviewed record the
+	 *  catalog refused to mark Trashed, with its reason; a rescan settles them.
+	 */
+	unrecorded: TrashRefusal[],
+};
+
+/**  The items the user ticked in a review. */
+export type LibraryCleanupRequest = {
+	digest: string,
+	selected: LibraryCleanupPick[],
+};
+
+/**
+ *  The library's two clean-ups outside any Project: Unusable frames and
+ *  extra byte-identical copies, as they open (STO-FR-18, D-W156).
+ */
+export type LibraryCleanupReview = {
+	/**  Names the review; the confirmation echoes it. */
+	digest: string,
+	/**  `RejectedFrames` then `DuplicateCopies`. Nothing is preselected. */
+	groups: TrashGroupOffer[],
 };
 
 /**
