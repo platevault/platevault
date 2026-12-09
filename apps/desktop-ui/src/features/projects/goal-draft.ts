@@ -1,6 +1,6 @@
 /**
  * A Project's goals as the goal editor holds them, and back: one row per
- * channel (time or frames), the no-filter channel of one-shot colour
+ * channel and unit (time or frames), the no-filter channel of one-shot colour
  * included, the goals the editor can't edit kept as they were, and the one
  * quality bar with its FWHM limit (PRJ-FR-03/04). The library applies a
  * subject's quality bar to all its goals, so the draft holds one limit for
@@ -22,7 +22,7 @@ export const NO_GOALS: GoalDraft = { values: [], kept: [], bars: [], maxArcsec: 
 
 const isRowChannel = (value: string | null): value is GoalChannel | null => value === null || (GOAL_CHANNELS as readonly string[]).includes(value)
 
-/** A template's goals as editor rows; a goal on a channel the editor doesn't offer, or a second one on a channel, is kept apart. */
+/** A template's goals as editor rows; a goal on a channel the editor doesn't offer, or a second one of the same kind on a channel, is kept apart. */
 export const draftOf = (template: GoalTemplate): GoalDraft => draftOfSpecs(template.goals)
 
 /** Goals as editor rows, as `draftOf` reads a template's. */
@@ -33,7 +33,9 @@ export function draftOfSpecs(goals: readonly GoalSpec[]): GoalDraft {
   for (const goal of goals) {
     if (goal.kind === "quality_bar") continue
     const channel = goal.channel
-    if (!isRowChannel(channel) || values.some((v) => v.channel === channel)) {
+    // Ha hours and Ha frames are two goals, so each gets a row; only a repeat of the same kind on a channel is kept apart.
+    const frames = goal.kind === "frame_count"
+    if (!isRowChannel(channel) || values.some((v) => v.channel === channel && (v.frameCount !== null) === frames)) {
       kept.push(goal)
       continue
     }

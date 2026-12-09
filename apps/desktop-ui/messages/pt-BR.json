@@ -8312,7 +8312,9 @@
   "newproject_templates_failed": "Não foi possível ler os modelos de meta: {reason}",
   "project_goals_edit": "Editar metas",
   "project_goals_scope_panel": "{subject} · {panel}",
-  "project_goals_replace_title": "Substituir as metas de {scope} pelo modelo {template}?",
-  "project_goals_replace_summary": "As metas atuais são substituídas na hora. As edições nas outras listas ficam.",
-  "project_goals_replace_confirm": "Substituir metas"
+  "project_goals_replace_title": "Aplicar {template} a {scope}?",
+  "project_goals_replace_summary": "As metas salvas que o modelo também define recebem os valores dele agora, e as outras metas do modelo são adicionadas. As edições não salvas desta lista são descartadas; as outras listas mantêm as suas.",
+  "project_goals_template_keeps": "Estas metas salvas ficam como estão: {goals}.",
+  "project_goals_template_failed": "Não foi possível aplicar o modelo: {reason}",
+  "project_goals_duplicate": "{channel} tem duas metas que contam do mesmo jeito. Altere ou remova uma."
 }
