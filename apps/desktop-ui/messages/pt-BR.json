@@ -285,7 +285,7 @@
   "status_readable": "Legível",
   "status_access_denied": "Acesso negado",
   "status_not_checked": "Não verificado",
-  "status_not_indexed": "Não indexado",
+  "status_not_indexed": "Ainda sem escaneamento",
   "status_complete_scope": "Escopo completo",
   "status_incomplete_scope": "Escopo incompleto",
   "status_provisional": "Provisório",
@@ -2337,7 +2337,7 @@
       }
     }
   ],
-  "location_indexing": "Indexando",
+  "location_indexing": "Escaneando",
   "location_volume_not_mounted": "{name} não montado",
   "location_locate_or_remap": "Localizar ou remapear",
   "location_retire": "Aposentar local",
@@ -2503,8 +2503,8 @@
   "location_availability": "Disponibilidade",
   "location_access": "Acesso",
   "location_scan_scope": "Escopo da varredura",
-  "location_last_indexed": "Última indexação",
-  "location_not_indexed_yet": "Ainda não indexado",
+  "location_last_indexed": "Último escaneamento",
+  "location_not_indexed_yet": "Ainda não escaneado",
   "location_sessions_count": [
     {
       "declarations": [
@@ -2566,7 +2566,7 @@
   ],
   "location_no_file_changes": "Nenhum arquivo alterado",
   "settings_details": "Detalhes",
-  "location_index_now": "Indexar agora",
+  "location_index_now": "Escanear agora",
   "settings_make_default": "Tornar padrão",
   "settings_edit": "Editar",
   "settings_remove": "Remover",
@@ -2677,9 +2677,9 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "Indexar {n} locais",
-        "count=*, countPlural=one": "Indexar {n} local",
-        "count=*, countPlural=*": "Indexar {n} locais"
+        "count=0, countPlural=*": "Escanear {n} locais",
+        "count=*, countPlural=one": "Escanear {n} local",
+        "count=*, countPlural=*": "Escanear {n} locais"
       }
     }
   ],
@@ -5671,7 +5671,7 @@
   "location_retire_title": "Aposentar {name}?",
   "location_col_name": "Nome",
   "location_col_state": "Estado",
-  "location_col_indexed": "Indexado",
+  "location_col_indexed": "Escaneado",
   "location_col_frames": "Frames",
   "location_col_size": "Tamanho",
   "location_col_used": "Usado",

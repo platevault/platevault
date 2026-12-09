@@ -267,7 +267,7 @@
   "status_readable": "Readable",
   "status_access_denied": "Access denied",
   "status_not_checked": "Not checked",
-  "status_not_indexed": "Not indexed",
+  "status_not_indexed": "Not yet scanned",
   "status_complete_scope": "Complete scope",
   "status_incomplete_scope": "Incomplete scope",
   "status_provisional": "Provisional",
@@ -2173,7 +2173,7 @@
       }
     }
   ],
-  "location_indexing": "Indexing",
+  "location_indexing": "Scanning",
   "location_volume_not_mounted": "{name} not mounted",
   "location_locate_or_remap": "Locate or remap",
   "location_retire": "Retire location",
@@ -2331,8 +2331,8 @@
   "location_availability": "Availability",
   "location_access": "Access",
   "location_scan_scope": "Scan scope",
-  "location_last_indexed": "Last indexed",
-  "location_not_indexed_yet": "Not indexed yet",
+  "location_last_indexed": "Last scanned",
+  "location_not_indexed_yet": "Not scanned yet",
   "location_sessions_count": [
     {
       "declarations": [
@@ -2388,7 +2388,7 @@
   ],
   "location_no_file_changes": "No file changes",
   "settings_details": "Details",
-  "location_index_now": "Index now",
+  "location_index_now": "Scan now",
   "settings_make_default": "Make default",
   "settings_edit": "Edit",
   "settings_remove": "Remove",
@@ -2496,8 +2496,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "Index {n} location",
-        "countPlural=*": "Index {n} locations"
+        "countPlural=one": "Scan {n} location",
+        "countPlural=*": "Scan {n} locations"
       }
     }
   ],
@@ -5293,7 +5293,7 @@
   "location_retire_title": "Retire {name}?",
   "location_col_name": "Name",
   "location_col_state": "State",
-  "location_col_indexed": "Indexed",
+  "location_col_indexed": "Scanned",
   "location_col_frames": "Frames",
   "location_col_size": "Size",
   "location_col_used": "Used",

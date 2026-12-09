@@ -660,8 +660,8 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   it(
     "is one page in the order language, locations, Scan, with no step header and no does or never-does list (D-W172, J19 S1)",
     async () => {
-      serve(catalog({ setup: "not_started" }))
-      renderAt("/setup")
+      serve(catalog({ setup: "not_started", locations: [location("loc-1", "Lights", "captures")] }))
+      const { user } = renderAt("/setup")
       expect(await screen.findByRole("button", { name: m.setup_set_up_later() })).toBeInTheDocument()
       expect(screen.queryByRole("navigation")).toBeNull()
       expect(document.querySelector("[data-step-strip]")).toBeNull()
@@ -669,6 +669,16 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
         expect(screen.queryByText(gone, { exact: false })).toBeNull()
       }
       expect(screen.queryByRole("heading", { name: /^(Index|Indexar)$/ })).toBeNull()
+      // The column, the status text and the row action read Scan, not Index (the owner's rename).
+      expect((await screen.findAllByRole("columnheader", { name: m.location_col_indexed() })).length).toBeGreaterThan(0)
+      expect(screen.getByText(m.location_not_indexed_yet())).toBeInTheDocument()
+      const row = screen.getByRole("rowheader", { name: /Lights/ }).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: new RegExp("Lights") }))
+      expect(await screen.findByRole("menuitem", { name: named(m.location_index_now()) })).toBeInTheDocument()
+      for (const text of [m.location_col_indexed(), m.location_not_indexed_yet(), m.location_index_now()]) {
+        expect(text).toMatch(locale === "pt-BR" ? /scane/i : /scan/i)
+        expect(text).not.toMatch(/index/i)
+      }
       const language = screen.getByRole("combobox", { name: m.shell_language() })
       const captures = screen.getByRole("heading", { name: roleTitle(m, "captures").title })
       const scan = screen.getByRole("heading", { level: 2, name: m.setup_scan_title() })
