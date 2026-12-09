@@ -67,6 +67,7 @@ use std::sync::Arc;
 use contracts_core::captures::NEW_CAPTURES_EVENT;
 use desktop_services::captures::NewCapturesFeed;
 use desktop_services::jobs::{MeasurementProgressFeed, ScanProgressFeed};
+use platevault_core::catalog_owner::CatalogOwner;
 use platevault_core::import::devices::DeviceWatch;
 use platevault_core::library::Library;
 use platevault_core::new_captures::CaptureWatch;
@@ -269,6 +270,11 @@ macro_rules! library_commands {
             crate::commands::profiles::prepare_profiles,
             crate::commands::profiles::prepare_profile_create,
             crate::commands::profiles::prepare_profile_update,
+            crate::commands::profiles::prepare_profile_delete,
+            crate::commands::profiles::prepare_profile_check,
+            crate::commands::profiles::prepare_profile_detect,
+            crate::commands::profiles::project_view_open,
+            crate::commands::profiles::project_view_reveal,
             // import
             crate::commands::naming::naming_get,
             crate::commands::naming::naming_save,
@@ -419,6 +425,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // frame paints with it (`FirstFrame`).
     app.manage(Arc::new(PreferenceStore::open(preferences_path(&app)?)));
     app.manage(managed_data_directory(&data_dir));
+    // One app per catalog: a second instance on this data directory stops
+    // here, before Wrap up recovery, Open or Clean up can touch the library.
+    // Managed state holds the lock until the app exits.
+    app.manage(CatalogOwner::claim(&data_dir)?);
     let catalog = data_dir.join(CATALOG_FILE);
     let library = tauri::async_runtime::block_on(Library::open(&catalog, provider.as_ref()))
         .map_err(|error| format!("cannot open library catalog {}: {error}", catalog.display()))?;

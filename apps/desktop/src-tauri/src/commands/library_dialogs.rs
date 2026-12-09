@@ -143,7 +143,10 @@ pub async fn library_reveal(
 
 /// [`reveal_path`] for a library path: refused unless it is absolute, and its
 /// failure in the library vocabulary, scoped to `path`.
-fn reveal(opener: &impl RevealOpener, path: &NativePath) -> Result<RevealSelection, LibraryError> {
+pub(crate) fn reveal(
+    opener: &impl RevealOpener,
+    path: &NativePath,
+) -> Result<RevealSelection, LibraryError> {
     let local = path.to_path_buf()?;
     if !local.is_absolute() {
         return Err(LibraryError::InvalidInput(format!(
@@ -200,6 +203,10 @@ mod tests {
             } else {
                 Ok(())
             }
+        }
+
+        fn reveal_link(&self, path: &Path) -> Result<(), String> {
+            self.reveal_item(path)
         }
 
         fn open_directory(&self, directory: &Path) -> Result<(), String> {

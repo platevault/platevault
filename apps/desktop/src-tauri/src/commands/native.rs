@@ -145,6 +145,53 @@ impl native::RevealOpener for TauriRevealOpener {
         self.0.opener().reveal_item_in_dir(path).map_err(|error| error.to_string())
     }
 
+    /// tauri-plugin-opener canonicalizes before it reveals, which would show a
+    /// link's target. Per platform: macOS `open -R` and Windows `explorer
+    /// /select,` select the link entry itself; Linux asks the file manager over
+    /// D-Bus (`FileManager1.ShowItems`) with the unresolved `file://` URI.
+    fn reveal_link(&self, path: &Path) -> Result<(), String> {
+        if cfg!(target_os = "macos") {
+            // `open -R` returns once Finder has been asked: its status is the
+            // helper's answer, not Finder's lifetime.
+            let shown = std::process::Command::new("open")
+                .arg("-R")
+                .arg(path)
+                .output()
+                .map_err(|error| error.to_string())?;
+            return if shown.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Finder did not select the link: {}",
+                    String::from_utf8_lossy(&shown.stderr).trim()
+                ))
+            };
+        }
+        if cfg!(windows) {
+            let mut arg = std::ffi::OsString::from("/select,");
+            arg.push(path);
+            return std::process::Command::new("explorer.exe")
+                .arg(arg)
+                .spawn()
+                .map(drop)
+                .map_err(|error| error.to_string());
+        }
+        // Wait for the reply: a file manager that can't select the item
+        // answers with an error, and the caller then opens the folder.
+        let shown = std::process::Command::new("dbus-send")
+            .args(native::show_items_args(path))
+            .output()
+            .map_err(|error| error.to_string())?;
+        if shown.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "the file manager did not select the link: {}",
+                String::from_utf8_lossy(&shown.stderr).trim()
+            ))
+        }
+    }
+
     fn open_directory(&self, directory: &Path) -> Result<(), String> {
         std::process::Command::new("xdg-open")
             .arg(directory)

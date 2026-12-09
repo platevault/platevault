@@ -6,7 +6,9 @@
 //! capability evidence. A Project names its profile (`projects.profile_id`).
 //! Every write is one `BEGIN IMMEDIATE` transaction.
 
-use platevault_model::{LibraryError, Profile, ProfileInput, Revision};
+use platevault_model::{
+    Capability, CapabilityEvidence, InputBehavior, LibraryError, Profile, ProfileInput, Revision,
+};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
 use uuid::Uuid;
@@ -24,6 +26,7 @@ impl Catalog {
         let id = Uuid::new_v4();
         let at = now()?;
         write_txn!(self, |conn| {
+            refuse_duplicate(conn, id, input).await?;
             sqlx::query(
                 "INSERT INTO profiles (id, name, kind, executable, args, capability_evidence, \
                  revision, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7)",
@@ -58,6 +61,18 @@ impl Catalog {
         write_txn!(self, |conn| {
             let current = load_profile(conn, id).await?;
             require_revision(id, current.revision, expected)?;
+            refuse_duplicate(conn, id, input).await?;
+            // The input proof qualifies the launch it was observed on: another
+            // executable or other arguments keep none of the old Input proofs.
+            // Only a proof this update adds is evidence for the new launch;
+            // removing proofs or relabelling the behaviour observes nothing.
+            let launch_changed =
+                current.executable != input.executable || current.args != input.args;
+            let evidence = if launch_changed {
+                renewed_for_launch(&current.capability_evidence, &input.capability_evidence)
+            } else {
+                input.capability_evidence.clone()
+            };
             sqlx::query(
                 "UPDATE profiles SET name = ?2, kind = ?3, executable = ?4, args = ?5, \
                  capability_evidence = ?6, revision = revision + 1, updated_at = ?7 WHERE id = ?1",
@@ -67,11 +82,41 @@ impl Catalog {
             .bind(to_text(&input.kind)?)
             .bind(input.executable.as_ref().map(to_json).transpose()?)
             .bind(to_json(&input.args)?)
-            .bind(to_json(&input.capability_evidence)?)
+            .bind(to_json(&evidence)?)
             .bind(&at)
             .execute(&mut *conn)
             .await?;
             load_profile(conn, id).await
+        })
+    }
+
+    /// Delete a profile no Project names (PREP-FR-02).
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown profile; `Conflict` for a stale revision;
+    /// `InvalidInput` on field `profile` while a Project's View still opens
+    /// in it.
+    pub async fn delete_profile(&self, id: Uuid, expected: Revision) -> Result<()> {
+        write_txn!(self, |conn| {
+            let current = load_profile(conn, id).await?;
+            require_revision(id, current.revision, expected)?;
+            let used: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM projects WHERE profile_id = ?1")
+                    .bind(id.to_string())
+                    .fetch_one(&mut *conn)
+                    .await?;
+            if used > 0 {
+                return Err(LibraryError::invalid_field(
+                    "profile",
+                    format!("{used} Project(s) still open their View in {}", current.name),
+                )
+                .concerning(id));
+            }
+            sqlx::query("DELETE FROM profiles WHERE id = ?1")
+                .bind(id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
         })
     }
 
@@ -92,6 +137,42 @@ impl Catalog {
             sqlx::query("SELECT * FROM profiles ORDER BY name, id").fetch_all(&mut *conn).await?;
         rows.iter().map(profile_row).collect()
     }
+}
+
+/// A name another application has, or the same executable with the same
+/// launch arguments, is refused under its field (PREP-FR-02).
+async fn refuse_duplicate(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    input: &ProfileInput,
+) -> Result<()> {
+    // SQLite's lower() folds ASCII only; compare as Unicode, as create and
+    // update both must.
+    let wanted = input.name.trim().to_lowercase();
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM profiles WHERE id <> ?1")
+        .bind(id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
+    if names.iter().any(|name| name.trim().to_lowercase() == wanted) {
+        return Err(LibraryError::invalid_field("name", "another application has this name"));
+    }
+    if let Some(executable) = &input.executable {
+        let same: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM profiles WHERE id <> ?1 AND executable = ?2 AND args = ?3",
+        )
+        .bind(id.to_string())
+        .bind(to_json(executable)?)
+        .bind(to_json(&input.args)?)
+        .fetch_one(&mut *conn)
+        .await?;
+        if same > 0 {
+            return Err(LibraryError::invalid_field(
+                "executable",
+                "another application has this executable with the same launch arguments",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Profile `id` in the caller's snapshot.
@@ -120,4 +201,33 @@ fn profile_row(row: &SqliteRow) -> Result<Profile> {
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })
+}
+
+/// The evidence a changed launch keeps: every non-Input proof the update
+/// gives, and only the Input proofs it adds. With no new Input proof the
+/// behaviour falls back to unknown, whatever label the update carries.
+fn renewed_for_launch(
+    current: &CapabilityEvidence,
+    input: &CapabilityEvidence,
+) -> CapabilityEvidence {
+    let inherited: std::collections::BTreeSet<&str> = current
+        .proofs
+        .iter()
+        .filter(|proof| proof.capability == Capability::Input)
+        .map(|proof| proof.evidence.trim())
+        .collect();
+    // Padding is not an observation: compare the text without it.
+    let proofs: Vec<_> = input
+        .proofs
+        .iter()
+        .filter(|proof| {
+            proof.capability != Capability::Input || !inherited.contains(proof.evidence.trim())
+        })
+        .cloned()
+        .collect();
+    let fresh = proofs.iter().any(|proof| proof.capability == Capability::Input);
+    CapabilityEvidence {
+        input_behavior: if fresh { input.input_behavior } else { InputBehavior::default() },
+        proofs,
+    }
 }

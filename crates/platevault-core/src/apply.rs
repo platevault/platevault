@@ -518,6 +518,8 @@ impl Library {
         control: &dyn ApplyControl,
         os: Os,
     ) -> Result<Started, LibraryError> {
+        // An Open that verified the View starts its process first.
+        let _open = crate::handoff::view_swap_guard(request.project_id).await;
         let inputs = self.catalog().apply_inputs(request.project_id).await?;
         if inputs.desired_revision != request.desired_revision
             || inputs.basis_digest != request.basis_digest
@@ -2469,6 +2471,7 @@ mod tests {
             running: None,
             profile: None,
             failed_building: None,
+            installed_view: None,
         }
     }
 

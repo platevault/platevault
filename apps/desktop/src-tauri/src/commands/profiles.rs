@@ -12,12 +12,19 @@
 
 use std::sync::Arc;
 
+use contracts_core::native::RevealSelection;
+use platevault_core::handoff::{detect_applications, ViewLaunch, ViewLauncher};
 use platevault_core::library::Library;
-use platevault_core::{Profile, ProfileInput, Revision};
+use platevault_core::{
+    DetectedApplication, NativePath, Profile, ProfileCheck, ProfileInput, Revision,
+};
+use tauri::AppHandle;
 use tauri::State;
 use uuid::Uuid;
 
 use super::library::{fail, Reply};
+use super::library_dialogs::reveal;
+use super::native::TauriRevealOpener;
 
 /// Every handoff profile by name.
 ///
@@ -61,4 +68,107 @@ pub async fn prepare_profile_update(
         .update_profile(profile_id, expected_revision, &input)
         .await
         .map_err(fail(Some(profile_id)))
+}
+
+/// Delete a profile no Project names (PREP-FR-02).
+///
+/// # Errors
+/// `NotFound`; `Conflict` for a stale revision; `InvalidInput` on `profile`
+/// while a Project's View still opens in it.
+#[tauri::command]
+#[specta::specta]
+pub async fn prepare_profile_delete(
+    library: State<'_, Arc<Library>>,
+    profile_id: Uuid,
+    expected_revision: Revision,
+) -> Reply<()> {
+    library
+        .catalog()
+        .delete_profile(profile_id, expected_revision)
+        .await
+        .map_err(fail(Some(profile_id)))
+}
+
+/// Whether a profile's executable can be started (PREP-AC-10).
+///
+/// # Errors
+/// `NotFound` for an unknown profile.
+#[tauri::command]
+#[specta::specta]
+pub async fn prepare_profile_check(
+    library: State<'_, Arc<Library>>,
+    profile_id: Uuid,
+) -> Reply<ProfileCheck> {
+    library.profile_check(profile_id).await.map_err(fail(Some(profile_id)))
+}
+
+/// Applications installed in the standard places (PREP-FR-01). Records
+/// nothing; the user adds one as a profile.
+///
+/// # Errors
+/// None at runtime; the lookup reads the file system only.
+#[tauri::command]
+#[specta::specta]
+pub async fn prepare_profile_detect() -> Reply<Vec<DetectedApplication>> {
+    Ok(detect_applications())
+}
+
+/// The desktop launch: the executable with its arguments, detached, so the
+/// application outlives `PlateVault` and its exit means nothing here.
+struct ProcessLauncher;
+
+impl ViewLauncher for ProcessLauncher {
+    fn launch(&self, launch: &ViewLaunch) -> Result<(), String> {
+        let mut child = std::process::Command::new(&launch.executable)
+            .args(&launch.args)
+            .current_dir(&launch.view)
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        // Reap it when it ends, off the Open request: an exited child left
+        // unwaited is a zombie until PlateVault exits.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+}
+
+/// Re-verify the applied View, then open it in the Project's application
+/// (PREP-FR-10). Success means the application started; nothing about the
+/// Project changes either way (RES-FR-07).
+///
+/// # Errors
+/// `NotFound` without an applied View; `InvalidInput` on `profile` with no
+/// application chosen; `SourceUnavailable` for an executable that can't
+/// start; `IdentityConflict` naming the entries that changed since Apply.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_view_open(library: State<'_, Arc<Library>>, project_id: Uuid) -> Reply<()> {
+    library.open_view(project_id, &ProcessLauncher).await.map_err(fail(Some(project_id)))
+}
+
+/// Show the Project's `View/` in the file manager (PREP-FR-10).
+///
+/// # Errors
+/// `NotFound` when the Project has no View on disk; `SourceUnavailable` when
+/// the file manager could not show it.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_view_reveal(
+    app: AppHandle,
+    library: State<'_, Arc<Library>>,
+    project_id: Uuid,
+) -> Reply<RevealSelection> {
+    let view: NativePath = library.view_folder(project_id).await.map_err(fail(Some(project_id)))?;
+    let opener = TauriRevealOpener(app);
+    tauri::async_runtime::spawn_blocking(move || reveal(&opener, &view))
+        .await
+        .map_err(|error| {
+            platevault_core::LibraryError::SourceUnavailable(format!(
+                "the reveal was interrupted: {error}"
+            ))
+        })
+        .and_then(|revealed| revealed)
+        .map_err(fail(Some(project_id)))
 }
