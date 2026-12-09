@@ -490,6 +490,13 @@ fn refusal(app: &str, behaviour: &dyn std::fmt::Display, found: &Found) -> Strin
              Do not delete its contents.",
             path.display()
         ),
+        // Windows marks a link, a junction and a mounted drive alike, so
+        // nothing is said about removing it.
+        Found::LinkOrMount(path) => format!(
+            "{head} a link or mounted folder at {}. It may be a mounted folder: \
+             do not delete its contents.",
+            path.display()
+        ),
         Found::Unproven(what, path) => format!(
             "{head} {what} at {}, so it can't be shown to reach no original",
             path.display()
@@ -527,6 +534,10 @@ enum Found {
     /// A mounted folder: removing its contents would delete what is on the
     /// mounted storage, so the advice is to unmount it.
     Mount(PathBuf),
+    /// A Windows reparse point: a link, a junction or a mounted drive,
+    /// which its attribute doesn't tell apart, so it may be a mount.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    LinkOrMount(PathBuf),
     /// Something that can't be shown to be safe: it may be fine, so nothing
     /// is said about removing it.
     Unproven(&'static str, PathBuf),
@@ -582,7 +593,7 @@ fn first_alias_among(root: &Path, mounts: &[PathBuf]) -> Option<Found> {
                 return Some(Found::Unproven("an entry that can't be read", path));
             };
             if fs_pathsafe::is_link_or_junction_metadata(&meta) {
-                return Some(Found::Alias("a link", path));
+                return Some(link_found(path));
             }
             if !same_device(&root_meta, &meta) {
                 return Some(Found::Mount(path));
@@ -603,8 +614,21 @@ fn first_alias_among(root: &Path, mounts: &[PathBuf]) -> Option<Found> {
     None
 }
 
+/// A link found in the View. Windows gives links, junctions and drives
+/// mounted in a folder the same reparse-point mark, so there it may be a
+/// mount.
+#[cfg(windows)]
+fn link_found(path: PathBuf) -> Found {
+    Found::LinkOrMount(path)
+}
+
+#[cfg(not(windows))]
+fn link_found(path: PathBuf) -> Found {
+    Found::Alias("a link", path)
+}
+
 /// Whether two entries are on one drive. Windows mounts a drive in a folder
-/// as a reparse point, which [`first_alias`] already refuses as a link.
+/// as a reparse point, which [`first_alias`] already refuses.
 #[cfg(unix)]
 fn same_device(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt as _;
@@ -1154,6 +1178,39 @@ mod tests {
         assert!(!message.contains("remove it"), "{message}");
         let link = refusal("Siril", &"unknown", &Found::Alias("a link", view.join("l")));
         assert!(link.ends_with("; remove it to open the View there"), "{link}");
+    }
+
+    /// A Windows reparse point may be a mounted drive (a junction and a
+    /// mounted folder share one mark): Open refuses it and the user is told
+    /// not to delete its contents, never to remove it.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_reparse_point_is_refused_without_deletion_advice() {
+        let temp = tempfile::tempdir().unwrap();
+        let view = temp.path().join("View");
+        let outside = temp.path().join("Originals");
+        fs::create_dir_all(&view).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let junction = view.join("lights");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J", junction.to_str().unwrap(), outside.to_str().unwrap()])
+            .status()
+            .expect("mklink invocation failed");
+        assert!(status.success(), "mklink /J failed to create the test junction");
+
+        let found = first_alias(&view).expect("reparse point refused");
+        assert!(matches!(&found, Found::LinkOrMount(path) if *path == junction));
+        let message = refusal("Siril", &"unknown", &found);
+
+        assert!(
+            message.ends_with(&format!(
+                "holds a link or mounted folder at {}. It may be a mounted folder: \
+                 do not delete its contents.",
+                junction.display()
+            )),
+            "{message}"
+        );
+        assert!(!message.contains("remove"), "{message}");
     }
 
     /// A mount path that is not UTF-8 is read as bytes: one elsewhere lets
