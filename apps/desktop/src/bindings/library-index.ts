@@ -7909,7 +7909,7 @@ export type RecoveryAction =
 export type Reducer = {
 	id: string,
 	name: string,
-	factor: number,
+	factor: number | null,
 	revision: number,
 };
 
@@ -7917,7 +7917,7 @@ export type Reducer = {
 export type ReducerSaveInput = {
 	id: string | null,
 	name: string,
-	factor: number,
+	factor: number | null,
 };
 
 /**  Kind of a record outside the library that holds library asset ids. */
