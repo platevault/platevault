@@ -52,12 +52,20 @@ function partial(id: string, locationId: string, scopes: NativePathWire[]): Scan
  * scan as the host holds it, after `statusFails` refusals. `settle` finishes a
  * scan the way the library would.
  */
-function serve(over: Parameters<typeof catalog>[0], opts: { statusFails?: number } = {}) {
+function serve(over: Parameters<typeof catalog>[0], opts: { statusFails?: number; fast?: boolean } = {}) {
   const host = settingsHost(catalog(over))
   let fails = opts.statusFails ?? 0
   let next = 100
   mockIPC((command, args) => {
     const a = (args ?? {}) as Record<string, unknown>
+    if (command === "library_start_scan" && opts.fast) {
+      // The scan finishes before the page's first read of the list.
+      host.calls.push({ command, args: a })
+      const done = { ...scan(`scan-${next++}`, a.locationId as string, "completed") }
+      host.state.scans = [done, ...host.state.scans]
+      host.state.locations = host.state.locations.map((l) => (l.location.id === a.locationId ? { ...l, failure: null, location: { ...l.location, availability: "available" } } : l))
+      return done
+    }
     if (command === "library_retry_scope") {
       host.calls.push({ command, args: a })
       const started = scan(`scan-${next++}`, a.locationId as string, "running")
@@ -76,9 +84,9 @@ function serve(over: Parameters<typeof catalog>[0], opts: { statusFails?: number
     }
     return host.handler(command, args)
   })
-  const settle = (state: ScanOperation["state"], incompleteScopes: NativePathWire[] = []) => {
+  const settle = (state: ScanOperation["state"], incompleteScopes: NativePathWire[] = [], completeScopes: NativePathWire[] = []) => {
     const [newest, ...rest] = host.state.scans
-    host.state.scans = [{ ...newest!, state, incompleteScopes, finishedAt: "2026-10-29T21:00:00Z" }, ...rest]
+    host.state.scans = [{ ...newest!, state, incompleteScopes, completeScopes, finishedAt: "2026-10-29T21:00:00Z" }, ...rest]
     host.state.locations = host.state.locations.map((l) => (l.location.id === newest!.locationId ? { ...l, failure: null, location: { ...l.location, availability: "available" } } : l))
   }
   const sent = (command: string) => host.calls.filter((c) => c.command === command).map((c) => c.args)
@@ -147,6 +155,55 @@ describe("Settings › Locations scan recovery", () => {
       settle("partial", [nativePath("2026-09-18")])
       await waitFor(() => expect(announced()).toBe(m.location_scan_status_partial({ name: "Astro-T7 captures", count: 1, n: "1" })), SETTLE)
       expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-18" }) }, SETTLE)).toBeTruthy()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "J19 S7: a scan that finishes before the first list read is still announced once",
+    async () => {
+      const denied = location("loc-cal", "Astro-T7 calibration", "calibration", { availability: "unreadable" })
+      denied.failure = { reason: "permission denied", availability: "unreadable", recordedAt: "2026-10-29T20:05:00Z" } as never
+      const { sent } = serve({ locations: [denied], scans: [scan("scan-1", "loc-cal", "failed")] }, { fast: true })
+      const { user } = await open()
+      const row = await rowOf("Astro-T7 calibration")
+      await user.click(within(row).getByRole("button", { name: m.actions_for({ name: "Astro-T7 calibration" }) }))
+      await user.click(await screen.findByRole("menuitem", { name: m.verb_retry() }))
+      await waitFor(() => expect(sent("library_start_scan").length).toBe(1))
+      await waitFor(() => expect(announced()).toBe(m.location_scan_status_completed({ name: "Astro-T7 calibration" })), SETTLE)
+      const announcements: string[] = []
+      const observer = new MutationObserver(() => announcements.push(announced()))
+      observer.observe(document.querySelector("[data-live-announcer]")!, { childList: true, characterData: true, subtree: true })
+      await new Promise((resolve) => setTimeout(resolve, 1_500))
+      observer.disconnect()
+      expect(announcements).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "retrying one unreadable folder leaves the other one actionable, also after reopening Settings",
+    async () => {
+      const captures = location("loc-cap", "Astro-T7 captures", "captures")
+      const a = nativePath("2026-09-18")
+      const b = nativePath("2026-09-19")
+      const { settle } = serve({ locations: [captures], scans: [partial("scan-1", "loc-cap", [a, b])] })
+      const { user } = await open()
+      const row = await rowOf("Astro-T7 captures")
+      await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
+      await user.click(await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-18" }) }))
+      await waitFor(() => expect(screen.getByText(m.location_scan_status_running({ name: "Astro-T7 captures", found: "12", read: "10" }))).toBeTruthy(), SETTLE)
+      settle("completed", [], [a])
+      await waitFor(() => expect(announced()).toBe(m.location_scan_status_completed({ name: "Astro-T7 captures" })), SETTLE)
+      expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-19" }) }, SETTLE)).toBeTruthy()
+      expect(screen.queryByRole("button", { name: m.location_scope_retry({ path: "2026-09-18" }) })).toBeNull()
+      // Reopening Settings reads the same scans: the second folder is still offered.
+      cleanup()
+      const again = await open()
+      const reopened = await rowOf("Astro-T7 captures")
+      await again.user.click(within(reopened).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
+      expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-19" }) })).toBeTruthy()
+      expect(screen.queryByRole("button", { name: m.location_scope_retry({ path: "2026-09-18" }) })).toBeNull()
     },
     TEST_MS,
   )

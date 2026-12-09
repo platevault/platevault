@@ -20,8 +20,10 @@ export const ACTIVITY_PAGE = 200
 export const locationsQuery = () => libraryQuery("libraryListLocations")
 /** Every location's scans, newest first: Activity's list. */
 export const scansQuery = () => libraryQuery("libraryListOperations", null, 0, ACTIVITY_PAGE)
-/** One location's newest scan: `library_list_operations` lists newest first, so its one row is it. */
-export const lastScanQuery = (locationId: string) => libraryQuery("libraryListOperations", locationId, 0, 1)
+/** How many of a location's newest scans a row reads: enough to tell which folders are still unread after a scoped retry. */
+export const RECENT_SCANS = 20
+/** One location's newest scans, newest first: `library_list_operations` lists newest first, so the first row is the newest. */
+export const recentScansQuery = (locationId: string) => libraryQuery("libraryListOperations", locationId, 0, RECENT_SCANS)
 export const rigsQuery = () => libraryQuery("libraryListRigFilters")
 export const camerasQuery = () => libraryQuery("libraryListCameras")
 export const workflowQuery = () => libraryQuery("workflowSettingsGet")
