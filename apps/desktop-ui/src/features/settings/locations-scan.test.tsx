@@ -143,7 +143,7 @@ describe("Settings › Locations scan recovery", () => {
       const { user } = await open()
       const row = await rowOf("Astro-T7 captures")
       await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
-      expect(await screen.findByText(m.location_unreadable_folders())).toBeTruthy()
+      expect(await screen.findByText(m.location_unread_folders_since())).toBeTruthy()
       const again = await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-18" }) })
       again.focus()
       await user.keyboard("{Enter}")
@@ -209,6 +209,65 @@ describe("Settings › Locations scan recovery", () => {
   )
 
   it(
+    "a folder no scan has read stays actionable however many of its siblings are retried, also after reopening",
+    async () => {
+      const captures = location("loc-cap", "Astro-T7 captures", "captures")
+      const b = nativePath("2026-09-19")
+      const siblings = Array.from({ length: 20 }, (_, i) => nativePath(`2026-10-${String(i + 1).padStart(2, "0")}`))
+      // Newest first: twenty sibling retries, each read its folder, then the scan that could not read B or them.
+      const retries = siblings.map((s, i) => ({ ...scan(`scan-r${i}`, "loc-cap", "completed"), completeScopes: [s] })).reverse()
+      serve({ locations: [captures], scans: [...retries, partial("scan-1", "loc-cap", [b, ...siblings])] })
+      for (let pass = 0; pass < 2; pass++) {
+        const { user } = await open()
+        const row = await rowOf("Astro-T7 captures")
+        await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
+        expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-19" }) }, SETTLE)).toBeTruthy()
+        expect(screen.queryByRole("button", { name: m.location_scope_retry({ path: "2026-10-01" }) })).toBeNull()
+        cleanup()
+      }
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a whole-location scan replaces the list of unread folders",
+    async () => {
+      const captures = location("loc-cap", "Astro-T7 captures", "captures")
+      const whole = { ...scan("scan-2", "loc-cap", "partial"), completeScopes: [nativePath("")], incompleteScopes: [nativePath("2026-09-20")] }
+      serve({ locations: [captures], scans: [whole, partial("scan-1", "loc-cap", [nativePath("2026-09-19")])] })
+      const { user } = await open()
+      const row = await rowOf("Astro-T7 captures")
+      await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
+      expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-20" }) })).toBeTruthy()
+      expect(screen.queryByRole("button", { name: m.location_scope_retry({ path: "2026-09-19" }) })).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "folders are told apart by their native path, not their display text",
+    async () => {
+      const captures = location("loc-cap", "Astro-T7 captures", "captures")
+      const unix = (payload: number[], display: string): NativePathWire => ({ encoding: "unix-bytes", payload, display })
+      // On Unix `\` is part of a name, so `A\B` is a sibling of `A`, not inside it.
+      const a = unix([65], "A")
+      const aSlashB = unix([65, 92, 66], "A\\B")
+      // Two names that are not valid UTF-8 both display as U+FFFD.
+      const fe = unix([0xfe], "\uFFFD")
+      const ff = unix([0xff], "\uFFFD")
+      const done = { ...scan("scan-2", "loc-cap", "completed"), completeScopes: [a, fe] }
+      serve({ locations: [captures], scans: [done, partial("scan-1", "loc-cap", [a, aSlashB, fe, ff])] })
+      const { user } = await open()
+      const row = await rowOf("Astro-T7 captures")
+      await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
+      expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "A\\B" }) })).toBeTruthy()
+      expect(screen.getAllByRole("button", { name: m.location_scope_retry({ path: "\uFFFD" }) })).toHaveLength(1)
+      expect(screen.queryByRole("button", { name: m.location_scope_retry({ path: "A" }) })).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
     "never offers the location's root as a folder: Rescan scans it",
     async () => {
       const captures = location("loc-cap", "Astro-T7 captures", "captures")
@@ -216,7 +275,7 @@ describe("Settings › Locations scan recovery", () => {
       await open()
       const row = await rowOf("Astro-T7 captures")
       expect(within(row).queryByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) })).toBeNull()
-      expect(screen.queryByText(m.location_unreadable_folders())).toBeNull()
+      expect(screen.queryByText(m.location_unread_folders_since())).toBeNull()
     },
     TEST_MS,
   )

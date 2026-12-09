@@ -34,9 +34,10 @@
  *
  * A running scan is read (`library_scan_status`) until it settles: the row's
  * detail shows its progress, the result is announced, and the reads are
- * read again (J19 S7). A folder the newest scan could not read is listed in
+ * read again (J19 S7). A folder no scan has read since it failed is listed in
  * the row's detail and scanned again on its own (`library_retry_scope`, J19
- * S12-S13); the root is never listed, as Rescan scans it.
+ * S12-S13), until a scan reads it or a whole-location scan replaces the list;
+ * the root is never listed, as Rescan scans it.
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { FolderSearch, Play, RotateCw } from "lucide-react"
@@ -57,7 +58,7 @@ import { LocationFreeSpace } from "@/components/domain/location-space"
 import { formatBytes, formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { useMakeDefault } from "./archive-default"
-import { invalidateSettingsReads, isConflict, locationsQuery, recentScansQuery, settingsWrite } from "./queries"
+import { invalidateSettingsReads, isConflict, isRootPath, locationsQuery, pathParts, scanHistoryQuery, settingsWrite } from "./queries"
 
 export const ROLES: readonly LocationRole[] = ["captures", "calibration", "results"]
 
@@ -65,7 +66,7 @@ export const ROLES: readonly LocationRole[] = ["captures", "calibration", "resul
 export interface LocationRow {
   state: LocationState
   scan: ScanOperation | null
-  /** The location's recent scans, newest first; `scan` is the first. */
+  /** The location's scans, newest first, back to its newest whole-location scan; `scan` is the first. */
   history?: ScanOperation[]
 }
 
@@ -77,7 +78,7 @@ export function isScanning(row: LocationRow): boolean {
 export function useLocationRows(): { rows: LocationRow[] | null; error: unknown; retry: () => void } {
   const locations = useQuery(locationsQuery())
   const states = locations.data ?? []
-  const scans = useQueries({ queries: states.map((state) => recentScansQuery(state.location.id)) })
+  const scans = useQueries({ queries: states.map((state) => scanHistoryQuery(state.location.id)) })
   const retry = () => {
     void locations.refetch()
     for (const scan of scans) void scan.refetch()
@@ -92,20 +93,24 @@ export function hasIssue(row: LocationRow): boolean {
   return row.state.location.lifecycle === "active" && (row.state.failure !== null || row.state.location.availability !== "available")
 }
 
-/** A scope that names no folder is the location's root, which the library retries only by a whole scan (`library_retry_scope` refuses it). */
-function isRoot(scope: NativePathWire): boolean {
-  return scope.payload.length === 0 || scope.display === "" || scope.display === "."
+/** A scope's identity: its encoding and native components. Display text is never identity (two names can display alike). */
+function scopeKey(scope: NativePathWire): string {
+  return `${scope.encoding}:${pathParts(scope).join("/")}`
 }
 
-/** True when `done` is `scope` itself, the location's root, or a folder above `scope`. */
+/** True when `done` is `scope` itself, the location's root, or a folder above `scope`, compared by native components. */
 function covers(done: NativePathWire, scope: NativePathWire): boolean {
-  return isRoot(done) || done.display === scope.display || scope.display.startsWith(`${done.display}/`) || scope.display.startsWith(`${done.display}\\`)
+  if (isRootPath(done)) return true
+  if (done.encoding !== scope.encoding) return false
+  const [above, below] = [pathParts(done), pathParts(scope)]
+  return above.length <= below.length && above.every((part, index) => part === below[index])
 }
 
 /**
  * The folders no scan has read since they failed, the root left out: each is scanned again on its own (LIB-FR-06).
  * A scan replaces what it read (its complete scopes) and adds what it could not, so a retry of one folder leaves the
- * other unread folders as they were and they stay actionable. Read from the recent scans, so it holds after reopening.
+ * other unread folders as they were. A folder stays listed until a scan reads it or a folder above it, or a
+ * whole-location scan replaces the list. Read from the scan history, so it holds after reopening.
  */
 export function unreadScopes(row: LocationRow): NativePathWire[] {
   if (!row.scan || isScanning(row)) return []
@@ -113,9 +118,10 @@ export function unreadScopes(row: LocationRow): NativePathWire[] {
   let unread: NativePathWire[] = []
   for (const scan of settled) {
     const kept = unread.filter((scope) => !scan.completeScopes.some((done) => covers(done, scope)))
-    unread = [...kept, ...scan.incompleteScopes.filter((scope) => !kept.some((k) => k.display === scope.display))]
+    const added = scan.incompleteScopes.filter((scope, index, all) => all.findIndex((s) => scopeKey(s) === scopeKey(scope)) === index && !kept.some((k) => scopeKey(k) === scopeKey(scope)))
+    unread = [...kept, ...added]
   }
-  return unread.filter((scope) => !isRoot(scope))
+  return unread.filter((scope) => !isRootPath(scope))
 }
 
 /** How often a running scan's status is read. */
@@ -223,28 +229,31 @@ function FailureDetail({ row }: { row: LocationRow }) {
         <KeyValueList
           items={[
             {
-              label: m.location_unreadable_folders(),
+              label: m.location_unread_folders_since(),
               value: (
-                <ul>
-                  {scopes.map((scope, index) => (
-                    <li key={scope.display}>
-                      <PathText path={scope.display} truncate />
-                      <ActionButton
-                        action={{
-                          id: `retry-scope-${index}`,
-                          label: m.location_scope_retry({ path: scope.display }),
-                          icon: RotateCw,
-                          run: async () => {
-                            const started = await settingsWrite(client, () => library.libraryRetryScope(location.id, scope))
-                            watchStarted(started)
-                            if (started.ok) detail.current?.focus()
-                            return started
-                          },
-                        }}
-                      />
-                    </li>
-                  ))}
-                </ul>
+                <>
+                  <ul>
+                    {scopes.map((scope, index) => (
+                      <li key={scopeKey(scope)}>
+                        <PathText path={scope.display} truncate />
+                        <ActionButton
+                          action={{
+                            id: `retry-scope-${index}`,
+                            label: m.location_scope_retry({ path: scope.display }),
+                            icon: RotateCw,
+                            run: async () => {
+                              const started = await settingsWrite(client, () => library.libraryRetryScope(location.id, scope))
+                              watchStarted(started)
+                              if (started.ok) detail.current?.focus()
+                              return started
+                            },
+                          }}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                  {m.location_unread_folders_hint()}
+                </>
               ),
             },
           ]}
