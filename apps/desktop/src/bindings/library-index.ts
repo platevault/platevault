@@ -1566,7 +1566,7 @@ export const commands = {
 	 *  # Errors
 	 *  `NotFound` for an unknown rig.
 	 */
-	libraryListRigVersions: (rigId: string) => typedError<RigVersion[], ErrorResponse>(__TAURI_INVOKE("library_list_rig_versions", { rigId })),
+	libraryListRigVersions: (rigId: string) => typedError<RigVersion_Serialize[], ErrorResponse>(__TAURI_INVOKE("library_list_rig_versions", { rigId })),
 	/**
 	 *  Add an immutable dated version of a rig, which selects its camera,
 	 *  telescope and reducer records by id; retrying a saved version returns it
@@ -1578,7 +1578,7 @@ export const commands = {
 	 *  from, or a reused id; `NotFound` for an unknown rig, camera, telescope or
 	 *  reducer.
 	 */
-	libraryAddRigVersion: (version: RigVersion) => typedError<RigVersion, ErrorResponse>(__TAURI_INVOKE("library_add_rig_version", { version })),
+	libraryAddRigVersion: (version: RigVersion_Deserialize) => typedError<RigVersion_Serialize, ErrorResponse>(__TAURI_INVOKE("library_add_rig_version", { version })),
 	/**
 	 *  Every telescope record, by name.
 	 * 
@@ -8486,8 +8486,20 @@ export type RigFit = {
  */
 export type RigSelection = { kind: "none" } | { kind: "rig"; equipmentId: string } | { kind: "project"; projectId: string };
 
+export type RigVersion = RigVersion_Serialize | RigVersion_Deserialize;
+
 /**  One immutable dated version of a rig. */
-export type RigVersion = {
+export type RigVersion_Deserialize = {
+	id: string,
+	/**  The rig: a saved equipment record. */
+	rigId: string,
+	validFrom: string,
+	optics: OpticsSignature,
+	rotator: RotatorPresence,
+};
+
+/**  One immutable dated version of a rig. */
+export type RigVersion_Serialize = {
 	id: string,
 	/**  The rig: a saved equipment record. */
 	rigId: string,
