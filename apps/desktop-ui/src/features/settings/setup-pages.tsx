@@ -22,8 +22,9 @@
  *   state, not from the order they were visited.
  *
  * Every exit (Open library, Index later, Configure later) records how the
- * user left in the library (`library_leave_setup`: Open library and Index
- * later finish setup, Configure later defers it), then hands over to Home.
+ * user left in the library (`library_leave_setup`: Open library finishes
+ * setup; Index later and Configure later defer it, since the criteria stay
+ * unset, LIB-FR-31), then hands over to Home.
  * The first exit of a library that had not started setup starts the
  * orientation walk (walk.tsx); a later one does not. Index later and
  * Configure later leave the criteria unset, so Home keeps asking for them.
@@ -326,7 +327,7 @@ export function SetupIndexPage() {
   const status = running ? m.setup_footer_running() : unscanned.length > 0 ? m.setup_footer_unindexed({ count: unscanned.length, n: formatCount(unscanned.length) }) : finished ? m.setup_footer_finished() : undefined
   const flow = finished
     ? setupFlow(m, "index", { proceed: openLibrary, next: null, gate: valid ? null : { reason: m.setup_criteria_needed(), blockers }, summary: status }, progress)
-    : setupFlow(m, "index", { proceed: start, next: null, skip: { id: "setup-index-later", label: m.setup_index_later(), run: () => exit("finish") }, gate, summary: status }, progress)
+    : setupFlow(m, "index", { proceed: start, next: null, skip: { id: "setup-index-later", label: m.setup_index_later(), run: () => exit("defer") }, gate, summary: status }, progress)
   const counts = scanCounts(active)
   const provisional = running || counts.complete < counts.scans
 

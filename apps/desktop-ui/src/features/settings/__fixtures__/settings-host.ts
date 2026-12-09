@@ -138,6 +138,7 @@ export function refusal(code: ErrorResponse["code"], retry: ErrorResponse["retry
 export function settingsHost(state: Catalog = catalog()) {
   const calls: { command: string; args: Record<string, unknown> }[] = []
   const failures = new Map<string, ErrorResponse>()
+  let exitedElsewhere = false
   let next = 1
   const handler = (command: string, args?: unknown): unknown => {
     const a = (args ?? {}) as Record<string, unknown>
@@ -271,6 +272,9 @@ export function settingsHost(state: Catalog = catalog()) {
       case "library_setup_state":
         return state.setup
       case "library_leave_setup": {
+        // Another window's exit commits between this window's read and its write.
+        if (exitedElsewhere && state.setup === "not_started") state.setup = "deferred"
+        exitedElsewhere = false
         const firstExit = state.setup === "not_started"
         state.setup = a.exit === "finish" || state.setup === "finished" ? "finished" : "deferred"
         return { state: state.setup, firstExit }
@@ -292,6 +296,10 @@ export function settingsHost(state: Catalog = catalog()) {
     calls,
     sent: (command: string) => calls.filter((c) => c.command === command).map((c) => c.args),
     /** The next `command` call is refused with `code`. */
+    /** Another window leaves setup just before the next `library_leave_setup` write, after any read. */
+    exitElsewhere: () => {
+      exitedElsewhere = true
+    },
     fail: (command: string, code: ErrorResponse["code"], retry: ErrorResponse["retry"] = "retry", field: ErrorResponse["field"] = null) => failures.set(command, refusal(code, retry, null, field)),
   }
 }
