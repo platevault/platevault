@@ -1516,12 +1516,13 @@ export const commands = {
 	 */
 	planningSetDefaultSite: (siteId: string | null, expectedRevision: number) => typedError<DefaultSiteSaved, ErrorResponse>(__TAURI_INVOKE("planning_set_default_site", { siteId, expectedRevision })),
 	/**
-	 *  Home's stored criteria at their revision: none at revision 0 until the
-	 *  user sets them, because no criterion has a default.
+	 *  Home's stored criteria at their revision, for the criteria dialogs: none
+	 *  at revision 0 until the user sets them, because no criterion has a
+	 *  default, and none at the row's own revision when the recorded criteria are
+	 *  not valid, so the dialog can save over them.
 	 * 
 	 *  # Errors
-	 *  `PersistenceFailure` when the catalog or the recorded criteria can't be
-	 *  read.
+	 *  `PersistenceFailure` when the catalog can't be read.
 	 */
 	planningHomeCriteria: () => typedError<HomeCriteria, ErrorResponse>(__TAURI_INVOKE("planning_home_criteria")),
 	/**
