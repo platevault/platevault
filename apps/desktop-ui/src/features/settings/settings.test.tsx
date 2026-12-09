@@ -743,6 +743,27 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
+    "shows Not checked and Check now when the target folder changes after a check, and runs no second check (J18 S7a)",
+    async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
+      const { user, client } = renderAt("/settings/applications")
+      const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      await user.click(await within(row).findByRole("button", { name: m.settings_developer_mode_check() }))
+      expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
+      host.state.locations = [...host.state.locations, location("loc-2", "Results", "results")]
+      await act(() => client.invalidateQueries())
+      const next = (await screen.findByText(m.settings_symlinks_in({ name: "Results" }))).closest("section") as HTMLElement
+      expect(within(next).getByText(m.status_not_checked())).toBeInTheDocument()
+      expect(within(next).queryByText(m.status_off())).toBeNull()
+      expect(within(next).getByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(host.sent("library_check_symlinks")).toHaveLength(1)
+    },
+    TEST_MS,
+  )
+
+  it(
     "shows a failed locations refresh with Check again over the cached Developer Mode row, then recovers (J18 S7a)",
     async () => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")

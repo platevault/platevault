@@ -32,7 +32,8 @@ export function DeveloperModeCheck({ rows }: { rows: { state: LocationState }[] 
   const name = target?.state.location.name ?? ""
   // A mutation, not a query: the probe writes, so a library refetch (a saved profile invalidates every library query) must never run it.
   const checked = useMutation({ mutationFn: (folder: NativePathWire) => data(library.libraryCheckSymlinks(folder)) })
-  const asked = !checked.isIdle
+  // The result belongs to the folder that was probed: a different target reads Not checked until asked again.
+  const asked = !checked.isIdle && checked.variables === path
   const probe = () => {
     if (path !== null) checked.mutate(path)
   }
