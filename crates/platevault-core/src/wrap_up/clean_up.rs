@@ -111,7 +111,7 @@ impl Library {
                 .await?;
             return Ok(CleanUpReport { record, results: Vec::new(), view_removed: false });
         }
-        let operation = self.catalog().begin_clean_up(project_id, review.desired_revision).await?;
+        let operation = self.reserve_clean_up(project_id, review.desired_revision).await?;
         let inputs = self.catalog().apply_inputs(project_id).await?;
         let protection = self.output_protection(project_id).await?;
         let project = project_folder(inputs.parent.as_ref(), &inputs.name)?.ok_or_else(|| {
@@ -185,6 +185,18 @@ impl Library {
         }
         let record = self.catalog().finish_clean_up(&operation, view_removed).await?;
         Ok(CleanUpReport { record, results, view_removed })
+    }
+
+    /// Reserve the Project for its Clean up. An Open that verified the View
+    /// starts its process first; an Open that starts later sees the
+    /// reservation and refuses.
+    async fn reserve_clean_up(
+        &self,
+        project_id: Uuid,
+        expected: crate::Revision,
+    ) -> Result<crate::ProjectOperation, LibraryError> {
+        let _open = crate::handoff::view_swap_guard(project_id).await;
+        self.catalog().begin_clean_up(project_id, expected).await
     }
 
     /// Move one leftover the user ticked to the OS Trash once it is still the

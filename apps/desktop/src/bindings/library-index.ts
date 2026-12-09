@@ -865,6 +865,21 @@ export const commands = {
 	 */
 	sessionsArchive: (selection: ArchiveSelection) => typedError<ArchiveProgress, ErrorResponse>(__TAURI_INVOKE("sessions_archive", { selection })),
 	/**
+	 *  Both library clean-ups as they open. Read-only.
+	 * 
+	 *  # Errors
+	 *  Catalog failures.
+	 */
+	libraryCleanupReview: () => typedError<LibraryCleanupReview, ErrorResponse>(__TAURI_INVOKE("library_cleanup_review")),
+	/**
+	 *  Move the ticked items of the review whose digest the request echoes.
+	 * 
+	 *  # Errors
+	 *  `Conflict` when the review moved since the user saw it; `InvalidInput`
+	 *  for an item the review did not offer; journal and catalog failures.
+	 */
+	libraryCleanup: (request: LibraryCleanupRequest) => typedError<LibraryCleanupReport, ErrorResponse>(__TAURI_INVOKE("library_cleanup", { request })),
+	/**
 	 *  What `View (previous)/` holds that still waits for review or was kept,
 	 *  relative to the Project folder. Read-only; empty for a Project with none.
 	 * 
@@ -1258,6 +1273,48 @@ export const commands = {
 	 */
 	prepareProfileUpdate: (profileId: string, expectedRevision: number, input: ProfileInput) => typedError<Profile, ErrorResponse>(__TAURI_INVOKE("prepare_profile_update", { profileId, expectedRevision, input })),
 	/**
+	 *  Delete a profile no Project names (PREP-FR-02).
+	 * 
+	 *  # Errors
+	 *  `NotFound`; `Conflict` for a stale revision; `InvalidInput` on `profile`
+	 *  while a Project's View still opens in it.
+	 */
+	prepareProfileDelete: (profileId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("prepare_profile_delete", { profileId, expectedRevision })),
+	/**
+	 *  Whether a profile's executable can be started (PREP-AC-10).
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown profile.
+	 */
+	prepareProfileCheck: (profileId: string) => typedError<ProfileCheck, ErrorResponse>(__TAURI_INVOKE("prepare_profile_check", { profileId })),
+	/**
+	 *  Applications installed in the standard places (PREP-FR-01). Records
+	 *  nothing; the user adds one as a profile.
+	 * 
+	 *  # Errors
+	 *  None at runtime; the lookup reads the file system only.
+	 */
+	prepareProfileDetect: () => typedError<DetectedApplication[], ErrorResponse>(__TAURI_INVOKE("prepare_profile_detect")),
+	/**
+	 *  Re-verify the applied View, then open it in the Project's application
+	 *  (PREP-FR-10). Success means the application started; nothing about the
+	 *  Project changes either way (RES-FR-07).
+	 * 
+	 *  # Errors
+	 *  `NotFound` without an applied View; `InvalidInput` on `profile` with no
+	 *  application chosen; `SourceUnavailable` for an executable that can't
+	 *  start; `IdentityConflict` naming the entries that changed since Apply.
+	 */
+	projectViewOpen: (projectId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("project_view_open", { projectId })),
+	/**
+	 *  Show the Project's `View/` in the file manager (PREP-FR-10).
+	 * 
+	 *  # Errors
+	 *  `NotFound` when the Project has no View on disk; `SourceUnavailable` when
+	 *  the file manager could not show it.
+	 */
+	projectViewReveal: (projectId: string) => typedError<RevealSelection, ErrorResponse>(__TAURI_INVOKE("project_view_reveal", { projectId })),
+	/**
 	 *  Every frame type's effective template beside its default.
 	 * 
 	 *  # Errors
@@ -1526,12 +1583,13 @@ export const commands = {
 	 */
 	planningSetDefaultSite: (siteId: string | null, expectedRevision: number) => typedError<DefaultSiteSaved, ErrorResponse>(__TAURI_INVOKE("planning_set_default_site", { siteId, expectedRevision })),
 	/**
-	 *  Home's stored criteria at their revision: none at revision 0 until the
-	 *  user sets them, because no criterion has a default.
+	 *  Home's stored criteria at their revision, for the criteria dialogs: none
+	 *  at revision 0 until the user sets them, because no criterion has a
+	 *  default, and none at the row's own revision when the recorded criteria are
+	 *  not valid, so the dialog can save over them.
 	 * 
 	 *  # Errors
-	 *  `PersistenceFailure` when the catalog or the recorded criteria can't be
-	 *  read.
+	 *  `PersistenceFailure` when the catalog can't be read.
 	 */
 	planningHomeCriteria: () => typedError<HomeCriteria, ErrorResponse>(__TAURI_INVOKE("planning_home_criteria")),
 	/**
@@ -3948,6 +4006,16 @@ export type DeliveryState =
 /**  Left `sending` by an interrupted run; never sent again. */
 "uncertain";
 
+/**
+ *  An installed application found in a standard place (PREP-FR-01). Nothing
+ *  is recorded until the user adds it as a profile.
+ */
+export type DetectedApplication = {
+	name: string,
+	kind: ProfileKind,
+	executable: NativePathWire,
+};
+
 export type DigestEvidence = DigestEvidence_Serialize | DigestEvidence_Deserialize;
 
 export type DigestEvidence_Deserialize = {
@@ -4144,6 +4212,17 @@ export type ExclusionBasis =
 "unusable" | 
 /**  The user excluded it, in this Project only. */
 "user";
+
+/**  What a profile's configured executable is on this machine. */
+export type ExecutableStatus = 
+/**  The profile names no executable yet. */
+"not_configured" | 
+/**  The path is gone. */
+"missing" | 
+/**  The path is a folder, or a link to nothing. */
+"not_a_file" | 
+/**  A file this user may not run. */
+"not_executable" | "ready";
 
 export type ExpectedAsset = ExpectedAsset_Serialize | ExpectedAsset_Deserialize;
 
@@ -5746,6 +5825,56 @@ export type LayoutRecognition = {
 };
 
 /**
+ *  One ticked item: a rejected frame's or an extra copy's
+ *  `TrashCandidate::id` in its row. The row keeps a frame's key apart from a
+ *  copy's id.
+ */
+export type LibraryCleanupPick = {
+	group: TrashGroup,
+	id: string,
+};
+
+export type LibraryCleanupReport = {
+	/**  The files that reached the OS Trash. */
+	moved: NativePathWire[],
+	/**  Every approved item that stayed, with its reason. Nothing of it moved. */
+	refused: TrashRefusal[],
+	/**
+	 *  The copies of Unusable frames that stayed while other copies of the
+	 *  same frame moved, each with the frame's id and its reason: the OS
+	 *  Trash takes one file at a time, so a frame is never moved atomically.
+	 */
+	partial: TrashRefusal[],
+	/**
+	 *  Items whose recorded state cannot prove where the file is: it may be
+	 *  in place or already in the OS Trash.
+	 */
+	uncertain: TrashRefusal[],
+	/**
+	 *  Copies that reached the OS Trash but whose reviewed record the
+	 *  catalog refused to mark Trashed, with its reason; a rescan settles them.
+	 */
+	unrecorded: TrashRefusal[],
+};
+
+/**  The items the user ticked in a review. */
+export type LibraryCleanupRequest = {
+	digest: string,
+	selected: LibraryCleanupPick[],
+};
+
+/**
+ *  The library's two clean-ups outside any Project: Unusable frames and
+ *  extra byte-identical copies, as they open (STO-FR-18, D-W156).
+ */
+export type LibraryCleanupReview = {
+	/**  Names the review; the confirmation echoes it. */
+	digest: string,
+	/**  `RejectedFrames` then `DuplicateCopies`. Nothing is preselected. */
+	groups: TrashGroupOffer[],
+};
+
+/**
  *  The stable machine code of a [`LibraryError`]: what the client switches on
  *  and the key of its user-facing message. The desktop catalogues
  *  (`apps/desktop/messages/<locale>.json`) word each code as
@@ -7034,6 +7163,15 @@ export type Profile = {
 	revision: number,
 	createdAt: string,
 	updatedAt: string,
+};
+
+/**
+ *  The result of checking a profile's executable (PREP-AC-10): Open is
+ *  offered only for `Ready`; otherwise Choose application or Reveal View.
+ */
+export type ProfileCheck = {
+	profileId: string,
+	executable: ExecutableStatus,
 };
 
 /**  What the user enters for a profile. */

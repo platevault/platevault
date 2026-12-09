@@ -67,6 +67,7 @@ use std::sync::Arc;
 use contracts_core::captures::NEW_CAPTURES_EVENT;
 use desktop_services::captures::NewCapturesFeed;
 use desktop_services::jobs::{MeasurementProgressFeed, ScanProgressFeed};
+use platevault_core::catalog_owner::CatalogOwner;
 use platevault_core::import::devices::DeviceWatch;
 use platevault_core::library::Library;
 use platevault_core::new_captures::CaptureWatch;
@@ -221,6 +222,9 @@ macro_rules! library_commands {
             // sessions archive (064 LIB-FR-17, 071 STO-FR-13)
             crate::commands::sessions_archive::sessions_archive_review,
             crate::commands::sessions_archive::sessions_archive,
+            // library clean-ups (071 STO-FR-18, D-W156)
+            crate::commands::library_cleanup::library_cleanup_review,
+            crate::commands::library_cleanup::library_cleanup,
             // view previous (066, 071 STO-FR-10; D-W110)
             crate::commands::view_previous::project_previous_items,
             crate::commands::view_previous::project_review_previous_item,
@@ -269,6 +273,11 @@ macro_rules! library_commands {
             crate::commands::profiles::prepare_profiles,
             crate::commands::profiles::prepare_profile_create,
             crate::commands::profiles::prepare_profile_update,
+            crate::commands::profiles::prepare_profile_delete,
+            crate::commands::profiles::prepare_profile_check,
+            crate::commands::profiles::prepare_profile_detect,
+            crate::commands::profiles::project_view_open,
+            crate::commands::profiles::project_view_reveal,
             // import
             crate::commands::naming::naming_get,
             crate::commands::naming::naming_save,
@@ -422,6 +431,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // frame paints with it (`FirstFrame`).
     app.manage(Arc::new(PreferenceStore::open(preferences_path(&app)?)));
     app.manage(managed_data_directory(&data_dir));
+    // One app per catalog: a second instance on this data directory stops
+    // here, before Wrap up recovery, Open or Clean up can touch the library.
+    // Managed state holds the lock until the app exits.
+    app.manage(CatalogOwner::claim(&data_dir)?);
     let catalog = data_dir.join(CATALOG_FILE);
     let library = tauri::async_runtime::block_on(Library::open(&catalog, provider.as_ref()))
         .map_err(|error| format!("cannot open library catalog {}: {error}", catalog.display()))?;
@@ -450,6 +463,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 Err(error) => {
                     tracing::error!(%error, "wrap up recovery stopped; the next start resumes it");
                 }
+            }
+        }
+    });
+    // STO-FR-18: finish a library clean-up a stop interrupted.
+    tauri::async_runtime::spawn({
+        let library = Arc::clone(&library);
+        let trash = trash.get();
+        async move {
+            if let Err(error) = library.recover_library_cleanups(trash).await {
+                tracing::error!(%error, "library clean-up recovery stopped; the next start resumes it");
             }
         }
     });

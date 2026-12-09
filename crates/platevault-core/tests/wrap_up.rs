@@ -1099,3 +1099,227 @@ async fn a_copy_changed_after_its_verification_moves_no_record_or_link() {
         "{progress:#?}"
     );
 }
+
+/// Records each launch; a kept View opens only through links that read
+/// where the archive moved the originals.
+#[derive(Default)]
+struct Launches(Mutex<usize>);
+
+impl platevault_core::handoff::ViewLauncher for Launches {
+    fn launch(&self, _: &platevault_core::handoff::ViewLaunch) -> Result<(), String> {
+        *self.0.lock().unwrap() += 1;
+        Ok(())
+    }
+}
+
+/// PREP-FR-10, D-W111: Archive records a new link identity, target and
+/// digest beside the frozen manifest. Open verifies each kept link against
+/// that record: the repointed View opens, and a link replaced since the
+/// repoint is refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_repointed_kept_view_opens_and_a_link_replaced_since_does_not() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let world = world(ViewMode::Symlinks).await;
+    let program = world.temp.path().join("siril");
+    fs::write(&program, b"#!/bin/sh\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let profile = world
+        .catalog()
+        .create_profile(&ProfileInput {
+            name: "Siril".into(),
+            kind: ProfileKind::Generic,
+            executable: Some(NativePath::from_path(&program)),
+            args: vec!["{view}".into()],
+            capability_evidence: CapabilityEvidence {
+                input_behavior: InputBehavior::ReadOnly,
+                proofs: vec![CapabilityProof {
+                    capability: Capability::Input,
+                    evidence: "opens View/ read-only".into(),
+                }],
+            },
+        })
+        .await
+        .unwrap();
+    world
+        .sql(
+            "UPDATE projects SET profile_id = ?2 WHERE id = ?1",
+            &[&world.project.to_string(), &profile.id.to_string()],
+        )
+        .await;
+    world.apply().await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let request = close_all(&world, &archive, &review).await;
+    let report =
+        world.library.close_project(&request, trash.dyn_trash(), &Unattended).await.unwrap();
+    assert_eq!(report.lifecycle, ProjectLifecycle::Archived, "{report:#?}");
+    let launches = Launches::default();
+
+    world.library.open_view(world.project, &launches).await.unwrap();
+    assert_eq!(*launches.0.lock().unwrap(), 1, "the repointed View opens");
+
+    // A link put in its place after the repoint has another identity.
+    let link = review.links[0].link.to_path_buf().unwrap();
+    let target = fs::read_link(&link).unwrap();
+    assert!(reads_below(&link, &archive_root));
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let refused = world.library.open_view(world.project, &launches).await.unwrap_err();
+    assert_eq!(kind(&refused), "identity_conflict", "{refused:?}");
+    assert_eq!(*launches.0.lock().unwrap(), 1, "nothing more launched");
+}
+
+/// An Open that has verified the View starts its process before Clean up can
+/// reserve the Project and remove an input from under it: Clean up waits for
+/// the launch, then removes what was ticked.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn clean_up_waits_until_a_pending_open_has_started_its_process() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::time::Duration;
+
+    struct Gate {
+        entered: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl platevault_core::handoff::ViewLauncher for Gate {
+        fn launch(&self, _: &platevault_core::handoff::ViewLaunch) -> Result<(), String> {
+            self.entered.send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+            Ok(())
+        }
+    }
+
+    let world = world(ViewMode::Copies).await;
+    let program = world.temp.path().join("siril");
+    fs::write(&program, b"#!/bin/sh\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let profile = world
+        .catalog()
+        .create_profile(&ProfileInput {
+            name: "Siril".into(),
+            kind: ProfileKind::Generic,
+            executable: Some(NativePath::from_path(&program)),
+            args: vec!["{view}".into()],
+            capability_evidence: CapabilityEvidence {
+                input_behavior: InputBehavior::ReadOnly,
+                proofs: vec![CapabilityProof {
+                    capability: Capability::Input,
+                    evidence: "opens View/ read-only".into(),
+                }],
+            },
+        })
+        .await
+        .unwrap();
+    world
+        .sql(
+            "UPDATE projects SET profile_id = ?2 WHERE id = ?1",
+            &[&world.project.to_string(), &profile.id.to_string()],
+        )
+        .await;
+    world.apply().await;
+    let trash = bin(&world);
+    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let chosen = review.entries[0].path.clone();
+    let request = CleanUpRequest {
+        project_id: world.project,
+        desired_revision: review.desired_revision,
+        generation: review.generation,
+        selected: vec![chosen.clone()],
+    };
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let gate = Arc::new(Gate { entered: entered_tx, release: Mutex::new(release_rx) });
+    let library = Arc::clone(&world.library);
+    let project = world.project;
+    let open = tokio::spawn(async move { library.open_view(project, gate.as_ref()).await });
+    tokio::task::spawn_blocking(move || entered_rx.recv().unwrap()).await.unwrap();
+
+    let library = Arc::clone(&world.library);
+    let dyn_trash = trash.dyn_trash();
+    let mut clean_up =
+        tokio::spawn(async move { library.clean_up(&request, dyn_trash).await.map(drop) });
+    let early = tokio::time::timeout(Duration::from_millis(400), &mut clean_up).await;
+    assert!(early.is_err(), "Clean up ran while a verified Open was still starting: {early:?}");
+    assert!(world.folder().join(chosen.to_path_buf().unwrap()).exists(), "the input is kept");
+
+    release_tx.send(()).unwrap();
+    open.await.unwrap().unwrap();
+    clean_up.await.unwrap().unwrap();
+    assert_eq!(trash.moved(), [world.folder().join(chosen.to_path_buf().unwrap())]);
+}
+
+/// STO-FR-06: the archive's own record says what the archived copy must hold,
+/// and Open checks against it, not against Apply's digest: a copy the record
+/// vouches for opens even when its digest differs from Apply's, and one that
+/// no longer matches its record is refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_repointed_link_is_checked_against_the_archive_record_not_the_apply_digest() {
+    use sha2::{Digest as _, Sha256};
+    use std::os::unix::fs::PermissionsExt as _;
+    let world = world(ViewMode::Symlinks).await;
+    let program = world.temp.path().join("siril");
+    fs::write(&program, b"#!/bin/sh\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let profile = world
+        .catalog()
+        .create_profile(&ProfileInput {
+            name: "Siril".into(),
+            kind: ProfileKind::Generic,
+            executable: Some(NativePath::from_path(&program)),
+            args: vec!["{view}".into()],
+            capability_evidence: CapabilityEvidence {
+                input_behavior: InputBehavior::ReadOnly,
+                proofs: vec![CapabilityProof {
+                    capability: Capability::Input,
+                    evidence: "opens View/ read-only".into(),
+                }],
+            },
+        })
+        .await
+        .unwrap();
+    world
+        .sql(
+            "UPDATE projects SET profile_id = ?2 WHERE id = ?1",
+            &[&world.project.to_string(), &profile.id.to_string()],
+        )
+        .await;
+    world.apply().await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let request = close_all(&world, &archive, &review).await;
+    world.library.close_project(&request, trash.dyn_trash(), &Unattended).await.unwrap();
+    let launches = Launches::default();
+    world.library.open_view(world.project, &launches).await.unwrap();
+
+    // The archived copy changes and the archive's record is the one that says so.
+    let link = review.links[0].link.to_path_buf().unwrap();
+    let archived = fs::canonicalize(&link).unwrap();
+    let mut bytes = fs::read(&archived).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    let modified = fs::metadata(&archived).unwrap().modified().unwrap();
+    fs::write(&archived, &bytes).unwrap();
+    fs::File::options().write(true).open(&archived).unwrap().set_modified(modified).unwrap();
+    let refused = world.library.open_view(world.project, &launches).await.unwrap_err();
+    assert_eq!(kind(&refused), "identity_conflict", "bytes the record doesn't vouch for");
+
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    world.sql("DROP TRIGGER view_entry_repoints_kept_update", &[]).await;
+    let seq = review.links[0].seq.to_string();
+    world
+        .sql(
+            "UPDATE view_entry_repoints SET sha256 = ?1 WHERE seq = CAST(?2 AS INTEGER)",
+            &[&digest, &seq],
+        )
+        .await;
+    world.library.open_view(world.project, &launches).await.unwrap();
+    assert_eq!(*launches.0.lock().unwrap(), 2, "the record's digest, not Apply's, decides");
+}

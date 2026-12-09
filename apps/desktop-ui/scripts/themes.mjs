@@ -361,7 +361,7 @@ const SPECS = {
     const between = mix(s.base03, s.base02, 0.5)
     return {
       background: s.base03, card: between, popover: s.base02, secondary: s.base02, muted: between, accent: mix(s.base02, s.base01, 0.3), chrome: s.base02, sidebar: between, sidebarAccent: mix(s.base02, s.base01, 0.3),
-      foreground: s.base1, mutedForeground: s.base0, link: s.blue, primary: s.blue, primaryForeground: s.base3, selected: s.blue, selectedForeground: s.base3,
+      foreground: s.base1, mutedForeground: s.base0, link: s.blue, primary: s.blue, primaryForeground: s.base03, selected: s.blue, selectedForeground: s.base03,
       destructive: s.red, success: s.green, warning: s.yellow, info: s.blue, ring: s.blue, input: s.base01, separator: shade(s.base03, -0.05), plate: shade(s.base03, -0.08), mount: s.base02,
       chart: [s.blue, s.cyan, s.green, s.base01, s.base1],
     }
@@ -451,6 +451,8 @@ function complete(spec, scheme) {
     accentForeground: (t) => t.foreground,
     sidebarForeground: (t) => t.foreground,
     sidebarAccentForeground: (t) => t.accentForeground,
+    // The primary button's hover fill steps away from its own text, so hover never lowers the text's contrast.
+    primaryHover: (t) => shade(t.primary, t.primaryForeground.l > t.primary.l ? -PRIMARY_HOVER_DL : PRIMARY_HOVER_DL),
     sidebarPrimary: (t) => t.selected,
     sidebarPrimaryForeground: (t) => t.selectedForeground,
     sidebarBorder: (t) => t.separator,
@@ -462,12 +464,15 @@ function complete(spec, scheme) {
   const tokens = { ...spec }
   // Destructive-button text starts from the tone and is then raised on its own.
   tokens.destructiveForeground ??= dark ? shade(spec.destructive, 0.08, 0.7) : spec.destructive
+  // The selected tab segment's edge starts from the control boundary and is then raised on its own, so
+  // lifting it never lightens the grouped fields that fill with `--input`.
+  tokens.tabEdge ??= spec.input
   for (const [key, source] of Object.entries(follow)) tokens[key] = source(tokens)
   return { tokens, follow }
 }
 
 /** The token an adjustment moves: a following role moves its source. */
-const SOURCE = { cardForeground: "foreground", popoverForeground: "foreground", secondaryForeground: "foreground", accentForeground: "foreground", sidebarForeground: "foreground", sidebarAccentForeground: "accentForeground", sidebarPrimary: "selected", sidebarPrimaryForeground: "selectedForeground", sidebarRing: "ring" }
+const SOURCE = { primaryHover: "primary", cardForeground: "foreground", popoverForeground: "foreground", secondaryForeground: "foreground", accentForeground: "foreground", sidebarForeground: "foreground", sidebarAccentForeground: "accentForeground", sidebarPrimary: "selected", sidebarPrimaryForeground: "selectedForeground", sidebarRing: "ring" }
 
 // ---------------------------------------------------------------------------
 // Checks and adjustment
@@ -481,11 +486,14 @@ const MARGIN = 0.06
 const STATE_DELTA_L = 0.05
 /** Text hierarchy: body text stays this far above secondary text in OKLCH lightness. */
 const HIERARCHY_DELTA_L = 0.08
+/** The primary button's hover fill sits this far from `--primary` in OKLCH lightness, away from `--primary-foreground`. */
+const PRIMARY_HOVER_DL = 0.04
 
 const SURFACES = ["background", "card", "popover", "secondary", "muted", "accent", "chrome", "sidebar", "sidebarAccent", "mount"]
 const TEXT = ["foreground", "accentForeground", "sidebarForeground", "mutedForeground", "link", "success", "warning", "info", "destructive"]
 const FILLS = [
   ["primaryForeground", "primary"],
+  ["primaryForeground", "primaryHover"],
   ["selectedForeground", "selected"],
   ["sidebarPrimaryForeground", "sidebarPrimary"],
 ]
@@ -495,10 +503,35 @@ const TINT = { tones: ["success", "warning", "info", "destructive"], alpha: 0.16
 const DESTRUCTIVE_BUTTON = { alpha: 0.3, surfaces: ["background", "card", "popover", "chrome"] }
 const GLYPHS = [
   ["input", ["background", "card", "popover"]],
-  ["ring", ["background", "card", "popover", "sidebar", "chrome"]],
+  // The selected segment's border on a segmented tab list.
+  ["tabEdge", ["muted"]],
+  // accent: the current table row's bar on the row's own fill.
+  ["ring", ["background", "card", "popover", "sidebar", "chrome", "accent"]],
+  // The current row of a section nav is its fill alone, on the page or the sidebar.
+  ["selected", ["background", "card", "sidebar"]],
 ]
+/**
+ * State cues on a tint, as components/ui/table.tsx paints a selected row (`bg-primary/16`, hover
+ * `bg-primary/22`; dark `bg-primary/8`, hover `bg-primary/12`) on the page and on a card (pinned cells
+ * paint the row tint over `--card`): the checked checkbox (`--primary`) and the current row's bar
+ * (`--ring`), 3:1 against the tint at rest and on hover. Dark tints less, because white text caps how
+ * light a dark theme's `--primary` can be.
+ */
+const STATE_TINT = { tint: "primary", tokens: ["primary", "ring"], alpha: { light: [0.16, 0.22], dark: [0.08, 0.12] }, surfaces: ["background", "card"] }
+/**
+ * The selected segment of a tab list (components/ui/tabs.tsx): its `--tab-edge` border against the fill
+ * inside it, as rendered. Light fills with `--background`; dark fills with `--input` at 30% over the
+ * `--muted` list.
+ */
+const SEGMENT = { token: "tabEdge", fill: "input", alpha: 0.3, surface: "muted" }
+/**
+ * A grouped field (components/ui/input-group.tsx, the pickers' combobox): its control is transparent,
+ * so placeholder (`--muted-foreground`) and value (`--foreground`) text sit on the group's fill. Light
+ * groups have none (the TEXT rows cover them); dark groups fill with `--input` at 30% over the page or a card.
+ */
+const GROUPED_FIELD = { fill: "input", alpha: 0.3, tokens: ["mutedForeground", "foreground"], surfaces: ["background", "card"] }
 
-function textChecks(t) {
+function textChecks(t, scheme) {
   const rows = []
   for (const token of TEXT) for (const surface of SURFACES) rows.push({ kind: "text", token, surface, value: ratio(over(t[token], t[surface]), over(t[surface], [1, 1, 1])) })
   for (const [token, fill] of FILLS) rows.push({ kind: "fill", token, surface: fill, value: ratio(over(t[token], t[fill]), over(t[fill], [1, 1, 1])) })
@@ -515,10 +548,28 @@ function textChecks(t) {
     rows.push({ kind: "tint", token: "destructiveForeground", surface: `destructive/${DESTRUCTIVE_BUTTON.alpha * 100}% on ${surface}`, value: ratio(over(t.destructiveForeground, tint), tint) })
   }
   for (const [token, surfaces] of GLYPHS) for (const surface of surfaces) rows.push({ kind: "glyph", token, surface, value: ratio(over(t[token], t[surface]), over(t[surface], [1, 1, 1])) })
+  for (const tintAlpha of STATE_TINT.alpha[scheme]) {
+    for (const surface of STATE_TINT.surfaces) {
+      const tint = over(alpha(t[STATE_TINT.tint], tintAlpha), over(t[surface], [1, 1, 1]))
+      for (const token of STATE_TINT.tokens) {
+        rows.push({ kind: "state", token, surface: `${STATE_TINT.tint}/${Math.round(tintAlpha * 100)}% on ${surface}`, value: ratio(over(t[token], tint), tint) })
+      }
+    }
+  }
+  if (scheme === "dark") {
+    const fill = over(alpha(t[SEGMENT.fill], SEGMENT.alpha), over(t[SEGMENT.surface], [1, 1, 1]))
+    rows.push({ kind: "state", token: SEGMENT.token, surface: `${SEGMENT.fill}/${SEGMENT.alpha * 100}% on ${SEGMENT.surface}`, value: ratio(over(t[SEGMENT.token], fill), fill) })
+    for (const surface of GROUPED_FIELD.surfaces) {
+      const group = over(alpha(t[GROUPED_FIELD.fill], GROUPED_FIELD.alpha), over(t[surface], [1, 1, 1]))
+      for (const token of GROUPED_FIELD.tokens) {
+        rows.push({ kind: "text", token, surface: `${GROUPED_FIELD.fill}/${GROUPED_FIELD.alpha * 100}% on ${surface}`, value: ratio(over(t[token], group), group) })
+      }
+    }
+  }
   return rows
 }
 
-const target = (row) => (row.kind === "glyph" ? GLYPH_TARGET : TEXT_TARGET)
+const target = (row) => (row.kind === "glyph" || row.kind === "state" ? GLYPH_TARGET : TEXT_TARGET)
 
 /** Move one token's lightness away from what it sits on, keeping hue and as much chroma as sRGB allows. */
 function step(c, direction) {
@@ -550,24 +601,21 @@ function adjust(id, scheme, spec) {
 
   for (let round = 0; round < 150; round += 1) {
     sync()
-    const rows = textChecks(t)
+    const rows = textChecks(t, scheme)
     const flat = Math.abs(t.foreground.l - t.mutedForeground.l) < HIERARCHY_DELTA_L
     if (pass(rows) && !flat) break
-    const failing = new Set(rows.filter((row) => row.value < target(row) + MARGIN).map((row) => owner(row.kind === "fill" ? row.surface : row.token)))
-    if (flat) failing.add("foreground")
-    for (const token of failing) {
-      const fill = FILLS.find(([, f]) => owner(f) === token)
-      if (fill) {
-        // A fill moves away from its own text colour.
-        const lighterText = t[fill[0]].l > t[token].l
-        t[token] = step(t[token], lighterText ? -1 : 1)
-      } else {
-        t[token] = step(t[token], away)
-      }
+    // Each failing token moves once per round: a fill away from its own text colour, anything else away from the surfaces.
+    const moves = new Map()
+    for (const row of rows.filter((r) => r.value < target(r) + MARGIN)) {
+      const token = owner(row.kind === "fill" ? row.surface : row.token)
+      if (moves.has(token)) continue
+      moves.set(token, row.kind === "fill" ? (t[row.token].l > t[token].l ? -1 : 1) : away)
     }
+    if (flat && !moves.has("foreground")) moves.set("foreground", away)
+    for (const [token, direction] of moves) t[token] = step(t[token], direction)
   }
   sync()
-  const rows = textChecks(t)
+  const rows = textChecks(t, scheme)
   const changed = Object.keys(t).filter((key) => key !== "chart" && !follow[key] && css(t[key]) !== css(original[key]))
   return { id, scheme, tokens: t, rows, changed, original, ok: pass(rows) && Math.abs(t.foreground.l - t.mutedForeground.l) >= HIERARCHY_DELTA_L }
 }
@@ -606,7 +654,7 @@ function validateThemeRoles() {
 const ORDER = [
   "background", "foreground", "card", "cardForeground", "popover", "popoverForeground", "primary", "primaryForeground", "link", "secondary", "secondaryForeground",
   "muted", "mutedForeground", "accent", "accentForeground", "destructive", "destructiveForeground", "success", "warning", "info", "border", "separator", "input", "ring",
-  "chrome", "selected", "selectedForeground", "plate", "mount", "scrollbar", "sidebar", "sidebarForeground", "sidebarPrimary", "sidebarPrimaryForeground", "sidebarAccent",
+  "chrome", "selected", "selectedForeground", "plate", "mount", "scrollbar", "primaryHover", "tabEdge", "sidebar", "sidebarForeground", "sidebarPrimary", "sidebarPrimaryForeground", "sidebarAccent",
   "sidebarAccentForeground", "sidebarBorder", "sidebarRing",
 ]
 
@@ -631,7 +679,7 @@ validateThemeRoles()
 const fmt = (v) => v.toFixed(2)
 const min = (rows, kinds) => Math.min(...rows.filter((r) => kinds.includes(r.kind)).map((r) => r.value))
 const failures = results.filter((r) => !r.ok)
-for (const r of results) console.log(`${r.id.padEnd(18)} text ${fmt(min(r.rows, ["text", "fill", "tint"]))}  glyph ${fmt(min(r.rows, ["glyph"]))}  ${r.ok ? "ok" : "FAIL"}  adjusted: ${r.changed.length}`)
+for (const r of results) console.log(`${r.id.padEnd(18)} text ${fmt(min(r.rows, ["text", "fill", "tint"]))}  glyph ${fmt(min(r.rows, ["glyph", "state"]))}  ${r.ok ? "ok" : "FAIL"}  adjusted: ${r.changed.length}`)
 if (failures.length > 0) {
   console.error(`Contrast floor missed: ${failures.map((r) => r.id).join(", ")}`)
   process.exit(1)
@@ -659,7 +707,7 @@ md.push("# Theme contrast")
 md.push("")
 md.push("Generated output from `scripts/themes.mjs`; do not edit by hand.")
 md.push("")
-md.push(`Method: OKLCH to linear sRGB through OKLab (Ottosson's matrices), chroma reduced until the colour is inside sRGB, WCAG 2.x relative luminance and contrast ratio. Tints are composited over their surface in gamma-encoded sRGB, as the browser blends an alpha fill. Floors: 4.5:1 for every text and tone token on every surface, for fill text (primary, selection), for tone text on its own ${TINT.alpha * 100}% tint (status pills and tinted badges at hover strength) and for destructive-button text on a ${DESTRUCTIVE_BUTTON.alpha * 100}% destructive tint; 3:1 for UI glyphs and control boundaries (\`--input\`, \`--ring\`). Hover fills sit at least ${STATE_DELTA_L} OKLCH lightness from the surface they hover on.`)
+md.push(`Method: OKLCH to linear sRGB through OKLab (Ottosson's matrices), chroma reduced until the colour is inside sRGB, WCAG 2.x relative luminance and contrast ratio. Tints are composited over their surface in gamma-encoded sRGB, as the browser blends an alpha fill. Floors: 4.5:1 for every text and tone token on every surface, for fill text (primary, selection), for tone text on its own ${TINT.alpha * 100}% tint (status pills and tinted badges at hover strength) and for destructive-button text on a ${DESTRUCTIVE_BUTTON.alpha * 100}% destructive tint, and for placeholder and value text in a dark grouped field (\`--input\` at ${GROUPED_FIELD.alpha * 100}% over the page or a card); 3:1 for UI glyphs, control boundaries and state fills (\`--input\`, \`--tab-edge\`, \`--ring\`, \`--selected\`) and for a checked checkbox (\`--primary\`) on a selected row's tint (${STATE_TINT.alpha.light * 100}% light, ${STATE_TINT.alpha.dark * 100}% dark). The primary button's hover fill (\`--primary-hover\`) steps ${PRIMARY_HOVER_DL} OKLCH lightness from \`--primary\`, away from its text. Hover fills sit at least ${STATE_DELTA_L} OKLCH lightness from the surface they hover on.`)
 md.push("")
 md.push(`Surfaces: ${SURFACES.map((s) => `\`--${kebab(s)}\``).join(", ")}. The frame plate is an image well and carries no text.`)
 md.push("")
@@ -670,7 +718,7 @@ md.push("|---|---|---|---|---|---|---|---|")
 for (const r of results) {
   const label = THEMES.find((theme) => theme.id === r.id).name
   const adjusted = r.changed.filter((key) => SPECS[r.id][key] !== undefined).map((key) => `\`--${kebab(key)}\``).join(", ") || "none"
-  md.push(`| ${label} | ${r.scheme} | ${fmt(min(r.rows, ["text"]))} | ${fmt(min(r.rows, ["fill"]))} | ${fmt(min(r.rows, ["tint"]))} | ${fmt(min(r.rows, ["glyph"]))} | ${r.ok ? "yes" : "**no**"} | ${adjusted} |`)
+  md.push(`| ${label} | ${r.scheme} | ${fmt(min(r.rows, ["text"]))} | ${fmt(min(r.rows, ["fill"]))} | ${fmt(min(r.rows, ["tint"]))} | ${fmt(min(r.rows, ["glyph", "state"]))} | ${r.ok ? "yes" : "**no**"} | ${adjusted} |`)
 }
 for (const r of results) {
   const label = THEMES.find((theme) => theme.id === r.id).name
@@ -690,6 +738,13 @@ for (const r of results) {
   md.push(`Tint text (minimum per tone): ${[...TINT.tones, "destructiveForeground"].map((tone) => `\`--${kebab(tone)}\` ${fmt(Math.min(...tints.filter((row) => row.token === tone).map((row) => row.value)))}`).join("; ")}.`)
   md.push("")
   md.push(`UI glyphs: ${r.rows.filter((row) => row.kind === "glyph").map((row) => `\`--${kebab(row.token)}\` on \`--${kebab(row.surface)}\` ${fmt(row.value)}`).join("; ")}.`)
+  md.push("")
+  md.push(`State cues: ${r.rows.filter((row) => row.kind === "state").map((row) => `\`--${kebab(row.token)}\` on ${row.surface} ${fmt(row.value)}`).join("; ")}.`)
+  const grouped = r.rows.filter((row) => row.kind === "text" && row.surface.startsWith(`${GROUPED_FIELD.fill}/`))
+  if (grouped.length > 0) {
+    md.push("")
+    md.push(`Grouped field text: ${grouped.map((row) => `\`--${kebab(row.token)}\` on ${row.surface} ${fmt(row.value)}`).join("; ")}.`)
+  }
   if (r.changed.length > 0) {
     md.push("")
     md.push(`Adjusted: ${r.changed.map((key) => `\`--${kebab(key)}\` ${css(r.original[key])} → ${css(r.tokens[key])}`).join("; ")}.`)

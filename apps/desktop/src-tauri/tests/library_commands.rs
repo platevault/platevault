@@ -122,6 +122,8 @@ impl Shell {
                 desktop_shell::commands::archive_destinations::archive_default_set,
                 desktop_shell::commands::sessions_archive::sessions_archive_review,
                 desktop_shell::commands::sessions_archive::sessions_archive,
+                desktop_shell::commands::library_cleanup::library_cleanup_review,
+                desktop_shell::commands::library_cleanup::library_cleanup,
                 desktop_shell::commands::view_previous::project_previous_items,
                 desktop_shell::commands::view_previous::project_review_previous_item,
                 desktop_shell::commands::project_wrap_up::project_clean_up_review,
@@ -711,6 +713,23 @@ fn sessions_archive_family_takes_its_arguments() {
         NOT_FOUND,
         destination,
     );
+}
+
+#[test]
+fn library_cleanup_family_takes_its_arguments() {
+    let shell = Shell::new();
+    let review =
+        shell.invoke("library_cleanup_review", &json!({})).expect("an empty library reviews");
+    assert_eq!(review["groups"].as_array().map(Vec::len), Some(2), "{review}");
+    assert_eq!(review["groups"][0]["group"], "rejected_frames");
+    assert_eq!(review["groups"][1]["group"], "duplicate_copies");
+    let refused = shell
+        .invoke(
+            "library_cleanup",
+            &json!({ "request": { "digest": "0".repeat(64), "selected": [] } }),
+        )
+        .expect_err("a review that never was moved");
+    assert_eq!(refused["code"], "conflict", "{refused}");
 }
 
 #[test]

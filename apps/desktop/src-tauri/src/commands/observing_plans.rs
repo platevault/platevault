@@ -81,16 +81,17 @@ pub async fn planning_set_default_site(
     library.set_default_site(site_id, expected_revision).await.map_err(fail(site_id))
 }
 
-/// Home's stored criteria at their revision: none at revision 0 until the
-/// user sets them, because no criterion has a default.
+/// Home's stored criteria at their revision, for the criteria dialogs: none
+/// at revision 0 until the user sets them, because no criterion has a
+/// default, and none at the row's own revision when the recorded criteria are
+/// not valid, so the dialog can save over them.
 ///
 /// # Errors
-/// `PersistenceFailure` when the catalog or the recorded criteria can't be
-/// read.
+/// `PersistenceFailure` when the catalog can't be read.
 #[tauri::command]
 #[specta::specta]
 pub async fn planning_home_criteria(library: State<'_, Arc<Library>>) -> Reply<HomeCriteria> {
-    library.home_criteria().await.map_err(fail(Some(HOME_CRITERIA_ID)))
+    library.editable_home_criteria().await.map_err(fail(Some(HOME_CRITERIA_ID)))
 }
 
 /// Save Home's criteria over `expected_revision` (0 when never saved).

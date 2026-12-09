@@ -101,66 +101,7 @@ impl Catalog {
             let trashed_at = now()?;
             let mut recorded = Vec::with_capacity(frames.len());
             for frame in frames {
-                let asset = load_asset(conn, frame.asset_id).await?;
-                if let Some(open) = open_episode(conn, asset.id).await? {
-                    if open.storage_operation_id == storage_operation_id
-                        && open.sha256 == frame.sha256
-                    {
-                        let session_id = session_of(conn, asset.id).await?;
-                        recorded.push(TrashedAsset { asset, session_id, episode: open });
-                        continue;
-                    }
-                    let reason =
-                        format!("is already Trashed by operation {}", open.storage_operation_id);
-                    return Err(refused(&asset, &reason));
-                }
-                match asset.availability {
-                    Availability::Trashed => {
-                        return Err(refused(&asset, "is already Trashed"));
-                    }
-                    Availability::Retired => {
-                        return Err(refused(&asset, "is a copy of a retired location"));
-                    }
-                    _ => {}
-                }
-                if asset.fingerprint.content_sha256.as_ref().is_some_and(|sha| *sha != frame.sha256)
-                {
-                    return Err(scoped(
-                        LibraryError::IdentityConflict(format!(
-                            "asset {} was trashed with bytes other than its recorded digest",
-                            asset.id
-                        )),
-                        asset.relative_path.clone(),
-                        Some(asset.id),
-                    ));
-                }
-                sqlx::query(
-                    "UPDATE assets SET availability = 'trashed', verification_pending = 0 \
-                     WHERE id = ?1",
-                )
-                .bind(asset.id.to_string())
-                .execute(&mut *conn)
-                .await?;
-                sqlx::query(
-                    "INSERT INTO asset_trash_episodes (asset_id, storage_operation_id, sha256, \
-                     trashed_at) VALUES (?1, ?2, ?3, ?4)",
-                )
-                .bind(asset.id.to_string())
-                .bind(storage_operation_id.to_string())
-                .bind(&frame.sha256)
-                .bind(&trashed_at)
-                .execute(&mut *conn)
-                .await?;
-                let episode = TrashEpisode {
-                    asset_id: asset.id,
-                    storage_operation_id,
-                    sha256: frame.sha256.clone(),
-                    trashed_at: trashed_at.clone(),
-                    put_back_at: None,
-                };
-                let session_id = session_of(conn, asset.id).await?;
-                let asset = load_asset(conn, asset.id).await?;
-                recorded.push(TrashedAsset { asset, session_id, episode });
+                recorded.push(record_one(conn, storage_operation_id, frame, &trashed_at).await?);
             }
             recorded
         });
@@ -272,6 +213,69 @@ fn episode_from_row(row: &SqliteRow) -> Result<TrashEpisode> {
         trashed_at: row.try_get("trashed_at")?,
         put_back_at: row.try_get("put_back_at")?,
     })
+}
+
+/// Record one frame its operation moved to the OS Trash inside the caller's
+/// write transaction: the checks and episode of [`Catalog::record_trashed`].
+///
+/// # Errors
+/// As [`Catalog::record_trashed`], for this frame.
+pub async fn record_one(
+    conn: &mut SqliteConnection,
+    storage_operation_id: Uuid,
+    frame: &TrashedFrame,
+    trashed_at: &str,
+) -> Result<TrashedAsset> {
+    let asset = load_asset(conn, frame.asset_id).await?;
+    if let Some(open) = open_episode(conn, asset.id).await? {
+        if open.storage_operation_id == storage_operation_id && open.sha256 == frame.sha256 {
+            let session_id = session_of(conn, asset.id).await?;
+            return Ok(TrashedAsset { asset, session_id, episode: open });
+        }
+        let reason = format!("is already Trashed by operation {}", open.storage_operation_id);
+        return Err(refused(&asset, &reason));
+    }
+    match asset.availability {
+        Availability::Trashed => return Err(refused(&asset, "is already Trashed")),
+        Availability::Retired => return Err(refused(&asset, "is a copy of a retired location")),
+        _ => {}
+    }
+    if asset.fingerprint.content_sha256.as_ref().is_some_and(|sha| *sha != frame.sha256) {
+        return Err(scoped(
+            LibraryError::IdentityConflict(format!(
+                "asset {} was trashed with bytes other than its recorded digest",
+                asset.id
+            )),
+            asset.relative_path.clone(),
+            Some(asset.id),
+        ));
+    }
+    sqlx::query(
+        "UPDATE assets SET availability = 'trashed', verification_pending = 0 WHERE id = ?1",
+    )
+    .bind(asset.id.to_string())
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "INSERT INTO asset_trash_episodes (asset_id, storage_operation_id, sha256, trashed_at) \
+         VALUES (?1, ?2, ?3, ?4)",
+    )
+    .bind(asset.id.to_string())
+    .bind(storage_operation_id.to_string())
+    .bind(&frame.sha256)
+    .bind(trashed_at)
+    .execute(&mut *conn)
+    .await?;
+    let episode = TrashEpisode {
+        asset_id: asset.id,
+        storage_operation_id,
+        sha256: frame.sha256.clone(),
+        trashed_at: trashed_at.to_owned(),
+        put_back_at: None,
+    };
+    let session_id = session_of(conn, asset.id).await?;
+    let asset = load_asset(conn, asset.id).await?;
+    Ok(TrashedAsset { asset, session_id, episode })
 }
 
 fn refused(asset: &Asset, reason: &str) -> LibraryError {

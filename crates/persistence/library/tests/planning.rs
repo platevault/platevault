@@ -17,8 +17,8 @@ use persistence_library::{
     PLANNING_SETTINGS_ID,
 };
 use platevault_model::{
-    BlockReason, Darkness, DeliveryState, LibraryError, MoonCriterion, ObservingSite, PlanCriteria,
-    RecoveryAction, Revision, SiteInput, SubscriptionState, TargetRecord, WindowKey,
+    BlockReason, Darkness, DeliveryState, HomeCriteria, LibraryError, MoonCriterion, ObservingSite,
+    PlanCriteria, RecoveryAction, Revision, SiteInput, SubscriptionState, TargetRecord, WindowKey,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
@@ -543,6 +543,8 @@ async fn corrupt_home_criteria_fail_the_read() {
         let catalog = Catalog::open(&fx.db).await.unwrap();
         let error = catalog.home_criteria().await.unwrap_err();
         assert!(matches!(error, LibraryError::PersistenceFailure(_)), "{stored}: {error:?}");
+        let repair = catalog.editable_home_criteria().await.unwrap();
+        assert_eq!(repair, HomeCriteria { criteria: None, revision: 1 }, "{stored}");
         catalog.close().await.unwrap();
     }
 }
