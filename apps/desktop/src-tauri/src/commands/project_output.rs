@@ -1,8 +1,9 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Project Output IPC (RES-FR-01/02/11, RES-AC-02/25): Copy to Output,
-//! Rescan, and Hide and Restore on a generated master offer.
+//! Project Output IPC (RES-FR-01/02/11, RES-AC-02/24/25): Copy to Output,
+//! Rescan, a Result's Kind and Channel, and Hide and Restore on a generated
+//! master offer.
 //!
 //! Registered only by the isolated rebuilt shell ([`crate::library_shell`])
 //! under its `output` block. `Output/` itself is followed by the
@@ -16,7 +17,7 @@ use std::sync::Arc;
 
 use platevault_core::library::Library;
 use platevault_core::project_output::OutputWatch;
-use platevault_core::{NativePath, OutputObservation, ProcessingMasterOffer};
+use platevault_core::{NativePath, OutputKind, OutputObservation, ProcessingMasterOffer};
 use tauri::State;
 use uuid::Uuid;
 
@@ -71,6 +72,30 @@ pub async fn project_output_rescan(
     project_id: Uuid,
 ) -> Reply<Vec<OutputObservation>> {
     watch.rescan(project_id).await.map_err(fail(Some(project_id)))
+}
+
+/// Kind and Channel, the row dropdowns of the Output step (RES-AC-24, J26
+/// S5): set both on the Result at `path`, relative to `Output/`, and return
+/// the row. `None` clears one. Nothing asks for acceptance and no lineage is
+/// recorded.
+///
+/// # Errors
+/// `NotFound` for an unknown Project or a path the step does not list;
+/// `InvalidInput` for a Project that is not open, a blank Channel or a blank
+/// Other kind; catalog errors.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_output_set_details(
+    library: State<'_, Arc<Library>>,
+    project_id: Uuid,
+    path: NativePath,
+    kind: Option<OutputKind>,
+    channel: Option<String>,
+) -> Reply<OutputObservation> {
+    library
+        .set_output_details(project_id, &path, kind, channel)
+        .await
+        .map_err(fail(Some(project_id)))
 }
 
 /// Hide, on a generated calibration master offer in the Output step

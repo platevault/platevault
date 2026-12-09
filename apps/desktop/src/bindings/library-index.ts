@@ -668,6 +668,18 @@ export const commands = {
 	 */
 	projectOutputRescan: (projectId: string) => typedError<OutputObservation_Serialize[], ErrorResponse>(__TAURI_INVOKE("project_output_rescan", { projectId })),
 	/**
+	 *  Kind and Channel, the row dropdowns of the Output step (RES-AC-24, J26
+	 *  S5): set both on the Result at `path`, relative to `Output/`, and return
+	 *  the row. `None` clears one. Nothing asks for acceptance and no lineage is
+	 *  recorded.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project or a path the step does not list;
+	 *  `InvalidInput` for a Project that is not open, a blank Channel or a blank
+	 *  Other kind; catalog errors.
+	 */
+	projectOutputSetDetails: (projectId: string, path: NativePathWire, kind: OutputKind | null, channel: string | null) => typedError<OutputObservation_Serialize, ErrorResponse>(__TAURI_INVOKE("project_output_set_details", { projectId, path, kind, channel })),
+	/**
 	 *  Hide, on a generated calibration master offer in the Output step
 	 *  (RES-FR-11, CAL-FR-06): decline the offer of the bytes with
 	 *  `expected_sha256`, the digest the step showed. The master stays a candidate

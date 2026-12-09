@@ -94,7 +94,8 @@ pub struct OutputObservation {
 
 impl OutputObservation {
     /// A path inside `Output/`; a panel only under `Output/Panels/<group>/`;
-    /// a copy with its verified digest; a channel that is not blank.
+    /// a copy with its verified digest; a channel and an Other kind's label
+    /// that are not blank.
     ///
     /// # Errors
     /// `InvalidInput` naming the file.
@@ -114,6 +115,11 @@ impl OutputObservation {
         }
         if self.channel.as_deref().is_some_and(|channel| channel.trim().is_empty()) {
             return Err(invalid(format!("{shown}: the channel is blank")));
+        }
+        if let Some(OutputKind::Other { label }) = &self.kind {
+            if label.trim().is_empty() {
+                return Err(invalid(format!("{shown}: the kind is blank")));
+            }
         }
         Ok(())
     }

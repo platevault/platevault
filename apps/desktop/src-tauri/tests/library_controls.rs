@@ -40,8 +40,9 @@ use platevault_core::new_captures::CaptureWatch;
 use platevault_core::project_output::OutputWatch;
 use platevault_core::{
     ApplyOutcome, ApplyPhase, ApplyReport, ApplyStop, ArchiveMoveOutcome, ArchiveSelection,
-    CleanUpRequest, CloseReport, CloseRequest, LocationRole, NativePath, OutputObservation,
-    ProjectLifecycle, Quality, TrashRequest, TrashSupport, ViewMode, WrapUpStatus,
+    CleanUpRequest, CloseReport, CloseRequest, LibraryErrorCode, LocationRole, NativePath,
+    OutputKind, OutputObservation, ProjectLifecycle, Quality, TrashRequest, TrashSupport, ViewMode,
+    WrapUpStatus,
 };
 use serde_json::{json, Value};
 use support::{Ipc, NOT_FOUND};
@@ -71,6 +72,7 @@ impl Shell {
                 desktop_shell::commands::project_apply::project_apply_status,
                 desktop_shell::commands::project_apply::project_apply_cancel,
                 desktop_shell::commands::project_output::project_output_rescan,
+                desktop_shell::commands::project_output::project_output_set_details,
                 desktop_shell::commands::project_wrap_up::project_wrap_up_status,
                 desktop_shell::commands::project_wrap_up::project_close,
                 desktop_shell::commands::project_wrap_up::project_close_stop,
@@ -383,6 +385,63 @@ fn rescan_reports_a_new_output_file() {
 
     let unknown = Uuid::new_v4();
     shell.refuses("project_output_rescan", &json!({ "projectId": unknown }), NOT_FOUND, unknown);
+    block_on(shell.app.state::<OutputWatch>().shutdown());
+}
+
+/// RES-AC-24, J26 S5: the row's Kind and Channel dropdowns set both on one
+/// Result through IPC, and the next Rescan keeps them. A kind the library
+/// does not know never reaches the handler; a blank Other kind and an unlisted
+/// file are refused naming the Project.
+#[test]
+fn set_details_keeps_a_results_kind_and_channel() {
+    let world = block_on(catalogued(ViewMode::Copies));
+    let output = world.folder().join("Output");
+    fs::create_dir_all(&output).unwrap();
+    fs::write(output.join("NGC7000_Ha.xisf"), b"Ha by a tool").unwrap();
+    let shell = Shell::new(&world.library, no_trash(&world));
+    let watch = block_on(async { OutputWatch::start(&world.library) });
+    shell.app.manage(watch);
+    let project = json!({ "projectId": world.project });
+    let listed: Vec<OutputObservation> =
+        from(shell.invoke("project_output_rescan", &project).expect("Rescan"));
+    let path = serde_json::to_value(&listed[0].path).unwrap();
+    let args = |kind: Value, channel: Value| json!({ "projectId": world.project, "path": path, "kind": kind, "channel": channel });
+    let set: OutputObservation = from(
+        shell
+            .invoke(
+                "project_output_set_details",
+                &args(json!({ "kind": "channel_product" }), json!("Ha")),
+            )
+            .expect("set details"),
+    );
+    assert_eq!((set.kind, set.channel.as_deref()), (Some(OutputKind::ChannelProduct), Some("Ha")));
+    let after: Vec<OutputObservation> =
+        from(shell.invoke("project_output_rescan", &project).expect("Rescan"));
+    assert_eq!(
+        (after[0].kind.clone(), after[0].channel.as_deref()),
+        (Some(OutputKind::ChannelProduct), Some("Ha"))
+    );
+
+    let unknown_kind = shell
+        .invoke("project_output_set_details", &args(json!({ "kind": "bogus" }), Value::Null))
+        .expect_err("an unknown kind");
+    assert!(!unknown_kind.is_object(), "an unknown kind reached the handler: {unknown_kind}");
+    shell.refuses(
+        "project_output_set_details",
+        &args(json!({ "kind": "other", "label": "  " }), Value::Null),
+        LibraryErrorCode::InvalidInput,
+        world.project,
+    );
+    let missing = serde_json::to_value(NativePath::from_path(Path::new("nope.fit"))).unwrap();
+    shell.refuses(
+        "project_output_set_details",
+        &json!({ "projectId": world.project, "path": missing, "kind": null, "channel": null }),
+        NOT_FOUND,
+        world.project,
+    );
+    let kept: Vec<OutputObservation> =
+        from(shell.invoke("project_output_rescan", &project).expect("Rescan"));
+    assert_eq!(kept[0].kind, Some(OutputKind::ChannelProduct), "a refusal changed nothing");
     block_on(shell.app.state::<OutputWatch>().shutdown());
 }
 
