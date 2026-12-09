@@ -8,7 +8,7 @@
 //! rig, rig version, filter list or session changes. Deleting one is in
 //! `inventory`, refused while a rig or rig version uses it.
 
-use platevault_model::{FilterRecord, LibraryError, Reducer, Telescope};
+use platevault_model::{normalize_rig_filters, FilterRecord, LibraryError, Reducer, Telescope};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
 use uuid::Uuid;
@@ -122,10 +122,13 @@ impl Catalog {
 
     /// Create a filter record (`revision` 0) or edit it at its read revision.
     /// Every rig list that selects it shows the edit; no list's revision
-    /// changes.
+    /// changes. Each such list is checked as it will read, in the same
+    /// transaction, so an edit that makes two of a rig's filters match one
+    /// FILTER value saves nothing.
     ///
     /// # Errors
-    /// `InvalidInput` for a blank name or FILTER value or no band;
+    /// `InvalidInput` for a blank name or FILTER value or no band, or for an
+    /// edit that leaves a rig list selecting it invalid;
     /// `NotFound` for an edit of an unknown filter; `Conflict` for a stale
     /// revision or a new filter whose id is taken.
     pub async fn save_filter_record(&self, filter: &FilterRecord) -> Result<FilterRecord> {
@@ -137,6 +140,7 @@ impl Catalog {
             let next = next(edit.id, current, edit.revision, "filter")?;
             let saved = FilterRecord { revision: next, ..edit };
             write_filter(conn, &saved).await?;
+            check_rigs_selecting(conn, saved.id).await?;
             saved
         });
         Ok(saved)
@@ -153,6 +157,32 @@ async fn current_revision(
     id: Uuid,
 ) -> Result<Option<i64>> {
     Ok(sqlx::query_scalar(sql).bind(id.to_string()).fetch_optional(&mut *conn).await?)
+}
+
+/// Refuse when a rig list selecting `filter_id` no longer passes the list
+/// rules (`normalize_rig_filters`) with the records as written so far: the
+/// edited record's FILTER values then match a value another filter of that
+/// rig matches, which the refusal names.
+async fn check_rigs_selecting(conn: &mut SqliteConnection, filter_id: Uuid) -> Result<()> {
+    let rigs = sqlx::query(
+        "SELECT DISTINCT e.id, e.name FROM rig_filters r JOIN equipment e \
+         ON e.id = r.equipment_id WHERE r.filter_id = ?1 ORDER BY e.name, e.id",
+    )
+    .bind(filter_id.to_string())
+    .fetch_all(&mut *conn)
+    .await?;
+    for rig in rigs {
+        let name: String = rig.try_get("name")?;
+        let list =
+            super::load_rig_filters(conn, parse_uuid(&rig.try_get::<String, _>("id")?)?).await?;
+        normalize_rig_filters(&list.filters).map_err(|error| match error {
+            LibraryError::InvalidField { message, .. } | LibraryError::InvalidInput(message) => {
+                LibraryError::invalid_field("matchValues", format!("rig {name}: {message}"))
+            }
+            other => other,
+        })?;
+    }
+    Ok(())
 }
 
 /// Insert or overwrite a filter record at its revision.

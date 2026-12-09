@@ -136,6 +136,14 @@ impl Shell {
                 desktop_shell::commands::setup::library_setup_state,
                 desktop_shell::commands::setup::library_leave_setup,
                 desktop_shell::commands::rigs::library_save_camera,
+                desktop_shell::commands::rigs::library_list_telescopes,
+                desktop_shell::commands::rigs::library_save_telescope,
+                desktop_shell::commands::rigs::library_delete_telescope,
+                desktop_shell::commands::rigs::library_list_reducers,
+                desktop_shell::commands::rigs::library_save_reducer,
+                desktop_shell::commands::rigs::library_delete_reducer,
+                desktop_shell::commands::rigs::library_list_rig_versions,
+                desktop_shell::commands::rigs::library_add_rig_version,
                 desktop_shell::commands::targets_list::targets_get,
                 desktop_shell::commands::targets_list::targets_presets_list,
                 desktop_shell::commands::library::library_list_locations,
@@ -924,6 +932,57 @@ fn setup_state_moves_forward_on_each_exit_and_survives_a_restart() {
         json!("finished"),
         "finished survives"
     );
+}
+
+/// A rig version saved over library IPC selects its telescope and reducer
+/// records by id and reads back with both; neither record can then be
+/// deleted over IPC, and the refused deletes change no rig version.
+#[test]
+fn a_rig_version_selects_its_telescope_and_reducer_by_id_over_ipc() {
+    let shell = Shell::new();
+    let (_, _, rig) = shell.open_project_details();
+    let telescope = shell.call(
+        "library_save_telescope",
+        &json!({ "input": { "id": null, "name": "RedCat 51", "focalLengthMm": 250.0 }, "expectedRevision": null }),
+    );
+    let reducer = shell.call(
+        "library_save_reducer",
+        &json!({ "input": { "id": null, "name": "0.8x", "factor": 0.8 }, "expectedRevision": null }),
+    );
+    let version = json!({
+        "id": Uuid::new_v4(),
+        "rigId": rig,
+        "validFrom": "2026-10-01",
+        "optics": {
+            "cameraId": null,
+            "telescopeId": telescope["id"],
+            "focalLengthMm": null,
+            "reducerId": reducer["id"],
+        },
+        "rotator": "absent",
+    });
+    let added = shell.call("library_add_rig_version", &json!({ "version": version }));
+    assert_eq!(added, version);
+    let versions = json!({ "rigId": rig });
+    assert_eq!(shell.call("library_list_rig_versions", &versions), json!([version]));
+
+    let telescope_id: Uuid = serde_json::from_value(telescope["id"].clone()).unwrap();
+    let reducer_id: Uuid = serde_json::from_value(reducer["id"].clone()).unwrap();
+    shell.refuses(
+        "library_delete_telescope",
+        &json!({ "telescopeId": telescope_id, "expectedRevision": telescope["revision"] }),
+        LibraryErrorCode::InvalidInput,
+        telescope_id,
+    );
+    shell.refuses(
+        "library_delete_reducer",
+        &json!({ "reducerId": reducer_id, "expectedRevision": reducer["revision"] }),
+        LibraryErrorCode::InvalidInput,
+        reducer_id,
+    );
+    assert_eq!(shell.call("library_list_rig_versions", &versions), json!([version]));
+    assert_eq!(shell.call("library_list_telescopes", &json!({})), json!([telescope]));
+    assert_eq!(shell.call("library_list_reducers", &json!({})), json!([reducer]));
 }
 
 /// Camera IPC accepts one create, one revision-checked edit and refuses stale or invalid saves.

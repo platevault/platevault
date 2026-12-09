@@ -4,6 +4,13 @@
  * (`rig_filters_save`). Each filter has a name, the FITS FILTER values it
  * matches (comma-separated) and the bands it passes, at least one.
  *
+ * A filter is a record other rigs may select too. The list save selects
+ * records by id and keeps their saved fields, so an edit to a listed filter
+ * is saved first as an edit of its record (`library_save_filter`), at the
+ * revision the record had while it still read as the dialog opened; a
+ * record edited elsewhere since is a conflict, never overwritten. A filter
+ * added here is created by the list save.
+ *
  * The dialog reads the rig from the current read on every render, so a Save
  * after `conflict` names the revision read again and the user's edits stay;
  * any refusal keeps the dialog and the draft (PLAN-EQ-FR-06). The library
@@ -12,7 +19,7 @@
  */
 import { useQueryClient } from "@tanstack/react-query"
 import { Plus, X } from "lucide-react"
-import { type Band, library, type Rig, type RigFilterInput } from "@/api/ipc"
+import { type ActionResult, type Band, library, type Rig, type RigFilterInput } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton, IconButton } from "@/components/app/actions"
 import { Box } from "@/components/app/box"
@@ -60,6 +67,36 @@ function inputOf(draft: FilterDraft): RigFilterInput {
   }
 }
 
+function sameFilter(a: RigFilterInput, b: Omit<RigFilterInput, "id">): boolean {
+  return a.name === b.name && a.matchValues.join("\n") === b.matchValues.join("\n") && a.bands.join() === b.bands.join()
+}
+
+/**
+ * Save each edited listed filter as its record, then the list. The revision
+ * passed is the record's while it matches what the dialog opened with; once
+ * it differs, 0 (no saved record's revision) makes the library answer
+ * `conflict`, and the reads refresh.
+ */
+async function saveFilters(rig: Rig, drafts: FilterDraft[]): Promise<ActionResult<Rig>> {
+  const opened = new Map(rig.filters.filters.map((filter) => [filter.id, filter]))
+  const edited = drafts.map(inputOf).filter((input) => {
+    const original = input.id === null ? undefined : opened.get(input.id)
+    return original !== undefined && !sameFilter(input, original)
+  })
+  if (edited.length > 0) {
+    const records = await library.libraryListFilters()
+    if (!records.ok) return records
+    for (const input of edited) {
+      const record = records.data.find((r) => r.id === input.id)
+      const original = opened.get(input.id ?? "")
+      if (record === undefined || original === undefined) continue
+      const saved = await library.librarySaveFilter(input, sameFilter(original, record) ? record.revision : 0)
+      if (!saved.ok) return saved
+    }
+  }
+  return library.rigFiltersSave(rig.equipment.id, drafts.map(inputOf), rig.filters.revision)
+}
+
 export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
@@ -82,7 +119,7 @@ export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: 
         label,
         kind: "primary",
         unavailable: blockedByErrors(m, label, errors),
-        run: () => settingsWrite(client, () => library.rigFiltersSave(rig.equipment.id, values.filters.map(inputOf), rig.filters.revision)),
+        run: () => settingsWrite(client, () => saveFilters(rig, values.filters)),
       }}
     >
       <Box title={m.equipment_filters()} count={values.filters.length} actions={<ActionButton action={{ id: "add-filter", label: m.equipment_add_filter(), icon: Plus, run: add }} />}>

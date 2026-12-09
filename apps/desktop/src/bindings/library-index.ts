@@ -1510,8 +1510,8 @@ export const commands = {
 	rigFiltersGet: (equipmentId: string) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_get", { equipmentId })),
 	/**
 	 *  Replace a rig's filter list whole. Each filter selects the filter record
-	 *  of its id: a new id creates the record, and a changed filter saves its
-	 *  record, which every rig selecting it shows.
+	 *  of its id, which keeps its saved fields; only a new id creates a record,
+	 *  from the fields given. `library_save_filter` edits a record.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for an invalid list, `Conflict` for a stale revision,
@@ -1559,6 +1559,26 @@ export const commands = {
 	 *  `Conflict` for a stale revision; `NotFound` for an unknown camera.
 	 */
 	libraryDeleteCamera: (cameraId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_delete_camera", { cameraId, expectedRevision })),
+	/**
+	 *  A rig's versions, oldest first: each names its telescope and reducer
+	 *  records by id.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown rig.
+	 */
+	libraryListRigVersions: (rigId: string) => typedError<RigVersion[], ErrorResponse>(__TAURI_INVOKE("library_list_rig_versions", { rigId })),
+	/**
+	 *  Add an immutable dated version of a rig, which selects its camera,
+	 *  telescope and reducer records by id; retrying a saved version returns it
+	 *  unchanged. While a version names a telescope or reducer, neither can be
+	 *  deleted.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for invalid optics, a date the rig already has a version
+	 *  from, or a reused id; `NotFound` for an unknown rig, camera, telescope or
+	 *  reducer.
+	 */
+	libraryAddRigVersion: (version: RigVersion) => typedError<RigVersion, ErrorResponse>(__TAURI_INVOKE("library_add_rig_version", { version })),
 	/**
 	 *  Every telescope record, by name.
 	 * 
@@ -8465,6 +8485,22 @@ export type RigFit = {
  *  from Settings > Equipment, or "this Project's rigs" in a Project's context.
  */
 export type RigSelection = { kind: "none" } | { kind: "rig"; equipmentId: string } | { kind: "project"; projectId: string };
+
+/**  One immutable dated version of a rig. */
+export type RigVersion = {
+	id: string,
+	/**  The rig: a saved equipment record. */
+	rigId: string,
+	validFrom: string,
+	optics: OpticsSignature,
+	rotator: RotatorPresence,
+};
+
+/**
+ *  Whether a rig version has a rotator. Without one, a missing rotation
+ *  angle is no blocker; with one, or not knowing, it reads unknown.
+ */
+export type RotatorPresence = "present" | "absent" | "unknown";
 
 /**  A row's match state. */
 export type RowMatch = "matched_path" | "matched_name" | "ambiguous" | "unmatched" | "unparsed" | "resolved";

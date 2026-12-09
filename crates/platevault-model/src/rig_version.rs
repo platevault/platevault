@@ -202,6 +202,7 @@ pub struct CameraLink {
 /// angle is no blocker; with one, or not knowing, it reads unknown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum RotatorPresence {
     Present,
     Absent,
@@ -273,11 +274,13 @@ impl OpticsSignature {
 /// One immutable dated version of a rig.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct RigVersion {
     pub id: Uuid,
     /// The rig: a saved equipment record.
     pub rig_id: Uuid,
     #[serde(with = "crate::iso_date")]
+    #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
     pub valid_from: Date,
     pub optics: OpticsSignature,
     pub rotator: RotatorPresence,

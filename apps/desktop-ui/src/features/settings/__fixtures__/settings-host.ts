@@ -140,6 +140,8 @@ export function settingsHost(state: Catalog = catalog()) {
   const failures = new Map<string, ErrorResponse>()
   let exitedElsewhere = false
   let next = 1
+  // Filter record revisions by id; a listed filter never saved here is at 1.
+  const filterRevisions = new Map<string, number>()
   const handler = (command: string, args?: unknown): unknown => {
     const a = (args ?? {}) as Record<string, unknown>
     if (command === "plugin:event|listen") return a.handler
@@ -243,11 +245,26 @@ export function settingsHost(state: Catalog = catalog()) {
         const old = state.rigs.find((r) => r.equipment.id === a.equipmentId)
         if (!old) throw refusal("not_found")
         if (a.expectedRevision !== old.filters.revision) throw refusal("conflict", "review", old.filters.revision)
-        const filters = (a.filters as RigFilterInput[]).map((f) => ({ ...f, id: f.id ?? `f-${next++}` }))
+        // A listed filter keeps its record's fields; only a new one takes the input's.
+        const known = (id: string) => state.rigs.flatMap((r) => r.filters.filters).find((f) => f.id === id)
+        const filters = (a.filters as RigFilterInput[]).map((f) => (f.id !== null && known(f.id)) || { ...f, id: f.id ?? `f-${next++}` })
         const bands = (["L", "R", "G", "B", "Ha", "SII", "OIII"] as Band[]).filter((band) => filters.some((f) => f.bands.includes(band)))
         const saved: Rig = { ...old, filters: { equipmentId: old.equipment.id, revision: old.filters.revision + 1, filters }, bands }
         state.rigs = state.rigs.map((r) => (r === old ? saved : r))
         return saved
+      }
+      case "library_list_filters": {
+        const records = new Map(state.rigs.flatMap((r) => r.filters.filters).map((f) => [f.id, { ...f, revision: filterRevisions.get(f.id) ?? 1 }]))
+        return [...records.values()]
+      }
+      case "library_save_filter": {
+        const input = a.input as RigFilterInput & { id: string }
+        const current = filterRevisions.get(input.id) ?? 1
+        if (a.expectedRevision !== current) throw refusal("conflict", "review", current)
+        filterRevisions.set(input.id, current + 1)
+        const saved = { id: input.id, name: input.name, matchValues: input.matchValues, bands: input.bands }
+        state.rigs = state.rigs.map((r) => ({ ...r, filters: { ...r.filters, filters: r.filters.filters.map((f) => (f.id === input.id ? saved : f)) } }))
+        return { ...saved, revision: current + 1 }
       }
       case "library_delete_equipment":
         state.rigs = state.rigs.filter((r) => r.equipment.id !== a.equipmentId)

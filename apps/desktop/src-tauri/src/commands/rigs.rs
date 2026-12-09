@@ -15,7 +15,7 @@ use std::sync::Arc;
 use platevault_core::library::Library;
 use platevault_core::{
     Band, Camera, FilterRecord, LibraryError, Reducer, Revision, Rig, RigFilter, RigFilterValues,
-    Telescope,
+    RigVersion, Telescope,
 };
 use serde::Deserialize;
 use tauri::State;
@@ -183,6 +183,38 @@ pub async fn library_delete_camera(
         .map_err(fail(Some(camera_id)))
 }
 
+/// A rig's versions, oldest first: each names its telescope and reducer
+/// records by id.
+///
+/// # Errors
+/// `NotFound` for an unknown rig.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_list_rig_versions(
+    library: State<'_, Arc<Library>>,
+    rig_id: Uuid,
+) -> Reply<Vec<RigVersion>> {
+    library.catalog().rig_versions(rig_id).await.map_err(fail(Some(rig_id)))
+}
+
+/// Add an immutable dated version of a rig, which selects its camera,
+/// telescope and reducer records by id; retrying a saved version returns it
+/// unchanged. While a version names a telescope or reducer, neither can be
+/// deleted.
+///
+/// # Errors
+/// `InvalidInput` for invalid optics, a date the rig already has a version
+/// from, or a reused id; `NotFound` for an unknown rig, camera, telescope or
+/// reducer.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_add_rig_version(
+    library: State<'_, Arc<Library>>,
+    version: RigVersion,
+) -> Reply<RigVersion> {
+    library.catalog().add_rig_version(&version).await.map_err(fail(Some(version.rig_id)))
+}
+
 /// Every telescope record, by name.
 ///
 /// # Errors
@@ -346,8 +378,8 @@ pub async fn library_delete_filter(
 }
 
 /// Replace a rig's filter list whole. Each filter selects the filter record
-/// of its id: a new id creates the record, and a changed filter saves its
-/// record, which every rig selecting it shows.
+/// of its id, which keeps its saved fields; only a new id creates a record,
+/// from the fields given. `library_save_filter` edits a record.
 ///
 /// # Errors
 /// `InvalidInput` for an invalid list, `Conflict` for a stale revision,

@@ -310,6 +310,8 @@ macro_rules! library_commands {
             crate::commands::rigs::library_list_cameras,
             crate::commands::rigs::library_save_camera,
             crate::commands::rigs::library_delete_camera,
+            crate::commands::rigs::library_list_rig_versions,
+            crate::commands::rigs::library_add_rig_version,
             crate::commands::rigs::library_list_telescopes,
             crate::commands::rigs::library_save_telescope,
             crate::commands::rigs::library_delete_telescope,

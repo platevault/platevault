@@ -41,11 +41,14 @@ impl Catalog {
 
     /// Replace a rig's filter list. The list is replaced whole or not at all, so
     /// a failed save leaves the previous list in effect. Each filter selects
-    /// the filter record of its id: a new id creates the record (the
-    /// unknown-filter prompt's add), and a filter that differs from its record
-    /// saves it at its next revision, so every rig selecting it shows the
-    /// edit. Only this rig's list and those records are written: neither the
-    /// equipment record nor any session, association or observation.
+    /// the filter record of its id, in list order; a known record keeps its
+    /// saved name, FILTER values and bands, whatever the list carries, so a
+    /// list read before another edit of a shared filter cannot undo that edit
+    /// (`save_filter_record` edits a record). Only an id with no record
+    /// creates one from the filter given (the unknown-filter prompt's add).
+    /// The list is checked as it will read, saved records included. Only this
+    /// rig's list and the new records are written: neither the equipment
+    /// record nor any session, association or observation.
     ///
     /// # Errors
     /// `InvalidInput` for an invalid list;
@@ -57,7 +60,6 @@ impl Catalog {
         filters: &[RigFilter],
         expected_revision: Revision,
     ) -> Result<RigFilters> {
-        let filters = normalize_rig_filters(filters)?;
         let saved = write_txn!(self, |conn| {
             load_equipment(conn, equipment_id).await?;
             let current: Option<i64> =
@@ -69,7 +71,22 @@ impl Catalog {
             if current != expected_revision {
                 return Err(conflict(equipment_id, current));
             }
-            replace_rig_filters(conn, equipment_id, &filters, current + 1).await?;
+            let mut selected = Vec::with_capacity(filters.len());
+            let mut created = Vec::new();
+            for (index, filter) in filters.iter().enumerate() {
+                if let Some(record) = records::find_filter(conn, filter.id).await? {
+                    selected.push(record.as_rig_filter());
+                } else {
+                    created.push(index);
+                    selected.push(filter.clone());
+                }
+            }
+            let selected = normalize_rig_filters(&selected)?;
+            for index in created {
+                let record = FilterRecord::from_rig_filter(selected[index].clone(), 1);
+                records::write_filter(conn, &record).await?;
+            }
+            replace_rig_filters(conn, equipment_id, &selected, current + 1).await?;
             load_rig_filters(conn, equipment_id).await?
         });
         Ok(saved)
@@ -162,14 +179,6 @@ async fn replace_rig_filters(
     next: Revision,
 ) -> Result<()> {
     let rig = equipment_id.to_string();
-    for filter in filters {
-        let next = match records::find_filter(conn, filter.id).await? {
-            Some(record) if record.as_rig_filter() == *filter => continue,
-            Some(record) => record.revision + 1,
-            None => 1,
-        };
-        records::write_filter(conn, &FilterRecord::from_rig_filter(filter.clone(), next)).await?;
-    }
     sqlx::query(
         "INSERT INTO rig_filter_lists (equipment_id, revision, updated_at) VALUES (?1, ?2, ?3) \
          ON CONFLICT (equipment_id) DO UPDATE SET revision = excluded.revision, \

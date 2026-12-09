@@ -57,11 +57,10 @@ async fn fault(fx: &Fixture, armed: bool) {
     conn.close().await.unwrap();
 }
 
-fn assert_previous(read: &RigFilters, revision: u64, oiii_values: &[&str]) {
+fn assert_previous(read: &RigFilters, revision: u64, names: &[&str]) {
     assert_eq!(read.revision, revision);
-    let names: Vec<&str> = read.filters.iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, ["Ha", "OIII"]);
-    assert_eq!(read.filters[1].match_values, oiii_values);
+    let read: Vec<&str> = read.filters.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(read, names);
 }
 
 #[tokio::test]
@@ -69,41 +68,42 @@ async fn failed_filter_save_keeps_previous_list() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let rig = redcat(&catalog).await;
-    let (ha, oiii) = (Uuid::new_v4(), Uuid::new_v4());
+    let (ha, oiii, sii) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let saved =
         [filter(ha, "Ha", &["Ha"], &[Band::Ha]), filter(oiii, "OIII", &["OIII"], &[Band::Oiii])];
     let first = catalog.save_rig_filters(rig.id, &saved, 0).await.unwrap();
-    assert_previous(&first, 1, &["OIII"]);
+    assert_previous(&first, 1, &["Ha", "OIII"]);
 
-    // The save fails inside its transaction: the edit is not durable and the
-    // saved list (OIII matching `OIII` only) stays in effect.
-    let edit = [
-        filter(ha, "Ha", &["Ha"], &[Band::Ha]),
-        filter(oiii, "OIII", &["OIII", "O3"], &[Band::Oiii]),
-    ];
+    // The save fails inside its transaction: the edit is not durable, the
+    // saved list stays in effect and the new filter has no record.
+    let mut edit = saved.to_vec();
+    edit.push(filter(sii, "SII", &["SII"], &[Band::Sii]));
     fault(&fx, true).await;
     let failed = catalog.save_rig_filters(rig.id, &edit, 1).await.unwrap_err();
     assert_eq!(kind(&failed), "persistence_failure", "{failed:?}");
-    assert_previous(&catalog.rig_filters(rig.id).await.unwrap(), 1, &["OIII"]);
+    assert_previous(&catalog.rig_filters(rig.id).await.unwrap(), 1, &["Ha", "OIII"]);
+    assert!(catalog.filter_records().await.unwrap().iter().all(|r| r.id != sii));
 
     // Retry after the fault is disarmed saves the same edit.
     fault(&fx, false).await;
     let retried = catalog.save_rig_filters(rig.id, &edit, 1).await.unwrap();
-    assert_previous(&retried, 2, &["OIII", "O3"]);
+    assert_previous(&retried, 2, &["Ha", "OIII", "SII"]);
 
     // A stale or invalid save is refused before anything changes.
     let stale = catalog.save_rig_filters(rig.id, &saved, 1).await.unwrap_err();
     assert!(matches!(stale, LibraryError::Conflict { current: 2, .. }), "{stale:?}");
-    let no_band = [filter(ha, "Ha", &["Ha"], &[])];
+    let no_band = [filter(Uuid::new_v4(), "L", &["L"], &[])];
     let invalid = catalog.save_rig_filters(rig.id, &no_band, 2).await.unwrap_err();
     assert_eq!(kind(&invalid), "invalid_input");
-    let ambiguous =
-        [filter(ha, "Ha", &["Ha"], &[Band::Ha]), filter(oiii, "Ha again", &[" ha "], &[Band::Ha])];
+    let ambiguous = [
+        filter(ha, "Ha", &["Ha"], &[Band::Ha]),
+        filter(Uuid::new_v4(), "Ha again", &[" ha "], &[Band::Ha]),
+    ];
     let invalid = catalog.save_rig_filters(rig.id, &ambiguous, 2).await.unwrap_err();
     assert_eq!(kind(&invalid), "invalid_input", "one FILTER value names one filter");
-    assert_previous(&catalog.rig_filters(rig.id).await.unwrap(), 2, &["OIII", "O3"]);
+    assert_previous(&catalog.rig_filters(rig.id).await.unwrap(), 2, &["Ha", "OIII", "SII"]);
 
     drop(catalog);
     let reopened = Catalog::open(&fx.db).await.unwrap();
-    assert_previous(&reopened.rig_filters(rig.id).await.unwrap(), 2, &["OIII", "O3"]);
+    assert_previous(&reopened.rig_filters(rig.id).await.unwrap(), 2, &["Ha", "OIII", "SII"]);
 }

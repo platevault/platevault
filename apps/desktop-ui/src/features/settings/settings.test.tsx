@@ -275,7 +275,29 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       expect(name).toHaveValue("H-alpha")
       await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
       await waitFor(() => expect(host.sent("rig_filters_save").map((args) => args.expectedRevision)).toEqual([2, 5]))
+      // The rename is saved once, as the filter record's edit; the list save selects it.
+      expect(host.sent("library_save_filter").map((args) => args.expectedRevision)).toEqual([1])
       expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["H-alpha"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "never overwrites a filter record edited elsewhere since the dialog opened",
+    async () => {
+      const host = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      // Another rig's dialog renames the shared filter after this one opened.
+      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha 3nm", matchValues: ["Ha"], bands: ["Ha"] }, expectedRevision: 1 })
+      const name = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(name)
+      await user.type(name, "H-alpha")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(host.sent("library_save_filter").map((args) => args.expectedRevision)).toEqual([1, 0])
+      expect(host.sent("rig_filters_save")).toEqual([])
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha 3nm"])
     },
     TEST_MS,
   )
