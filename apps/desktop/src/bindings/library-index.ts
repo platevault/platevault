@@ -3028,6 +3028,12 @@ export type CalendarSnapshot_Deserialize = {
 	lastNight: string,
 	criteria: PlanCriteria,
 	windows: ObservingWindow_Deserialize[],
+	/**
+	 *  The Moon limit of each night planned under a saved Moon-avoidance
+	 *  curve (PLAN-FR-02), by night. A night not listed is planned under
+	 *  `criteria`'s Moon criterion.
+	 */
+	moonLimits?: NightMoonLimit_Deserialize[],
 };
 
 /**
@@ -3045,6 +3051,12 @@ export type CalendarSnapshot_Serialize = {
 	lastNight: string,
 	criteria: PlanCriteria,
 	windows: ObservingWindow_Serialize[],
+	/**
+	 *  The Moon limit of each night planned under a saved Moon-avoidance
+	 *  curve (PLAN-FR-02), by night. A night not listed is planned under
+	 *  `criteria`'s Moon criterion.
+	 */
+	moonLimits: NightMoonLimit_Serialize[],
 };
 
 /**
@@ -6116,6 +6128,32 @@ export type NightMoon_Serialize = {
 	phase: MoonPhase,
 	riseUtc: string | null,
 	setUtc: string | null,
+};
+
+/**
+ *  The Moon limit one night was planned under: the saved Moon-avoidance
+ *  curve of `band` at that night's Moon age, which gives `moon`.
+ */
+export type NightMoonLimit = NightMoonLimit_Serialize | NightMoonLimit_Deserialize;
+
+/**
+ *  The Moon limit one night was planned under: the saved Moon-avoidance
+ *  curve of `band` at that night's Moon age, which gives `moon`.
+ */
+export type NightMoonLimit_Deserialize = {
+	night: string,
+	band: Band,
+	moon: MoonCriterion,
+};
+
+/**
+ *  The Moon limit one night was planned under: the saved Moon-avoidance
+ *  curve of `band` at that night's Moon age, which gives `moon`.
+ */
+export type NightMoonLimit_Serialize = {
+	night: string,
+	band: Band,
+	moon: MoonCriterion,
 };
 
 /**

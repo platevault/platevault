@@ -24,9 +24,10 @@ use uuid::Uuid;
 use crate::library::{blocking, Library};
 use crate::planning;
 use crate::{
-    FramingEvidence, GoalProgress, GoalSpec, GoalTally, GroupName, LibraryError, MeasurementMethod,
-    Microseconds, ObservingSite, PlanCriteria, PlanningUnknownReason, Project, ProjectDesired,
-    ProjectGoal, ProjectQuery, ProjectSubject, Revision, SiteBasis, WindowQuery, WindowSet,
+    Band, FramingEvidence, GoalProgress, GoalSpec, GoalTally, GroupName, LibraryError,
+    MeasurementMethod, Microseconds, MoonAvoidanceCurve, ObservingSite, PlanCriteria,
+    PlanningUnknownReason, Project, ProjectDesired, ProjectGoal, ProjectQuery, ProjectSubject,
+    Revision, RigSelection, SiteBasis, WindowQuery, WindowSet,
 };
 
 time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
@@ -223,8 +224,10 @@ impl Library {
         }
         let windows = match &site {
             Some(site) => {
+                let rigs = RigSelection::Project { project_id: project.id };
+                let curves = self.strip_curves(rigs).await?;
                 let (site, query) = (site.clone(), query.clone());
-                Some(blocking(move || subject_windows(&targets, &site, &query)).await?)
+                Some(blocking(move || subject_windows(&targets, &site, &query, &curves)).await?)
             }
             None => None,
         };
@@ -370,11 +373,15 @@ fn gap(progress: GoalProgress) -> Option<GoalGap> {
     })
 }
 
-/// Each subject Target's windows at `site`, in subject order.
+/// Each subject Target's windows at `site`, in subject order, planned as the
+/// Target's Plan area plans them with the Project as its rig selection: under
+/// `curves`, the saved curves of the Project's Filters strip bands
+/// (PLAN-FR-09, PLAN-FR-02).
 fn subject_windows(
     targets: &[crate::TargetRecord],
     site: &ObservingSite,
     query: &ProjectPlanningQuery,
+    curves: &[(Band, MoonAvoidanceCurve)],
 ) -> Result<Vec<WindowSet>, LibraryError> {
     targets
         .iter()
@@ -385,9 +392,9 @@ fn subject_windows(
                 first_night: query.first_night,
                 nights: query.nights,
                 criteria: query.criteria,
-                moon_curves: None,
+                moon_curves: Some(RigSelection::Project { project_id: query.project_id }),
             };
-            planning::compute_windows(target, site, &query)
+            planning::compute_windows_under(target, site, &query, curves).map(|(set, _)| set)
         })
         .collect()
 }

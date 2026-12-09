@@ -984,6 +984,24 @@ pub struct CalendarSnapshot {
     pub last_night: Date,
     pub criteria: PlanCriteria,
     pub windows: Vec<ObservingWindow>,
+    /// The Moon limit of each night planned under a saved Moon-avoidance
+    /// curve (PLAN-FR-02), by night. A night not listed is planned under
+    /// `criteria`'s Moon criterion.
+    #[serde(default)]
+    pub moon_limits: Vec<NightMoonLimit>,
+}
+
+/// The Moon limit one night was planned under: the saved Moon-avoidance
+/// curve of `band` at that night's Moon age, which gives `moon`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct NightMoonLimit {
+    #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
+    #[serde(with = "iso_date")]
+    pub night: Date,
+    pub band: crate::Band,
+    pub moon: MoonCriterion,
 }
 
 /// A read-only export review; export repeats the request with its digest.

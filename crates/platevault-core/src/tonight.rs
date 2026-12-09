@@ -10,9 +10,10 @@
 //! the best window tonight of every Target in My targets, which are the ★
 //! favourites and every subject of an open Project (D-W60), with the night's
 //! Moon and darkness window. Every window comes from
-//! [`planning::compute_windows`] for that one night, the computation behind
-//! the Plan area, so it is the Plan area's window for the same site, night
-//! and criteria (PV-PLAN-SC-04). A mosaic subject is planned at its subject
+//! [`planning::compute_windows_under`] for that one night under the saved
+//! Moon-avoidance curves of every band, the computation behind the Plan area
+//! with no rig, so it is the Plan area's window for the same site, night and
+//! criteria (PV-PLAN-SC-04). A mosaic subject is planned at its subject
 //! Target's position. Targets without a window tonight are left out.
 //! Read-only.
 
@@ -28,8 +29,9 @@ use crate::goal_grades::{
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext};
 use crate::{
-    DarknessWindow, GoalProgress, LibraryError, NightMoon, ObservingSite, ObservingWindow,
-    PlanCriteria, Project, ProjectBadge, SiteBasis, TargetRecord, WindowQuery,
+    Band, DarknessWindow, GoalProgress, LibraryError, MoonAvoidanceCurve, NightMoon, ObservingSite,
+    ObservingWindow, PlanCriteria, Project, ProjectBadge, RigSelection, SiteBasis, TargetRecord,
+    WindowQuery,
 };
 
 time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
@@ -153,11 +155,12 @@ impl Library {
         }
         let goals = self.unfinished_goals(projects).await?;
         let avoidance = self.catalog().workflow_settings().await?.0.moon_avoidance;
+        let curves = self.strip_curves(RigSelection::None).await?;
         let night = query.night;
         let (night, sky, best, graded, next) = blocking(move || {
             let night = night_at(night, &site)?;
             let sky = planning::night_sky(&site, night, criteria.darkness)?;
-            let best = best_windows(records, &site, night, criteria)?;
+            let best = best_windows(records, &site, night, criteria, &curves)?;
             let context = NightContext::new(&site, night, &criteria)?;
             let graded: Vec<GoalGrade> = grade_night(&goals, &site, &context, &avoidance)?
                 .into_iter()
@@ -229,10 +232,12 @@ impl Library {
         for id in targets {
             records.push(self.catalog().target(*id).await?);
         }
+        let curves = self.strip_curves(RigSelection::None).await?;
         let night = query.night;
-        let best =
-            blocking(move || best_windows(records, &site, night_at(night, &site)?, criteria))
-                .await?;
+        let best = blocking(move || {
+            best_windows(records, &site, night_at(night, &site)?, criteria, &curves)
+        })
+        .await?;
         Ok(best.into_iter().map(|(record, _)| record.candidate.id).collect())
     }
 
@@ -265,13 +270,16 @@ fn night_at(night: Option<Date>, site: &ObservingSite) -> Result<Date, LibraryEr
     }
 }
 
-/// Each record's best window of `night`; a record without a usable position
-/// or without a window that night is left out.
+/// Each record's best window of `night`, planned as the Plan area plans it
+/// with no rig: under `curves`, the saved curves of every band
+/// (PV-PLAN-SC-04, PLAN-FR-02). A record without a usable position or
+/// without a window that night is left out.
 fn best_windows(
     records: Vec<TargetRecord>,
     site: &ObservingSite,
     night: Date,
     criteria: PlanCriteria,
+    curves: &[(Band, MoonAvoidanceCurve)],
 ) -> Result<Vec<(TargetRecord, ObservingWindow)>, LibraryError> {
     let mut best = Vec::with_capacity(records.len());
     for record in records {
@@ -281,9 +289,9 @@ fn best_windows(
             first_night: night,
             nights: 1,
             criteria,
-            moon_curves: None,
+            moon_curves: Some(RigSelection::None),
         };
-        let set = planning::compute_windows(&record, site, &query)?;
+        let (set, _) = planning::compute_windows_under(&record, site, &query, curves)?;
         if let Some(window) = set.nights.into_iter().flat_map(|night| night.windows).reduce(better)
         {
             best.push((record, window));

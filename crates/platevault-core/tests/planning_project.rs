@@ -139,6 +139,18 @@ async fn project_planning_lists_only_its_subjects() {
     assert_eq!((unplanned.site, unplanned.time_zone), (None, None));
 
     let backyard = site(&library, "Backyard").await;
+    let ha = RigFilter {
+        id: Uuid::new_v4(),
+        name: "Ha".into(),
+        match_values: vec!["Ha".into()],
+        bands: vec![Band::Ha],
+    };
+    library.save_rig_filters(esprit, &[ha], 0).await.unwrap();
+    let mut settings = library.workflow_settings().await.unwrap().settings;
+    settings
+        .moon_avoidance
+        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 120.0, width_days: 10.0 });
+    library.save_workflow_settings(0, &settings).await.unwrap();
     let planning =
         library.project_planning(&planning_query(summer.id, Some(backyard))).await.unwrap();
     assert_eq!((planning.project_id, planning.revision), (summer.id, summer.revision));
@@ -155,10 +167,10 @@ async fn project_planning_lists_only_its_subjects() {
             first_night: NIGHT,
             nights: 2,
             criteria: criteria(),
-            moon_curves: None,
+            moon_curves: Some(RigSelection::Project { project_id: summer.id }),
         };
         let plan_area = library.compute_windows(&query).await.unwrap();
-        assert_eq!(listed.windows.as_ref(), Some(&plan_area), "the same Target planning");
+        assert_eq!(listed.windows.as_ref(), Some(&plan_area), "the Target page's Project plan");
         assert!(plan_area.windows().next().is_some(), "a window to compare");
     }
     assert_eq!(planning.planner.project_id, summer.id);

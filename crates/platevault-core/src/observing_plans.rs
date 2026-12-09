@@ -19,10 +19,10 @@ use crate::reminders::{self, ReminderScheduler};
 use crate::{
     calendar, planning, AppClosedDelivery, CalendarExportOutcome, CalendarExportReview,
     CalendarFile, CalendarSnapshot, Darkness, DefaultSiteSaved, EnableReminders, ExportSelection,
-    HomeCriteria, LibraryError, NativePath, NightSky, ObservingSite, ObservingWindow,
-    PermissionState, PlanCriteria, PlanningSites, ReminderInput, ReminderLeadTime, ReminderReview,
-    ReminderStatus, ReminderSubscription, Revision, SiteInput, SiteSaved, SubscriptionState,
-    UnavailableReason, WindowQuery, WindowSet,
+    HomeCriteria, LibraryError, NativePath, NightMoonLimit, NightSky, ObservingSite,
+    ObservingWindow, PermissionState, PlanCriteria, PlanningSites, ReminderInput, ReminderLeadTime,
+    ReminderReview, ReminderStatus, ReminderSubscription, Revision, SiteInput, SiteSaved,
+    SubscriptionState, UnavailableReason, WindowQuery, WindowSet,
 };
 
 /// The planning runtime: the attached notification adapter, the wall clock,
@@ -208,6 +208,15 @@ impl Library {
     /// `InvalidInput` for an invalid query; `NotFound` for an unknown Target,
     /// site, rig or Project.
     pub async fn compute_windows(&self, query: &WindowQuery) -> Result<WindowSet, LibraryError> {
+        Ok(self.compute_windows_limited(query).await?.0)
+    }
+
+    /// [`Self::compute_windows`] with the Moon limit each night was planned
+    /// under, one per night with `moon_curves`, none without.
+    async fn compute_windows_limited(
+        &self,
+        query: &WindowQuery,
+    ) -> Result<(WindowSet, Vec<NightMoonLimit>), LibraryError> {
         query.validate()?;
         let target = self.catalog().target(query.target_id).await?;
         let site = self.catalog().site(query.site_id).await?;
@@ -387,7 +396,7 @@ impl Library {
         selection: &ExportSelection,
     ) -> Result<CalendarExportReview, LibraryError> {
         selection.validate()?;
-        let set = self.compute_windows(&selection.query).await?;
+        let (set, limits) = self.compute_windows_limited(&selection.query).await?;
         let basis = &set.basis;
         let mut windows: Vec<ObservingWindow> = Vec::with_capacity(selection.window_keys.len());
         for key in &selection.window_keys {
@@ -409,6 +418,10 @@ impl Library {
             .ok_or_else(|| {
                 LibraryError::InvalidInput(format!("nights after {first_night} are out of range"))
             })?;
+        let moon_limits = limits
+            .into_iter()
+            .filter(|limit| windows.iter().any(|window| window.night == limit.night))
+            .collect();
         let snapshot = CalendarSnapshot {
             target_id: basis.target_id,
             target_revision: basis.target_revision,
@@ -419,6 +432,7 @@ impl Library {
             last_night,
             criteria: basis.criteria,
             windows,
+            moon_limits,
         };
         let snapshot_digest = calendar::snapshot_digest(&snapshot)?;
         let suggested_file_name = suggested_file_name(&snapshot);

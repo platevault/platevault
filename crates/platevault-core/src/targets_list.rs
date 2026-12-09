@@ -207,14 +207,14 @@ impl Library {
     }
 
     /// The saved Moon-avoidance curve of each band the selection's Filters
-    /// strip shows, in strip order.
+    /// strip shows, with its band, in strip order.
     pub(crate) async fn strip_curves(
         &self,
         selection: RigSelection,
-    ) -> Result<Vec<MoonAvoidanceCurve>, LibraryError> {
+    ) -> Result<Vec<(Band, MoonAvoidanceCurve)>, LibraryError> {
         let (_, strip) = self.targets_rigs(selection).await?;
         let avoidance = self.catalog().workflow_settings().await?.0.moon_avoidance;
-        Ok(strip.iter().map(|band| avoidance.curve(*band)).collect())
+        Ok(strip.iter().map(|band| (*band, avoidance.curve(*band))).collect())
     }
 
     /// The rigs a selection names, each with its bands and field of view,

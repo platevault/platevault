@@ -15,12 +15,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 use persistence_library::SessionQuery;
+use platevault_core::calendar::render_ics;
 use platevault_core::library::Library;
+use platevault_core::planning_project::ProjectPlanningQuery;
 use platevault_core::targets::{
     user_target, ObjectType, SimbadConfig, TargetQuery, UserTargetInput, ICRS_FRAME,
 };
+use platevault_core::tonight::TonightQuery;
 use platevault_core::*;
-use time::macros::date;
+use time::macros::{date, datetime};
 use time::Date;
 use uuid::Uuid;
 #[path = "support/mod.rs"]
@@ -1276,6 +1279,155 @@ async fn moon_presets_read_the_band_curve_windows() {
         request.preset = Some(BuiltinPreset::GalaxiesDarkSky);
         let galaxies = library.target_rows(&request).await.unwrap();
         assert!(!designations(&galaxies).contains(&"Andromeda"), "{night}");
+    }
+    assert!(found, "a night must have Andromeda only while the Moon is up");
+}
+
+/// Andromeda at Backyard, seen only while the Moon is up on the nights
+/// [`MOON_UP_NIGHTS`] probes, with a 0 degree Ha curve and Home's criteria
+/// storing Moon below the horizon. Returns the library, the site, the Target
+/// and the stored criteria.
+async fn moon_up_andromeda(database: &Path) -> (Arc<Library>, Uuid, Uuid, PlanCriteria) {
+    let library = open(database).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
+    let stored = criteria(MoonCriterion::BelowHorizon);
+    store_criteria(&library, stored).await;
+    let mut settings = library.workflow_settings().await.unwrap().settings;
+    settings
+        .moon_avoidance
+        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
+    library.save_workflow_settings(0, &settings).await.unwrap();
+    (library, backyard, andromeda, stored)
+}
+
+const MOON_UP_NIGHTS: [Date; 3] =
+    [date!(2026 - 10 - 24), date!(2026 - 10 - 25), date!(2026 - 10 - 26)];
+
+fn one_night(target: Uuid, site: Uuid, night: Date, criteria: PlanCriteria) -> WindowQuery {
+    WindowQuery {
+        target_id: target,
+        site_id: site,
+        first_night: night,
+        nights: 1,
+        criteria,
+        moon_curves: None,
+    }
+}
+
+/// PV-PLAN-SC-04, PLAN-FR-02: Tonight's best window of a Target is the best
+/// of the Plan area's windows with no rig, under the saved curves of every
+/// band, not under Home's stored Moon rule.
+#[tokio::test]
+async fn tonight_takes_the_no_rig_plan_area_windows() {
+    let temp = tempfile::tempdir().unwrap();
+    let (library, backyard, andromeda, stored) =
+        moon_up_andromeda(&temp.path().join("library.sqlite")).await;
+    let settings = library.catalog().list_sites().await.unwrap().settings_revision;
+    library.set_default_site(Some(backyard), settings).await.unwrap();
+    let mut found = false;
+    for night in MOON_UP_NIGHTS {
+        let query = one_night(andromeda, backyard, night, stored);
+        let below = library.compute_windows(&query).await.unwrap();
+        let plan = WindowQuery { moon_curves: Some(RigSelection::None), ..query };
+        let plan = library.compute_windows(&plan).await.unwrap();
+        let best = plan.windows().max_by(|first, second| {
+            first
+                .duration_minutes
+                .cmp(&second.duration_minutes)
+                .then_with(|| first.peak_altitude_deg.total_cmp(&second.peak_altitude_deg))
+                .then_with(|| second.start_utc.cmp(&first.start_utc))
+        });
+        let tonight = library.tonight(&TonightQuery { night: Some(night) }).await.unwrap();
+        let listed = tonight.windows.iter().find(|listed| listed.target_id == andromeda);
+        assert_eq!(listed.map(|listed| &listed.window), best, "{night}");
+        found |= below.windows().next().is_none() && best.is_some();
+    }
+    assert!(found, "a night must have Andromeda only while the Moon is up");
+}
+
+/// PLAN-FR-09, PLAN-FR-02: a Project's subject windows are the Target's Plan
+/// area windows with the Project as its rig selection, under the saved curves
+/// of the Project's bands, not under the stored Moon rule.
+#[tokio::test]
+async fn project_subject_windows_take_the_project_band_curves() {
+    let temp = tempfile::tempdir().unwrap();
+    let (library, backyard, andromeda, stored) =
+        moon_up_andromeda(&temp.path().join("library.sqlite")).await;
+    let esprit = rig(&library).await;
+    let ha = RigFilter {
+        id: Uuid::new_v4(),
+        name: "Ha".into(),
+        match_values: vec!["Ha".into()],
+        bands: vec![Band::Ha],
+    };
+    library.save_rig_filters(esprit, &[ha], 0).await.unwrap();
+    let project = library
+        .catalog()
+        .create_project(&ProjectInput {
+            name: "Galaxies".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: andromeda, name: None }],
+            rig_ids: vec![esprit],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let mut found = false;
+    for night in MOON_UP_NIGHTS {
+        let planning = library
+            .project_planning(&ProjectPlanningQuery {
+                project_id: project.id,
+                site_id: Some(backyard),
+                first_night: night,
+                nights: 1,
+                criteria: stored,
+            })
+            .await
+            .unwrap();
+        let query = one_night(andromeda, backyard, night, stored);
+        let below = library.compute_windows(&query).await.unwrap();
+        let rigs = RigSelection::Project { project_id: project.id };
+        let target_page = WindowQuery { moon_curves: Some(rigs), ..query };
+        let target_page = library.compute_windows(&target_page).await.unwrap();
+        assert_eq!(planning.subjects[0].windows.as_ref(), Some(&target_page), "{night}");
+        found |= below.windows().next().is_none() && target_page.windows().next().is_some();
+    }
+    assert!(found, "a night must have Andromeda only while the Moon is up");
+}
+
+/// PLAN-FR-02, PLAN-FR-13: an exported window planned under a saved band
+/// curve states that curve's Moon limit, not the stored Moon rule the night
+/// was not planned under.
+#[tokio::test]
+async fn calendar_export_states_the_band_curve_it_planned_under() {
+    let temp = tempfile::tempdir().unwrap();
+    let (library, backyard, andromeda, stored) =
+        moon_up_andromeda(&temp.path().join("library.sqlite")).await;
+    let mut found = false;
+    for night in MOON_UP_NIGHTS {
+        let query = one_night(andromeda, backyard, night, stored);
+        let below = library.compute_windows(&query).await.unwrap();
+        let query = WindowQuery { moon_curves: Some(RigSelection::None), ..query };
+        let plan = library.compute_windows(&query).await.unwrap();
+        if below.windows().next().is_some() || plan.windows().next().is_none() {
+            continue;
+        }
+        found = true;
+        let window_keys = plan.windows().map(|window| window.key).collect();
+        let review =
+            library.review_calendar_export(&ExportSelection { query, window_keys }).await.unwrap();
+        let limits = &review.snapshot.moon_limits;
+        assert_eq!(limits.iter().map(|limit| limit.night).collect::<Vec<_>>(), [night]);
+        let text = render_ics(&review.snapshot, datetime!(2026-10-20 09:30 UTC));
+        let text = text.replace("\r\n ", "");
+        let descriptions: Vec<&str> =
+            text.split("\r\n").filter_map(|line| line.strip_prefix("DESCRIPTION:")).collect();
+        assert!(!descriptions.is_empty(), "{night}");
+        for description in descriptions {
+            assert!(description.contains("band Moon-avoidance curve)"), "{night}: {description}");
+            assert!(!description.contains("Moon below the horizon"), "{night}: {description}");
+        }
     }
     assert!(found, "a night must have Andromeda only while the Moon is up");
 }
