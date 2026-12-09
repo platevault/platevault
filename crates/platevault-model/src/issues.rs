@@ -39,7 +39,7 @@ pub enum IssueKind {
     NeedsCalibration,
     /// A session's pinned calibration file changed or went missing.
     PinDrift,
-    /// A location PlateVault lacks permission to read (remedy: Grant access).
+    /// A location the app lacks permission to read (remedy: Grant access).
     LocationUnreadable,
     /// A different volume or folder now sits at a location's root (remedy: Re-point / This is the same drive).
     LocationIdentityConflict,

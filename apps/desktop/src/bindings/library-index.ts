@@ -5660,7 +5660,7 @@ export type IssueKind =
 "needs-calibration" | 
 /**  A session's pinned calibration file changed or went missing. */
 "pin-drift" | 
-/**  A location PlateVault lacks permission to read (remedy: Grant access). */
+/**  A location the app lacks permission to read (remedy: Grant access). */
 "location-unreadable" | 
 /**  A different volume or folder now sits at a location's root (remedy: Re-point / This is the same drive). */
 "location-identity-conflict" | 
