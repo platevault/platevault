@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { chromium } from "@playwright/test"
-import { readFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { readFileSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
@@ -10,9 +11,10 @@ const baseline = JSON.parse(readFileSync(path.join(root, "scripts/census-budget-
 const messages = JSON.parse(readFileSync(path.join(root, "messages/en-GB.json"), "utf8"))
 
 /**
- * Every production page of the app window (src/routes.tsx). Detail pages use
- * the seeded IDs of the test fixtures: review-host SESSION_ID, targets-host
- * t-m31 and the projects tests' prj_cygnus. Not measured: `/design-system`
+ * Every production page of the app window (src/routes.tsx), each measured
+ * over the mock library host in scripts/census-host.ts. Detail pages use the
+ * records it serves: review-host SESSION_ID, targets-host t-m31 and its
+ * prj_cygnus Project. Not measured: `/design-system`
  * (the component catalogue, reached from the palette only), `/import` (a sheet
  * over another page) and bare `/settings` (redirects to its first section,
  * measured below).
@@ -35,6 +37,12 @@ const fixtureOnly = process.env.PV_CENSUS_FIXTURE_ONLY === "1"
 const appOrigin = process.env.PV_CENSUS_URL ?? "http://127.0.0.1:5180"
 const viewports = baseline.viewports
 
+/** The census clock: evening of the census host's night, so every run measures the same day. */
+const CENSUS_NOW = new Date("2026-10-29T20:00:00Z")
+
+/** What a page draws when it cannot read the library host: the census must never measure these. */
+export const LOAD_FAILURES = [messages.action_failure_unreachable, messages.home_read_failed, messages.projects_read_failed]
+
 export function checkBudget(result, rules, errors = []) {
   if (!result) return ["missing census result"]
   const violations = []
@@ -52,6 +60,11 @@ export function checkBudget(result, rules, errors = []) {
   return violations
 }
 
+/** Every command a page sends must have a census-host answer, or the page measures a guessed empty state. */
+export function checkHost(misses) {
+  return misses.map((command) => `host has no answer for ${command}; add one to scripts/census-host.ts`)
+}
+
 /** The fixture's known contents prove the census script still counts what it claims. */
 export function checkFixture(result, expected) {
   return Object.entries(expected)
@@ -59,8 +72,11 @@ export function checkFixture(result, expected) {
     .map(([metric, count]) => `fixture ${metric}=${result?.[metric]} expected ${count}`)
 }
 
-/** The page measured must be the one asked for: not a redirect, the not-found page or the shell's error page. */
-export function checkRoute(requested, result, title) {
+/**
+ * The page measured must be the one asked for: not a redirect, the not-found page, the shell's error page
+ * or a page that could not read its records from the library host.
+ */
+export function checkRoute(requested, result, title, mainText = "") {
   if (!result || requested === "/fixture") return []
   const failures = []
   if (result.route !== requested) failures.push(`measured route ${result.route} instead of ${requested}`)
@@ -71,6 +87,10 @@ export function checkRoute(requested, result, title) {
   ]
   for (const [heading, docTitle, name] of shellPages) {
     if (result.h1 === heading || title?.includes(docTitle)) failures.push(`measured the ${name}`)
+  }
+  for (const failure of LOAD_FAILURES) {
+    if (result.h1 === failure) failures.push(`measured the load-failure page "${failure}"`)
+    else if (mainText.includes(failure)) failures.push(`page shows the load failure "${failure}"`)
   }
   return failures
 }
@@ -83,6 +103,51 @@ function routeMatches(route, pattern) {
 
 function ruleForRoute(route) {
   return baseline.routes.find((entry) => routeMatches(route, entry.routePattern))?.rules
+}
+
+/**
+ * Runs in the page before the app: the library host the Tauri client calls,
+ * answered by scripts/census-host.ts through the dev server. Fixed
+ * preferences keep the theme and language the same on every machine.
+ */
+function installMockHost() {
+  const w = window
+  w.isTauri = true
+  w.__PLATEVAULT_PREFERENCES__ = {
+    preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true },
+    fallbacks: [],
+  }
+  w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
+  const host = import("/scripts/census-host.ts")
+  let callback = 1
+  w.__TAURI_INTERNALS__ = {
+    transformCallback: () => callback++,
+    unregisterCallback() {},
+    convertFileSrc: (x) => x,
+    invoke: async (command, args) => (await host).handle(command, args),
+  }
+}
+
+/** Commands the page sent that no census-host fixture answers. */
+function hostMisses(page) {
+  return page.evaluate(async () => [...(await import("/scripts/census-host.ts")).misses].sort())
+}
+
+/** Waits until the page has an h1 and no Loading text; false when it never settles. */
+async function waitForRecords(page) {
+  try {
+    await page.waitForFunction(
+      (loading) => {
+        const main = document.querySelector("#main")
+        return Boolean(main?.querySelector("h1")) && !main.innerText.includes(loading)
+      },
+      messages.common_loading,
+      { timeout: Number(process.env.PV_CENSUS_WAIT_MS ?? 5000) },
+    )
+    return true
+  } catch {
+    return false
+  }
 }
 
 function injectCensus(page) {
@@ -101,16 +166,53 @@ async function measure(page, route, label, rules) {
   if (route === "/fixture" && process.env.PV_CENSUS_FIXTURE_THROW === "1") {
     await page.addInitScript(() => { throw new Error("intentional census fixture error") })
   }
+  if (route !== "/fixture") {
+    // The host's records are for the night of 2026-10-29 at Backyard; a fixed clock keeps "tonight" on it.
+    await page.clock.setFixedTime(CENSUS_NOW)
+    await page.addInitScript(installMockHost)
+  }
   const url = route === "/fixture" ? `${appOrigin}/scripts/census-fixture.html` : `${appOrigin}/#${route}`
   await page.goto(url, { waitUntil: "networkidle" })
   await page.waitForSelector("#main", { timeout: Number(process.env.PV_CENSUS_WAIT_MS ?? 5000) })
+  const settled = route === "/fixture" || (await waitForRecords(page))
   const result = await injectCensus(page)
-  const violations = [...checkRoute(route, result, await page.title()), ...checkBudget(result, rules, errors)]
-  console.log(JSON.stringify({ viewport: label, route, result, errors, violations }))
+  const misses = route === "/fixture" ? [] : await hostMisses(page)
+  const mainText = route === "/fixture" ? "" : await page.locator("#main").innerText()
+  const violations = [
+    ...(settled ? [] : ["page still loading its records"]),
+    ...checkHost(misses),
+    ...checkRoute(route, result, await page.title(), mainText),
+    ...checkBudget(result, rules, errors),
+  ]
+  console.log(JSON.stringify({ viewport: label, route, result, errors, misses, violations }))
   return { result, violations }
 }
 
+/**
+ * Proves the server at appOrigin serves this checkout: another worktree's dev
+ * server on the same port would otherwise be measured without a word (a
+ * local /projects once read 5 combos that way while CI read 4).
+ */
+async function checkOrigin() {
+  const marker = randomUUID()
+  const file = path.join(root, "scripts/census-origin.txt")
+  writeFileSync(file, marker)
+  try {
+    const served = await fetch(`${appOrigin}/scripts/census-origin.txt`).then((answer) => (answer.ok ? answer.text() : null), () => null)
+    if (served === marker) return null
+    return `${appOrigin} does not serve this checkout (${root}); start its dev server there, or point PV_CENSUS_URL at the one it runs`
+  } finally {
+    rmSync(file, { force: true })
+  }
+}
+
 async function runCensus() {
+  const wrongServer = await checkOrigin()
+  if (wrongServer) {
+    console.error(`Rendered census failed: ${wrongServer}`)
+    process.exitCode = 1
+    return
+  }
   const browser = await chromium.launch({ headless: true })
   const failures = []
   try {
@@ -125,6 +227,8 @@ async function runCensus() {
         const context = await browser.newContext({
           viewport: { width: Math.round(viewport.width / viewport.zoom), height: Math.round(viewport.height / viewport.zoom) },
           deviceScaleFactor: viewport.zoom,
+          locale: "en-GB",
+          timezoneId: "Europe/Amsterdam",
         })
         try {
           const page = await context.newPage()

@@ -27,7 +27,7 @@
  *   views, Compare and the corner inspector still work. The step footer
  *   shows the lock, and fullscreen, which covers it, shows it in its bar.
  */
-import { ArrowLeftRight, ChevronLeft, ChevronRight, Expand, Grid3x3, ImageOff, Layers, Lock, Minimize, Rows3 } from "lucide-react"
+import { ArrowLeftRight, ChevronLeft, ChevronRight, Expand, Filter, Grid3x3, ImageOff, Layers, Lock, Minimize, Rows3 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { failureOf, type Quality, type ReviewFilter, type ReviewFrame_Serialize } from "@/api/ipc"
 import { getPreferences, useMessages } from "@/app/preferences"
@@ -44,18 +44,20 @@ import { failureMessage } from "@/components/app/run-result"
 import type { CornerOverlay } from "@/components/domain/corner-grid"
 import { type FrameThumbnail, FrameThumbnails, type Thumbnail } from "@/components/domain/frame-thumbnails"
 import { type PlateView, STRETCH_LABEL, STRETCHES, type Stretch, ZOOM_LABEL, ZOOMS, type Zoom } from "@/components/domain/plate"
-import { type PlotSeries, SessionPlots } from "@/components/domain/session-plots"
+import { type PlotSeries, type PlotThreshold, SessionPlots } from "@/components/domain/session-plots"
 import { Workspace, type WorkspacePane } from "@/components/templates/workspace"
 import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { registerReviewCommands } from "./commands"
 import { FRAME_METRICS, formatMetric, frameColumns, metricLabel, metricOf, QualityLabel, qualityWord, thumbnailReason } from "./columns"
+import { FrameInspector } from "./frame-inspector"
 import { FramePlate } from "./frame-plate"
 import { REVIEW_KEYS, reviewKey } from "./keys"
 import { admitted, afterHeightKey, currentAfterMark, currentIn, FILTER_ORDER, type ListView, listHeightOf, NO_SELECTION, type Selection, selectionAfter, stepFrom, type TableHeight } from "./model"
 import { setReviewPrefs, useReviewPrefs } from "./prefs"
 import { grayBmpUrl, grayTile } from "./pixels"
 import { useMeasurement, useReviewWrites, useSessionReview, useThumbnails } from "./queries"
+import { type ThresholdChoice, ThresholdDialog } from "./threshold-dialog"
 
 type Frame = ReviewFrame_Serialize
 
@@ -118,6 +120,10 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const [fullscreen, setFullscreen] = useState(false)
   const [plateView, setPlateView] = useState<PlateView>({ zoom: "fit", centre: null, stretch: "auto" })
   const [corners, setCorners] = useState(false)
+  const [thresholdOpen, setThresholdOpen] = useState(false)
+  const [inspectorOpen, setInspectorOpen] = useState(false)
+  // The threshold the selection was made by: its line shows on its plot while that selection stands.
+  const [threshold, setThreshold] = useState<PlotThreshold | null>(null)
   const gridCols = useRef(4)
   const markRuns = useRef(0)
   // The frame the user chose, not the derived current one: that falls back to the first frame shown while a mark's
@@ -138,7 +144,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const index = current ? orderedIds.indexOf(current.asset.id) : -1
   const selectedFrames = frames.filter((f) => selection.ids.has(f.asset.id))
   const hiddenSelected = selectedFrames.filter((f) => !shownIds.has(f.asset.id)).length
-  const targets = selectedFrames.length > 1 ? selectedFrames : current ? [current] : []
+  // A ⌘A or threshold selection is the target even when it holds one frame: the current frame may be another one.
+  const targets = selectedFrames.length > 1 || (selection.origin !== "hand" && selectedFrames.length > 0) ? selectedFrames : current ? [current] : []
   const reference = compare ? (frames.find((f) => f.asset.id === refId && f.asset.id !== currentId) ?? null) : null
   const overlay: CornerOverlay = { fwhm: prefs.cornerFwhm, eccentricity: prefs.cornerEccentricity }
   const name = (f: Frame) => f.display.name
@@ -172,11 +179,13 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     select(id)
   }
 
-  async function mark(quality: Quality, list: readonly Frame[], always: boolean) {
+  async function mark(quality: Quality, list: readonly Frame[], always: boolean, rest?: { announce: (count: number) => string; changed: (said: { count: number; marked: number }) => string }) {
     const before = { ordered: orderedIds, current: currentId, stored: storedCurrent, filter, autoAdvance: prefs.autoAdvance }
-    const { marked, result } = await writes.mark(list, quality)
+    const { marked, result } = await writes.mark(list, quality, rest !== undefined)
+    if (result.ok && rest && marked < list.length) toast({ message: rest.changed({ count: list.length, marked }) })
+    if (result.ok && rest && marked === 0) return result
     if (result.ok) {
-      announce(m.review_mark_announcement({ mark: qualityName(m, quality), what: list.length === 1 ? name(list[0]!) : m.review_frames_count({ count: list.length }) }))
+      announce(rest ? rest.announce(marked) : m.review_mark_announcement({ mark: qualityName(m, quality), what: list.length === 1 ? name(list[0]!) : m.review_frames_count({ count: list.length }) }))
       const next = currentAfterMark({ ...before, marked: list.map((f) => f.asset.id), quality, always })
       // A frame the user moved to while the mark was under way stays current.
       if (next !== null && storedRef.current === before.stored) select(next)
@@ -189,8 +198,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   function markAction(quality: Quality, list: readonly Frame[], always = false): Action {
     const label = markCommand(m, quality)
     const said = { count: list.length, n: list.length, quality: qualityName(m, quality) }
-    // A mark on a ⌘A selection asks first, whatever its count (PIX-FR-14).
-    const askFirst = selection.origin === "all" && list.length > 0 && list.every((f) => selection.ids.has(f.asset.id))
+    // A mark on a ⌘A or threshold selection asks first, whatever its count (PIX-FR-14); a hand-picked one never does.
+    const askFirst = selection.origin !== "hand" && list.length > 0 && list.every((f) => selection.ids.has(f.asset.id))
     return {
       id: `mark-${quality}`,
       label,
@@ -207,6 +216,23 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     }
   }
   const marksFor = (list: readonly Frame[]) => (["usable", "unusable", "unreviewed"] as const).map((quality) => markAction(quality, list))
+
+  // Mark rest usable (PIX-FR-14, PIX-AC-20): every Unreviewed frame of the session, whatever the filter shows; it always asks and names the count.
+  const rest = frames.filter((f) => f.label === "unreviewed")
+  const restLabel = m.review_mark_rest_usable()
+  const restSaid = { count: rest.length, n: rest.length, quality: qualityName(m, "usable") }
+  const restAction: Action = {
+    id: "mark-rest-usable",
+    label: restLabel,
+    unavailable: readOnly
+      ? { action: restLabel, reason: readOnly.reason, blockers: [] }
+      : rest.length === 0
+        ? { action: restLabel, reason: m.review_mark_rest_none(), blockers: [] }
+        : undefined,
+    confirm: { title: m.review_mark_rest_title(restSaid), confirm: { label: m.store_label_mark_frames(restSaid) } },
+    // The frames are read again when the dialog is confirmed: a frame marked since it opened keeps its mark.
+    run: () => mark("usable", rest, false, { announce: (count) => m.review_announce_rest_usable({ count }), changed: (said) => m.review_mark_rest_changed(said) }),
+  }
 
   // Measurement from Review (PIX-FR-01, J22 S1-S4): only Measure frames starts it, the current frame first; Cancel stops it.
   const run = measurement.run
@@ -299,6 +325,10 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     setCorners(!corners)
   }
 
+  function toggleInspector() {
+    setInspectorOpen((was) => !was)
+  }
+
   function cycleHeight() {
     const next = afterHeightKey(view, height)
     setView(next.view)
@@ -321,6 +351,24 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   function cycleView() {
     const next: ListView = view === "table" ? "filmstrip" : view === "filmstrip" ? "grid" : "table"
     chooseView(next)
+  }
+
+  function selectByThreshold({ metric, direction, value, unit, ids }: ThresholdChoice) {
+    setSelection({ ids: new Set(ids), origin: "threshold" })
+    const measuredIn = frames.map((f) => metricOf(f, metric)?.units).find((u) => u !== undefined) ?? "dimensionless"
+    // The plot draws the values as measured: a line in another unit would sit at the wrong height, so none is drawn.
+    setThreshold(unit === null || unit === measuredIn ? { seriesId: metric, direction, value } : null)
+    const said = { count: ids.length, metric: metricLabel(m, metric), value: formatMetric(m, value, unit ?? measuredIn) }
+    announce(direction === "above" ? m.review_announce_threshold_above(said) : m.review_announce_threshold_below(said))
+  }
+  const thresholdLabel = m.review_select_by_threshold_ellipsis()
+  const thresholdAction: Action = {
+    id: "select-by-threshold",
+    label: thresholdLabel,
+    icon: Filter,
+    opensDialog: true,
+    unavailable: frames.length === 0 ? { action: thresholdLabel, reason: m.review_empty_none(), blockers: [] } : undefined,
+    run: () => setThresholdOpen(true),
   }
 
   function selectAll() {
@@ -365,6 +413,9 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         case "corners":
           toggleCorners()
           return true
+        case "inspector":
+          toggleInspector()
+          return true
         case "finish":
           runner.run(finishAction)
           return true
@@ -403,13 +454,16 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         act("next", m.review_cmd_next(), REVIEW_KEYS.next, { id: "step", delta: 1 }, noFrame),
         act("previous", m.review_cmd_previous(), REVIEW_KEYS.previous, { id: "step", delta: -1 }, noFrame),
         ...marksFor(targets),
+        restAction,
         act("zoom", m.review_cmd_zoom(), REVIEW_KEYS.zoom, { id: "zoom" }, noFrame),
         act("fullscreen", m.review_cmd_fullscreen(), REVIEW_KEYS.fullscreen, { id: "fullscreen" }, noFrame),
         act("compare", compare ? m.review_compare_end() : m.review_cmd_compare(), REVIEW_KEYS.compare, { id: "compare" }, noFrame ?? (frames.length < 2 ? m.review_compare_needs_other() : null)),
         act("view", m.review_cmd_view(), REVIEW_KEYS.view, { id: "view" }),
         act("height", m.review_cmd_height(), REVIEW_KEYS.height, { id: "height" }),
         act("corners", m.review_corner_inspector(), `${MOD_LABEL}I`, { id: "corners" }, noFrame),
+        act("inspector", inspectorOpen ? m.review_close_inspector() : m.review_show_inspector(), REVIEW_KEYS.inspector, { id: "inspector" }, noFrame),
         act("select-all", m.review_cmd_select_all(), `${MOD_LABEL}A`, { id: "select-all" }, orderedIds.length === 0 ? m.review_empty_none() : null),
+        thresholdAction,
         finishAction,
       ]
       return actions.map((action) => actionCommand(action, group, runner))
@@ -651,6 +705,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     <ActionButton action={measuring ? cancelAction : measureAction} runner={measureRunner} />,
     measureRunner.feedback,
     runner.feedback,
+    inspectorOpen || !current ? null : <ActionButton action={{ id: "inspector", label: m.review_show_inspector(), shortcut: REVIEW_KEYS.inspector, run: toggleInspector }} />,
+    <ActionButton action={restAction} runner={runner} />,
     <ActionButton action={finishAction} runner={runner} />,
   ]
 
@@ -684,6 +740,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
               <IconButton label={m.review_cmd_next()} icon={ChevronRight} shortcut={REVIEW_KEYS.next} disabled={index < 0 || index >= orderedIds.length - 1} onClick={() => step(1)} />
               <IconButton label={m.review_cmd_view()} icon={Layers} shortcut={REVIEW_KEYS.view} onClick={cycleView} />
               <IconButton label={m.review_cmd_height()} icon={Rows3} shortcut={REVIEW_KEYS.height} onClick={cycleHeight} />
+              <ActionButton action={thresholdAction} />
               <ActionButton action={{ id: "compare", label: compare ? m.review_compare_end() : m.review_compare(), icon: ArrowLeftRight, shortcut: REVIEW_KEYS.compare, run: () => startCompare() }} />
               <IconButton label={m.review_cmd_fullscreen()} icon={Expand} shortcut={REVIEW_KEYS.fullscreen} disabled={!current} onClick={() => setFullscreen(true)} />
               <DisplayMenu label={m.review_display()} groups={displayGroups} />
@@ -696,11 +753,16 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         onRowsPx={(px) => setReviewPrefs({ rowsHeightPx: px })}
         stage={panes}
         stageEmpty={<UnknownValue label={m.review_no_current_frame()} />}
-        strip={<SessionPlots series={series} count={frames.length} activeId={currentId} selected={selection.ids} onSelect={(id) => {
+        strip={<SessionPlots series={series} count={frames.length} threshold={selection.origin === "threshold" ? threshold : null} activeId={currentId} selected={selection.ids} onSelect={(id) => {
               // A plot point of a frame the filter hides does not become current.
               if (shownIds.has(id)) select(id)
             }}
           />
+        }
+        aside={() =>
+          inspectorOpen && current
+            ? { label: m.review_frame_inspector(), title: current.display.name, closeLabel: m.review_close_inspector(), onClose: () => setInspectorOpen(false), children: <FrameInspector frame={current} /> }
+            : null
         }
         status={status}
         statusLabel={m.review_status_line()}
@@ -730,6 +792,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       />
       {runner.dialog}
       {measureRunner.dialog}
+      <ThresholdDialog open={thresholdOpen} onOpenChange={setThresholdOpen} frames={frames} onSelect={selectByThreshold} />
     </>
   )
 }

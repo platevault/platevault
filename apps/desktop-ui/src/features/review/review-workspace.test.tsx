@@ -5,7 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import type { MeasurementRun, Quality } from "@/api/ipc"
-import { createQueryClient, libraryQuery } from "@/api/query"
+import { createQueryClient, libraryKey, libraryQuery } from "@/api/query"
 import { setLocale, setSingleKeyShortcuts } from "@/app/preferences"
 import { ZOOM_LABEL } from "@/components/domain/plate"
 import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
@@ -74,10 +74,11 @@ async function renderReview({
   onFinished = vi.fn(),
   readOnly = null,
   prepare,
-}: { count?: number; marked?: number; onFinished?: () => void; readOnly?: { reason: string } | null; prepare?: (host: ReviewHost) => void } = {}) {
+  client,
+}: { count?: number; marked?: number; onFinished?: () => void; readOnly?: { reason: string } | null; prepare?: (host: ReviewHost) => void; client?: QueryClient } = {}) {
   host = installReviewHost({ count, marked })
   prepare?.(host)
-  const view = mountReview({ onFinished, readOnly })
+  const view = mountReview({ onFinished, readOnly, client })
   await waitFor(() => expect(caption()).toContain(`${nameOf(1)} · ${m.review_frame_position({ index: 1, total: count })}`))
   return { onFinished, view }
 }
@@ -420,6 +421,25 @@ describe("Review views share one list (PIX-FR-11, PIX-AC-16)", () => {
   })
 })
 
+describe("Review opened again (J22 S13)", () => {
+  it("rejects a frame, leaves Review, reopens it and picks the same frame again", async () => {
+    const { view } = await renderReview()
+    press("x")
+    await waitFor(() => expect(marksSent()).toEqual([{ assetId: "asset-1", quality: "unusable" }]))
+    view.unmount()
+    mountReview()
+    await waitFor(() => expect(caption()).toContain(nameOf(1)))
+    await expectCurrent(1)
+    press("p")
+    await waitFor(() =>
+      expect(marksSent()).toEqual([
+        { assetId: "asset-1", quality: "unusable" },
+        { assetId: "asset-1", quality: "usable" },
+      ]),
+    )
+  })
+})
+
 describe("Review refusals and sources", () => {
   it("keeps the current frame and says why when the library refuses a stale mark", async () => {
     await renderReview()
@@ -605,8 +625,197 @@ describe("Review command palette (FR-042)", () => {
         [m.review_cmd_view(), "V"],
         [m.review_cmd_height(), "T"],
         [m.review_cmd_fullscreen(), "F"],
+        [m.review_show_inspector(), "I"],
+        [m.review_select_by_threshold_ellipsis(), undefined],
       ]),
     )
+  })
+})
+
+describe("Review frame inspector (PIX-FR-02, PIX-FR-16, J22 S2, S5b)", () => {
+  it("opens with I and the toolbar, shows the current frame's header metadata and full path, and follows the current frame", async () => {
+    await renderReview()
+    press("i")
+    const inspector = await screen.findByRole("complementary", { name: m.review_frame_inspector() })
+    expect(inspector.textContent).toContain(nameOf(1))
+    expect(inspector.textContent).toContain(`/Volumes/Captures/2026-10-12/${nameOf(1)}`)
+    expect(inspector.textContent).toContain("ASI2600MM")
+    expect(inspector.textContent).toContain(m.session_filter())
+    press("j")
+    await waitFor(() => expect(inspector.textContent).toContain(`/Volumes/Captures/2026-10-12/${nameOf(2)}`))
+    press("i")
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: m.review_frame_inspector() })).toBeNull())
+    await userEvent.setup().click(screen.getByRole("button", { name: m.review_show_inspector() }))
+    expect(await screen.findByRole("complementary", { name: m.review_frame_inspector() })).toBeTruthy()
+  })
+})
+
+describe("Mark rest usable (PIX-FR-14, PIX-AC-20, J22)", () => {
+  // It asks first, so every surface shows it with "…" (copy rule W2).
+  const restButton = () => screen.getByRole("button", { name: `${m.review_mark_rest_usable()}…` })
+
+  it("asks first naming the Unreviewed count, marks nothing on Cancel, then marks only the Unreviewed frames Usable", async () => {
+    await renderReview({ marked: 2 })
+    const user = userEvent.setup()
+    const said = { count: 4, n: 4, quality: m.status_usable() }
+    await user.click(restButton())
+    const cancel = await screen.findByRole("alertdialog", { name: m.review_mark_rest_title(said) })
+    await user.click(within(cancel).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(marksSent()).toEqual([])
+
+    await user.click(restButton())
+    const confirm = await screen.findByRole("alertdialog", { name: m.review_mark_rest_title(said) })
+    await user.click(within(confirm).getByRole("button", { name: m.store_label_mark_frames(said) }))
+    await waitFor(() => expect(marksSent()).toEqual([3, 4, 5, 6].map((n) => ({ assetId: `asset-${n}`, quality: "usable" }))))
+    await waitFor(() => expect(announcements).toHaveBeenCalledWith(m.review_announce_rest_usable({ count: 4 })))
+    // Every frame is reviewed now: Finish review runs, and Mark rest usable says there is nothing left.
+    await waitFor(() => expect(restButton()).toHaveAccessibleDescription(`${m.review_mark_rest_usable()} · ${m.review_mark_rest_none()}`))
+    press("Enter", { mod: true })
+    await waitFor(() => expect(commandsSent(host, "pix_finish_review")).toHaveLength(1))
+  })
+
+  it("is unavailable when no frame is Unreviewed, in the status line and the palette", async () => {
+    await renderReview({ marked: 6 })
+    const label = m.review_mark_rest_usable()
+    expect(restButton()).toHaveAccessibleDescription(`${label} · ${m.review_mark_rest_none()}`)
+    const unavailable = Object.fromEntries((palette?.("Review") ?? []).map((c) => [c.label, c.unavailable]))
+    expect(unavailable[`${label}…`]).toBe(m.review_mark_rest_none())
+  })
+
+  it("is unavailable for the lock's reason while the Review step is read-only, and asks nothing", async () => {
+    const reason = m.stepflow_finish_first({ step: m.sessions_column_target() })
+    await renderReview({ readOnly: { reason } })
+    const label = m.review_mark_rest_usable()
+    expect(restButton()).toHaveAccessibleDescription(`${label} · ${reason}`)
+    const unavailable = Object.fromEntries((palette?.("Review") ?? []).map((c) => [c.label, c.unavailable]))
+    expect(unavailable[`${label}…`]).toBe(reason)
+  })
+
+  it("leaves a frame rejected while the dialog was open, marks the rest and says how many it marked", async () => {
+    const client = createQueryClient()
+    await renderReview({ marked: 2, client })
+    const user = userEvent.setup()
+    const said = { count: 4, n: 4, quality: m.status_usable() }
+    await user.click(restButton())
+    const confirm = await screen.findByRole("alertdialog", { name: m.review_mark_rest_title(said) })
+    // Frame 4 is rejected elsewhere and the list is read again while the dialog stays open.
+    host.frames[3] = { ...host.frames[3]!, asset: { ...host.frames[3]!.asset, decisionRevision: 9, quality: "unusable" }, label: "rejected", quality: "unusable" }
+    await client.invalidateQueries({ queryKey: libraryKey("pixSessionReviewList", SESSION_ID) })
+    await user.click(within(confirm).getByRole("button", { name: m.store_label_mark_frames(said) }))
+    await waitFor(() => expect(marksSent().map((x) => x.assetId)).toEqual(["asset-3", "asset-5", "asset-6"]))
+    expect(host.frames[3]!.label).toBe("rejected")
+    await waitFor(() => expect(announcements).toHaveBeenCalledWith(m.review_announce_rest_usable({ count: 3 })))
+    expect(announcements).not.toHaveBeenCalledWith(m.review_announce_rest_usable({ count: 4 }))
+    expect(toasts).toHaveBeenCalledWith({ message: m.review_mark_rest_changed({ count: 4, marked: 3 }) })
+  })
+
+  it("says how many frames it had marked when the library refused the rest", async () => {
+    await renderReview({ marked: 2 })
+    const user = userEvent.setup()
+    // Another window marked frame 4 since this list was read.
+    host.frames[3] = { ...host.frames[3]!, asset: { ...host.frames[3]!.asset, decisionRevision: 9 } }
+    await user.click(restButton())
+    const confirm = await screen.findByRole("alertdialog", { name: m.review_mark_rest_title({ count: 4, n: 4, quality: m.status_usable() }) })
+    await user.click(within(confirm).getByRole("button", { name: m.store_label_mark_frames({ count: 4, n: 4, quality: m.status_usable() }) }))
+    expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(toasts).toHaveBeenCalledWith({ message: m.review_marked_before_refusal({ marked: "1", total: "4" }) })
+    expect(announcements).not.toHaveBeenCalledWith(m.review_announce_rest_usable({ count: 4 }))
+  })
+})
+
+describe("Review select by threshold (PIX-FR-15, J22 S7a)", () => {
+  // FWHM 2.8, 2.9, 3.0, 3.1, 3.2 px on frames 1-5; frame 6 has none.
+  it("selects exactly the measured frames above the value, names the unmeasured one, and asks before a mark", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: m.review_select_by_threshold_ellipsis() }))
+    const dialog = await screen.findByRole("dialog", { name: m.review_select_by_threshold() })
+    await user.type(within(dialog).getByRole("spinbutton"), "2.95")
+    expect(dialog.textContent).toContain(m.review_frames_count({ count: 3 }))
+    expect(dialog.textContent).toContain(m.status_not_measured())
+    await user.click(within(dialog).getByRole("button", { name: m.review_select_frames({ count: 3 }) }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: m.review_select_by_threshold() })).toBeNull())
+    expect(statusLine()).toContain(m.status_bar_selected({ count: 3 }))
+    expect(announcements).toHaveBeenCalledWith(m.review_announce_threshold_above({ count: 3, metric: m.measure_metric_fwhm(), value: m.review_value_px({ value: "2.95" }) }))
+
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    press("x")
+    const said = { count: 3, n: 3, quality: m.status_unusable() }
+    const confirm = await screen.findByRole("alertdialog", { name: m.review_bulk_mark_title(said) })
+    await user.click(within(confirm).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(marksSent()).toEqual([])
+  })
+
+  it("marks only the one frame a threshold selects, not the current frame, and asks first", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    expect(currentId()).toBe("asset-1")
+    await user.click(screen.getByRole("button", { name: m.review_select_by_threshold_ellipsis() }))
+    const dialog = await screen.findByRole("dialog", { name: m.review_select_by_threshold() })
+    await user.type(within(dialog).getByRole("spinbutton"), "3.15")
+    await user.click(within(dialog).getByRole("button", { name: m.review_select_frames({ count: 1 }) }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: m.review_select_by_threshold() })).toBeNull())
+    expect(currentId()).toBe("asset-1")
+
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    const said = { count: 1, n: 1, quality: m.status_unusable() }
+    press("x")
+    const cancel = await screen.findByRole("alertdialog", { name: m.review_bulk_mark_title(said) })
+    await user.click(within(cancel).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(marksSent()).toEqual([])
+
+    press("x")
+    const confirm = await screen.findByRole("alertdialog", { name: m.review_bulk_mark_title(said) })
+    await user.click(within(confirm).getByRole("button", { name: m.store_label_mark_frames(said) }))
+    await waitFor(() => expect(marksSent()).toEqual([{ assetId: "asset-5", quality: "unusable" }]))
+  })
+
+  it("says the counts in one polite status region as the value changes, keeping focus in the field", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: m.review_select_by_threshold_ellipsis() }))
+    const dialog = await screen.findByRole("dialog", { name: m.review_select_by_threshold() })
+    const input = within(dialog).getByRole("spinbutton")
+    const status = within(dialog).getByRole("status")
+    expect(status).toHaveAttribute("aria-live", "polite")
+    await user.type(input, "2.95")
+    expect(status.textContent).toContain(m.review_frames_count({ count: 3 }))
+    expect(status.textContent).toContain(m.status_not_measured())
+    await user.clear(input)
+    await user.type(input, "3.15")
+    expect(status.textContent).toContain(m.review_frames_count({ count: 1 }))
+    expect(document.activeElement).toBe(input)
+  })
+
+  it("shows the source and unit, and compares an arcsecond cutoff through each frame's pixel scale", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: m.review_select_by_threshold_ellipsis() }))
+    const dialog = await screen.findByRole("dialog", { name: m.review_select_by_threshold() })
+    expect(dialog.textContent).toContain(m.review_note_source_built_in())
+    expect(within(dialog).getByRole("spinbutton", { name: m.fields_label_unit({ label: m.review_threshold_value(), unit: m.review_unit_px_symbol() }) })).toBeTruthy()
+    await user.click(within(dialog).getByRole("button", { name: m.review_unit_arcsec() }))
+    const input = within(dialog).getByRole("spinbutton", { name: m.fields_label_unit({ label: m.review_threshold_value(), unit: m.review_unit_arcsec_symbol() }) })
+    // 2.8-3.2 px at 3.76 µm / 530 mm (1.463″/px) are 4.10-4.68″: a 4.3″ cutoff takes frames 3-5, where 4.3 px takes none.
+    await user.type(input, "4.3")
+    await user.click(within(dialog).getByRole("button", { name: m.review_select_frames({ count: 3 }) }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: m.review_select_by_threshold() })).toBeNull())
+    expect(statusLine()).toContain(m.status_bar_selected({ count: 3 }))
+    expect(announcements).toHaveBeenCalledWith(m.review_announce_threshold_above({ count: 3, metric: m.measure_metric_fwhm(), value: m.review_value_arcsec({ value: "4.30" }) }))
+  })
+
+  it("marks a hand-picked selection at once, without asking", async () => {
+    await renderReview()
+    press(" ")
+    press("j")
+    press(" ")
+    expect(statusLine()).toContain(m.status_bar_selected({ count: 2 }))
+    press("x")
+    await waitFor(() => expect(marksSent()).toHaveLength(2))
+    expect(screen.queryByRole("alertdialog")).toBeNull()
   })
 })
 

@@ -8,7 +8,7 @@
  *   arrows (a slider, a menu, the list's resize handle) and a zoomed plate
  *   (which pans) keep them.
  * - P X U mark; Shift+P and Shift+X mark and advance even with auto-advance
- *   off. Z zoom, F fullscreen, C compare, V cycles the view, T table height, Space
+ *   off. Z zoom, F fullscreen, C compare, V cycles the view, T table height, I the frame inspector, Space
  *   toggles the current frame in the selection.
  * - ⌘A selects every frame shown, ⌘I toggles the corner inspector, ⌘↩
  *   finishes the review, ⌥1 to ⌥4 filter (by key position, so a layout's
@@ -24,7 +24,7 @@ export type ReviewKey =
   | { id: "step"; delta: 1 | -1 }
   | { id: "row"; delta: 1 | -1 }
   | { id: "mark"; quality: "usable" | "unusable" | "unreviewed"; always: boolean }
-  | { id: "zoom" | "fullscreen" | "compare" | "view" | "height" | "select-all" | "corners" | "finish" | "toggle-selected" | "escape" }
+  | { id: "zoom" | "fullscreen" | "compare" | "view" | "height" | "select-all" | "corners" | "inspector" | "finish" | "toggle-selected" | "escape" }
   | { id: "filter"; filter: ReviewFilter }
 
 /** The key-cap legends the toolbar, the menus and the palette print (shared by every locale). */
@@ -39,6 +39,7 @@ export const REVIEW_KEYS = {
   compare: "C",
   view: "V",
   height: "T",
+  inspector: "I",
 } as const
 
 /** Controls that own the arrow keys while they have focus. */
@@ -65,6 +66,7 @@ const SINGLE: Record<string, ReviewKey> = {
   c: { id: "compare" },
   v: { id: "view" },
   t: { id: "height" },
+  i: { id: "inspector" },
   u: { id: "mark", quality: "unreviewed", always: false },
 }
 
