@@ -566,19 +566,19 @@ impl Catalog {
         holds_now(&mut conn, assets).await
     }
 
-    /// Reserve item `seq` of library clean-up `storage_operation_id` for its
-    /// move: in one write transaction, read what holds `assets` (the copy
-    /// and, before a frame's first move, its siblings) and, when nothing
-    /// does, mark the copy reserved. From then until the item settles no
-    /// View entry or calibration pin can name it; a hold committed before
-    /// is returned and nothing is marked.
+    /// Reserve items `seqs` of library clean-up `storage_operation_id` for
+    /// their moves: in one write transaction, read what holds `assets` (the
+    /// copy and, before a frame's first move, its siblings) and, when nothing
+    /// does, mark every one of `seqs` reserved. From then until each item
+    /// settles no View entry or calibration pin can name its copy; a hold
+    /// committed before is returned and nothing is marked.
     ///
     /// # Errors
     /// `PersistenceFailure` when the catalog cannot be read or written.
     pub async fn reserve_cleanup_move(
         &self,
         storage_operation_id: Uuid,
-        seq: u32,
+        seqs: &[u32],
         assets: &BTreeSet<Uuid>,
     ) -> Result<Option<(Uuid, String)>> {
         Ok(write_txn!(self, |conn| {
@@ -586,15 +586,18 @@ impl Catalog {
             if let Some(hold) = holds.into_iter().next() {
                 Some(hold)
             } else {
-                sqlx::query(
-                    "UPDATE library_cleanup_items SET reserved_at = coalesce(reserved_at, ?3) \
-                     WHERE storage_operation_id = ?1 AND seq = ?2",
-                )
-                .bind(storage_operation_id.to_string())
-                .bind(i64::from(seq))
-                .bind(now()?)
-                .execute(&mut *conn)
-                .await?;
+                let at = now()?;
+                for seq in seqs {
+                    sqlx::query(
+                        "UPDATE library_cleanup_items SET reserved_at = coalesce(reserved_at, ?3) \
+                         WHERE storage_operation_id = ?1 AND seq = ?2",
+                    )
+                    .bind(storage_operation_id.to_string())
+                    .bind(i64::from(*seq))
+                    .bind(&at)
+                    .execute(&mut *conn)
+                    .await?;
+                }
                 None
             }
         }))

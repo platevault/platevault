@@ -180,17 +180,22 @@ impl Library {
             operation = catalog.start_storage_operation(storage).await?;
         }
         while operation.state != StorageOperationState::Settled {
-            if let Some(next) = operation.items.iter().find(|step| step.outcome.is_none()) {
-                if next.phase == ItemPhase::Pending {
-                    let next = next.clone();
-                    if !self.reserve_cleanup_item(storage, &items, &operation, &next, trash).await?
-                    {
-                        operation = catalog.storage_operation(storage).await?;
-                        continue;
-                    }
-                }
+            let Some(next) = operation.items.iter().find(|step| step.outcome.is_none()).cloned()
+            else {
+                operation = self.step_storage_operation(storage, Arc::clone(trash)).await?;
+                continue;
+            };
+            if next.phase == ItemPhase::Pending
+                && !self.reserve_cleanup_item(storage, &items, &operation, &next, trash).await?
+            {
+                operation = catalog.storage_operation(storage).await?;
+                continue;
             }
-            operation = self.step_storage_operation(storage, Arc::clone(trash)).await?;
+            // Only the item this driver checked moves: another driver that
+            // moved it on first leaves this step a no-op, and the next pass
+            // reserves the item that is open now.
+            operation =
+                self.step_storage_item(storage, next.seq, next.revision, Arc::clone(trash)).await?;
         }
         let items = self.reconcile(storage, items, &operation).await?;
         Ok(report(&items, &operation))
@@ -294,8 +299,22 @@ impl Library {
         } else {
             BTreeSet::from([item.asset_id])
         };
-        let current = catalog.storage_operation(storage).await?.items[next.seq as usize].clone();
-        let Some((held, holder)) = catalog.reserve_cleanup_move(storage, next.seq, &asking).await?
+        let current = catalog.storage_operation(storage).await?;
+        // Before a frame's first move every open copy of it is reserved in
+        // the same transaction as the hold check, so no hold can take a
+        // sibling while the first copy moves (STO-FR-15).
+        let reserving: Vec<u32> = if first {
+            siblings
+                .iter()
+                .map(|member| member.seq)
+                .filter(|seq| current.items[*seq as usize].outcome.is_none())
+                .collect()
+        } else {
+            vec![next.seq]
+        };
+        let current = current.items[next.seq as usize].clone();
+        let Some((held, holder)) =
+            catalog.reserve_cleanup_move(storage, &reserving, &asking).await?
         else {
             return Ok(true);
         };

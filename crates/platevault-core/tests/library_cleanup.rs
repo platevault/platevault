@@ -1021,3 +1021,100 @@ async fn an_interrupted_retirement_stays_reserved_and_recovery_moves_it() {
     assert_eq!(moved.availability, Availability::Trashed);
     assert_eq!(world.library.catalog().unsettled_storage_operations().await.unwrap().len(), 0);
 }
+
+// ── Review findings (PR #1981, round 3) ──
+
+/// An Unusable `HA_GAIN_0` frame with one byte-identical extra copy, and a
+/// settled dark pin on `HA[0]`'s session a test can point at either copy.
+async fn pinnable_frame() -> (World, [Asset; 2]) {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let light = world.session_of(&world.captures, HA[0]).await;
+    world.pin(light.id, "dark", &world.raw_set(DARKS[0], "2026-10-12").await).await;
+    let gain0 = world.session_of(&world.captures, HA_GAIN_0).await;
+    let extra = extra_copies(&world, HA_GAIN_0, 1).await.remove(0);
+    world.mark(&gain0, Quality::Unusable).await;
+    let first = world.asset_at(&world.captures, HA_GAIN_0).await;
+    (world, [first, extra])
+}
+
+/// STO-FR-15: the whole Unusable frame is reserved before its first copy
+/// moves, so a pin cannot take the other copy mid-move and the frame moves
+/// whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pin_cannot_take_a_sibling_while_the_first_copy_of_a_frame_moves() {
+    let (world, copies) = pinnable_frame().await;
+    let review = world.library.library_cleanup_review(bin(world.temp.path()).dyn_trash()).await;
+    let review = review.unwrap();
+    let frame = rejected(&review).items[0].id.unwrap();
+    let paths: Vec<(PathBuf, Uuid)> = vec![
+        (fs::canonicalize(world.light(HA_GAIN_0)).unwrap(), copies[0].id),
+        (fs::canonicalize(copy_path(&world, &copies[1])).unwrap(), copies[1].id),
+    ];
+    let db = world.db.clone();
+    let outcome: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+    let seen = Arc::clone(&outcome);
+    let handle = tokio::runtime::Handle::current();
+    let hook = Box::new(move |entry: &Path| {
+        let entry = fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
+        let other = paths.iter().find(|(path, _)| *path != entry).unwrap().1;
+        let (db, seen) = (db.clone(), Arc::clone(&seen));
+        handle.block_on(async move {
+            use sqlx::Connection as _;
+            let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+                &sqlx::sqlite::SqliteConnectOptions::new().filename(&db),
+            )
+            .await
+            .unwrap();
+            let pinned = sqlx::query(
+                "UPDATE session_calibration_kinds \
+                 SET pin = json_set(pin, '$.target.files[0].assetId', ?1) WHERE kind = 'dark'",
+            )
+            .bind(other.to_string())
+            .execute(&mut conn)
+            .await;
+            seen.lock().unwrap().push(pinned.is_ok());
+        });
+    });
+    let trash = hook_trash(world.temp.path(), 0, hook, Vec::new());
+
+    let report = world
+        .library
+        .library_cleanup(&request(&review, vec![pick(TrashGroup::RejectedFrames, frame)]), trash)
+        .await
+        .unwrap();
+
+    assert_eq!(*outcome.lock().unwrap(), [false], "the sibling took a pin mid-move");
+    assert!(report.partial.is_empty() && report.refused.is_empty(), "{report:#?}");
+    for copy in &copies {
+        let asset = world.library.catalog().asset(copy.id).await.unwrap();
+        assert_eq!(asset.availability, Availability::Trashed, "{report:#?}");
+    }
+}
+
+/// STO-FR-15: a hold on either copy of a frame, taken after the review and
+/// before the clean-up reserves it, keeps the whole frame: nothing moves.
+#[tokio::test]
+async fn a_hold_on_either_sibling_before_reservation_moves_nothing() {
+    for held in 0..2 {
+        let (world, copies) = pinnable_frame().await;
+        let review = world.library.library_cleanup_review(bin(world.temp.path()).dyn_trash()).await;
+        let review = review.unwrap();
+        let frame = rejected(&review).items[0].id.unwrap();
+        pin_to(&world, copies[held].id).await;
+        let trash = hook_trash(world.temp.path(), usize::MAX, Box::new(|_| {}), Vec::new());
+
+        let result = world
+            .library
+            .library_cleanup(
+                &request(&review, vec![pick(TrashGroup::RejectedFrames, frame)]),
+                trash,
+            )
+            .await;
+
+        if let Ok(report) = &result {
+            assert!(report.moved.is_empty() && report.partial.is_empty(), "{report:#?}");
+        }
+        assert!(world.light(HA_GAIN_0).exists(), "copy 0 moved with copy {held} held");
+        assert!(copy_path(&world, &copies[1]).exists(), "copy 1 moved with copy {held} held");
+    }
+}

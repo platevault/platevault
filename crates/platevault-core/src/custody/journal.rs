@@ -22,8 +22,8 @@ use super::trash::{self, OsTrash, Retirement};
 use super::{blocking, in_place, transfer};
 use crate::library::Library;
 use crate::{
-    ItemChange, ItemOutcome, ItemPhase, ItemReason, LibraryError, ReasonCode, StorageItem,
-    StorageOperation, StorageOperationKind, StorageOperationState,
+    ItemChange, ItemOutcome, ItemPhase, ItemReason, LibraryError, ReasonCode, Revision,
+    StorageItem, StorageOperation, StorageOperationKind, StorageOperationState,
 };
 use persistence_library::Catalog;
 
@@ -67,7 +67,26 @@ impl Library {
         trash: Arc<dyn OsTrash>,
     ) -> Result<StorageOperation, LibraryError> {
         let _live = Live::claim(id)?;
-        step(self.catalog(), id, &trash).await
+        step(self.catalog(), id, None, &trash).await
+    }
+
+    /// Advance item `seq` of a recorded operation by one durable step, but
+    /// only while it is still the operation's next open item at `revision`.
+    /// A caller that checked that item first (for example a hold check)
+    /// passes what it checked; when another caller has moved the operation
+    /// on since, nothing moves and the operation is returned as it is now.
+    ///
+    /// # Errors
+    /// As [`Self::step_storage_operation`].
+    pub async fn step_storage_item(
+        &self,
+        id: Uuid,
+        seq: u32,
+        revision: Revision,
+        trash: Arc<dyn OsTrash>,
+    ) -> Result<StorageOperation, LibraryError> {
+        let _live = Live::claim(id)?;
+        step(self.catalog(), id, Some((seq, revision)), &trash).await
     }
 
     /// Run or resume a recorded operation until every item has an outcome,
@@ -83,7 +102,7 @@ impl Library {
     ) -> Result<StorageOperation, LibraryError> {
         let _live = Live::claim(id)?;
         loop {
-            let operation = step(self.catalog(), id, &trash).await?;
+            let operation = step(self.catalog(), id, None, &trash).await?;
             if operation.state == StorageOperationState::Settled {
                 return Ok(operation);
             }
@@ -94,6 +113,7 @@ impl Library {
 async fn step(
     catalog: &Catalog,
     id: Uuid,
+    expect: Option<(u32, Revision)>,
     trash: &Arc<dyn OsTrash>,
 ) -> Result<StorageOperation, LibraryError> {
     let mut operation = catalog.storage_operation(id).await?;
@@ -103,6 +123,9 @@ async fn step(
         StorageOperationState::Running => {}
     }
     if let Some(item) = operation.items.iter().find(|item| item.outcome.is_none()).cloned() {
+        if expect.is_some_and(|expected| expected != (item.seq, item.revision)) {
+            return Ok(operation);
+        }
         advance(catalog, id, operation.kind, item, trash).await?;
         operation = catalog.storage_operation(id).await?;
     }
