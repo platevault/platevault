@@ -648,11 +648,16 @@ mod windows_tests {
         // Everyone (S-1-1-0) is denied listing this folder, not its subfolders.
         icacls(&["/deny", "*S-1-1-0:(RD)"]);
         let listed = Folder::open(&above).is_ok();
+        let lists_anyway = std::fs::read_dir(&above).is_ok();
         let passed =
             Folder::open_to_pass(&above).and_then(|folder| folder.child(OsStr::new("night")));
         let passed = passed.is_ok();
         icacls(&["/remove:d", "*S-1-1-0"]);
-        assert!(!listed, "listing was denied");
         assert!(passed, "passing through was not denied");
+        // A token that holds the backup or another override privilege lists
+        // through the denial; only where listing is denied is it checked.
+        if !lists_anyway {
+            assert!(!listed, "listing was denied");
+        }
     }
 }
