@@ -7476,6 +7476,7 @@
   "view_input_writes": "Escrita nas entradas",
   "view_open_entries_changed_unnamed": "Algumas entradas da View diferem do seu registro do Aplicar: aplique de novo",
   "view_open_not_located": "{name} não foi localizado: localize-o em Configurações › Aplicativos",
+  "view_open_not_confirmed": "Não foi possível confirmar a View para o {name}. Tente de novo quando qualquer Aplicar terminar, ou aplique de novo.",
   "view_opened_in": "{path} aberta no {name}",
   "view_phase_building": "Construindo View (building)/ a partir dos originais",
   "view_phase_swapping": "Trocando pela nova View",

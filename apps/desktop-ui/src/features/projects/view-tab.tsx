@@ -218,18 +218,19 @@ function viewMore(m: Messages, projectId: string, profileId: string | null, appN
 }
 
 /**
- * Why Open in was refused, in the Project's words (J24 S10/S10a): the
- * library names the application whose executable isn't located, or the
- * Project whose View entries differ from their Apply snapshot. The changed
- * entries themselves travel only in the log detail, so they aren't named
- * (backend gap astro_plan-cdowl). Null for any other
- * failure.
+ * Why Open in was refused, in the Project's words (J24 S10/S10a). The
+ * library's refusals carry no typed reason: `source_unavailable` on the
+ * profile covers both an executable that isn't located and a launch the OS
+ * refused, and `identity_conflict` on the Project covers changed entries, an
+ * Apply still running and a change during the check. So the words name the
+ * application or the View and claim no cause (backend gap astro_plan-cdowl).
+ * Null for any other failure.
  */
 function openRefusal(m: Messages, failure: LibraryFailure, projectId: string, profileId: string | null, name: string): string | null {
   if (failure.source !== "library") return null
   const { code, identity } = failure.error
-  if (code === "source_unavailable" && identity !== null && identity === profileId) return m.view_open_not_located({ name })
-  if (code === "identity_conflict" && identity === projectId) return m.view_open_entries_changed_unnamed()
+  if (code === "source_unavailable" && identity !== null && identity === profileId) return m.view_open_launch_fails({ name })
+  if (code === "identity_conflict" && identity === projectId) return m.view_open_not_confirmed({ name })
   return null
 }
 

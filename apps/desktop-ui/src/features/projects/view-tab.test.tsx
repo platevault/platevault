@@ -135,23 +135,28 @@ describe("View step", { timeout: TEST_MS }, () => {
 
   const refusal = (code: string, identity: string) => ({ code, identity, scope: null, retry: "none", currentRevision: null, successors: [], window: null, correction: null, field: null })
 
-  it("names the application when Open in is refused because its executable is not located", async () => {
+  // The library's refusals carry no typed reason: one code covers several causes, so the words claim none.
+  it.each([
+    ["an unlocated executable", "source_unavailable", PROFILE],
+    ["an OS launch failure", "source_unavailable", PROFILE],
+  ])("names the application without a cause when Open in is refused for %s", async (_case, code, identity) => {
     const user = userEvent.setup()
     host({
       prepare_profiles: () => [profile("read_only")],
       project_inputs: () => inputs(PROFILE),
       project_view_open: () => {
-        throw refusal("source_unavailable", PROFILE)
+        throw refusal(code, identity)
       },
     })
     renderView()
     await openMore(user)
     await user.click(await screen.findByRole("menuitem", { name: m.project_open_in({ name: "Siril" }) }))
-    expect(await screen.findByText(m.view_open_not_located({ name: "Siril" }))).toBeInTheDocument()
+    expect(await screen.findByText(m.view_open_launch_fails({ name: "Siril" }))).toBeInTheDocument()
+    expect(screen.queryByText(m.view_open_not_located({ name: "Siril" }))).not.toBeInTheDocument()
     expect(screen.queryByText(m.action_failure_source_unavailable())).not.toBeInTheDocument()
   })
 
-  it("says the View's entries changed when Open in is refused for drift", async () => {
+  it.each(["changed entries", "an Apply still running", "a change during the check"])("names the View without a cause when Open in is refused for %s", async () => {
     const user = userEvent.setup()
     host({
       prepare_profiles: () => [profile("read_only")],
@@ -163,7 +168,8 @@ describe("View step", { timeout: TEST_MS }, () => {
     renderView()
     await openMore(user)
     await user.click(await screen.findByRole("menuitem", { name: m.project_open_in({ name: "Siril" }) }))
-    expect(await screen.findByText(m.view_open_entries_changed_unnamed())).toBeInTheDocument()
+    expect(await screen.findByText(m.view_open_not_confirmed({ name: "Siril" }))).toBeInTheDocument()
+    expect(screen.queryByText(m.view_open_entries_changed_unnamed())).not.toBeInTheDocument()
     expect(screen.queryByText(m.action_failure_identity_conflict())).not.toBeInTheDocument()
   })
 
@@ -277,6 +283,26 @@ describe("Apply sheet: symlinks need Windows Developer Mode", { timeout: TEST_MS
     await user.click(await within(dialog).findByRole("button", { name: m.settings_open_windows_settings() }))
     await waitFor(() => expect(sent("library_open_developer_settings")).toHaveLength(1))
     expect(within(dialog).queryByRole("button", { name: m.project_use_copies() })).not.toBeInTheDocument()
+  })
+
+  it("keeps an Off check on screen while a delayed preview reads the same refusal again", async () => {
+    const user = userEvent.setup()
+    let reads = 0
+    host({
+      project_apply_preview: () => (++reads === 1 ? refused : new Promise((resolve) => setTimeout(() => resolve(refused), 120))),
+      prepare_profiles: () => [generic],
+      project_inputs: () => inputs(PROFILE),
+      library_check_symlinks: () => "developer_mode_off",
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    await user.click(await within(dialog).findByRole("button", { name: m.settings_developer_mode_check() }))
+    expect(await within(dialog).findByRole("button", { name: m.apps_check_again() })).toBeInTheDocument()
+    await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 250)))
+    expect(within(dialog).getByText(m.view_developer_mode_off())).toBeInTheDocument()
+    expect(within(dialog).getByRole("button", { name: m.apps_check_again() })).toBeInTheDocument()
+    expect(within(dialog).queryByText(m.status_not_checked())).not.toBeInTheDocument()
   })
 
   it("keeps a check's result for the folder it checked: a new processing location reads Not checked", async () => {

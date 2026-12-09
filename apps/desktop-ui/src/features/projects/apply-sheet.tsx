@@ -104,9 +104,10 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
           projectId={header.id}
           onChecked={async () => {
             // The next finished read becomes the reviewed basis: the check asked the platform now.
-            setReviewed(null)
+            // The reviewed read stays shown until then, so the check row (and its result) stays mounted.
+            const next = await preview.refetch()
+            if (next.data) setReviewed(next.data)
             setTicked([])
-            await preview.refetch()
           }}
         />
       ) : null}

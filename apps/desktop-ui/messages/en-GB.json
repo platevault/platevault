@@ -6974,6 +6974,7 @@
   "view_input_writes": "Input writes",
   "view_open_entries_changed_unnamed": "Some View entries differ from their Apply snapshot: apply again",
   "view_open_not_located": "{name} isn't located: locate it in Settings › Applications",
+  "view_open_not_confirmed": "The View couldn't be confirmed for {name}. Try again once any Apply has finished, or apply again.",
   "view_opened_in": "Opened {path} in {name}",
   "view_phase_building": "Building View (building)/ from the originals",
   "view_phase_swapping": "Swapping the new View in",

@@ -84,9 +84,10 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
   const admissions = new Map<string, SessionAdmission_Serialize>()
   const unreadable = new Set<string>()
   held.forEach((id, i) => {
-    const data = intake[i]?.data
-    if (data) admissions.set(id, data)
-    else if (intake[i]?.isError) unreadable.add(id)
+    const read = intake[i]
+    // A failed read wins over cached data: after a failed refetch the old pins may no longer be the library's.
+    if (read?.isError) unreadable.add(id)
+    else if (read?.data) admissions.set(id, read.data)
   })
   const rawSets = [...admissions.values()].flatMap((a) => [a.calibration.dark, a.calibration.flat, a.calibration.bias]).flatMap((p) => (p.state !== "unresolved" && p.state !== "declined" && p.target.input.form === "raw_set" ? [p.target.input.sessionId] : []))
   const ids = [

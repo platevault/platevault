@@ -40,12 +40,18 @@ export interface DiagramWords {
   night: (sessionId: string) => string | null
 }
 
-/** The View folder an entry sits in under `View/`, by name: its `GROUP_`/`PANEL_` folder and its `NIGHT_` folder. */
-function folders(entry: ViewPlanEntry): { group: string | null; night: string | null } {
+/**
+ * Where an entry sits under `View/`: its night folder (`NIGHT_…`) and the
+ * directory that holds that night, which is its group folder whatever the
+ * Project's group and panel keywords are, or empty when the View has none.
+ */
+function folders(entry: ViewPlanEntry): { place: string | null; night: string | null } {
   const parts = entry.path.display.split(/[\\/]/)
   const view = parts.lastIndexOf("View")
   const below = view >= 0 ? parts.slice(view + 1) : parts
-  return { group: below.find((p) => /^(GROUP|PANEL)_/.test(p)) ?? null, night: below.find((p) => p.startsWith("NIGHT_")) ?? null }
+  const at = below.findIndex((p) => p.startsWith("NIGHT_"))
+  if (at < 0) return { place: null, night: null }
+  return { place: below.slice(0, at + 1).join("/"), night: below[at]! }
 }
 
 /** The library's health of a pinned file, in the diagram's words: intact reads ok. */
@@ -114,9 +120,8 @@ export function diagramGroups(
   // Keyed by the group folder and the night folder: a same-named night of another group holds its own darks.
   const mixedNights = new Map<string, Set<InputKind>>()
   for (const entry of preview.entries) {
-    const { group, night } = folders(entry)
-    if (!night) continue
-    const place = `${group ?? ""}/${night}`
+    const { place, night } = folders(entry)
+    if (!night || place === null) continue
     if (entry.source.source === "light") {
       const sessionId = sessionOf.get(entry.source.captureKey)
       if (!sessionId) continue

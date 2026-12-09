@@ -125,8 +125,9 @@ describe("diagramGroups", () => {
     expect(diagramGroups(empty, preview([]), new Map(), words)[0]!.nights).toEqual([])
   })
 
-  it("marks a mixed dark only in the group whose night folder holds it, not a same-named night of another group", () => {
+  it.each(["GROUP", "SET"])("marks a mixed dark only in the group whose night folder holds it, not a same-named night of another group (%s_ folders)", (keyword) => {
     const two = inputs()
+    two.keywords = { ...two.keywords, group: keyword }
     const G2 = "g2"
     two.desired.groups = [...two.desired.groups, { ...two.desired.groups[0]!, id: G2, name: "Second rig", position: 1 }]
     two.desired.sessions = two.desired.sessions.map((s) => (s.sessionId === S2 ? { ...s, groupId: G2 } : s))
@@ -134,9 +135,9 @@ describe("diagramGroups", () => {
     const groups = diagramGroups(
       two,
       preview([
-        light("c1", "/p/NGC 7000 HOO/View/GROUP_A/NIGHT_2026-09-18/Lights/Ha/a.fits"),
-        light("c3", "/p/NGC 7000 HOO/View/GROUP_B/NIGHT_2026-09-18/Lights/Ha/c.fits"),
-        dark("/p/NGC 7000 HOO/View/GROUP_A/NIGHT_2026-09-18/Darks/master.xisf"),
+        light("c1", `/p/NGC 7000 HOO/View/${keyword}_A/NIGHT_2026-09-18/Lights/Ha/a.fits`),
+        light("c3", `/p/NGC 7000 HOO/View/${keyword}_B/NIGHT_2026-09-18/Lights/Ha/c.fits`),
+        dark(`/p/NGC 7000 HOO/View/${keyword}_A/NIGHT_2026-09-18/Darks/master.xisf`),
       ]),
       new Map([[S1, admission(S1)], [S2, admission(S2)]]),
       sameNight,

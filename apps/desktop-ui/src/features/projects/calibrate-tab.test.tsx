@@ -85,7 +85,9 @@ function host(answers: Record<string, Answer> = {}) {
 function renderView(search = "stage=calibrate") {
   const history = createMemoryHistory({ initialEntries: [`/projects/${P}?${search}`] })
   const pages = (appWindow: AnyRoute): AnyRoute[] => [createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: ProjectPage })]
-  render(<AppRoot router={createShellRouter(history, pages)} client={createQueryClient()} />)
+  const client = createQueryClient()
+  render(<AppRoot router={createShellRouter(history, pages)} client={client} />)
+  return client
 }
 
 
@@ -165,5 +167,24 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     expect(await screen.findByText("NIGHT_2026-09-18")).toBeInTheDocument()
     expect(await screen.findAllByText(m.status_offline())).toHaveLength(3)
     expect(screen.queryByText(m.calibration_choice_waiting())).not.toBeInTheDocument()
+  })
+
+  it("reads cached pins as unreadable once a later pin read fails, never as still pinned", async () => {
+    let fail = false
+    host({
+      project_apply_preview: () => planned,
+      project_inputs: () => withCapture(),
+      pix_session_intake: () => {
+        if (fail) throw { code: "persistence_failure", retry: "none", identity: S1, scope: null, currentRevision: null, successors: [], window: null, correction: null, field: null }
+        return admission()
+      },
+    })
+    const client = renderView()
+    const master = m.calibrate_master_dated({ date: formatDate("2026-09-16T21:00:00Z"), revision: 3 })
+    expect(await screen.findByText(master)).toBeInTheDocument()
+    fail = true
+    await act(() => client.refetchQueries())
+    expect(await screen.findAllByText(m.status_offline())).toHaveLength(3)
+    expect(screen.queryByText(master)).not.toBeInTheDocument()
   })
 })
