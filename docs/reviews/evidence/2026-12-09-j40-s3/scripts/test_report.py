@@ -27,6 +27,10 @@ def ring_ratio(theme, r, raw):
     def f(d):
         m = next(o for o in d if o["theme"] == theme and o["r"] == r)["ring"]; m.update(raw=raw, ratio=round(raw, 2))
     return f
+def empty_sweep(theme, r):
+    def f(d):
+        o = next(o for o in d if o["theme"] == theme and o["r"] == r); o.update(els=0, pairs=0, fails=[]); o.pop("worst", None)
+    return f
 def loading_focus(th, **kv):
     def f(d):
         next(x for x in d["rows"] if x["theme"] == th and x["element"] == 'Button "Loading state"' and x["state"] == "focus").update(kv)
@@ -71,6 +75,7 @@ CASES += [
     ("Solarized Sessions ring null", "p11.mjs:15", "j40.json", ring("solarized-light", "/sessions", None), 1, r"^UNFILED Solarized Light Sessions Focus ring", None),
     ("Latte Home ring 1:1", "p11.mjs:15", "j40.json", ring_ratio("catppuccin-latte", "/", 1.0), 1, r"^UNFILED Catppuccin Latte Home Focus ring", None),
     ("Nord Sessions ring 2.999", "p11.mjs:15", "j40.json", ring_ratio("nord", "/sessions", 2.999), 1, r"^UNFILED Nord Sessions Focus ring", None),
+    ("Nord Home empty text sweep, ring passes", "p11.mjs:12", "j40.json", empty_sweep("nord", "/"), 1, r"^UNFILED Nord Home Text sweep", r"Home \| Text sweep \| default \| Nord .*\*\*fail\*\*"),
     ("Nord Home ring unmeasured", "p11.mjs:15", "j40.json", ring("nord", "/", {"unmeasured": "element does not match :focus-visible after focus()"}), 0, None, None),
 ]
 

@@ -104,8 +104,10 @@ for th in ["platevault-dark", "platevault-light"]:
 J40_THEME = {"nord": "Nord", "catppuccin-latte": "Catppuccin Latte", "solarized-light": "Solarized Light"}
 for o in load("j40.json"):
     m = o.get("ring") or {}  # null or missing ring: fails like {none: true}
-    if m.get("unmeasured") or ok(m): continue
     page, theme = {"/": "Home", "/sessions": "Sessions"}.get(o.get("r"), o.get("r")), J40_THEME.get(o.get("theme"), o.get("theme"))
+    if not o.get("worst"):  # an empty text sweep (p11.mjs) leaves no `worst`: measured nothing, a failed row like the sweep below
+        out.append(dict(page=page, element="Text sweep", state="default", theme=theme, fg="-", bg="-", ratio="-", raw=None, need="4.5:1", note="no measurement (no text pair found)", st="FAIL", why="", missing=True))
+    if m.get("unmeasured") or ok(m): continue
     if m.get("raw") is None:  # {none: true}, null or missing: no ring measured, which fails like a ring under 3:1
         out.append(dict(page=page, element="Focus ring", state="focus", theme=theme, fg="-", bg="-", ratio="-", raw=None, need="3:1", note="no ring drawn", st="FAIL", why=""))
         continue
