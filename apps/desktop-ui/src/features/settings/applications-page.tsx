@@ -8,6 +8,9 @@
  * at its revision (`prepare_profile_update`). A refusal keeps the dialog
  * open with the user's values.
  *
+ * On Windows the page also shows the Developer Mode row setup shows
+ * (developer-mode.tsx, J18 S7a, PREP-FR-15).
+ *
  * The library has no command that removes a profile, so none is offered.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
@@ -22,6 +25,7 @@ import { ArgumentsField, FieldGroup, SelectField, TextField } from "@/components
 import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import type { Messages } from "@/lib/i18n"
+import { DeveloperModeSection } from "./developer-mode"
 import { Read } from "./parts"
 import { profilesQuery, settingsWrite } from "./queries"
 
@@ -102,6 +106,7 @@ export function ApplicationsPage() {
           />
         )}
       </Read>
+      <DeveloperModeSection />
       {editing === "new" || edited ? <ProfileDialog profile={edited ?? null} open onOpenChange={(open) => !open && setEditing(null)} /> : null}
     </SettingsPage>
   )

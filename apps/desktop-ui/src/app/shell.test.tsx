@@ -346,7 +346,7 @@ describe("first-run routing", () => {
     expect(host.calls).not.toContain("home_dashboard")
     act(() => answer("not_started"))
     await waitFor(() => expect(history.location.pathname).toBe("/setup"))
-    expect(await screen.findByRole("button", { name: m.setup_later() })).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: m.setup_set_up_later() })).toBeInTheDocument()
     expect(host.calls).not.toContain("home_dashboard")
   })
 
@@ -392,7 +392,7 @@ describe("first-run routing", () => {
     })
     const history = createMemoryHistory({ initialEntries: ["/"] })
     render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
-    const later = await screen.findByRole("button", { name: m.setup_later() })
+    const later = await screen.findByRole("button", { name: m.setup_set_up_later() })
     await userEvent.setup().click(later)
     await waitFor(() => expect(host.calls).toContain("home_dashboard"))
     expect(exits).toEqual(["defer"])
