@@ -55,7 +55,7 @@ import { REVIEW_KEYS, reviewKey } from "./keys"
 import { admitted, afterHeightKey, currentAfterMark, currentIn, FILTER_ORDER, type ListView, listHeightOf, NO_SELECTION, type Selection, selectionAfter, stepFrom, type TableHeight } from "./model"
 import { setReviewPrefs, useReviewPrefs } from "./prefs"
 import { grayBmpUrl, grayTile } from "./pixels"
-import { useReviewWrites, useSessionReview, useThumbnails } from "./queries"
+import { useMeasurement, useReviewWrites, useSessionReview, useThumbnails } from "./queries"
 
 type Frame = ReviewFrame_Serialize
 
@@ -103,6 +103,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const runner = useAction()
   const review = useSessionReview(sessionId)
   const writes = useReviewWrites(sessionId)
+  const measurement = useMeasurement(sessionId)
 
   const [filter, setFilter] = useState<ReviewFilter>("all")
   const [sort, setSort] = useState<TableSort | null>(null)
@@ -204,6 +205,34 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     }
   }
   const marksFor = (list: readonly Frame[]) => (["usable", "unusable", "unreviewed"] as const).map((quality) => markAction(quality, list))
+
+  // Measurement from Review (PIX-FR-01, J22 S1-S4): only Measure frames starts it, the current frame first; Cancel stops it.
+  const run = measurement.run
+  const measuring = run?.state === "running"
+  const toMeasure = frames.filter((f) => f.state.state === "not_measured" || f.state.state === "failed")
+  const unreadable = frames.filter((f) => f.state.state === "failed").length
+  const notMeasured = toMeasure.length - unreadable
+  const leftLine = notMeasured > 0 ? m.measure_frames_not_measured({ count: notMeasured }) : m.measure_all_have_value()
+  const measureLine = !review.data
+    ? null
+    : measuring
+      ? m.measure_progress_text({ word: m.measure_measuring(), done: formatCount(run.counters.requested - run.counters.remaining), total: formatCount(run.counters.requested) })
+      : run?.state === "canceled"
+        ? m.measure_canceled_summary({ count: notMeasured })
+        : `${run?.state === "interrupted" ? `${m.measure_interrupted_restart()} · ` : run?.state === "failed" ? `${m.status_failed()} · ` : ""}${leftLine}${unreadable > 0 ? ` ${m.measure_frames_unreadable({ count: unreadable })}` : ""}`
+  const measureLabel = m.measure_frames_action()
+  const measureAction: Action = {
+    id: "measure-frames",
+    label: measureLabel,
+    unavailable: toMeasure.length === 0 ? { action: measureLabel, reason: m.measure_all_have_value(), blockers: [] } : undefined,
+    run: async () => {
+      const assets = toMeasure.map((f) => f.asset.id)
+      const result = await measurement.start(assets, currentId !== null && assets.includes(currentId) ? [currentId] : [])
+      if (result.ok) announce(m.measure_started({ count: assets.length }))
+      return result
+    },
+  }
+  const cancelAction: Action = { id: "measure-cancel", label: m.verb_cancel(), run: () => measurement.cancel() }
 
   const finishLabel = m.stepflow_finish_review()
   const finishAction: Action = {
@@ -613,6 +642,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       {selection.ids.size > 0 ? ` · ${m.status_bar_selected({ count: selection.ids.size })}` : null}
       {hiddenSelected > 0 ? ` (${m.review_hidden_count({ count: hiddenSelected })})` : null}
     </>,
+    <span role="status">{measureLine}</span>,
+    <ActionButton action={measuring ? cancelAction : measureAction} runner={runner} />,
     runner.feedback,
     <ActionButton action={finishAction} runner={runner} />,
   ]

@@ -4,7 +4,8 @@
  * declares, with the host's rules the workspace depends on. A mark names the
  * asset's decision revision and is refused with `conflict` when it is stale;
  * Finish review is refused while a frame is Unreviewed or at a stale grouping
- * revision. Test only.
+ * revision. Measure frames starts a run that reads Running until the test
+ * finishes it (`finishRun`) or the workspace cancels it. Test only.
  */
 import type {
   Asset_Serialize,
@@ -12,6 +13,7 @@ import type {
   FramePreview_Serialize,
   FrameStars_Serialize,
   LibraryErrorCode,
+  MeasurementRun,
   PreviewTile,
   Quality,
   ReviewFrame_Serialize,
@@ -170,6 +172,10 @@ export interface ReviewHost {
   markDelayMs: number
   /** Commands that answer with a refusal instead. */
   refuse: Partial<Record<string, ErrorResponse>>
+  /** The measurement run `pix_start_measurement` began, as its status reads. */
+  run: MeasurementRun | null
+  /** Measures every queued frame (FWHM 3.0 px) and completes the run. */
+  finishRun: () => void
   /** Answers one IPC call; the test hands it to `mockIPC`. */
   handle: (command: string, payload?: unknown) => unknown
 }
@@ -191,8 +197,15 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
     hold: null,
     markDelayMs: 0,
     refuse: {},
+    run: null,
+    finishRun: () => {
+      const run = host.run!
+      host.frames = host.frames.map((f) => (queued.includes(f.asset.id) ? { ...f, state: frame(f.asset, 3.0).state } : f))
+      host.run = { ...run, revision: run.revision + 1, state: "completed", counters: { ...run.counters, measured: run.counters.remaining, remaining: 0 }, finishedAt: "2026-10-13T08:20:00Z" }
+    },
     handle: (command, payload) => answer(command, payload),
   }
+  let queued: string[] = []
   function answer(command: string, payload: unknown): unknown {
     const args = (payload ?? {}) as Record<string, unknown>
     host.calls.push({ command, args })
@@ -224,6 +237,19 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         if (expectedGroupingRevision !== host.groupingRevision) return Promise.reject(refusal("conflict", "review", host.groupingRevision))
         if (host.frames.some((f) => f.label === "unreviewed")) return Promise.reject(refusal("invalid_input", "none"))
         return host.groupingRevision
+      }
+      case "pix_start_measurement": {
+        const { assets } = args as { assets: string[] }
+        queued = assets
+        const counters = { requested: assets.length, alreadyCached: 0, measured: 0, failed: 0, unavailable: 0, remaining: assets.length }
+        host.run = { operationId: "run-1", revision: 1, state: "running", method: { name: "psf", version: 1 }, counters, issues: [], startedAt: "2026-10-13T08:15:00Z", finishedAt: null }
+        return structuredClone(host.run)
+      }
+      case "pix_measurement_status":
+        return structuredClone(host.run)
+      case "pix_cancel_measurement": {
+        host.run = { ...host.run!, revision: host.run!.revision + 1, state: "canceled", finishedAt: "2026-10-13T08:16:00Z" }
+        return structuredClone(host.run)
       }
       case "pix_thumbnails": {
         const { assets } = args as { assets: string[] }

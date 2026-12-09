@@ -650,3 +650,55 @@ describe("Review thumbnails", () => {
     expect(commandsSent(host, "pix_thumbnails")).toHaveLength(reads)
   })
 })
+
+describe("Review measurement (PIX-FR-01, J22 S1-S4)", () => {
+  const measureButton = () => screen.getByRole("button", { name: m.measure_frames_action() })
+  const cell = (n: number) => screen.getByRole("row", { name: new RegExp(nameOf(n)) }).textContent ?? ""
+
+  it("opens idle: no run starts, the unmeasured frame reads Not measured and the status line counts it", async () => {
+    await renderReview()
+    expect(statusLine()).toContain(m.measure_frames_not_measured({ count: 1 }))
+    expect(cell(6)).toContain(m.status_not_measured())
+    expect(cell(1)).toContain(m.status_measured())
+    expect(commandsSent(host, "pix_start_measurement")).toEqual([])
+  })
+
+  it("measures the unmeasured frames on Measure frames, shows progress with Cancel, then the new values", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    await user.click(measureButton())
+    await waitFor(() => expect(commandsSent(host, "pix_start_measurement").map((c) => c.args)).toEqual([{ assets: ["asset-6"], priority: [] }]))
+    expect(statusLine()).toContain(m.measure_progress_text({ word: m.measure_measuring(), done: "0", total: "1" }))
+    expect(screen.getByRole("button", { name: m.verb_cancel() })).toBeInTheDocument()
+    host.finishRun()
+    await waitFor(() => expect(statusLine()).toContain(m.measure_all_have_value()), { timeout: 3000 })
+    await waitFor(() => expect(cell(6)).toContain(m.review_value_px({ value: "3.00" })))
+    expect(measureButton()).toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("puts the current frame first when it needs a value", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("row", { name: new RegExp(nameOf(6)) }))
+    await expectCurrent(6)
+    await user.click(measureButton())
+    await waitFor(() => expect(commandsSent(host, "pix_start_measurement").map((c) => c.args)).toEqual([{ assets: ["asset-6"], priority: ["asset-6"] }]))
+  })
+
+  it("stops on Cancel, names what is left and offers Measure frames again", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    await user.click(measureButton())
+    await user.click(await screen.findByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(statusLine()).toContain(m.measure_canceled_summary({ count: 1 })))
+    expect(commandsSent(host, "pix_cancel_measurement").map((c) => c.args)).toEqual([{ operationId: "run-1" }])
+    expect(measureButton()).not.toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("explains a measured value with a note naming its method and time", async () => {
+    await renderReview()
+    const notes = screen.getAllByRole("button", { name: m.tips_note_named({ number: 1, label: m.review_col_measurement() }) })
+    expect(notes).toHaveLength(5)
+    expect(notes[0]).toHaveAccessibleDescription(new RegExp(`${m.review_note_method()}: ${m.review_note_method_value({ method: "psf", version: 1 })}`))
+  })
+})

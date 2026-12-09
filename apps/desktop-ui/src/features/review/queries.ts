@@ -16,8 +16,8 @@
  *   after it, since quality is library-wide.
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useMemo } from "react"
-import { type ActionResult, type Asset_Serialize, data, type ExpectedAsset_Deserialize, library, type Quality, type ReviewFrame_Serialize, type SessionReviewList_Serialize } from "@/api/ipc"
+import { useEffect, useMemo, useState } from "react"
+import { type ActionResult, type Asset_Serialize, data, type ExpectedAsset_Deserialize, library, type MeasurementRun, type Quality, type ReviewFrame_Serialize, type SessionReviewList_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 import { labelAfterMark } from "./model"
@@ -25,6 +25,51 @@ import { cornerRegions, detailBlocks, type GrayTile, grayTile, levelExtent, over
 
 /** How often a list with pending thumbnails asks again. */
 const THUMBNAIL_POLL_MS = 1500
+
+/**
+ * How often a running measurement's status is read again.
+ * shortcut: polls the durable status instead of following `pix_measurement_progress`;
+ * follow the event when the status line needs finer progress than this.
+ */
+export const MEASURE_POLL_MS = 500
+
+/**
+ * The session's measurement from Review (PIX-FR-01): `start` queues the
+ * frames with no valid record, `priority` first; `cancel` stops it. Opening
+ * Review starts nothing, so `run` is null until `start`. While the run reads
+ * Running its status is read again, and every new revision re-reads the list,
+ * so values appear as they are computed.
+ */
+export function useMeasurement(sessionId: string) {
+  const client = useQueryClient()
+  const [operationId, setOperationId] = useState<string | null>(null)
+  const status = useQuery({
+    ...libraryQuery("pixMeasurementStatus", operationId ?? ""),
+    enabled: operationId !== null,
+    refetchInterval: (query) => (query.state.data?.state === "running" ? MEASURE_POLL_MS : false),
+  })
+  const run: MeasurementRun | null = operationId !== null ? (status.data ?? null) : null
+  const revision = run?.revision ?? null
+  useEffect(() => {
+    if (revision !== null) void client.invalidateQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) })
+  }, [client, sessionId, revision])
+  return {
+    run,
+    async start(assets: readonly string[], priority: readonly string[]): Promise<ActionResult<MeasurementRun>> {
+      const result = await library.pixStartMeasurement([...assets], [...priority])
+      if (result.ok) {
+        client.setQueryData(libraryKey("pixMeasurementStatus", result.data.operationId), result.data)
+        setOperationId(result.data.operationId)
+      }
+      return result
+    },
+    async cancel(): Promise<ActionResult<MeasurementRun>> {
+      const result = await library.pixCancelMeasurement(operationId ?? "")
+      if (result.ok) client.setQueryData(libraryKey("pixMeasurementStatus", result.data.operationId), result.data)
+      return result
+    },
+  }
+}
 
 export function sessionReviewQuery(sessionId: string) {
   return libraryQuery("pixSessionReviewList", sessionId, "all", null, null)
