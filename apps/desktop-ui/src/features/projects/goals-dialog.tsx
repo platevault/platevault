@@ -113,7 +113,14 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
     const result = await applyTemplate(scope, templateId)
     if (!result.ok) setApplyFailed({ scope, templateId, failure: result.failure })
   }
-  const goalName = (goal: GoalSpec) => (goal.kind === "quality_bar" ? null : (goal.channel ?? m.palette_session_no_filter()))
+  const goalName = (goal: GoalSpec) => {
+    if (goal.kind === "quality_bar") {
+      const c = goal.criterion
+      return m.project_goals_keep_bar({ criterion: c.criterion === "usable_only" ? m.goal_usable_frames() : m.domain_quality_max_fwhm({ arcsec: c.maxArcsec === null ? "–" : String(c.maxArcsec) }) })
+    }
+    const channel = goal.channel ?? m.palette_session_no_filter()
+    return goal.kind === "frame_count" ? m.project_goals_keep_frames({ channel }) : m.project_goals_keep_hours({ channel })
+  }
   const askTemplate = (scope: Scope, templateId: string) => {
     const draft = draftOf(scope)
     const stored = saved[scope.key] ?? []
@@ -159,7 +166,7 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
                 bar={{ maxArcsec: draft.maxArcsec, onChange: (maxArcsec) => change(scope, { maxArcsec }) }}
               />
               {applyFailed?.scope.key === scope.key ? (
-                <ActionError message={m.project_goals_template_failed({ reason: failureMessage(m, applyFailed.failure) })} onRetry={() => void applyAtOnce(scope, applyFailed.templateId)} />
+                <ActionError message={m.project_goals_template_failed({ reason: failureMessage(m, applyFailed.failure) })} onRetry={() => askTemplate(scope, applyFailed.templateId)} />
               ) : null}
             </section>
           )

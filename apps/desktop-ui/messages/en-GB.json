@@ -7776,5 +7776,8 @@
   "project_goals_replace_summary": "Saved goals the template also sets take its values now, and its other goals are added. Unsaved edits to this list are discarded; other lists keep theirs.",
   "project_goals_template_keeps": "These saved goals stay as they are: {goals}.",
   "project_goals_template_failed": "The template could not be applied: {reason}",
-  "project_goals_duplicate": "{channel} has two goals that count the same way. Change or remove one."
+  "project_goals_duplicate": "{channel} has two goals that count the same way. Change or remove one.",
+  "project_goals_keep_hours": "{channel} hours",
+  "project_goals_keep_frames": "{channel} frames",
+  "project_goals_keep_bar": "Quality bar ({criterion})"
 }
