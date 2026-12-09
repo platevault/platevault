@@ -716,6 +716,9 @@ describe("Review measurement (PIX-FR-01, J22 S1-S4)", () => {
     await user.click(screen.getByRole("button", { name: m.verb_cancel() }))
     await waitFor(() => expect(commandsSent(host, "pix_cancel_measurement").map((c) => c.args)).toEqual([{ operationId: "run-1" }]))
     expect(commandsSent(host, "pix_start_measurement")).toHaveLength(1)
+    // The refresh after Cancel leaves no Pending rows; the recovered run and its result stay for this visit.
+    await waitFor(() => expect(measureButton()).not.toHaveAttribute("aria-disabled", "true"))
+    expect(statusLine()).toContain(m.measure_canceled_summary({ count: 1 }))
   })
 
   // Another session's run, holding none of these frames.

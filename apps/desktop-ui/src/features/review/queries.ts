@@ -54,7 +54,14 @@ export function useMeasurement(sessionId: string) {
   const live = useQuery({ ...libraryQuery("pixListMeasurementRuns", 0, 1), enabled: started === null, refetchOnMount: "always" })
   const newest = live.data?.[0]
   const holdsOurs = review.data?.frames.some((f) => f.state.state === "pending") ?? false
-  const operationId = started ?? (newest?.state === "running" && holdsOurs ? newest.operationId : null)
+  const foundId = newest?.state === "running" && holdsOurs ? newest.operationId : null
+  // Once a run is found to hold this session's frames, keep it for the visit: Cancel settles those frames, and the
+  // run's id and terminal result must outlive the Pending rows that proved membership.
+  const [recovered, setRecovered] = useState<string | null>(null)
+  useEffect(() => {
+    if (foundId !== null && recovered === null) setRecovered(foundId)
+  }, [foundId, recovered])
+  const operationId = started ?? recovered ?? foundId
   const status = useQuery({
     ...libraryQuery("pixMeasurementStatus", operationId ?? ""),
     enabled: operationId !== null,
