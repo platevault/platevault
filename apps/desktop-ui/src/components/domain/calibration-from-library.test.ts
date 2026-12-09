@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from "vitest"
 import type { ApplyPreview_Serialize, NativePathWire, PinState_Serialize, ProjectInputs_Serialize, SessionAdmission_Serialize, ViewPlanEntry } from "@/api/ipc"
+import { formatDate } from "@/lib/format"
 import { m, say, verbatim } from "@/lib/i18n"
 import { diagramGroups } from "./calibration-from-library"
 
@@ -91,7 +92,7 @@ describe("diagramGroups", () => {
     expect(flat!.evidence!.apart).toBe(2)
     expect(dark!.choice).toEqual({ state: "pinned", by: "matching" })
     expect(dark!.link).toEqual({ to: "/calibration", search: { master: "mst" } })
-    expect(say(m, dark!.source!)).toBe(m.calibrate_master_revision({ revision: 2 }))
+    expect(say(m, dark!.source!)).toBe(m.calibrate_master_dated({ date: formatDate("2026-09-16T21:00:00Z"), revision: 2 }))
     expect(bias!.choice).toEqual({ state: "none", by: "camera-default" })
     expect(bias!.source).toBeNull()
   })
@@ -122,5 +123,45 @@ describe("diagramGroups", () => {
     const empty = inputs()
     empty.desired.sessions = []
     expect(diagramGroups(empty, preview([]), new Map(), words)[0]!.nights).toEqual([])
+  })
+
+  it("marks a mixed dark only in the group whose night folder holds it, not a same-named night of another group", () => {
+    const two = inputs()
+    const G2 = "g2"
+    two.desired.groups = [...two.desired.groups, { ...two.desired.groups[0]!, id: G2, name: "Second rig", position: 1 }]
+    two.desired.sessions = two.desired.sessions.map((s) => (s.sessionId === S2 ? { ...s, groupId: G2 } : s))
+    const sameNight = { ...words, night: () => "2026-09-18" }
+    const groups = diagramGroups(
+      two,
+      preview([
+        light("c1", "/p/NGC 7000 HOO/View/GROUP_A/NIGHT_2026-09-18/Lights/Ha/a.fits"),
+        light("c3", "/p/NGC 7000 HOO/View/GROUP_B/NIGHT_2026-09-18/Lights/Ha/c.fits"),
+        dark("/p/NGC 7000 HOO/View/GROUP_A/NIGHT_2026-09-18/Darks/master.xisf"),
+      ]),
+      new Map([[S1, admission(S1)], [S2, admission(S2)]]),
+      sameNight,
+    )
+    expect(groups.map((g) => g.mixed)).toEqual([["dark"], []])
+    expect(groups[1]!.nights[0]!.lights[0]!.calibration.find((c) => c.kind === "dark")!.mixed).toBe(false)
+  })
+
+  it("reads a missing capture date or night as unknown, never as 0 days apart", () => {
+    const undated = { ...darkPin, target: { ...(darkPin as { target: object }).target, captured: null } } as unknown as PinState_Serialize
+    const noNight = { ...words, night: () => null }
+    const entry = light("c1", "/p/NGC 7000 HOO/View/NIGHT_2026-09-18/Lights/Ha/a.fits")
+    const [, dark1] = diagramGroups(inputs(), preview([entry]), new Map([[S1, admission(S1, { dark: undated })]]), words)[0]!.nights[0]!.lights[0]!.calibration
+    expect(dark1!.evidence).toMatchObject({ capturedAt: null, apart: null })
+    const [flat2] = diagramGroups(inputs(), preview([entry]), new Map([[S1, admission(S1)]]), noNight)[0]!.nights[0]!.lights[0]!.calibration
+    expect(flat2!.evidence).toMatchObject({ capturedAt: "2026-09-16T21:00:00Z", apart: null })
+  })
+
+  it("names a master by its dated version when the library records its capture date", () => {
+    const [, dark1] = diagramGroups(inputs(), preview([light("c1", "/p/NGC 7000 HOO/View/NIGHT_2026-09-18/Lights/Ha/a.fits")]), new Map([[S1, admission(S1)]]), words)[0]!.nights[0]!.lights[0]!.calibration
+    expect(say(m, dark1!.source!)).toBe(m.calibrate_master_dated({ date: formatDate("2026-09-16T21:00:00Z"), revision: 2 }))
+  })
+
+  it("reads a session whose pins could not be read as unreadable, never as waiting", () => {
+    const groups = diagramGroups(inputs(), preview([light("c3", "/p/NGC 7000 HOO/View/NIGHT_2026-09-20/Lights/OIII/c.fits")]), new Map(), words, new Set([S2]))
+    expect(groups[0]!.nights[0]!.lights[0]!.calibration.map((c) => c.health)).toEqual(["unreadable", "unreadable", "unreadable"])
   })
 })

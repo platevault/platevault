@@ -13,10 +13,10 @@
  * that the user did not see; the library refuses a stale basis anyway.
  * Starting Apply closes the sheet: the View tab follows the run.
  */
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
 import { RefreshCw } from "lucide-react"
-import { useState } from "react"
-import type { ApplyPreview_Serialize, ForeignFile_Serialize, ViewPlanEntry } from "@/api/ipc"
+import { useEffect, useState } from "react"
+import type { ApplyPreview_Serialize, ForeignFile_Serialize, LocationState, NativePathWire, SymlinkCapability, ViewPlanEntry } from "@/api/ipc"
 import { library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -32,6 +32,7 @@ import { Section } from "@/components/app/page"
 import { failureMessage } from "@/components/app/run-result"
 import { type ViewFolderNode, ViewFolderTree } from "@/components/domain/view-folder-tree"
 import { failureOf } from "@/api/ipc"
+import type { ProjectPageProps } from "@/app/shell-contract"
 import { formatBytes, formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { startApply } from "./apply-run"
@@ -44,7 +45,7 @@ function sameBasis(a: ApplyPreview_Serialize, b: ApplyPreview_Serialize): boolea
   return a.basisDigest === b.basisDigest && a.desiredRevision === b.desiredRevision
 }
 
-export function ApplySheet({ header, onClose }: { header: ProjectHeader; onClose: () => void }) {
+export function ApplySheet({ header, developerMode, onClose }: { header: ProjectHeader; onClose: () => void } & ProjectPageProps) {
   const m = useMessages()
   const client = useQueryClient()
   // A fresh read every time the sheet opens: it checks the originals and the folders now.
@@ -99,9 +100,10 @@ export function ApplySheet({ header, onClose }: { header: ProjectHeader; onClose
       {error ? <ActionError message={failureMessage(m, error)} onRetry={() => void preview.refetch()} /> : null}
       {shown?.blockers.some((b) => b.blocker === "symlinks_unavailable") ? (
         <DeveloperModeNotice
+          check={developerMode}
           projectId={header.id}
-          onCheckAgain={async () => {
-            // The next finished read becomes the reviewed basis: Check again asks the platform now.
+          onChecked={async () => {
+            // The next finished read becomes the reviewed basis: the check asked the platform now.
             setReviewed(null)
             setTicked([])
             await preview.refetch()
@@ -115,19 +117,23 @@ export function ApplySheet({ header, onClose }: { header: ProjectHeader; onClose
 }
 
 /**
- * Symlinks need Windows Developer Mode (PREP-FR-15): Check again reads the
- * preview again; Use copies for this Project switches the Project's input
- * mode, a pending change for the next Apply, and never the Settings default.
- * A Siril Project gets no Use copies: its `Processing/Siril/` sets are
- * symlinks in either mode (PREP-FR-17). Opening Windows settings waits on a
- * shell command (astro-plan-wre19.25).
+ * Symlinks need Windows Developer Mode (PREP-FR-15, J24 S1a): Open Windows
+ * settings starts the OS settings page; the check is Settings' own
+ * Developer Mode row (`DeveloperModeCheck`), run on the Project's chosen
+ * processing location and only on a click, its result kept for that folder
+ * alone. Each finished check reads the preview again, so the Apply basis
+ * follows it. Use copies for this Project switches the Project's input mode,
+ * a pending change for the next Apply, and never the Settings default. A
+ * Siril Project gets no Use copies: its `Processing/Siril/` sets are
+ * symlinks in either mode (PREP-FR-17).
  */
-function DeveloperModeNotice({ projectId, onCheckAgain }: { projectId: string; onCheckAgain: () => Promise<unknown> }) {
+function DeveloperModeNotice({ projectId, check: Check, onChecked }: { projectId: string; check: ProjectPageProps["developerMode"]; onChecked: () => Promise<unknown> }) {
   const m = useMessages()
   const client = useQueryClient()
   const inputs = useQuery(inputsQuery(projectId))
   const profiles = useQuery(libraryQuery("prepareProfiles"))
   const desired = inputs.data?.desired
+  const parent = desired?.settings.parent ?? null
   const profileId = desired?.settings.profileId ?? null
   // Until the application is known, Use copies is not offered: a Siril Project must never see it.
   const kind = profileId === null ? "none" : profiles.data?.find((p) => p.id === profileId)?.kind
@@ -135,20 +141,43 @@ function DeveloperModeNotice({ projectId, onCheckAgain }: { projectId: string; o
     desired && kind !== undefined && kind !== "siril"
       ? { id: "use-copies", label: m.project_use_copies(), run: () => projectWrite(client, () => library.projectSetViewSettings(projectId, desired.revision, { ...desired.settings, mode: "copies" })) }
       : null
+  const checks = useProbes(parent)
+  const last = checks.at(-1)
+  const checkedAt = last?.submittedAt
+  const [readFor, setReadFor] = useState<number | undefined>(undefined)
+  // Only a newly finished check reads the preview again.
+  useEffect(() => {
+    if (checkedAt === undefined || checkedAt === readFor) return
+    setReadFor(checkedAt)
+    void onChecked()
+  }, [checkedAt, readFor, onChecked])
+  // The check row offers Open Windows settings itself once it reads Off; the notice doesn't offer it twice.
+  const openSettings: Action | null = last?.data === "developer_mode_off" ? null : { id: "open-windows-settings", label: m.settings_open_windows_settings(), run: () => library.libraryOpenDeveloperSettings() }
+  const rows = parent === null ? [] : [{ state: { location: { role: "results", path: parent, name: pathText(parent) } } as LocationState }]
   return (
     <Notice
       tone="warning"
       title={m.view_developer_mode_off()}
       actions={
         <>
-          <ActionButton action={{ id: "check-again", label: m.apps_check_again(), icon: RefreshCw, run: async () => void (await onCheckAgain()) }} />
+          {openSettings ? <ActionButton action={openSettings} /> : null}
           {useCopies ? <ActionButton action={useCopies} /> : null}
         </>
       }
     >
       {m.apply_refused_developer_mode()}
+      {Check ? <Check rows={rows} /> : null}
     </Notice>
   )
+}
+
+/** The symlink checks of `folder` (the Developer Mode row's mutation) that finished since the notice opened, oldest first; none for another folder. */
+function useProbes(folder: NativePathWire | null): { submittedAt: number; data: SymlinkCapability | undefined }[] {
+  const [since] = useState(() => Date.now())
+  return useMutationState({
+    filters: { status: "success", predicate: (mutation) => folder !== null && mutation.state.variables === folder && mutation.state.submittedAt >= since },
+    select: (mutation) => ({ submittedAt: mutation.state.submittedAt, data: mutation.state.data as SymlinkCapability | undefined }),
+  })
 }
 
 function useBlockers(header: ProjectHeader, preview: ApplyPreview_Serialize | null): Blocker[] {

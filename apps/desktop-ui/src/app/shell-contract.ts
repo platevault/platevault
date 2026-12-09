@@ -19,6 +19,7 @@
  * index) as well as its sections: the Settings row and `G ,` open that path.
  */
 import type { ComponentType } from "react"
+import type { LocationState } from "@/api/ipc"
 import type { PaletteCommand } from "@/components/app/contracts"
 
 /** What a contribution's `useCommands` knows about the palette. */
@@ -52,6 +53,15 @@ export interface SessionReviewProps {
    * navigation, filters, views, Compare and the corner inspector still work.
    */
   readOnly: { reason: string } | null
+}
+
+/**
+ * Settings' Developer Mode row (PREP-FR-15): the router hands it to the
+ * Project page, so the Apply sheet's refusal runs the same click-only check
+ * on the Project's processing location.
+ */
+export interface ProjectPageProps {
+  developerMode?: ComponentType<{ rows: { state: LocationState }[] }>
 }
 
 /** What the router hands the session intake page. */

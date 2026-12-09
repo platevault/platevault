@@ -19,7 +19,7 @@ import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useNavigate } from "@tanstack/react-router"
 import { CopyCheck, FolderOpen, Pencil, Trash2, X } from "lucide-react"
 import { useState } from "react"
-import { type ApplyReport_Serialize, type InputBehavior, library, type NativePathWire, type PendingChange_Serialize, type PreviousItem_Serialize, type ProjectViewSettings_Serialize, type ViewMode } from "@/api/ipc"
+import { type ApplyReport_Serialize, type Capability, type InputBehavior, type Profile, library, type LibraryFailure, type NativePathWire, type PendingChange_Serialize, type PreviousItem_Serialize, type ProjectViewSettings_Serialize, type ViewMode } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
@@ -43,7 +43,7 @@ import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, previousItemsQuery, projectWrite } from "./queries"
 import { modeText, pathText, reasonText } from "./words"
 
-export function ViewTab({ header, chrome, search }: ProjectTabProps) {
+export function ViewTab({ header, chrome, search, developerMode }: ProjectTabProps) {
   const m = useMessages()
   const navigate = useNavigate()
   const locked = isLocked(header.lifecycle)
@@ -51,6 +51,7 @@ export function ViewTab({ header, chrome, search }: ProjectTabProps) {
   const previous = useQuery(previousItemsQuery(header.id))
   const run = useApplyRun(header.id)
   const [editing, setEditing] = useState(false)
+  const [openRefused, setOpenRefused] = useState<{ action: string; reason: string } | null>(null)
   const desired = inputs.data?.desired
   const pending = inputs.data?.pending ?? []
   const sessions = useSessionSummaries(pending.flatMap((c) => changeSession(c) ?? []))
@@ -68,8 +69,13 @@ export function ViewTab({ header, chrome, search }: ProjectTabProps) {
       id: "view-settings",
       title: m.project_view_settings(),
       actions: locked ? [] : [{ id: "edit-view-settings", label: m.view_edit_settings(), icon: Pencil, opensDialog: true, run: () => setEditing(true) }],
-      more: viewMore(m, header.id, appName),
-      content: <ViewSettingsSummary settings={desired.settings} />,
+      more: viewMore(m, header.id, desired.settings.profileId ?? null, appName, setOpenRefused),
+      content: (
+        <>
+          {openRefused ? <Refusal action={openRefused.action} reason={openRefused.reason} blockers={[]} /> : null}
+          <ViewSettingsSummary settings={desired.settings} />
+        </>
+      ),
     })
   sections.push({
     id: "pending",
@@ -90,7 +96,7 @@ export function ViewTab({ header, chrome, search }: ProjectTabProps) {
     <>
       <DetailPage {...chrome} title={header.name} sections={sections} />
       {desired && editing ? <ViewSettingsDialog projectId={header.id} opened={desired} onClose={() => setEditing(false)} /> : null}
-      {sheetOpen ? <ApplySheet header={header} onClose={() => setSheet(false)} /> : null}
+      {sheetOpen ? <ApplySheet header={header} developerMode={developerMode} onClose={() => setSheet(false)} /> : null}
     </>
   )
 }
@@ -196,12 +202,57 @@ function ApplyReportView({ report, dismiss }: { report: ApplyReport_Serialize; d
  * executable or a changed entry, and the refusal shows beside the trigger.
  * Without an application, Open in is unavailable and names why.
  */
-function viewMore(m: Messages, projectId: string, appName: string | null): MenuItem[] {
+function viewMore(m: Messages, projectId: string, profileId: string | null, appName: string | null, onRefused: (refusal: { action: string; reason: string } | null) => void): MenuItem[] {
   const generic = m.project_open_in({ name: m.view_your_tool() })
+  const openIn = async (name: string) => {
+    const result = await library.projectViewOpen(projectId)
+    const reason = result.ok ? null : openRefusal(m, result.failure, projectId, profileId, name)
+    onRefused(reason === null ? null : { action: m.actions_blocked({ action: m.project_open_in({ name }) }), reason })
+    // A refusal worded here shows beside the settings; any other failure goes to the generic host.
+    return reason === null ? result : undefined
+  }
   const open: Action = appName
-    ? { id: "open-in", label: m.project_open_in({ name: appName }), run: () => library.projectViewOpen(projectId) }
+    ? { id: "open-in", label: m.project_open_in({ name: appName }), run: () => openIn(appName) }
     : { id: "open-in", label: generic, unavailable: { action: m.actions_blocked({ action: generic }), reason: m.view_open_no_application(), blockers: [] }, run: () => undefined }
   return [open, { id: "reveal-view", label: m.view_reveal(), run: () => library.projectViewReveal(projectId) }]
+}
+
+/**
+ * Why Open in was refused, in the Project's words (J24 S10/S10a): the
+ * library names the application whose executable isn't located, or the
+ * Project whose View entries differ from their Apply snapshot. The changed
+ * entries themselves travel only in the log detail, so they aren't named
+ * (backend gap astro_plan-cdowl). Null for any other
+ * failure.
+ */
+function openRefusal(m: Messages, failure: LibraryFailure, projectId: string, profileId: string | null, name: string): string | null {
+  if (failure.source !== "library") return null
+  const { code, identity } = failure.error
+  if (code === "source_unavailable" && identity !== null && identity === profileId) return m.view_open_not_located({ name })
+  if (code === "identity_conflict" && identity === projectId) return m.view_open_entries_changed_unnamed()
+  return null
+}
+
+/** The capabilities J23 S8 lists, each with the words of its row. */
+const EVIDENCE: readonly { capability: Capability; label: (m: Messages) => string }[] = [
+  { capability: "input", label: (m) => m.view_evidence_input() },
+  { capability: "layout", label: (m) => m.view_evidence_layout() },
+  { capability: "configuration", label: (m) => m.view_evidence_configuration() },
+]
+
+/**
+ * The application's recorded evidence per capability (PREP-FR-01, J23 S8):
+ * each proof's own text, Unverified where none is recorded, and Not
+ * supported for a generic application's configuration, which has no profile
+ * to configure (PREP-FR-02). Nothing is claimed without a proof.
+ */
+function evidenceRows(m: Messages, profile: Profile): { label: string; value: string }[] {
+  const proofs = profile.capabilityEvidence.proofs ?? []
+  return EVIDENCE.map(({ capability, label }) => {
+    const proof = proofs.filter((p) => p.capability === capability).map((p) => p.evidence)
+    const value = proof.length > 0 ? proof.join(" · ") : capability === "configuration" && profile.kind === "generic" ? m.location_links_none() : m.status_unverified()
+    return { label: label(m), value }
+  })
 }
 
 const WRITE_STATUS: Record<InputBehavior, "read-only" | "write-prone" | "unknown"> = { read_only: "read-only", write_prone: "write-prone", unknown: "unknown" }
@@ -216,6 +267,7 @@ function ViewSettingsSummary({ settings }: { settings: ProjectViewSettings_Seria
         { label: m.apps_col_application(), value: profile?.name ?? m.project_view_no_application() },
         // An application with no evidence reads as unknown, never as read-only (PREP-FR-02, PREP-AC-11).
         ...(profile ? [{ label: m.view_input_writes(), value: <StatusBadge kind="write" value={WRITE_STATUS[profile.capabilityEvidence.inputBehavior ?? "unknown"]} /> }] : []),
+        ...(profile ? evidenceRows(m, profile) : []),
         { label: m.project_view_mode(), value: modeText(m, settings.mode) },
         { label: m.project_view_location(), value: settings.parent ? pathText(settings.parent) : m.apply_refused_no_folder(), mono: settings.parent !== null },
       ]}

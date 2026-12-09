@@ -82,9 +82,11 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
   const held = inputs.data?.desired.sessions.map((s) => s.sessionId) ?? []
   const intake = useQueries({ queries: held.map((id) => libraryQuery("pixSessionIntake", id)) })
   const admissions = new Map<string, SessionAdmission_Serialize>()
+  const unreadable = new Set<string>()
   held.forEach((id, i) => {
     const data = intake[i]?.data
     if (data) admissions.set(id, data)
+    else if (intake[i]?.isError) unreadable.add(id)
   })
   const rawSets = [...admissions.values()].flatMap((a) => [a.calibration.dark, a.calibration.flat, a.calibration.bias]).flatMap((p) => (p.state !== "unresolved" && p.state !== "declined" && p.target.input.form === "raw_set" ? [p.target.input.sessionId] : []))
   const ids = [
@@ -119,7 +121,7 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
           const summary = sessions.get(id)
           return summary ? keyParts(summary.session.key).night : null
         },
-      })
+      }, unreadable)
     : []
   if (problems.length > 0)
     sections.push({

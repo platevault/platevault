@@ -8,6 +8,7 @@
  * as waiting, never as pinned.
  */
 import type { ApplyPreview_Serialize, CriterionId, InputKind, PinHealth as StoredHealth, PinState_Serialize, ProjectInputs_Serialize, SessionAdmission_Serialize, ViewPlanEntry } from "@/api/ipc"
+import { formatDate } from "@/lib/format"
 import { type MessageRef, msg, verbatim } from "@/lib/i18n"
 import { calibrationSourceLink } from "./calibration-choices"
 import type { DiagramCalibration, DiagramGroup, DiagramNight } from "./calibration-diagram"
@@ -52,9 +53,11 @@ const HEALTH: Record<StoredHealth, PinHealth> = { intact: "ok", changed: "change
 
 const dateOf = (stamp: string) => stamp.slice(0, 10)
 
-function daysApart(a: string, b: string): number {
-  return Math.abs(Math.round((Date.parse(`${dateOf(a)}T00:00:00Z`) - Date.parse(`${dateOf(b)}T00:00:00Z`)) / 86_400_000))
+function daysApart(a: string, b: string): number | null {
+  const days = Math.round((Date.parse(`${dateOf(a)}T00:00:00Z`) - Date.parse(`${dateOf(b)}T00:00:00Z`)) / 86_400_000)
+  return Number.isNaN(days) ? null : Math.abs(days)
 }
+
 
 function sourceOf(input: NonNullable<PinState_Serialize["target"]>["input"]): CalibrationSource {
   return input.form === "master" ? { type: "master", masterId: input.masterId, versionId: String(input.revision) } : { type: "raw", sessionId: input.sessionId }
@@ -67,20 +70,29 @@ function evidenceOf(target: NonNullable<PinState_Serialize["target"]>, night: st
     lightValue: verbatim(c.lightValue ?? "–"),
     calibrationValue: verbatim(c.inputValue ?? "–"),
   }))
-  const captured = target.captured ?? ""
-  return { capturedAt: captured, apart: captured && night ? daysApart(night, captured) : 0, rotationDeltaDeg: null, criteria }
+  // A date the library doesn't record stays unknown: no interval is made up from it (068 CAL-FR-05).
+  const captured = target.captured ?? null
+  return { capturedAt: captured, apart: captured && night ? daysApart(night, captured) : null, rotationDeltaDeg: null, criteria }
 }
 
-function cell(kind: PinKind, admission: SessionAdmission_Serialize | undefined, night: string | null, mixed: boolean, words: DiagramWords): DiagramCalibration {
+function cell(kind: PinKind, admission: SessionAdmission_Serialize | undefined, unreadable: boolean, night: string | null, mixed: boolean, words: DiagramWords): DiagramCalibration {
   const waiting: DiagramCalibration = { kind, choice: { state: "waiting" }, source: null, link: null, master: null, evidence: null, health: "ok", mixed }
-  if (!admission) return waiting
+  // A pin read that failed is unreadable, never waiting: the library may hold a pin the diagram could not read.
+  if (!admission) return unreadable ? { ...waiting, health: "unreadable" } : waiting
   const pin = admission.calibration[kind]
   const health = HEALTH[admission.health[kind]]
   if (pin.state === "unresolved") return { ...waiting, health }
   if (pin.state === "declined") return { ...waiting, choice: { state: "none", by: pin.origin === "camera_default" ? "camera-default" : "user" }, health }
   const source = sourceOf(pin.target.input)
   const choice: DiagramCalibration["choice"] = pin.state === "pinned" ? { state: "pinned", by: pin.origin === "automatic" ? "matching" : "user" } : { state: "suggested" }
-  const name = pin.target.input.form === "master" ? msg("calibrate_master_revision", { revision: pin.target.input.revision }) : words.session(pin.target.input.sessionId)
+  const input = pin.target.input
+  const captured = pin.target.captured
+  const name =
+    input.form === "master"
+      ? captured
+        ? msg("calibrate_master_dated", { date: formatDate(captured), revision: input.revision })
+        : msg("calibrate_master_revision", { revision: input.revision })
+      : words.session(input.sessionId)
   return { kind, choice, source: name, link: calibrationSourceLink(source), master: null, evidence: evidenceOf(pin.target, night), health, mixed }
 }
 
@@ -90,22 +102,30 @@ function cell(kind: PinKind, admission: SessionAdmission_Serialize | undefined, 
  * Darks or bias placed inside a night folder mark that night, and the group,
  * as mixed (PREP-FR-16).
  */
-export function diagramGroups(inputs: ProjectInputs_Serialize, preview: ApplyPreview_Serialize, admissions: ReadonlyMap<string, SessionAdmission_Serialize>, words: DiagramWords): DiagramGroup[] {
+export function diagramGroups(
+  inputs: ProjectInputs_Serialize,
+  preview: ApplyPreview_Serialize,
+  admissions: ReadonlyMap<string, SessionAdmission_Serialize>,
+  words: DiagramWords,
+  unreadable: ReadonlySet<string> = new Set(),
+): DiagramGroup[] {
   const sessionOf = new Map(inputs.desired.captures.map((c) => [c.captureKey, c.sessionId]))
-  const placed = new Map<string, { night: string; frames: number }>()
+  const placed = new Map<string, { night: string; place: string; frames: number }>()
+  // Keyed by the group folder and the night folder: a same-named night of another group holds its own darks.
   const mixedNights = new Map<string, Set<InputKind>>()
   for (const entry of preview.entries) {
-    const { night } = folders(entry)
+    const { group, night } = folders(entry)
     if (!night) continue
+    const place = `${group ?? ""}/${night}`
     if (entry.source.source === "light") {
       const sessionId = sessionOf.get(entry.source.captureKey)
       if (!sessionId) continue
-      const seen = placed.get(sessionId) ?? { night, frames: 0 }
-      placed.set(sessionId, { night: seen.night, frames: seen.frames + 1 })
+      const seen = placed.get(sessionId) ?? { night, place, frames: 0 }
+      placed.set(sessionId, { ...seen, frames: seen.frames + 1 })
     } else if (entry.source.kind !== "flat") {
-      const kinds = mixedNights.get(night) ?? new Set<InputKind>()
+      const kinds = mixedNights.get(place) ?? new Set<InputKind>()
       kinds.add(entry.source.kind)
-      mixedNights.set(night, kinds)
+      mixedNights.set(place, kinds)
     }
   }
   const groups = [...inputs.desired.groups].sort((a, b) => a.position - b.position)
@@ -116,7 +136,7 @@ export function diagramGroups(inputs: ProjectInputs_Serialize, preview: ApplyPre
       const at = placed.get(member.sessionId)
       if (!at) continue
       const night = words.night(member.sessionId)
-      const mixedHere = mixedNights.get(at.night) ?? new Set<InputKind>()
+      const mixedHere = mixedNights.get(at.place) ?? new Set<InputKind>()
       for (const kind of mixedHere) if (kind === "dark" || kind === "bias") groupMixed.add(kind)
       const block = nights.get(at.night) ?? { folder: at.night, night: night ?? at.night.replace(/^NIGHT_/, "").slice(0, 10), lights: [] }
       block.lights.push({
@@ -125,7 +145,7 @@ export function diagramGroups(inputs: ProjectInputs_Serialize, preview: ApplyPre
         link: { to: "/sessions/$sessionId", params: { sessionId: member.sessionId } },
         frames: at.frames,
         offline: 0,
-        calibration: ORDER.map((kind) => cell(kind, admissions.get(member.sessionId), night, mixedHere.has(kind), words)),
+        calibration: ORDER.map((kind) => cell(kind, admissions.get(member.sessionId), unreadable.has(member.sessionId), night, mixedHere.has(kind), words)),
       })
       nights.set(at.night, block)
     }

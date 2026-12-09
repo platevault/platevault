@@ -4,7 +4,7 @@
  * hands the View to it, Reveal View shows the folder, and the settings read
  * whether the application writes into its inputs.
  */
-import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
+import { createMemoryHistory } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -14,9 +14,8 @@ import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
 import { m } from "@/lib/i18n"
-import { createShellRouter } from "@/routes"
+import { createAppRouter } from "@/routes"
 import { resetApplyRuns } from "./apply-run"
-import { ProjectPage } from "./project-page"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
@@ -88,9 +87,9 @@ function host(answers: Record<string, Answer> = {}) {
 }
 
 function renderView(search = "stage=view") {
+  // The app's own route table: it hands the Project page Settings' Developer Mode row.
   const history = createMemoryHistory({ initialEntries: [`/projects/${P}?${search}`] })
-  const pages = (appWindow: AnyRoute): AnyRoute[] => [createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: ProjectPage })]
-  render(<AppRoot router={createShellRouter(history, pages)} client={createQueryClient()} />)
+  render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
 }
 
 /** The View settings section's More menu. */
@@ -134,6 +133,40 @@ describe("View step", { timeout: TEST_MS }, () => {
     await waitFor(() => expect(sent("project_view_open")).toEqual([{ command: "project_view_open", args: { projectId: P } }]))
   })
 
+  const refusal = (code: string, identity: string) => ({ code, identity, scope: null, retry: "none", currentRevision: null, successors: [], window: null, correction: null, field: null })
+
+  it("names the application when Open in is refused because its executable is not located", async () => {
+    const user = userEvent.setup()
+    host({
+      prepare_profiles: () => [profile("read_only")],
+      project_inputs: () => inputs(PROFILE),
+      project_view_open: () => {
+        throw refusal("source_unavailable", PROFILE)
+      },
+    })
+    renderView()
+    await openMore(user)
+    await user.click(await screen.findByRole("menuitem", { name: m.project_open_in({ name: "Siril" }) }))
+    expect(await screen.findByText(m.view_open_not_located({ name: "Siril" }))).toBeInTheDocument()
+    expect(screen.queryByText(m.action_failure_source_unavailable())).not.toBeInTheDocument()
+  })
+
+  it("says the View's entries changed when Open in is refused for drift", async () => {
+    const user = userEvent.setup()
+    host({
+      prepare_profiles: () => [profile("read_only")],
+      project_inputs: () => inputs(PROFILE),
+      project_view_open: () => {
+        throw refusal("identity_conflict", P)
+      },
+    })
+    renderView()
+    await openMore(user)
+    await user.click(await screen.findByRole("menuitem", { name: m.project_open_in({ name: "Siril" }) }))
+    expect(await screen.findByText(m.view_open_entries_changed_unnamed())).toBeInTheDocument()
+    expect(screen.queryByText(m.action_failure_identity_conflict())).not.toBeInTheDocument()
+  })
+
   it("reveals the View folder by the Project's id", async () => {
     const user = userEvent.setup()
     const { sent } = host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(PROFILE), project_view_reveal: () => "target" })
@@ -158,6 +191,23 @@ describe("View step", { timeout: TEST_MS }, () => {
     host({ prepare_profiles: () => [profile("write_prone")], project_inputs: () => inputs(PROFILE) })
     renderView()
     expect(await screen.findByText(m.apps_badge_write_prone())).toBeInTheDocument()
+  })
+
+  it("lists the application's recorded input, layout and configuration evidence, and names what is unverified", async () => {
+    const proven: Profile = { ...profile("read_only"), capabilityEvidence: { inputBehavior: "read_only", proofs: [{ capability: "input", evidence: "Siril 1.4 read 12 lights, mtimes unchanged" }, { capability: "layout", evidence: "lights/ flats/ sets loaded from View" }] } }
+    host({ prepare_profiles: () => [proven], project_inputs: () => inputs(PROFILE) })
+    renderView()
+    expect(await screen.findByText("Siril 1.4 read 12 lights, mtimes unchanged")).toBeInTheDocument()
+    expect(screen.getByText("lights/ flats/ sets loaded from View")).toBeInTheDocument()
+    const configuration = screen.getByText(m.view_evidence_configuration())
+    expect(configuration.closest("div")!.parentElement!).toHaveTextContent(m.status_unverified())
+  })
+
+  it("names configuration as not supported for a generic application, never as unverified", async () => {
+    host({ prepare_profiles: () => [{ ...profile("unknown"), kind: "generic", capabilityEvidence: {} }], project_inputs: () => inputs(PROFILE) })
+    renderView()
+    expect(await screen.findByText(m.location_links_none())).toBeInTheDocument()
+    expect(screen.getAllByText(m.status_unverified())).toHaveLength(2)
   })
 
   it("reads input writes as unknown when the application has no evidence", async () => {
@@ -192,18 +242,67 @@ describe("Apply sheet: symlinks need Windows Developer Mode", { timeout: TEST_MS
     renderView("stage=view&apply=open")
     const dialog = await screen.findByRole("dialog")
     expect(await within(dialog).findByText(m.view_developer_mode_off())).toBeInTheDocument()
-    expect(within(dialog).getByRole("button", { name: m.apps_check_again() })).toBeInTheDocument()
+    expect(within(dialog).getByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
     expect(within(dialog).queryByRole("button", { name: m.project_use_copies() })).not.toBeInTheDocument()
   })
 
-  it("reads the preview again on Check again and clears the refusal once symlinks work", async () => {
+  it("checks symlinks in the Project's processing location on a click, then reads the preview again and clears the refusal", async () => {
     const user = userEvent.setup()
     let reads = 0
-    host({ project_apply_preview: () => (++reads === 1 ? refused : { ...refused, blockers: [] }), prepare_profiles: () => [generic], project_inputs: () => inputs(PROFILE) })
+    const { sent } = host({
+      project_apply_preview: () => (++reads === 1 ? refused : { ...refused, blockers: [] }),
+      prepare_profiles: () => [generic],
+      project_inputs: () => inputs(PROFILE),
+      library_check_symlinks: () => "available",
+    })
     renderView("stage=view&apply=open")
     const dialog = await screen.findByRole("dialog")
-    await user.click(await within(dialog).findByRole("button", { name: m.apps_check_again() }))
+    expect(await within(dialog).findByText(m.view_developer_mode_off())).toBeInTheDocument()
+    // Opening the refusal runs no check: the check writes into the folder.
+    expect(sent("library_check_symlinks")).toHaveLength(0)
+    await user.click(await within(dialog).findByRole("button", { name: m.settings_developer_mode_check() }))
+    await waitFor(() => expect(sent("library_check_symlinks")).toHaveLength(1))
+    expect((sent("library_check_symlinks")[0]!.args.folder as NativePathWire).display).toBe("/p")
     await waitFor(() => expect(within(dialog).queryByText(m.view_developer_mode_off())).not.toBeInTheDocument())
     expect(reads).toBeGreaterThanOrEqual(2)
+  })
+
+  it("offers Open Windows settings on the refusal, for a Siril Project too", async () => {
+    const user = userEvent.setup()
+    const linked = inputs(PROFILE)
+    linked.desired.settings.mode = "symlinks"
+    const { sent } = host({ project_apply_preview: () => refused, prepare_profiles: () => [profile("read_only")], project_inputs: () => linked })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    await user.click(await within(dialog).findByRole("button", { name: m.settings_open_windows_settings() }))
+    await waitFor(() => expect(sent("library_open_developer_settings")).toHaveLength(1))
+    expect(within(dialog).queryByRole("button", { name: m.project_use_copies() })).not.toBeInTheDocument()
+  })
+
+  it("keeps a check's result for the folder it checked: a new processing location reads Not checked", async () => {
+    const user = userEvent.setup()
+    let parent = "/p"
+    const current = () => {
+      const next = inputs(PROFILE)
+      next.desired.settings = { ...next.desired.settings, mode: "symlinks", parent: path(parent) }
+      return next
+    }
+    host({
+      project_apply_preview: () => refused,
+      prepare_profiles: () => [generic],
+      project_inputs: () => current(),
+      library_check_symlinks: () => "developer_mode_off",
+      project_set_view_settings: () => {
+        parent = "/q"
+        return current().desired
+      },
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    await user.click(await within(dialog).findByRole("button", { name: m.settings_developer_mode_check() }))
+    await waitFor(() => expect(within(dialog).queryByText(m.status_not_checked())).not.toBeInTheDocument())
+    await user.click(await within(dialog).findByRole("button", { name: m.project_use_copies() }))
+    expect(await within(dialog).findByText(m.status_not_checked())).toBeInTheDocument()
+    expect(within(dialog).getByText(m.settings_symlinks_in({ name: "/q" }))).toBeInTheDocument()
   })
 })

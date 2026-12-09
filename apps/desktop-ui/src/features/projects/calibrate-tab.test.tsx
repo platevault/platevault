@@ -11,6 +11,7 @@ import type { ApplyPreview_Serialize, NativePathWire, ProjectInputs_Serialize, P
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
+import { formatDate } from "@/lib/format"
 import { m } from "@/lib/i18n"
 import { createShellRouter } from "@/routes"
 import { resetApplyRuns } from "./apply-run"
@@ -146,8 +147,23 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     renderView()
     expect(await screen.findByRole("heading", { name: m.calibrate_diagram_title() })).toBeInTheDocument()
     expect(await screen.findByText("NIGHT_2026-09-18")).toBeInTheDocument()
-    expect(await screen.findByText(m.calibrate_master_revision({ revision: 3 }))).toBeInTheDocument()
+    // The master is named by its capture date, not only its revision (068 CAL-FR-05).
+    expect(await screen.findByText(m.calibrate_master_dated({ date: formatDate("2026-09-16T21:00:00Z"), revision: 3 }))).toBeInTheDocument()
     expect(screen.getByText(m.calibration_no_bias())).toBeInTheDocument()
     expect(sent("pix_session_intake")).toEqual([{ command: "pix_session_intake", args: { sessionId: S1 } }])
+  })
+
+  it("reads a session whose pins could not be read as unreadable, never as Waiting", async () => {
+    host({
+      project_apply_preview: () => planned,
+      project_inputs: () => withCapture(),
+      pix_session_intake: () => {
+        throw { code: "persistence_failure", retry: "none", identity: S1, scope: null, currentRevision: null, successors: [], window: null, correction: null, field: null }
+      },
+    })
+    renderView()
+    expect(await screen.findByText("NIGHT_2026-09-18")).toBeInTheDocument()
+    expect(await screen.findAllByText(m.status_offline())).toHaveLength(3)
+    expect(screen.queryByText(m.calibration_choice_waiting())).not.toBeInTheDocument()
   })
 })
