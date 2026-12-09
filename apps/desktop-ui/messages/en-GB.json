@@ -188,6 +188,9 @@
     }
   ],
   "issue_location_unreadable": "{name} unreadable",
+  "issue_location_identity_conflict": "Can't verify the folder at {name}",
+  "verb_grant_access": "Grant access",
+  "verb_repoint": "Re-point",
   "issue_row_dismiss": "Dismiss issue: {issue}",
   "issue_row_restore": "Restore issue: {issue}",
   "issues_filter_with_issues": "With issues",
@@ -255,6 +258,7 @@
   "status_online": "Online",
   "status_offline": "Offline",
   "status_unreadable": "Unreadable",
+  "status_unverified": "Unverified",
   "status_low_space": "Low space",
   "status_not_found": "Not found",
   "status_retired": "Retired",

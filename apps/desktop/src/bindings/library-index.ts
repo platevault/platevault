@@ -5673,8 +5673,10 @@ export type IssueKind =
 "needs-calibration" | 
 /**  A session's pinned calibration file changed or went missing. */
 "pin-drift" | 
-/**  A location that can't be read: unreadable, or another folder now at its root. */
-"location-denied" | 
+/**  A location the app lacks permission to read (remedy: Grant access). */
+"location-unreadable" | 
+/**  A different volume or folder sits at a location's root, or its identity can't be verified (remedy: Re-point). */
+"location-identity-conflict" | 
 /**  A location that is offline or whose root is missing. */
 "location-offline" | 
 /**

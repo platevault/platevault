@@ -324,6 +324,40 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
   )
 
   it(
+    "gives an unreadable location Grant access, which re-picks its folder, and one whose folder can't be verified Re-point, which reviews a remap",
+    async () => {
+      const host = serve(
+        catalog({
+          locations: [location("loc-1", "Lights", "captures", { availability: "unreadable" }), location("loc-2", "Flats", "calibration", { availability: "identity_conflict" })],
+        }),
+      )
+      const { user } = renderAt("/settings/locations")
+      const menu = async (name: string) => {
+        const row = (await screen.findByRole("rowheader", { name })).closest("tr") as HTMLElement
+        await user.click(within(row).getByRole("button", { name: new RegExp(name) }))
+        return row
+      }
+      host.state.picked = nativePath("/Volumes/Cold-1/Lights")
+
+      const lights = await menu("Lights")
+      expect(within(lights).getByText(m.status_unreadable())).toBeInTheDocument()
+      expect(screen.queryByRole("menuitem", { name: named(m.verb_repoint()) })).toBeNull()
+      await user.click(await screen.findByRole("menuitem", { name: named(m.verb_grant_access()) }))
+      await waitFor(() => expect(host.sent("library_reselect_location")).toEqual([{ locationId: "loc-1", path: nativePath("/Volumes/Cold-1/Lights"), expectedDecisionRevision: 1 }]))
+      expect(host.sent("library_review_remap")).toEqual([])
+
+      const flats = await menu("Flats")
+      expect(within(flats).getByText(m.status_unverified())).toBeInTheDocument()
+      expect(screen.queryByRole("menuitem", { name: named(m.verb_grant_access()) })).toBeNull()
+      expect(screen.queryByRole("menuitem", { name: named(m.location_choose_folder_again()) })).toBeNull()
+      await user.click(await screen.findByRole("menuitem", { name: named(m.verb_repoint()) }))
+      await waitFor(() => expect(host.sent("library_review_remap")).toEqual([{ locationId: "loc-2", proposedPath: nativePath("/Volumes/Cold-1/Lights") }]))
+      expect(host.sent("library_reselect_location")).toHaveLength(1)
+    },
+    TEST_MS,
+  )
+
+  it(
     "shows the volume's used space, saves the Low space share, refuses one outside 1 to 50, and the location's Low space badge follows the saved share",
     async () => {
       const capacity = 1_000_000_000_000

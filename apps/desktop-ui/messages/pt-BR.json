@@ -200,6 +200,9 @@
     }
   ],
   "issue_location_unreadable": "{name} ilegível",
+  "issue_location_identity_conflict": "Não é possível verificar a pasta em {name}",
+  "verb_grant_access": "Conceder acesso",
+  "verb_repoint": "Reapontar",
   "issue_row_dismiss": "Dispensar problema: {issue}",
   "issue_row_restore": "Restaurar problema: {issue}",
   "issues_filter_with_issues": "Com problemas",
@@ -273,6 +276,7 @@
   "status_online": "Online",
   "status_offline": "Offline",
   "status_unreadable": "Ilegível",
+  "status_unverified": "Não verificada",
   "status_low_space": "Pouco espaço",
   "status_not_found": "Não encontrado",
   "status_retired": "Aposentado",
