@@ -36,7 +36,7 @@ A few sizes are literal, such as the 2 px focus outline (`components/skin.css:96
 | Region | Source | What it shows |
 | --- | --- | --- |
 | Root | `RootLayout` in `app/shell.tsx` | global shortcuts, `LiveAnnouncer`, `Toaster`, the routed page, `CommandPalette`, `ShortcutsDialog`, `NativeShellHost` (`api/native-shell-host.tsx`) and each contributed overlay (`app/contributions.ts`) |
-| Window | `AppShell` and `AppWindow` in `app/shell.tsx`, `AppFrame` in `components/templates/app-frame.tsx` | `AppShell` is the app route's component (`routes.tsx:72`). It wraps the routed page in `AppWindow`, which renders `AppFrame`: the sidebar, toolbar, one scrolling `MainArea` and the status bar. Minimum window 1280 × 640 |
+| Window | `AppShell` and `AppWindow` in `app/shell.tsx`, `AppFrame` in `components/templates/app-frame.tsx` | `AppShell` is the app route's component (`routes.tsx:87`). It wraps the routed page in `AppWindow`, which renders `AppFrame`: the sidebar, toolbar, one scrolling `MainArea` and the status bar. Minimum window 1280 × 640 |
 | Sidebar | `SidebarBody` in `components/templates/app-frame.tsx:135` | top to bottom: the brand row (app name and icon), the main `NavList`, then a footer area. That area holds any contributed `SidebarFooter` (`app/shell.tsx:227`), then the utilities `NavList` |
 | Source list | `NavList` in `components/app/nav-list.tsx`, rows in `app/navigation.ts` | Home, Projects, Targets. Then the Library group with Sessions. Activity and Settings are the utilities rows. Sessions and Projects carry an issue `NavBadge`. Width 240 px, a 48 px icon rail when collapsed, a drawer (`Sheet`) below 768 px |
 | Toolbar | rendered by `AppFrame` (`components/templates/app-frame.tsx:205`); `AppFrameToolbar` (line 60) is its slot type | the sidebar button, Back and Forward (`HistoryControl`, `app/history.tsx`), the palette field (`PaletteTrigger`, `components/app/palette.tsx`), Import… (`ToolbarImport`) and More ▾ (`MoreItems`: the app actions, then `ThemeMenuItems`) |
@@ -90,13 +90,13 @@ What else a header holds depends on the template:
 | Template | Header content |
 | --- | --- |
 | `ListPage` | the title, and an optional count. A path only for a list inside an object, such as a Project's Trash |
-| `DetailPage`, `StepPage` | the title. A path and a status (such as a `StatusBadge`) are optional: Home and Import set neither |
+| `DetailPage`, `StepPage` | the title. A path and a status (such as a `StatusBadge`) are optional: Home (`features/library/home-page.tsx:139`) and the setup Welcome step (`features/settings/setup-pages.tsx:135`) set neither |
 | `SettingsPage` | an `h2` title, actions and a notice. No path or badge |
 
 ## Step flow
 
 One renderer serves every staged flow. On `main` its callers are setup
-(`features/settings/setup-pages.tsx`), Import (`features/library/import-page.tsx`),
+(`features/settings/setup-pages.tsx`),
 session intake (`features/library/session-intake.tsx`) and Wrap up
 (`features/projects/wrap-up.tsx`). Calibration processes and runs do not use it
 on `main` yet.
@@ -109,13 +109,13 @@ on `main` yet.
 | `stepAccess`, `stepEditable` | `components/app/step-flow.tsx` | the order rule: `current`, `open`, `reopenable`, `locked`, `read-only` |
 | `flowProceed`, `flowSkip`, `useFlowActions`, `useStepActions` | `components/app/step-flow.tsx` | the step's actions; an unmet gate keeps Proceed focusable but disabled with its `BlockersPreview` |
 | `StepPage` | `components/templates/step-page.tsx` | hosts strip, region and footer; heights stay fixed so a step change moves nothing |
-| `FormDialog` `steps` | `components/app/form-dialog.tsx` | short flows on local state (on `main`: correct session metadata, `features/library/correct-metadata.tsx:114`). Same strip, but the buttons are in `DialogFooter` |
+| `FormDialog` `steps` | `components/app/form-dialog.tsx` | flows in a dialog, on local state. On `main`: Import (`features/library/import-dialog.tsx:142`) and correct session metadata (`features/library/correct-metadata.tsx:114`). Same strip, but the buttons are in `DialogFooter` |
 
 Step states (`FlowStep.state`): `todo`, `current`, `finished`, `skipped`,
 `blocked`, `redo`. Proceed is the page's only primary. On the last step a flow
 names its own action (FR-024: "Finish review", "Close project…"), per D-W76
 and D-W77 in spec 063. A flow may set `proceed` to null on a step instead. Import
-does this on its last step (`features/library/import-page.tsx:117`). There is no
+does this on its last step (`flow.proceed` in `features/library/import-dialog.tsx:114`). There is no
 separate Mark done or Complete button.
 
 ## L1 primitives (`components/ui/`)
