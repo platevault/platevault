@@ -38,27 +38,6 @@ pub async fn targets_get(
     context: Option<TargetsQuery>,
 ) -> Reply<TargetDetail> {
     let context = context.unwrap_or_default();
-    library.catalog().target(target_id).await.map_err(fail(Some(target_id)))?;
-    match context.rigs {
-        RigSelection::Rig { equipment_id } => {
-            library.catalog().equipment(equipment_id).await.map_err(fail(Some(equipment_id)))?;
-        }
-        RigSelection::Project { project_id } => {
-            let project =
-                library.catalog().project(project_id).await.map_err(fail(Some(project_id)))?;
-            for equipment_id in project.rig_ids {
-                library
-                    .catalog()
-                    .equipment(equipment_id)
-                    .await
-                    .map_err(fail(Some(equipment_id)))?;
-            }
-        }
-        RigSelection::None => {}
-    }
-    if let Some(site_id) = context.site_id {
-        library.catalog().site(site_id).await.map_err(fail(Some(site_id)))?;
-    }
     library.targets_get(target_id, &context).await.map_err(fail(None))
 }
 
