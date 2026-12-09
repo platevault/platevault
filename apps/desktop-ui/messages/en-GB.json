@@ -7703,6 +7703,8 @@
   "settings_retire_files": "Files on disk",
   "settings_symlinks_in": "Symlinks in {name}",
   "settings_symlinks_note": "Symlinks Views need Developer Mode on Windows. Copies always work, so setup never waits for it.",
+  "settings_developer_mode_check": "Check now",
+  "settings_developer_mode_check_note": "Checking writes and removes a test file in {name}.",
   "settings_template_required": "Enter a template",
   "settings_unit_arcmin": "′",
   "settings_unit_percent": "%",

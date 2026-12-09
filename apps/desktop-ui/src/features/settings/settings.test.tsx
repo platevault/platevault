@@ -661,6 +661,9 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), results] }))
       const { user } = renderAt("/settings/applications")
       const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(row).findByText(m.status_not_checked())).toBeInTheDocument()
+      expect(host.sent("library_check_symlinks")).toEqual([])
+      await user.click(within(row).getByRole("button", { name: m.settings_developer_mode_check() }))
       expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
       expect(host.sent("library_check_symlinks")).toEqual([{ folder: results.location.path }])
       await user.click(within(row).getByRole("button", { name: m.settings_open_windows_settings() }))
@@ -674,6 +677,48 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       await screen.findByRole("heading", { level: 2, name: m.settings_applications() })
       expect(screen.queryByRole("heading", { name: m.settings_developer_mode() })).toBeNull()
       expect(mac.sent("library_check_symlinks")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "opening Settings on Windows runs no symlink check, which writes a test file (J18 S7a)",
+    async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), location("loc-2", "Results", "results")] }))
+      renderAt("/settings/applications")
+      const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(row).findByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
+      expect(within(row).getByText(m.settings_developer_mode_check_note({ name: "Results" }), { exact: false })).toBeInTheDocument()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(host.sent("library_check_symlinks")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps the Developer Mode row when a scan-history read fails, and shows a locations failure with Check again (J18 S7a)",
+    async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
+      host.fail("library_list_operations", "persistence_failure")
+      renderAt("/settings/applications")
+      const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(row).findByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
+      cleanup()
+      const broken = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
+      let failing = true
+      mockIPC((command, args) => {
+        if (failing && command === "library_list_locations") broken.fail(command, "persistence_failure")
+        return broken.handler(command, args)
+      })
+      const { user } = renderAt("/settings/applications")
+      const failed = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      const again = await within(failed).findByRole("button", { name: m.apps_check_again() })
+      failing = false
+      await user.click(again)
+      const healed = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(healed).findByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
     },
     TEST_MS,
   )
@@ -722,6 +767,8 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), results] }))
       const { user } = renderAt("/setup/locations")
       const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(host.sent("library_check_symlinks")).toEqual([])
+      await user.click(await within(row).findByRole("button", { name: m.settings_developer_mode_check() }))
       expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
       expect(host.sent("library_check_symlinks")).toEqual([{ folder: results.location.path }])
       const open = within(row).getByRole("button", { name: m.settings_open_windows_settings() })

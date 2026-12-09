@@ -8243,6 +8243,8 @@
   "settings_retire_files": "Arquivos no disco",
   "settings_symlinks_in": "Symlinks em {name}",
   "settings_symlinks_note": "Views com symlinks precisam do Modo de desenvolvedor no Windows. Cópias sempre funcionam, então a configuração inicial nunca espera por ele.",
+  "settings_developer_mode_check": "Verificar agora",
+  "settings_developer_mode_check_note": "A verificação grava e remove um arquivo de teste em {name}.",
   "settings_template_required": "Digite um modelo",
   "settings_unit_arcmin": "′",
   "settings_unit_percent": "%",
