@@ -3,9 +3,10 @@
  * `Output/` folder holds as last observed by the library, each file with its
  * kind, channel, mosaic panel, state and origin, and Copy to Output… for a
  * file a tool saved elsewhere. Rescan (More) explicitly refreshes the listing.
+ * Each row's Kind and channel… sets both, with no acceptance (RES-AC-24).
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Copy, RefreshCw } from "lucide-react"
+import { Copy, RefreshCw, Tags } from "lucide-react"
 import { useState } from "react"
 import { failureOf, library, type NativePathWire, type OutputKind, type OutputObservation_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
@@ -14,7 +15,7 @@ import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Column } from "@/components/app/contracts"
 import { ActionError, Notice, TableSkeleton, toast } from "@/components/app/feedback"
-import { TextField } from "@/components/app/fields"
+import { SelectField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
@@ -37,6 +38,22 @@ export function outputKindText(m: Messages, kind: OutputKind | null): string {
       return m.output_kind_master({ kind: kindText(m, kind.input) })
     case "other":
       return kind.label
+  }
+}
+
+type KindChoice = "none" | OutputKind["kind"]
+
+/** The Kind a choice in the dialog stands for; a master keeps the input it had. */
+function kindOf(choice: KindChoice, label: string, was: OutputKind | null): OutputKind | null {
+  switch (choice) {
+    case "none":
+      return null
+    case "other":
+      return { kind: "other", label: label.trim() }
+    case "calibration_master":
+      return was?.kind === "calibration_master" ? was : null
+    default:
+      return { kind: choice }
   }
 }
 
@@ -85,6 +102,8 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
     { id: "origin", header: m.output_origin(), cell: (f) => (f.origin === "copied" ? m.output_origin_copied() : m.output_origin_observed()), sortValue: (f) => f.origin },
     { id: "size", header: m.dialog_col_size(), cell: (f) => formatBytes(f.sizeBytes), sortValue: (f) => f.sizeBytes, align: "right" },
   ]
+  const [editing, setEditing] = useState<OutputObservation_Serialize | null>(null)
+  const editAction = (f: OutputObservation_Serialize): Action => ({ id: "kind-channel", label: m.output_kind_channel(), icon: Tags, opensDialog: true, run: () => setEditing(f) })
   let content
   if (locked) content = <Notice tone="info" title={m.output_locked()} />
   else if (hasLocation === false) content = <Notice tone="info" title={m.output_no_folder()} />
@@ -92,7 +111,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
     const failure = failureOf(output.error)
     content = <ActionError message={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void output.refetch()} />
   } else if (!output.data) content = <TableSkeleton rows={4} columns={5} label={m.common_loading()} />
-  else content = <BoxTable label={m.project_output_of({ name: header.name })} rows={output.data} columns={columns} getRowId={(f) => pathText(f.path)} empty={m.project_output_empty()} />
+  else content = <BoxTable label={m.project_output_of({ name: header.name })} rows={output.data} columns={columns} getRowId={(f) => pathText(f.path)} empty={m.project_output_empty()} rowLabel={(f) => pathText(f.path)} primaryRowAction={editAction} />
   const sections: DetailSection[] = [
     { id: "output", title: m.project_tab_output(), count: output.data?.length, actions: [copy], more: locked ? [] : [rescan], flush: output.data !== undefined && !locked, content },
   ]
@@ -112,7 +131,50 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
           }}
         />
       ) : null}
+      {editing ? (
+        <KindChannelDialog
+          file={editing}
+          onClose={() => setEditing(null)}
+          run={async (kind, channel) => {
+            const result = await projectWrite(client, () => library.projectOutputSetDetails(header.id, editing.path, kind, channel))
+            if (result.ok) client.setQueryData(libraryKey("projectOutputList", header.id), (was: OutputObservation_Serialize[] | undefined) => (was ?? []).map((f) => (pathText(f.path) === pathText(result.data.path) ? result.data : f)))
+            return result
+          }}
+        />
+      ) : null}
     </>
+  )
+}
+
+/** Kind and channel of one Result: the Kind from the list, a name for Other, and the Channel (blank clears it). */
+function KindChannelDialog({ file, onClose, run }: { file: OutputObservation_Serialize; onClose: () => void; run: (kind: OutputKind | null, channel: string | null) => ReturnType<Action["run"]> }) {
+  const m = useMessages()
+  const name = pathText(file.path)
+  const [choice, setChoice] = useState<KindChoice>(file.kind?.kind ?? "none")
+  const [label, setLabel] = useState(file.kind?.kind === "other" ? file.kind.label : "")
+  const [channel, setChannel] = useState(file.channel ?? "")
+  const options: { value: KindChoice; label: string }[] = [
+    { value: "none", label: m.status_not_set() },
+    { value: "final_image", label: m.domain_result_final_image() },
+    { value: "linear_integration", label: m.domain_result_linear_integration() },
+    { value: "channel_product", label: m.domain_result_channel_product() },
+    ...(file.kind?.kind === "calibration_master" ? [{ value: "calibration_master" as const, label: outputKindText(m, file.kind) }] : []),
+    { value: "other", label: m.domain_result_other() },
+  ]
+  const save = m.settings_save()
+  const confirm: Action = {
+    id: "kind-channel-save",
+    label: save,
+    kind: "primary",
+    unavailable: choice === "other" && label.trim() === "" ? { action: m.actions_blocked({ action: save }), reason: m.output_refused_kind_name(), blockers: [] } : undefined,
+    run: () => run(kindOf(choice, label, file.kind), channel.trim() === "" ? null : channel.trim()),
+  }
+  return (
+    <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.output_kind_channel_title({ name })} size="md" confirm={confirm}>
+      <SelectField label={m.output_label_kind({ name })} value={choice} options={options} onChange={setChoice} />
+      {choice === "other" ? <TextField label={m.output_kind_name()} value={label} onChange={setLabel} autoFocus /> : null}
+      <TextField label={m.output_label_channel({ name })} value={channel} onChange={setChannel} />
+    </FormDialog>
   )
 }
 
