@@ -53,12 +53,13 @@ function sameBasis(a: ApplyPreview_Serialize, b: ApplyPreview_Serialize): boolea
  */
 type ChangeReview = { state: "loading" } | { state: "unread"; message: string } | { state: "mismatch" } | { state: "ready"; inputs: ProjectInputs_Serialize }
 
-function changeReview(m: Messages, inputs: UseQueryResult<ProjectInputs_Serialize>, reviewed: ApplyPreview_Serialize | null): ChangeReview {
+function changeReview(m: Messages, inputs: UseQueryResult<ProjectInputs_Serialize>, reviewed: ApplyPreview_Serialize | null, readSince: number): ChangeReview {
   if (inputs.error) {
     const failure = failureOf(inputs.error)
     return { state: "unread", message: failure ? failureMessage(m, failure) : "" }
   }
-  if (!inputs.data || !reviewed) return { state: "loading" }
+  // A cached list never stands in: the asset revision (a light marked Unusable) moves the plan without moving the Project revision.
+  if (!inputs.data || !reviewed || inputs.isFetching || inputs.dataUpdatedAt < readSince) return { state: "loading" }
   if (inputs.data.desired.revision !== reviewed.desiredRevision) return { state: "mismatch" }
   return { state: "ready", inputs: inputs.data }
 }
@@ -74,8 +75,10 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   if (!reviewed && preview.data && !preview.isFetching) setReviewed(preview.data)
   const shown = reviewed
   const stale = reviewed !== null && preview.data !== undefined && !sameBasis(reviewed, preview.data)
-  const inputs = useQuery(inputsQuery(header.id))
-  const changes = changeReview(m, inputs, reviewed)
+  // Like the preview, the change list counts only when read after the sheet opened (or after Show latest).
+  const inputs = useQuery({ ...inputsQuery(header.id), staleTime: 0, refetchOnMount: "always" })
+  const [readSince, setReadSince] = useState(() => Date.now())
+  const changes = changeReview(m, inputs, reviewed, readSince)
   const label = m.project_apply()
   const blockers = useBlockers(header, shown)
   const blocked = (reason: string) => ({ action: m.actions_blocked({ action: label }), reason, blockers: [] })
@@ -107,6 +110,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
     },
   }
   const refresh = async () => {
+    setReadSince(Date.now())
     const [next] = await Promise.all([preview.refetch(), inputs.refetch()])
     if (next.data) setReviewed(next.data)
     setTicked([])
@@ -122,6 +126,8 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
               label: m.view_sheet_refresh(),
               icon: RefreshCw,
               run: () => {
+                setReadSince(Date.now())
+                void inputs.refetch()
                 setReviewed(preview.data ?? null)
                 setTicked([])
               },
@@ -275,7 +281,7 @@ function SheetBody({
           ...(preview.leftovers.length > 0 ? [{ label: m.project_previous_title(), value: m.apply_refused_previous({ count: preview.leftovers.length }) }] : []),
         ]}
       />
-      <ChangesSection review={changes} first={first} onRefresh={onRefresh} />
+      <ChangesSection review={changes} first={first} plan={preview} onRefresh={onRefresh} />
       {preview.changedCopies.length > 0 ? (
         <Section title={m.view_changed_copies()}>
           <BoxTable label={m.view_changed_copies()} rows={[...preview.changedCopies]} columns={[{ id: "file", header: m.dialog_col_file(), cell: pathText, sortValue: pathText, rowHeader: true, truncate: true }]} getRowId={pathText} />
@@ -307,10 +313,10 @@ function SheetBody({
  * plan's revision it says it is loading, unread or of another revision,
  * never that nothing changes.
  */
-function ChangesSection({ review, first, onRefresh }: { review: ChangeReview; first: boolean; onRefresh: () => Promise<void> }) {
+function ChangesSection({ review, first, plan, onRefresh }: { review: ChangeReview; first: boolean; plan: ApplyPreview_Serialize; onRefresh: () => Promise<void> }) {
   const m = useMessages()
   const ready = review.state === "ready" ? review.inputs : null
-  const rows = ready ? (first ? selectionRows(m, ready) : ready.pending.map((change) => ({ text: (n: Words, g: Words) => changeText(m, change, n, g), session: changeSession(change), source: sourceText(m, changeSource(change)) }))) : []
+  const rows = ready ? (first ? selectionRows(m, ready, plan) : ready.pending.map((change) => ({ text: (n: Words, g: Words) => changeText(m, change, n, g), session: changeSession(change), source: sourceText(m, changeSource(change)) }))) : []
   const sessions = useSessionSummaries(rows.flatMap((r) => r.session ?? []))
   if (review.state === "loading") return <TableSkeleton rows={2} columns={2} label={m.view_changes_loading()} />
   if (review.state === "unread")
@@ -333,7 +339,7 @@ function ChangesSection({ review, first, onRefresh }: { review: ChangeReview; fi
     { id: "change", header: m.dialog_changes(), cell: (r) => r.change, sortValue: (r) => r.change, rowHeader: true, truncate: true },
     { id: "source", header: m.project_change_source(), cell: (r) => r.source, sortValue: (r) => r.source },
   ]
-  const relayout = !first && changesFolderLayout(ready.desired.groups.length, ready.pending)
+  const relayout = !first && changesFolderLayout(ready.desired.groups, ready.pending)
   return (
     <Section title={m.dialog_changes()} description={relayout ? m.project_apply_readd_view() : undefined}>
       <BoxTable label={m.dialog_changes()} rows={shown} columns={columns} getRowId={(r) => r.id} rowLabel={(r) => r.change} />
@@ -344,10 +350,14 @@ function ChangesSection({ review, first, onRefresh }: { review: ChangeReview; fi
 /** Words an id: a session's or a group's name. */
 type Words = (id: string) => string
 
-/** The first Apply's list: each session of the reviewed selection with the lights it includes, in its group. */
-function selectionRows(m: Messages, inputs: ProjectInputs_Serialize): { text: (sessionName: Words, groupName: Words) => string; session: string; source: string }[] {
+/**
+ * The first Apply's list: each session of the reviewed selection with the lights the reviewed plan places, in its group.
+ * The plan's light entries count, not the stored inclusion flags: a light marked Unusable after it was added keeps its flag but is not in the plan.
+ */
+function selectionRows(m: Messages, inputs: ProjectInputs_Serialize, plan: ApplyPreview_Serialize): { text: (sessionName: Words, groupName: Words) => string; session: string; source: string }[] {
+  const sessionOf = new Map(inputs.desired.captures.map((c) => [c.captureKey, c.sessionId]))
   return inputs.desired.sessions.map((s) => {
-    const lights = inputs.desired.captures.filter((c) => c.sessionId === s.sessionId && c.inclusion.state === "included").length
+    const lights = plan.entries.filter((e) => e.source.source === "light" && sessionOf.get(e.source.captureKey) === s.sessionId).length
     return {
       text: (sessionName, groupName) => m.project_apply_first_session({ session: sessionName(s.sessionId), frames: m.project_frames_count({ count: lights, n: lights }), group: groupName(s.groupId) }),
       session: s.sessionId,

@@ -450,6 +450,7 @@ describe("Apply sheet: the changes it applies (J21 S9, J25 S5)", { timeout: TEST
   const group2 = (base: ProjectInputs_Serialize) => ({ ...base.desired.groups[0]!, id: G2, name: "Rig · 2", position: 1 })
   const member = (base: ProjectInputs_Serialize, sessionId: string, groupId: string, placement: "framing" | "user" = "framing") => ({ ...base.desired.sessions[0]!, sessionId, groupId, placement })
   const capture = (sessionId: string, n: number, inclusion: ProjectInputs_Serialize["desired"]["captures"][number]["inclusion"]) => ({ captureKey: `${sessionId}-${n}`, sessionId, copies: [], inclusion, qualityWhenAdded: "usable" as const })
+  const lightEntry = (captureKey: string): ApplyPreview_Serialize["entries"][number] => ({ path: path(`/p/Cygnus HOO/View/${captureKey}.fits`), source: { source: "light", captureKey, assetId: `asset-${captureKey}` }, placement: { kind: "copy" }, sizeBytes: 1 })
   const dialogApply = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: m.project_apply() })
 
   it("lists each pending change with its source", async () => {
@@ -478,14 +479,17 @@ describe("Apply sheet: the changes it applies (J21 S9, J25 S5)", { timeout: TEST
   it("lists each session and its included lights on a first Apply, which has no pending changes yet", async () => {
     const lights = [42, 48, 40, 36]
     const sessions = [S1, S2, S3, S4]
+    // The reviewed plan places each included light but one in S1 that was marked Unusable after it was added: its stored flag still says included.
+    const stale = capture(S1, 999, { state: "included", basis: "usable" })
+    const planned = sessions.flatMap((id, i) => Array.from({ length: lights[i]! }, (_, n) => lightEntry(`${id}-${n}`)))
     host({
-      project_apply_preview: () => ({ ...preview, appliedGeneration: null }),
+      project_apply_preview: () => ({ ...preview, appliedGeneration: null, entries: planned }),
       project_inputs: () => {
         const base = inputs(null)
         base.desired.sessions = sessions.map((id) => member(base, id, G1))
         base.desired.captures = sessions.flatMap((id, i) => Array.from({ length: lights[i]! }, (_, n) => capture(id, n, { state: "included", basis: "usable" })))
         // Six Unusable lights are excluded and are not in the View.
-        base.desired.captures.push(...Array.from({ length: 6 }, (_, n) => capture(S2, 100 + n, { state: "excluded", basis: "unusable" })))
+        base.desired.captures.push(...Array.from({ length: 6 }, (_, n) => capture(S2, 100 + n, { state: "excluded", basis: "unusable" })), stale)
         base.pending = []
         return base
       },
@@ -543,6 +547,56 @@ describe("Apply sheet: the changes it applies (J21 S9, J25 S5)", { timeout: TEST
     const dialog = await screen.findByRole("dialog")
     expect(await within(dialog).findByText(m.project_change_group_renamed({ from: "Rig · Framing 0", to: "Rig · Framing 1" }))).toBeInTheDocument()
     expect(within(dialog).queryByText(m.project_apply_readd_view())).not.toBeInTheDocument()
+  })
+
+  it("says nothing about re-adding the View when only the panel keyword changes and no group is a panel", async () => {
+    host({
+      project_inputs: () => {
+        const base = inputs(null)
+        base.desired.groups.push(group2(base))
+        base.pending = [{ change: "keywords_changed", from: { group: "GROUP", panel: "PANEL" }, to: { group: "GROUP", panel: "MOSAIC" } }]
+        return base
+      },
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.project_change_keywords())).toBeInTheDocument()
+    expect(within(dialog).queryByText(m.project_apply_readd_view())).not.toBeInTheDocument()
+  })
+
+  it("says to re-add the View when the group keyword changes", async () => {
+    host({
+      project_inputs: () => {
+        const base = inputs(null)
+        base.desired.groups.push(group2(base))
+        base.pending = [{ change: "keywords_changed", from: { group: "GROUP", panel: "PANEL" }, to: { group: "SET", panel: "PANEL" } }]
+        return base
+      },
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.project_apply_readd_view())).toBeInTheDocument()
+  })
+
+  it("never lets a change list read before the sheet opened stand in for the plan, even at the same Project revision", async () => {
+    let reads = 0
+    let release: (value: ProjectInputs_Serialize) => void = () => {}
+    const fresh = new Promise<ProjectInputs_Serialize>((resolve) => (release = resolve))
+    host({
+      // The first read is the View tab's (before the mark); the sheet's own read is held back.
+      project_inputs: () => (++reads === 1 ? inputs(null) : fresh),
+    })
+    const history = createMemoryHistory({ initialEntries: [`/projects/${P}?stage=view`] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    await waitFor(() => expect(reads).toBe(1))
+    await act(async () => history.push(`/projects/${P}?stage=view&apply=open`))
+    const dialog = await screen.findByRole("dialog")
+    await waitFor(() => expect(reads).toBeGreaterThan(1))
+    expect(dialogApply(dialog)).toHaveAttribute("aria-disabled", "true")
+    const rejected = { ...inputs(null), pending: [{ change: "library_rejected" as const, sessionId: S1, captureKeys: [`${S1}-0`] }] }
+    await act(async () => release(rejected))
+    expect(await within(dialog).findByText(m.project_change_frames_rejected({ frames: m.project_frames_count({ count: 1, n: 1 }), session: "–" }))).toBeInTheDocument()
+    await waitFor(() => expect(dialogApply(dialog)).not.toHaveAttribute("aria-disabled", "true"))
   })
 
   it("says nothing about re-adding the View when only a session is added", async () => {
