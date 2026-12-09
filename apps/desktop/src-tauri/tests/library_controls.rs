@@ -422,10 +422,20 @@ fn set_details_keeps_a_results_kind_and_channel() {
         (Some(OutputKind::ChannelProduct), Some("Ha"))
     );
 
-    let unknown_kind = shell
-        .invoke("project_output_set_details", &args(json!({ "kind": "bogus" }), Value::Null))
-        .expect_err("an unknown kind");
-    assert!(!unknown_kind.is_object(), "an unknown kind reached the handler: {unknown_kind}");
+    for kind in [json!({ "kind": "mosaic_panel" }), json!({ "kind": "assembled_mosaic" })] {
+        let set: OutputObservation = from(
+            shell
+                .invoke("project_output_set_details", &args(kind.clone(), Value::Null))
+                .expect("a named kind"),
+        );
+        assert_eq!(serde_json::to_value(&set.kind).unwrap(), kind);
+    }
+    shell.refuses(
+        "project_output_set_details",
+        &args(json!({ "kind": "bogus" }), Value::Null),
+        LibraryErrorCode::InvalidInput,
+        world.project,
+    );
     shell.refuses(
         "project_output_set_details",
         &args(json!({ "kind": "other", "label": "  " }), Value::Null),

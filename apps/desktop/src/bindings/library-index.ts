@@ -675,10 +675,10 @@ export const commands = {
 	 * 
 	 *  # Errors
 	 *  `NotFound` for an unknown Project or a path the step does not list;
-	 *  `InvalidInput` for a Project that is not open, a blank Channel or a blank
-	 *  Other kind; catalog errors.
+	 *  `InvalidInput` for a Project that is not open, an unknown Kind, a blank
+	 *  Channel or a blank Other kind; catalog errors.
 	 */
-	projectOutputSetDetails: (projectId: string, path: NativePathWire, kind: { kind: "final_image" } | { kind: "linear_integration" } | { kind: "channel_product" } | { kind: "calibration_master"; input: InputKind } | { kind: "other"; label: string } | null, channel: string | null) => typedError<OutputObservation_Serialize, ErrorResponse>(__TAURI_INVOKE("project_output_set_details", { projectId, path, kind, channel })),
+	projectOutputSetDetails: (projectId: string, path: NativePathWire, kind: OutputKind | null, channel: string | null) => typedError<OutputObservation_Serialize, ErrorResponse>(__TAURI_INVOKE("project_output_set_details", { projectId, path, kind, channel })),
 	/**
 	 *  Hide, on a generated calibration master offer in the Output step
 	 *  (RES-FR-11, CAL-FR-06): decline the offer of the bytes with
@@ -6684,7 +6684,19 @@ export type OutlineCorner = {
 };
 
 /**  What a Result is; the user picks it from a dropdown when it isn't known. */
-export type OutputKind = { kind: "final_image" } | { kind: "linear_integration" } | { kind: "channel_product" } | { kind: "calibration_master"; input: InputKind } | { kind: "other"; label: string };
+export type OutputKind = { kind: "final_image" } | { kind: "linear_integration" } | { kind: "channel_product" } | 
+/**  One panel's result in a mosaic (RES-FR-08). */
+{ kind: "mosaic_panel" } | 
+/**  The finished mosaic the user assembled in their tool (RES-FR-08). */
+{ kind: "assembled_mosaic" } | { kind: "calibration_master"; input: InputKind } | { kind: "other"; label: string };
+
+/**
+ *  A Kind as the client sent it (RES-FR-01, J26 S5). The handler decodes it
+ *  with [`OutputKindArg::decode`], not the IPC layer, so an unknown tag is an
+ *  `InvalidInput` refusal instead of an untyped argument error. The bindings
+ *  type it as [`OutputKind`].
+ */
+export type OutputKindArg = OutputKind;
 
 /**  One file of a Project's `Output/`, relative to that folder. */
 export type OutputObservation = OutputObservation_Serialize | OutputObservation_Deserialize;

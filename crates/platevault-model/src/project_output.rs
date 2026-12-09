@@ -47,8 +47,41 @@ pub enum OutputKind {
     FinalImage,
     LinearIntegration,
     ChannelProduct,
-    CalibrationMaster { input: InputKind },
-    Other { label: String },
+    /// One panel's result in a mosaic (RES-FR-08).
+    MosaicPanel,
+    /// The finished mosaic the user assembled in their tool (RES-FR-08).
+    AssembledMosaic,
+    CalibrationMaster {
+        input: InputKind,
+    },
+    Other {
+        label: String,
+    },
+}
+
+/// A Kind as the client sent it (RES-FR-01, J26 S5). The handler decodes it
+/// with [`OutputKindArg::decode`], not the IPC layer, so an unknown tag is an
+/// `InvalidInput` refusal instead of an untyped argument error. The bindings
+/// type it as [`OutputKind`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+#[cfg_attr(feature = "wire", specta(transparent), schemars(transparent))]
+pub struct OutputKindArg(
+    #[cfg_attr(feature = "wire", specta(type = OutputKind), schemars(with = "OutputKind"))]
+    pub  serde_json::Value,
+);
+
+impl OutputKindArg {
+    /// The Kind this names.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a value that is not a known Kind.
+    pub fn decode(self) -> Result<OutputKind, LibraryError> {
+        let shown = self.0.to_string();
+        serde_json::from_value(self.0)
+            .map_err(|error| invalid(format!("{shown} is not a known kind: {error}")))
+    }
 }
 
 /// Where an observed file stands.

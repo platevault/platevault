@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use platevault_core::library::Library;
 use platevault_core::project_output::OutputWatch;
-use platevault_core::{NativePath, OutputKind, OutputObservation, ProcessingMasterOffer};
+use platevault_core::{NativePath, OutputKindArg, OutputObservation, ProcessingMasterOffer};
 use tauri::State;
 use uuid::Uuid;
 
@@ -81,17 +81,18 @@ pub async fn project_output_rescan(
 ///
 /// # Errors
 /// `NotFound` for an unknown Project or a path the step does not list;
-/// `InvalidInput` for a Project that is not open, a blank Channel or a blank
-/// Other kind; catalog errors.
+/// `InvalidInput` for a Project that is not open, an unknown Kind, a blank
+/// Channel or a blank Other kind; catalog errors.
 #[tauri::command]
 #[specta::specta]
 pub async fn project_output_set_details(
     library: State<'_, Arc<Library>>,
     project_id: Uuid,
     path: NativePath,
-    kind: Option<OutputKind>,
+    kind: Option<OutputKindArg>,
     channel: Option<String>,
 ) -> Reply<OutputObservation> {
+    let kind = kind.map(OutputKindArg::decode).transpose().map_err(fail(Some(project_id)))?;
     library
         .set_output_details(project_id, &path, kind, channel)
         .await
