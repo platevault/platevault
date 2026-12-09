@@ -584,7 +584,7 @@ fn linux_mounts(mountinfo: &str) -> Vec<Mount> {
             let separator = fields.iter().position(|field| *field == "-")?;
             let source = fields.get(separator + 2)?;
             let device = source.strip_prefix("/dev/")?;
-            let root = unescape_mount_point(fields.get(4)?);
+            let root = unescape_mount_point(fields.get(4)?.as_bytes());
             let name = folder_name(&root)
                 .unwrap_or_else(|| device.rsplit('/').next().unwrap_or(device).to_owned());
             Some(Mount { root, name, instance: (*fields.first()?).to_owned() })
@@ -595,8 +595,7 @@ fn linux_mounts(mountinfo: &str) -> Vec<Mount> {
 /// A `mountinfo` path, whose space, tab, newline and backslash are written as
 /// three octal digits after a backslash.
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn unescape_mount_point(field: &str) -> PathBuf {
-    let bytes = field.as_bytes();
+pub(crate) fn unescape_mount_point(bytes: &[u8]) -> PathBuf {
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {

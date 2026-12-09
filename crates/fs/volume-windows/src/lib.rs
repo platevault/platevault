@@ -229,19 +229,13 @@ pub fn logical_drives() -> Vec<PathBuf> {
 
 /// Every folder a mounted volume is reachable at, drive roots included
 /// (`FindFirstVolumeW`, `GetVolumePathNamesForVolumeNameW`), so a volume
-/// mounted in a folder such as `C:\Volumes\Captures\` is listed too.
-/// Nothing is opened.
+/// mounted in a folder such as `C:\Volumes\Captures\` is listed too, each as
+/// `(volume, folder)`: the volume's own `\\?\Volume{GUID}\` root and the
+/// folder it is mounted at. Nothing is opened.
 ///
 /// # Errors
 /// The volume list cannot be read.
-pub fn volume_mount_points() -> io::Result<Vec<PathBuf>> {
-    let mut name = [0_u16; MAX_PATH as usize + 1];
-    // SAFETY: `name` is a writable buffer of the length passed.
-    #[allow(unsafe_code)]
-    let find = unsafe { FindFirstVolumeW(name.as_mut_ptr(), MAX_PATH + 1) };
-    if find == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
+pub fn volume_mount_points() -> io::Result<Vec<(PathBuf, PathBuf)>> {
     struct Close(HANDLE);
     impl Drop for Close {
         fn drop(&mut self) {
@@ -252,10 +246,20 @@ pub fn volume_mount_points() -> io::Result<Vec<PathBuf>> {
             }
         }
     }
+    let mut name = [0_u16; MAX_PATH as usize + 1];
+    // SAFETY: `name` is a writable buffer of the length passed.
+    #[allow(unsafe_code)]
+    let find = unsafe { FindFirstVolumeW(name.as_mut_ptr(), MAX_PATH + 1) };
+    if find == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
     let close = Close(find);
     let mut points = Vec::new();
     loop {
-        points.extend(paths_of_volume(until_nul(&name))?);
+        let volume = PathBuf::from(OsString::from_wide(until_nul(&name)));
+        points.extend(
+            paths_of_volume(until_nul(&name))?.into_iter().map(|point| (volume.clone(), point)),
+        );
         // SAFETY: the handle is open and `name` is a writable buffer of the
         // length passed.
         #[allow(unsafe_code)]
@@ -359,7 +363,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = volume(temp.path()).unwrap().root;
         assert!(logical_drives().contains(&root), "{root:?}");
-        assert!(volume_mount_points().unwrap().contains(&root), "{root:?}");
+        let points = volume_mount_points().unwrap();
+        let (volume, _) = points.iter().find(|(_, point)| *point == root).expect("listed");
+        assert!(volume.to_string_lossy().starts_with(r"\\?\Volume{"), "{volume:?}");
+        assert!(volume.to_string_lossy().ends_with('\\'), "{volume:?}");
     }
 
     #[cfg(windows)]

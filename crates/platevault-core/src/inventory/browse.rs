@@ -11,14 +11,19 @@
 //! with `O_NOFOLLOW` relative to the folder above on macOS and Linux, and on
 //! Windows by path with `FILE_FLAG_OPEN_REPARSE_POINT` while every folder
 //! above is held without `FILE_SHARE_DELETE`, so none of them can be renamed
-//! or replaced meanwhile. The folder is then listed through the handle it was
-//! opened as, and each entry is inspected relative to that handle, so a name
-//! swapped for a link after it was checked is never read through.
+//! or replaced meanwhile. The folders above are opened only to pass through
+//! (`O_PATH` on Linux, `O_SEARCH` on macOS when reading is denied,
+//! `FILE_READ_ATTRIBUTES` on Windows), so one a person may pass but not list
+//! denies nothing below it. The folder is then listed through the handle it
+//! was opened as, and each entry is inspected relative to that handle, so a
+//! name swapped for a link after it was checked is never read through.
 //!
 //! The side list is the operating system's mount list: `/proc/self/mountinfo`
 //! on Linux, `mount` on macOS, and the drive letters and volume mount points
 //! on Windows. Whether a volume is mounted and whether its top folder can be
-//! read are kept apart.
+//! read are kept apart. A Windows volume mounted in a folder is shown by that
+//! folder but browsed from its own `\\?\Volume{GUID}\` root: the mount folder
+//! is a reparse point, and no reparse point is followed.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -38,42 +43,78 @@ pub fn browse_roots() -> Vec<FolderRoot> {
     roots_of(os_mounts())
 }
 
-/// One entry of the side list for each `(mount folder, volume present)`.
-fn roots_of(mounts: Vec<(PathBuf, bool)>) -> Vec<FolderRoot> {
+/// One entry of the side list: the folder a person knows the volume by, the
+/// folder it is browsed from, and whether a volume is there.
+struct Mount {
+    /// Shown and identified by: the mount folder or drive root.
+    shown: PathBuf,
+    /// Browsed from: the same folder, except a Windows volume mounted in a
+    /// folder, which is browsed from its own `\\?\Volume{GUID}\` root, since
+    /// the mount folder is a reparse point and is never followed.
+    at: PathBuf,
+    presence: Presence,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presence {
+    /// A volume answers; whether its top folder can be read is checked.
+    Mounted,
+    /// No media: a drive letter with no volume (an empty card-reader slot).
+    Empty,
+    /// Listed by the OS, but the volume itself refused to answer for want of
+    /// permission. Only a Windows drive letter's volume query tells this.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Denied,
+}
+
+impl Mount {
+    #[cfg(not(windows))]
+    fn at(path: PathBuf) -> Self {
+        Self { shown: path.clone(), at: path, presence: Presence::Mounted }
+    }
+}
+
+/// One side-list entry for each mount folder, first listing kept.
+fn roots_of(mounts: Vec<Mount>) -> Vec<FolderRoot> {
     let mut seen = std::collections::BTreeSet::new();
     mounts
         .into_iter()
-        .filter(|(path, _)| seen.insert(path.clone()))
-        .map(|(path, mounted)| root_of(&path, mounted))
+        .filter(|mount| seen.insert(mount.shown.clone()))
+        .map(|mount| root_of(&mount))
         .collect()
 }
 
-fn root_of(path: &Path, mounted: bool) -> FolderRoot {
-    let name = path.file_name().map_or_else(
-        || path.to_string_lossy().into_owned(),
+fn root_of(mount: &Mount) -> FolderRoot {
+    let shown = &mount.shown;
+    let name = shown.file_name().map_or_else(
+        || shown.to_string_lossy().into_owned(),
         |name| name.to_string_lossy().into_owned(),
     );
+    let denied = match mount.presence {
+        Presence::Empty => false,
+        Presence::Denied => true,
+        Presence::Mounted => enter(&mount.at).is_err(),
+    };
     FolderRoot {
-        id: path.to_string_lossy().into_owned(),
+        id: shown.to_string_lossy().into_owned(),
         name,
-        mount_path: NativePath::from_path(path),
-        mounted,
-        denied: mounted && enter(path).is_err(),
+        mount_path: NativePath::from_path(&mount.at),
+        mounted: mount.presence != Presence::Empty,
+        denied,
     }
 }
 
 /// `/` and the mounts of `/proc/self/mountinfo` ([`linux_mounts`]).
 #[cfg(target_os = "linux")]
-fn os_mounts() -> Vec<(PathBuf, bool)> {
-    let listed = std::fs::read_to_string("/proc/self/mountinfo")
-        .map(|text| linux_mounts(&text))
-        .unwrap_or_default();
+fn os_mounts() -> Vec<Mount> {
+    let listed =
+        std::fs::read("/proc/self/mountinfo").map(|text| linux_mounts(&text)).unwrap_or_default();
     with_slash_first(listed)
 }
 
 /// `/` and the mounts `mount` lists ([`mac_mounts`]).
 #[cfg(target_os = "macos")]
-fn os_mounts() -> Vec<(PathBuf, bool)> {
+fn os_mounts() -> Vec<Mount> {
     let listed = crate::inventory::run_bounded(
         std::process::Command::new("/sbin/mount"),
         std::time::Duration::from_secs(5),
@@ -83,54 +124,82 @@ fn os_mounts() -> Vec<(PathBuf, bool)> {
     with_slash_first(listed)
 }
 
-/// Each drive letter, mounted when a volume answers for it, then every other
-/// folder a volume is mounted at. The no-disk dialog of an empty card-reader
-/// slot is suppressed.
+/// Each drive letter, then every other folder a volume is mounted at, that
+/// one browsed from the volume's own root. The no-disk dialog of an empty
+/// card-reader slot is suppressed.
 #[cfg(windows)]
-fn os_mounts() -> Vec<(PathBuf, bool)> {
+fn os_mounts() -> Vec<Mount> {
     fs_volume_windows::without_error_dialogs(|| {
         let drives = fs_volume_windows::logical_drives();
-        let mut mounts: Vec<(PathBuf, bool)> = drives
+        let mut mounts: Vec<Mount> = drives
             .iter()
-            .map(|drive| (drive.clone(), fs_volume_windows::volume(drive).is_ok()))
+            .map(|drive| Mount {
+                shown: drive.clone(),
+                at: drive.clone(),
+                presence: drive_presence(fs_volume_windows::volume(drive).map(|_| ())),
+            })
             .collect();
-        let mut folders: Vec<PathBuf> = fs_volume_windows::volume_mount_points()
+        let mut folders: Vec<(PathBuf, PathBuf)> = fs_volume_windows::volume_mount_points()
             .unwrap_or_default()
             .into_iter()
-            .filter(|point| !drives.contains(point))
+            .filter(|(_, point)| !drives.contains(point))
             .collect();
-        folders.sort();
-        mounts.extend(folders.into_iter().map(|folder| (folder, true)));
+        folders.sort_by(|a, b| a.1.cmp(&b.1));
+        mounts.extend(folders.into_iter().map(|(volume, point)| Mount {
+            shown: point,
+            at: volume,
+            presence: Presence::Mounted,
+        }));
         mounts
     })
 }
 
+/// What a drive letter's volume query says about it. The letter is listed by
+/// the OS, so only a drive without media is not mounted; a volume that
+/// refuses for want of permission is mounted and denied, and any other
+/// failure leaves the top folder's own check to decide.
+#[cfg(windows)]
+fn drive_presence(volume: io::Result<()>) -> Presence {
+    const ERROR_NOT_READY: i32 = 21;
+    const ERROR_NO_MEDIA_IN_DRIVE: i32 = 1112;
+    match volume {
+        Ok(()) => Presence::Mounted,
+        Err(error) => match error.raw_os_error() {
+            Some(ERROR_NOT_READY | ERROR_NO_MEDIA_IN_DRIVE) => Presence::Empty,
+            _ if is_denied(&error) => Presence::Denied,
+            _ => Presence::Mounted,
+        },
+    }
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn os_mounts() -> Vec<(PathBuf, bool)> {
+fn os_mounts() -> Vec<Mount> {
     with_slash_first(Vec::new())
 }
 
 #[cfg(not(windows))]
-fn with_slash_first(mut listed: Vec<PathBuf>) -> Vec<(PathBuf, bool)> {
+fn with_slash_first(mut listed: Vec<PathBuf>) -> Vec<Mount> {
     listed.retain(|path| path != Path::new("/"));
     listed.sort();
-    std::iter::once(PathBuf::from("/")).chain(listed).map(|path| (path, true)).collect()
+    std::iter::once(PathBuf::from("/")).chain(listed).map(Mount::at).collect()
 }
 
 /// The mount points of a `mountinfo` listing a person browses: a disk device
 /// (not a loop device, as snaps are) or a network share, outside the kernel's
-/// own trees.
-#[cfg(any(target_os = "linux", test))]
-fn linux_mounts(mountinfo: &str) -> Vec<PathBuf> {
-    const NETWORK: [&str; 7] = ["nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "afs"];
+/// own trees. It is read as bytes: a mount point need not be UTF-8, and one
+/// that is not costs no other entry.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn linux_mounts(mountinfo: &[u8]) -> Vec<PathBuf> {
+    const NETWORK: [&[u8]; 7] =
+        [b"nfs", b"nfs4", b"cifs", b"smb3", b"smbfs", b"fuse.sshfs", b"afs"];
     mountinfo
-        .lines()
+        .split(|&byte| byte == b'\n')
         .filter_map(|line| {
-            let fields: Vec<&str> = line.split(' ').collect();
-            let separator = fields.iter().position(|field| *field == "-")?;
+            let fields: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();
+            let separator = fields.iter().position(|field| *field == b"-")?;
             let kind = *fields.get(separator + 1)?;
             let source = *fields.get(separator + 2)?;
-            let disk = source.starts_with("/dev/") && !source.starts_with("/dev/loop");
+            let disk = source.starts_with(b"/dev/") && !source.starts_with(b"/dev/loop");
             if !disk && !NETWORK.contains(&kind) {
                 return None;
             }
@@ -252,6 +321,9 @@ enum Refused {
 /// Every folder from the root of `path` down to `path` itself, each opened
 /// through the one above it and none through a link; the folders above stay
 /// open (and on Windows cannot be renamed or replaced) while the chain lives.
+/// The folders above `path` are opened only to pass through them, so one a
+/// person may pass but not list (mode `0111`) does not deny `path`; `path`
+/// itself is opened to be listed.
 fn enter(path: &Path) -> Result<Vec<Folder>, Refused> {
     let mut root = PathBuf::new();
     let mut names: Vec<&OsStr> = Vec::new();
@@ -262,25 +334,34 @@ fn enter(path: &Path) -> Result<Vec<Folder>, Refused> {
             Component::CurDir | Component::ParentDir => {}
         }
     }
-    let mut chain = vec![Folder::open(&root).map_err(|error| refused(&root, error))?];
-    for name in names {
+    let opened = if names.is_empty() { Folder::open(&root) } else { Folder::open_to_pass(&root) };
+    let mut chain = vec![opened.map_err(|error| refused(None, &root, error))?];
+    let last = names.len().saturating_sub(1);
+    for (index, name) in names.into_iter().enumerate() {
         let above = chain.last().unwrap_or_else(|| unreachable!("the chain holds the root"));
-        let next = above.child(name).map_err(|error| refused(&above.path().join(name), error))?;
+        let next = if index == last { above.child(name) } else { above.pass_child(name) };
+        let next =
+            next.map_err(|error| refused(Some((above, name)), &above.path().join(name), error))?;
         chain.push(next);
     }
     Ok(chain)
 }
 
 /// What a refused open of `at` means. A part that is no folder is told
-/// apart from a link by its own attributes, read without following it, only
-/// to word the refusal: nothing is read through it.
-fn refused(at: &Path, error: Unentered) -> Refused {
+/// apart from a link by its own attributes, read without following it and
+/// relative to the held folder above it ([`Folder::entry_is_link`]), only to
+/// word the refusal: nothing is read through it. The root has no folder
+/// above it and is read by its path, which has no part to follow.
+fn refused(above: Option<(&Folder, &OsStr)>, at: &Path, error: Unentered) -> Refused {
     match error {
         Unentered::Io(error) if is_denied(&error) => Refused::Denied,
         Unentered::Io(error) => Refused::Io(at.to_path_buf(), error),
         Unentered::NotAFolder => {
-            let link = std::fs::symlink_metadata(at)
-                .is_ok_and(|meta| fs_pathsafe::is_link_or_junction_metadata(&meta));
+            let link = match above {
+                Some((folder, name)) => folder.entry_is_link(name),
+                None => std::fs::symlink_metadata(at)
+                    .is_ok_and(|meta| fs_pathsafe::is_link_or_junction_metadata(&meta)),
+            };
             if link {
                 Refused::Link(at.to_path_buf())
             } else {
@@ -405,6 +486,7 @@ fn list(folder: &Folder) -> io::Result<Option<Vec<Child>>> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn linux_roots_are_the_listed_mounts_wherever_they_are() {
         // `/mnt` holds an ordinary folder on the host, but only mounts are
@@ -419,8 +501,20 @@ mod tests {
 28 22 0:41 / /run/user/1000 rw - tmpfs tmpfs rw
 ";
         assert_eq!(
-            linux_mounts(mountinfo),
+            linux_mounts(mountinfo.as_bytes()),
             vec![PathBuf::from("/"), PathBuf::from("/data/astro"), PathBuf::from("/mnt/share one")]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mount_point_that_is_not_utf8_costs_no_other_mount() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let mut mountinfo = b"25 22 8:17 / /data/astro rw - ext4 /dev/sdb1 rw\n".to_vec();
+        mountinfo.extend_from_slice(b"26 22 8:33 / /mnt/caf\xe9 rw - vfat /dev/sdc1 rw\n");
+        assert_eq!(
+            linux_mounts(&mountinfo),
+            vec![PathBuf::from("/data/astro"), PathBuf::from(OsStr::from_bytes(b"/mnt/caf\xe9"))]
         );
     }
 
@@ -449,7 +543,7 @@ map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
         let dir = tempfile::tempdir().unwrap();
         let mount = std::fs::canonicalize(dir.path()).unwrap();
         std::fs::create_dir(mount.join("ordinary")).unwrap();
-        let roots = roots_of(vec![(mount.clone(), true), (mount.clone(), true)]);
+        let roots = roots_of(vec![mounted(&mount), mounted(&mount)]);
         assert_eq!(roots.len(), 1);
         assert_eq!(roots[0].mount_path, NativePath::from_path(&mount));
         assert!(roots[0].mounted && !roots[0].denied);
@@ -457,8 +551,93 @@ map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
 
     #[test]
     fn an_absent_volume_is_not_mounted_and_not_denied() {
-        let roots = roots_of(vec![(PathBuf::from("/no/such/volume"), false)]);
+        let roots = roots_of(vec![Mount {
+            presence: Presence::Empty,
+            ..mounted(Path::new("/no/such/volume"))
+        }]);
         assert!(!roots[0].mounted && !roots[0].denied);
+    }
+
+    /// A volume mounted in a folder is shown by that folder and browsed from
+    /// the volume's own root: the folder is a reparse point on Windows.
+    #[test]
+    fn a_folder_mount_is_shown_by_its_folder_and_browsed_from_its_volume() {
+        let dir = tempfile::tempdir().unwrap();
+        let volume = std::fs::canonicalize(dir.path()).unwrap();
+        let folder = volume.join("no-such-mount-folder").join("Captures");
+        let roots = roots_of(vec![Mount {
+            shown: folder.clone(),
+            at: volume.clone(),
+            presence: Presence::Mounted,
+        }]);
+        assert_eq!(roots[0].id, folder.to_string_lossy());
+        assert_eq!(roots[0].name, "Captures");
+        assert_eq!(roots[0].mount_path, NativePath::from_path(&volume));
+        assert!(roots[0].mounted && !roots[0].denied, "checked at the volume, not the folder");
+    }
+
+    #[test]
+    fn a_volume_that_refuses_its_query_is_mounted_and_denied() {
+        let dir = tempfile::tempdir().unwrap();
+        let readable = std::fs::canonicalize(dir.path()).unwrap();
+        let roots = roots_of(vec![Mount { presence: Presence::Denied, ..mounted(&readable) }]);
+        assert!(roots[0].mounted && roots[0].denied);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_without_media_is_empty_and_one_that_refuses_is_denied() {
+        let error = io::Error::from_raw_os_error;
+        assert_eq!(drive_presence(Ok(())), Presence::Mounted);
+        assert_eq!(drive_presence(Err(error(21))), Presence::Empty, "ERROR_NOT_READY");
+        assert_eq!(drive_presence(Err(error(1112))), Presence::Empty, "ERROR_NO_MEDIA_IN_DRIVE");
+        assert_eq!(drive_presence(Err(error(5))), Presence::Denied, "ERROR_ACCESS_DENIED");
+        assert_eq!(drive_presence(Err(error(31))), Presence::Mounted, "left to the folder check");
+    }
+
+    /// Browsing a volume from its `\\?\Volume{GUID}\` root, as a volume
+    /// mounted only in a folder is browsed: the system volume stands in.
+    #[cfg(windows)]
+    #[test]
+    fn a_volume_is_browsed_from_its_own_root_without_a_drive_letter() {
+        let temp = tempfile::tempdir().unwrap();
+        let drive = fs_volume_windows::volume(temp.path()).unwrap().root;
+        let points = fs_volume_windows::volume_mount_points().unwrap();
+        let (volume, _) = points.iter().find(|(_, point)| *point == drive).expect("listed");
+        let roots = roots_of(vec![Mount {
+            shown: PathBuf::from(r"C:\Mounts\Captures\"),
+            at: volume.clone(),
+            presence: Presence::Mounted,
+        }]);
+        assert!(roots[0].mounted && !roots[0].denied, "{volume:?}");
+        assert_eq!(roots[0].name, "Captures");
+        let listing = browse_folder(&roots[0].mount_path).unwrap();
+        assert!(!listing.denied && !listing.entries.is_empty(), "{volume:?}");
+    }
+
+    /// A refusal is worded from the held folder above the refused entry, not
+    /// by looking its path up again: the path now names other entries.
+    #[cfg(unix)]
+    #[test]
+    fn a_refusal_is_worded_from_the_held_folder_not_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let parent = base.join("night");
+        std::fs::create_dir(&parent).unwrap();
+        std::os::unix::fs::symlink(&base, parent.join("flats")).unwrap();
+        let held =
+            Folder::open(&base).unwrap_or_else(|_| panic!("open")).child(OsStr::new("night"));
+        let held = held.unwrap_or_else(|_| panic!("child"));
+        std::fs::rename(&parent, base.join("away")).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::write(parent.join("flats"), b"x").unwrap();
+        let at = parent.join("flats");
+        let refusal = refused(Some((&held, OsStr::new("flats"))), &at, Unentered::NotAFolder);
+        assert!(matches!(refusal, Refused::Link(_)), "the held folder's entry is the link");
+    }
+
+    fn mounted(path: &Path) -> Mount {
+        Mount { shown: path.to_path_buf(), at: path.to_path_buf(), presence: Presence::Mounted }
     }
 
     #[cfg(unix)]
@@ -490,7 +669,7 @@ map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
         std::fs::create_dir(&mount).unwrap();
         std::fs::set_permissions(&mount, std::fs::Permissions::from_mode(0o000)).unwrap();
         let root_can_read = std::fs::read_dir(&mount).is_ok();
-        let roots = roots_of(vec![(mount.clone(), true)]);
+        let roots = roots_of(vec![mounted(&mount)]);
         std::fs::set_permissions(&mount, std::fs::Permissions::from_mode(0o700)).unwrap();
         if root_can_read {
             return; // running as root: permissions do not deny

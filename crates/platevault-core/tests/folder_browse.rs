@@ -103,6 +103,33 @@ fn a_permission_failure_on_an_entry_makes_the_listing_denied() {
     assert_eq!(listing.entries.len(), 0);
 }
 
+/// A folder that may be passed but not listed (mode `0111`, as shared
+/// folders often are) denies its own listing only: a readable folder below it
+/// lists in full.
+#[cfg(unix)]
+#[test]
+fn a_folder_below_one_that_may_be_passed_but_not_listed_is_listed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Fixture::new();
+    let pass_only = dir.path().join("shared");
+    let readable = pass_only.join("night");
+    std::fs::create_dir_all(readable.join("flats")).unwrap();
+    std::fs::write(readable.join("light.fits"), b"x").unwrap();
+    std::fs::set_permissions(&pass_only, std::fs::Permissions::from_mode(0o111)).unwrap();
+    let root_can_read = std::fs::read_dir(&pass_only).is_ok();
+    let below = browse_folder(&NativePath::from_path(&readable));
+    let above = browse_folder(&NativePath::from_path(&pass_only));
+    std::fs::set_permissions(&pass_only, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if root_can_read {
+        return; // running as root: permissions do not deny
+    }
+    let below = below.unwrap();
+    assert!(!below.denied, "{below:?}");
+    let got: Vec<_> = below.entries.iter().map(|e| (e.name.as_str(), e.denied)).collect();
+    assert_eq!(got, vec![("flats", false), ("light.fits", false)]);
+    assert!(above.unwrap().denied, "the pass-only folder's own listing is denied");
+}
+
 #[cfg(unix)]
 #[test]
 fn links_are_not_listed_and_not_followed() {
