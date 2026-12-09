@@ -1866,7 +1866,7 @@
   "calibration_key_camera": "Camera",
   "calibration_key_exposure": "Exposure",
   "calibration_key_temp": "Temp",
-  "calibration_origin_indexed": "Indexed",
+  "calibration_origin_indexed": "Scanned",
   "calibration_origin_stacked": "Stacked",
   "calibration_origin_imported": "Imported",
   "calibration_used_by": "Used by",
@@ -2011,7 +2011,7 @@
   ],
   "location_remap_same_folder": "{path} is already the folder for {name}.",
   "location_remap_overlaps": "{path} overlaps {name}",
-  "location_remap_no_frames": "{name} holds no indexed frames",
+  "location_remap_no_frames": "{name} holds no scanned frames",
   "location_remap_no_match": "No frame in {name} has the same bytes in {path}",
   "location_remap_unavailable": "Remap not saved. Location or volume unavailable.",
   "location_remap_hash_failed": [
@@ -2224,8 +2224,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{frames} changed since it was last indexed",
-        "countPlural=*": "{frames} changed since they were last indexed"
+        "countPlural=one": "{frames} changed since it was last scanned",
+        "countPlural=*": "{frames} changed since they were last scanned"
       }
     }
   ],
@@ -2430,7 +2430,7 @@
   "settings_lookup_off": "Online lookup is off · nothing sent",
   "settings_lookup_query_empty": "Enter a Target name or alias to look up, for example NGC 7000.",
   "settings_lookup_online": "Look up Targets online",
-  "settings_lookup_online_help": "Sends Target names to the provider. Indexing continues when a lookup fails.",
+  "settings_lookup_online_help": "Sends Target names to the provider. Scanning continues when a lookup fails.",
   "settings_lookup_provider": "Provider",
   "settings_lookup_test": "Test",
   "settings_lookup_query": "Name to look up",
@@ -2994,7 +2994,7 @@
   "importdlg_blocked_no_export": "No export on a mounted volume to review.",
   "importdlg_blocked_choose": "Choose an export file to review its mapping.",
   "importdlg_blocked_unsupported": "PlateVault cannot import this file.",
-  "importdlg_blocked_no_match": "No row matches an indexed frame.",
+  "importdlg_blocked_no_match": "No row matches an scanned frame.",
   "importdlg_title": "Import measurements",
   "importdlg_export_file": "Export file",
   "importdlg_summary": [
@@ -3031,8 +3031,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{count} row matched to indexed frames ({byPath} by path, {byName} by unique file name)",
-        "countPlural=*": "{count} rows matched to indexed frames ({byPath} by path, {byName} by unique file name)"
+        "countPlural=one": "{count} row matched to scanned frames ({byPath} by path, {byName} by unique file name)",
+        "countPlural=*": "{count} rows matched to scanned frames ({byPath} by path, {byName} by unique file name)"
       }
     }
   ],
@@ -3091,9 +3091,9 @@
   "importdlg_attach_to": "Attach to",
   "importdlg_row_not_found": "The import row was not found. Reopen Import measurements.",
   "importdlg_row_not_attached_unreadable": "Row not attached. PlateVault cannot read the frame's bytes now, so it cannot identify the content the values describe.",
-  "importdlg_row_not_attached_measured": "Row not attached: the frame's content differs from the digest PlateVault recorded when it measured the frame. Re-index its folder and review frames again before attaching it.",
-  "importdlg_row_not_attached_indexed": "Row not attached: the frame's content differs from the digest PlateVault recorded when it indexed the frame. Re-index its folder and review frames again before attaching it.",
-  "importdlg_note_file": "Frame identity: matched to an indexed copy by path, then by file name",
+  "importdlg_row_not_attached_measured": "Row not attached: the frame's content differs from the digest PlateVault recorded when it measured the frame. Re-scan its folder and review frames again before attaching it.",
+  "importdlg_row_not_attached_indexed": "Row not attached: the frame's content differs from the digest PlateVault recorded when it scanned the frame. Re-scan its folder and review frames again before attaching it.",
+  "importdlg_note_file": "Frame identity: matched to an scanned copy by path, then by file name",
   "importdlg_note_approved": "Rejection decisions stay yours",
   "importdlg_note_fwhm": "Shown next to built-in FWHM",
   "importdlg_note_eccentricity": "Shown next to built-in eccentricity",
@@ -3301,8 +3301,8 @@
     }
   ],
   "op_canceled_summary": "Cancelled after {done} of {total} items.",
-  "op_index_canceled_item": "Cancelled after {files}. Index again to complete.",
-  "op_index_not_started": "Cancellation prevented indexing from starting.",
+  "op_index_canceled_item": "Cancelled after {files}. Scan again to complete.",
+  "op_index_not_started": "Cancellation prevented scanning from starting.",
   "op_interrupted_summary": "Interrupted when PlateVault restarted. Retry continues from the recorded progress.",
   "op_index_offline": "Offline. PlateVault retains last-observed metadata and decisions.",
   "op_index_files_to_read": [
@@ -3333,8 +3333,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "Indexing incomplete: {count} folder unreadable. PlateVault indexed every readable folder.",
-        "countPlural=*": "Indexing incomplete: {count} folders unreadable. PlateVault indexed every readable folder."
+        "countPlural=one": "Scanning incomplete: {count} folder unreadable. PlateVault scanned every readable folder.",
+        "countPlural=*": "Scanning incomplete: {count} folders unreadable. PlateVault scanned every readable folder."
       }
     }
   ],
@@ -3401,8 +3401,8 @@
       }
     }
   ],
-  "op_index_title_one": "Indexing {name}",
-  "op_index_title_many": "Indexing {count} locations",
+  "op_index_title_one": "Scanning {name}",
+  "op_index_title_many": "Scanning {count} locations",
   "op_settled_succeeded": "finished",
   "op_settled_partial": "partial",
   "op_settled_failed": "failed",
@@ -3799,7 +3799,7 @@
   "store_saved_updated": "Updated {name}",
   "store_label_folder_change": "Folder change for {name}",
   "store_saved_now_points_to": "{name} now points to {path}",
-  "store_location_repoint_detail": "No indexed frame referenced the previous folder.",
+  "store_location_repoint_detail": "No scanned frame referenced the previous folder.",
   "store_label_removal_of": "Removal of {name}",
   "store_saved_removed": "Removed {name}",
   "store_location_removed_detail": "Registration only. {path} and its files are unchanged.",
@@ -4954,7 +4954,7 @@
   "domain_suitable_filters": "Suitable filters",
   "domain_calibration_source_missing": "The library has no source file",
   "domain_calibration_source_raw": "{name} (raw)",
-  "domain_calibration_version_drifted": "The file differs from its indexed version",
+  "domain_calibration_version_drifted": "The file differs from its scanned version",
   "domain_calibration_version_drifted_adoption": "The file differs from the version in the library",
   "domain_calibration_version_unverified": "PlateVault cannot verify {path}: it cannot read the file now",
   "domain_join_choose_bias": "Choose its bias first",
@@ -7059,7 +7059,7 @@
       }
     }
   ],
-  "menu_quit_confirm_unknown": "PlateVault couldn't read what is running. If you quit, any import, index or Apply is interrupted, and the next launch offers Retry.",
+  "menu_quit_confirm_unknown": "PlateVault couldn't read what is running. If you quit, any import, scan or Apply is interrupted, and the next launch offers Retry.",
   "menu_quit_work_imports": [
     {
       "declarations": [
@@ -7087,8 +7087,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{n} index",
-        "countPlural=*": "{n} indexes"
+        "countPlural=one": "{n} scan",
+        "countPlural=*": "{n} scans"
       }
     }
   ],
@@ -7102,7 +7102,7 @@
   "status_bar_issues_failed": "Couldn't read issues",
   "status_bar_locations_failed": "Couldn't read locations",
   "shell_not_found_search_action": "Search",
-  "status_bar_scan_finished": "Indexing {name} finished",
+  "status_bar_scan_finished": "Scanning {name} finished",
   "status_bar_scans_failed": "Couldn't read running work",
   "review_value_px": "{value} px",
   "review_value_arcsec": "{value}″",

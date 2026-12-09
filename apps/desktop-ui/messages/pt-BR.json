@@ -2006,7 +2006,7 @@
   "calibration_key_camera": "Câmera",
   "calibration_key_exposure": "Exposição",
   "calibration_key_temp": "Temp.",
-  "calibration_origin_indexed": "Indexado",
+  "calibration_origin_indexed": "Escaneado",
   "calibration_origin_stacked": "Empilhado",
   "calibration_origin_imported": "Importado",
   "calibration_used_by": "Usado por",
@@ -2159,7 +2159,7 @@
   ],
   "location_remap_same_folder": "{path} já é a pasta de {name}.",
   "location_remap_overlaps": "{path} se sobrepõe a {name}",
-  "location_remap_no_frames": "{name} não tem frames indexados",
+  "location_remap_no_frames": "{name} não tem frames escaneados",
   "location_remap_no_match": "Nenhum frame em {name} tem os mesmos bytes em {path}",
   "location_remap_unavailable": "Remapeamento não salvo. Local ou volume indisponível.",
   "location_remap_hash_failed": [
@@ -2388,8 +2388,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{frames} mudou desde a última indexação",
-        "countPlural=*": "{frames} mudaram desde a última indexação"
+        "countPlural=one": "{frames} mudou desde o último escaneamento",
+        "countPlural=*": "{frames} mudaram desde o último escaneamento"
       }
     }
   ],
@@ -2608,7 +2608,7 @@
   "settings_lookup_off": "Busca online desativada · nada enviado",
   "settings_lookup_query_empty": "Digite o nome ou apelido de um Alvo para pesquisar, por exemplo NGC 7000.",
   "settings_lookup_online": "Buscar Alvos online",
-  "settings_lookup_online_help": "Envia nomes de Alvos ao provedor. A indexação continua quando uma busca falha.",
+  "settings_lookup_online_help": "Envia nomes de Alvos ao provedor. O escaneamento continua quando uma busca falha.",
   "settings_lookup_provider": "Provedor",
   "settings_lookup_test": "Testar",
   "settings_lookup_query": "Nome a buscar",
@@ -3202,7 +3202,7 @@
   "importdlg_blocked_no_export": "Nenhuma exportação em um volume montado para revisar.",
   "importdlg_blocked_choose": "Escolha um arquivo de exportação para revisar o mapeamento.",
   "importdlg_blocked_unsupported": "O PlateVault não pode importar este arquivo.",
-  "importdlg_blocked_no_match": "Nenhuma linha corresponde a um frame indexado.",
+  "importdlg_blocked_no_match": "Nenhuma linha corresponde a um frame escaneado.",
   "importdlg_title": "Importar medições",
   "importdlg_export_file": "Arquivo de exportação",
   "importdlg_summary": [
@@ -3242,9 +3242,9 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "{count} linhas correspondem a frames indexados ({byPath} pelo caminho, {byName} pelo nome de arquivo único)",
-        "count=*, countPlural=one": "{count} linha corresponde a frames indexados ({byPath} pelo caminho, {byName} pelo nome de arquivo único)",
-        "count=*, countPlural=*": "{count} linhas correspondem a frames indexados ({byPath} pelo caminho, {byName} pelo nome de arquivo único)"
+        "count=0, countPlural=*": "{count} linhas correspondem a frames escaneados ({byPath} pelo caminho, {byName} pelo nome de arquivo único)",
+        "count=*, countPlural=one": "{count} linha corresponde a frames escaneados ({byPath} pelo caminho, {byName} pelo nome de arquivo único)",
+        "count=*, countPlural=*": "{count} linhas correspondem a frames escaneados ({byPath} pelo caminho, {byName} pelo nome de arquivo único)"
       }
     }
   ],
@@ -3309,9 +3309,9 @@
   "importdlg_attach_to": "Anexar a",
   "importdlg_row_not_found": "A linha da importação não foi encontrada. Abra Importar medições novamente.",
   "importdlg_row_not_attached_unreadable": "Linha não anexada. O PlateVault não consegue ler os bytes do frame agora, então não consegue identificar o conteúdo descrito pelos valores.",
-  "importdlg_row_not_attached_measured": "Linha não anexada: o conteúdo do frame difere do digest que o PlateVault registrou ao medi-lo. Indexe a pasta novamente e revise os frames antes de anexá-la.",
-  "importdlg_row_not_attached_indexed": "Linha não anexada: o conteúdo do frame difere do digest que o PlateVault registrou ao indexá-lo. Indexe a pasta novamente e revise os frames antes de anexá-la.",
-  "importdlg_note_file": "Identidade do frame: corresponde a uma cópia indexada pelo caminho, depois pelo nome do arquivo",
+  "importdlg_row_not_attached_measured": "Linha não anexada: o conteúdo do frame difere do digest que o PlateVault registrou ao medi-lo. Escaneie a pasta novamente e revise os frames antes de anexá-la.",
+  "importdlg_row_not_attached_indexed": "Linha não anexada: o conteúdo do frame difere do digest que o PlateVault registrou ao escaneá-lo. Escaneie a pasta novamente e revise os frames antes de anexá-la.",
+  "importdlg_note_file": "Identidade do frame: corresponde a uma cópia escaneada pelo caminho, depois pelo nome do arquivo",
   "importdlg_note_approved": "As decisões de rejeição continuam suas",
   "importdlg_note_fwhm": "Exibido ao lado do FWHM integrado",
   "importdlg_note_eccentricity": "Exibido ao lado da excentricidade integrada",
@@ -3539,8 +3539,8 @@
     }
   ],
   "op_canceled_summary": "Cancelada após {done} de {total} itens.",
-  "op_index_canceled_item": "Cancelada após {files}. Indexe novamente para concluir.",
-  "op_index_not_started": "O cancelamento impediu o início da indexação.",
+  "op_index_canceled_item": "Cancelada após {files}. Escaneie novamente para concluir.",
+  "op_index_not_started": "O cancelamento impediu o início do escaneamento.",
   "op_interrupted_summary": "Interrompido quando o PlateVault reiniciou. Tentar de novo continua a partir do progresso registrado.",
   "op_index_offline": "Offline. O PlateVault mantém os últimos metadados observados e as decisões.",
   "op_index_files_to_read": [
@@ -3574,9 +3574,9 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "Indexação incompleta: {count} pastas ilegíveis. O PlateVault indexou todas as pastas legíveis.",
-        "count=*, countPlural=one": "Indexação incompleta: {count} pasta ilegível. O PlateVault indexou todas as pastas legíveis.",
-        "count=*, countPlural=*": "Indexação incompleta: {count} pastas ilegíveis. O PlateVault indexou todas as pastas legíveis."
+        "count=0, countPlural=*": "Escaneamento incompleto: {count} pastas ilegíveis. O PlateVault escaneou todas as pastas legíveis.",
+        "count=*, countPlural=one": "Escaneamento incompleto: {count} pasta ilegível. O PlateVault escaneou todas as pastas legíveis.",
+        "count=*, countPlural=*": "Escaneamento incompleto: {count} pastas ilegíveis. O PlateVault escaneou todas as pastas legíveis."
       }
     }
   ],
@@ -3651,8 +3651,8 @@
       }
     }
   ],
-  "op_index_title_one": "Indexação de {name}",
-  "op_index_title_many": "Indexação de {count} locais",
+  "op_index_title_one": "Escaneamento de {name}",
+  "op_index_title_many": "Escaneamento de {count} locais",
   "op_settled_succeeded": "concluída",
   "op_settled_partial": "parcial",
   "op_settled_failed": "falhou",
@@ -4073,7 +4073,7 @@
   "store_saved_updated": "{name} atualizado",
   "store_label_folder_change": "Troca de pasta de {name}",
   "store_saved_now_points_to": "{name} agora aponta para {path}",
-  "store_location_repoint_detail": "Nenhum frame indexado referenciava a pasta anterior.",
+  "store_location_repoint_detail": "Nenhum frame escaneado referenciava a pasta anterior.",
   "store_label_removal_of": "Remoção de {name}",
   "store_saved_removed": "{name} removido",
   "store_location_removed_detail": "Somente o registro. {path} e seus arquivos estão inalterados.",
@@ -5314,7 +5314,7 @@
   "domain_suitable_filters": "Filtros adequados",
   "domain_calibration_source_missing": "A biblioteca não tem arquivo de origem",
   "domain_calibration_source_raw": "{name} (brutos)",
-  "domain_calibration_version_drifted": "O arquivo difere da versão indexada",
+  "domain_calibration_version_drifted": "O arquivo difere da versão escaneada",
   "domain_calibration_version_drifted_adoption": "O arquivo difere da versão na biblioteca",
   "domain_calibration_version_unverified": "O PlateVault não consegue verificar {path}: não consegue ler o arquivo agora",
   "domain_join_choose_bias": "Escolha o bias primeiro",
@@ -7565,7 +7565,7 @@
       }
     }
   ],
-  "menu_quit_confirm_unknown": "O PlateVault não conseguiu ler o que está em execução. Se você sair, qualquer importação, indexação ou Aplicar em execução é interrompido, e a próxima abertura oferece Tentar de novo.",
+  "menu_quit_confirm_unknown": "O PlateVault não conseguiu ler o que está em execução. Se você sair, qualquer importação, escaneamento ou Aplicar em execução é interrompido, e a próxima abertura oferece Tentar de novo.",
   "menu_quit_work_imports": [
     {
       "declarations": [
@@ -7596,9 +7596,9 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "{n} indexações",
-        "count=*, countPlural=one": "{n} indexação",
-        "count=*, countPlural=*": "{n} indexações"
+        "count=0, countPlural=*": "{n} escaneamentos",
+        "count=*, countPlural=one": "{n} escaneamento",
+        "count=*, countPlural=*": "{n} escaneamentos"
       }
     }
   ],
@@ -7612,7 +7612,7 @@
   "status_bar_issues_failed": "Não foi possível ler os problemas",
   "status_bar_locations_failed": "Não foi possível ler os locais",
   "shell_not_found_search_action": "Pesquisar",
-  "status_bar_scan_finished": "Indexação de {name} concluída",
+  "status_bar_scan_finished": "Escaneamento de {name} concluído",
   "status_bar_scans_failed": "Não foi possível ler as tarefas em execução",
   "review_value_px": "{value} px",
   "review_value_arcsec": "{value}″",
