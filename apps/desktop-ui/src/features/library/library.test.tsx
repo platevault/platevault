@@ -6,7 +6,7 @@
  * removable devices), not the library itself.
  */
 import { QueryClientProvider } from "@tanstack/react-query"
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router"
+import { type AnyRouter, createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -26,10 +26,11 @@ import { createQueryClient } from "@/api/query"
 import type { SessionReviewProps } from "@/app/shell-contract"
 import { setLocale } from "@/app/preferences"
 import { formatBytes, formatList } from "@/lib/format"
+import { importRoute } from "@/routes"
 import { LOCALES, m } from "@/lib/i18n"
 import { AddToProjectDialog } from "./add-to-project"
 import { HomePage } from "./home-page"
-import { ImportPage } from "./import-page"
+import { ImportSheet } from "./import-sheet"
 import { locationIngestion } from "./ingestions"
 import { SessionPage } from "./session-page"
 import { SessionsPage } from "./sessions-page"
@@ -104,15 +105,33 @@ function StandInReview({ sessionId, onFinished }: SessionReviewProps) {
 
 const loose = (search: Record<string, unknown>) => search as Record<string, string>
 
+/** An empty page behind the Import sheet: `/import` opens the sheet over the page the user was on. */
+function Behind() {
+  return <h1>behind</h1>
+}
+
 function renderAt(path: string) {
-  const root = createRootRoute()
+  const root = createRootRoute({
+    component: () => (
+      <>
+        <Outlet />
+        <ImportSheet />
+      </>
+    ),
+  })
   const tree = root.addChildren([
     createRoute({ getParentRoute: () => root, path: "/", component: HomePage, validateSearch: loose }),
-    createRoute({ getParentRoute: () => root, path: "/import", component: ImportPage, validateSearch: loose }),
+    createRoute({ getParentRoute: () => root, path: "/behind", component: Behind, validateSearch: loose }),
+    importRoute(root, () => behind()),
     createRoute({ getParentRoute: () => root, path: "/sessions", component: SessionsPage, validateSearch: loose }),
     createRoute({ getParentRoute: () => root, path: "/sessions/$sessionId", component: () => <SessionPage review={StandInReview} />, validateSearch: loose }),
   ])
-  const router = createRouter({ routeTree: tree, history: createMemoryHistory({ initialEntries: [path] }) })
+  // An import test starts on an empty page, so Home's own reads stay out of its host.
+  const entries = path.startsWith("/import") ? ["/behind", path] : [path]
+  const router = createRouter({ routeTree: tree, history: createMemoryHistory({ initialEntries: entries, initialIndex: entries.length - 1 }) })
+  function behind(): AnyRouter["state"]["resolvedLocation"] {
+    return router.state.resolvedLocation
+  }
   render(
     <QueryClientProvider client={createQueryClient()}>
       <RouterProvider router={router} />
@@ -339,9 +358,19 @@ describe("Import", () => {
     await user.click(screen.getByRole("button", { name: new RegExp(`^${m.import_import_frames({ count: 2, frames: "2" })}`) }))
     await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: m.import_move() }))
     expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+    // Retry sits beside the failed re-read (the dialog's refused start offers its own too).
+    expect(screen.getByText(m.action_failure_persistence_failure()).closest("[role=alert], div")?.parentElement).toContainElement(screen.getAllByRole("button", { name: m.verb_retry() })[0]!)
     expect(screen.getByRole("button", { name: m.import_move() })).toHaveAttribute("aria-pressed", "true")
-    expect(screen.getByRole("button", { name: new RegExp(`^${m.import_import_frames({ count: 2, frames: "2" })}`) })).toBeInTheDocument()
+    // The refused start stays the dialog's action, as Retry at the revision read again.
+    expect(document.querySelector("[data-dialog-action]")).toHaveTextContent(m.verb_retry())
+  })
+
+  it("opens a settled import on the step its link asks for", async () => {
+    mockIPC((command) => (command === "import_status" ? importOp({ state: "settled", mode: "copy", summary: { ...importOp().summary, ready: 0, imported: 2 } }) : null))
+    renderAt("/import?import=imp-1&step=review")
+    // Review's mode choice is on screen, read-only; Run's outcome is not.
+    expect(await screen.findByRole("button", { name: m.import_copy() })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: m.import_show_in_sessions() })).toBeNull()
   })
 
   it("after a restart reads where the running import stands, then settles from its durable status", async () => {

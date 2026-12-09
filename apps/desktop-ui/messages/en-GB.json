@@ -6089,7 +6089,6 @@
   "import_column_reason": "Reason",
   "import_column_detail": "Detail",
   "import_step_source": "Source",
-  "import_steps": "Import steps",
   "import_chosen_folder": "Chosen folder",
   "import_kind_device": "Removable device",
   "import_kind_saved": "Saved source",
