@@ -16,9 +16,9 @@
  * the library's reason with its own Retry.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
+import { useNavigate, useSearch } from "@tanstack/react-router"
 import { MapPin, SlidersHorizontal, Telescope } from "lucide-react"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { failureOf, type GoalGap, library, type NoWindowReason, type ObservingWindow_Serialize, type PlanningUnknownReason, type SubjectPlanning_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -38,6 +38,8 @@ import { formatHours, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { type ProjectPlanningState, useProjectPlanning } from "./planning"
 import type { ProjectHeader } from "./queries"
+
+type Search = Record<string, string | undefined>
 
 const NO_WINDOW: Record<NoWindowReason, (m: Messages) => string> = {
   never_dark: (m) => m.targets_no_window_never_dark(),
@@ -65,9 +67,20 @@ export function PlanningLead({ header }: { header: ProjectHeader }) {
 function usePlanningSection(header: ProjectHeader): DetailSection {
   const m = useMessages()
   const navigate = useNavigate()
-  const picked = usePlanningSite()
+  const search = useSearch({ strict: false }) as Search
+  const shared = usePlanningSite()
+  // An explicit ?site= wins over the shared pick and becomes it, so Targets opens at the same site.
+  const picked = search.site ?? shared
+  useEffect(() => {
+    if (search.site) pickPlanningSite(search.site)
+  }, [search.site])
   const state = useProjectPlanning(header.id, picked)
   const siteId = state.state === "ready" ? state.basis.site.id : picked
+  const pick = (site: string | null) => {
+    pickPlanningSite(site)
+    // A link that names a site keeps the URL in step with the pick.
+    if (search.site) void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: { ...search, site: site ?? undefined }, replace: true })
+  }
   const planner: Action = {
     id: "planning-planner",
     label: m.target_open_planner(),
@@ -79,11 +92,11 @@ function usePlanningSection(header: ProjectHeader): DetailSection {
     title: m.project_planning(),
     count: state.state === "ready" ? state.planning.subjects.length : undefined,
     actions: [planner],
-    content: <PlanningBox header={header} state={state} siteId={siteId} />,
+    content: <PlanningBox header={header} state={state} siteId={siteId} onPick={pick} />,
   }
 }
 
-function PlanningBox({ header, state, siteId }: { header: ProjectHeader; state: ProjectPlanningState; siteId: string | null }) {
+function PlanningBox({ header, state, siteId, onPick }: { header: ProjectHeader; state: ProjectPlanningState; siteId: string | null; onPick: (site: string | null) => void }) {
   const m = useMessages()
   const sites = useQuery(libraryQuery("planningListSites"))
   const navigate = useNavigate()
@@ -96,7 +109,7 @@ function PlanningBox({ header, state, siteId }: { header: ProjectHeader; state: 
       value={siteId ?? sites.data.defaultSiteId}
       sites={sites.data.sites}
       defaultSiteId={sites.data.defaultSiteId}
-      onChange={(next) => pickPlanningSite(next === sites.data.defaultSiteId ? null : next)}
+      onChange={(next) => onPick(next === sites.data.defaultSiteId ? null : next)}
       onManage={manage}
     />
   ) : null

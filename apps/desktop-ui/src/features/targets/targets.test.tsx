@@ -503,4 +503,24 @@ describe("Targets planning site", () => {
     },
     TEST_MS,
   )
+
+  it(
+    "opens at the shared site when the URL names none, and the URL wins when it does",
+    async () => {
+      const saved = { ...SITE, timeZone: "Europe/Amsterdam", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        planning_list_sites: () => ({ sites: [saved, { ...saved, id: "site-2", name: "Remote site" }], defaultSiteId: null, settingsRevision: 5 }),
+      })
+      act(() => pickPlanningSite("site-2"))
+      renderAt("/targets")
+      await waitFor(() => expect(lib.sent("planning_target_rows").at(-1)?.args.query).toMatchObject({ siteId: "site-2" }))
+      expect(lib.sent("planning_target_rows").some((c) => (c.args.query as { siteId: string | null }).siteId === null)).toBe(false)
+      cleanup()
+      renderAt("/targets?site=site-1")
+      await waitFor(() => expect(lib.sent("planning_target_rows").at(-1)?.args.query).toMatchObject({ siteId: "site-1" }))
+      act(() => pickPlanningSite(null))
+    },
+    TEST_MS,
+  )
 })

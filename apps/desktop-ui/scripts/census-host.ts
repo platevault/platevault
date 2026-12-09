@@ -166,6 +166,16 @@ const ANSWERS: LibraryAnswers = {
   archive_destinations: () => [],
   prepare_profiles: () => [],
   planning_target_rows: () => targetsPage([row(M31)]),
+  planning_project_windows: () => ({
+    projectId: PROJECT_ID,
+    projectName: PROJECT.name,
+    revision: 4,
+    site: SITE,
+    timeZone: "Europe/Amsterdam",
+    unavailableReason: null,
+    planner: { projectId: PROJECT_ID, projectName: PROJECT.name, targetIds: [TARGET_ID], rigIds: [] },
+    subjects: [],
+  }),
   targets_get: () => targetDetail(row(M31)),
   library_target_coverage: () => ({
     targetId: TARGET_ID,

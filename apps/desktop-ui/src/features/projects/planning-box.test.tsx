@@ -6,14 +6,14 @@
  */
 import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { PlanCriteria, PlanningSites, ProjectInputs_Serialize, ProjectPlanning_Serialize, ProjectSummary, TargetsPage_Serialize } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
-import { pickPlanningSite } from "@/components/domain/planning-site"
+import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
 import { siteTime, siteTimeRange } from "@/components/domain/sky-lines"
 import { formatNight } from "@/lib/format"
 import { LOCALES, m } from "@/lib/i18n"
@@ -256,6 +256,23 @@ describe("Planning box", { timeout: TEST_MS }, () => {
     await waitFor(() => expect(history.location.pathname).toBe("/targets"))
     expect(history.location.search).toContain(`project=${P}`)
     expect(history.location.search).toContain("site=remote")
+  })
+
+  it("honours ?site= on a fresh link, shares it, and keeps the URL in step when picking again", async () => {
+    const user = userEvent.setup()
+    const { sent } = host()
+    const shared = renderHook(() => usePlanningSite())
+    const { history } = renderAt(`/projects/${P}?site=remote`)
+    const planningBox = await box()
+    await within(planningBox).findByRole("row", { name: /NGC 7000/ })
+    expect(sent("planning_target_rows").every((c) => (c.args.query as { siteId: string | null }).siteId === "remote")).toBe(true)
+    expect(sent("planning_project_windows").at(-1)?.args.query).toMatchObject({ siteId: "remote" })
+    expect(shared.result.current).toBe("remote")
+    await user.click(within(planningBox).getByRole("combobox", { name: m.plan_site() }))
+    await user.click(await screen.findByRole("option", { name: "Backyard" }))
+    await waitFor(() => expect(sent("planning_project_windows").at(-1)?.args.query).toMatchObject({ siteId: "backyard" }))
+    expect(history.location.search).toContain("site=backyard")
+    expect(shared.result.current).toBe("backyard")
   })
 
   it("names the missing site and computes nothing without one", async () => {
