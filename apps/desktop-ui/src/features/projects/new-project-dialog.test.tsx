@@ -293,9 +293,20 @@ describe("New Project", () => {
     expect(screen.queryByText(m.settings_lookup_off_title())).toBeNull()
   })
 
-  it("says lookup off when the saved setting is off", async () => {
-    const off: TargetsSearchResults = { results: [], simbad: { state: "not_searched", reason: "online lookup is off; local target search remains available" } }
-    host(undefined, undefined, { search: off, lookup: { settings: { online: false, provider: "sesame" }, revision: 0 } })
+  // Regression: the picker's own settings read said off, then another writer enabled Sesame and it timed out.
+  it.each(LOCALES)("trusts the search reply over a stale settings read that says off (%s)", async (locale) => {
+    act(() => setLocale(locale))
+    const failed: TargetsSearchResults = { results: [], simbad: { state: "not_searched", reason: "provider unavailable: CDS Sesame: timed out" } }
+    host(undefined, undefined, { search: failed, lookup: { settings: { online: false, provider: "sesame" }, revision: 0 } })
+    const { user } = renderDialog()
+    await user.type(await screen.findByRole("combobox", { name: m.project_subjects() }), "PVQ Unknown")
+    expect(await screen.findByText(m.targets_lookup_no_results())).toBeInTheDocument()
+    expect(screen.queryByText(m.settings_lookup_off_title())).toBeNull()
+  })
+
+  it.each(LOCALES)("says lookup off when the search reply says off, whatever an earlier settings read said (%s)", async (locale) => {
+    act(() => setLocale(locale))
+    host(undefined, undefined, { search: { results: [], simbad: { state: "off" } }, lookup: { settings: { online: true, provider: "sesame" }, revision: 1 } })
     const { user } = renderDialog()
     await user.type(await screen.findByRole("combobox", { name: m.project_subjects() }), "PVQ Unknown")
     expect(await screen.findByText(m.settings_lookup_off_title())).toBeInTheDocument()

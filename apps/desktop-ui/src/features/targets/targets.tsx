@@ -203,7 +203,7 @@ export function TargetsPage() {
     presetFailure: writes.failure,
     dismissPreset: writes.dismiss,
     page: data,
-    simbadSkipped: searching && results.data?.simbad.state === "not_searched",
+    simbadSkipped: searching && (results.data?.simbad.state === "not_searched" || results.data?.simbad.state === "off"),
     onAddSite: () => void navigate({ to: "/settings/sites" }),
     onSetCriteria: () => void navigate({ to: "/" }),
   })

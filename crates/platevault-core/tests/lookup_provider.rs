@@ -79,6 +79,24 @@ async fn a_saved_setting_overrides_the_launch_endpoint() {
     assert!(after.contains("online lookup is off"), "{after}");
 }
 
+/// Search says `Off` only when the setting it read has lookup off; with
+/// lookup on and the provider unreachable it says `NotSearched`, never `Off`.
+#[tokio::test]
+async fn search_reports_off_only_for_the_setting_it_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = SimbadConfig::from_settings("http://127.0.0.1:9/tap", 1);
+    let library = Library::open(&temp.path().join("library.sqlite"), Some(&config)).await.unwrap();
+    let off = LookupSettings { online: false, provider: LookupProvider::Simbad };
+    library.save_lookup_settings(0, &off).await.unwrap();
+    assert_eq!(library.targets_search("M31").await.unwrap().simbad, SimbadSearch::Off);
+
+    // Another writer turns lookup on; the provider then fails.
+    let on = LookupSettings { online: true, provider: LookupProvider::Simbad };
+    library.save_lookup_settings(1, &on).await.unwrap();
+    let found = library.targets_search("M31").await.unwrap();
+    assert!(matches!(found.simbad, SimbadSearch::NotSearched { .. }), "{:?}", found.simbad);
+}
+
 // ── Loopback providers ───────────────────────────────────────────────────────
 
 /// Serve canned answers on loopback, counting every request: `answer` maps a

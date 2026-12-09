@@ -2606,6 +2606,7 @@
   "settings_lookup_not_found": "Não foi possível encontrar online um objeto chamado {query}.",
   "settings_lookup_failed": "A busca online não respondeu. Nada mudou.",
   "settings_lookup_ambiguous": "Nenhum objeto único se chama {query}. Tente um nome mais específico.",
+  "settings_lookup_invalid_name": "{query} não tem letras nem dígitos para pesquisar. Digite o nome de um Alvo, por exemplo NGC 7000.",
   "settings_lookup_off": "Busca online desativada · nada enviado",
   "settings_lookup_query_empty": "Digite o nome ou apelido de um Alvo para pesquisar, por exemplo NGC 7000.",
   "settings_lookup_online": "Buscar Alvos online",

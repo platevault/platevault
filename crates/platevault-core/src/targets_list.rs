@@ -297,23 +297,30 @@ impl Library {
                 }
             })
             .collect();
-        let simbad = match self.resolve_target(text).await {
-            Ok(candidate) => {
-                if !results.iter().any(|result| result.target.id == candidate.id) {
-                    results.push(TargetsSearchResult {
-                        favourite: marks.favourites.contains(&candidate.id),
-                        in_my_targets: marks.contains(candidate.id),
-                        source: online_source(&candidate),
-                        matched_alias: None,
-                        target: candidate,
-                    });
+        // One settings read decides both "off" and the provider asked, so
+        // the reply's `Off` is authoritative for this name.
+        let (settings, _) = self.effective_lookup_settings().await?;
+        let simbad = if settings.online {
+            match self.resolve_target_with(&settings, text).await {
+                Ok(candidate) => {
+                    if !results.iter().any(|result| result.target.id == candidate.id) {
+                        results.push(TargetsSearchResult {
+                            favourite: marks.favourites.contains(&candidate.id),
+                            in_my_targets: marks.contains(candidate.id),
+                            source: online_source(&candidate),
+                            matched_alias: None,
+                            target: candidate,
+                        });
+                    }
+                    SimbadSearch::Searched
                 }
-                SimbadSearch::Searched
+                Err(LibraryError::NotFound(_) | LibraryError::InvalidInput(_)) => {
+                    SimbadSearch::Searched
+                }
+                Err(error) => SimbadSearch::NotSearched { reason: error.to_string() },
             }
-            Err(LibraryError::NotFound(_) | LibraryError::InvalidInput(_)) => {
-                SimbadSearch::Searched
-            }
-            Err(error) => SimbadSearch::NotSearched { reason: error.to_string() },
+        } else {
+            SimbadSearch::Off
         };
         Ok(TargetsSearchResults { results, simbad })
     }

@@ -2428,6 +2428,7 @@
   "settings_lookup_not_found": "Couldn't find an object named {query} online.",
   "settings_lookup_failed": "The online lookup didn't answer. Nothing changed.",
   "settings_lookup_ambiguous": "No single object is named {query}. Try a more specific name.",
+  "settings_lookup_invalid_name": "{query} has no letters or digits to look up. Enter a Target name, for example NGC 7000.",
   "settings_lookup_off": "Online lookup is off · nothing sent",
   "settings_lookup_query_empty": "Enter a Target name or alias to look up, for example NGC 7000.",
   "settings_lookup_online": "Look up Targets online",

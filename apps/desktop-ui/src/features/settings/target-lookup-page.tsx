@@ -47,7 +47,7 @@ function LookupValues({ record }: { record: LookupSettingsRecord }) {
 }
 
 /** What the last Test showed: nothing yet, the lookup was off, a resolved Target with the provider that answered it, or why it failed. */
-type Outcome = { kind: "off" } | { kind: "resolved"; candidate: TargetCandidate; provider: string | null } | { kind: "not_found"; query: string } | { kind: "ambiguous"; query: string } | { kind: "failed" }
+type Outcome = { kind: "off" } | { kind: "resolved"; candidate: TargetCandidate; provider: string | null } | { kind: "not_found"; query: string } | { kind: "ambiguous"; query: string } | { kind: "invalid_name"; query: string } | { kind: "failed" }
 
 /** The provider a candidate's provenance names: the service that answered, which another writer may have changed since the page read the settings. */
 function answeredBy(candidate: TargetCandidate): string | null {
@@ -69,6 +69,7 @@ function OutcomeView({ outcome }: { outcome: Outcome }) {
   const m = useMessages()
   if (outcome.kind === "off") return <Notice tone="info" title={m.settings_lookup_off_title()}>{m.settings_lookup_off()}</Notice>
   if (outcome.kind === "not_found") return <Notice tone="warning" title={m.settings_lookup_result()}>{m.settings_lookup_not_found({ query: outcome.query })}</Notice>
+  if (outcome.kind === "invalid_name") return <Notice tone="warning" title={m.settings_lookup_result()}>{m.settings_lookup_invalid_name({ query: outcome.query })}</Notice>
   if (outcome.kind === "ambiguous") return <Notice tone="warning" title={m.settings_lookup_result()}>{m.settings_lookup_ambiguous({ query: outcome.query })}</Notice>
   if (outcome.kind === "failed") return <Notice tone="warning" title={m.settings_lookup_result()}>{m.settings_lookup_failed()}</Notice>
   const { candidate, provider } = outcome
@@ -105,6 +106,12 @@ function LookupTest({ record }: { record: LookupSettingsRecord }) {
           run: async () => {
             if (!online) {
               setOutcome({ kind: "off" })
+              return
+            }
+            // Core refuses a name with no letters or digits as invalid_input before asking a provider; say so here.
+            // shortcut: mirrors simbad_resolver's normalize (NFKC, alphanumerics); switch to a distinct core code if it diverges.
+            if (!/[\p{Alphabetic}\p{N}]/u.test(text.normalize("NFKC"))) {
+              setOutcome({ kind: "invalid_name", query: text })
               return
             }
             const result = await library.libraryResolveTarget(text)

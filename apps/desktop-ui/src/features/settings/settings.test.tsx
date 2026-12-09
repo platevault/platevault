@@ -696,6 +696,22 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
   )
 
   it(
+    "calls a punctuation-only Test name invalid, not ambiguous, and sends nothing",
+    async () => {
+      const host = serve(catalog({ lookup: { settings: { online: true, provider: "sesame" }, revision: 1 } }))
+      host.state.resolveRefusal = "invalid_input"
+      const { user } = renderAt("/settings/targets")
+      const page = await screen.findByRole("main")
+      await user.type(await within(page).findByRole("textbox", { name: m.settings_lookup_query() }), "?!")
+      await user.click(within(page).getByRole("button", { name: m.settings_lookup_test() }))
+      expect(await within(page).findByText(m.settings_lookup_invalid_name({ query: "?!" }))).toBeInTheDocument()
+      expect(within(page).queryByText(m.settings_lookup_ambiguous({ query: "?!" }))).toBeNull()
+      expect(host.sent("library_resolve_target")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "keeps another writer's offline choice when a stale provider edit is saved again",
     async () => {
       const host = serve(catalog({ lookup: { settings: { online: true, provider: "sesame" }, revision: 0 } }))

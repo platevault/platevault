@@ -8931,8 +8931,12 @@ export type SetupLeft = {
 /**  Where a library stands with first-run setup. */
 export type SetupState = "not_started" | "finished" | "deferred";
 
-/**  Whether SIMBAD was searched. */
-export type SimbadSearch = { state: "searched" } | { state: "not_searched"; reason: string };
+/**
+ *  Whether SIMBAD was searched. `Off` means the saved setting this search read
+ *  had online lookup off, so the name never left the machine; `NotSearched`
+ *  means lookup was on but no provider answered.
+ */
+export type SimbadSearch = { state: "searched" } | { state: "not_searched"; reason: string } | { state: "off" };
 
 /**  The site a window set, review or calendar snapshot was computed for. */
 export type SiteBasis = {

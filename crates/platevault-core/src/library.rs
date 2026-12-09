@@ -642,6 +642,16 @@ impl Library {
     /// which includes online lookup being off.
     pub async fn resolve_target(&self, query: &str) -> Result<TargetCandidate, LibraryError> {
         let (settings, _) = self.effective_lookup_settings().await?;
+        self.resolve_target_with(&settings, query).await
+    }
+
+    /// [`Self::resolve_target`] against settings the caller already read, so
+    /// one read decides both whether lookup is off and which provider asks.
+    pub(crate) async fn resolve_target_with(
+        &self,
+        settings: &crate::LookupSettings,
+        query: &str,
+    ) -> Result<TargetCandidate, LibraryError> {
         if !settings.online {
             return Err(LibraryError::ProviderUnavailable(
                 "online lookup is off; local target search remains available".into(),
