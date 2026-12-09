@@ -566,6 +566,10 @@ jobs:
         if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
         run: cargo check -p desktop_shell --release --locked
 
+      - name: Release context-menu guard probe (header + row)
+        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
+        run: node --test apps/desktop/src-tauri/tests/context_menu_guard.test.mjs
+
       # Scope `cargo test` to the changed workspace members plus their
       # reverse-dependency closure (see scripts/ci-affected-crates.sh). Any
       # force_full trigger (Cargo.lock, workflows, …) or a rust-relevant file

@@ -236,9 +236,10 @@ pub fn build_app() -> tauri::App {
     // Shift+Tab focus movement. The plugin's handler covers F5/Ctrl+R/
     // Ctrl+Shift+I; F12, Cmd+R and Cmd+Option+I are added explicitly. Debug
     // builds keep all of them for development. CONTEXT_MENU cancels the native
-    // WebKit menu (Reload / Inspect) only: the plugin listens on window and
-    // calls preventDefault, so app-owned menus (data-table.tsx row menu) still
-    // open from their own handlers.
+    // WebKit menu (Reload / Inspect) only. The plugin listens in the bubble
+    // phase, so a header that stops propagation (data-table.tsx) would still
+    // show it; `context_menu_guard.js` adds a capture-phase preventDefault
+    // (no stopPropagation), so app-owned menus still open from their handlers.
     #[cfg(not(debug_assertions))]
     {
         use tauri_plugin_prevent_default::{Flags, KeyboardShortcut};
@@ -254,6 +255,11 @@ pub fn build_app() -> tauri::App {
                         tauri_plugin_prevent_default::ModifierKey::AltKey,
                     ],
                 ))
+                .build(),
+        );
+        tb = tb.plugin(
+            tauri::plugin::Builder::<tauri::Wry, ()>::new("pv-context-menu-guard")
+                .js_init_script(include_str!("context_menu_guard.js").to_string())
                 .build(),
         );
     }
