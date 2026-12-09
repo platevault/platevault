@@ -13,6 +13,7 @@ import type { ObservingWindow_Serialize, ReminderSubscription } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
+import { formatNight } from "@/lib/format"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createShellRouter } from "@/routes"
 import { BASIS, CRITERIA, candidate, host as answers, NIGHT, refuse, row, SITE, targetDetail } from "./__fixtures__/targets-host"
@@ -485,7 +486,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
   const contribution = (over: Record<string, unknown>) => ({
     sessionId: "s-ha",
     locationId: "loc-1",
-    dateBasis: "2026-09-12",
+    dateBasis: "date-loc-noon",
     channel: "Ha",
     capturedSeconds: 3600,
     usableSeconds: 1800,
@@ -508,8 +509,8 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
     lastVerifiedAt: null,
     contributions: [
       contribution({}),
-      contribution({ sessionId: "s-ha-2", dateBasis: "2026-09-18", capturedSeconds: 1800, usableSeconds: 600, unreviewedSeconds: 0 }),
-      contribution({ sessionId: "s-oiii", dateBasis: "2026-09-12", channel: "OIII", capturedSeconds: 2700, usableSeconds: 0, unreviewedSeconds: 2700, availability: "offline" }),
+      contribution({ sessionId: "s-ha-2", capturedSeconds: 1800, usableSeconds: 600, unreviewedSeconds: 0 }),
+      contribution({ sessionId: "s-oiii", channel: "OIII", capturedSeconds: 2700, usableSeconds: 0, unreviewedSeconds: 2700, availability: "offline" }),
     ],
   })
 
@@ -550,37 +551,224 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
     TEST_MS,
   )
 
+  /** `library_session` for a session whose capture key names `night`, `filter` and `exposure` (the coverage's `dateBasis` is only the basis tag). */
+  const KEYS: Record<string, string> = {
+    "s-ha": "capture-v1|type=light|night=2026-09-12@date-loc-noon|filter=Ha|exposure_s=300",
+    "s-ha-2": "capture-v1|type=light|night=2026-09-18@date-loc-noon|filter=Ha|exposure_s=300",
+    "s-ha-3": "capture-v1|type=light|night=2026-09-18@date-loc-noon|filter=Ha|exposure_s=120",
+    "s-oiii": "capture-v1|type=light|night=2026-09-12@date-loc-noon|filter=OIII|exposure_s=300",
+    "s-mix": "capture-v1|type=light|night=2026-09-20@date-loc-noon|filter=SII|exposure_s=300",
+  }
+  const librarySession = (args: Record<string, unknown>) => {
+    const id = String(args.sessionId ?? args.id)
+    const session = { id, key: KEYS[id], groupingRevision: 2, decisionRevision: 9, assetIds: [], provisional: [], dateBasis: "date-loc-noon", framing: null }
+    const summary = { session, locationIds: ["loc-1"], assetCount: 1, captureCount: 1, availability: "available", lastObservedAt: null, provisional: false, successors: [] }
+    return { detail: { summary, assets: [], members: [], associations: [], lineage: [] }, targetAssessments: [] }
+  }
+  const preview = (args: Record<string, unknown>) => ({
+    projectId: "p1",
+    projectRevision: 4,
+    session: { sessionId: args.sessionId, groupingRevision: 2, decisionRevision: 9 },
+    targetId: "t-m31",
+    addsSubject: false,
+    addedRig: { rigId: "r1", name: "RedCat" },
+    note: "RedCat",
+  })
+  const withContributions =
+    (...contributions: Record<string, unknown>[]) =>
+    () => ({ ...coverage(), contributions: contributions.map(contribution) })
+  const pending = () => new Promise(() => undefined)
+  const night = (date: string, rest: string) => `${formatNight(date)} · ${rest}`
+
+  async function openAdd(user: ReturnType<typeof userEvent.setup>) {
+    const trigger = await screen.findByRole("button", { name: `${m.session_add_to_project()}…` })
+    await waitFor(() => expect(trigger).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(trigger)
+    return screen.findByRole("dialog")
+  }
+
   it(
-    "adds a picked session of this Target to an open Project at the revisions the preview read",
+    "names each session by its night, channel and exposure, and adds the picked one at the revisions the preview read",
     async () => {
       const user = userEvent.setup()
       const lib = host({
         targets_get: detail,
-        library_target_coverage: coverage,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }, { sessionId: "s-ha-3" }),
+        library_session: librarySession,
         project_list: () => [OPEN],
-        project_preview_session_addition: (args) => ({
-          projectId: "p1",
-          projectRevision: 4,
-          session: { sessionId: args.sessionId, groupingRevision: 2, decisionRevision: 9 },
-          targetId: "t-m31",
-          addsSubject: false,
-          addedRig: { rigId: "r1", name: "RedCat" },
-          note: "RedCat",
-        }),
+        project_preview_session_addition: preview,
         project_add_session: () => ({ project: {}, addition: {} }),
       })
       renderTarget()
-      const trigger = await screen.findByRole("button", { name: `${m.session_add_to_project()}…` })
-      await waitFor(() => expect(trigger).not.toHaveAttribute("aria-disabled", "true"))
-      await user.click(trigger)
-      const dialog = await screen.findByRole("dialog")
-      expect(await within(dialog).findByText(m.session_adds_rig({ name: "RedCat" }))).toBeInTheDocument()
+      const dialog = await openAdd(user)
+      const field = within(dialog).getByRole("combobox", { name: m.nav_sessions() })
+      await waitFor(() => expect(field).toHaveTextContent(night("2026-09-12", "Ha · 300 s")))
+      await user.click(field)
+      const names = (await screen.findAllByRole("option")).map((o) => o.textContent)
+      expect(names).toEqual([night("2026-09-12", "Ha · 300 s"), night("2026-09-18", "Ha · 300 s"), night("2026-09-18", "Ha · 120 s")])
+      expect(names.join(" ")).not.toContain("NaN")
+      await user.click(screen.getByRole("option", { name: night("2026-09-18", "Ha · 120 s") }))
+      await waitFor(() => expect(lib.sent("project_preview_session_addition").map((c) => c.args.sessionId)).toContain("s-ha-3"))
       const add = within(dialog).getByRole("button", { name: m.session_add_session() })
       await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
       await user.click(add)
       await waitFor(() => expect(lib.sent("project_add_session")).toHaveLength(1))
-      expect(lib.sent("project_preview_session_addition")[0]?.args).toEqual({ sessionId: "s-ha", projectId: "p1" })
-      expect(lib.sent("project_add_session")[0]?.args).toEqual({ session: { sessionId: "s-ha", groupingRevision: 2, decisionRevision: 9 }, projectId: "p1", expectedRevision: 4 })
+      expect(lib.sent("project_add_session")[0]?.args).toEqual({ session: { sessionId: "s-ha-3", groupingRevision: 2, decisionRevision: 9 }, projectId: "p1", expectedRevision: 4 })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "never offers an offline-only session as an input, while its time still counts",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions({ sessionId: "s-oiii", channel: "OIII", availability: "offline" }),
+        library_session: librarySession,
+        project_list: () => [OPEN],
+        project_preview_session_addition: preview,
+      })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_library() })
+      expect(await within(box).findByText(`${m.coverage_captured()} 1h · ${m.status_usable()} 30m · ${m.status_unreviewed()} 20m · ${m.status_offline()}`)).toBeInTheDocument()
+      const dialog = await openAdd(user)
+      const add = within(dialog).getByRole("button", { name: m.session_add_session() })
+      await waitFor(() => expect(add).toHaveAccessibleDescription(expect.stringContaining(m.target_no_available_session())))
+      await user.click(within(dialog).getByRole("combobox", { name: m.nav_sessions() }))
+      expect(await screen.findByRole("option", { name: night("2026-09-12", `OIII · 300 s · ${m.status_offline()}`) })).toHaveAttribute("aria-disabled", "true")
+      expect(lib.sent("project_preview_session_addition")).toHaveLength(0)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers a session with an available copy beside an offline one, and picks it over an offline-only session",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions(
+          { sessionId: "s-oiii", channel: "OIII", availability: "offline" },
+          { sessionId: "s-mix", channel: "SII", locationId: "loc-1", availability: "offline" },
+          { sessionId: "s-mix", channel: "SII", locationId: "loc-2", availability: "available" },
+        ),
+        library_session: librarySession,
+        project_list: () => [OPEN],
+        project_preview_session_addition: preview,
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      const field = within(dialog).getByRole("combobox", { name: m.nav_sessions() })
+      await waitFor(() => expect(field).toHaveTextContent(night("2026-09-20", "SII · 300 s")))
+      await waitFor(() => expect(lib.sent("project_preview_session_addition").map((c) => c.args.sessionId)).toEqual(["s-mix"]))
+      await user.click(field)
+      expect(await screen.findByRole("option", { name: night("2026-09-20", "SII · 300 s") })).not.toHaveAttribute("aria-disabled", "true")
+      expect(screen.getByRole("option", { name: night("2026-09-12", `OIII · 300 s · ${m.status_offline()}`) })).toHaveAttribute("aria-disabled", "true")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows an unreadable Projects list with Retry, not as reading",
+    async () => {
+      const user = userEvent.setup()
+      let fail = true
+      const lib = host({ targets_get: detail, project_list: () => (fail ? refuse("persistence_failure") : [OPEN]) })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_projects() })
+      const alert = await within(box).findByRole("alert")
+      const trigger = screen.getByRole("button", { name: `${m.session_add_to_project()}…` })
+      expect(trigger).not.toHaveAccessibleDescription(expect.stringContaining(m.home_reading()))
+      fail = false
+      const before = lib.sent("project_list").length
+      await user.click(within(alert).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(lib.sent("project_list").length).toBeGreaterThan(before))
+      await waitFor(() => expect(trigger).not.toHaveAttribute("aria-disabled", "true"))
+      expect(within(box).queryByRole("alert")).not.toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows unreadable coverage with Retry in the Library box and the dialog, never as Not imaged yet",
+    async () => {
+      const user = userEvent.setup()
+      let fail = true
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: () => (fail ? refuse("persistence_failure") : coverage()),
+        library_session: librarySession,
+        project_list: () => [OPEN],
+        project_preview_session_addition: preview,
+      })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_library() })
+      expect(await within(box).findByRole("alert")).toBeInTheDocument()
+      const dialog = await openAdd(user)
+      const alert = await within(dialog).findByRole("alert")
+      const add = within(dialog).getByRole("button", { name: m.session_add_session() })
+      expect(add).not.toHaveAccessibleDescription(expect.stringContaining(m.target_no_sessions()))
+      expect(add).not.toHaveAccessibleDescription(expect.stringContaining(m.home_reading()))
+      fail = false
+      const before = lib.sent("library_target_coverage").length
+      await user.click(within(alert).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(lib.sent("library_target_coverage").length).toBeGreaterThan(before))
+      await waitFor(() => expect(lib.sent("project_preview_session_addition")).toHaveLength(1))
+      expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "reads as reading, not Not imaged yet, while coverage is still being read",
+    async () => {
+      const user = userEvent.setup()
+      host({ targets_get: detail, library_target_coverage: pending, project_list: () => [OPEN] })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_library() })
+      expect(within(box).getByText(m.common_loading())).toBeInTheDocument()
+      expect(within(box).queryByRole("alert")).not.toBeInTheDocument()
+      const dialog = await openAdd(user)
+      const add = within(dialog).getByRole("button", { name: m.session_add_session() })
+      await waitFor(() => expect(add).toHaveAccessibleDescription(expect.stringContaining(m.home_reading())))
+      expect(add).not.toHaveAccessibleDescription(expect.stringContaining(m.target_no_sessions()))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows an unreadable session with Retry in the dialog",
+    async () => {
+      const user = userEvent.setup()
+      let fail = true
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}),
+        library_session: (args) => (fail ? refuse("persistence_failure") : librarySession(args)),
+        project_list: () => [OPEN],
+        project_preview_session_addition: preview,
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      const alert = await within(dialog).findByRole("alert")
+      fail = false
+      await user.click(within(alert).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(within(dialog).getByRole("combobox", { name: m.nav_sessions() })).toHaveTextContent(night("2026-09-12", "Ha · 300 s")))
+      await waitFor(() => expect(lib.sent("project_preview_session_addition")).toHaveLength(1))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "reads Not imaged yet only when the coverage read succeeds with no sessions",
+    async () => {
+      const user = userEvent.setup()
+      host({ targets_get: detail, library_target_coverage: withContributions(), project_list: () => [OPEN] })
+      renderTarget()
+      const dialog = await openAdd(user)
+      const add = within(dialog).getByRole("button", { name: m.session_add_session() })
+      await waitFor(() => expect(add).toHaveAccessibleDescription(expect.stringContaining(m.target_no_sessions())))
     },
     TEST_MS,
   )

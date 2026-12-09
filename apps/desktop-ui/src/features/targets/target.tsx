@@ -63,7 +63,7 @@ import { type DetailSection, DetailPage } from "@/components/templates/detail-pa
 import { formatCount, formatDec, formatDegrees, formatHours, formatList, formatNight, formatRa, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog, openProjects, openProjectsQuery } from "./add-to-project"
-import { channelCoverageText, coverageByChannel, coverageSessions } from "./coverage"
+import { channelCoverageText, coverageByChannel } from "./coverage"
 import { goalGradesFor } from "./good-tonight"
 import { favouriteAction, notYet, readFailure, Unknown, windowText } from "./parts"
 import { ExportCalendarDialog, NotificationsPanel, RemindersDialog } from "./planned-tools"
@@ -136,7 +136,6 @@ function TargetBody({
   const projects = useQuery(openProjectsQuery())
   const open = openProjects(projects.data)
   const channels = coverageByChannel(coverage.data)
-  const sessions = coverageSessions(coverage.data, (c) => (c.dateBasis ? `${formatNight(c.dateBasis)} · ${c.channel ?? m.palette_session_no_filter()}` : (c.channel ?? c.sessionId)))
 
   const keys = windows.data?.nights.flatMap((n) => n.windows.map((w) => w.key)) ?? []
   const exportAction: Action = {
@@ -164,7 +163,7 @@ function TargetBody({
     icon: FolderInput,
     opensDialog: true,
     run: () => setDialog("project"),
-    unavailable: open.length === 0 ? { action: m.actions_blocked({ action: m.session_add_to_project() }), reason: projects.data ? m.target_no_open_project() : m.home_reading(), blockers: [] } : undefined,
+    unavailable: open.length === 0 ? { action: m.actions_blocked({ action: m.session_add_to_project() }), reason: projects.error ? readFailure(m, projects.error) : projects.isSuccess ? m.target_no_open_project() : m.home_reading(), blockers: [] } : undefined,
   }
   const fav = favouriteAction(m, client, target.id, row.favourite)
   // Grades come from Home's Tonight, which is at the default site: shown only when the page plans there too.
@@ -182,19 +181,31 @@ function TargetBody({
       id: "library",
       title: m.nav_library(),
       content: (
-        <KeyValueList
-          items={[
-            { label: m.nav_sessions(), value: row.sessions > 0 ? formatCount(row.sessions) : m.target_no_sessions() },
-            { label: m.coverage_captured(), value: capturedText(m, row.captured) ?? m.target_library_empty() },
-            ...channels.map((c) => ({ label: c.channel ?? m.palette_session_no_filter(), value: channelCoverageText(m, c) })),
-          ]}
-        />
+        <>
+          <KeyValueList
+            items={[
+              { label: m.nav_sessions(), value: row.sessions > 0 ? formatCount(row.sessions) : m.target_no_sessions() },
+              { label: m.coverage_captured(), value: capturedText(m, row.captured) ?? m.target_library_empty() },
+              ...channels.map((c) => ({ label: c.channel ?? m.palette_session_no_filter(), value: channelCoverageText(m, c) })),
+            ]}
+          />
+          {coverage.error ? (
+            <ActionError message={readFailure(m, coverage.error)} onRetry={() => void coverage.refetch()} />
+          ) : coverage.isPending ? (
+            <TableSkeleton rows={1} columns={2} label={m.common_loading()} />
+          ) : null}
+        </>
       ),
     },
     {
       id: "projects",
       title: m.nav_projects(),
-      content: <KeyValueList items={[{ label: m.nav_projects(), value: row.projects.length > 0 ? formatList(row.projects.map((p) => p.name)) : m.sessions_no_project() }]} />,
+      content: (
+        <>
+          <KeyValueList items={[{ label: m.nav_projects(), value: row.projects.length > 0 ? formatList(row.projects.map((p) => p.name)) : m.sessions_no_project() }]} />
+          {projects.error ? <ActionError message={readFailure(m, projects.error)} onRetry={() => void projects.refetch()} /> : null}
+        </>
+      ),
     },
   ]
   return (
@@ -210,7 +221,7 @@ function TargetBody({
         aside={aside}
       />
       {runner.dialog}
-      {open.length > 0 ? <AddToProjectDialog projects={open} sessions={sessions} open={dialog === "project"} onOpenChange={(next) => setDialog(next ? "project" : null)} /> : null}
+      {open.length > 0 ? <AddToProjectDialog projects={open} coverage={coverage} open={dialog === "project"} onOpenChange={(next) => setDialog(next ? "project" : null)} /> : null}
       {basis ? <RemindersDialog targetId={target.id} criteria={basis.criteria} open={dialog === "reminders"} onOpenChange={(open) => setDialog(open ? "reminders" : null)} onManageSites={() => void navigate({ to: "/settings/sites" })} /> : null}
       {windowQuery && keys.length > 0 ? <ExportCalendarDialog selection={{ query: windowQuery, windowKeys: keys }} open={dialog === "export"} onOpenChange={(open) => setDialog(open ? "export" : null)} /> : null}
     </>

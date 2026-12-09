@@ -6,7 +6,7 @@
  * by channel. A channel any of whose contributions is not available reads
  * Offline beside its totals, which count its last-observed values.
  */
-import type { CoverageContribution, TargetCoverage } from "@/api/ipc"
+import type { TargetCoverage } from "@/api/ipc"
 import { formatHours } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 
@@ -46,9 +46,17 @@ export function channelCoverageText(m: Messages, c: ChannelTotals): string {
   return parts.join(" · ")
 }
 
-/** Each session the coverage names once, labelled by its night and channel, for Add to Project's session pick. */
-export function coverageSessions(coverage: TargetCoverage | null | undefined, label: (c: CoverageContribution) => string): { value: string; label: string }[] {
-  const seen = new Map<string, { value: string; label: string }>()
-  for (const c of coverage?.contributions ?? []) if (!seen.has(c.sessionId)) seen.set(c.sessionId, { value: c.sessionId, label: label(c) })
+/**
+ * Each session the coverage names once, in the library's order. A session is
+ * `available` when some copy of it is: an offline-only session still counts
+ * toward captured time but is never offered as an input (J20 S1, LIB-FR-08).
+ */
+export function coverageSessions(coverage: TargetCoverage | null | undefined): { sessionId: string; available: boolean }[] {
+  const seen = new Map<string, { sessionId: string; available: boolean }>()
+  for (const c of coverage?.contributions ?? []) {
+    const entry = seen.get(c.sessionId) ?? { sessionId: c.sessionId, available: false }
+    entry.available ||= c.availability === "available"
+    seen.set(c.sessionId, entry)
+  }
   return [...seen.values()]
 }

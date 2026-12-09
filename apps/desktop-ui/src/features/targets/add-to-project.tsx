@@ -10,14 +10,17 @@
  * Features never import each other (I6), so this is the Targets area's own
  * dialog over the same commands Library's session Add to Project uses.
  */
-import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { type ActionResult, library, type ProjectSummary } from "@/api/ipc"
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { type ActionResult, library, type ProjectSummary, type TargetCoverage } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { KeyValueList } from "@/components/app/data"
 import { SelectField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
-import { toast } from "@/components/app/feedback"
+import { ActionError, toast } from "@/components/app/feedback"
+import { sessionLabel } from "@/components/domain/session-label"
+import type { Messages } from "@/lib/i18n"
+import { coverageSessions } from "./coverage"
 import { readFailure } from "./parts"
 
 /** Every Project by name, Closed ones left out by the library: what Add to Project offers once Open. */
@@ -36,12 +39,13 @@ async function projectWrite<T>(client: ReturnType<typeof useQueryClient>, write:
 
 export function AddToProjectDialog({
   projects,
-  sessions,
+  coverage,
   open,
   onOpenChange,
 }: {
   projects: readonly ProjectSummary[]
-  sessions: readonly { value: string; label: string }[]
+  /** The Target's `library_target_coverage` read: its sessions are the choices. */
+  coverage: CoverageRead
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
@@ -49,15 +53,29 @@ export function AddToProjectDialog({
   const client = useQueryClient()
   const { values, set } = useDialogForm(open, () => ({ projectId: "", sessionId: "" }))
   const projectId = values.projectId || projects[0]?.id || ""
-  const sessionId = values.sessionId || sessions[0]?.value || ""
+  const choices = useSessionChoices(m, coverage, open)
+  const sessions = choices.state === "ready" ? choices.options : []
+  const offered = sessions.filter((s) => !s.disabled)
+  const picked = offered.find((s) => s.value === values.sessionId)
+  const sessionId = picked?.value ?? offered[0]?.value ?? ""
   const preview = useQuery({ ...libraryQuery("projectPreviewSessionAddition", sessionId, projectId), enabled: open && projectId !== "" && sessionId !== "" })
   const addition = preview.data
   const project = projects.find((p) => p.id === projectId)
   const session = sessions.find((s) => s.value === sessionId)
   const label = m.session_add_session()
-  const unavailable = !addition
-    ? { action: m.actions_blocked({ action: label }), reason: preview.error ? readFailure(m, preview.error) : sessions.length === 0 ? m.target_no_sessions() : m.home_reading(), blockers: [] }
-    : undefined
+  const reason =
+    choices.state === "failed"
+      ? readFailure(m, choices.error)
+      : choices.state === "reading"
+        ? m.home_reading()
+        : sessions.length === 0
+          ? m.target_no_sessions()
+          : offered.length === 0
+            ? m.target_no_available_session()
+            : preview.error
+              ? readFailure(m, preview.error)
+              : m.home_reading()
+  const unavailable = !addition || !session ? { action: m.actions_blocked({ action: label }), reason, blockers: [] } : undefined
   return (
     <FormDialog
       open={open}
@@ -77,7 +95,8 @@ export function AddToProjectDialog({
       }}
     >
       <SelectField label={m.nav_projects()} value={projectId} options={projects.map((p) => ({ value: p.id, label: p.name }))} onChange={(next) => set({ projectId: next })} />
-      <SelectField label={m.nav_sessions()} value={sessionId} options={[...sessions]} onChange={(next) => set({ sessionId: next })} />
+      <SelectField label={m.nav_sessions()} value={sessionId} options={sessions} onChange={(next) => set({ sessionId: next })} />
+      {choices.state === "failed" ? <ActionError message={reason} onRetry={choices.retry} /> : null}
       {addition ? (
         <KeyValueList
           items={[
@@ -88,4 +107,43 @@ export function AddToProjectDialog({
       ) : null}
     </FormDialog>
   )
+}
+
+/** The coverage read the dialog takes its sessions from. */
+export interface CoverageRead {
+  data?: TargetCoverage | null
+  error: unknown
+  isSuccess: boolean
+  refetch: () => Promise<unknown>
+}
+
+type SessionChoices =
+  | { state: "reading" }
+  | { state: "failed"; error: unknown; retry: () => void }
+  | { state: "ready"; options: { value: string; label: string; disabled: boolean }[] }
+
+/**
+ * The coverage's sessions, each named as Library names it (night, channel,
+ * exposure and framing from its capture key, `library_session`), and an
+ * offline-only one shown disabled with "Offline". Reading until every read
+ * settles; a failed read is `failed` with its retry, never an empty list.
+ */
+function useSessionChoices(m: Messages, coverage: CoverageRead, open: boolean): SessionChoices {
+  const listed = coverageSessions(coverage.data)
+  const reads = useQueries({ queries: listed.map((s) => ({ ...libraryQuery("librarySession", s.sessionId), enabled: open })) })
+  if (coverage.error) return { state: "failed", error: coverage.error, retry: () => void coverage.refetch() }
+  if (!coverage.isSuccess) return { state: "reading" }
+  const failed = reads.filter((r) => r.error)
+  if (failed.length > 0) return { state: "failed", error: failed[0]!.error, retry: () => failed.forEach((r) => void r.refetch()) }
+  if (reads.some((r) => !r.data)) return { state: "reading" }
+  const seen = new Map<string, number>()
+  const options = listed.map((s, i) => {
+    const name = sessionLabel(m, reads[i]!.data!.detail.summary.session)
+    // Two sessions the key names alike (night, channel, exposure, framing) stay apart by their order.
+    const n = (seen.get(name) ?? 0) + 1
+    seen.set(name, n)
+    const unique = n > 1 ? `${name} (${n})` : name
+    return { value: s.sessionId, label: s.available ? unique : `${unique} · ${m.status_offline()}`, disabled: !s.available }
+  })
+  return { state: "ready", options }
 }
