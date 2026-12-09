@@ -5,12 +5,18 @@
  *
  * An open Project reads what the next Apply places (`project_apply_preview`):
  * first the held sessions that stop Apply, a kind not settled or a pinned
- * file that changed or went missing, then the calibration files the View
- * gets, per kind and source. A Closing, Closed or Archived Project reads the
+ * file that changed or went missing, then the calibration diagram (each
+ * group's night folders and what every held session's light set gets, from
+ * the pins intake stored, `pix_session_intake`), then the calibration files
+ * the View gets, per kind and source. A Closing, Closed or Archived Project reads the
  * calibration each session used, frozen at Close (`project_closed_snapshot`).
  */
-import { useQuery } from "@tanstack/react-query"
-import { failureOf, type InputRef, type SettledPin_Serialize, type ViewPlanEntry } from "@/api/ipc"
+import { useQueries, useQuery } from "@tanstack/react-query"
+import { failureOf, type InputRef, type SessionAdmission_Serialize, type SettledPin_Serialize, type ViewPlanEntry } from "@/api/ipc"
+import { libraryQuery } from "@/api/query"
+import { CalibrationDiagram } from "@/components/domain/calibration-diagram"
+import { diagramGroups } from "@/components/domain/calibration-from-library"
+import { keyParts } from "@/components/domain/session-label"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { BoxTable } from "@/components/app/box"
@@ -20,10 +26,10 @@ import { ActionError, TableSkeleton } from "@/components/app/feedback"
 import { failureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { formatCount } from "@/lib/format"
-import type { Messages } from "@/lib/i18n"
+import { type Messages, verbatim } from "@/lib/i18n"
 import { applyBlocker } from "./apply-words"
 import type { ProjectTabProps } from "./project-page"
-import { applyPreviewQuery, closedSnapshotQuery, isLocked } from "./queries"
+import { applyPreviewQuery, closedSnapshotQuery, inputsQuery, isLocked } from "./queries"
 import { kindText } from "./words"
 
 interface SourceRow {
@@ -72,7 +78,18 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
   const m = useMessages()
   const follow = useFollowLink()
   const preview = useQuery(applyPreviewQuery(header.id))
+  const inputs = useQuery(inputsQuery(header.id))
+  const held = inputs.data?.desired.sessions.map((s) => s.sessionId) ?? []
+  const intake = useQueries({ queries: held.map((id) => libraryQuery("pixSessionIntake", id)) })
+  const admissions = new Map<string, SessionAdmission_Serialize>()
+  held.forEach((id, i) => {
+    const data = intake[i]?.data
+    if (data) admissions.set(id, data)
+  })
+  const rawSets = [...admissions.values()].flatMap((a) => [a.calibration.dark, a.calibration.flat, a.calibration.bias]).flatMap((p) => (p.state !== "unresolved" && p.state !== "declined" && p.target.input.form === "raw_set" ? [p.target.input.sessionId] : []))
   const ids = [
+    ...held,
+    ...rawSets,
     ...(preview.data?.blockers ?? []).flatMap((b) => ("sessionId" in b && typeof b.sessionId === "string" ? [b.sessionId] : [])),
     ...(preview.data?.entries ?? []).flatMap((e) => (e.source.source === "calibration_frame" ? [e.source.sessionId] : [])),
   ]
@@ -94,6 +111,16 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
     { id: "files", header: m.view_entries(), cell: (r) => formatCount(r.files), sortValue: (r) => r.files, align: "right" },
   ]
   const sections: DetailSection[] = []
+  const diagramFailure = inputs.error ? failureOf(inputs.error) : null
+  const diagram = inputs.data
+    ? diagramGroups(inputs.data, preview.data, admissions, {
+        session: (id) => verbatim(sessionName(id)),
+        night: (id) => {
+          const summary = sessions.get(id)
+          return summary ? keyParts(summary.session.key).night : null
+        },
+      })
+    : []
   if (problems.length > 0)
     sections.push({
       id: "calibration-problems",
@@ -112,6 +139,17 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
         />
       ),
     })
+  sections.push({
+    id: "calibration-diagram",
+    title: m.calibrate_diagram_title(),
+    content: (
+      <CalibrationDiagram
+        groups={diagram}
+        loading={inputs.isPending}
+        error={inputs.error ? { message: diagramFailure ? failureMessage(m, diagramFailure) : m.action_failure_unreachable(), onRetry: () => void inputs.refetch() } : undefined}
+      />
+    ),
+  })
   sections.push({
     id: "calibration",
     title: m.calibrate_check_title(),

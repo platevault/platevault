@@ -1,0 +1,143 @@
+/**
+ * The calibration diagram's groups from the library's records (068
+ * CAL-FR-02/03/05, plan "Calibration diagram"): a Project's groups
+ * (`project_inputs`), the night folders its next View places
+ * (`project_apply_preview`), and each held session's pins as intake stored
+ * them (`pix_session_intake`). It matches nothing: every state, source and
+ * check is the library's, and a session whose pins are not read yet reads
+ * as waiting, never as pinned.
+ */
+import type { ApplyPreview_Serialize, CriterionId, InputKind, PinHealth as StoredHealth, PinState_Serialize, ProjectInputs_Serialize, SessionAdmission_Serialize, ViewPlanEntry } from "@/api/ipc"
+import { type MessageRef, msg, verbatim } from "@/lib/i18n"
+import { calibrationSourceLink } from "./calibration-choices"
+import type { DiagramCalibration, DiagramGroup, DiagramNight } from "./calibration-diagram"
+import type { CalibrationSource, MatchCriterion, MatchCriterionName, MatchEvidence, PinHealth, PinKind } from "./calibration-model"
+
+/** The kinds in the order a light set reads them. */
+const ORDER: readonly PinKind[] = ["flat", "dark", "bias"]
+
+const CRITERION: Record<CriterionId, MatchCriterionName> = {
+  image_type: "image-type",
+  camera: "camera",
+  dimensions: "dimensions",
+  binning: "binning",
+  gain: "gain",
+  offset: "offset",
+  exposure: "exposure",
+  set_temperature: "temperature",
+  channel: "channel",
+  optical_train: "optical-train",
+  rig_version: "rig-version",
+  rotation: "rotation",
+  readout_mode: "camera",
+}
+
+export interface DiagramWords {
+  /** A raw calibration session's name, as a list names it. */
+  session: (sessionId: string) => MessageRef
+  /** A light session's observing night, `YYYY-MM-DD`, or null when its key names none. */
+  night: (sessionId: string) => string | null
+}
+
+/** The View folder an entry sits in under `View/`, by name: its `GROUP_`/`PANEL_` folder and its `NIGHT_` folder. */
+function folders(entry: ViewPlanEntry): { group: string | null; night: string | null } {
+  const parts = entry.path.display.split(/[\\/]/)
+  const view = parts.lastIndexOf("View")
+  const below = view >= 0 ? parts.slice(view + 1) : parts
+  return { group: below.find((p) => /^(GROUP|PANEL)_/.test(p)) ?? null, night: below.find((p) => p.startsWith("NIGHT_")) ?? null }
+}
+
+/** The library's health of a pinned file, in the diagram's words: intact reads ok. */
+const HEALTH: Record<StoredHealth, PinHealth> = { intact: "ok", changed: "changed", missing: "missing" }
+
+const dateOf = (stamp: string) => stamp.slice(0, 10)
+
+function daysApart(a: string, b: string): number {
+  return Math.abs(Math.round((Date.parse(`${dateOf(a)}T00:00:00Z`) - Date.parse(`${dateOf(b)}T00:00:00Z`)) / 86_400_000))
+}
+
+function sourceOf(input: NonNullable<PinState_Serialize["target"]>["input"]): CalibrationSource {
+  return input.form === "master" ? { type: "master", masterId: input.masterId, versionId: String(input.revision) } : { type: "raw", sessionId: input.sessionId }
+}
+
+function evidenceOf(target: NonNullable<PinState_Serialize["target"]>, night: string | null): MatchEvidence {
+  const criteria: MatchCriterion[] = target.evaluation.criteria.map((c) => ({
+    name: CRITERION[c.criterion],
+    result: c.verdict,
+    lightValue: verbatim(c.lightValue ?? "–"),
+    calibrationValue: verbatim(c.inputValue ?? "–"),
+  }))
+  const captured = target.captured ?? ""
+  return { capturedAt: captured, apart: captured && night ? daysApart(night, captured) : 0, rotationDeltaDeg: null, criteria }
+}
+
+function cell(kind: PinKind, admission: SessionAdmission_Serialize | undefined, night: string | null, mixed: boolean, words: DiagramWords): DiagramCalibration {
+  const waiting: DiagramCalibration = { kind, choice: { state: "waiting" }, source: null, link: null, master: null, evidence: null, health: "ok", mixed }
+  if (!admission) return waiting
+  const pin = admission.calibration[kind]
+  const health = HEALTH[admission.health[kind]]
+  if (pin.state === "unresolved") return { ...waiting, health }
+  if (pin.state === "declined") return { ...waiting, choice: { state: "none", by: pin.origin === "camera_default" ? "camera-default" : "user" }, health }
+  const source = sourceOf(pin.target.input)
+  const choice: DiagramCalibration["choice"] = pin.state === "pinned" ? { state: "pinned", by: pin.origin === "automatic" ? "matching" : "user" } : { state: "suggested" }
+  const name = pin.target.input.form === "master" ? msg("calibrate_master_revision", { revision: pin.target.input.revision }) : words.session(pin.target.input.sessionId)
+  return { kind, choice, source: name, link: calibrationSourceLink(source), master: null, evidence: evidenceOf(pin.target, night), health, mixed }
+}
+
+/**
+ * One diagram group per Project group, in order. A session's night folder is
+ * where the View places its lights; one the View doesn't place is left out.
+ * Darks or bias placed inside a night folder mark that night, and the group,
+ * as mixed (PREP-FR-16).
+ */
+export function diagramGroups(inputs: ProjectInputs_Serialize, preview: ApplyPreview_Serialize, admissions: ReadonlyMap<string, SessionAdmission_Serialize>, words: DiagramWords): DiagramGroup[] {
+  const sessionOf = new Map(inputs.desired.captures.map((c) => [c.captureKey, c.sessionId]))
+  const placed = new Map<string, { night: string; frames: number }>()
+  const mixedNights = new Map<string, Set<InputKind>>()
+  for (const entry of preview.entries) {
+    const { night } = folders(entry)
+    if (!night) continue
+    if (entry.source.source === "light") {
+      const sessionId = sessionOf.get(entry.source.captureKey)
+      if (!sessionId) continue
+      const seen = placed.get(sessionId) ?? { night, frames: 0 }
+      placed.set(sessionId, { night: seen.night, frames: seen.frames + 1 })
+    } else if (entry.source.kind !== "flat") {
+      const kinds = mixedNights.get(night) ?? new Set<InputKind>()
+      kinds.add(entry.source.kind)
+      mixedNights.set(night, kinds)
+    }
+  }
+  const groups = [...inputs.desired.groups].sort((a, b) => a.position - b.position)
+  return groups.map((group) => {
+    const nights = new Map<string, DiagramNight>()
+    const groupMixed = new Set<"dark" | "bias">()
+    for (const member of inputs.desired.sessions.filter((s) => s.groupId === group.id)) {
+      const at = placed.get(member.sessionId)
+      if (!at) continue
+      const night = words.night(member.sessionId)
+      const mixedHere = mixedNights.get(at.night) ?? new Set<InputKind>()
+      for (const kind of mixedHere) if (kind === "dark" || kind === "bias") groupMixed.add(kind)
+      const block = nights.get(at.night) ?? { folder: at.night, night: night ?? at.night.replace(/^NIGHT_/, "").slice(0, 10), lights: [] }
+      block.lights.push({
+        sessionId: member.sessionId,
+        session: words.session(member.sessionId),
+        link: { to: "/sessions/$sessionId", params: { sessionId: member.sessionId } },
+        frames: at.frames,
+        offline: 0,
+        calibration: ORDER.map((kind) => cell(kind, admissions.get(member.sessionId), night, mixedHere.has(kind), words)),
+      })
+      nights.set(at.night, block)
+    }
+    const folder = inputs.folders.find((f) => f.groupId === group.id)?.folder ?? null
+    return {
+      id: group.id,
+      name: group.name,
+      panel: group.panel,
+      folder,
+      nights: [...nights.values()].sort((a, b) => a.folder.localeCompare(b.folder)),
+      mixed: (["dark", "bias"] as const).filter((k) => groupMixed.has(k)),
+    }
+  })
+}
+

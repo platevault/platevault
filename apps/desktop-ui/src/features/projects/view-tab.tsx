@@ -19,7 +19,7 @@ import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useNavigate } from "@tanstack/react-router"
 import { CopyCheck, FolderOpen, Pencil, Trash2, X } from "lucide-react"
 import { useState } from "react"
-import { type ApplyReport_Serialize, library, type NativePathWire, type PendingChange_Serialize, type PreviousItem_Serialize, type ProjectViewSettings_Serialize, type ViewMode } from "@/api/ipc"
+import { type ApplyReport_Serialize, type InputBehavior, library, type NativePathWire, type PendingChange_Serialize, type PreviousItem_Serialize, type ProjectViewSettings_Serialize, type ViewMode } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
@@ -31,6 +31,7 @@ import { SegmentedField, SelectField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { BoxTable } from "@/components/app/box"
 import { Refusal } from "@/components/app/refusal"
+import { StatusBadge } from "@/components/app/status"
 import { failureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { formatBytes, formatCount, formatDateTime } from "@/lib/format"
@@ -54,6 +55,8 @@ export function ViewTab({ header, chrome, search }: ProjectTabProps) {
   const pending = inputs.data?.pending ?? []
   const sessions = useSessionSummaries(pending.flatMap((c) => changeSession(c) ?? []))
   const groupName = (id: string) => desired?.groups.find((g) => g.id === id)?.name ?? m.project_group_missing()
+  const profiles = useQuery(libraryQuery("prepareProfiles"))
+  const appName = desired?.settings.profileId ? (profiles.data?.find((p) => p.id === desired.settings.profileId)?.name ?? null) : null
   const sheetOpen = search.apply === "open" && !locked
   const setSheet = (open: boolean) =>
     void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: open ? { stage: "view", apply: "open" } : { stage: "view" }, replace: true })
@@ -65,11 +68,7 @@ export function ViewTab({ header, chrome, search }: ProjectTabProps) {
       id: "view-settings",
       title: m.project_view_settings(),
       actions: locked ? [] : [{ id: "edit-view-settings", label: m.view_edit_settings(), icon: Pencil, opensDialog: true, run: () => setEditing(true) }],
-      // The library has no command to open the View in its application or reveal it yet (astro-plan-wre19.8, PREP-FR-10).
-      more: [
-        { id: "open-in", label: m.project_open_in({ name: m.view_your_tool() }), unavailable: { action: m.actions_blocked({ action: m.project_open_in({ name: m.view_your_tool() }) }), reason: m.view_open_unavailable(), blockers: [] }, run: () => undefined },
-        { id: "reveal-view", label: m.view_reveal(), unavailable: { action: m.actions_blocked({ action: m.view_reveal() }), reason: m.view_open_unavailable(), blockers: [] }, run: () => undefined },
-      ],
+      more: viewMore(m, header.id, appName),
       content: <ViewSettingsSummary settings={desired.settings} />,
     })
   sections.push({
@@ -191,6 +190,22 @@ function ApplyReportView({ report, dismiss }: { report: ApplyReport_Serialize; d
 // View settings
 // ---------------------------------------------------------------------------
 
+/**
+ * Open in and Reveal View (PREP-FR-10). Open re-verifies the applied View and
+ * starts the Project's application on it; the library refuses an unlocated
+ * executable or a changed entry, and the refusal shows beside the trigger.
+ * Without an application, Open in is unavailable and names why.
+ */
+function viewMore(m: Messages, projectId: string, appName: string | null): MenuItem[] {
+  const generic = m.project_open_in({ name: m.view_your_tool() })
+  const open: Action = appName
+    ? { id: "open-in", label: m.project_open_in({ name: appName }), run: () => library.projectViewOpen(projectId) }
+    : { id: "open-in", label: generic, unavailable: { action: m.actions_blocked({ action: generic }), reason: m.view_open_no_application(), blockers: [] }, run: () => undefined }
+  return [open, { id: "reveal-view", label: m.view_reveal(), run: () => library.projectViewReveal(projectId) }]
+}
+
+const WRITE_STATUS: Record<InputBehavior, "read-only" | "write-prone" | "unknown"> = { read_only: "read-only", write_prone: "write-prone", unknown: "unknown" }
+
 function ViewSettingsSummary({ settings }: { settings: ProjectViewSettings_Serialize }) {
   const m = useMessages()
   const profiles = useQuery(libraryQuery("prepareProfiles"))
@@ -199,6 +214,8 @@ function ViewSettingsSummary({ settings }: { settings: ProjectViewSettings_Seria
     <KeyValueList
       items={[
         { label: m.apps_col_application(), value: profile?.name ?? m.project_view_no_application() },
+        // An application with no evidence reads as unknown, never as read-only (PREP-FR-02, PREP-AC-11).
+        ...(profile ? [{ label: m.view_input_writes(), value: <StatusBadge kind="write" value={WRITE_STATUS[profile.capabilityEvidence.inputBehavior ?? "unknown"]} /> }] : []),
         { label: m.project_view_mode(), value: modeText(m, settings.mode) },
         { label: m.project_view_location(), value: settings.parent ? pathText(settings.parent) : m.apply_refused_no_folder(), mono: settings.parent !== null },
       ]}

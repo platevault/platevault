@@ -17,6 +17,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { RefreshCw } from "lucide-react"
 import { useState } from "react"
 import type { ApplyPreview_Serialize, ForeignFile_Serialize, ViewPlanEntry } from "@/api/ipc"
+import { library } from "@/api/ipc"
+import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { ActionButton } from "@/components/app/actions"
@@ -34,7 +36,7 @@ import { formatBytes, formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { startApply } from "./apply-run"
 import { applyBlocker } from "./apply-words"
-import { applyPreviewQuery, inputsQuery, type ProjectHeader } from "./queries"
+import { applyPreviewQuery, inputsQuery, type ProjectHeader, projectWrite } from "./queries"
 import { modeText, pathText } from "./words"
 
 /** The sheet's two reads differ in what Apply would do. */
@@ -95,9 +97,57 @@ export function ApplySheet({ header, onClose }: { header: ProjectHeader; onClose
         </Notice>
       ) : null}
       {error ? <ActionError message={failureMessage(m, error)} onRetry={() => void preview.refetch()} /> : null}
+      {shown?.blockers.some((b) => b.blocker === "symlinks_unavailable") ? (
+        <DeveloperModeNotice
+          projectId={header.id}
+          onCheckAgain={async () => {
+            // The next finished read becomes the reviewed basis: Check again asks the platform now.
+            setReviewed(null)
+            setTicked([])
+            await preview.refetch()
+          }}
+        />
+      ) : null}
       {!shown && !error ? <TableSkeleton rows={4} columns={2} label={m.view_tree_loading()} /> : null}
       {shown ? <SheetBody header={header} preview={shown} blockers={blockers} ticked={ticked} onTick={setTicked} /> : null}
     </FormDialog>
+  )
+}
+
+/**
+ * Symlinks need Windows Developer Mode (PREP-FR-15): Check again reads the
+ * preview again; Use copies for this Project switches the Project's input
+ * mode, a pending change for the next Apply, and never the Settings default.
+ * A Siril Project gets no Use copies: its `Processing/Siril/` sets are
+ * symlinks in either mode (PREP-FR-17). Opening Windows settings waits on a
+ * shell command (astro-plan-wre19.25).
+ */
+function DeveloperModeNotice({ projectId, onCheckAgain }: { projectId: string; onCheckAgain: () => Promise<unknown> }) {
+  const m = useMessages()
+  const client = useQueryClient()
+  const inputs = useQuery(inputsQuery(projectId))
+  const profiles = useQuery(libraryQuery("prepareProfiles"))
+  const desired = inputs.data?.desired
+  const profileId = desired?.settings.profileId ?? null
+  // Until the application is known, Use copies is not offered: a Siril Project must never see it.
+  const kind = profileId === null ? "none" : profiles.data?.find((p) => p.id === profileId)?.kind
+  const useCopies: Action | null =
+    desired && kind !== undefined && kind !== "siril"
+      ? { id: "use-copies", label: m.project_use_copies(), run: () => projectWrite(client, () => library.projectSetViewSettings(projectId, desired.revision, { ...desired.settings, mode: "copies" })) }
+      : null
+  return (
+    <Notice
+      tone="warning"
+      title={m.view_developer_mode_off()}
+      actions={
+        <>
+          <ActionButton action={{ id: "check-again", label: m.apps_check_again(), icon: RefreshCw, run: async () => void (await onCheckAgain()) }} />
+          {useCopies ? <ActionButton action={useCopies} /> : null}
+        </>
+      }
+    >
+      {m.apply_refused_developer_mode()}
+    </Notice>
   )
 }
 
