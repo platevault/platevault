@@ -506,7 +506,8 @@ function projectText(m: Messages, project: RetirePinProject): string {
 /**
  * Retire location… (LIB-FR-15, LIB-AC-16, J28 S11-S14): the library's durable
  * review of what references the location (sessions, each copy's path and the
- * Projects that reference it, and a pinned calibration file's block), then
+ * Projects that reference it, the View entries placing its copies, and a
+ * pinned calibration file's block), then
  * Retire at that review's id and revision. No file changes. A review is read
  * fresh on every open, and Retire is offered only while the review on screen
  * is one just read: a review refused as `conflict` stays ineligible until a
@@ -550,6 +551,24 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
     })
     return m.location_retire_copy({ path, projects: names.length > 0 ? formatList(names) : m.location_retire_pin_no_project() })
   }
+  // Each View entry placing a copy here, by the copy's path and the Project whose View it is.
+  const viewEntries = (reviewed?.references.filter((r) => r.kind === "view") ?? []).flatMap((r) =>
+    r.assetIds.map((assetId) => ({ key: `${r.id}:${assetId}`, path: reviewed?.assets.find((a) => a.assetId === assetId)?.relativePath.display ?? assetId, project: r.name })),
+  )
+  const viewEntriesValue = !reviewed ? (
+    review.isError ? m.home_read_failed() : "–"
+  ) : !reviewed.consulted.includes("view") ? (
+    // A review read without Views says so rather than implying none are affected.
+    m.location_retire_view_entries_unchecked()
+  ) : viewEntries.length === 0 ? (
+    m.location_retire_view_entries_none()
+  ) : (
+    <ul>
+      {viewEntries.map((e) => (
+        <li key={e.key}>{m.location_retire_view_entry({ path: e.path, project: e.project })}</li>
+      ))}
+    </ul>
+  )
   const blockedAction = { action: m.actions_blocked({ action: label }), blockers: [] }
   const unavailable: Action["unavailable"] = !fresh || review.isFetching
     ? { ...blockedAction, reason: review.isFetching ? m.common_loading() : review.isError ? m.home_read_failed() : reviewed ? m.location_retire_stale({ name: location.name }) : m.common_loading() }
@@ -631,8 +650,7 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
               "–"
             ),
           },
-          // The review lists no View entries yet (astro_plan-31cwu): say so rather than imply none are affected.
-          { label: m.location_retire_view_entries(), value: m.location_retire_view_entries_unchecked() },
+          { label: m.location_retire_view_entries(), value: viewEntriesValue },
           { label: m.settings_retire_files(), value: m.location_no_file_changes() },
         ]}
       />

@@ -19,7 +19,7 @@ use crate::grouping::Intake;
 use crate::import::mounted_root;
 use crate::inventory;
 use crate::patched_copy::{self, EntryFrame};
-use crate::projects::{CalibrationReferences, ProjectReferences};
+use crate::projects::{CalibrationReferences, ProjectReferences, ViewReferences};
 use crate::targets::{
     SesameTargetResolver, SimbadConfig, SimbadTargetResolver, TargetAssessment, TargetIndex,
     TargetQuery, TargetSearchHit,
@@ -41,7 +41,7 @@ use persistence_library::{
 pub type ReferencesFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<AssetReference>, LibraryError>> + Send + 'a>>;
 
-/// The seam PRJ (Projects) and CAL (calibration pins) implement for the
+/// The seam PRJ (Projects), VSEL (Views) and CAL (calibration pins) implement for the
 /// records that hold library asset ids.
 /// Retire location reads every registered source to name those records in its
 /// review, and reads them again on confirmation, refusing when they changed. The
@@ -226,6 +226,8 @@ impl Library {
             Arc::new(ProjectReferences { catalog: Arc::clone(&catalog) });
         let calibration: Arc<dyn AssetReferences> =
             Arc::new(CalibrationReferences { catalog: Arc::clone(&catalog) });
+        let views: Arc<dyn AssetReferences> =
+            Arc::new(ViewReferences { catalog: Arc::clone(&catalog) });
         let frame_review = FrameReview::new(Arc::clone(&catalog));
         let library = Arc::new(Self {
             patched_entry_refusals: Mutex::new(PatchedEntryRefusalCache::new()),
@@ -240,7 +242,7 @@ impl Library {
             location_changes,
             recorded_paths,
             planning,
-            references: tokio::sync::RwLock::new(vec![projects, calibration]),
+            references: tokio::sync::RwLock::new(vec![projects, calibration, views]),
             frame_review,
             #[cfg(test)]
             patched_entry_header_reads: std::sync::atomic::AtomicUsize::new(0),

@@ -7912,7 +7912,9 @@ export type ReferenceKind =
  *  An adopted master's provenance record, or a session's calibration pins
  *  (CAL).
  */
-"calibration";
+"calibration" | 
+/**  A Project's installed View, whose entries place library copies (VSEL). */
+"view";
 
 export type RemapBlock = {
 	assetId: string | null,
@@ -8151,9 +8153,10 @@ export type RetirePinProject = {
 
 /**
  *  Durable review of Retire location (LIB-FR-15): the location, its root and
- *  availability, and every asset, session, View, Project and Result referencing
- *  its copies. Calibration pins add a blocker before confirmation, which
- *  rechecks them. Retiring deletes, moves or modifies no file.
+ *  availability, and every asset, session, Project and View referencing its
+ *  copies, and the adopted masters made from them. Calibration pins add a
+ *  blocker before confirmation, which rechecks them. Retiring deletes, moves or
+ *  modifies no file.
  */
 export type RetireReview = {
 	id: string,

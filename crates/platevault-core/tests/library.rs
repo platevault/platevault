@@ -1008,7 +1008,7 @@ async fn a_deleted_or_moved_root_never_blocks_an_unrelated_sibling() {
 
 /// The review names the location, its root and availability, every copy, the
 /// session holding them and the Project holding its copies, consults the
-/// Project and Calibration references, and says that no file changes.
+/// Project, Calibration and View references, and says that no file changes.
 fn assert_names_every_reference(
     review: &RetireReview,
     location: &Location,
@@ -1029,9 +1029,13 @@ fn assert_names_every_reference(
     assert_eq!(referenced, [(ReferenceKind::Project, project)]);
     let held: BTreeSet<Uuid> = review.references[0].asset_ids.iter().copied().collect();
     assert_eq!(held, assets.iter().copied().collect(), "the Project's held copies");
-    // Adopted masters and session pins (068) are consulted too, so a location
-    // holding a pinned or master source copy is never retired without naming it.
-    assert_eq!(review.consulted, [ReferenceKind::Project, ReferenceKind::Calibration]);
+    // Adopted masters and session pins (068) and installed Views (066) are
+    // consulted too, so a location holding a pinned, master or View source copy
+    // is never retired without naming it.
+    assert_eq!(
+        review.consulted,
+        [ReferenceKind::Project, ReferenceKind::Calibration, ReferenceKind::View]
+    );
     assert!(
         review.statement.contains("deletes, moves or modifies no file"),
         "{}",

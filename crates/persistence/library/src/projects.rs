@@ -312,6 +312,50 @@ impl Catalog {
         Ok(references.into_values().collect())
     }
 
+    /// The Projects whose installed View has an entry placing any of `assets`,
+    /// each naming the asked assets those entries place, at the View's
+    /// generation. A View being built or kept as previous is not the Project's
+    /// View yet or any longer.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn view_references(&self, assets: &BTreeSet<Uuid>) -> Result<Vec<AssetReference>> {
+        if assets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut conn = self.reader().await?;
+        let rows = sqlx::query(
+            "SELECT DISTINCT p.id AS project_id, p.name, m.generation, e.asset_id \
+             FROM view_manifest_entries e JOIN view_manifests m \
+             ON m.project_id = e.project_id AND m.generation = e.generation \
+             JOIN projects p ON p.id = e.project_id WHERE m.state = 'installed' \
+             AND e.asset_id IN (SELECT value FROM json_each(?1)) ORDER BY p.id, e.asset_id",
+        )
+        .bind(json_ids(assets)?)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut references: BTreeMap<Uuid, AssetReference> = BTreeMap::new();
+        for row in &rows {
+            let id = parse_uuid(&row.try_get::<String, _>("project_id")?)?;
+            let asset = parse_uuid(&row.try_get::<String, _>("asset_id")?)?;
+            if let Some(reference) = references.get_mut(&id) {
+                reference.asset_ids.push(asset);
+            } else {
+                references.insert(
+                    id,
+                    AssetReference {
+                        kind: ReferenceKind::View,
+                        id,
+                        name: row.try_get("name")?,
+                        revision: revision(row.try_get("generation")?)?,
+                        asset_ids: vec![asset],
+                    },
+                );
+            }
+        }
+        Ok(references.into_values().collect())
+    }
+
     /// The built-in templates in display order, then the user templates by name.
     ///
     /// # Errors
