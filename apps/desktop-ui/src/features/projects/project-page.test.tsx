@@ -91,6 +91,7 @@ function host(answers: Record<string, Answer> = {}) {
     switch (command) {
       case "library_issues":
         return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+      case "archive_destinations":
       case "library_list_locations":
       case "library_list_operations":
       case "prepare_profiles":
@@ -348,7 +349,7 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
     const { sent } = host({ project_wrap_up_status: () => status({ records: [recorded("clean_up"), recorded("trash")], current: "archive" }) })
     renderAt(`/projects/${P}?stage=wrap-up&step=archive`)
     // State first: the locations read answered, then the step says there is no destination.
-    await waitFor(() => expect(sent("library_list_locations").length).toBeGreaterThan(0))
+    await waitFor(() => expect(sent("archive_destinations").length).toBeGreaterThan(0))
     await waitFor(() => expect(screen.getAllByRole("status").some((el) => el.textContent?.includes(m.wrapup_no_archive_location()))).toBe(true))
     const close = screen.getByRole("button", { name: new RegExp(`^${m.stepflow_close_project()}`) })
     expect(close).toHaveAttribute("aria-disabled", "true")
@@ -361,6 +362,18 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
     await user.click(within(confirm).getByRole("button", { name: m.wrapup_close_without_archive() }))
     await waitFor(() => expect(sent("project_close")).toHaveLength(1))
     expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: null })
+  })
+
+  it("preselects the saved default archive destination and reviews against it", async () => {
+    const place = (id: string, name: string, isDefault: boolean) => ({ isDefault, location: { id, name, path: "/archive", lifecycle: "active" } })
+    const { sent } = host({
+      project_wrap_up_status: () => status({ records: [recorded("clean_up"), recorded("trash")], current: "archive" }),
+      archive_destinations: () => [place("loc-a", "Archive A", false), place("loc-b", "Archive B", true)],
+    })
+    renderAt(`/projects/${P}?stage=wrap-up&step=archive`)
+    await waitFor(() => expect(sent("project_wrap_up_archive_review").length).toBeGreaterThan(0))
+    expect(sent("project_wrap_up_archive_review")[0]!.args).toMatchObject({ projectId: P, destination: "loc-b" })
+    expect(screen.getByRole("combobox", { name: m.wrapup_destination() })).toHaveTextContent("Archive B")
   })
 
   it("polls durable archive status every two seconds until it stops", async () => {

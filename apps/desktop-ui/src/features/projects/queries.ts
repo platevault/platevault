@@ -37,7 +37,7 @@ export const applyPreviewQuery = (projectId: string) => libraryQuery("projectApp
 export const previousItemsQuery = (projectId: string) => libraryQuery("projectPreviousItems", projectId)
 export const candidatesQuery = (projectId: string) => libraryQuery("projectCandidates", projectId)
 export const rigQuery = (rigId: string) => libraryQuery("rigFiltersGet", rigId)
-export const locationsQuery = () => libraryQuery("libraryListLocations")
+export const archiveDestinationsQuery = () => libraryQuery("archiveDestinations")
 
 /**
  * The reads a Project write can change, by command: the Project's own, the

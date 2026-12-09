@@ -57,7 +57,7 @@ import { formatBytes, formatCount, formatDateTime } from "@/lib/format"
 import { operationText } from "./apply-words"
 import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
-import { closeStatusQuery, invalidateProjectReads, isLocked, locationsQuery, type ProjectHeader, projectWrite, wrapUpStatusQuery } from "./queries"
+import { archiveDestinationsQuery, closeStatusQuery, invalidateProjectReads, isLocked, type ProjectHeader, projectWrite, wrapUpStatusQuery } from "./queries"
 import { pathText, reasonText } from "./words"
 
 export const WRAP_UP_STEPS: readonly WrapUpStep[] = ["clean_up", "trash", "archive"]
@@ -382,11 +382,11 @@ function useArchiveStep(header: ProjectHeader, status: WrapUpStatus, enabled: bo
   useEffect(() => {
     if (durable.data?.state === "settled" || durable.data?.state === "stopped") void invalidateProjectReads(client)
   }, [client, durable.data?.state])
-  const locations = useQuery({ ...locationsQuery(), enabled })
-  // Archive writes to any active location (the library refuses a retired one).
-  const destinations = (locations.data ?? []).filter((l) => l.location.lifecycle === "active")
+  const locations = useQuery({ ...archiveDestinationsQuery(), enabled })
+  // The library lists the active archive locations and marks the saved Default (STO-FR-06/13).
+  const destinations = locations.data ?? []
   const [destination, setDestination] = useState("")
-  const chosen = destinations.some((l) => l.location.id === destination) ? destination : ""
+  const chosen = destinations.some((l) => l.location.id === destination) ? destination : (destinations.find((l) => l.isDefault)?.location.id ?? "")
   const read = useQuery({ ...libraryQuery("projectWrapUpArchiveReview", header.id, chosen), enabled: enabled && chosen !== "" })
   const review = chosen === "" ? undefined : read.data
   const sessions = useSessionSummaries(review?.sessions.map((s) => s.sessionId) ?? [])
