@@ -66,6 +66,9 @@ tauri-plugin-mcp-bridge = { workspace = true, optional = true }
 tauri-plugin-single-instance = { workspace = true }
 tauri-plugin-window-state = { workspace = true }
 tauri-plugin-log = { workspace = true }
+# Release builds only (registered under cfg(not(debug_assertions))): blocks the
+# browser reload/devtools/print shortcuts; debug keeps them.
+tauri-plugin-prevent-default = { workspace = true }
 tauri-specta = { workspace = true }
 # E2E automation surface — ONLY compiled when the `e2e` feature is enabled.
 # Release binaries MUST omit this feature so the embedded WebDriver server

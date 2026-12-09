@@ -106,6 +106,14 @@ fn build_mcp_bridge_plugin() -> Option<tauri::plugin::TauriPlugin<tauri::Wry>> {
     Some(tauri_plugin_mcp_bridge::init_with_config(tauri_plugin_mcp_bridge::Config::new(bind)))
 }
 
+/// Release-only capture-phase `contextmenu` cancel; see `context_menu_guard.js`.
+#[cfg(not(debug_assertions))]
+fn context_menu_guard() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::<tauri::Wry, ()>::new("pv-context-menu-guard")
+        .js_init_script(include_str!("context_menu_guard.js").to_string())
+        .build()
+}
+
 /// Build the Tauri `App` **without** starting the event loop.
 ///
 /// The returned handle exposes the platform path resolver (needed to locate
@@ -230,6 +238,35 @@ pub fn build_app() -> tauri::App {
         // `tracing_appender` layer, not this plugin's own (skipped) fern
         // dispatch.
         .plugin(tauri_plugin_log::Builder::new().skip_logger().build());
+
+    // Release builds only: block reload, devtools and view-source shortcuts.
+    // Only those flags are set: the defaults also block Ctrl+F in inputs and
+    // Shift+Tab focus movement. The plugin's handler covers F5/Ctrl+R/
+    // Ctrl+Shift+I; F12, Cmd+R and Cmd+Option+I are added explicitly. Debug
+    // builds keep all of them for development. CONTEXT_MENU cancels the native
+    // WebKit menu (Reload / Inspect) only. The plugin listens in the bubble
+    // phase, so a header that stops propagation (data-table.tsx) would still
+    // show it; `context_menu_guard.js` adds a capture-phase preventDefault
+    // (no stopPropagation), so app-owned menus still open from their handlers.
+    #[cfg(not(debug_assertions))]
+    {
+        use tauri_plugin_prevent_default::{Flags, KeyboardShortcut};
+        tb = tb.plugin(
+            tauri_plugin_prevent_default::Builder::new()
+                .with_flags(Flags::RELOAD | Flags::DEV_TOOLS | Flags::SOURCE | Flags::CONTEXT_MENU)
+                .shortcut(KeyboardShortcut::new("F12"))
+                .shortcut(KeyboardShortcut::with_meta("r"))
+                .shortcut(KeyboardShortcut::with_modifiers(
+                    "i",
+                    &[
+                        tauri_plugin_prevent_default::ModifierKey::MetaKey,
+                        tauri_plugin_prevent_default::ModifierKey::AltKey,
+                    ],
+                ))
+                .build(),
+        );
+        tb = tb.plugin(context_menu_guard());
+    }
 
     #[cfg(feature = "dev-tools")]
     if let Some(bridge) = build_mcp_bridge_plugin() {
