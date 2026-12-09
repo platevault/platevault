@@ -9,9 +9,9 @@
  * and Projects tests seed. Every answer is fixed, so a run measures the same
  * records on every machine.
  */
-import type { HomeDashboard_Serialize, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, Project, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize, Tonight_Serialize } from "@/api/ipc"
+import type { HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
 import { reviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
-import { settingsHost } from "@/features/settings/__fixtures__/settings-host"
+import { catalog, refusal, settingsHost } from "@/features/settings/__fixtures__/settings-host"
 import { candidate, CRITERIA, DARKNESS, NIGHT, row, SITE, targetDetail, targetsPage, host as targetsHost } from "@/features/targets/__fixtures__/targets-host"
 
 /** The detail pages the census measures, by the records this host serves. */
@@ -32,7 +32,7 @@ const session = {
   provisional: [],
   dateBasis: "date-loc-noon",
 }
-const LIBRARY_SESSION = {
+const LIBRARY_SESSION: LibrarySession_Serialize = {
   detail: {
     summary: { session, locationIds: ["loc-1"], assetCount: 6, captureCount: 6, availability: "available", lastObservedAt: null, provisional: false, successors: [] },
     assets: [],
@@ -41,7 +41,7 @@ const LIBRARY_SESSION = {
     lineage: [],
   },
   targetAssessments: [{ candidate: M31, state: "suggested", evidence: [{ kind: "alias", normalized: "m31", agrees: true }], provenance: { source: "user" } }],
-} as unknown as LibrarySession_Serialize
+}
 
 const PROJECT: ProjectSummary = { id: PROJECT_ID, name: "Cygnus HOO", lifecycle: "open", revision: 4, subjects: ["NGC 7000"], rigCount: 1, goalCount: 0 }
 const GROUP = "33333333-3333-3333-3333-333333333333"
@@ -51,7 +51,7 @@ const INPUTS: ProjectInputs_Serialize = {
     revision: 4,
     lifecycle: "open",
     settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
-    groups: [{ id: GROUP, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, focalLengthMm: null, reducer: null }, framing: null, position: 0 }],
+    groups: [{ id: GROUP, rigId: "rig-1", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, focalLengthMm: null, reducer: null }, framing: null, position: 0 }],
     sessions: [{ sessionId: SESSION_ID, groupId: GROUP, placement: "framing", targetId: TARGET_ID, groupingRevision: 4, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z" }],
     captures: [],
   },
@@ -117,7 +117,7 @@ const CALENDAR: PlanningCalendar_Serialize = {
   unavailableReason: null,
 }
 
-const WINDOWS = {
+const WINDOWS: WindowSet_Serialize = {
   basis: { targetId: TARGET_ID, targetRevision: 1, designation: "M 31", site: SITE, timeZone: "Europe/Amsterdam", criteria: CRITERIA, method: "skymath" },
   nights: [
     { night: NIGHT, windows: [TONIGHT.windows[0]!.window], noWindowReason: null },
@@ -128,23 +128,29 @@ const WINDOWS = {
 
 /** The Session's admission: Target and rig confirmed, so its page opens on review. */
 const unresolved = { state: "unresolved" } as const
-const ADMISSION = {
+const ADMISSION: SessionAdmission_Serialize = {
   intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed: true, rigId: "rig-1", reviewFinished: false, unreviewedFrames: 6, changedFrames: 0 },
   calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
   health: { bias: "intact", dark: "intact", flat: "intact" },
   blockers: [{ blocker: "not_ready", readiness: "needs_review" }],
-} as SessionAdmission_Serialize
+}
 
-const PREFERENCES = {
+const PREFERENCES: PreferencesView = {
   preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true },
   fallbacks: [],
 }
 
+/** A generated client name as the host receives it on the wire: `rigFiltersGet` is `rig_filters_get`. */
+type Wire<S extends string> = S extends `${infer H}${infer T}` ? `${H extends Lowercase<H> ? H : `_${Lowercase<H>}`}${Wire<T>}` : S
+
+/** One answer per library command, typed by what its generated binding returns on success. */
+type LibraryAnswers = { [C in LibraryCommand as Wire<C>]?: (args: Record<string, unknown>) => LibraryData<C> }
+
+const RIGS = catalog().rigs
+
 /** Answers this host gives itself, before the area fixtures. */
-const ANSWERS: Record<string, (args: Record<string, unknown>) => unknown> = {
+const ANSWERS: LibraryAnswers = {
   library_preferences: () => PREFERENCES,
-  "plugin:app|version": () => "0.0.0-census",
-  library_native_menu_set_labels: () => null,
   home_dashboard: () => DASHBOARD,
   import_list: () => [],
   library_new_captures: () => ({ locations: [] }),
@@ -161,12 +167,51 @@ const ANSWERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   prepare_profiles: () => [],
   planning_target_rows: () => targetsPage([row(M31)]),
   targets_get: () => targetDetail(row(M31)),
+  library_target_coverage: () => ({
+    targetId: TARGET_ID,
+    coveredLocationIds: ["loc-1"],
+    provisional: false,
+    lastVerifiedAt: null,
+    contributions: [
+      {
+        sessionId: SESSION_ID,
+        locationId: "loc-1",
+        dateBasis: "date-loc-noon",
+        channel: "Ha",
+        capturedSeconds: 1800,
+        usableSeconds: 0,
+        unreviewedSeconds: 1800,
+        unknownExposureCount: 0,
+        driftedDecisions: 0,
+        verificationPending: 0,
+        duplicateCandidates: 0,
+        conflictingDecisions: 0,
+        conflictingCopies: 0,
+        availability: "available",
+        lastObservedAt: "2026-10-13T08:00:00Z",
+        lastVerifiedAt: null,
+      },
+    ],
+  }),
   planning_tonight: () => TONIGHT,
   planning_compute_windows: () => WINDOWS,
   planning_calendar: () => CALENDAR,
   pix_session_intake: () => ADMISSION,
-  rig_filters_get: () => null,
+  rig_filters_get: ({ equipmentId }) => {
+    const rig = RIGS.find((r) => r.equipment.id === equipmentId)
+    if (!rig) throw refusal("not_found", "none")
+    return rig
+  },
 }
+
+/** Answers for commands outside the library's generated client: the Tauri plugins and the native shell. */
+const SHELL_ANSWERS: Record<string, () => unknown> = {
+  "plugin:app|version": () => "0.0.0-census",
+  library_native_menu_set_labels: () => null,
+}
+
+/** The rejection review-host gives a command it has no case for. */
+const UNKNOWN = /^unknown command /
 
 const review = reviewHost()
 const settings = settingsHost()
@@ -179,9 +224,15 @@ export function handle(command: string, args?: unknown): unknown {
   const fields = (args ?? {}) as Record<string, unknown>
   if (command === "plugin:event|listen") return fields.handler ?? 1
   if (command === "plugin:event|unlisten") return null
-  const own = ANSWERS[command]
+  const own = (ANSWERS as Record<string, ((args: Record<string, unknown>) => unknown) | undefined>)[command] ?? SHELL_ANSWERS[command]
   if (own) return own(fields)
-  if (command.startsWith("pix_")) return review.handle(command, args)
+  if (command.startsWith("pix_")) {
+    // Record the miss before the page sees the rejection: a page may catch it and draw its usual rows.
+    return Promise.resolve(review.handle(command, args)).catch((error: unknown) => {
+      if (typeof error === "string" && UNKNOWN.test(error)) misses.add(command)
+      throw error
+    })
+  }
   for (const handler of [settings.handler, targets.handler]) {
     const answer = handler(command, args)
     if (answer !== null && answer !== undefined) return answer
