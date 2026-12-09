@@ -312,6 +312,40 @@ describe("Settings › Locations scan recovery", () => {
   )
 
   it(
+    "a partial root scan that could not open a folder keeps the failures below it",
+    async () => {
+      const captures = location("loc-cap", "Astro-T7 captures", "captures")
+      const [a, b, night] = [nativePath("A"), nativePath("B"), nativePath("B/night")]
+      const newer = { ...scan("scan-2", "loc-cap", "partial"), completeScopes: [nativePath("")], incompleteScopes: [b] }
+      serve({ locations: [captures], scans: [newer, partial("scan-1", "loc-cap", [a, night])] })
+      const { user } = await open()
+      const row = await rowOf("Astro-T7 captures")
+      await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
+      expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "B" }) })).toBeTruthy()
+      expect(screen.getByRole("button", { name: m.location_scope_retry({ path: "B/night" }) })).toBeTruthy()
+      expect(screen.queryByRole("button", { name: m.location_scope_retry({ path: "A" }) })).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a partial scan of one folder that could not open a subfolder keeps the failures below it",
+    async () => {
+      const captures = location("loc-cap", "Astro-T7 captures", "captures")
+      const [a, b, night] = [nativePath("A"), nativePath("B"), nativePath("B/night")]
+      const newer = { ...scan("scan-2", "loc-cap", "partial"), completeScopes: [a, b], incompleteScopes: [b] }
+      serve({ locations: [captures], scans: [newer, partial("scan-1", "loc-cap", [a, night])] })
+      const { user } = await open()
+      const row = await rowOf("Astro-T7 captures")
+      await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
+      expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "B" }) })).toBeTruthy()
+      expect(screen.getByRole("button", { name: m.location_scope_retry({ path: "B/night" }) })).toBeTruthy()
+      expect(screen.queryByRole("button", { name: m.location_scope_retry({ path: "A" }) })).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
     "folders are told apart by their native path, not their display text",
     async () => {
       const captures = location("loc-cap", "Astro-T7 captures", "captures")

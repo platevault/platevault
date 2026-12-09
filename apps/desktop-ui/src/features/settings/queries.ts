@@ -79,12 +79,15 @@ export interface ScanHistory {
 
 /**
  * Folds scans given newest first. A folder is unread when a scan could not read it and no newer finished scan read
- * it or a folder above it. A finished scan that read the root covers everything older, so the fold is then done.
+ * it or a folder above it, without error on the way. A finished scan that read the root with no failure covers everything older, so the fold is then done.
  */
 export function scanFold() {
-  let cleared: NativePathWire[] = []
+  /** Each finished scan's read scopes, with the scan's own failed scopes: those and everything below them were not read. */
+  const cleared: { scopes: NativePathWire[]; failed: NativePathWire[] }[] = []
   const unread = new Map<string, NativePathWire>()
   let done = false
+  const isRead = (scope: NativePathWire) =>
+    cleared.some((c) => c.scopes.some((s) => covers(s, scope)) && !c.failed.some((f) => covers(f, scope)))
   return {
     get done() {
       return done
@@ -93,13 +96,12 @@ export function scanFold() {
       if (done || scan.state === "running") return
       for (const scope of scan.incompleteScopes) {
         const key = scopeKey(scope)
-        if (!unread.has(key) && !cleared.some((c) => covers(c, scope))) unread.set(key, scope)
+        if (!unread.has(key) && !isRead(scope)) unread.set(key, scope)
       }
       if (!finished(scan)) return
-      for (const scope of scan.completeScopes) {
-        if (!cleared.some((c) => covers(c, scope))) cleared = [...cleared.filter((c) => !covers(scope, c)), scope]
-      }
-      done = scan.completeScopes.some(isRootPath)
+      cleared.push({ scopes: scan.completeScopes, failed: scan.incompleteScopes })
+      // Only a scan that read the root and failed nowhere covers everything older.
+      done = scan.incompleteScopes.length === 0 && scan.completeScopes.some(isRootPath)
     },
     unread: () => [...unread.values()].filter((scope) => !isRootPath(scope)),
   }
