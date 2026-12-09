@@ -77,6 +77,7 @@ const SCHEMA: &str = schema_modules![
     "targets_list.sql",
     "profiles.sql",
     "workflow_settings.sql",
+    "lookup_provider.sql",
     "setup.sql",
     "project_inputs.sql",
     "project_lifecycle.sql",
@@ -240,6 +241,8 @@ pub use issues::SessionIssueSources;
 mod project_inputs;
 pub use project_inputs::{NewGroup, SessionAdd};
 // The F4 workflow settings: read by intake and matching, saved by Settings.
+mod lookup_provider;
+pub use lookup_provider::LOOKUP_PROVIDER_ID;
 mod workflow_settings;
 pub use workflow_settings::WORKFLOW_SETTINGS_ID;
 // First-run setup: not started, finished or deferred (setup.sql).

@@ -46,6 +46,7 @@ pub mod library;
 pub mod library_dialogs;
 pub mod lifecycle;
 pub mod log;
+pub mod lookup_provider;
 pub mod manifests;
 pub mod naming;
 pub mod native;
