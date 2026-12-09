@@ -1887,6 +1887,22 @@ export const commands = {
 	 */
 	workflowSettingsSave: (settings: WorkflowSettings_Deserialize, expectedRevision: number) => typedError<WorkflowSettingsRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("workflow_settings_save", { settings, expectedRevision })),
 	/**
+	 *  The lookup settings at their revision; online off with CDS Sesame at
+	 *  revision 0 while none are saved.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog or its saved setting can't be read.
+	 */
+	lookupProviderGet: () => typedError<LookupSettingsRecord, ErrorResponse>(__TAURI_INVOKE("lookup_provider_get")),
+	/**
+	 *  Save the lookup settings over `expected_revision`.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision and a retryable `PersistenceFailure` when
+	 *  the save did not commit; nothing is stored on either.
+	 */
+	lookupProviderSave: (settings: LookupSettings, expectedRevision: number) => typedError<LookupSettingsRecord, ErrorResponse>(__TAURI_INVOKE("lookup_provider_save", { settings, expectedRevision })),
+	/**
 	 *  Pick a folder.
 	 * 
 	 *  # Errors
@@ -5820,6 +5836,21 @@ export type LocationRole = "captures" | "calibration" | "results";
 export type LocationState = {
 	location: Location,
 	failure: LocationFailure | null,
+};
+
+/**  The online provider an explicit Target lookup asks. */
+export type LookupProvider = "sesame" | "simbad";
+
+/**  The saved lookup choice: online lookup is off until the user turns it on. */
+export type LookupSettings = {
+	online: boolean,
+	provider: LookupProvider,
+};
+
+/**  The lookup settings at their revision, 0 while none are saved. */
+export type LookupSettingsRecord = {
+	settings: LookupSettings,
+	revision: number,
 };
 
 /**  Masked samples per category. */
