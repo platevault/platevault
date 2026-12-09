@@ -8486,6 +8486,7 @@ export type RigFit = {
  */
 export type RigSelection = { kind: "none" } | { kind: "rig"; equipmentId: string } | { kind: "project"; projectId: string };
 
+/**  One immutable dated version of a rig. */
 export type RigVersion = RigVersion_Serialize | RigVersion_Deserialize;
 
 /**  One immutable dated version of a rig. */
