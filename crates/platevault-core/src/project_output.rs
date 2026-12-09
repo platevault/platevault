@@ -400,21 +400,8 @@ impl Library {
         let source = processing.join(offer.path.relative_path()?);
         let hashed_path = offer.path.clone();
         let shown = source.display().to_string();
-        let unchanged = blocking(move || match observe_source(&processing, &source) {
-            Ok(evidence) => Ok(evidence.kind == EntryKind::File
-                && evidence.sha256.as_deref() == Some(offer.sha256.as_str())),
-            // Gone, or no longer reached the same way from `Processing/`.
-            Err(error)
-                if matches!(
-                    error.code(),
-                    LibraryErrorCode::NotFound | LibraryErrorCode::IdentityConflict
-                ) =>
-            {
-                Ok(false)
-            }
-            Err(error) => Err(error),
-        })
-        .await?;
+        let unchanged =
+            blocking(move || Ok(holding(&processing, &source, &offer.sha256)?.is_some())).await?;
         if !unchanged {
             return Err(invalid(format!(
                 "{shown} no longer holds the hidden master's bytes, so it can't be restored"
@@ -423,6 +410,65 @@ impl Library {
         // The transaction checks the digest, the path and the state again.
         self.catalog().restore_processing_master(offer_id, expected_sha256, &hashed_path).await
     }
+}
+
+/// Whether `source`, reached from `processing` one folder at a time without
+/// following a link, is a file holding the bytes with `sha256` (blocking):
+/// its fingerprint when it does, `None` when it is known not to (gone,
+/// different bytes, or not reached that way: a link on the way). Restore and
+/// the watcher both decide by it, so the watcher keeps an offer only where
+/// Restore accepts it.
+///
+/// # Errors
+/// Any other failure, such as a file that cannot be opened or changed while
+/// it was read: whether the file holds the bytes is unknown.
+pub(crate) fn holding(
+    processing: &Path,
+    source: &Path,
+    sha256: &str,
+) -> Result<Option<ObservationFingerprint>, LibraryError> {
+    match observe_source(processing, source) {
+        Ok(evidence) => Ok((evidence.kind == EntryKind::File
+            && evidence.sha256.as_deref() == Some(sha256))
+        .then_some(evidence.fingerprint)),
+        Err(error) if error.code() == LibraryErrorCode::NotFound => Ok(None),
+        Err(error) if error.code() == LibraryErrorCode::IdentityConflict => {
+            // A conflict is also how an unreadable file reports; only one the
+            // path's entries explain is known.
+            if unreached(processing, source) {
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `source` is known not to be a regular file reached from
+/// `processing` through folders alone: an entry on the way is gone, a link,
+/// or not a folder, or the entry itself is not a regular file.
+fn unreached(processing: &Path, source: &Path) -> bool {
+    let Ok(relative) = source.strip_prefix(processing) else {
+        return true;
+    };
+    let mut at = processing.to_path_buf();
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        at.push(part);
+        let metadata = match fs::symlink_metadata(&at) {
+            Ok(metadata) => metadata,
+            Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+        };
+        let last = parts.peek().is_none();
+        if fs_pathsafe::is_link_or_junction_metadata(&metadata)
+            || (last && !metadata.is_file())
+            || (!last && !metadata.is_dir())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether Restore may answer `offer`, read before its source is hashed: the

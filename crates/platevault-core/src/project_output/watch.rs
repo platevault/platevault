@@ -44,9 +44,9 @@ use uuid::Uuid;
 use workflow_artifacts::watcher::DEFAULT_STABILITY_DEBOUNCE;
 
 use super::{
-    classify, header_readable, open_place, walk, walk_output, MasterCandidate, Place, Settler, Tree,
+    classify, header_readable, holding, open_place, walk, walk_output, MasterCandidate, Place,
+    Settler, Tree,
 };
-use crate::custody::observe_entry;
 use crate::inventory::VolumeCache;
 use crate::library::{blocking, Library};
 use crate::{LibraryError, NativePath, ObservationFingerprint, OutputObservation, OutputState};
@@ -319,9 +319,9 @@ struct Watched {
     /// Each `Processing/` file already read for a master, at its fingerprint.
     classified: HashMap<PathBuf, ObservationFingerprint>,
     /// A copy left alone because the offer's file still held its bytes: the
-    /// copy's path, with that file and the fingerprint it had. The copy is read
-    /// again once the file goes or changes.
-    declined: HashMap<PathBuf, (PathBuf, Option<ObservationFingerprint>)>,
+    /// copy's path, with that file and the fingerprint it was read at. The copy
+    /// is read again once the file goes or changes.
+    declined: HashMap<PathBuf, (PathBuf, ObservationFingerprint)>,
     armed: Option<Armed>,
 }
 
@@ -483,7 +483,7 @@ impl Watched {
             .collect();
         let classified = &mut self.classified;
         self.declined.retain(|copy, (named, print)| {
-            let holds = current.get(named).copied() == print.as_ref();
+            let holds = current.get(named).copied() == Some(&*print);
             if !holds {
                 classified.remove(copy);
             }
@@ -513,7 +513,9 @@ impl Watched {
         (candidates, settling)
     }
 
-    /// Read each candidate and hand each master to CAL's once-only offer.
+    /// Read each candidate and hand each master to CAL's once-only offer. A
+    /// candidate whose offer names a file that cannot be read stays unread,
+    /// so the next sweep or change reads it again.
     async fn offer(
         &mut self,
         library: &Library,
@@ -532,8 +534,10 @@ impl Watched {
                     offers = Some(library.catalog().processing_master_offers(project_id).await?);
                 }
                 // A digest offered at a file that still holds it keeps that
-                // file: this one is a copy. Only a move, the old file gone or
-                // rewritten, takes the offer along.
+                // file: this one is a copy. Only a move, the old file gone,
+                // rewritten or no longer reached from `Processing/` (what
+                // Restore refuses), takes the offer along. A file that cannot
+                // be read is asked again later.
                 let named = offers
                     .iter()
                     .flatten()
@@ -542,21 +546,36 @@ impl Watched {
                 if let Some(offer) = named {
                     let old = processing.join(offer.path.relative_path()?);
                     let digest = offer.sha256.clone();
-                    kept = blocking(move || {
-                        let holds = holds_digest(&old, &digest);
-                        Ok(holds.then_some(old))
+                    let root = processing.to_path_buf();
+                    let held = blocking(move || {
+                        let held = holding(&root, &old, &digest);
+                        Ok((old, held))
                     })
                     .await?;
+                    match held {
+                        (old, Ok(Some(print))) => kept = Some((old, print)),
+                        (_, Ok(None)) => {}
+                        (old, Err(error)) => {
+                            tracing::debug!(%error, path = %old.display(), "Output watcher: offered master unreadable; asked again");
+                            continue;
+                        }
+                    }
                 }
-                if let Some(old) = kept {
-                    let print = self.classified.get(&old).cloned();
-                    self.declined.insert(read.candidate.path.clone(), (old, print));
+                if let Some(kept) = kept {
+                    self.declined.insert(read.candidate.path.clone(), kept);
                 } else {
                     library
                         .catalog()
                         .offer_processing_master(project_id, &path, sha256, classification)
                         .await?;
-                    offers = None;
+                    // An offer already at this path and digest is unchanged.
+                    let known = offers
+                        .iter()
+                        .flatten()
+                        .any(|offer| offer.sha256 == *sha256 && offer.path == path);
+                    if !known {
+                        offers = None;
+                    }
                 }
             }
             self.classified.insert(read.candidate.path, read.candidate.fingerprint);
@@ -586,10 +605,4 @@ impl Watched {
             self.armed = Some(Armed { _guard: guard, overflow, events, folders });
         }
     }
-}
-
-/// Whether `path` is still a file holding the bytes with `sha256`. A file
-/// that is gone, unreadable or different does not hold them.
-fn holds_digest(path: &Path, sha256: &str) -> bool {
-    observe_entry(path).is_ok_and(|evidence| evidence.sha256.as_deref() == Some(sha256))
 }
