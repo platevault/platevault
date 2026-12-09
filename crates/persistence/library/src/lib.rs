@@ -242,9 +242,9 @@ pub use workflow_settings::WORKFLOW_SETTINGS_ID;
 // (project_wrap_up.sql).
 mod project_wrap_up;
 pub use project_wrap_up::{
-    ArchiveAsset, ArchiveDraft, ArchiveMoveRecord, ArchiveRun, CleanupBasis, ClosedProject,
-    KeptLinkRecord, LibraryCleanupItem, TrashBasis, TrashItemDraft, WrapUpFrame, WrapUpTrash,
-    WrapUpTrashItem,
+    ArchiveAsset, ArchiveDraft, ArchiveMoveRecord, ArchiveRun, CleanupBasis, CleanupRecord,
+    ClosedProject, KeptLinkRecord, LibraryCleanupItem, TrashBasis, TrashItemDraft, WrapUpFrame,
+    WrapUpTrash, WrapUpTrashItem,
 };
 
 /// Actual writer-connection settings read back with `PRAGMA` after open.

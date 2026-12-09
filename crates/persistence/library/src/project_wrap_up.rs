@@ -446,6 +446,44 @@ pub struct LibraryCleanupItem {
     pub unrecorded: Option<ItemReason>,
 }
 
+/// What one call to reconcile a library clean-up item settled.
+#[derive(Clone, Debug)]
+pub enum CleanupRecord {
+    /// This call recorded the moved copy Trashed.
+    Recorded(Box<TrashedAsset>),
+    /// The item was already recorded, by this or another driver.
+    AlreadyRecorded,
+    /// The catalog refused to record the copy, for this reason.
+    Unrecorded(ItemReason),
+}
+
+/// The outcome a library clean-up item already holds, read inside the
+/// caller's transaction.
+async fn stored_cleanup_outcome(
+    conn: &mut SqliteConnection,
+    storage_operation_id: Uuid,
+    seq: u32,
+) -> Result<CleanupRecord> {
+    let row = sqlx::query(
+        "SELECT recorded_at, unrecorded_reason FROM library_cleanup_items \
+         WHERE storage_operation_id = ?1 AND seq = ?2",
+    )
+    .bind(storage_operation_id.to_string())
+    .bind(i64::from(seq))
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| {
+        LibraryError::NotFound(format!("library clean-up {storage_operation_id} item {seq}"))
+    })?;
+    if row.try_get::<Option<String>, _>("recorded_at")?.is_some() {
+        return Ok(CleanupRecord::AlreadyRecorded);
+    }
+    match row.try_get::<Option<String>, _>("unrecorded_reason")? {
+        Some(reason) => Ok(CleanupRecord::Unrecorded(from_json(&reason)?)),
+        None => Err(corrupt("library clean-up item neither claimed nor settled")),
+    }
+}
+
 /// One item a Trash step journals.
 #[derive(Clone, Debug)]
 pub struct TrashItemDraft {
@@ -699,6 +737,11 @@ impl Catalog {
     /// mark the item reconciled, in one transaction: a stop leaves both or
     /// neither, and one copy the catalog refuses aborts only its own item.
     ///
+    /// The item is claimed first: only an item neither recorded nor refused
+    /// records its copy. A driver whose item list went stale, because
+    /// another driver settled the item and the copy may since have been put
+    /// back, gets the stored outcome and changes no asset.
+    ///
     /// # Errors
     /// As [`Catalog::record_trashed`] for this one copy.
     pub async fn record_library_cleanup_item(
@@ -706,25 +749,33 @@ impl Catalog {
         storage_operation_id: Uuid,
         seq: u32,
         frame: &TrashedFrame,
-    ) -> Result<TrashedAsset> {
+    ) -> Result<CleanupRecord> {
         Ok(write_txn!(self, |conn| {
             let at = now()?;
-            let trashed = super::trash::record_one(conn, storage_operation_id, frame, &at).await?;
-            sqlx::query(
+            let claimed = sqlx::query(
                 "UPDATE library_cleanup_items SET recorded_at = ?3 \
-                 WHERE storage_operation_id = ?1 AND seq = ?2 AND recorded_at IS NULL",
+                 WHERE storage_operation_id = ?1 AND seq = ?2 \
+                 AND recorded_at IS NULL AND unrecorded_reason IS NULL",
             )
             .bind(storage_operation_id.to_string())
             .bind(i64::from(seq))
             .bind(&at)
             .execute(&mut *conn)
-            .await?;
-            trashed
+            .await?
+            .rows_affected();
+            if claimed == 0 {
+                stored_cleanup_outcome(conn, storage_operation_id, seq).await?
+            } else {
+                CleanupRecord::Recorded(Box::new(
+                    super::trash::record_one(conn, storage_operation_id, frame, &at).await?,
+                ))
+            }
         }))
     }
 
     /// Keep why the catalog refused to record item `seq`'s moved copy, so
-    /// the item is reported with it and no recovery retries it.
+    /// the item is reported with it and no recovery retries it. An item
+    /// another driver settled first keeps its outcome, which is returned.
     ///
     /// # Errors
     /// `PersistenceFailure` when the catalog cannot be written.
@@ -733,19 +784,25 @@ impl Catalog {
         storage_operation_id: Uuid,
         seq: u32,
         reason: &ItemReason,
-    ) -> Result<()> {
-        write_txn!(self, |conn| {
-            sqlx::query(
+    ) -> Result<CleanupRecord> {
+        Ok(write_txn!(self, |conn| {
+            let claimed = sqlx::query(
                 "UPDATE library_cleanup_items SET unrecorded_reason = ?3 \
-                 WHERE storage_operation_id = ?1 AND seq = ?2 AND recorded_at IS NULL",
+                 WHERE storage_operation_id = ?1 AND seq = ?2 \
+                 AND recorded_at IS NULL AND unrecorded_reason IS NULL",
             )
             .bind(storage_operation_id.to_string())
             .bind(i64::from(seq))
             .bind(to_json(reason)?)
             .execute(&mut *conn)
-            .await?;
-        });
-        Ok(())
+            .await?
+            .rows_affected();
+            if claimed == 0 {
+                stored_cleanup_outcome(conn, storage_operation_id, seq).await?
+            } else {
+                CleanupRecord::Unrecorded(reason.clone())
+            }
+        }))
     }
 
     /// Library clean-ups a stop left unfinished or unreconciled: operations

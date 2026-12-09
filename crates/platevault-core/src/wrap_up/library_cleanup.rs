@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use persistence_library::{LibraryCleanupItem, TrashedFrame};
+use persistence_library::{CleanupRecord, LibraryCleanupItem, TrashedFrame};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -219,14 +219,23 @@ impl Library {
             let Some(sha256) = step.source.sha256.clone() else { continue };
             let frame = TrashedFrame { asset_id: item.asset_id, sha256 };
             match catalog.record_library_cleanup_item(storage, item.seq, &frame).await {
-                Ok(trashed) => {
+                Ok(CleanupRecord::Recorded(trashed)) => {
                     item.recorded = true;
                     locations.insert(trashed.asset.location_id);
                 }
+                // Another driver settled the item first: keep its outcome.
+                Ok(CleanupRecord::AlreadyRecorded) => item.recorded = true,
+                Ok(CleanupRecord::Unrecorded(reason)) => item.unrecorded = Some(reason),
                 Err(error) if refuses_record(&error) => {
                     let reason = ItemReason::new(ReasonCode::Interrupted, error.to_string());
-                    catalog.mark_library_cleanup_unrecorded(storage, item.seq, &reason).await?;
-                    item.unrecorded = Some(reason);
+                    match catalog
+                        .mark_library_cleanup_unrecorded(storage, item.seq, &reason)
+                        .await?
+                    {
+                        CleanupRecord::AlreadyRecorded => item.recorded = true,
+                        CleanupRecord::Unrecorded(kept) => item.unrecorded = Some(kept),
+                        CleanupRecord::Recorded(_) => {}
+                    }
                 }
                 Err(error) => return Err(error),
             }

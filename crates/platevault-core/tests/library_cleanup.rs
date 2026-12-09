@@ -1202,3 +1202,69 @@ async fn a_stale_hold_refusal_cannot_block_a_copy_another_driver_is_moving() {
     }
     assert_eq!(trashed, 1, "exactly the copy B was moving is Trashed");
 }
+
+/// A driver whose item list went stale replays the receipt of a copy
+/// another driver recorded Trashed and the user then put back: the claim
+/// fails, the stored outcome comes back, and the restored copy stays
+/// Available with its one Trash episode closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_receipt_cannot_trash_a_restored_copy() {
+    use persistence_library::{CleanupRecord, TrashedFrame};
+    use sqlx::Connection as _;
+    let world = copies().await;
+    let trash = bin(world.temp.path());
+    let review = world.library.library_cleanup_review(trash.dyn_trash()).await.unwrap();
+    let picks = vec![pick(TrashGroup::DuplicateCopies, world.assets[1])];
+    let report =
+        world.library.library_cleanup(&request(&review, picks), trash.dyn_trash()).await.unwrap();
+    assert_eq!(report.moved.len(), 1, "{report:#?}");
+    let catalog = world.library.catalog();
+    let copy = catalog.asset(world.assets[1]).await.unwrap();
+    assert_eq!(copy.availability, Availability::Trashed);
+
+    // The user puts the file back and a rescan closes its Trash episode.
+    let moved = trash.moved();
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0], world.paths[1]);
+    let binned = world.temp.path().join("bin/000-light_001.fits");
+    fs::rename(binned, &world.paths[1]).unwrap();
+    scan_support::scan_to_end(&world.library, copy.location_id).await;
+    assert_ne!(catalog.asset(world.assets[1]).await.unwrap().availability, Availability::Trashed);
+
+    // A second driver replays the receipt from the item list it read first.
+    let db = fs::canonicalize(world.temp.path()).unwrap().join("library.sqlite");
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&db),
+    )
+    .await
+    .unwrap();
+    let (storage, seq): (String, i64) = sqlx::query_as(
+        "SELECT storage_operation_id, seq FROM library_cleanup_items WHERE asset_id = ?1",
+    )
+    .bind(world.assets[1].to_string())
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    let storage: Uuid = storage.parse().unwrap();
+    let seq = u32::try_from(seq).unwrap();
+    let operation = catalog.storage_operation(storage).await.unwrap();
+    let sha256 = operation.items[seq as usize].source.sha256.clone().unwrap();
+    let frame = TrashedFrame { asset_id: world.assets[1], sha256 };
+    let replay = catalog.record_library_cleanup_item(storage, seq, &frame).await.unwrap();
+    assert!(matches!(replay, CleanupRecord::AlreadyRecorded), "{replay:?}");
+    let reason = ItemReason::new(ReasonCode::Interrupted, "stale");
+    let refused = catalog.mark_library_cleanup_unrecorded(storage, seq, &reason).await.unwrap();
+    assert!(matches!(refused, CleanupRecord::AlreadyRecorded), "{refused:?}");
+
+    let copy = catalog.asset(world.assets[1]).await.unwrap();
+    assert_eq!(copy.availability, Availability::Available);
+    assert!(world.paths[1].exists());
+    let episodes: Vec<(Option<String>,)> =
+        sqlx::query_as("SELECT put_back_at FROM asset_trash_episodes WHERE asset_id = ?1")
+            .bind(world.assets[1].to_string())
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(episodes.len(), 1, "one OS move opened one episode: {episodes:?}");
+    assert!(episodes[0].0.is_some(), "the episode stays closed");
+}
