@@ -144,7 +144,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const index = current ? orderedIds.indexOf(current.asset.id) : -1
   const selectedFrames = frames.filter((f) => selection.ids.has(f.asset.id))
   const hiddenSelected = selectedFrames.filter((f) => !shownIds.has(f.asset.id)).length
-  const targets = selectedFrames.length > 1 ? selectedFrames : current ? [current] : []
+  // A ⌘A or threshold selection is the target even when it holds one frame: the current frame may be another one.
+  const targets = selectedFrames.length > 1 || (selection.origin !== "hand" && selectedFrames.length > 0) ? selectedFrames : current ? [current] : []
   const reference = compare ? (frames.find((f) => f.asset.id === refId && f.asset.id !== currentId) ?? null) : null
   const overlay: CornerOverlay = { fwhm: prefs.cornerFwhm, eccentricity: prefs.cornerEccentricity }
   const name = (f: Frame) => f.display.name
@@ -333,11 +334,12 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     chooseView(next)
   }
 
-  function selectByThreshold({ metric, direction, value, ids }: ThresholdChoice) {
+  function selectByThreshold({ metric, direction, value, unit, ids }: ThresholdChoice) {
     setSelection({ ids: new Set(ids), origin: "threshold" })
-    setThreshold({ seriesId: metric, direction, value })
-    const units = frames.map((f) => metricOf(f, metric)?.units).find((u) => u !== undefined) ?? "dimensionless"
-    const said = { count: ids.length, metric: metricLabel(m, metric), value: formatMetric(m, value, units) }
+    const measuredIn = frames.map((f) => metricOf(f, metric)?.units).find((u) => u !== undefined) ?? "dimensionless"
+    // The plot draws the values as measured: a line in another unit would sit at the wrong height, so none is drawn.
+    setThreshold(unit === null || unit === measuredIn ? { seriesId: metric, direction, value } : null)
+    const said = { count: ids.length, metric: metricLabel(m, metric), value: formatMetric(m, value, unit ?? measuredIn) }
     announce(direction === "above" ? m.review_announce_threshold_above(said) : m.review_announce_threshold_below(said))
   }
   const thresholdLabel = m.review_select_by_threshold_ellipsis()

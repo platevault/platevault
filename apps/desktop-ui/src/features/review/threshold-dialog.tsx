@@ -3,6 +3,9 @@
  * above or below, and a value in the metric's unit. It reads how many frames
  * match and how many have no value as you type, and its action selects the
  * matches. It never marks: a mark on its selection asks first (PIX-FR-14).
+ * It names the values' source, and FWHM and HFR take a cutoff in pixels or
+ * arcseconds (PIX-AC-14). The counts sit in one polite status region, so a
+ * screen reader hears them change while focus stays in the value.
  */
 import type { MetricId, ReviewFrame_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
@@ -11,12 +14,14 @@ import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { KeyValueList } from "@/components/app/data"
 import { formatCount } from "@/lib/format"
 import { FRAME_METRICS, metricLabel } from "./columns"
-import { type ThresholdDirection, thresholdSelection } from "./threshold"
+import { ANGULAR_METRICS, type AngularUnit, type ThresholdDirection, thresholdSelection } from "./threshold"
 
 export interface ThresholdChoice {
   metric: MetricId
   direction: ThresholdDirection
   value: number
+  /** The cutoff's unit for an angular metric; null compares the values as measured. */
+  unit: AngularUnit | null
   ids: string[]
 }
 
@@ -30,13 +35,16 @@ export interface ThresholdDialogProps {
 interface Draft {
   metric: MetricId
   direction: ThresholdDirection
+  unit: AngularUnit
   value: number | null
 }
 
 export function ThresholdDialog({ open, onOpenChange, frames, onSelect }: ThresholdDialogProps) {
   const m = useMessages()
-  const { values, set } = useDialogForm<Draft>(open, () => ({ metric: "fwhm_median", direction: "above", value: null }))
-  const result = thresholdSelection(frames, values.metric, values.direction, values.value)
+  const { values, set } = useDialogForm<Draft>(open, () => ({ metric: "fwhm_median", direction: "above", unit: "px", value: null }))
+  const angular = ANGULAR_METRICS.includes(values.metric)
+  const unit: AngularUnit | null = angular ? values.unit : null
+  const result = thresholdSelection(frames, values.metric, values.direction, values.value, unit)
   const label = m.review_select_frames({ count: result.ids.length })
   return (
     <FormDialog
@@ -56,7 +64,7 @@ export function ThresholdDialog({ open, onOpenChange, frames, onSelect }: Thresh
               : undefined,
         run: () => {
           if (values.value === null) return
-          onSelect({ metric: values.metric, direction: values.direction, value: values.value, ids: result.ids })
+          onSelect({ metric: values.metric, direction: values.direction, value: values.value, unit, ids: result.ids })
         },
       }}
     >
@@ -70,13 +78,34 @@ export function ThresholdDialog({ open, onOpenChange, frames, onSelect }: Thresh
         ]}
         onChange={(direction) => set({ direction })}
       />
-      <NumberField label={m.review_threshold_value()} value={values.value} step={0.1} onChange={(value) => set({ value })} />
-      <KeyValueList
-        items={[
-          { label: m.review_threshold_matches(), value: m.review_frames_count({ count: result.ids.length }) },
-          ...(result.notMeasured.length > 0 ? [{ label: m.status_not_measured(), value: formatCount(result.notMeasured.length) }] : []),
-        ]}
+      {angular && (
+        <SegmentedField
+          label={m.review_threshold_unit()}
+          value={values.unit}
+          options={[
+            { value: "px", label: m.review_unit_px() },
+            { value: "arcsec", label: m.review_unit_arcsec() },
+          ]}
+          onChange={(next) => set({ unit: next })}
+        />
+      )}
+      <NumberField
+        label={m.review_threshold_value()}
+        unit={unit === "px" ? m.review_unit_px_symbol() : unit === "arcsec" ? m.review_unit_arcsec_symbol() : undefined}
+        value={values.value}
+        step={0.1}
+        onChange={(value) => set({ value })}
       />
+      <KeyValueList items={[{ label: m.review_threshold_source(), value: m.review_note_source_built_in() }]} />
+      <div role="status" aria-live="polite" aria-atomic="true">
+        <KeyValueList
+          items={[
+            { label: m.review_threshold_matches(), value: m.review_frames_count({ count: result.ids.length }) },
+            ...(result.notMeasured.length > 0 ? [{ label: m.status_not_measured(), value: formatCount(result.notMeasured.length) }] : []),
+            ...(result.noScale.length > 0 ? [{ label: m.review_threshold_no_scale(), value: formatCount(result.noScale.length) }] : []),
+          ]}
+        />
+      </div>
     </FormDialog>
   )
 }
