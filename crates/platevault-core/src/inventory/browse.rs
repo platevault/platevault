@@ -13,7 +13,7 @@
 //! above is held without `FILE_SHARE_DELETE`, so none of them can be renamed
 //! or replaced meanwhile. The folders above are opened only to pass through
 //! (`O_PATH` on Linux, `O_SEARCH` on macOS when reading is denied,
-//! `FILE_READ_ATTRIBUTES` on Windows), so one a person may pass but not list
+//! `FILE_TRAVERSE` on Windows), so one a person may pass but not list
 //! denies nothing below it. The folder is then listed through the handle it
 //! was opened as, and each entry is inspected relative to that handle, so a
 //! name swapped for a link after it was checked is never read through.

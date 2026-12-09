@@ -254,12 +254,9 @@ pub fn volume_mount_points() -> io::Result<Vec<(PathBuf, PathBuf)>> {
         return Err(io::Error::last_os_error());
     }
     let close = Close(find);
-    let mut points = Vec::new();
+    let mut volumes = Vec::new();
     loop {
-        let volume = PathBuf::from(OsString::from_wide(until_nul(&name)));
-        points.extend(
-            paths_of_volume(until_nul(&name))?.into_iter().map(|point| (volume.clone(), point)),
-        );
+        volumes.push(until_nul(&name).to_vec());
         // SAFETY: the handle is open and `name` is a writable buffer of the
         // length passed.
         #[allow(unsafe_code)]
@@ -267,11 +264,27 @@ pub fn volume_mount_points() -> io::Result<Vec<(PathBuf, PathBuf)>> {
         if next == 0 {
             let error = io::Error::last_os_error();
             if error.raw_os_error() == i32::try_from(ERROR_NO_MORE_FILES).ok() {
-                return Ok(points);
+                return Ok(mount_pairs(&volumes, paths_of_volume));
             }
             return Err(error);
         }
     }
+}
+
+/// Each volume's `(volume, folder)` pairs, `paths_of` giving its folders. A
+/// volume whose folders can't be read is left out; the others are kept.
+fn mount_pairs(
+    volumes: &[Vec<u16>],
+    mut paths_of: impl FnMut(&[u16]) -> io::Result<Vec<PathBuf>>,
+) -> Vec<(PathBuf, PathBuf)> {
+    volumes
+        .iter()
+        .flat_map(|name| {
+            let volume = PathBuf::from(OsString::from_wide(name));
+            let points = paths_of(name).unwrap_or_default();
+            points.into_iter().map(move |point| (volume.clone(), point))
+        })
+        .collect()
 }
 
 /// The folders the volume `\\?\Volume{GUID}\` is mounted at; none for a
@@ -346,6 +359,22 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    /// One volume whose folders can't be read, between two that can: the
+    /// two are still listed.
+    #[test]
+    fn a_volume_whose_folders_cannot_be_read_hides_no_other() {
+        let wide = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        let volumes = [wide(r"\\?\Volume{a}\"), wide(r"\\?\Volume{b}\"), wide(r"\\?\Volume{c}\")];
+        let pairs = mount_pairs(&volumes, |name| {
+            if name == wide(r"\\?\Volume{b}\").as_slice() {
+                return Err(io::Error::from_raw_os_error(21));
+            }
+            Ok(vec![PathBuf::from(OsString::from_wide(name)).join("at")])
+        });
+        let volumes: Vec<_> = pairs.iter().map(|(volume, _)| volume.clone()).collect();
+        assert_eq!(volumes, [PathBuf::from(r"\\?\Volume{a}\"), PathBuf::from(r"\\?\Volume{c}\")]);
+    }
 
     #[test]
     fn error_dialogs_are_off_inside_and_the_mode_is_restored_after() {
