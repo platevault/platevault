@@ -8421,5 +8421,42 @@
         "count=*, countPlural=*": "{n} projetos"
       }
     }
+  ],
+  "wrapup_cleanup_col_references": "Outros Projetos",
+  "wrapup_cleanup_col_original": "Original mantido",
+  "wrapup_cleanup_used_by": [
+    {
+      "declarations": [
+        "input count",
+        "input names",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Usado por {count} outro Projeto: {names}",
+        "countPlural=*": "Usado por {count} outros Projetos: {names}"
+      }
+    }
+  ],
+  "wrapup_cleanup_no_references": "Nenhum",
+  "wrapup_cleanup_original_missing": "Nenhum original mantido registrado",
+  "wrapup_cleanup_original_on_record": "{path} · SHA-256 {digest}",
+  "wrapup_cleanup_row_label": "{path}, {detail}",
+  "wrapup_cleanup_referenced_notice": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} item é usado por outro Projeto, por isso não está marcado.",
+        "countPlural=*": "{count} itens são usados por outros Projetos, por isso não estão marcados."
+      }
+    }
   ]
 }

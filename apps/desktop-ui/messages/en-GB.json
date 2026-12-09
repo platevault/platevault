@@ -7879,5 +7879,42 @@
         "countPlural=*": "{n} Projects"
       }
     }
+  ],
+  "wrapup_cleanup_col_references": "Other Projects",
+  "wrapup_cleanup_col_original": "Retained original",
+  "wrapup_cleanup_used_by": [
+    {
+      "declarations": [
+        "input count",
+        "input names",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Used by {count} other Project: {names}",
+        "countPlural=*": "Used by {count} other Projects: {names}"
+      }
+    }
+  ],
+  "wrapup_cleanup_no_references": "None",
+  "wrapup_cleanup_original_missing": "No retained original on record",
+  "wrapup_cleanup_original_on_record": "{path} · SHA-256 {digest}",
+  "wrapup_cleanup_row_label": "{path}, {detail}",
+  "wrapup_cleanup_referenced_notice": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} entry is used by another Project, so it isn't ticked.",
+        "countPlural=*": "{count} entries are used by other Projects, so they aren't ticked."
+      }
+    }
   ]
 }

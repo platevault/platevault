@@ -13,7 +13,7 @@
 //! recorded evidence re-verifies. Anything that fails stays, named.
 //! `Processing/`, `Output/`, originals and library frames are never listed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -28,10 +28,10 @@ use crate::custody::trash::{self, OsTrash, Retirement};
 use crate::layout::{VIEW_FOLDER, VIEW_PREVIOUS_FOLDER};
 use crate::library::{blocking, Library};
 use crate::{
-    inventory, CleanUpEntry, CleanUpEntryKind, CleanUpOutcome, CleanUpReport, CleanUpRequest,
-    CleanUpResult, CleanUpReview, EntryEvidence, EntryKind, EntryPlacement, ItemReason, KeptCopy,
-    LibraryError, ManifestEntry, NativePath, ObservationFingerprint, PreviousItemReview,
-    ReasonCode, WrapUpOutcome, WrapUpStep,
+    inventory, CleanUpEntry, CleanUpEntryKind, CleanUpOutcome, CleanUpReference, CleanUpReport,
+    CleanUpRequest, CleanUpResult, CleanUpReview, EntryEvidence, EntryKind, EntryPlacement,
+    ItemReason, KeptCopy, LibraryError, ManifestEntry, NativePath, ObservationFingerprint,
+    PreviousItemReview, ReasonCode, RetainedOriginal, WrapUpOutcome, WrapUpStep,
 };
 
 impl Library {
@@ -56,7 +56,15 @@ impl Library {
             }
             None => BTreeSet::new(),
         };
-        blocking(move || review(&inputs, &removed)).await
+        let sources: BTreeSet<Uuid> = inputs
+            .installed
+            .iter()
+            .flat_map(|installed| installed.entries.iter())
+            .filter(|entry| !removed.contains(&entry.seq))
+            .map(files::source_id)
+            .collect();
+        let references = self.catalog().clean_up_references(project_id, &sources).await?;
+        blocking(move || review(&inputs, &removed, &references)).await
     }
 
     /// Clean up the rows the user confirmed (STO-FR-04/05) and record the
@@ -238,8 +246,17 @@ fn retirement(retired: Retirement) -> CleanUpOutcome {
     }
 }
 
-fn review(inputs: &ApplyInputs, removed: &BTreeSet<u32>) -> Result<CleanUpReview, LibraryError> {
+/// The rows Clean up offers. A placed entry's retained original is the one
+/// the catalogue records for it; a leftover has none on record, since its
+/// Trash re-verifies only its own evidence. An entry another Project still
+/// references is never preselected.
+fn review(
+    inputs: &ApplyInputs,
+    removed: &BTreeSet<u32>,
+    references: &BTreeMap<Uuid, Vec<CleanUpReference>>,
+) -> Result<CleanUpReview, LibraryError> {
     let project = project_folder(inputs.parent.as_ref(), &inputs.name)?;
+    let originals = files::Original::all(inputs);
     let mut entries = Vec::new();
     if let (Some(project), Some(installed)) = (&project, &inputs.installed) {
         let view = project.join(VIEW_FOLDER);
@@ -247,11 +264,24 @@ fn review(inputs: &ApplyInputs, removed: &BTreeSet<u32>) -> Result<CleanUpReview
             let relative = entry.path.relative_path()?;
             let Ok(metadata) = fs::symlink_metadata(view.join(&relative)) else { continue };
             let link = entry.placement == EntryPlacement::Symlink;
+            let source = files::source_id(entry);
+            let other_projects = references.get(&source).cloned().unwrap_or_default();
+            let retained_original = match originals.get(&source) {
+                Some(original) => RetainedOriginal::OnRecord {
+                    root: original.root.clone(),
+                    path: original.path.clone(),
+                    size_bytes: entry.source_fingerprint.size_bytes,
+                    sha256: entry.source_sha256.clone(),
+                },
+                None => RetainedOriginal::Missing,
+            };
             entries.push(CleanUpEntry {
                 path: NativePath::from_path(&Path::new(VIEW_FOLDER).join(&relative)),
                 kind: CleanUpEntryKind::Placed { seq: entry.seq, placement: entry.placement },
                 size_bytes: if link { 0 } else { metadata.len() },
-                preselected: !link,
+                preselected: !link && other_projects.is_empty(),
+                other_projects,
+                retained_original,
             });
         }
     }
@@ -260,6 +290,8 @@ fn review(inputs: &ApplyInputs, removed: &BTreeSet<u32>) -> Result<CleanUpReview
             path: item.path.clone(),
             kind: CleanUpEntryKind::Leftover { reason: item.reason },
             size_bytes: item.evidence.fingerprint.size_bytes,
+            other_projects: Vec::new(),
+            retained_original: RetainedOriginal::Missing,
             preselected: false,
         });
     }

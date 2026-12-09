@@ -1,0 +1,203 @@
+/**
+ * Wrap up's Clean up step over a mocked library host: each row shows its
+ * path, role, the other Projects that still reference its original, the
+ * retained-original evidence on record and its bytes (J27 S4, 071 STO-FR-02).
+ * A referenced copy is not ticked; a row with no retained original says so
+ * and never claims one. Loading, a failed read and an empty View each read
+ * plainly.
+ */
+import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
+import type { CleanUpEntry, CleanUpReview, NativePathWire, ProjectInputs_Serialize, ProjectSummary, WrapUpStatus } from "@/api/ipc"
+import { createQueryClient } from "@/api/query"
+import { AppRoot } from "@/app/root"
+import { m } from "@/lib/i18n"
+import { createShellRouter } from "@/routes"
+import { resetCloseRuns } from "./close-run"
+import { ProjectPage } from "./project-page"
+import { ProjectsPage } from "./projects-page"
+import { resetArchiveChoices } from "./wrap-up"
+
+const P = "11111111-1111-1111-1111-111111111111"
+const SADR = "33333333-3333-3333-3333-333333333333"
+const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
+const TEST_MS = 30_000
+const SHA = "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12"
+
+const summary: ProjectSummary = { id: P, name: "Cygnus HOO", lifecycle: "open", revision: 4, subjects: ["NGC 7000"], rigCount: 1, goalCount: 0 }
+const INPUTS: ProjectInputs_Serialize = {
+  desired: { projectId: P, revision: 4, lifecycle: "open", settings: { mode: "copies", keywords: null, profileId: null, parent: path("/p") }, groups: [], sessions: [], captures: [] },
+  keywords: { group: "GROUP", panel: "PANEL" },
+  folders: [],
+  pending: [],
+  suggestions: [],
+  panels: [],
+  panelOffers: [],
+}
+const status: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up" }
+
+const copy = (name: string, over: Partial<CleanUpEntry> = {}): CleanUpEntry => ({
+  path: path(`View/Ha/${name}`),
+  kind: { kind: "placed", seq: 1, placement: { kind: "copy" } },
+  sizeBytes: 2048,
+  otherProjects: [],
+  retainedOriginal: { evidence: "on_record", root: path("/Astro"), path: path(`Captures/${name}`), sizeBytes: 2048, sha256: SHA },
+  preselected: true,
+  ...over,
+})
+const held = copy("Light_001.fits", { otherProjects: [{ projectId: SADR, name: "Sadr region" }], preselected: false })
+const free = copy("Light_002.fits")
+const leftover: CleanUpEntry = {
+  path: path("View (previous)/notes.txt"),
+  kind: { kind: "leftover", reason: "unticked_file" },
+  sizeBytes: 8,
+  otherProjects: [],
+  retainedOriginal: { evidence: "missing" },
+  preselected: false,
+}
+const review = (entries: CleanUpEntry[]): CleanUpReview => ({ projectId: P, desiredRevision: 4, generation: 1, entries })
+
+type Answer = (args: Record<string, unknown>) => unknown
+
+function host(answers: Record<string, Answer>) {
+  const calls: { command: string; args: Record<string, unknown> }[] = []
+  mockIPC((command, args) => {
+    const fields = (args ?? {}) as Record<string, unknown>
+    if (command === "plugin:event|listen") return fields.handler
+    if (command === "plugin:event|unlisten") return null
+    calls.push({ command, args: fields })
+    const answer = answers[command]
+    if (answer) return answer(fields)
+    switch (command) {
+      case "library_issues":
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+      case "library_list_locations":
+      case "library_list_operations":
+      case "prepare_profiles":
+      case "project_previous_items":
+        return []
+      case "project_list":
+        return [summary]
+      case "project_rows":
+        return [{ ...summary, work: { pendingChanges: 0, next: null } }]
+      case "project_inputs":
+        return INPUTS
+      case "project_progress":
+        return { projectId: P, revision: 4, goals: [], warnings: [] }
+      case "project_wrap_up_status":
+        return status
+      default:
+        return null
+    }
+  })
+  return { sent: (command: string) => calls.filter((c) => c.command === command) }
+}
+
+function renderAt(url: string) {
+  const history = createMemoryHistory({ initialEntries: [url] })
+  const pages = (appWindow: AnyRoute): AnyRoute[] => [
+    createRoute({ getParentRoute: () => appWindow, path: "/projects", component: ProjectsPage }),
+    createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: ProjectPage }),
+  ]
+  render(<AppRoot router={createShellRouter(history, pages)} client={createQueryClient()} />)
+}
+
+const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
+const URL_ = `/projects/${P}?stage=wrap-up&step=clean_up`
+const rowOf = (text: string) => screen.getByText(text).closest("tr")!
+
+beforeAll(() => {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Element.prototype.scrollIntoView = () => {}
+})
+
+afterAll(() => {
+  globalThis.ResizeObserver = original.resizeObserver
+  Element.prototype.scrollIntoView = original.scrollIntoView
+})
+
+afterEach(() => {
+  cleanup()
+  clearMocks()
+  resetCloseRuns()
+  resetArchiveChoices()
+})
+
+describe("Wrap up Clean up step", { timeout: TEST_MS }, () => {
+  it("names the other Projects that use an entry's original and leaves that entry unticked", async () => {
+    host({ project_clean_up_review: () => review([held, free]) })
+    renderAt(URL_)
+    const used = m.wrapup_cleanup_used_by({ count: 1, names: "Sadr region" })
+    expect(await screen.findByText(used)).toBeInTheDocument()
+    const heldRow = rowOf("View/Ha/Light_001.fits")
+    expect(within(heldRow).getByText(used)).toBeInTheDocument()
+    const heldBox = within(heldRow).getByRole("checkbox")
+    expect(heldBox).not.toBeChecked()
+    // The screen reader hears the reference with the row's checkbox.
+    expect(heldBox).toHaveAccessibleName(m.table_select_row({ name: m.wrapup_cleanup_row_label({ path: "View/Ha/Light_001.fits", detail: used }) }))
+    const freeRow = rowOf("View/Ha/Light_002.fits")
+    expect(within(freeRow).getByText(m.wrapup_cleanup_no_references())).toBeInTheDocument()
+    expect(within(freeRow).getByRole("checkbox")).toBeChecked()
+    expect(screen.getByText(m.wrapup_cleanup_referenced_notice({ count: 1 }))).toBeInTheDocument()
+  })
+
+  it("shows the retained original on record, and says plainly when there is none", async () => {
+    host({ project_clean_up_review: () => review([free, leftover]) })
+    renderAt(URL_)
+    const freeRow = await waitFor(() => rowOf("View/Ha/Light_002.fits"))
+    expect(within(freeRow).getByText(m.wrapup_cleanup_original_on_record({ path: "/Astro/Captures/Light_002.fits", digest: SHA.slice(0, 12) }))).toBeInTheDocument()
+    const leftRow = rowOf("View (previous)/notes.txt")
+    expect(within(leftRow).getByText(m.wrapup_cleanup_original_missing())).toBeInTheDocument()
+    expect(within(leftRow).queryByText(/SHA-256/)).toBeNull()
+    expect(within(leftRow).getByRole("checkbox")).toHaveAccessibleName(
+      m.table_select_row({ name: m.wrapup_cleanup_row_label({ path: "View (previous)/notes.txt", detail: m.wrapup_cleanup_original_missing() }) }),
+    )
+  })
+
+  it("ticks and unticks a referenced entry from the keyboard", async () => {
+    const user = userEvent.setup()
+    host({ project_clean_up_review: () => review([held]) })
+    renderAt(URL_)
+    await screen.findByText("View/Ha/Light_001.fits")
+    const box = within(rowOf("View/Ha/Light_001.fits")).getByRole("checkbox")
+    box.focus()
+    await user.keyboard(" ")
+    expect(box).toBeChecked()
+    await user.keyboard(" ")
+    expect(box).not.toBeChecked()
+  })
+
+  it("says so when the View has nothing left to clean up", async () => {
+    host({ project_clean_up_review: () => review([]) })
+    renderAt(URL_)
+    expect(await screen.findByText(m.wrapup_offer_view_none())).toBeInTheDocument()
+  })
+
+  it("shows loading while the review is on its way, and a failed read with Retry", async () => {
+    let fail = true
+    let release: (value: CleanUpReview) => void = () => undefined
+    host({
+      project_clean_up_review: () => {
+        if (fail) {
+          fail = false
+          return Promise.reject({ code: "persistence_failure", message: "catalog unreadable", retry: "retry" })
+        }
+        return new Promise<CleanUpReview>((resolve) => (release = resolve))
+      },
+    })
+    const user = userEvent.setup()
+    renderAt(URL_)
+    const retry = await screen.findByRole("button", { name: m.verb_retry() })
+    await user.click(retry)
+    expect((await screen.findAllByText(m.common_loading())).length).toBeGreaterThan(0)
+    release(review([free]))
+    expect(await screen.findByText("View/Ha/Light_002.fits")).toBeInTheDocument()
+  })
+})

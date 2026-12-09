@@ -22,12 +22,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use platevault_model::{
     counts_as_confirmed, ApplicableQuality, ArchiveFile, ArchiveMove, ArchiveMoveOutcome,
-    ArchiveProgress, Asset, AssociationState, Availability, ClosePolicy, ClosedSnapshot,
-    EvidenceItem, FileIdentity, ItemChange, ItemOutcome, ItemPhase, ItemReason, KeptViewLink,
-    LibraryError, Location, ManifestEntry, MeasurementMethod, NativePath, ObservationFingerprint,
-    ProjectLifecycle, ProjectOperation, ProjectOperationKind, Revision, SettledPin,
-    StorageItemDraft, StorageOperationKind, TrashGroup, WrapUpBlocker, WrapUpOutcome, WrapUpRecord,
-    WrapUpStatus, WrapUpStep,
+    ArchiveProgress, Asset, AssociationState, Availability, CleanUpReference, ClosePolicy,
+    ClosedSnapshot, EvidenceItem, FileIdentity, ItemChange, ItemOutcome, ItemPhase, ItemReason,
+    KeptViewLink, LibraryError, Location, ManifestEntry, MeasurementMethod, NativePath,
+    ObservationFingerprint, ProjectLifecycle, ProjectOperation, ProjectOperationKind, Revision,
+    SettledPin, StorageItemDraft, StorageOperationKind, TrashGroup, WrapUpBlocker, WrapUpOutcome,
+    WrapUpRecord, WrapUpStatus, WrapUpStep,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -346,6 +346,40 @@ impl Catalog {
         removed_seqs(&mut conn, project_id, generation).await
     }
 
+    /// The open Projects other than `project_id` that still reference each
+    /// of `sources` (asset or master ids): they hold its session, or their
+    /// installed or previous View places it and Clean up didn't remove it
+    /// (STO-FR-02). Ordered by Project name.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for a corrupt record.
+    pub async fn clean_up_references(
+        &self,
+        project_id: Uuid,
+        sources: &BTreeSet<Uuid>,
+    ) -> Result<BTreeMap<Uuid, Vec<CleanUpReference>>> {
+        let mut references: BTreeMap<Uuid, Vec<CleanUpReference>> = BTreeMap::new();
+        if sources.is_empty() {
+            return Ok(references);
+        }
+        let mut conn = self.reader().await?;
+        let rows = sqlx::query(REFERENCES)
+            .bind(project_id.to_string())
+            .bind(json_ids(sources)?)
+            .fetch_all(&mut *conn)
+            .await?;
+        for row in rows {
+            references
+                .entry(parse_uuid(&row.try_get::<String, _>("source_id")?)?)
+                .or_default()
+                .push(CleanUpReference {
+                    project_id: parse_uuid(&row.try_get::<String, _>("project_id")?)?,
+                    name: row.try_get("name")?,
+                });
+        }
+        Ok(references)
+    }
+
     /// Finish the running Clean up: retire the installed manifest when its
     /// `View/` is gone, record the step Finished and settle the operation,
     /// in one transaction.
@@ -371,6 +405,22 @@ impl Catalog {
         }))
     }
 }
+
+/// Who still references each source of `?2` other than Project `?1`: an
+/// open Project holding its session, or whose installed or previous View
+/// places it, less what Clean up removed.
+const REFERENCES: &str = "SELECT a.id AS source_id, p.id AS project_id, p.name FROM assets a \
+     JOIN project_sessions s ON s.session_id = a.session_id \
+     JOIN projects p ON p.id = s.project_id \
+     WHERE p.lifecycle = 'open' AND p.id <> ?1 AND a.id IN (SELECT value FROM json_each(?2)) \
+     UNION SELECT coalesce(e.asset_id, e.master_id), p.id, p.name FROM view_manifest_entries e \
+     JOIN view_manifests m ON m.project_id = e.project_id AND m.generation = e.generation \
+     JOIN projects p ON p.id = e.project_id \
+     WHERE m.state IN ('installed', 'previous') AND p.lifecycle = 'open' AND p.id <> ?1 \
+     AND coalesce(e.asset_id, e.master_id) IN (SELECT value FROM json_each(?2)) \
+     AND NOT EXISTS (SELECT 1 FROM view_entry_removals r WHERE r.project_id = e.project_id \
+         AND r.generation = e.generation AND r.seq = e.seq) \
+     ORDER BY 3, 2, 1";
 
 async fn removed_seqs(
     conn: &mut SqliteConnection,

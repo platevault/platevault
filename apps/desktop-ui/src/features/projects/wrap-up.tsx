@@ -220,6 +220,31 @@ function entryKind(m: Messages, entry: CleanUpEntry): string {
 
 const entryId = (e: CleanUpEntry) => pathText(e.path)
 
+/** The other open Projects that still reference the entry's original, by count and name (STO-FR-02); null when none do. */
+function usedByText(m: Messages, entry: CleanUpEntry): string | null {
+  if (entry.otherProjects.length === 0) return null
+  return m.wrapup_cleanup_used_by({ count: entry.otherProjects.length, names: entry.otherProjects.map((p) => p.name).join(", ") })
+}
+
+/** The original's full path: its recorded path below its registered root, joined with the root's own separator. */
+function originalPath(root: string, path: string): string {
+  const separator = root.includes("\\") && !root.includes("/") ? "\\" : "/"
+  return root.endsWith(separator) ? `${root}${path}` : `${root}${separator}${path}`
+}
+
+/** The retained original on record with its digest, or a plain statement that there is none: never a claim the record doesn't make. */
+function originalText(m: Messages, entry: CleanUpEntry): string {
+  const original = entry.retainedOriginal
+  if (original.evidence === "missing") return m.wrapup_cleanup_original_missing()
+  return m.wrapup_cleanup_original_on_record({ path: originalPath(pathText(original.root), pathText(original.path)), digest: original.sha256.slice(0, 12) })
+}
+
+/** What a screen reader hears with the row's checkbox: its path and why it needs a look, when it does. */
+function entryLabel(m: Messages, entry: CleanUpEntry): string {
+  const detail = usedByText(m, entry) ?? (entry.retainedOriginal.evidence === "missing" ? m.wrapup_cleanup_original_missing() : null)
+  return detail ? m.wrapup_cleanup_row_label({ path: entryId(entry), detail }) : entryId(entry)
+}
+
 function cleanUpSummary(m: Messages, report: CleanUpReport): string {
   const count = (outcome: "deleted" | "trashed" | "kept") => report.results.filter((r) => r.outcome.outcome === outcome).length
   return m.wrapup_cleanup_done({ deleted: count("deleted"), trashed: count("trashed"), kept: count("kept") })
@@ -262,12 +287,21 @@ function useCleanUpStep(header: ProjectHeader, enabled: boolean): WrapUpStepView
   const columns: Column<CleanUpEntry>[] = [
     { id: "file", header: m.dialog_col_file(), cell: entryId, sortValue: entryId, rowHeader: true, truncate: true },
     { id: "kind", header: m.project_col_kind(), cell: (e) => entryKind(m, e), sortValue: (e) => entryKind(m, e) },
+    {
+      id: "references",
+      header: m.wrapup_cleanup_col_references(),
+      cell: (e) => usedByText(m, e) ?? m.wrapup_cleanup_no_references(),
+      sortValue: (e) => e.otherProjects.length,
+    },
+    { id: "original", header: m.wrapup_cleanup_col_original(), cell: (e) => originalText(m, e), sortValue: (e) => originalText(m, e), truncate: true },
     { id: "size", header: m.dialog_col_size(), cell: (e) => formatBytes(e.sizeBytes), sortValue: (e) => e.sizeBytes, align: "right" },
   ]
+  const referenced = review?.entries.filter((e) => e.otherProjects.length > 0).length ?? 0
   const kept = report?.results.flatMap((r) => (r.outcome.outcome === "kept" ? [{ path: pathText(r.path), reason: reasonText(m, r.outcome.reason.code) }] : [])) ?? []
   const body = (editable: boolean) => (
     <>
       <KeptNotice kept={kept} />
+      {referenced > 0 ? <Notice tone="info" title={m.wrapup_cleanup_referenced_notice({ count: referenced })} /> : null}
       <Reviewed read={read}>
         {(data) => (
           <BoxTable
@@ -275,7 +309,7 @@ function useCleanUpStep(header: ProjectHeader, enabled: boolean): WrapUpStepView
             rows={data.entries}
             columns={columns}
             getRowId={entryId}
-            selection={editable ? { selected, onChange: setTicked, rowLabel: entryId } : undefined}
+            selection={editable ? { selected, onChange: setTicked, rowLabel: (e) => entryLabel(m, e) } : undefined}
             empty={m.wrapup_offer_view_none()}
           />
         )}

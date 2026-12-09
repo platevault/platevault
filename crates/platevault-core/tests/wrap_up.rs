@@ -22,7 +22,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use apply_support::{corrected, world, World, HA, OIII, OIII_FLATS, PROJECT, SEP24, SEP28};
+use apply_support::{corrected, digest, world, World, HA, OIII, OIII_FLATS, PROJECT, SEP24, SEP28};
 use cleanup_support::ScopedTrash;
 use platevault_core::apply::Unattended;
 use platevault_core::projects::SessionToAdd;
@@ -158,6 +158,77 @@ async fn clean_up_retires_only_the_reviewed_rows_and_never_output() {
     let status = world.library.wrap_up_status(world.project).await.unwrap();
     assert_eq!(status.current, Some(WrapUpStep::Trash));
 }
+/// STO-FR-02: each Clean up row names the other open Projects that still
+/// reference its original, by name, and the retained original the catalogue
+/// records for it. A referenced copy is not preselected; a leftover, which
+/// has no retained original on record, says so and never claims one.
+#[tokio::test]
+async fn clean_up_rows_name_other_project_references_and_retained_original_evidence() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let ha = world.session_of(&world.captures, HA[0]).await.id;
+    let catalog = world.catalog();
+    let target_id = catalog.project(world.project).await.unwrap().subjects[0].target_id;
+    let other = catalog
+        .create_project(&ProjectInput {
+            name: "Sadr region".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id, name: None }],
+            rig_ids: vec![world.rig],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let expected = catalog.project_desired(other.id).await.unwrap().revision;
+    let adds = [SessionToAdd { session_id: ha, expected: None }];
+    world.library.add_project_sessions(other.id, expected, &adds, None).await.unwrap();
+    // A file the user left unticked at the next Apply becomes a leftover.
+    fs::write(world.view().join("notes.txt"), b"my notes").unwrap();
+    world.bump().await;
+    let preview = world.preview().await;
+    world.library.apply(&World::request(&preview), &Unattended).await.unwrap();
+
+    let review = world.library.clean_up_review(world.project).await.unwrap();
+    // Light names repeat across nights, so a row is found by its original.
+    let row = |light: &str| {
+        let found = review.entries.iter().find(|entry| match &entry.retained_original {
+            RetainedOriginal::OnRecord { path, .. } => {
+                world.light(light).ends_with(path.to_path_buf().unwrap())
+            }
+            RetainedOriginal::Missing => false,
+        });
+        found.unwrap_or_else(|| panic!("{light} is no row: {review:#?}")).clone()
+    };
+    let held = row(HA[0]);
+    assert_eq!(
+        held.other_projects,
+        [CleanUpReference { project_id: other.id, name: "Sadr region".into() }],
+        "{review:#?}"
+    );
+    assert!(!held.preselected, "a copy another Project references is not ticked");
+    let RetainedOriginal::OnRecord { path, sha256, size_bytes, .. } = &held.retained_original
+    else {
+        panic!("the HA copy's original is on record: {held:#?}");
+    };
+    assert!(matches!(held.kind, CleanUpEntryKind::Placed { .. }), "{held:#?}");
+    assert!(world.light(HA[0]).ends_with(path.to_path_buf().unwrap()), "{path:?}");
+    assert_eq!(*sha256, digest(&world.light(HA[0])));
+    assert_eq!(*size_bytes, fs::metadata(world.light(HA[0])).unwrap().len());
+
+    let free = row(OIII[0]);
+    assert!(free.other_projects.is_empty(), "{free:#?}");
+    assert!(free.preselected, "an unreferenced copy stays ticked");
+    assert!(matches!(free.retained_original, RetainedOriginal::OnRecord { .. }), "{free:#?}");
+
+    let leftover = review
+        .entries
+        .iter()
+        .find(|entry| matches!(entry.kind, CleanUpEntryKind::Leftover { .. }))
+        .unwrap_or_else(|| panic!("the unticked note is a leftover: {review:#?}"));
+    assert_eq!(leftover.retained_original, RetainedOriginal::Missing, "{leftover:#?}");
+    assert!(leftover.other_projects.is_empty() && !leftover.preselected);
+}
+
 /// Clean up removes every View copy without changing originals or work output.
 #[tokio::test]
 async fn clean_up_removes_every_view_copy_without_changing_originals_output_or_processing() {
