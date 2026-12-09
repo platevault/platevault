@@ -64,7 +64,7 @@ async function sweep(p, page, theme, scope = "body") {
     }
     return [...map.values()]
   }, scope)
-  sweeps.push({ page, theme, pairs: r.length, elements: r.reduce((a, x) => a + x.n, 0), fails: r.filter((x) => !x.dis && x.ratio < x.need), min: r.filter((x) => !x.dis).sort((a, b) => a.ratio - b.ratio)[0] })
+  sweeps.push({ page, theme, pairs: r.length, elements: r.reduce((a, x) => a + x.n, 0), fails: r.filter((x) => !x.dis && x.raw < x.need), min: r.filter((x) => !x.dis).sort((a, b) => a.raw - b.raw)[0] })
 }
 
 for (const theme of THEMES) {

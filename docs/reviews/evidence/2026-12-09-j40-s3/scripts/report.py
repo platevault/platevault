@@ -42,6 +42,7 @@ def classify(r):
     what = note.split(";")[0]
     for bt, er, bs, wr, bead in BEADS:
         if (bt is None or bt == th) and re.search(er, e) and s == bs and re.search(wr, what): return "FAIL", bead
+    if s == "focus": return "FAIL", ""  # a focus ring has no second cue: a label or border identifies the control, not focus
     if r["need"] == "4.5:1": return "FAIL", ""  # text never has a second cue
     if s == "hover" and (re.search(TEXT_LABEL, e) or re.match(r"(Nav link|Settings nav link|Status bar item|Table row|Toggle)", e)):
         return "n/a", "hover tint; the resting state and the focus ring identify the control"
@@ -60,9 +61,12 @@ for r in rows:
     st, why = classify(r); out.append(dict(r, st=st, why=why))
 
 def add(page, el, state, theme, m, need, bead_if_fail="", cue_ok=None):
+    if m and m.get("unmeasured"):  # the probe could not reach the state
+        out.append(dict(page=page, element=el, state=state, theme=theme, fg="-", bg="-", ratio="-", raw=None, need=f"{need}:1", note=m["unmeasured"], st="UNMEASURED", why=""))
+        return
     st = "pass" if ok(m) else ("n/a" if cue_ok and cue_ok[0] else "FAIL")
     out.append(dict(page=page, element=el, state=state, theme=theme, fg=m["fg"], bg=m["bg"], ratio=m["ratio"], raw=m["raw"], need=f"{need}:1", note="",
-                    st=st, why="" if st == "pass" else (f"second cue passes: {cue_ok[1]}" if st == "n/a" else bead_if_fail)))
+                    st=st, why="" if st == "pass" else (f"second cue passes: {cue_ok[1]}" if st == "n/a" and cue_ok else bead_if_fail)))
 
 for th in ["platevault-dark", "platevault-light"]:
     c = next(x for x in cur[th] if x["tag"] == "TR")

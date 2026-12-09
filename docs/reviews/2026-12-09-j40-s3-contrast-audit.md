@@ -29,6 +29,14 @@ Revision 2 (after review) changed the probe in three ways:
 
 The re-run kept every earlier verdict but two light focus rows, which now pass at 5.57:1 (the ring is inset on the current nav link). It added the dark selected-row checkbox failure (astro_plan-z4ibg), measured by the new second-cue probe `p12.mjs`.
 
+Revision 3 (after the second review) closed three gaps:
+
+- A failing focus ring is a failure unless a bead names it. A text label or border no longer excuses it.
+- The text sweeps in `audit.mjs` and `p11.mjs` filter and rank on the unrounded ratio. `p11.mjs` groups by colour pair and threshold.
+- The primary-button hover in `p7.mjs` and the focus ring in `p11.mjs` count only when the element matches `:hover` or `:focus-visible`.
+
+The re-run wrote the same six JSON files byte for byte, so every verdict and both tables are unchanged.
+
 Bead ids use the store prefix `astro_plan-`. `bd create --parent astro-plan-ocyuc` refuses the `astro-plan-` form (prefix mismatch), so each bead links its parent with a `parent-child` dependency.
 
 ## Method
@@ -50,7 +58,7 @@ Bead ids use the store prefix `astro_plan-`. `bd create --parent astro-plan-ocyu
    - the checked checkbox and radio
    - the primary button on hover
 8. Run `p9.mjs` for icon colour pairs, `p11.mjs` for the J40 S3 themes and `p12.mjs` for the second cues below.
-9. Run `report.py`. It re-checks every cue it relies on against 3:1, and exits 1 when a failing row has neither a bead nor a passing cue.
+9. Run `report.py`. It re-checks every cue it relies on against 3:1, and exits 1 when a failing row has neither a bead nor a passing cue. A focus ring has no second cue.
 
 Thresholds: 4.5:1 for text below 18.66 px bold or 24 px; 3:1 for large text, icons, focus rings, control boundaries and state indicators.
 

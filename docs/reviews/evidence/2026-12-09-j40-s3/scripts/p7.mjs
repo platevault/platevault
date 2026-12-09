@@ -27,7 +27,8 @@ for (const theme of ["platevault-dark", "platevault-light"]) {
   // hover on the primary button
   const btn = p.locator("main [data-slot=button]").filter({ hasText: "Create Project" }).first()
   await btn.hover(); await p.waitForTimeout(80)
-  o.primaryHover = await btn.evaluate((e) => window.__M__.text(e)); o.primaryHoverCls = await btn.evaluate((e) => e.className.includes("bg-primary"))
+  // Measured only when the button matches :hover; otherwise recorded as unmeasured.
+  o.primaryHover = await btn.evaluate((e) => e.matches(":hover") ? window.__M__.text(e) : { unmeasured: "element does not match :hover after pointer move" }); o.primaryHoverCls = await btn.evaluate((e) => e.className.includes("bg-primary"))
   await p.mouse.move(2, 2); o.primaryRest = await btn.evaluate((e) => window.__M__.text(e))
   await p.close()
   // Settings nav current and the radio surface
