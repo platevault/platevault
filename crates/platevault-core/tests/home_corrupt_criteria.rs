@@ -72,3 +72,41 @@ async fn corrupt_criteria_leave_home_readable_and_a_save_repairs_them() {
     let home = library.home_dashboard(&tonight()).await.unwrap();
     assert_eq!(home.tonight.unavailable_reason, None);
 }
+
+/// The criteria dialog's read on a row that was already corrupt when this
+/// Library opened: no usable criteria, at the row's own revision, so the
+/// dialog can save over it; a competing save at that revision then loses.
+#[tokio::test]
+async fn the_dialog_read_of_a_corrupt_row_gives_its_revision_for_a_repair() {
+    let temp = tempfile::tempdir().unwrap();
+    let database = temp.path().join("library.sqlite");
+    drop(Library::open(&database, None).await.unwrap());
+    let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&database))
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO home_criteria (id, criteria, revision, updated_at) \
+         VALUES (1, 'not json', 4, '2026-01-01T00:00:00Z')",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    let library = Library::open(&database, None).await.unwrap();
+    let record = library.editable_home_criteria().await.unwrap();
+    assert_eq!(record, HomeCriteria { criteria: None, revision: 4 });
+
+    let fixed = PlanCriteria {
+        min_altitude_deg: 35.0,
+        darkness: Darkness::Nautical,
+        moon: MoonCriterion::None,
+        min_duration_minutes: 20,
+    };
+    let saved = library.save_home_criteria(record.revision, &fixed).await.unwrap();
+    assert_eq!(saved, HomeCriteria { criteria: Some(fixed), revision: 5 });
+    let competing = library.save_home_criteria(record.revision, &fixed).await.unwrap_err();
+    assert!(matches!(competing, LibraryError::Conflict { current: 5, .. }), "{competing:?}");
+    assert_eq!(library.editable_home_criteria().await.unwrap(), saved);
+    assert_eq!(library.home_criteria().await.unwrap(), saved);
+}
