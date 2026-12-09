@@ -393,9 +393,10 @@ Every staged flow renders one `StepFlow` (`components/app/contracts.ts`):
 - `StepPage` (`components/templates/step-page.tsx`) hosts `StepStrip` under the
   header and `StepFooter` at the bottom (`components/app/step-flow.tsx`). On
   `main` it serves setup, session intake and Wrap up.
-- `FormDialog` `steps` (`components/app/form-dialog.tsx`) hosts short flows on
-  local state, with the same strip and its buttons in `DialogFooter`. On `main`
-  this is Import (`features/library/import-dialog.tsx`) and correct session
+- `FormDialog` `steps` (`components/app/form-dialog.tsx`) hosts a staged flow in
+  a dialog, with the same strip and its buttons in `DialogFooter`. On `main`
+  this is Import (`features/library/import-dialog.tsx`; its progress is saved,
+  so reopening does not reset it to Source) and correct session
   metadata (`features/library/correct-metadata.tsx`).
 - One Proceed per step, the page's only primary. The last step names its action
   (spec 063 FR-024), or the flow sets `proceed` to null there, as Import does.

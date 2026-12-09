@@ -74,7 +74,7 @@ column, no source list, toolbar or status bar.
 | --- | --- | --- |
 | `ListPage` | `components/templates/list-page.tsx` | one list: header bar, optional view tabs, one `DataTable` with its toolbar, the open row's `DetailPanel` docked beside it |
 | `DetailPage` | `components/templates/detail-page.tsx` | one object: header bar, view tabs, a column of `Box` sections, an optional aside |
-| `StepPage` | `components/templates/step-page.tsx` | every staged flow of three or more steps or with stored state |
+| `StepPage` | `components/templates/step-page.tsx` | the page host of a staged flow: strip, region and footer |
 | `SettingsPage`, `ListSection` | `components/templates/settings-page.tsx` | one settings area |
 | `Workspace` | `components/templates/workspace.tsx` | a full-height review surface (the session intake Review step) |
 | `DetailDock`, `DetailPanel` | `components/templates/detail-panel.tsx` | the docked detail of a row or item (spec 054) |
@@ -109,7 +109,7 @@ on `main` yet.
 | `stepAccess`, `stepEditable` | `components/app/step-flow.tsx` | the order rule: `current`, `open`, `reopenable`, `locked`, `read-only` |
 | `flowProceed`, `flowSkip`, `useFlowActions`, `useStepActions` | `components/app/step-flow.tsx` | the step's actions; an unmet gate keeps Proceed focusable but disabled with its `BlockersPreview` |
 | `StepPage` | `components/templates/step-page.tsx` | hosts strip, region and footer; heights stay fixed so a step change moves nothing |
-| `FormDialog` `steps` | `components/app/form-dialog.tsx` | flows in a dialog, on local state. On `main`: Import (`features/library/import-dialog.tsx:142`) and correct session metadata (`features/library/correct-metadata.tsx:114`). Same strip, but the buttons are in `DialogFooter` |
+| `FormDialog` `steps` | `components/app/form-dialog.tsx` | the dialog host of a staged flow. Which step is in view is local state. On `main`: Import (`features/library/import-dialog.tsx:142`), whose progress is saved, so reopening it does not reset it to Source, and correct session metadata (`features/library/correct-metadata.tsx:114`). Same strip, but the buttons are in `DialogFooter` |
 
 Step states (`FlowStep.state`): `todo`, `current`, `finished`, `skipped`,
 `blocked`, `redo`. Proceed is the page's only primary. On the last step a flow
