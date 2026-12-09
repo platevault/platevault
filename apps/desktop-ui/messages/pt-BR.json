@@ -2787,7 +2787,7 @@
   "equipment_add_filter": "Adicionar filtro",
   "equipment_matches_filter": "Corresponde a FILTER",
   "equipment_matches_instrume": "Corresponde a INSTRUME",
-  "equipment_comma_separated": "Separados por vírgula",
+  "equipment_comma_separated": "Separados por vírgula; digite \\, para uma vírgula dentro de um valor",
   "equipment_bands": "Bandas",
   "equipment_error_whole_pixels": "Pixels inteiros > 0",
   "equipment_error_microns": "µm > 0",

@@ -2601,7 +2601,7 @@
   "equipment_add_filter": "Add filter",
   "equipment_matches_filter": "Matches FILTER",
   "equipment_matches_instrume": "Matches INSTRUME",
-  "equipment_comma_separated": "Comma-separated",
+  "equipment_comma_separated": "Comma-separated; type \\, for a comma inside a value",
   "equipment_bands": "Bands",
   "equipment_error_whole_pixels": "Whole pixels > 0",
   "equipment_error_microns": "µm > 0",

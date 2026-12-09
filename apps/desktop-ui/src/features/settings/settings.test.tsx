@@ -337,6 +337,103 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
   )
 
   it(
+    "a Retry after a conflict keeps a shared field the user left untouched as edited elsewhere",
+    async () => {
+      const host = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      // Elsewhere: the shared filter is renamed and the list saved, so this Save is refused.
+      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha 3nm", matchValues: ["Ha"], bands: ["Ha"] }, expectedRevision: 1 })
+      const [rig] = host.state.rigs
+      if (rig) host.state.rigs = [{ ...rig, filters: { ...rig.filters, revision: 5 } }]
+      const first = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })
+      await user.click(within(first).getByRole("checkbox", { name: "R" }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      // The untouched name now reads as saved elsewhere.
+      expect(await within(first).findByDisplayValue("Ha 3nm")).toBeInTheDocument()
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([
+        [{ id: "f-ha", revision: 2, name: null, matchValues: null, bands: ["R", "Ha"] }],
+        [{ id: "f-ha", revision: 2, name: null, matchValues: null, bands: ["R", "Ha"] }],
+      ])
+      expect(host.state.rigs[0]?.filters.filters).toEqual([{ id: "f-ha", name: "Ha 3nm", matchValues: ["Ha"], bands: ["R", "Ha"] }])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "never drops a filter another save added after the dialog opened, even once the page has read it",
+    async () => {
+      const host = serve()
+      const { user, client } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      // Elsewhere: OIII is added to this rig's list, and the page reads the rig again before Save.
+      host.handler("rig_filters_save", {
+        equipmentId: "rig-1",
+        filters: [
+          { id: "f-ha", name: "Ha", matchValues: ["Ha"], bands: ["Ha"] },
+          { id: null, name: "OIII", matchValues: ["OIII"], bands: ["OIII"] },
+        ],
+        expectedRevision: 2,
+        edits: [],
+      })
+      await act(() => client.invalidateQueries())
+      await waitFor(() => expect(host.sent("library_list_rig_filters").length).toBeGreaterThan(1))
+      const name = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(name)
+      await user.type(name, "H-alpha")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      // The filter added elsewhere joins the draft; the rename stays.
+      expect(await within(dialog).findByRole("group", { name: m.equipment_filter_numbered({ n: "2" }) })).toBeInTheDocument()
+      expect(name).toHaveValue("H-alpha")
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").map((args) => args.expectedRevision)).toEqual([2, 2, 3])
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["H-alpha", "OIII"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "saving untouched filters sends no record edit and keeps a FILTER value with a comma on every rig",
+    async () => {
+      const host = serve()
+      const [rig] = host.state.rigs
+      if (!rig) throw new Error("fixture rig")
+      const comma = { id: "f-ha", name: "Ha", matchValues: ["H,a", "H\\a"], bands: ["Ha"] as Rig["bands"] }
+      const mine: Rig = { ...rig, filters: { ...rig.filters, filters: [comma] } }
+      const other: Rig = { ...structuredClone(mine), equipment: { ...rig.equipment, id: "rig-2", name: "Esprit 100" } }
+      host.state.rigs = [mine, { ...other, filters: { ...other.filters, equipmentId: "rig-2" } }]
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      const first = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })
+      expect(within(first).getByRole("textbox", { name: m.equipment_matches_filter() })).toHaveValue("H\\,a, H\\\\a")
+      // A new filter's values split on unescaped commas only.
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_add_filter() }))
+      const added = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "2" }) })
+      await user.type(within(added).getByRole("textbox", { name: m.equipment_name() }), "OIII")
+      await user.type(within(added).getByRole("textbox", { name: m.equipment_matches_filter() }), "O\\,3, OIII")
+      await user.click(within(added).getByRole("checkbox", { name: "OIII" }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save")).toEqual([
+        {
+          equipmentId: "rig-1",
+          filters: [comma, { id: null, name: "OIII", matchValues: ["O,3", "OIII"], bands: ["OIII"] }],
+          expectedRevision: 2,
+          edits: [],
+        },
+      ])
+      expect(host.state.rigs.map((r) => r.filters.filters[0])).toEqual([comma, comma])
+      expect(host.handler("library_list_filters", {})).toContainEqual({ ...comma, revision: 1 })
+    },
+    TEST_MS,
+  )
+
+  it(
     "a refused save changes no shared filter and no rig (PLAN-EQ-FR-06)",
     async () => {
       const host = serve()

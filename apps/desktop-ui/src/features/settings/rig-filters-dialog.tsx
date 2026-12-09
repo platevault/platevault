@@ -2,29 +2,32 @@
  * Settings › Equipment › Edit filters… (PLAN-EQ-FR-01, PLAN-EQ-FR-02): a
  * rig's filter list, saved whole over the list's revision
  * (`rig_filters_save`). Each filter has a name, the FITS FILTER values it
- * matches (comma-separated) and the bands it passes, at least one.
+ * matches (comma-separated, `\,` for a comma inside a value) and the bands it
+ * passes, at least one.
  *
  * A filter is a record other rigs may select too. The list save selects
  * records by id and keeps their saved fields, so a listed filter's edit goes
  * with the list save as an edit of its record, holding only the fields the
- * user changed from the snapshot the dialog opened with, at the revision the
- * record had while those fields still read as opened. The library saves the
- * edits and the list in one transaction: a field edited elsewhere since is a
- * conflict, never overwritten, and any refusal saves no record and no rig's
- * list. A field the user did not change is never sent, so an edit made
- * elsewhere to it stays. After a conflict the snapshot takes the record as
- * read again, so Save then saves the user's changes over it. A filter added
- * here is created by the list save.
+ * user changed, at the revision the record had while those fields still read
+ * as the dialog last read them. The library saves the edits and the list in
+ * one transaction: a field edited elsewhere since is a conflict, never
+ * overwritten, and any refusal saves no record and no rig's list. A field the
+ * user did not change is never sent nor parsed again, so an edit made
+ * elsewhere to it stays. A filter added here is created by the list save.
  *
- * The dialog reads the rig from the current read on every render, so a Save
- * after `conflict` names the revision read again and the user's edits stay;
- * any refusal keeps the dialog and the draft (PLAN-EQ-FR-06). The library
- * checks the rest, such as a FILTER value two filters both match, and its
- * refusal shows in the dialog.
+ * The list is saved over the revision the dialog read it at, never a later
+ * one the page read meanwhile, so a filter another save added is never
+ * dropped unseen. After a conflict the dialog reads the rig again: each
+ * filter's untouched fields and its comparison snapshot take the record as
+ * read, a filter added elsewhere joins the list, one removed elsewhere leaves
+ * it unless the user edited it, and the user's own edits, additions and
+ * removals stay. Save then saves them over that read. Any refusal keeps the
+ * dialog and the draft (PLAN-EQ-FR-06). The library checks the rest, such as
+ * a FILTER value two filters both match, and its refusal shows in the dialog.
  */
 import { useQueryClient } from "@tanstack/react-query"
 import { Plus, X } from "lucide-react"
-import { type ActionResult, type Band, type FilterRecord, library, type Rig, type RigFilterEditInput, type RigFilterInput } from "@/api/ipc"
+import { type ActionResult, type Band, library, type Rig, type RigFilter, type RigFilterEditInput, type RigFilterInput } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton, IconButton } from "@/components/app/actions"
 import { Box } from "@/components/app/box"
@@ -35,81 +38,113 @@ import { isConflict, settingsWrite } from "./queries"
 /** Every band, in `Band` order: the order the library keeps a filter's bands in. */
 const BANDS: readonly Band[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
 
+type FilterField = "name" | "matchValues" | "bands"
+const FIELDS: readonly FilterField[] = ["name", "matchValues", "bands"]
+type FilterFields = Omit<RigFilterInput, "id">
+
 interface FilterDraft {
   /** Stable while the dialog is open: the filter's id, or `new-{n}` for one added here. */
   key: string
   id: string | null
   name: string
-  /** As typed: comma-separated FILTER values. */
+  /** As typed: FILTER values joined by `formatValues`. */
   matchValues: string
   bands: Band[]
   /** False for a filter just added and not yet changed, so it opens without messages. */
   edited: boolean
+  /** The fields the user changed here; only these are ever parsed again or sent as a record edit. */
+  touched: FilterField[]
+  /** A listed filter's record as the dialog last read it (on open, then after a conflict); null for one added here. */
+  base: FilterFields | null
 }
 
 interface FiltersDraft {
   filters: FilterDraft[]
   /** The next `new-{n}` key. */
   next: number
-  /** Each listed filter's fields as the dialog opened, by id; changes are measured from these. */
-  opened: Record<string, Omit<RigFilterInput, "id">>
+  /** The list's revision as the dialog last read it: the one Save sends. */
+  listRevision: number
+  /** The ids the list held at that read, to tell a filter added elsewhere from one the user removed. */
+  listed: string[]
+}
+
+/** FILTER values as one editable text: `, ` between values; `\` and `,` inside a value escaped with `\`. */
+function formatValues(values: readonly string[]): string {
+  return values.map((value) => value.replace(/\\/g, "\\\\").replace(/,/g, "\\,")).join(", ")
+}
+
+/** The inverse of `formatValues` for what the user typed: split on unescaped commas, trim, drop empties. */
+function parseValues(text: string): string[] {
+  const values: string[] = []
+  let current = ""
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charAt(i)
+    if (c === "\\" && i + 1 < text.length) {
+      i += 1
+      current += text.charAt(i)
+    } else if (c === ",") {
+      values.push(current)
+      current = ""
+    } else current += c
+  }
+  values.push(current)
+  return values.map((value) => value.trim()).filter(Boolean)
+}
+
+function fieldsOf(f: RigFilter): FilterFields {
+  return { name: f.name, matchValues: [...f.matchValues], bands: [...f.bands] }
+}
+
+function filterDraftOf(f: RigFilter): FilterDraft {
+  return { key: f.id, id: f.id, name: f.name, matchValues: formatValues(f.matchValues), bands: [...f.bands], edited: true, touched: [], base: fieldsOf(f) }
 }
 
 function draftOf(rig: Rig): FiltersDraft {
-  return {
-    filters: rig.filters.filters.map((f) => ({ key: f.id, id: f.id, name: f.name, matchValues: f.matchValues.join(", "), bands: [...f.bands], edited: true })),
-    next: 1,
-    opened: Object.fromEntries(rig.filters.filters.map((f) => [f.id, { name: f.name, matchValues: [...f.matchValues], bands: [...f.bands] }])),
-  }
+  return { filters: rig.filters.filters.map(filterDraftOf), next: 1, listRevision: rig.filters.revision, listed: rig.filters.filters.map((f) => f.id) }
 }
 
+/** What the list save sends for a filter: a listed filter's untouched fields exactly as read, never parsed again. */
 function inputOf(draft: FilterDraft): RigFilterInput {
+  const base = draft.base
+  const own = (field: FilterField) => base === null || draft.touched.includes(field)
   return {
     id: draft.id,
-    name: draft.name.trim(),
-    matchValues: draft.matchValues
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean),
-    bands: draft.bands,
+    name: own("name") || base === null ? draft.name.trim() : base.name,
+    matchValues: own("matchValues") || base === null ? parseValues(draft.matchValues) : base.matchValues,
+    bands: own("bands") || base === null ? draft.bands : base.bands,
   }
 }
 
-type FilterField = "name" | "matchValues" | "bands"
-const FIELDS: readonly FilterField[] = ["name", "matchValues", "bands"]
-
-function sameField(a: Omit<RigFilterInput, "id">, b: Omit<RigFilterInput, "id">, field: FilterField): boolean {
+function sameField(a: FilterFields, b: FilterFields, field: FilterField): boolean {
   return field === "name" ? a.name === b.name : a[field].join("\n") === b[field].join("\n")
 }
 
-/** The fields of a listed filter the user changed from how the dialog opened. */
-function changedFields(input: RigFilterInput, opened: Omit<RigFilterInput, "id"> | undefined): FilterField[] {
-  return opened === undefined ? [] : FIELDS.filter((field) => !sameField(input, opened, field))
+/** The fields of a listed filter the user changed from its record as last read. */
+function changedFields(draft: FilterDraft, input: RigFilterInput): FilterField[] {
+  const base = draft.base
+  return base === null ? [] : draft.touched.filter((field) => !sameField(input, base, field))
 }
 
 /**
- * Save the list with an edit of each listed filter the user changed, holding
- * only the changed fields. The revision passed is the record's while those
- * fields read as opened; once one differs, 0 (no saved record's revision)
- * makes the library answer `conflict`. `records` is the read used, to rebase
- * the snapshot after a conflict.
+ * Save the list, at the revision the dialog read it at, with an edit of each
+ * listed filter the user changed, holding only the changed fields. The
+ * revision passed is the record's while those fields read as last read; once
+ * one differs, 0 (no saved record's revision) makes the library answer
+ * `conflict`.
  */
-async function saveFilters(rig: Rig, draft: FiltersDraft): Promise<{ result: ActionResult<Rig>; records?: FilterRecord[] }> {
-  const inputs = draft.filters.map(inputOf)
-  const changed = inputs.flatMap((input) => {
-    const fields = input.id === null ? [] : changedFields(input, draft.opened[input.id])
-    return fields.length > 0 && input.id !== null ? [{ input, id: input.id, fields }] : []
+async function saveFilters(equipmentId: string, draft: FiltersDraft): Promise<ActionResult<Rig>> {
+  const changed = draft.filters.flatMap((f) => {
+    const input = inputOf(f)
+    const fields = changedFields(f, input)
+    return fields.length > 0 && f.id !== null && f.base !== null ? [{ input, id: f.id, base: f.base, fields }] : []
   })
   let edits: RigFilterEditInput[] = []
-  let records: FilterRecord[] | undefined
   if (changed.length > 0) {
     const read = await library.libraryListFilters()
-    if (!read.ok) return { result: read }
-    records = read.data
-    edits = changed.map(({ input, id, fields }) => {
+    if (!read.ok) return read
+    edits = changed.map(({ input, id, base, fields }) => {
       const record = read.data.find((r) => r.id === id)
-      const opened = draft.opened[id]
-      const unchanged = record !== undefined && opened !== undefined && fields.every((field) => sameField(record, opened, field))
+      const unchanged = record !== undefined && fields.every((field) => sameField(record, base, field))
       return {
         id,
         revision: unchanged ? record.revision : 0,
@@ -119,7 +154,37 @@ async function saveFilters(rig: Rig, draft: FiltersDraft): Promise<{ result: Act
       }
     })
   }
-  return { result: await library.rigFiltersSave(rig.equipment.id, inputs, rig.filters.revision, edits), records }
+  return library.rigFiltersSave(equipmentId, draft.filters.map(inputOf), draft.listRevision, edits)
+}
+
+/**
+ * The draft over the rig as read again after a conflict: each listed
+ * filter's snapshot and untouched fields take the record, a filter added
+ * elsewhere joins, one removed elsewhere leaves unless the user edited it,
+ * and the list revision is the one read. Undefined when the read fails.
+ */
+async function rebased(equipmentId: string, draft: FiltersDraft): Promise<FiltersDraft | undefined> {
+  const read = await library.libraryListRigFilters()
+  const rig = read.ok ? read.data.find((r) => r.equipment.id === equipmentId) : undefined
+  if (rig === undefined) return undefined
+  const current = new Map(rig.filters.filters.map((f) => [f.id, f]))
+  const kept = draft.filters.flatMap((f) => {
+    if (f.id === null) return [f]
+    const record = current.get(f.id)
+    if (record === undefined) return f.touched.length > 0 ? [f] : []
+    const mine = (field: FilterField) => f.touched.includes(field)
+    return [
+      {
+        ...f,
+        base: fieldsOf(record),
+        name: mine("name") ? f.name : record.name,
+        matchValues: mine("matchValues") ? f.matchValues : formatValues(record.matchValues),
+        bands: mine("bands") ? f.bands : [...record.bands],
+      },
+    ]
+  })
+  const added = rig.filters.filters.filter((f) => !draft.listed.includes(f.id) && !draft.filters.some((d) => d.id === f.id)).map(filterDraftOf)
+  return { ...draft, filters: [...kept, ...added], listRevision: rig.filters.revision, listed: rig.filters.filters.map((f) => f.id) }
 }
 
 export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -132,8 +197,12 @@ export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: 
     bands: draft.bands.length > 0 ? undefined : m.equipment_pick_band(),
   })
   const errors: FieldErrors<string> = Object.fromEntries(values.filters.flatMap((draft) => Object.entries(fieldErrors(draft)).map(([field, message]) => [`${draft.key}-${field}`, message])))
-  const edit = (key: string, patch: Partial<FilterDraft>) => set({ filters: values.filters.map((f) => (f.key === key ? { ...f, ...patch, edited: true } : f)) })
-  const add = () => set({ filters: [...values.filters, { key: `new-${values.next}`, id: null, name: "", matchValues: "", bands: [], edited: false }], next: values.next + 1 })
+  const edit = (key: string, patch: Partial<Pick<FilterDraft, FilterField>>) =>
+    set({
+      filters: values.filters.map((f) => (f.key === key ? { ...f, ...patch, edited: true, touched: [...new Set([...f.touched, ...FIELDS.filter((field) => field in patch)])] } : f)),
+    })
+  const add = () =>
+    set({ filters: [...values.filters, { key: `new-${values.next}`, id: null, name: "", matchValues: "", bands: [], edited: false, touched: [], base: null }], next: values.next + 1 })
   return (
     <FormDialog
       open={open}
@@ -146,10 +215,10 @@ export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: 
         unavailable: blockedByErrors(m, label, errors),
         run: () =>
           settingsWrite(client, async () => {
-            const { result, records } = await saveFilters(rig, values)
-            // After a conflict, measure changes from the records as read again.
-            if (!result.ok && isConflict(result) && records !== undefined) {
-              set({ opened: { ...values.opened, ...Object.fromEntries(records.map((r) => [r.id, { name: r.name, matchValues: r.matchValues, bands: r.bands }])) } })
+            const result = await saveFilters(rig.equipment.id, values)
+            if (isConflict(result)) {
+              const again = await rebased(rig.equipment.id, values)
+              if (again !== undefined) set(again)
             }
             return result
           }),
