@@ -398,30 +398,83 @@ impl Library {
         let (_, place) = open_place(self, offer.project_id).await?;
         let processing = place.processing();
         let source = processing.join(offer.path.relative_path()?);
+        let hashed_path = offer.path.clone();
         let shown = source.display().to_string();
-        let unchanged = blocking(move || match observe_source(&processing, &source) {
-            Ok(evidence) => Ok(evidence.kind == EntryKind::File
-                && evidence.sha256.as_deref() == Some(offer.sha256.as_str())),
-            // Gone, or no longer reached the same way from `Processing/`.
-            Err(error)
-                if matches!(
-                    error.code(),
-                    LibraryErrorCode::NotFound | LibraryErrorCode::IdentityConflict
-                ) =>
-            {
-                Ok(false)
-            }
-            Err(error) => Err(error),
-        })
-        .await?;
+        let unchanged =
+            blocking(move || Ok(holding(&processing, &source, &offer.sha256)?.is_some())).await?;
         if !unchanged {
             return Err(invalid(format!(
                 "{shown} no longer holds the hidden master's bytes, so it can't be restored"
             )));
         }
-        // The transaction checks the digest and the state again.
-        self.catalog().restore_processing_master(offer_id, expected_sha256).await
+        // The transaction checks the digest, the path and the state again.
+        self.catalog().restore_processing_master(offer_id, expected_sha256, &hashed_path).await
     }
+}
+
+/// Whether `source`, reached from `processing` one folder at a time without
+/// following a link, is a file holding the bytes with `sha256` (blocking):
+/// its fingerprint when it does, `None` when it is known not to (gone,
+/// different bytes, not a file, or not reached that way: a link on the way).
+/// Restore and the watcher both decide by it, so the watcher keeps an offer
+/// only where Restore accepts it.
+///
+/// # Errors
+/// Any other failure, such as a file that cannot be opened or changed while
+/// it was read: whether the file holds the bytes is unknown.
+pub(crate) fn holding(
+    processing: &Path,
+    source: &Path,
+    sha256: &str,
+) -> Result<Option<ObservationFingerprint>, LibraryError> {
+    match observe_source(processing, source) {
+        Ok(evidence) => Ok((evidence.kind == EntryKind::File
+            && evidence.sha256.as_deref() == Some(sha256))
+        .then_some(evidence.fingerprint)),
+        Err(error) if error.code() == LibraryErrorCode::NotFound => Ok(None),
+        Err(error)
+            if matches!(
+                error.code(),
+                LibraryErrorCode::IdentityConflict | LibraryErrorCode::InvalidInput
+            ) =>
+        {
+            // A conflict is also how an unreadable file reports, and a
+            // non-file reports as invalid input; only a path whose entries
+            // explain it (gone, a link, not a file) is known.
+            if unreached(processing, source) {
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `source` is known not to be a regular file reached from
+/// `processing` through folders alone: an entry on the way is gone, a link,
+/// or not a folder, or the entry itself is not a regular file.
+fn unreached(processing: &Path, source: &Path) -> bool {
+    let Ok(relative) = source.strip_prefix(processing) else {
+        return true;
+    };
+    let mut at = processing.to_path_buf();
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        at.push(part);
+        let metadata = match fs::symlink_metadata(&at) {
+            Ok(metadata) => metadata,
+            Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+        };
+        let last = parts.peek().is_none();
+        if fs_pathsafe::is_link_or_junction_metadata(&metadata)
+            || (last && !metadata.is_file())
+            || (!last && !metadata.is_dir())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether Restore may answer `offer`, read before its source is hashed: the
@@ -599,6 +652,7 @@ impl Library {
             return Ok(OutputProtection {
                 output: None,
                 masters: Vec::new(),
+                master_digests: Vec::new(),
                 adopted_sources: Vec::new(),
             });
         };
@@ -609,12 +663,22 @@ impl Library {
             .filter(|offer| offer.state != MasterOfferState::Adopted)
             .map(|offer| Ok(processing.join(offer.path.relative_path()?)))
             .collect::<Result<Vec<_>, LibraryError>>()?;
+        let master_digests = offers
+            .iter()
+            .filter(|offer| offer.state != MasterOfferState::Adopted)
+            .map(|offer| offer.sha256.clone())
+            .collect();
         let adopted_sources = offers
             .into_iter()
             .filter(|offer| offer.state == MasterOfferState::Adopted)
             .map(|offer| Ok((processing.join(offer.path.relative_path()?), offer.sha256)))
             .collect::<Result<Vec<_>, LibraryError>>()?;
-        Ok(OutputProtection { output: Some(place.output()), masters, adopted_sources })
+        Ok(OutputProtection {
+            output: Some(place.output()),
+            masters,
+            master_digests,
+            adopted_sources,
+        })
     }
 }
 
@@ -626,6 +690,9 @@ impl Library {
 pub struct OutputProtection {
     output: Option<PathBuf>,
     masters: Vec<PathBuf>,
+    /// The digests of those offers: a byte-identical copy elsewhere in
+    /// `Processing/` is as much a candidate as the file the offer names.
+    master_digests: Vec<String>,
     adopted_sources: Vec<(PathBuf, String)>,
 }
 
@@ -635,6 +702,12 @@ impl OutputProtection {
     pub fn protects(&self, path: &Path) -> bool {
         self.output.as_deref().is_some_and(|output| layout::inside(path, output))
             || self.masters.iter().any(|master| master == path)
+    }
+
+    /// Whether a `Processing/` file holding `sha256` is a copy of an offered
+    /// master that must stay (the offer names one path per digest).
+    pub(crate) fn protects_bytes(&self, sha256: Option<&str>) -> bool {
+        sha256.is_some_and(|sha256| self.master_digests.iter().any(|kept| kept == sha256))
     }
 
     /// The digest the offer recorded for the adopted master generated at

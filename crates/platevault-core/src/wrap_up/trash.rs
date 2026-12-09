@@ -380,6 +380,11 @@ fn offers(
                         Ok((evidence, kept))
                     });
                     match checked {
+                        Ok((evidence, _))
+                            if protection.protects_bytes(evidence.sha256.as_deref()) =>
+                        {
+                            protected_masters.push(NativePath::from_path(&path));
+                        }
                         Ok((evidence, kept)) => {
                             planned.entry(TrashGroup::ProcessingFiles).or_default().push(Planned {
                                 candidate: TrashCandidate {

@@ -379,7 +379,9 @@ impl Catalog {
     /// Hand a generated master found at `path` in the Project's `Processing/`
     /// to CAL's once-only offer (RES-FR-11, CAL-FR-06): offered when the
     /// Project has never offered its digest, whatever path a rerun wrote it
-    /// to. Returns the new offer, or `None` when the digest was offered before.
+    /// to. Returns the new offer, or `None` when the digest was offered before;
+    /// then an offered or hidden offer's recorded path follows `path`, keeping
+    /// its state, so Restore reads where the bytes are now.
     ///
     /// # Errors
     /// `NotFound` for an unknown Project; `InvalidInput` once it is not open,
@@ -404,7 +406,7 @@ impl Catalog {
         offer.validate()?;
         let inserted = write_txn!(self, |conn| {
             require_open(conn, project_id).await?;
-            sqlx::query(
+            let inserted = sqlx::query(
                 "INSERT INTO processing_master_offers (id, project_id, path_key, sha256, kind, \
                  offer, state, offered_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'offered', ?7) \
                  ON CONFLICT (project_id, sha256) DO NOTHING",
@@ -419,7 +421,11 @@ impl Catalog {
             .execute(&mut *conn)
             .await?
             .rows_affected()
-                == 1
+                == 1;
+            if !inserted {
+                follow_offer_path(conn, project_id, path, sha256).await?;
+            }
+            inserted
         });
         Ok(inserted.then_some(offer))
     }
@@ -447,6 +453,41 @@ impl Catalog {
         snapshot.commit().await?;
         offers.iter().map(|offer| from_json(offer)).collect()
     }
+}
+
+/// The digest was offered before: point a not-yet-adopted offer at `path`.
+async fn follow_offer_path(
+    conn: &mut SqliteConnection,
+    project_id: Uuid,
+    path: &NativePath,
+    sha256: &str,
+) -> Result<()> {
+    let row: Option<(String, Vec<u8>, String)> = sqlx::query_as(
+        "SELECT offer, path_key, state FROM processing_master_offers \
+         WHERE project_id = ?1 AND sha256 = ?2",
+    )
+    .bind(project_id.to_string())
+    .bind(sha256)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((json, key, state)) = row else { return Ok(()) };
+    if state == "adopted" || key == path_key(path) {
+        return Ok(());
+    }
+    let mut offer: ProcessingMasterOffer = from_json(&json)?;
+    offer.path = path.clone();
+    offer.validate()?;
+    sqlx::query(
+        "UPDATE processing_master_offers SET path_key = ?3, offer = ?4 \
+         WHERE project_id = ?1 AND sha256 = ?2",
+    )
+    .bind(project_id.to_string())
+    .bind(sha256)
+    .bind(path_key(path))
+    .bind(to_json(&offer)?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 async fn lifecycle(conn: &mut SqliteConnection, project_id: Uuid) -> Result<ProjectLifecycle> {

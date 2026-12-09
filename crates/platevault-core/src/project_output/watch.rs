@@ -26,7 +26,7 @@
 //!   folder watcher.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -44,7 +44,8 @@ use uuid::Uuid;
 use workflow_artifacts::watcher::DEFAULT_STABILITY_DEBOUNCE;
 
 use super::{
-    classify, header_readable, open_place, walk, walk_output, MasterCandidate, Place, Settler, Tree,
+    classify, header_readable, holding, open_place, walk, walk_output, MasterCandidate, Place,
+    Settler, Tree,
 };
 use crate::inventory::VolumeCache;
 use crate::library::{blocking, Library};
@@ -287,6 +288,23 @@ async fn release(watched: Watched) {
     .await;
 }
 
+/// Drop each declined copy whose named file no longer holds its fingerprint,
+/// or that this walk could not fingerprint, and forget the copy's
+/// classification with it, so the copy is read again.
+fn forget_stale_declines(
+    declined: &mut HashMap<PathBuf, (PathBuf, ObservationFingerprint)>,
+    classified: &mut HashMap<PathBuf, ObservationFingerprint>,
+    current: &HashMap<&PathBuf, &ObservationFingerprint>,
+) {
+    declined.retain(|copy, (named, print)| {
+        let keep = current.get(named).copied() == Some(&*print) && current.contains_key(copy);
+        if !keep {
+            classified.remove(copy);
+        }
+        keep
+    });
+}
+
 /// A started folder watcher and the real folders that existed before it
 /// started.
 struct Armed {
@@ -317,6 +335,10 @@ struct Watched {
     processing: Settler,
     /// Each `Processing/` file already read for a master, at its fingerprint.
     classified: HashMap<PathBuf, ObservationFingerprint>,
+    /// A copy left alone because the offer's file still held its bytes: the
+    /// copy's path, with that file and the fingerprint it was read at. The copy
+    /// is read again once the file goes or changes.
+    declined: HashMap<PathBuf, (PathBuf, ObservationFingerprint)>,
     armed: Option<Armed>,
 }
 
@@ -384,7 +406,7 @@ impl Watched {
         self.dirty = false;
         let (candidates, masters_settling) =
             self.master_candidates(&place, &processing, now, settings.window);
-        self.offer(library, project_id, candidates).await?;
+        self.offer(library, project_id, &place.processing(), candidates).await?;
         self.settling = output_settling || masters_settling;
 
         let mut folders = BTreeSet::new();
@@ -471,6 +493,12 @@ impl Watched {
         let root = place.processing();
         let mut settling = false;
         let mut candidates = Vec::new();
+        let current: HashMap<&PathBuf, &ObservationFingerprint> = walked
+            .files
+            .iter()
+            .filter_map(|found| found.fingerprint.as_ref().map(|print| (&found.path, print)))
+            .collect();
+        forget_stale_declines(&mut self.declined, &mut self.classified, &current);
         for found in walked.files.iter().filter(|found| header_readable(&found.path)) {
             if self.processing.state(found, false, now, window) == OutputState::Settling {
                 settling = true;
@@ -495,23 +523,70 @@ impl Watched {
         (candidates, settling)
     }
 
-    /// Read each candidate and hand each master to CAL's once-only offer.
+    /// Read each candidate and hand each master to CAL's once-only offer. A
+    /// candidate whose offer names a file that cannot be read stays unread,
+    /// so the next sweep or change reads it again.
     async fn offer(
         &mut self,
         library: &Library,
         project_id: Uuid,
+        processing: &Path,
         candidates: Vec<MasterCandidate>,
     ) -> Result<(), LibraryError> {
         if candidates.is_empty() {
             return Ok(());
         }
+        let mut offers = None;
         for read in blocking(move || Ok(classify(candidates))).await? {
             if let Some((classification, sha256)) = &read.master {
                 let path = NativePath::from_path(&read.candidate.relative);
-                library
-                    .catalog()
-                    .offer_processing_master(project_id, &path, sha256, classification)
+                if offers.is_none() {
+                    offers = Some(library.catalog().processing_master_offers(project_id).await?);
+                }
+                // A digest offered at a file that still holds it keeps that
+                // file: this one is a copy. Only a move, the old file gone,
+                // rewritten or no longer reached from `Processing/` (what
+                // Restore refuses), takes the offer along. A file that cannot
+                // be read is asked again later.
+                let named = offers
+                    .iter()
+                    .flatten()
+                    .find(|offer| offer.sha256 == *sha256 && offer.path != path);
+                let mut kept = None;
+                if let Some(offer) = named {
+                    let old = processing.join(offer.path.relative_path()?);
+                    let digest = offer.sha256.clone();
+                    let root = processing.to_path_buf();
+                    let held = blocking(move || {
+                        let held = holding(&root, &old, &digest);
+                        Ok((old, held))
+                    })
                     .await?;
+                    match held {
+                        (old, Ok(Some(print))) => kept = Some((old, print)),
+                        (_, Ok(None)) => {}
+                        (old, Err(error)) => {
+                            tracing::debug!(%error, path = %old.display(), "Output watcher: offered master unreadable; asked again");
+                            continue;
+                        }
+                    }
+                }
+                if let Some(kept) = kept {
+                    self.declined.insert(read.candidate.path.clone(), kept);
+                } else {
+                    library
+                        .catalog()
+                        .offer_processing_master(project_id, &path, sha256, classification)
+                        .await?;
+                    // An offer already at this path and digest is unchanged.
+                    let known = offers
+                        .iter()
+                        .flatten()
+                        .any(|offer| offer.sha256 == *sha256 && offer.path == path);
+                    if !known {
+                        offers = None;
+                    }
+                }
             }
             self.classified.insert(read.candidate.path, read.candidate.fingerprint);
         }
@@ -539,5 +614,47 @@ impl Watched {
             let overflow = Arc::clone(&guard.overflow_flag);
             self.armed = Some(Armed { _guard: guard, overflow, events, folders });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{FileIdentity, PathSensitivity, VolumeIdentity};
+
+    fn print(n: u128) -> ObservationFingerprint {
+        ObservationFingerprint {
+            identity: FileIdentity {
+                volume: VolumeIdentity {
+                    filesystem: "ext4".into(),
+                    stable_id: Some("vol".into()),
+                    file_ids_stable: true,
+                    case: PathSensitivity::Sensitive,
+                    normalization: PathSensitivity::Sensitive,
+                },
+                file_id: Some(n.to_string()),
+            },
+            size_bytes: 2880,
+            modified_ns: 1,
+            content_sha256: None,
+        }
+    }
+
+    /// wre19.5 round 4: copy A, declined while Z holds the bytes, cannot be
+    /// fingerprinted for one walk. Its dependency on Z goes, so its
+    /// classification must go too: else A, unchanged once it reads again, is
+    /// never read once Z is deleted.
+    #[test]
+    fn a_declined_copy_without_a_fingerprint_is_read_again() {
+        let (copy, named) = (PathBuf::from("/p/a.fit"), PathBuf::from("/p/z.fit"));
+        let (copy_print, named_print) = (print(1), print(2));
+        let mut declined = HashMap::from([(copy.clone(), (named.clone(), named_print.clone()))]);
+        let mut classified = HashMap::from([(copy.clone(), copy_print)]);
+
+        let current = HashMap::from([(&named, &named_print)]);
+        forget_stale_declines(&mut declined, &mut classified, &current);
+
+        assert!(declined.is_empty(), "A's dependency on Z is dropped");
+        assert!(!classified.contains_key(&copy), "A is read again at its next fingerprint");
     }
 }
