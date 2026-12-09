@@ -371,14 +371,17 @@ The rules from section 3 carry over as these parts:
   `CommandPalette` (`app/command-palette.tsx`), `ShortcutsDialog`
   (`app/shortcuts.tsx`), `NativeShellHost` and contributed overlays.
 - Source list: `NavList` (`components/app/nav-list.tsx`) over the rows in
-  `app/navigation.ts`: Home, Projects, Targets, the Library group (Sessions,
-  Calibration), and Activity and Settings in the footer.
+  `app/navigation.ts`. It shows Home, Projects and Targets. Then comes the
+  Library group with Sessions. Activity and Settings sit in the footer. `app/navigation.ts` also
+  declares Calibration, but a row shows only once `routes.tsx` registers its
+  route, and `/calibration` is not registered on `main`.
 - Toolbar: sidebar button, `HistoryControl` (`app/history.tsx`),
   `PaletteTrigger` (`components/app/palette.tsx`), Import… and More ▾.
 - Content: `MainArea`, the one scroll container.
 - Status bar: `StatusBar` (`app/status-bar.tsx`, parts in
   `components/app/status-bar.tsx`): locations and selection, running scans,
-  issue counters.
+  issue counters. With no issues it shows a check mark. A counter opens a menu
+  only when one of its pages has a registered route.
 - Error surfaces: `NotFoundPage`, `RouteErrorPage` inside the window;
   `ShellErrorPage` in `SetupFrame`.
 
@@ -386,13 +389,17 @@ The rules from section 3 carry over as these parts:
 
 Every staged flow renders one `StepFlow` (`components/app/contracts.ts`):
 
-- `StepStrip` under the header and `StepFooter` at the bottom
-  (`components/app/step-flow.tsx`), hosted by `StepPage`
-  (`components/templates/step-page.tsx`), or by `FormDialog` `steps`
-  (`components/app/form-dialog.tsx`) for short flows on local state.
-- One Proceed per step, the page's only primary; the last step names its action
-  (spec 063 FR-024). Skip shows only for an optional step. Reopen step shows for
-  an earlier step of an unfinished flow.
+- `StepPage` (`components/templates/step-page.tsx`) hosts `StepStrip` under the
+  header and `StepFooter` at the bottom (`components/app/step-flow.tsx`). On
+  `main` it serves setup, Import, session intake and Wrap up.
+- `FormDialog` `steps` (`components/app/form-dialog.tsx`) hosts short flows on
+  local state, with the same strip and its buttons in `DialogFooter`. On `main`
+  this is correct session metadata (`features/library/correct-metadata.tsx`).
+- One Proceed per step, the page's only primary. The last step names its action
+  (spec 063 FR-024), or the flow sets `proceed` to null there, as Import does.
+  Skip shows only for an optional step. Reopen step shows for an earlier step
+  only when the flow has `reopen`. A locked later step shows `Lock` and a
+  `BlockersPreview`.
 - Step states: `todo`, `current`, `finished`, `skipped`, `blocked`, `redo`. The
   order rule is `stepAccess` in `components/app/step-flow.tsx`.
 

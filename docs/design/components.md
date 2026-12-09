@@ -25,8 +25,9 @@ The detail dock is spec 054 (`specs/054-adaptive-detail-dock/`).
 | L3 templates | `components/templates/` | the window frame and the page templates |
 | Shell | `app/` | the router root, source list, toolbar, status bar, palette and shortcuts |
 
-`components/skin.css` holds the desktop skin of these parts. Every value it uses
-is a token from `themes.css`, built from `apps/desktop-ui/tokens/`.
+`components/skin.css` holds the desktop skin of these parts. Its colours, radii
+and spacing come from tokens in `themes.css`, built from `apps/desktop-ui/tokens/`.
+A few sizes are literal, such as the 2 px focus outline (`components/skin.css:96`).
 
 ## App shell
 
@@ -36,15 +37,28 @@ is a token from `themes.css`, built from `apps/desktop-ui/tokens/`.
 | --- | --- | --- |
 | Root | `RootLayout` in `app/shell.tsx` | global shortcuts, `LiveAnnouncer`, `Toaster`, the routed page, `CommandPalette`, `ShortcutsDialog`, `NativeShellHost` (`api/native-shell-host.tsx`) and each contributed overlay (`app/contributions.ts`) |
 | Window | `AppWindow` in `app/shell.tsx`, `AppFrame` in `components/templates/app-frame.tsx` | the source list, toolbar, one scrolling `MainArea` and the status bar; minimum window 1280 × 640 |
-| Source list | `NavList` in `components/app/nav-list.tsx`, rows in `app/navigation.ts` | Home, Projects, Targets. Then the Library group (Sessions, Calibration). Activity and Settings sit in the footer. Sessions and Projects carry an issue `NavBadge`. Width 240 px, a 48 px icon rail when collapsed, a drawer (`Sheet`) below 768 px |
+| Source list | `NavList` in `components/app/nav-list.tsx`, rows in `app/navigation.ts` | Home, Projects, Targets. Then the Library group with Sessions. Activity and Settings sit in the footer. Sessions and Projects carry an issue `NavBadge`. Width 240 px, a 48 px icon rail when collapsed, a drawer (`Sheet`) below 768 px |
 | Toolbar | `AppFrameToolbar` in `components/templates/app-frame.tsx` | the sidebar button, Back and Forward (`HistoryControl`, `app/history.tsx`), the palette field (`PaletteTrigger`, `components/app/palette.tsx`), Import… (`ToolbarImport`) and More ▾ (`MoreItems`: the app actions, then `ThemeMenuItems`) |
-| Content | `MainArea` in `components/templates/app-frame.tsx` | the one scroll container, with a polite live region for route changes; focus moves to the page's `h1` (`useRouteFocus` in `app/shell.tsx`) |
-| Status bar | `StatusBar` in `app/status-bar.tsx`, parts in `components/app/status-bar.tsx` | left: locations online and the selection count (`components/app/status-selection.ts`); middle: running scans with Cancel; right: one issue counter per severity, each a menu of affected pages |
+| Content | `MainArea` in `components/templates/app-frame.tsx` | the one scroll container, with a polite live region for route changes. Focus after a route change: see below the table |
+| Status bar | `StatusBar` in `app/status-bar.tsx`, parts in `components/app/status-bar.tsx` | left: locations online and the selection count (`components/app/status-selection.ts`); middle: running scans with Cancel; right: issue counters, see below the table |
 | Command palette | `CommandPalette` in `app/command-palette.tsx`, look in `components/app/palette.tsx` | ⌘K / Ctrl+K: destinations and app actions |
 | Keyboard map | `app/shortcuts.tsx` | global keys, go-to keys from `app/navigation.ts`, `ShortcutsDialog` |
 | Not found | `NotFoundPage` in `app/shell.tsx` | an `EmptyState` inside the window |
 | Page error | `RouteErrorPage` in `app/shell.tsx` | an `EmptyState` with Retry inside the window |
 | Window error | `ShellErrorPage` in `app/shell.tsx`, `SetupFrame` in `components/templates/app-frame.tsx` | an `EmptyState` with Reload in the bare frame |
+
+Source list rows come from `app/navigation.ts`, which also declares Calibration.
+A row shows only once its route is registered (`useRoutable`). On `main`,
+`routes.tsx` registers no `/calibration` route, so that row stays hidden.
+
+Focus after a route change (`useRouteFocus`, `app/shell.tsx:186`): a control
+that is still on screen keeps focus, such as a source list row. When focus is
+lost, it moves to the URL's anchor, else the page `h1`, else `#main`.
+
+Issue counters (`app/status-bar.tsx:280`): with no issues the bar shows a check
+mark. A severity with zero issues shows nothing. A counter opens a menu of
+affected pages, but only when one of those pages has a registered route.
+Otherwise it shows its count as plain text.
 
 `SetupFrame` is also the frame for first-run setup: a header and a centred
 column, no source list, toolbar or status bar.
@@ -62,30 +76,42 @@ column, no source list, toolbar or status bar.
 | `useAdaptiveDock` | `components/templates/dock.ts` | where the dock sits: side from 1400 px, bottom below, or the user's pin; width presets |
 | `ObjectMenu`, `ViewTabs`, `headerActions` | `components/templates/parts.tsx` | the object menu ("Project ▾"), view tabs and the header action rules |
 
-Header rule (all templates): the path, the title, a `StatusBadge`, at most one
-primary and three standard actions, and the object menu for the rest. No page
-description and no navigation buttons.
+Header rule shared by all templates: at most one primary and three standard
+actions, and the object menu for the rest (`headerActions` in
+`components/templates/parts.tsx`). No page description and no navigation buttons.
+
+What else a header holds depends on the template:
+
+| Template | Header content |
+| --- | --- |
+| `ListPage` | the title and a count. A path only for a list inside an object, such as a Project's Trash |
+| `DetailPage`, `StepPage` | the path, the title and a status, such as a `StatusBadge` |
+| `SettingsPage` | an `h2` title, actions and a notice. No path or badge |
 
 ## Step flow
 
-One renderer serves every staged flow: setup, import, session intake,
-calibration processes, runs, run groups and Wrap up.
+One renderer serves every staged flow. On `main` its callers are setup
+(`features/settings/setup-pages.tsx`), Import (`features/library/import-page.tsx`),
+session intake (`features/library/session-intake.tsx`) and Wrap up
+(`features/projects/wrap-up.tsx`). Calibration processes and runs do not use it
+on `main` yet.
 
 | Part | Source | Job |
 | --- | --- | --- |
 | `StepFlow`, `FlowStep` | `components/app/contracts.ts` | the flow as plain data: steps, the current step, `ordered`, `proceed`, `next`, `skip`, `reopen` |
-| `StepStrip` | `components/app/step-flow.tsx` | under the page header, one glyph and word per step; each step is a link or a button |
-| `StepFooter` | `components/app/step-flow.tsx` | one fixed bottom row. The step summary sits on the left. The current step gets ghost Skip and Proceed. An earlier step gets Reopen step, a later one a `Refusal` |
+| `StepStrip` | `components/app/step-flow.tsx` | under the page header, one glyph and word per step. With `onSelect` a step is a button. With `flow.linkFor` it is a link. Otherwise it is plain text |
+| `StepFooter` | `components/app/step-flow.tsx` | one fixed bottom row. The step summary sits on the left. The current step gets Proceed. An optional step also gets Skip. An earlier step gets Reopen step if the flow has `reopen`. A locked step shows `Lock` and a `BlockersPreview` |
 | `stepAccess`, `stepEditable` | `components/app/step-flow.tsx` | the order rule: `current`, `open`, `reopenable`, `locked`, `read-only` |
 | `flowProceed`, `flowSkip`, `useFlowActions`, `useStepActions` | `components/app/step-flow.tsx` | the step's actions; an unmet gate keeps Proceed focusable but disabled with its `BlockersPreview` |
 | `StepPage` | `components/templates/step-page.tsx` | hosts strip, region and footer; heights stay fixed so a step change moves nothing |
-| `FormDialog` `steps` | `components/app/form-dialog.tsx` | two-step and local-state flows (import CSV, import masters), with the same strip and footer actions |
+| `FormDialog` `steps` | `components/app/form-dialog.tsx` | short flows on local state (on `main`: correct session metadata, `features/library/correct-metadata.tsx:114`). Same strip, but the buttons are in `DialogFooter` |
 
 Step states (`FlowStep.state`): `todo`, `current`, `finished`, `skipped`,
-`blocked`, `redo`. Proceed is the page's only primary. On the last step it
-carries the flow's own action instead (FR-024: "Finish review", "Close
-project…"), per D-W76 and D-W77 in spec 063. There is no separate Mark done
-or Complete button; Skip shows only for an optional step.
+`blocked`, `redo`. Proceed is the page's only primary. On the last step a flow
+names its own action (FR-024: "Finish review", "Close project…"), per D-W76
+and D-W77 in spec 063. A flow may set `proceed` to null on a step instead. Import
+does this on its last step (`features/library/import-page.tsx:117`). There is no
+separate Mark done or Complete button.
 
 ## L1 primitives (`components/ui/`)
 
@@ -138,7 +164,7 @@ or Complete button; Skip shows only for an optional step.
 | Part | Source | Job |
 | --- | --- | --- |
 | `Action`, `MenuItem`, `PaletteCommand` | `components/app/contracts.ts` | one action descriptor for every surface; `kind` is primary, standard or destructive |
-| `useAction`, `ActionButton`, `ActionBar`, `ActionMenu`, `MenuItems`, `IconButton` | `components/app/actions.tsx` | header buttons (one primary, three standard, the rest in "More ▾"), named pull-downs ("Run ▾"), menu items with destructive last |
+| `useAction`, `QuickActionModeProvider`, `ActionButton`, `ActionBar`, `ActionMenu`, `MenuItems`, `IconButton` | `components/app/actions.tsx` | header buttons (one primary, three standard, the rest in "More ▾"), named pull-downs ("Run ▾"), menu items with destructive last |
 | `RowActions`, `RowContextMenu` | `components/app/row-actions.tsx` | the row ⋯ button and its right-click menu, one item list |
 | `ActionToggle` | `components/app/action-toggle.tsx` | an on/off state a page header shows and changes |
 | `DisplayMenu` | `components/app/display-menu.tsx` | "Display ▾": grouping, sort, columns |
@@ -170,7 +196,7 @@ or Complete button; Skip shows only for an optional step.
 | `ConfirmDialog`, `FileTable` | `components/app/confirm-dialog.tsx` | confirmation for irreversible or scope-changing actions, always an `AlertDialog`, with fold-out file detail |
 | `DialogFooter`, `FormDialog`, `useDialogForm`, `useDialogCommit` | `components/app/form-dialog.tsx` | one footer order on every OS (Cancel, optional Skip, the action) and the dialog for tasks with fields |
 | `SettingsSection`, `SettingsRow` | `components/app/settings.tsx` | a bordered list of rows with the label in a fixed column and help as visible text |
-| `ThemePicker`, `ThemeMenuItems` | `components/app/theme-picker.tsx` | the mode first, then the theme |
+| `ThemePicker`, `ThemeSwatch`, `ThemeMenuItems` | `components/app/theme-picker.tsx` | the mode first, then the theme |
 
 ### Feedback, status and errors
 
@@ -178,11 +204,11 @@ or Complete button; Skip shows only for an optional step.
 | --- | --- | --- |
 | `EmptyState`, `Notice`, `NoticeSlot`, `ActionError`, `SaveState`, `UnknownValue`, `TableSkeleton`, `DetailSkeleton`, `LiveAnnouncer`, `announce`, `toast` | `components/app/feedback.tsx` | one route each. A disabled control shows a preview. A refusal sits beside its control, a field error under its field. A toast reports an off-screen effect, a page notice sits in the template slot |
 | `Refusal`, `refusalFrom` | `components/app/refusal.tsx` | the terse "\<Action\> blocked · \<reason\> ▸" line beside the refused control |
-| `Preview`, `BlockersPreview`, `Blockable`, `UsedByPreview`, `MasterPreview`, `PlaceLink` | `components/app/previews.tsx` | hover-card previews, including the blockers of a disabled action |
+| `Preview`, `BlockersPreview`, `BlockersBody`, `Blockable`, `UsedByPreview`, `MasterPreview`, `PlaceLink` | `components/app/previews.tsx` | hover-card previews, including the blockers of a disabled action |
 | `StatusBadge`, `StatusBadges`, `statusMeta` | `components/app/status.tsx` | the shared status vocabulary; state is never colour alone |
 | `Pill`, `CountBadge` | `components/app/pill.tsx` | inert tone-tinted tags and capped counts; a pill is never a control |
 | `OperationPanel`, `OperationLine` | `components/app/operation-panel.tsx` | operation progress and outcome |
-| `StatusBar`, `StatusGroup`, `StatusLink`, `StatusOperation`, `StatusCounter`, `ListPopover` | `components/app/status-bar.tsx` | the status bar's parts |
+| `StatusBar`, `StatusGroup`, `StatusText`, `StatusLink`, `StatusOperation`, `MiniProgress`, `StatusCounter`, `ListPopover`, `ListRows`, `ListOperationRow`, `ListNotice` | `components/app/status-bar.tsx` | the status bar's parts |
 | `rowIssues`, `pageIssues`, `issuesFacet` | `components/app/issue-actions.ts` | Dismiss, Restore and Show dismissed on the rows and pages that own issues |
 | `issueCopy`, `ISSUE_SEVERITY_ICON` | `components/app/issue-copy.ts` | an issue's glyph and terse words |
 | `HelpTip`, `NoteRow`, `NoteMarker` | `components/app/tips.tsx` | help and note markers |
@@ -215,7 +241,7 @@ or Complete button; Skip shows only for an optional step.
 | `MasterAgeBadge` | `components/domain/master-age-badge.tsx` |
 | `MoonLimitsDialog` | `components/domain/moon-limits.tsx` |
 | `MosaicField` | `components/domain/mosaic-field.tsx` |
-| `NightCalendar` | `components/domain/night-calendar.tsx` |
+| `NightCalendar`, `MoonPhase` | `components/domain/night-calendar.tsx` |
 | `StageCell`, `GoalsCell`, `ProjectCell` | `components/domain/open-work-cells.tsx` |
 | Open work derivations (`stageOf`, `summariseGoals`) | `components/domain/open-work.ts` |
 | `PlanCriteriaDialog` | `components/domain/plan-criteria-dialog.tsx` |
