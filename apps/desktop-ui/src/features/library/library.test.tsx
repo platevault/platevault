@@ -25,7 +25,7 @@ import type {
 import { createQueryClient } from "@/api/query"
 import type { SessionReviewProps } from "@/app/shell-contract"
 import { setLocale } from "@/app/preferences"
-import { formatBytes, formatList } from "@/lib/format"
+import { formatBytes, formatList, formatNight } from "@/lib/format"
 import { importRoute } from "@/routes"
 import { LOCALES, m } from "@/lib/i18n"
 import { AddToProjectDialog } from "./add-to-project"
@@ -950,5 +950,41 @@ describe("Home", () => {
     expect(within(status).getByText(m.import_free({ size: formatBytes(900_000_000_000) }))).toBeInTheDocument()
     expect(within(status).getAllByText(m.status_low_space())).toHaveLength(1)
     expect(within(status).getByText(m.status_unknown())).toBeInTheDocument()
+  })
+})
+
+describe("Sessions grouping by night (J19 S8)", () => {
+  const listed = (id: string, night: string, filter: string) => ({
+    session: { id, key: `night=${night}|filter=${filter}|exposure_s=300`, groupingRevision: 1, decisionRevision: 1, assetIds: [], provisional: [], dateBasis: null },
+    locationIds: ["loc-1"],
+    assetCount: 10,
+    captureCount: 10,
+    availability: "available",
+    lastObservedAt: null,
+    provisional: false,
+    successors: [],
+  })
+  const SESSIONS = [listed("s-ha", "2026-09-30", "Ha"), listed("s-oiii", "2026-09-30", "OIII"), listed("s-24", "2026-09-24", "Ha")]
+
+  it("groups the same sessions by night and back, changing only the display", async () => {
+    mockIPC((command) => {
+      if (command === "library_list_sessions") return SESSIONS
+      if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+      return null
+    })
+    const { user, router } = renderAt("/sessions")
+    const table = await screen.findByRole("table")
+    const dataRows = () => within(table).getAllByRole("row").filter((r) => r.querySelector('th[scope="row"]'))
+    await waitFor(() => expect(dataRows()).toHaveLength(3))
+    await user.click(screen.getByRole("button", { name: m.filter_bar_facet_value({ label: m.sessions_group(), value: m.sessions_group_none() }) }))
+    await user.click(await screen.findByRole("menuitemradio", { name: m.sessions_group_night() }))
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ group: "night" }))
+    expect(await within(table).findByText(m.sessions_group_night_count({ night: formatNight("2026-09-30", true), count: 2 }))).toBeInTheDocument()
+    expect(within(table).getByText(m.sessions_group_night_count({ night: formatNight("2026-09-24", true), count: 1 }))).toBeInTheDocument()
+    expect(dataRows()).toHaveLength(3)
+    await user.click(screen.getByRole("button", { name: m.filter_bar_facet_value({ label: m.sessions_group(), value: m.sessions_group_night() }) }))
+    await user.click(await screen.findByRole("menuitemradio", { name: m.sessions_group_none() }))
+    await waitFor(() => expect(within(table).queryByText(m.sessions_group_night_count({ night: formatNight("2026-09-30", true), count: 2 }))).toBeNull())
+    expect(dataRows()).toHaveLength(3)
   })
 })
