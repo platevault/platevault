@@ -1,9 +1,9 @@
 /**
- * The language select (LIB-FR-21): Settings › Appearance and setup's
- * Welcome step offer it. Each shipped locale is named in its own language
+ * The language select (LIB-FR-21): Settings › Appearance and first-run
+ * setup offer it. Each shipped locale is named in its own language
  * by the platform (`Intl.DisplayNames`), as a proper noun is: the name does
- * not change with the chosen language. A machine-generated catalogue says
- * so under the select. The choice applies at once and persists through
+ * not change with the chosen language. In Appearance, a machine-generated
+ * catalogue says so under the select; setup shows no such line (D-W172). The choice applies at once and persists through
  * `app/preferences.ts`.
  */
 import { setLocale, useMessages, usePreferences } from "@/app/preferences"
@@ -19,7 +19,8 @@ export function localeName(locale: Locale): string {
   return new Intl.DisplayNames([locale], { type: "language" }).of(locale) ?? locale
 }
 
-export function LanguageField() {
+/** `status`: name the machine-generated catalogues under the select (Appearance). Setup passes false. */
+export function LanguageField({ status = true }: { status?: boolean }) {
   const m = useMessages()
   const { locale } = usePreferences()
   return (
@@ -28,7 +29,7 @@ export function LanguageField() {
       value={locale}
       options={LOCALES.map((id) => ({ value: id, label: localeName(id) }))}
       onChange={setLocale}
-      description={formatList(MACHINE_GENERATED.map((id) => m.settings_locale_status({ name: localeName(id), status: m.locale_machine_generated() })))}
+      description={status ? formatList(MACHINE_GENERATED.map((id) => m.settings_locale_status({ name: localeName(id), status: m.locale_machine_generated() }))) : undefined}
     />
   )
 }

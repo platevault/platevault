@@ -121,9 +121,9 @@ describe("frontend foundation contracts", () => {
     act(() => setLocale(locale))
     const { container } = render(<ControlsCatalogue />)
     const heading = locale === "en-GB" ? "Buttons" : "Botões"
-    const startIndexing = locale === "en-GB" ? "Start indexing" : "Iniciar indexação"
+    const startScan = locale === "en-GB" ? "Start scan" : "Iniciar varredura"
     expect(within(container).getByRole("heading", { name: heading })).toBeInTheDocument()
-    expect(within(container).getByRole("button", { name: startIndexing })).toBeInTheDocument()
+    expect(within(container).getByRole("button", { name: startScan })).toBeInTheDocument()
     expect(document.documentElement.lang).toBe(locale)
   })
 
