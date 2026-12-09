@@ -113,7 +113,8 @@ export function CalibrationChoiceBadge({ kind, choice, health = "ok" }: Calibrat
 }
 
 /** "Same night", "2 nights apart" for flats; "10 days apart" for darks and bias. */
-function apartRef(kind: PinKind, apart: number): MessageRef {
+function apartRef(kind: PinKind, apart: number | null): MessageRef {
+  if (apart === null) return msg("calibration_apart_unknown")
   if (kind !== "flat") return msg("calibration_days_apart", { count: apart })
   return apart === 0 ? msg("calibration_same_night") : msg("calibration_nights_apart", { count: apart })
 }
@@ -139,7 +140,7 @@ function EvidenceDetail({ row, evidence, label }: { row: CalibrationChoiceRow; e
     { id: "result", header: m.evidence_column_result(), cell: (c) => <CriterionResult result={c.result} />, sortValue: (c) => c.result },
   ]
   const facts = [
-    { label: m.calibration_choices_captured(), value: formatDateTime(evidence.capturedAt) },
+    { label: m.calibration_choices_captured(), value: evidence.capturedAt === null ? <UnknownValue /> : formatDateTime(evidence.capturedAt) },
     { label: m.calibration_choices_apart(), value: say(m, apartRef(row.kind, evidence.apart)) },
     ...(row.kind === "flat"
       ? [{ label: m.calibration_choices_rotation_delta(), value: evidence.rotationDeltaDeg === null ? <UnknownValue /> : formatDegrees(evidence.rotationDeltaDeg) }]
