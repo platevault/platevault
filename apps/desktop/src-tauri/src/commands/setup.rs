@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use platevault_core::library::Library;
-use platevault_core::{SetupExit, SetupState};
+use platevault_core::{SetupExit, SetupLeft, SetupState};
 use tauri::State;
 
 use super::library::{fail, Reply};
@@ -29,8 +29,9 @@ pub async fn library_setup_state(library: State<'_, Arc<Library>>) -> Reply<Setu
 }
 
 /// Record that the user left setup by `exit`: Finish for Open library and
-/// Index later, Defer for Set up later. Returns the new state; Set up later
-/// never undoes a finished setup.
+/// Index later, Defer for Set up later. Returns the new state and whether
+/// this was the first exit, which opens the walk; Set up later never undoes a
+/// finished setup.
 ///
 /// # Errors
 /// `PersistenceFailure` when the catalog can't be written; nothing is stored.
@@ -39,6 +40,6 @@ pub async fn library_setup_state(library: State<'_, Arc<Library>>) -> Reply<Setu
 pub async fn library_leave_setup(
     library: State<'_, Arc<Library>>,
     exit: SetupExit,
-) -> Reply<SetupState> {
+) -> Reply<SetupLeft> {
     library.leave_setup(exit).await.map_err(fail(None))
 }

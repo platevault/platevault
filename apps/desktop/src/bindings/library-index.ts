@@ -1821,13 +1821,14 @@ export const commands = {
 	librarySetupState: () => typedError<SetupState, ErrorResponse>(__TAURI_INVOKE("library_setup_state")),
 	/**
 	 *  Record that the user left setup by `exit`: Finish for Open library and
-	 *  Index later, Defer for Set up later. Returns the new state; Set up later
-	 *  never undoes a finished setup.
+	 *  Index later, Defer for Set up later. Returns the new state and whether
+	 *  this was the first exit, which opens the walk; Set up later never undoes a
+	 *  finished setup.
 	 * 
 	 *  # Errors
 	 *  `PersistenceFailure` when the catalog can't be written; nothing is stored.
 	 */
-	libraryLeaveSetup: (exit: SetupExit) => typedError<SetupState, ErrorResponse>(__TAURI_INVOKE("library_leave_setup", { exit })),
+	libraryLeaveSetup: (exit: SetupExit) => typedError<SetupLeft, ErrorResponse>(__TAURI_INVOKE("library_leave_setup", { exit })),
 	/**
 	 *  The workflow settings at their revision; the defaults at revision 0
 	 *  while none are saved.
@@ -8548,6 +8549,17 @@ export type SettledPin_Serialize = { state: "pinned"; target: PinTarget_Serializ
 
 /**  How the user left first-run setup. */
 export type SetupExit = "finish" | "defer";
+
+/**
+ *  What leaving setup recorded: the new state, and whether this was the
+ *  library's first exit from setup, which opens the orientation walk
+ *  (LIB-FR-27). Both come from the one write, so two exits never both count
+ *  as the first.
+ */
+export type SetupLeft = {
+	state: SetupState,
+	firstExit: boolean,
+};
 
 /**  Where a library stands with first-run setup. */
 export type SetupState = "not_started" | "finished" | "deferred";

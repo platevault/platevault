@@ -262,13 +262,18 @@ function AppWindow({ children }: { children: ReactNode }) {
   )
 }
 
-/** The app window's route guard: Setup for a library that has not started it, otherwise the page. */
+/**
+ * The app window's route guard: Setup for a library that has not started it,
+ * otherwise the page. A cached "not started" waits for the fresh read, so a
+ * library that left setup since is never sent back.
+ */
 function FirstRunGuard({ children }: { children: ReactNode }) {
   const setup = useQuery(libraryQuery("librarySetupState"))
   const routable = useRoutable()
   if (setup.isPending) return null
-  if (setup.data === "not_started" && routable("/setup")) return <Navigate to="/setup" replace />
-  return children
+  if (setup.data !== "not_started" || !routable("/setup")) return children
+  if (setup.isFetching) return null
+  return setup.isError ? children : <Navigate to="/setup" replace />
 }
 
 export function AppShell() {

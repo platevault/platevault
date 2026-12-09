@@ -6,7 +6,7 @@
 //! moves it forward only, and the state survives reopening the catalog.
 
 use persistence_library::Catalog;
-use platevault_model::{SetupExit, SetupState};
+use platevault_model::{SetupExit, SetupLeft, SetupState};
 
 async fn catalog() -> (tempfile::TempDir, Catalog) {
     let dir = tempfile::tempdir().unwrap();
@@ -23,16 +23,23 @@ async fn a_new_catalog_has_not_started_setup() {
 #[tokio::test]
 async fn finishing_setup_finishes_it() {
     let (_dir, catalog) = catalog().await;
-    assert_eq!(catalog.leave_setup(SetupExit::Finish).await.unwrap(), SetupState::Finished);
+    let left = catalog.leave_setup(SetupExit::Finish).await.unwrap();
+    assert_eq!(left, SetupLeft { state: SetupState::Finished, first_exit: true });
     assert_eq!(catalog.setup_state().await.unwrap(), SetupState::Finished);
 }
 
 #[tokio::test]
 async fn set_up_later_defers_setup_and_a_later_finish_finishes_it() {
     let (_dir, catalog) = catalog().await;
-    assert_eq!(catalog.leave_setup(SetupExit::Defer).await.unwrap(), SetupState::Deferred);
+    let deferred = catalog.leave_setup(SetupExit::Defer).await.unwrap();
+    assert_eq!(deferred, SetupLeft { state: SetupState::Deferred, first_exit: true });
     assert_eq!(catalog.setup_state().await.unwrap(), SetupState::Deferred);
-    assert_eq!(catalog.leave_setup(SetupExit::Finish).await.unwrap(), SetupState::Finished);
+    let finished = catalog.leave_setup(SetupExit::Finish).await.unwrap();
+    assert_eq!(
+        finished,
+        SetupLeft { state: SetupState::Finished, first_exit: false },
+        "only the first exit counts"
+    );
     assert_eq!(catalog.setup_state().await.unwrap(), SetupState::Finished);
 }
 
@@ -40,7 +47,8 @@ async fn set_up_later_defers_setup_and_a_later_finish_finishes_it() {
 async fn set_up_later_never_undoes_a_finished_setup() {
     let (_dir, catalog) = catalog().await;
     catalog.leave_setup(SetupExit::Finish).await.unwrap();
-    assert_eq!(catalog.leave_setup(SetupExit::Defer).await.unwrap(), SetupState::Finished);
+    let again = catalog.leave_setup(SetupExit::Defer).await.unwrap();
+    assert_eq!(again, SetupLeft { state: SetupState::Finished, first_exit: false });
     assert_eq!(catalog.setup_state().await.unwrap(), SetupState::Finished);
 }
 

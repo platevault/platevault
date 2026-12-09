@@ -270,9 +270,11 @@ export function settingsHost(state: Catalog = catalog()) {
         return state.naming
       case "library_setup_state":
         return state.setup
-      case "library_leave_setup":
+      case "library_leave_setup": {
+        const firstExit = state.setup === "not_started"
         state.setup = a.exit === "finish" || state.setup === "finished" ? "finished" : "deferred"
-        return state.setup
+        return { state: state.setup, firstExit }
+      }
       case "goal_template_list":
         return state.templates
       case "prepare_profiles":

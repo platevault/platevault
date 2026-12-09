@@ -6,7 +6,7 @@
 //! as the user last left setup. Leaving setup is one write transaction that
 //! moves the state forward only ([`SetupState::after`]).
 
-use platevault_model::{LibraryError, SetupExit, SetupState};
+use platevault_model::{LibraryError, SetupExit, SetupLeft, SetupState};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::Connection;
 
@@ -26,13 +26,15 @@ impl Catalog {
         read_setup_state(&mut conn).await
     }
 
-    /// Record that the user left setup by `exit` and return the new state.
+    /// Record that the user left setup by `exit`; returns the new state and
+    /// whether this was the first exit, both read in the write transaction.
     ///
     /// # Errors
     /// `PersistenceFailure` when the catalog can't be read or written.
-    pub async fn leave_setup(&self, exit: SetupExit) -> Result<SetupState> {
-        let state = write_txn!(self, |conn| {
-            let state = read_setup_state(conn).await?.after(exit);
+    pub async fn leave_setup(&self, exit: SetupExit) -> Result<SetupLeft> {
+        let left = write_txn!(self, |conn| {
+            let before = read_setup_state(conn).await?;
+            let state = before.after(exit);
             let stored = match state {
                 SetupState::Finished => "finished",
                 SetupState::Deferred => "deferred",
@@ -48,9 +50,9 @@ impl Catalog {
             .bind(now()?)
             .execute(&mut *conn)
             .await?;
-            state
+            SetupLeft { state, first_exit: before == SetupState::NotStarted }
         });
-        Ok(state)
+        Ok(left)
     }
 }
 

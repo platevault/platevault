@@ -36,6 +36,18 @@ pub enum SetupExit {
     Defer,
 }
 
+/// What leaving setup recorded: the new state, and whether this was the
+/// library's first exit from setup, which opens the orientation walk
+/// (LIB-FR-27). Both come from the one write, so two exits never both count
+/// as the first.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct SetupLeft {
+    pub state: SetupState,
+    pub first_exit: bool,
+}
+
 impl SetupState {
     /// The state after leaving setup by `exit` from this one. Finishing
     /// always finishes; Set up later defers a library that has not finished

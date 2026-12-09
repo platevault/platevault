@@ -867,7 +867,10 @@ fn workflow_settings_family_reads_and_saves_with_revisions() {
 fn setup_state_moves_forward_on_each_exit_and_survives_a_restart() {
     let shell = Shell::new();
     assert_eq!(shell.call("library_setup_state", &json!({})), json!("not_started"));
-    assert_eq!(shell.call("library_leave_setup", &json!({"exit": "defer"})), json!("deferred"));
+    assert_eq!(
+        shell.call("library_leave_setup", &json!({"exit": "defer"})),
+        json!({"state": "deferred", "firstExit": true})
+    );
     assert_eq!(shell.call("library_setup_state", &json!({})), json!("deferred"));
 
     let shell = shell.restart();
@@ -876,8 +879,14 @@ fn setup_state_moves_forward_on_each_exit_and_survives_a_restart() {
         json!("deferred"),
         "deferred survives"
     );
-    assert_eq!(shell.call("library_leave_setup", &json!({"exit": "finish"})), json!("finished"));
-    assert_eq!(shell.call("library_leave_setup", &json!({"exit": "defer"})), json!("finished"));
+    assert_eq!(
+        shell.call("library_leave_setup", &json!({"exit": "finish"})),
+        json!({"state": "finished", "firstExit": false})
+    );
+    assert_eq!(
+        shell.call("library_leave_setup", &json!({"exit": "defer"})),
+        json!({"state": "finished", "firstExit": false})
+    );
 
     let shell = shell.restart();
     assert_eq!(

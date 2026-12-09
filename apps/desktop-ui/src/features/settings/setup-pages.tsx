@@ -103,19 +103,21 @@ function setupFlow(m: Messages, current: SetupStepId, step: SetupStep, progress:
 
 /**
  * Leave setup for Home by `exit` (LIB-FR-01, LIB-FR-27): the library records
- * it first, so a refused write keeps the user in setup. The walk opens only on
- * the first exit, while the library had not started setup.
+ * it first, so a refused write keeps the user in setup. The walk opens only
+ * when the write reports the library's first exit.
  */
 function useExitSetup(): (exit: SetupExit) => Promise<ActionResult<unknown> | undefined> {
   const navigate = useNavigate()
   const client = useQueryClient()
   return async (exit) => {
-    const before = await client.fetchQuery(libraryQuery("librarySetupState")).catch(() => null)
     const left = await library.libraryLeaveSetup(exit)
     if (!left.ok) return left
-    client.setQueryData(libraryKey("librarySetupState"), left.data)
+    // A read still on its way must not land over the committed state.
+    const key = libraryKey("librarySetupState")
+    await client.cancelQueries({ queryKey: key })
+    client.setQueryData(key, left.data.state)
     void navigate({ to: "/" })
-    if (before === "not_started") openWalk()
+    if (left.data.firstExit) openWalk()
     return undefined
   }
 }
