@@ -23,7 +23,7 @@ export function ControlsCatalogue() {
     <Section title={m.ds_buttons_title()} description={m.ds_buttons_description()}>
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
-          <Button>{m.setup_start_indexing()}</Button>
+          <Button>{m.setup_start_scan()}</Button>
           <Button variant="outline">{m.location_choose_folder_again()}</Button>
           <Button variant="ghost">{m.selection_show()}</Button>
           <Button variant="destructive">{m.ds_send_files_to_trash({ count: 14 })}</Button>

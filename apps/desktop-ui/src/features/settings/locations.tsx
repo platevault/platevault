@@ -12,7 +12,8 @@
  *   a display name. Registering records access only; it indexes nothing.
  * - Rename…, Rescan (Index now before the first scan; Retry for a location
  *   that is not available, whose recorded access failure the row unfolds),
- *   Choose folder again… for a location that is not available, and Retire
+ *   Choose folder again… for a location that is offline or missing, Grant
+ *   access… (the same re-pick) for one that is unreadable, and Retire
  *   location… after the library's review, which a pinned calibration file
  *   blocks. A dialog keeps only the location's id and reads the row from the
  *   current read on every render, so a Save after `conflict` names the
@@ -22,6 +23,9 @@
  *   (`library_review_remap`: the frames whose bytes match, and what blocks
  *   the move), then Remap at that review's revision (`library_apply_remap`).
  *   No file changes; a refusal of either shows and the row keeps its path.
+ *   A location whose folder is not the registered one, or can't be
+ *   verified, offers it as Re-point… and not Choose folder again…, which
+ *   the library refuses for a folder that doesn't match.
  *
  * Each location's volume used and free space and Low space badge come from
  * the same read (`library_list_locations`), under the share the Locations
@@ -30,21 +34,23 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { FolderSearch, Play, RotateCw } from "lucide-react"
-import { type ReactNode, useState } from "react"
-import { type Availability, library, type LocationRole, type LocationState, type NativePathWire, type RemapBlockReason, type RemapReview_Serialize, type ScanOperation, type VolumeKind } from "@/api/ipc"
+import { type ReactNode, useEffect, useRef, useState } from "react"
+import { type Availability, library, type LocationRole, type LocationState, type NativePathWire, type RemapBlockReason, type RemapReview_Serialize, type RetireBlock, type RetirePinProject, type ScanOperation, type VolumeKind } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import type { DataTableExpand } from "@/components/app/data-table"
 import { DateText, KeyValueList, PathText } from "@/components/app/data"
-import { UnknownValue } from "@/components/app/feedback"
+import { Notice, UnknownValue } from "@/components/app/feedback"
 import { FieldGroup, SelectField, TextField } from "@/components/app/fields"
 import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { StatusBadge } from "@/components/app/status"
+import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { LocationFreeSpace } from "@/components/domain/location-space"
 import { formatBytes, formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { useMakeDefault } from "./archive-default"
 import { isConflict, lastScanQuery, locationsQuery, settingsWrite } from "./queries"
 
 export const ROLES: readonly LocationRole[] = ["captures", "calibration", "results"]
@@ -116,7 +122,18 @@ function volumeText(m: Messages, kind: VolumeKind): string {
 }
 
 export function AvailabilityBadge({ availability }: { availability: Availability }) {
-  const value = availability === "available" ? "online" : availability === "missing" ? "absent" : availability === "offline" ? "offline" : availability === "retired" ? "retired" : "unreadable"
+  const value =
+    availability === "available"
+      ? "online"
+      : availability === "missing"
+        ? "absent"
+        : availability === "offline"
+          ? "offline"
+          : availability === "retired"
+            ? "retired"
+            : availability === "identity_conflict"
+              ? "unverified"
+              : "unreadable"
   return <StatusBadge kind="availability" value={value} />
 }
 
@@ -171,6 +188,7 @@ export function useLocationActions(rows: LocationRow[] | null): { rowActions: (r
   const m = useMessages()
   const client = useQueryClient()
   const [dialog, setDialog] = useState<Dialog>(null)
+  const makeDefault = useMakeDefault()
   const rowActions = (row: LocationRow): MenuItem[] => {
     const { location } = row.state
     if (location.lifecycle === "retired") return []
@@ -187,10 +205,12 @@ export function useLocationActions(rows: LocationRow[] | null): { rowActions: (r
       },
       { id: "rename", label: m.equipment_rename(), opensDialog: true, run: () => setDialog({ kind: "rename", locationId: location.id }) },
     ]
-    if (location.availability !== "available") {
+    if (location.availability !== "available" && location.availability !== "identity_conflict") {
+      // Unreadable: Grant access re-picks the folder, so the OS grants access to it again; the library restores it only when its volume and folder still match.
+      const label = location.availability === "unreadable" ? m.verb_grant_access() : m.location_choose_folder_again()
       items.push({
         id: "choose-again",
-        label: m.location_choose_folder_again(),
+        label,
         icon: FolderSearch,
         opensDialog: true,
         run: async () => {
@@ -202,9 +222,10 @@ export function useLocationActions(rows: LocationRow[] | null): { rowActions: (r
         },
       })
     }
+    // Another folder, or one whose identity can't be verified, is at the path: only a reviewed remap moves the location (LIB-FR-07), so Re-point is that remap.
     items.push({
       id: "remap",
-      label: m.location_remap(),
+      label: location.availability === "identity_conflict" ? m.verb_repoint() : m.location_remap(),
       opensDialog: true,
       run: async () => {
         const picked = await library.libraryPickFolder()
@@ -215,6 +236,8 @@ export function useLocationActions(rows: LocationRow[] | null): { rowActions: (r
         setDialog({ kind: "remap", locationId: location.id, review: review.data })
       },
     })
+    const asDefault = makeDefault(location.id)
+    if (asDefault) items.push(asDefault)
     items.push({ separator: true }, { id: "retire", label: m.location_retire(), kind: "destructive", opensDialog: true, run: () => setDialog({ kind: "retire", locationId: location.id }) })
     return items
   }
@@ -301,20 +324,67 @@ function RenameLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
   )
 }
 
-/** Retire location… (LIB-FR-15): the library's review of what references the location, then Retire at that review's revision. No file changes. */
+/** A Project with its lifecycle, as the review names it: "NGC 7000 HOO (Archived)". */
+function projectText(m: Messages, project: RetirePinProject): string {
+  const states: Record<RetirePinProject["lifecycle"], string> = { open: m.status_open(), closing: m.status_closing(), closed: m.status_closed(), archived: m.status_archived() }
+  return m.location_retire_project_state({ name: project.name, state: states[project.lifecycle] })
+}
+
+/**
+ * Retire location… (LIB-FR-15, LIB-AC-16, J28 S11-S14): the library's durable
+ * review of what references the location (sessions, each copy's path and the
+ * Projects that reference it, and a pinned calibration file's block), then
+ * Retire at that review's id and revision. No file changes. A review is read
+ * fresh on every open, and Retire is offered only while the review on screen
+ * is one just read: a review refused as `conflict` stays ineligible until a
+ * new one is read, even when that read fails. When the row and the review
+ * disagree on availability, the row and the review are read again once per
+ * disagreement, so a row that stays stale sends no further reads.
+ */
 function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { location } = row.state
-  const review = useQuery({ ...libraryQuery("libraryReviewRetireLocation", location.id), enabled: open })
+  // Never reuse a review read earlier: each open asks the library for a new one.
+  const review = useQuery({ ...libraryQuery("libraryReviewRetireLocation", location.id), enabled: open, staleTime: 0, gcTime: 0, refetchOnMount: "always", refetchOnWindowFocus: false })
   const label = m.location_retire()
   const reviewed = review.data
-  const blocked = reviewed?.blocked.length ?? 0
-  const unavailable: Action["unavailable"] = !reviewed
-    ? { action: m.actions_blocked({ action: label }), reason: review.isError ? m.home_read_failed() : m.common_loading(), blockers: [] }
-    : blocked > 0
-      ? { action: m.actions_blocked({ action: label }), reason: m.location_retire_pinned({ count: blocked, n: formatCount(blocked) }), blockers: [] }
-      : undefined
+  // The review the library refused as stale: never sent again.
+  const [refusedId, setRefusedId] = useState<string | null>(null)
+  const fresh = reviewed !== undefined && reviewed.id !== refusedId
+  const summaries = useSessionSummaries(reviewed?.sessions.map((s) => s.sessionId) ?? [])
+  const changed = reviewed !== undefined && reviewed.availability !== location.availability
+  // The row and the review disagree: read both again, once per disagreement, not once per review (each read makes a new one).
+  const mismatch = reviewed && changed ? `${location.availability}|${reviewed.availability}` : null
+  const readAgain = useRef<string | null>(null)
+  useEffect(() => {
+    // The row and the review agree again: the next disagreement, even the same one, is a new availability change.
+    if (reviewed && !changed) readAgain.current = null
+    if (mismatch && readAgain.current !== mismatch) {
+      readAgain.current = mismatch
+      void client.invalidateQueries({ queryKey: locationsQuery().queryKey })
+      void review.refetch()
+    }
+  }, [mismatch, reviewed, changed, client, review])
+  const blocked = reviewed?.blocked ?? []
+  const pinning = (b: RetireBlock) => m.location_retire_pinned_by({ session: labelOf(m, summaries, b.sessionId), projects: b.projects.length > 0 ? formatList(b.projects.map((p) => projectText(m, p))) : m.location_retire_pin_no_project() })
+  // Each copy with the Projects whose records name it.
+  const projectRefs = reviewed?.references.filter((r) => r.kind === "project") ?? []
+  const copyText = (assetId: string, path: string) => {
+    const names = projectRefs.filter((r) => r.assetIds.includes(assetId)).map((r) => {
+      const project = reviewed?.projects.find((p) => p.projectId === r.id)
+      return project ? projectText(m, project) : r.name
+    })
+    return m.location_retire_copy({ path, projects: names.length > 0 ? formatList(names) : m.location_retire_pin_no_project() })
+  }
+  const blockedAction = { action: m.actions_blocked({ action: label }), blockers: [] }
+  const unavailable: Action["unavailable"] = !fresh || review.isFetching
+    ? { ...blockedAction, reason: review.isFetching ? m.common_loading() : review.isError ? m.home_read_failed() : reviewed ? m.location_retire_stale({ name: location.name }) : m.common_loading() }
+    : changed
+      ? { ...blockedAction, reason: m.location_retire_stale({ name: location.name }) }
+      : blocked.length > 0
+        ? { ...blockedAction, reason: m.location_retire_pinned({ count: blocked.length, n: formatCount(blocked.length) }) }
+        : undefined
   return (
     <FormDialog
       open={open}
@@ -325,17 +395,83 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
         label,
         kind: "destructive",
         unavailable,
-        run: () => (reviewed ? settingsWrite(client, () => library.libraryRetireLocation(reviewed.id, location.id, reviewed.expectedRevision)) : undefined),
+        run: async () => {
+          if (!reviewed) return
+          const result = await settingsWrite(client, () => library.libraryRetireLocation(reviewed.id, location.id, reviewed.expectedRevision))
+          // A conflict is a stale review: it stays named until the dialog closes, and `settingsWrite` reads a new review.
+          if (isConflict(result)) setRefusedId(reviewed.id)
+          return result
+        },
       }}
     >
+      {refusedId !== null || changed ? <Notice tone="warning" title={m.location_retire_stale({ name: location.name })} /> : null}
       <KeyValueList
         items={[
-          { label: m.location_path(), value: <PathText path={location.path.display} /> },
-          { label: m.nav_sessions(), value: reviewed ? m.location_sessions_count({ count: reviewed.sessions.length, n: formatCount(reviewed.sessions.length) }) : "–" },
-          { label: m.nav_projects(), value: reviewed ? (reviewed.projects.length > 0 ? formatList(reviewed.projects.map((p) => p.name)) : m.location_retire_pin_no_project()) : "–" },
+          { label: m.location_path(), value: <PathText path={(reviewed?.root ?? location.path).display} /> },
+          { label: m.location_availability(), value: <AvailabilityBadge availability={reviewed?.availability ?? location.availability} /> },
+          {
+            label: m.nav_sessions(),
+            value: reviewed ? (
+              <>
+                {m.location_sessions_count({ count: reviewed.sessions.length, n: formatCount(reviewed.sessions.length) })}
+                <ul>
+                  {reviewed.sessions.map((s) => (
+                    <li key={s.sessionId}>{labelOf(m, summaries, s.sessionId)}</li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              "–"
+            ),
+          },
+          {
+            label: m.session_column_copies(),
+            value: reviewed ? (
+              <>
+                {m.location_copies_count({ count: reviewed.assets.length, n: formatCount(reviewed.assets.length) })}
+                <ul>
+                  {reviewed.assets.map((a) => (
+                    <li key={a.assetId}>{copyText(a.assetId, a.relativePath.display)}</li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              "–"
+            ),
+          },
+          {
+            label: m.nav_projects(),
+            value: reviewed ? (
+              reviewed.projects.length > 0 ? (
+                <>
+                  {m.location_retire_projects_count({ count: reviewed.projects.length, n: formatCount(reviewed.projects.length) })}
+                  <ul>
+                    {reviewed.projects.map((p) => (
+                      <li key={p.projectId}>{projectText(m, p)}</li>
+                    ))}
+                  </ul>
+                </>
+              ) : (
+                m.location_retire_pin_no_project()
+              )
+            ) : (
+              "–"
+            ),
+          },
+          // The review lists no View entries yet (astro_plan-31cwu): say so rather than imply none are affected.
+          { label: m.location_retire_view_entries(), value: m.location_retire_view_entries_unchecked() },
           { label: m.settings_retire_files(), value: m.location_no_file_changes() },
         ]}
       />
+      {blocked.length > 0 ? (
+        <Notice tone="warning" title={m.location_retire_pinned({ count: blocked.length, n: formatCount(blocked.length) })}>
+          <ul>
+            {blocked.map((b) => (
+              <li key={b.sessionId}>{pinning(b)}</li>
+            ))}
+          </ul>
+        </Notice>
+      ) : null}
     </FormDialog>
   )
 }

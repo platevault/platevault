@@ -5,7 +5,7 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationState, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilterInput, ScanOperation, SetupState, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilterInput, ScanOperation, SetupState, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 
 export const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "below_horizon" }, minDurationMinutes: 60 }
 
@@ -105,6 +105,11 @@ export interface Catalog {
   reviews: RemapReview_Serialize[]
   /** Where the library stands with first-run setup; `library_leave_setup` moves it forward only. */
   setup: SetupState
+  /** The Target lookup settings; `library_resolve_target` answers `resolved` while they are online. */
+  lookup: LookupSettingsRecord
+  resolved: TargetCandidate | null
+  /** A library refusal code `library_resolve_target` answers while online instead of `resolved` (`invalid_input` for an ambiguous name). */
+  resolveRefusal: ErrorResponse["code"] | null
 }
 
 export function catalog(over: Partial<Catalog> = {}): Catalog {
@@ -125,6 +130,9 @@ export function catalog(over: Partial<Catalog> = {}): Catalog {
     remapBlocked: [],
     reviews: [],
     setup: "finished",
+    lookup: { settings: { online: false, provider: "sesame" }, revision: 0 },
+    resolved: null,
+    resolveRefusal: null,
     ...over,
   }
 }
@@ -199,6 +207,13 @@ export function settingsHost(state: Catalog = catalog()) {
         state.locations = [...state.locations, created]
         return created.location
       }
+      case "library_reselect_location": {
+        const old = state.locations.find((s) => s.location.id === a.locationId)
+        if (!old) throw refusal("not_found")
+        const reselected = { ...old.location, path: a.path as NativePathWire, availability: "available" as const, decisionRevision: old.location.decisionRevision + 1 }
+        state.locations = state.locations.map((s) => (s === old ? { ...s, location: reselected, failure: null } : s))
+        return reselected
+      }
       case "library_start_scan": {
         const started = scan(`scan-${next++}`, a.locationId as string, "running")
         state.scans = [started, ...state.scans]
@@ -210,7 +225,26 @@ export function settingsHost(state: Catalog = catalog()) {
         if (a.expectedRevision !== state.criteria.revision) throw refusal("conflict", "review", state.criteria.revision)
         state.criteria = { criteria: a.criteria as PlanCriteria, revision: state.criteria.revision + 1 }
         return state.criteria
+      case "lookup_provider_get":
+        return state.lookup
+      case "lookup_provider_save":
+        if (a.expectedRevision !== state.lookup.revision) throw refusal("conflict", "review", state.lookup.revision)
+        state.lookup = { settings: a.settings as LookupSettings, revision: state.lookup.revision + 1 }
+        return state.lookup
+      case "library_resolve_target":
+        if (!state.lookup.settings.online) throw refusal("provider_unavailable")
+        if (state.resolveRefusal) throw refusal(state.resolveRefusal, "none")
+        if (!state.resolved) throw refusal("not_found", "none")
+        return state.resolved
       case "workflow_settings_get":
+        return state.workflow
+      case "archive_destinations":
+        return state.locations
+          .filter((l) => l.location.role === "captures" && l.location.lifecycle === "active")
+          .map((l) => ({ location: l.location, isDefault: l.location.id === state.workflow.settings.storage.defaultArchive }))
+      case "archive_default_set":
+        if (a.expectedRevision !== state.workflow.revision) throw refusal("conflict", "review", state.workflow.revision)
+        state.workflow = { settings: { ...state.workflow.settings, storage: { ...state.workflow.settings.storage, defaultArchive: a.location as string | null } }, revision: state.workflow.revision + 1 }
         return state.workflow
       case "workflow_settings_save":
         if (a.expectedRevision !== state.workflow.revision) throw refusal("conflict", "review", state.workflow.revision)

@@ -592,7 +592,10 @@ pub enum TargetsSearchSource {
     Library,
     /// A bundled catalogue.
     Catalogue,
+    /// The online lookup, answered by SIMBAD.
     Simbad,
+    /// The online lookup, answered by CDS Sesame.
+    Sesame,
 }
 
 /// One search result. A result outside My targets is added as a favourite.
@@ -608,13 +611,16 @@ pub struct TargetsSearchResult {
     pub matched_alias: Option<String>,
 }
 
-/// Whether SIMBAD was searched.
+/// Whether SIMBAD was searched. `Off` means the saved setting this search read
+/// had online lookup off, so the name never left the machine; `NotSearched`
+/// means lookup was on but no provider answered.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum SimbadSearch {
     Searched,
     NotSearched { reason: String },
+    Off,
 }
 
 /// Search results over My targets, the bundled catalogues and SIMBAD.

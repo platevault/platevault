@@ -1,7 +1,7 @@
 ---
 id: J18
 title: Get oriented after setup and make a first import, Project and View
-version: 10
+version: 11
 status: draft
 last_reviewed: 2026-10-29
 actors: [astrophotographer]
@@ -47,10 +47,10 @@ first Apply builds the Project's View from the original sessions.
 
 ### S1 — Orientation walk launches automatically after setup {#S1}
 
-- **Do:** On the Welcome screen, click **Set up locations**. Add `Empty/Captures` as the Captures location and leave Calibration unset. Click **Continue**. In the Index step, set Home's planning criteria and click **Start indexing**. When indexing has finished, click **Open library**.
-- **Expect:** Setup closes and hands over to Home, and the orientation walk opens at its first stop without any further click. On the `desktop-ui` lane, the Locations step shows a Windows Developer Mode row reading Off, with **Open Windows settings** and **Check again**, and **Continue** stays available; on the `desktop-ui-macos` lane it shows no such row.
-- **Expect (negative):** Neither setup nor the walk creates a demo, sample or placeholder session, Project or Target record anywhere. The walk is only an overlay on an empty, real library. Developer Mode being off blocks no setup step. The Index step fills in no planning criterion.
-- **Trace:** LIB-FR-01, LIB-FR-03, LIB-FR-10, LIB-FR-27, LIB-FR-31 · LIB-AC-35 · PLAN-FR-11 · PRJ-FR-17, PREP-FR-15 · D-W89, D-W117, D-W170 · product decision 2026-07-18 (spec 056 FR-001) · prototype src/features/t1/setup/setup-pages.tsx · HARNESS-V5-FEEDBACK-R1.md §Round 7 P-PREP3 ("Windows prerequisite": checked in setup)
+- **Do:** On the setup page, add `Empty/Captures` as the Captures location and leave Calibration unset. In the Scan section, set Home's planning criteria and click **Start scan**. When indexing has finished, click **Open library**.
+- **Expect:** Setup closes and hands over to Home, and the orientation walk opens at its first stop without any further click. On the `desktop-ui` lane, setup's locations show a Windows Developer Mode row reading Off, with **Open Windows settings** and **Check again**, and the Scan section stays available; on the `desktop-ui-macos` lane it shows no such row.
+- **Expect (negative):** Neither setup nor the walk creates a demo, sample or placeholder session, Project or Target record anywhere. The walk is only an overlay on an empty, real library. Developer Mode being off blocks nothing in setup. The Scan section fills in no planning criterion.
+- **Trace:** LIB-FR-01, LIB-FR-03, LIB-FR-10, LIB-FR-27, LIB-FR-31 · LIB-AC-35 · PLAN-FR-11 · PRJ-FR-17, PREP-FR-15 · D-W89, D-W117, D-W170, D-W172 · product decision 2026-07-18 (spec 056 FR-001) · prototype src/features/t1/setup/setup-pages.tsx · HARNESS-V5-FEEDBACK-R1.md §Round 7 P-PREP3 ("Windows prerequisite": checked in setup)
 
 ### S2 — Complete the walk end to end {#S2}
 
@@ -61,11 +61,11 @@ first Apply builds the Project's View from the original sessions.
 
 ### S3 — Skip the walk instead of finishing it {#S3}
 
-- **Do:** From a fresh, not-yet-oriented install, click **Set up locations**, then **Set up later** on the Locations step, and click Skip on any stop of the walk. On a second fresh install, add `Empty/Captures`, click **Continue**, then **Index later**, and press Escape on any stop of the walk.
+- **Do:** From a fresh, not-yet-oriented install, click **Set up later** on the setup page, and click Skip on any stop of the walk. On a second fresh install, add `Empty/Captures`, click **Set up later** without scanning, and press Escape on any stop of the walk.
 - **Expect:** Each exit closes setup and hands over to Home, and the walk opens at its first stop without any further click. Skip and Escape each close the walk immediately from whichever stop it was on.
 - **Expect:** Skipping is recorded as equivalent to finishing for "never auto-runs twice" (S4). Skip and finish are the two terminal outcomes of the same one-time walk.
 - **Expect (negative):** Neither exit saves Home's planning criteria.
-- **Trace:** LIB-FR-01, LIB-FR-27, LIB-FR-31 · LIB-AC-01, LIB-AC-35 · D-W117, D-W170
+- **Trace:** LIB-FR-01, LIB-FR-27, LIB-FR-31 · LIB-AC-01, LIB-AC-35 · D-W117, D-W170, D-W172
 
 ### S4 — The walk never auto-runs a second time {#S4}
 
@@ -151,7 +151,7 @@ first Apply builds the Project's View from the original sessions.
 - SC4: The held-only `Untyped/` source creates 0 sessions; Card-1 creates exactly one session, which is Ready with No darks, No flats and No bias only after **Finish review**; creating `First light` creates one Project; its first successful Apply builds one View from its selected original sessions, on the `desktop-ui` lane after Developer Mode reads On (S7a, S9, S9a, S9b).
 - SC5: Zero demo, sample or seeded-for-display records exist among sessions, Projects, Targets or Results at any point during or after this journey. Every record traces to a real user action taken during the journey.
 - SC9: Home has no tabs or header buttons, and its Open work row opens the `First light` Project page (S6, S18).
-- SC10: Each of the three ways out of setup, finishing it (S1), Set up later and Index later (S3), hands over to Home and opens the walk exactly once, and the walk's last stop is Home (S2).
+- SC10: Each way out of setup, finishing it (S1) and Set up later (S3), hands over to Home and opens the walk exactly once, and the walk's last stop is Home (S2).
 
 ## Known gaps
 
@@ -223,3 +223,6 @@ steps above were checked against it.
 - **Δ10** 2026-10-29 · S1, S3, S6 · behavior-change
   The setup wizard's Index step sets Home's planning criteria, which have no defaults. S1 sets them and the S3 exits leave them unset. J18 has no site, so S6 reads Tonight's no-site state both times.
   Evidence: D-W170, LIB-FR-31, PLAN-FR-11 · owner's answer, 2026-10-29, astro-plan-0v2o0.4 · by: Amend5Fix (intent-gated)
+- **Δ11** 2026-12-09 · S1, S3, SC10 · behavior-change
+  First-run setup is one page at `/setup` with no step header and no Set up locations, Continue or Index later. Its exits are Open library and Set up later; **Start indexing** reads **Start scan**.
+  Evidence: D-W172, LIB-FR-27, LIB-FR-31 · owner's design ruling, 2026-12-09, astro_plan-d6b35 · by: SetupOnePage (intent-gated)

@@ -12,16 +12,18 @@
  * `?duplicate=open` opens Duplicate… once and leaves the URL;
  * `?issues=with-issues` (the status-bar counters' link) opens the Project,
  * whose own issues are in the Project ▾ menu with Dismiss and Restore.
+ * Planner opens Targets with `?project=` and this Project's rigs.
  *
  * Moving to another Project remounts the page under its id, so no selection,
  * draft or open sheet carries from one Project to the next (astro-plan-409cm.9).
  */
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
-import { Copy, FolderKanban, Pencil, RefreshCw } from "lucide-react"
+import { Copy, FolderKanban, Pencil, RefreshCw, Telescope } from "lucide-react"
 import { type ReactNode, useEffect, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
+import type { ProjectPageProps } from "@/app/shell-contract"
 import type { Action } from "@/components/app/contracts"
 import { DetailSkeleton, EmptyState, type PageNotice } from "@/components/app/feedback"
 import type { PathItem } from "@/components/app/page"
@@ -63,15 +65,17 @@ export interface ProjectTabProps {
   header: ProjectHeader
   chrome: ProjectChrome
   search: Search
+  /** Settings' Developer Mode row, from the router. */
+  developerMode?: ProjectPageProps["developerMode"]
 }
 
-export function ProjectPage() {
+export function ProjectPage({ developerMode }: ProjectPageProps = {}) {
   const { projectId = "" } = useParams({ strict: false }) as { projectId?: string }
   // Keyed by id: a different Project is a fresh page, never the last one's state (astro-plan-409cm.9).
-  return <ProjectRoute key={projectId} projectId={projectId} />
+  return <ProjectRoute key={projectId} projectId={projectId} developerMode={developerMode} />
 }
 
-function ProjectRoute({ projectId }: { projectId: string }) {
+function ProjectRoute({ projectId, developerMode }: { projectId: string } & ProjectPageProps) {
   const m = useMessages()
   const search = useSearch({ strict: false }) as Search
   const { header, error, refetch } = useProjectHeader(projectId)
@@ -81,10 +85,10 @@ function ProjectRoute({ projectId }: { projectId: string }) {
   }
   if (header === undefined) return <DetailSkeleton label={m.common_loading()} />
   if (header === null) return <EmptyState icon={FolderKanban} title={m.project_missing_title()} titleAs="h1" action={null} />
-  return <ProjectView header={header} search={search} />
+  return <ProjectView header={header} search={search} developerMode={developerMode} />
 }
 
-function ProjectView({ header, search }: { header: ProjectHeader; search: Search }) {
+function ProjectView({ header, search, developerMode }: { header: ProjectHeader; search: Search } & ProjectPageProps) {
   const navigate = useNavigate()
   const tab = tabOf(search.stage)
   const [editing, setEditing] = useState(false)
@@ -112,7 +116,7 @@ function ProjectView({ header, search }: { header: ProjectHeader; search: Search
     void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: withoutKey(search, "duplicate"), replace: true })
   }, [duplicateLinked, header.id, navigate, search])
 
-  const props: ProjectTabProps = { header, chrome, search }
+  const props: ProjectTabProps = { header, chrome, search, developerMode }
   return (
     <>
       <TabBody tab={tab} {...props} />
@@ -181,6 +185,13 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, dialogs: { e
     opensDialog: true,
     run: () => void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: { stage: "view", apply: "open" } }),
   }
+  // Open in Planner (PRJ-FR-07): Targets scoped to this Project, planning for its rigs.
+  const planner: Action = {
+    id: "planner",
+    label: m.project_planner(),
+    icon: Telescope,
+    run: () => void navigate({ to: "/targets", search: { project: header.id, rig: "project" } }),
+  }
   const closedAt = snapshot.data?.takenAt ?? null
   const desired = inputs.data?.desired
   const tabs: PageViews["items"] = [
@@ -193,7 +204,7 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, dialogs: { e
   return {
     path: [{ label: m.nav_projects(), link: { to: "/projects" } }],
     status: <StatusBadge kind="project" value={header.lifecycle} />,
-    actions: locked ? [] : [apply],
+    actions: locked ? [] : [planner, apply],
     menu: {
       label: m.project_noun(),
       items: withIssueItems(m, [edit, ...(record.state === "failed" ? [{ id: "retry-record", label: m.verb_retry(), run: async () => void (await record.retry()) }] : []), duplicate], issues.of(header.id), issues.callbacks),

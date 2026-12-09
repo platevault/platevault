@@ -29,9 +29,9 @@ export const GOAL_CHANNELS: readonly GoalChannel[] = ["L", "R", "G", "B", "Ha", 
 /** Which frames count toward a goal: Usable only, or Usable and no softer than a FWHM. */
 export type QualityBar = { kind: "usable-only" } | { kind: "max-fwhm"; maxArcsec: number } | { kind: "usable-max-fwhm"; maxArcsec: number }
 
-/** One channel's goal: time or frames, and the quality bar its frames meet. */
+/** One channel's goal: time or frames, and the quality bar its frames meet. A null channel is the no-filter one (one-shot colour frames record no FILTER). */
 export interface GoalTemplateValue {
-  channel: GoalChannel
+  channel: GoalChannel | null
   integrationS: number | null
   frameCount: number | null
   qualityBar: QualityBar | null
@@ -70,8 +70,8 @@ export function goalKindsError(m: Messages, kinds: GoalKinds): string | undefine
   return kinds.integrationS === null && kinds.frameCount === null ? m.goal_hours_or_frames() : undefined
 }
 
-/** Counts (time or frames), the amount and the FWHM limit: side by side in a FieldGroup, one per row in a dialog. */
-export function GoalKindsFields({ value, onChange }: { value: GoalKinds; onChange: (patch: Partial<GoalKinds>) => void }) {
+/** Counts (time or frames), the amount and, unless `withFwhm` is false, the FWHM limit: side by side in a FieldGroup, one per row in a dialog. */
+export function GoalKindsFields({ value, onChange, withFwhm = true }: { value: GoalKinds; onChange: (patch: Partial<GoalKinds>) => void; withFwhm?: boolean }) {
   const m = useMessages()
   const unit = unitOf(value)
   const switchTo = (next: Unit) => {
@@ -103,7 +103,7 @@ export function GoalKindsFields({ value, onChange }: { value: GoalKinds; onChang
       ) : (
         <NumberField label={m.goal_usable_frames()} min={0} step={1} value={value.frameCount} onChange={(frames) => onChange({ frameCount: frames === null ? null : Math.round(frames) })} error={goalKindsError(m, value)} />
       )}
-      <NumberField label={m.goal_fwhm_max()} min={0.5} step={0.1} value={fwhmBar(value.qualityBar)} onChange={(limit) => onChange({ qualityBar: qualityBarFor(limit) })} />
+      {withFwhm ? <NumberField label={m.goal_fwhm_max()} min={0.5} step={0.1} value={fwhmBar(value.qualityBar)} onChange={(limit) => onChange({ qualityBar: qualityBarFor(limit) })} /> : null}
     </>
   )
 }
@@ -117,18 +117,21 @@ export interface GoalTemplateChoice {
  * Template values: one FieldGroup per channel with its goal kinds and a
  * Remove. "Add goal ▾" offers the channels the rigs capture (every channel
  * without rigs) and, with `templates`, "From template ▸", whose values
- * replace the rows.
+ * replace the rows. With `bar`, the rows share one FWHM limit, shown once
+ * under them, for a write that keeps one quality bar for all the goals.
  */
 export function GoalValuesEditor({
   values,
   channels,
   onChange,
   templates,
+  bar,
 }: {
   values: GoalTemplateValue[]
   channels: GoalChannel[]
   onChange: (next: GoalTemplateValue[]) => void
   templates?: { items: GoalTemplateChoice[]; apply: (id: string) => void }
+  bar?: { maxArcsec: number | null; onChange: (maxArcsec: number | null) => void }
 }) {
   const m = useMessages()
   const offered = (channels.length > 0 ? channels : GOAL_CHANNELS).filter((c) => !values.some((v) => v.channel === c))
@@ -138,20 +141,25 @@ export function GoalValuesEditor({
       ? [{ separator: true } as const, { submenu: m.goal_from_template(), items: templates.items.map((t) => ({ id: `template-${t.id}`, label: t.label, run: () => templates.apply(t.id) })) }]
       : []),
   ]
-  const edit = (channel: GoalChannel, patch: Partial<GoalKinds>) => onChange(values.map((v) => (v.channel === channel ? { ...v, ...patch } : v)))
+  // By position: one channel can carry two goals (hours and frames).
+  const edit = (index: number, patch: Partial<GoalKinds>) => onChange(values.map((v, i) => (i === index ? { ...v, ...patch } : v)))
   return (
     <Box title={m.project_goals_title()} count={values.length} actions={<ActionMenu label={m.goal_add()} items={menu} />}>
       {values.length === 0
         ? m.projects_no_goals()
-        : values.map((value) => (
-            <FieldGroup
-              key={value.channel}
-              label={m.goal_channel_goal({ channel: value.channel })}
-              action={<IconButton label={m.goal_remove_goal({ channel: value.channel })} icon={X} onClick={() => onChange(values.filter((v) => v.channel !== value.channel))} />}
-            >
-              <GoalKindsFields value={value} onChange={(patch) => edit(value.channel, patch)} />
-            </FieldGroup>
-          ))}
+        : values.map((value, index) => {
+            const channel = value.channel ?? m.palette_session_no_filter()
+            return (
+              <FieldGroup
+                key={`${channel}-${index}`}
+                label={m.goal_channel_goal({ channel })}
+                action={<IconButton label={m.goal_remove_goal({ channel })} icon={X} onClick={() => onChange(values.filter((_, i) => i !== index))} />}
+              >
+                <GoalKindsFields value={value} onChange={(patch) => edit(index, patch)} withFwhm={!bar} />
+              </FieldGroup>
+            )
+          })}
+      {bar && values.length > 0 ? <NumberField label={m.goal_fwhm_max()} description={m.goal_fwhm_shared()} min={0.5} step={0.1} value={bar.maxArcsec} onChange={bar.onChange} /> : null}
     </Box>
   )
 }

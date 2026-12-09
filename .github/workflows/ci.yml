@@ -955,6 +955,56 @@ jobs:
         run: pnpm --filter @astro-plan/desktop exec playwright install --with-deps chromium
       - name: Mock-mode UI tests
         run: pnpm --filter @astro-plan/desktop test:e2e
+      # Rendered census budgets at 1440, 1280 and 1280 with browser zoom over every
+      # production route (scripts/census.mjs PRODUCTION_ROUTES; baseline in
+      # apps/desktop-ui/scripts/census-budget-baseline.json). Dev server, not preview:
+      # the preview build cannot detect DataTable (astro-plan-ocyuc.21). Exits non-zero
+      # on any budget breach. The step accepts only the Vite server it started: the
+      # port must be free, the server must stay alive and must serve this run's marker.
+      - name: Install Playwright chromium (desktop-ui)
+        run: pnpm --filter @platevault/desktop-ui exec playwright install --with-deps chromium
+      - name: Rendered census budgets (desktop-ui, dev server)
+        working-directory: apps/desktop-ui
+        timeout-minutes: 15
+        env:
+          PV_CENSUS_URL: http://127.0.0.1:5180
+        run: |
+          log="$RUNNER_TEMP/census-dev.log"
+          if curl -sS --max-time 5 -o /dev/null "$PV_CENSUS_URL/" 2>/dev/null; then
+            echo "::error::Port 5180 already answers; the census would measure another server."
+            exit 1
+          fi
+          marker="census-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$RANDOM$RANDOM"
+          printf '%s' "$marker" > census-marker.txt
+          # setsid gives Vite its own process group, so teardown stops pnpm, Vite and esbuild together.
+          setsid pnpm dev > "$log" 2>&1 &
+          dev_pid=$!
+          stop_dev() {
+            kill -TERM -- "-$dev_pid" 2>/dev/null || true
+            for _ in $(seq 1 10); do kill -0 -- "-$dev_pid" 2>/dev/null || break; sleep 1; done
+            kill -KILL -- "-$dev_pid" 2>/dev/null || true
+            rm -f census-marker.txt
+          }
+          trap stop_dev EXIT
+          ready=
+          for _ in $(seq 1 90); do
+            if ! kill -0 "$dev_pid" 2>/dev/null; then
+              echo "::error::The Vite dev server exited before it was ready."
+              cat "$log"
+              exit 1
+            fi
+            if [ "$(curl -fsS --max-time 5 "$PV_CENSUS_URL/census-marker.txt" 2>/dev/null)" = "$marker" ]; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ -z "$ready" ]; then
+            echo "::error::The Vite dev server did not serve this run's marker within 90 s."
+            cat "$log"
+            exit 1
+          fi
+          pnpm census
 
   # Gate for the mock-mode Playwright job. Published as "UI mock-mode (Playwright)"
   # — the context required by branch protection.

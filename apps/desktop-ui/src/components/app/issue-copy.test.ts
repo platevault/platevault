@@ -18,7 +18,12 @@ const WORDING: Record<IssueKind, [fields: Partial<Issue>, text: string, action: 
   "not-in-project": [{}, m.issue_not_in_project({ count: 2 }), m.verb_add()],
   "needs-calibration": [{}, m.issue_needs_calibration({ count: 2 }), m.verb_review()],
   "pin-drift": [{}, m.issue_pin_drift({ name: "M31", count: 2 }), m.verb_open()],
-  "location-denied": [{ name: "Archive NAS" }, m.issue_location_unreadable({ name: "Archive NAS" }), m.verb_fix()],
+  "location-unreadable": [{ name: "Archive NAS" }, m.issue_location_unreadable({ name: "Archive NAS" }), m.verb_grant_access()],
+  "location-identity-conflict": [
+    { name: "Archive NAS" },
+    m.issue_location_identity_conflict({ name: "Archive NAS" }),
+    m.verb_repoint(),
+  ],
   "location-offline": [{ name: "Archive NAS" }, m.issue_location_offline({ name: "Archive NAS" }), m.common_locations()],
   "work-failed": [{ name: verbatim("Scan Captures") }, m.issue_failed({ name: "Scan Captures" }), m.nav_activity()],
   "work-interrupted": [{ name: verbatim("Scan Captures") }, m.issue_interrupted({ name: "Scan Captures" }), m.nav_activity()],

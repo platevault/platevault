@@ -3,8 +3,12 @@
  * area on a DetailPage, every planning value as the library computed it.
  *
  * - Header: the path back to Targets (keeping its view, night and site),
- *   the Favourite toggle beside the title, Export calendar… and Add to Plan
- *   (a night's plan waits for astro-plan-wre19.14).
+ *   the Favourite toggle beside the title, Add to Plan
+ *   (a night's plan waits for astro-plan-wre19.14), Add to Project… (one of
+ *   the Target's sessions into an open Project, unavailable with none open)
+ *   and New Project…, which opens New Project with this Target as its subject.
+ *   The Target menu holds Export calendar…: a header takes three standard
+ *   actions (DetailPage).
  * - Tonight: the page's night at its planning site and zone, with the
  *   Target's Max alt, Img time, each band graded under its Moon curve, the
  *   darkness window, the Moon and the grade of each of its unfinished
@@ -15,8 +19,11 @@
  *   mosaic panel (`planning_target_gaps`).
  * - Notifications: the reviewed opt-in and the subscription's state
  *   (planned-tools.tsx).
- * - Identity and Library: the catalogue record, and the integration per
- *   channel with the session count.
+ * - Identity and Library: the catalogue record, and captured, usable and
+ *   Unreviewed integration per channel (`library_target_coverage`,
+ *   LIB-FR-08) with the session count.
+ * - Projects: the open Projects that have the Target as a subject, or
+ *   "No Project".
  *
  * The page reads its Target with `targets_get` under its list's planning
  * context (the URL's site, night and rig), so it shows what the list row
@@ -25,7 +32,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
-import { CalendarArrowDown, CalendarClock, Crosshair, Star } from "lucide-react"
+import { CalendarArrowDown, CalendarClock, Crosshair, FolderInput, FolderPlus, Star } from "lucide-react"
 import { useState } from "react"
 import {
   failureOf,
@@ -36,6 +43,7 @@ import {
   type NightPlan_Serialize,
   type NoWindowReason,
   type ProjectGaps,
+  type RigSelection,
   type SkyCoordinates,
   type TargetRow_Serialize,
   type TargetsBasis_Serialize,
@@ -54,12 +62,14 @@ import type { PathItem } from "@/components/app/page"
 import { type DetailSection, DetailPage } from "@/components/templates/detail-page"
 import { formatCount, formatDec, formatDegrees, formatHours, formatList, formatNight, formatRa, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { AddToProjectDialog, openProjects, openProjectsQuery } from "./add-to-project"
+import { channelCoverageText, coverageByChannel } from "./coverage"
 import { goalGradesFor } from "./good-tonight"
 import { favouriteAction, notYet, readFailure, Unknown, windowText } from "./parts"
 import { ExportCalendarDialog, NotificationsPanel, RemindersDialog } from "./planned-tools"
 import { gapsQuery, libraryQueryWhen, PLAN_NIGHTS } from "./queries"
 import { darknessTonight, moonTonight } from "./sky-tonight"
-import { bandGrades, capturedText, imgTimeText, recommendationText, type SearchParams, targetContext } from "./targets-model"
+import { bandGrades, capturedText, imgTimeText, parseRigs, recommendationText, type SearchParams, targetContext } from "./targets-model"
 
 export function TargetPage() {
   const m = useMessages()
@@ -93,7 +103,7 @@ export function TargetPage() {
     )
   }
   if (!detail) return <DetailSkeleton label={m.common_loading()} />
-  return <TargetBody row={detail.row} basis={detail.basis} moon={detail.moon} darkness={detail.darkness} path={path} />
+  return <TargetBody row={detail.row} basis={detail.basis} moon={detail.moon} darkness={detail.darkness} rigs={parseRigs(search)} path={path} />
 }
 
 function TargetBody({
@@ -101,12 +111,15 @@ function TargetBody({
   basis,
   moon,
   darkness,
+  rigs,
   path,
 }: {
   row: TargetRow_Serialize
   basis: TargetsBasis_Serialize | null
   moon: NightMoon_Serialize | null
   darkness: DarknessWindow_Serialize | null
+  /** The page's rig selection: the Plan area windows take its bands' curves, as Img time does (PLAN-FR-02). */
+  rigs: RigSelection
   path: PathItem[]
 }) {
   const m = useMessages()
@@ -114,11 +127,15 @@ function TargetBody({
   const client = useQueryClient()
   const runner = useAction()
   const target = row.target
-  const [dialog, setDialog] = useState<"reminders" | "export" | null>(null)
-  const windowQuery = basis ? { targetId: target.id, siteId: basis.site.id, firstNight: basis.night, nights: PLAN_NIGHTS, criteria: basis.criteria } : null
+  const [dialog, setDialog] = useState<"reminders" | "export" | "project" | null>(null)
+  const windowQuery = basis ? { targetId: target.id, siteId: basis.site.id, firstNight: basis.night, nights: PLAN_NIGHTS, criteria: basis.criteria, moonCurves: rigs } : null
   const windows = useQuery(libraryQueryWhen("planningComputeWindows", windowQuery ? [windowQuery] : null))
   const gaps = useQuery(gapsQuery(target.id))
   const tonight = useQuery(libraryQueryWhen("planningTonight", basis ? [{ night: basis.night }] : null))
+  const coverage = useQuery(libraryQueryWhen("libraryTargetCoverage", [target.id]))
+  const projects = useQuery(openProjectsQuery())
+  const open = openProjects(projects.data)
+  const channels = coverageByChannel(coverage.data)
 
   const keys = windows.data?.nights.flatMap((n) => n.windows.map((w) => w.key)) ?? []
   const exportAction: Action = {
@@ -131,6 +148,23 @@ function TargetBody({
   }
   // astro-plan-wre19.14: a night's plan has no read and no per-night write yet.
   const planAction: Action = { id: "plan", label: m.targets_add_to_plan(), icon: CalendarClock, run: () => undefined, unavailable: notYet(m, m.targets_add_to_plan()) }
+  // New Project… (J20 S1/S2): Projects opens New Project with this Target as its subject.
+  const newProjectAction: Action = {
+    id: "new-project",
+    label: m.newproject_title(),
+    icon: FolderPlus,
+    opensDialog: true,
+    run: () => void navigate({ to: "/projects", search: { new: "open", target: target.id, targetName: target.designation } }),
+  }
+  // Add to Project… (J20 S1): unavailable until an open Project exists.
+  const addToProjectAction: Action = {
+    id: "add-to-project",
+    label: m.session_add_to_project(),
+    icon: FolderInput,
+    opensDialog: true,
+    run: () => setDialog("project"),
+    unavailable: open.length === 0 ? { action: m.actions_blocked({ action: m.session_add_to_project() }), reason: projects.error ? readFailure(m, projects.error) : projects.isSuccess ? m.target_no_open_project() : m.home_reading(), blockers: [] } : undefined,
+  }
   const fav = favouriteAction(m, client, target.id, row.favourite)
   // Grades come from Home's Tonight, which is at the default site: shown only when the page plans there too.
   const grades = tonight.data && basis && tonight.data.site?.id === basis.site.id ? goalGradesFor(tonight.data, target.id) : null
@@ -147,13 +181,30 @@ function TargetBody({
       id: "library",
       title: m.nav_library(),
       content: (
-        <KeyValueList
-          items={[
-            { label: m.nav_sessions(), value: row.sessions > 0 ? formatCount(row.sessions) : m.target_no_sessions() },
-            { label: m.coverage_captured(), value: capturedText(m, row.captured) ?? m.target_library_empty() },
-            { label: m.nav_projects(), value: row.projects.length > 0 ? formatList(row.projects.map((p) => p.name)) : "–" },
-          ]}
-        />
+        <>
+          <KeyValueList
+            items={[
+              { label: m.nav_sessions(), value: row.sessions > 0 ? formatCount(row.sessions) : m.target_no_sessions() },
+              { label: m.coverage_captured(), value: capturedText(m, row.captured) ?? m.target_library_empty() },
+              ...channels.map((c) => ({ label: c.channel ?? m.palette_session_no_filter(), value: channelCoverageText(m, c) })),
+            ]}
+          />
+          {coverage.error ? (
+            <ActionError message={readFailure(m, coverage.error)} onRetry={() => void coverage.refetch()} />
+          ) : coverage.isPending ? (
+            <TableSkeleton rows={1} columns={2} label={m.common_loading()} />
+          ) : null}
+        </>
+      ),
+    },
+    {
+      id: "projects",
+      title: m.nav_projects(),
+      content: (
+        <>
+          <KeyValueList items={[{ label: m.nav_projects(), value: row.projects.length > 0 ? formatList(row.projects.map((p) => p.name)) : m.sessions_no_project() }]} />
+          {projects.error ? <ActionError message={readFailure(m, projects.error)} onRetry={() => void projects.refetch()} /> : null}
+        </>
       ),
     },
   ]
@@ -164,11 +215,13 @@ function TargetBody({
         title={target.commonName ? `${target.designation} · ${target.commonName}` : target.designation}
         status={<ActionToggle label={m.targets_favourite()} pressed={row.favourite} action={fav} icon={Star} pressedIconClassName="fill-warning text-warning" runner={runner} />}
         statusFeedback={runner.feedback}
-        actions={[exportAction, planAction]}
+        actions={[planAction, addToProjectAction, newProjectAction]}
+        menu={{ label: m.target_menu(), items: [exportAction] }}
         sections={sections}
         aside={aside}
       />
       {runner.dialog}
+      {open.length > 0 ? <AddToProjectDialog projects={open} coverage={coverage} open={dialog === "project"} onOpenChange={(next) => setDialog(next ? "project" : null)} /> : null}
       {basis ? <RemindersDialog targetId={target.id} criteria={basis.criteria} open={dialog === "reminders"} onOpenChange={(open) => setDialog(open ? "reminders" : null)} onManageSites={() => void navigate({ to: "/settings/sites" })} /> : null}
       {windowQuery && keys.length > 0 ? <ExportCalendarDialog selection={{ query: windowQuery, windowKeys: keys }} open={dialog === "export"} onOpenChange={(open) => setDialog(open ? "export" : null)} /> : null}
     </>

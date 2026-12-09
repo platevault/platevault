@@ -49,10 +49,10 @@ export type CalibrationSource = { type: "master"; masterId: string; versionId: s
 
 /** Why this match (CAL-FR-03, CAL-FR-08): recorded with every pin and suggestion and kept after pinning. */
 export interface MatchEvidence {
-  /** The calibration's capture time; the lights' is the session's start. */
-  capturedAt: string
-  /** Flats: observing nights apart; darks and bias: days apart. Either direction. */
-  apart: number
+  /** The calibration's capture time; the lights' is the session's start. Null when the library records none. */
+  capturedAt: string | null
+  /** Flats: observing nights apart; darks and bias: days apart. Either direction. Null when either date is unknown. */
+  apart: number | null
   /** Flats: the ROTATANG difference to the lights; null when unknown. */
   rotationDeltaDeg: number | null
   criteria: MatchCriterion[]

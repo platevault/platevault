@@ -9,8 +9,8 @@ use std::path::Path;
 
 use platevault_core::calendar::{render_ics, snapshot_digest, write_snapshot};
 use platevault_core::{
-    CalendarSnapshot, Darkness, LibraryError, MoonCriterion, ObservingWindow, PlanCriteria,
-    SiteBasis, WindowKey,
+    Band, CalendarSnapshot, Darkness, LibraryError, MoonCriterion, NightMoonLimit, ObservingWindow,
+    PlanCriteria, SiteBasis, WindowKey,
 };
 use sha2::{Digest, Sha256};
 use time::macros::{date, datetime};
@@ -68,6 +68,7 @@ fn snapshot() -> CalendarSnapshot {
             window(target, site, datetime!(2026-10-24 18:20 UTC), 393),
             window(target, site, datetime!(2026-10-25 18:18 UTC), 391),
         ],
+        moon_limits: Vec::new(),
     }
 }
 
@@ -306,5 +307,31 @@ fn the_rendered_text_claims_only_astronomy() {
     let text = render_ics(&snapshot(), STAMP).to_lowercase();
     for claim in ["weather", "equipment", "readiness", "provider", "account", "forecast"] {
         assert!(!text.contains(claim), "{claim}");
+    }
+}
+
+/// PLAN-FR-02: a night planned under a saved band curve states that curve's
+/// Moon limit, not the stored Moon criterion it did not use.
+#[test]
+fn a_curve_planned_night_states_the_band_curve_it_used() {
+    let snapshot = CalendarSnapshot {
+        moon_limits: vec![NightMoonLimit {
+            night: date!(2026 - 10 - 24),
+            band: Band::Ha,
+            moon: MoonCriterion::MinSeparation { min_separation_deg: 12.5 },
+        }],
+        ..snapshot()
+    };
+    let lines = unfold(&render_ics(&snapshot, STAMP));
+    let descriptions = values(&lines, "DESCRIPTION");
+    assert_eq!(descriptions.len(), 3);
+    for description in descriptions {
+        assert!(
+            description.contains(
+                "Moon at least 12.5 degrees away while up (saved Ha band Moon-avoidance curve)"
+            ),
+            "{description}"
+        );
+        assert!(!description.contains("Moon at least 30 degrees"), "{description}");
     }
 }

@@ -1,7 +1,7 @@
 ---
 id: J19
 title: Index capture folders in place and inspect sessions on first use
-version: 10
+version: 11
 status: draft
 last_reviewed: 2026-10-29
 actors: [primary-user]
@@ -49,12 +49,12 @@ opens on Home, the control-panel dashboard. Done means:
 
 ## Steps
 
-### S1 — Read the Welcome and Locations steps {#S1}
+### S1 — Read the setup page {#S1}
 
-- **Do:** Launch PlateVault. On Welcome, click **Set up locations**, then read the Locations step without adding anything.
-- **Expect:** Onboarding shows three steps, Welcome, Locations and Index, and opens on Welcome. Welcome lists what PlateVault does and what it never does, including `Needs an account or a network connection`. On Locations, Captures is marked Required. Calibration and Results are marked Optional, and each offers **Set up later**. **Continue** is unavailable and names Captures as the missing role: `Add a capture location to continue. Captures is the only required role.` Calibration is optional because compatible masters can be imported later; raw calibration indexed in a registered location is matched at ingestion (LIB-FR-01, LIB-FR-23).
-- **Expect (negative):** No step asks for a processing application, a Project, a workspace root, or an account.
-- **Trace:** flow A1 · LIB-FR-01 · root FR-001, FR-015 · D18 · HARNESS-V5-IA.md §Screens (onboarding kept at its v4 path, `src/features/t1/setup/setup-pages.tsx`)
+- **Do:** Launch PlateVault, then read the setup page without adding anything.
+- **Expect:** Setup is one page at `/setup` with no step header. In order, it shows the language select, the locations and the Scan section. Its welcome is at most one short line. It lists nothing PlateVault does or never does. The language select shows no machine-translation status line, and the page names no part Index. Captures is marked Required. Calibration and Results are marked Optional, and each offers **Set up later**. **Continue** is unavailable and names Captures as the missing role: `Add a capture location to continue. Captures is the only required role.` Calibration is optional because compatible masters can be imported later; raw calibration indexed in a registered location is matched at ingestion (LIB-FR-01, LIB-FR-23).
+- **Expect (negative):** Setup asks for no processing application, Project, workspace root or account. Opening `/setup/locations` or `/setup/index` shows the same page at `/setup`.
+- **Trace:** flow A1 · LIB-FR-01, LIB-FR-31 · root FR-001, FR-015 · D18 · D-W172 · HARNESS-V5-IA.md §Screens (onboarding kept at its v4 path, `src/features/t1/setup/setup-pages.tsx`)
 
 ### S2 — Add the first capture location {#S2}
 
@@ -71,27 +71,27 @@ opens on Home, the control-panel dashboard. Done means:
 
 ### S4 — Configure the optional roles {#S4}
 
-- **Do:** Click **Add calibration location**, choose `Astro-T7/Calibration` and enter the display name `Astro-T7 calibration`. Leave Results unset and continue.
-- **Expect:** Onboarding continues to its Index step. Results reads as not set, and the registered Calibration location lets indexing match its raw sets to eligible light sessions.
+- **Do:** Click **Add calibration location**, choose `Astro-T7/Calibration` and enter the display name `Astro-T7 calibration`. Leave Results unset.
+- **Expect:** The Scan section becomes available. Results reads as not set, and the registered Calibration location lets indexing match its raw sets to eligible light sessions.
 - **Expect (negative):** The unset Results role is not shown as an error, warning, or failed setup.
 - **Trace:** flow A2 · LIB-FR-01 · LIB-AC-01
 
-### S5 — Start indexing with one denied location {#S5}
+### S5 — Start the scan with one denied location {#S5}
 
-- **Do:** Outside PlateVault, remove read permission from `Astro-T7/Calibration`. In the Index step, read **Start indexing**, then set Home's planning criteria:
+- **Do:** Outside PlateVault, remove read permission from `Astro-T7/Calibration`. In the Scan section, read **Start scan**, then set Home's planning criteria:
   - Minimum altitude 25°
   - Darkness Astronomical
   - Moon No limit
   - Shortest window 60 min
 
-  Click **Start indexing**.
-- **Expect:** The Index step asks for Home's planning criteria and fills in no value. After **Start indexing**, progress shows these counts:
+  Click **Start scan**.
+- **Expect:** The Scan section asks for Home's planning criteria and fills in no value. After **Start scan**, progress shows these counts:
   - files discovered and metadata read;
   - unsupported items, at least the P2 note file;
   - unreadable items and completed scope.
 
   The Calibration row names the access failure and offers **Choose folder again** and **Retry**. Both Captures locations keep indexing.
-- **Expect (negative):** The denied folder is not reported as empty, and none of its files is labelled Missing. **Start indexing** stays unavailable until the user sets Home's planning criteria.
+- **Expect (negative):** The denied folder is not reported as empty, and none of its files is labelled Missing. **Start scan** stays unavailable until the user sets Home's planning criteria.
 - **Trace:** flow A3, A4 · LIB-FR-03, LIB-FR-06, LIB-FR-07, LIB-FR-31 · LIB-AC-07, LIB-AC-47 · D-W170
 
 ### S6 — Browse while indexing runs {#S6}
@@ -276,3 +276,6 @@ opens on Home, the control-panel dashboard. Done means:
 - **Δ10** 2026-10-29 · S5, S6a · behavior-change
   The setup wizard's Index step asks for Home's planning criteria, which have no defaults. S5 sets them before indexing starts. S6a computes nothing under assumed criteria.
   Evidence: D-W170, LIB-FR-31, LIB-AC-47, PLAN-FR-11 · owner's answer, 2026-10-29, astro-plan-0v2o0.4 · by: Amend5Fix (intent-gated)
+- **Δ11** 2026-12-09 · S1, S4, S5 · behavior-change
+  First-run setup is one page at `/setup` with no step header: language, locations, then Scan. Welcome lists nothing PlateVault does or never does, and no step is called Index; **Start indexing** reads **Start scan**. `/setup/locations` and `/setup/index` redirect to `/setup`.
+  Evidence: D-W172, LIB-FR-31 · owner's design ruling, 2026-12-09, astro_plan-d6b35 · by: SetupOnePage (intent-gated)

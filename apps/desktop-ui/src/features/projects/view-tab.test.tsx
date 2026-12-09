@@ -1,0 +1,334 @@
+/**
+ * The Project's View step over a mocked library host (069 PREP-FR-01, 02,
+ * 10; J23 S8/S9, J24 S10/S11): Open in names the chosen application and
+ * hands the View to it, Reveal View shows the folder, and the settings read
+ * whether the application writes into its inputs.
+ */
+import { createMemoryHistory } from "@tanstack/react-router"
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
+import type { ApplyPreview_Serialize, NativePathWire, Profile, ProjectInputs_Serialize, ProjectSummary } from "@/api/ipc"
+import { createQueryClient } from "@/api/query"
+import { AppRoot } from "@/app/root"
+import { setLocale } from "@/app/preferences"
+import { m } from "@/lib/i18n"
+import { createAppRouter } from "@/routes"
+import { resetApplyRuns } from "./apply-run"
+
+const P = "11111111-1111-1111-1111-111111111111"
+const S1 = "22222222-2222-2222-2222-222222222222"
+const G1 = "33333333-3333-3333-3333-333333333333"
+const PROFILE = "55555555-5555-5555-5555-555555555555"
+const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
+const TEST_MS = 30_000
+
+const summary: ProjectSummary = { id: P, name: "Cygnus HOO", lifecycle: "open", revision: 4, subjects: ["NGC 7000"], rigCount: 1, goalCount: 0 }
+
+function inputs(profileId: string | null): ProjectInputs_Serialize {
+  return {
+    desired: {
+      projectId: P,
+      revision: 4,
+      lifecycle: "open",
+      settings: { mode: "copies", keywords: null, profileId, parent: path("/p") },
+      groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, focalLengthMm: null, reducer: null }, framing: null, position: 0 }],
+      sessions: [{ sessionId: S1, groupId: G1, placement: "framing", targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z" }],
+      captures: [],
+    },
+    keywords: { group: "GROUP", panel: "PANEL" },
+    folders: [],
+    pending: [],
+    suggestions: [],
+    panels: [],
+    panelOffers: [],
+  }
+}
+
+function profile(inputBehavior: "read_only" | "write_prone" | "unknown"): Profile {
+  return { id: PROFILE, name: "Siril", kind: "siril", executable: path("/usr/bin/siril"), args: [], capabilityEvidence: { inputBehavior }, revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" }
+}
+
+const preview: ApplyPreview_Serialize = { projectId: P, desiredRevision: 4, appliedGeneration: 1, basisDigest: "d", projectFolder: path("/p/Cygnus HOO"), mode: "copies", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], blockers: [] }
+
+type Answer = (args: Record<string, unknown>) => unknown
+
+function host(answers: Record<string, Answer> = {}) {
+  const calls: { command: string; args: Record<string, unknown> }[] = []
+  mockIPC((command, args) => {
+    const fields = (args ?? {}) as Record<string, unknown>
+    if (command === "plugin:event|listen") return fields.handler
+    if (command === "plugin:event|unlisten") return null
+    calls.push({ command, args: fields })
+    const answer = answers[command]
+    if (answer) return answer(fields)
+    switch (command) {
+      case "library_issues":
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+      case "library_list_locations":
+      case "library_list_operations":
+      case "project_previous_items":
+      case "prepare_profiles":
+        return []
+      case "project_list":
+        return [summary]
+      case "project_inputs":
+        return inputs(null)
+      case "project_progress":
+        return { projectId: P, revision: 4, goals: [], warnings: [] }
+      case "project_apply_preview":
+        return preview
+      default:
+        return null
+    }
+  })
+  return { sent: (command: string) => calls.filter((c) => c.command === command) }
+}
+
+function renderView(search = "stage=view") {
+  // The app's own route table: it hands the Project page Settings' Developer Mode row.
+  const history = createMemoryHistory({ initialEntries: [`/projects/${P}?${search}`] })
+  render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+}
+
+/** The View settings section's More menu. */
+async function openMore(user: ReturnType<typeof userEvent.setup>) {
+  const heading = await screen.findByRole("heading", { name: m.project_view_settings() })
+  const section = heading.closest("section") ?? heading.parentElement!.parentElement!
+  await user.click(within(section).getByRole("button", { name: m.common_more() }))
+}
+
+const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
+
+beforeAll(() => {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Element.prototype.scrollIntoView = () => {}
+})
+
+afterAll(() => {
+  globalThis.ResizeObserver = original.resizeObserver
+  Element.prototype.scrollIntoView = original.scrollIntoView
+})
+
+afterEach(() => {
+  cleanup()
+  clearMocks()
+  resetApplyRuns()
+  act(() => setLocale("en-GB"))
+})
+
+describe("View step", { timeout: TEST_MS }, () => {
+  it("opens the View in the chosen application by the Project's id", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(PROFILE) })
+    renderView()
+    expect(await screen.findByText("Siril")).toBeInTheDocument()
+    await openMore(user)
+    await user.click(await screen.findByRole("menuitem", { name: m.project_open_in({ name: "Siril" }) }))
+    await waitFor(() => expect(sent("project_view_open")).toEqual([{ command: "project_view_open", args: { projectId: P } }]))
+  })
+
+  const refusal = (code: string, identity: string) => ({ code, identity, scope: null, retry: "none", currentRevision: null, successors: [], window: null, correction: null, field: null })
+
+  // The library's refusals carry no typed reason: one code covers several causes, so the words claim none.
+  it.each([
+    ["an unlocated executable", "source_unavailable", PROFILE],
+    ["an OS launch failure", "source_unavailable", PROFILE],
+  ])("names the application without a cause when Open in is refused for %s", async (_case, code, identity) => {
+    const user = userEvent.setup()
+    host({
+      prepare_profiles: () => [profile("read_only")],
+      project_inputs: () => inputs(PROFILE),
+      project_view_open: () => {
+        throw refusal(code, identity)
+      },
+    })
+    renderView()
+    await openMore(user)
+    await user.click(await screen.findByRole("menuitem", { name: m.project_open_in({ name: "Siril" }) }))
+    expect(await screen.findByText(m.view_open_launch_fails({ name: "Siril" }))).toBeInTheDocument()
+    expect(screen.queryByText(m.view_open_not_located({ name: "Siril" }))).not.toBeInTheDocument()
+    expect(screen.queryByText(m.action_failure_source_unavailable())).not.toBeInTheDocument()
+  })
+
+  it.each(["changed entries", "an Apply still running", "a change during the check"])("names the View without a cause when Open in is refused for %s", async () => {
+    const user = userEvent.setup()
+    host({
+      prepare_profiles: () => [profile("read_only")],
+      project_inputs: () => inputs(PROFILE),
+      project_view_open: () => {
+        throw refusal("identity_conflict", P)
+      },
+    })
+    renderView()
+    await openMore(user)
+    await user.click(await screen.findByRole("menuitem", { name: m.project_open_in({ name: "Siril" }) }))
+    expect(await screen.findByText(m.view_open_not_confirmed({ name: "Siril" }))).toBeInTheDocument()
+    expect(screen.queryByText(m.view_open_entries_changed_unnamed())).not.toBeInTheDocument()
+    expect(screen.queryByText(m.action_failure_identity_conflict())).not.toBeInTheDocument()
+  })
+
+  it("reveals the View folder by the Project's id", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(PROFILE), project_view_reveal: () => "target" })
+    renderView()
+    await openMore(user)
+    await user.click(await screen.findByRole("menuitem", { name: m.view_reveal() }))
+    await waitFor(() => expect(sent("project_view_reveal")).toEqual([{ command: "project_view_reveal", args: { projectId: P } }]))
+  })
+
+  it("keeps Open in unavailable and sends nothing while no application is chosen", async () => {
+    const user = userEvent.setup()
+    const { sent } = host()
+    renderView()
+    await openMore(user)
+    const item = await screen.findByRole("menuitem", { name: m.project_open_in({ name: m.view_your_tool() }) })
+    expect(item).toHaveAttribute("aria-disabled", "true")
+    await user.click(item)
+    expect(sent("project_view_open")).toHaveLength(0)
+  })
+
+  it("names whether the chosen application writes into its inputs", async () => {
+    host({ prepare_profiles: () => [profile("write_prone")], project_inputs: () => inputs(PROFILE) })
+    renderView()
+    expect(await screen.findByText(m.apps_badge_write_prone())).toBeInTheDocument()
+  })
+
+  it("lists the application's recorded input, layout and configuration evidence, and names what is unverified", async () => {
+    const proven: Profile = { ...profile("read_only"), capabilityEvidence: { inputBehavior: "read_only", proofs: [{ capability: "input", evidence: "Siril 1.4 read 12 lights, mtimes unchanged" }, { capability: "layout", evidence: "lights/ flats/ sets loaded from View" }] } }
+    host({ prepare_profiles: () => [proven], project_inputs: () => inputs(PROFILE) })
+    renderView()
+    expect(await screen.findByText("Siril 1.4 read 12 lights, mtimes unchanged")).toBeInTheDocument()
+    expect(screen.getByText("lights/ flats/ sets loaded from View")).toBeInTheDocument()
+    const configuration = screen.getByText(m.view_evidence_configuration())
+    expect(configuration.closest("div")!.parentElement!).toHaveTextContent(m.status_unverified())
+  })
+
+  it("names configuration as not supported for a generic application, never as unverified", async () => {
+    host({ prepare_profiles: () => [{ ...profile("unknown"), kind: "generic", capabilityEvidence: {} }], project_inputs: () => inputs(PROFILE) })
+    renderView()
+    expect(await screen.findByText(m.location_links_none())).toBeInTheDocument()
+    expect(screen.getAllByText(m.status_unverified())).toHaveLength(2)
+  })
+
+  it("reads input writes as unknown when the application has no evidence", async () => {
+    host({ prepare_profiles: () => [{ ...profile("unknown"), capabilityEvidence: {} }], project_inputs: () => inputs(PROFILE) })
+    renderView()
+    expect(await screen.findByText(m.apps_badge_writes_unknown())).toBeInTheDocument()
+  })
+})
+
+describe("Apply sheet: symlinks need Windows Developer Mode", { timeout: TEST_MS }, () => {
+  const refused: ApplyPreview_Serialize = { ...preview, mode: "symlinks", blockers: [{ blocker: "symlinks_unavailable" }] }
+  const generic: Profile = { ...profile("read_only"), name: "Tool", kind: "generic" }
+
+  it("switches the Project to Copies at the reviewed revision, writing nothing else", async () => {
+    const user = userEvent.setup()
+    const linked = inputs(PROFILE)
+    linked.desired.settings.mode = "symlinks"
+    const { sent } = host({ project_apply_preview: () => refused, prepare_profiles: () => [generic], project_inputs: () => linked, project_set_view_settings: () => linked.desired })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.view_developer_mode_off())).toBeInTheDocument()
+    await user.click(await within(dialog).findByRole("button", { name: m.project_use_copies() }))
+    await waitFor(() => expect(sent("project_set_view_settings")).toHaveLength(1))
+    expect(sent("project_set_view_settings")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, settings: { ...linked.desired.settings, mode: "copies" } })
+    expect(sent("project_apply")).toHaveLength(0)
+  })
+
+  it("offers no Use copies for a Siril Project, whose sets are symlinks either way", async () => {
+    const linked = inputs(PROFILE)
+    linked.desired.settings.mode = "symlinks"
+    host({ project_apply_preview: () => refused, prepare_profiles: () => [profile("read_only")], project_inputs: () => linked })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.view_developer_mode_off())).toBeInTheDocument()
+    expect(within(dialog).getByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
+    expect(within(dialog).queryByRole("button", { name: m.project_use_copies() })).not.toBeInTheDocument()
+  })
+
+  it("checks symlinks in the Project's processing location on a click, then reads the preview again and clears the refusal", async () => {
+    const user = userEvent.setup()
+    let reads = 0
+    const { sent } = host({
+      project_apply_preview: () => (++reads === 1 ? refused : { ...refused, blockers: [] }),
+      prepare_profiles: () => [generic],
+      project_inputs: () => inputs(PROFILE),
+      library_check_symlinks: () => "available",
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.view_developer_mode_off())).toBeInTheDocument()
+    // Opening the refusal runs no check: the check writes into the folder.
+    expect(sent("library_check_symlinks")).toHaveLength(0)
+    await user.click(await within(dialog).findByRole("button", { name: m.settings_developer_mode_check() }))
+    await waitFor(() => expect(sent("library_check_symlinks")).toHaveLength(1))
+    expect((sent("library_check_symlinks")[0]!.args.folder as NativePathWire).display).toBe("/p")
+    await waitFor(() => expect(within(dialog).queryByText(m.view_developer_mode_off())).not.toBeInTheDocument())
+    expect(reads).toBeGreaterThanOrEqual(2)
+  })
+
+  it("offers Open Windows settings on the refusal, for a Siril Project too", async () => {
+    const user = userEvent.setup()
+    const linked = inputs(PROFILE)
+    linked.desired.settings.mode = "symlinks"
+    const { sent } = host({ project_apply_preview: () => refused, prepare_profiles: () => [profile("read_only")], project_inputs: () => linked })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    await user.click(await within(dialog).findByRole("button", { name: m.settings_open_windows_settings() }))
+    await waitFor(() => expect(sent("library_open_developer_settings")).toHaveLength(1))
+    expect(within(dialog).queryByRole("button", { name: m.project_use_copies() })).not.toBeInTheDocument()
+  })
+
+  it("keeps an Off check on screen while a delayed preview reads the same refusal again", async () => {
+    const user = userEvent.setup()
+    let reads = 0
+    host({
+      project_apply_preview: () => (++reads === 1 ? refused : new Promise((resolve) => setTimeout(() => resolve(refused), 120))),
+      prepare_profiles: () => [generic],
+      project_inputs: () => inputs(PROFILE),
+      library_check_symlinks: () => "developer_mode_off",
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    await user.click(await within(dialog).findByRole("button", { name: m.settings_developer_mode_check() }))
+    expect(await within(dialog).findByRole("button", { name: m.apps_check_again() })).toBeInTheDocument()
+    await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 250)))
+    expect(within(dialog).getByText(m.view_developer_mode_off())).toBeInTheDocument()
+    expect(within(dialog).getByRole("button", { name: m.apps_check_again() })).toBeInTheDocument()
+    expect(within(dialog).queryByText(m.status_not_checked())).not.toBeInTheDocument()
+  })
+
+  it("keeps a check's result for the folder it checked: a new processing location reads Not checked", async () => {
+    const user = userEvent.setup()
+    let parent = "/p"
+    const current = () => {
+      const next = inputs(PROFILE)
+      next.desired.settings = { ...next.desired.settings, mode: "symlinks", parent: path(parent) }
+      return next
+    }
+    host({
+      project_apply_preview: () => refused,
+      prepare_profiles: () => [generic],
+      project_inputs: () => current(),
+      library_check_symlinks: () => "developer_mode_off",
+      project_set_view_settings: () => {
+        parent = "/q"
+        return current().desired
+      },
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    await user.click(await within(dialog).findByRole("button", { name: m.settings_developer_mode_check() }))
+    await waitFor(() => expect(within(dialog).queryByText(m.status_not_checked())).not.toBeInTheDocument())
+    await user.click(await within(dialog).findByRole("button", { name: m.project_use_copies() }))
+    expect(await within(dialog).findByText(m.status_not_checked())).toBeInTheDocument()
+    expect(within(dialog).getByText(m.settings_symlinks_in({ name: "/q" }))).toBeInTheDocument()
+  })
+})

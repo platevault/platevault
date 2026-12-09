@@ -16,8 +16,8 @@
  *   after it, since quality is library-wide.
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useMemo } from "react"
-import { type ActionResult, type Asset_Serialize, data, type ExpectedAsset_Deserialize, library, type Quality, type ReviewFrame_Serialize, type SessionReviewList_Serialize } from "@/api/ipc"
+import { useEffect, useMemo, useState } from "react"
+import { type ActionResult, type Asset_Serialize, data, type ExpectedAsset_Deserialize, library, type MeasurementRun, type Quality, type ReviewFrame_Serialize, type SessionReviewList_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 import { labelAfterMark } from "./model"
@@ -25,6 +25,76 @@ import { cornerRegions, detailBlocks, type GrayTile, grayTile, levelExtent, over
 
 /** How often a list with pending thumbnails asks again. */
 const THUMBNAIL_POLL_MS = 1500
+
+/**
+ * How often a running measurement's status is read again.
+ * shortcut: polls the durable status instead of following `pix_measurement_progress`;
+ * follow the event when the status line needs finer progress than this.
+ */
+export const MEASURE_POLL_MS = 500
+
+/**
+ * The session's measurement from Review (PIX-FR-01): `start` queues the
+ * frames with no valid record, `priority` first; `cancel` stops it. Opening
+ * Review starts nothing, so `run` is null until `start`, unless a run that
+ * holds this session's frames is still going: it is read back from the host
+ * when Review opens again, so its progress and Cancel return. A run of other
+ * frames is left alone, so Measure frames stays offered and joins it. While the run reads
+ * Running its status is read again, and every new revision re-reads the list,
+ * so values appear as they are computed.
+ */
+export function useMeasurement(sessionId: string) {
+  const client = useQueryClient()
+  // Both ids belong to the session they were found for; another session starts with neither.
+  const [startedFor, setStarted] = useState<{ sessionId: string; operationId: string } | null>(null)
+  const started = startedFor?.sessionId === sessionId ? startedFor.operationId : null
+  // The library runs one measurement at a time and a run names no session: the Running newest run is this session's
+  // only while the host reads one of its frames Pending, which it does for a frame that run holds and has not settled.
+  // Both reads must come from this visit: the cache keeps the list across visits, and a Pending row from an earlier
+  // run would claim whatever run is going now.
+  // shortcut: a joined run whose frames here have all settled is not recovered; store the operation id per session if
+  // Review must show the rest of that run's progress.
+  const review = useSessionReview(sessionId)
+  const live = useQuery({ ...libraryQuery("pixListMeasurementRuns", 0, 1), enabled: started === null, refetchOnMount: "always" })
+  const fresh = (q: { isFetchedAfterMount: boolean; status: string }) => q.isFetchedAfterMount && q.status === "success"
+  const newest = fresh(live) ? live.data?.[0] : undefined
+  const holdsOurs = fresh(review) && (review.data?.frames.some((f) => f.state.state === "pending") ?? false)
+  const foundId = newest?.state === "running" && holdsOurs ? newest.operationId : null
+  // Once a run is found to hold this session's frames, keep it for the visit: Cancel settles those frames, and the
+  // run's id and terminal result must outlive the Pending rows that proved membership.
+  const [recoveredFor, setRecovered] = useState<{ sessionId: string; operationId: string } | null>(null)
+  const recovered = recoveredFor?.sessionId === sessionId ? recoveredFor.operationId : null
+  useEffect(() => {
+    if (foundId !== null && recovered === null) setRecovered({ sessionId, operationId: foundId })
+  }, [foundId, recovered, sessionId])
+  const operationId = started ?? recovered ?? foundId
+  const status = useQuery({
+    ...libraryQuery("pixMeasurementStatus", operationId ?? ""),
+    enabled: operationId !== null,
+    refetchInterval: (query) => (query.state.data?.state === "running" ? MEASURE_POLL_MS : false),
+  })
+  const run: MeasurementRun | null = operationId !== null ? (status.data ?? null) : null
+  const revision = run?.revision ?? null
+  useEffect(() => {
+    if (revision !== null) void client.invalidateQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) })
+  }, [client, sessionId, revision])
+  return {
+    run,
+    async start(assets: readonly string[], priority: readonly string[]): Promise<ActionResult<MeasurementRun>> {
+      const result = await library.pixStartMeasurement([...assets], [...priority])
+      if (result.ok) {
+        client.setQueryData(libraryKey("pixMeasurementStatus", result.data.operationId), result.data)
+        setStarted({ sessionId, operationId: result.data.operationId })
+      }
+      return result
+    },
+    async cancel(): Promise<ActionResult<MeasurementRun>> {
+      const result = await library.pixCancelMeasurement(operationId ?? "")
+      if (result.ok) client.setQueryData(libraryKey("pixMeasurementStatus", result.data.operationId), result.data)
+      return result
+    },
+  }
+}
 
 export function sessionReviewQuery(sessionId: string) {
   return libraryQuery("pixSessionReviewList", sessionId, "all", null, null)

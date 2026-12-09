@@ -357,6 +357,9 @@ macro_rules! library_commands {
             // (D-W114; 068 CAL-FR-15/20/21, J36 S8, 072 PLAN-FR-02)
             crate::commands::workflow_settings::workflow_settings_get,
             crate::commands::workflow_settings::workflow_settings_save,
+            // Target lookup provider (064 LIB-FR-13)
+            crate::commands::lookup_provider::lookup_provider_get,
+            crate::commands::lookup_provider::lookup_provider_save,
             // native shell (menu bar, tray, OS pickers)
             crate::commands::library_dialogs::library_browse_roots,
             crate::commands::library_dialogs::library_browse_folder,

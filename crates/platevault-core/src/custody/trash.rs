@@ -17,8 +17,9 @@
 //!   own device only. A cross-device or unsupported rename is refused; nothing
 //!   is copied and deleted. A missing home Trash is created owner-only, with
 //!   its data home, as the Trash and base directory specifications ask.
-//! - Windows: the Shell Recycle Bin, after native volume and policy queries
-//!   prove the drive keeps what it receives.
+//! - Windows: the Shell Recycle Bin is unqualified. Native volume and policy
+//!   queries still name drives that would delete immediately, but every other
+//!   drive refuses too until an implementation proves each item was recycled.
 
 use std::path::Path;
 
@@ -573,13 +574,24 @@ mod platform {
             bins.entry(folder.to_path_buf()).or_insert_with(|| query(folder)).clone()
         };
         match answer {
-            Ok(bin) => windows_volume(&bin, size_bytes),
+            // The volume checks rule out drives that delete immediately, but
+            // nothing yet proves the Shell recycled an item rather than deleted
+            // it (astro-plan-g33dq), so even a qualifying drive stays unqualified.
+            Ok(bin) => match windows_volume(&bin, size_bytes) {
+                TrashSupport::Supported => unsupported(
+                    TrashUnsupported::Unqualified,
+                    "the Recycle Bin is not qualified yet: PlateVault cannot prove an item \
+                     was recycled rather than deleted",
+                ),
+                refusal => refusal,
+            },
             Err(why) => unsupported(TrashUnsupported::Unqualified, why),
         }
     }
 
     pub(super) fn move_entry(_trash: &SystemTrash, entry: &Path) -> Result<(), String> {
-        trash::delete(entry).map_err(|error| error.to_string())
+        // No fallback: an unqualified Recycle Bin is never asked to move anything.
+        Err(format!("{} stays in place: the Recycle Bin is not qualified yet", entry.display()))
     }
 
     pub(super) fn query(folder: &Path) -> Result<RecycleBin, String> {

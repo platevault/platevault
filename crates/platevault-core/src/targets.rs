@@ -24,8 +24,8 @@ use sha2::{Digest, Sha256};
 use simbad_resolver::identity::{namespace, target_id_from_designation};
 use simbad_resolver::{
     AliasKind, CacheBackend, CachedTarget, OfflineResolver, Resolution, ResolvedAlias, Resolver,
-    ResolverConfig, SimbadResolver, TapResolver, TargetSource, UnresolvedReason, RANK_EXACT,
-    RANK_PREFIX, RANK_SUBSTRING,
+    ResolverConfig, SesameResolver, SimbadResolver, TapResolver, TargetSource, UnresolvedReason,
+    RANK_EXACT, RANK_PREFIX, RANK_SUBSTRING,
 };
 pub use simbad_resolver::{ObjectType, SimbadConfig};
 use target_match::skymath as match_sky;
@@ -45,6 +45,9 @@ pub const TARGET_ID_NAMESPACE: &str = "platevault.library.targets";
 pub const USER_TARGET_ID_NAMESPACE: &str = "platevault.library.user-targets";
 /// Provider name recorded on SIMBAD-resolved candidates.
 pub const SIMBAD_PROVIDER: &str = "simbad";
+/// Provider name recorded on CDS Sesame-resolved candidates, whichever
+/// catalogue answered through Sesame.
+pub const SESAME_PROVIDER: &str = "sesame";
 /// Frame label of every coordinate this module produces or accepts.
 pub const ICRS_FRAME: &str = "icrs";
 /// Rule recorded as [`Provenance::Inferred`] on every [`TargetAssessment`].
@@ -945,17 +948,21 @@ fn push_user_alias(
 
 // ── Provider adapter ─────────────────────────────────────────────────────────
 
-/// SIMBAD provider behind the `simbad_resolver` cache-first facade.
+/// An online provider behind the `simbad_resolver` cache-first facade; its
+/// name is recorded on every candidate it returns.
 ///
 /// The facade cache is in-memory and holds provider rows only; local search
 /// never depends on this type.
 pub struct TargetResolver<R: Resolver> {
     facade: SimbadResolver<R>,
     namespace: Uuid,
+    name: &'static str,
 }
 
 /// Online SIMBAD TAP provider.
 pub type SimbadTargetResolver = TargetResolver<TapResolver>;
+/// Online CDS Sesame provider.
+pub type SesameTargetResolver = TargetResolver<SesameResolver>;
 /// Provider for disabled online resolution.
 pub type OfflineTargetResolver = TargetResolver<OfflineResolver>;
 
@@ -972,6 +979,18 @@ impl TargetResolver<TapResolver> {
     }
 }
 
+impl TargetResolver<SesameResolver> {
+    /// Online CDS Sesame provider at `config`'s endpoint, or the default one.
+    ///
+    /// # Errors
+    /// `ProviderUnavailable` when the in-memory facade cache cannot open.
+    pub fn sesame(config: Option<&SimbadConfig>) -> Result<Self, LibraryError> {
+        let resolver = config
+            .map_or_else(SesameResolver::new, |config| SesameResolver::with_config(config.clone()));
+        Self::named(resolver, true, SESAME_PROVIDER)
+    }
+}
+
 impl TargetResolver<OfflineResolver> {
     /// Provider used when online resolution is disabled; every resolve is
     /// `ProviderUnavailable`.
@@ -984,18 +1003,32 @@ impl TargetResolver<OfflineResolver> {
 }
 
 impl<R: Resolver> TargetResolver<R> {
-    /// Wrap any `simbad_resolver` backend; `online = false` never calls it.
+    /// Wrap any `simbad_resolver` backend as SIMBAD; `online = false` never
+    /// calls it.
     ///
     /// # Errors
     /// `ProviderUnavailable` when the in-memory facade cache cannot open.
     pub fn new(resolver: R, online: bool) -> Result<Self, LibraryError> {
+        Self::named(resolver, online, SIMBAD_PROVIDER)
+    }
+
+    /// Wrap any `simbad_resolver` backend, recording `name` as the provider
+    /// of every candidate; `online = false` never calls it.
+    ///
+    /// # Errors
+    /// `ProviderUnavailable` when the in-memory facade cache cannot open.
+    pub fn named(resolver: R, online: bool, name: &'static str) -> Result<Self, LibraryError> {
         let config = ResolverConfig::new(TARGET_ID_NAMESPACE).with_online(online);
         let namespace = config.namespace;
-        let facade =
-            SimbadResolver::new(resolver, CacheBackend::InMemory, config).map_err(|error| {
-                LibraryError::ProviderUnavailable(format!("{SIMBAD_PROVIDER} cache: {error}"))
-            })?;
-        Ok(Self { facade, namespace })
+        let facade = SimbadResolver::new(resolver, CacheBackend::InMemory, config)
+            .map_err(|error| LibraryError::ProviderUnavailable(format!("{name} cache: {error}")))?;
+        Ok(Self { facade, namespace, name })
+    }
+
+    /// The provider name recorded on this resolver's candidates.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        self.name
     }
 
     /// Resolve `query` to a provider candidate.
@@ -1014,36 +1047,38 @@ impl<R: Resolver> TargetResolver<R> {
                 "target query {query:?} has no searchable characters"
             )));
         }
+        let name = self.name;
         match self.facade.resolve(query).await {
-            Ok(Resolution::Resolved(target)) => provider_candidate(&self.namespace, &target),
+            Ok(Resolution::Resolved(target)) => provider_candidate(&self.namespace, name, &target),
             Ok(Resolution::Unresolved { reason, .. }) => Err(match reason {
                 UnresolvedReason::Offline => LibraryError::ProviderUnavailable(format!(
-                    "{SIMBAD_PROVIDER} is unavailable for {query:?}"
+                    "{name} is unavailable for {query:?}"
                 )),
                 UnresolvedReason::Unknown => {
-                    LibraryError::NotFound(format!("{SIMBAD_PROVIDER} has no object for {query:?}"))
+                    LibraryError::NotFound(format!("{name} has no object for {query:?}"))
                 }
-                UnresolvedReason::Ambiguous => LibraryError::InvalidInput(format!(
-                    "{query:?} matches several {SIMBAD_PROVIDER} objects"
-                )),
+                UnresolvedReason::Ambiguous => {
+                    LibraryError::InvalidInput(format!("{query:?} matches several {name} objects"))
+                }
             }),
-            Err(error) => {
-                Err(LibraryError::ProviderUnavailable(format!("{SIMBAD_PROVIDER}: {error}")))
-            }
+            Err(error) => Err(LibraryError::ProviderUnavailable(format!("{name}: {error}"))),
         }
     }
 }
 
-fn provider_candidate(ns: &Uuid, target: &CachedTarget) -> Result<TargetCandidate, LibraryError> {
+fn provider_candidate(
+    ns: &Uuid,
+    name: &str,
+    target: &CachedTarget,
+) -> Result<TargetCandidate, LibraryError> {
     if target.source != TargetSource::Resolved {
         return Err(LibraryError::ProviderUnavailable(format!(
-            "{SIMBAD_PROVIDER} returned a {} row instead of a provider identity",
+            "{name} returned a {} row instead of a provider identity",
             target.source.as_wire()
         )));
     }
     let provider_id = target.simbad_oid.map(|oid| oid.to_string());
-    let provenance =
-        Provenance::Provider { name: SIMBAD_PROVIDER.to_owned(), id: provider_id.clone() };
+    let provenance = Provenance::Provider { name: name.to_owned(), id: provider_id.clone() };
     let mut aliases: Vec<TargetAlias> = Vec::with_capacity(target.aliases.len() + 1);
     let designation =
         ResolvedAlias::new(target.primary_designation.clone(), AliasKind::Designation);

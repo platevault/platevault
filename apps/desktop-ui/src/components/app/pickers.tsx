@@ -13,7 +13,7 @@
  *   search (Nominatim) and "Use my location". Offline, or when tiles or the
  *   search fail, the map and the search give way to "Map unavailable"; the
  *   fields keep working.
- * - TargetPicker: a combobox over My targets, the catalogues and SIMBAD.
+ * - TargetPicker: a combobox over My targets, the catalogues and the online lookup.
  *   Picking a result performs its primary action at once (`onPick`); the
  *   host searches, so the picker shows whatever results and lookup state the
  *   host hands it.
@@ -521,11 +521,10 @@ function useLocate(onLocate: (latitude: number, longitude: number, elevation: nu
 // TargetPicker
 // ---------------------------------------------------------------------------
 
-export type TargetSource = "mine" | "catalogue" | "simbad"
+/** Where a result came from; an online result names the provider that answered it. */
+export type TargetSource = "mine" | "catalogue" | "simbad" | "sesame"
 
-const SOURCE_ORDER: readonly TargetSource[] = ["mine", "catalogue", "simbad"]
-/** The resolver's name: a proper noun, the same in every language. */
-const SIMBAD = "SIMBAD"
+const SOURCE_ORDER: readonly TargetSource[] = ["mine", "catalogue", "sesame", "simbad"]
 
 export interface TargetOption {
   id: string
@@ -540,8 +539,8 @@ export interface TargetOption {
 export interface TargetResultGroup {
   source: TargetSource
   items: readonly TargetOption[]
-  /** A remote lookup's state: running, unreachable or turned off. Shown under the field, so it reads without opening the list. */
-  status?: "loading" | "error" | "off"
+  /** A remote lookup's state: running, unreachable, turned off, or skipped for a reason the setting does not confirm. Shown under the field, so it reads without opening the list. */
+  status?: "loading" | "error" | "off" | "unavailable"
 }
 
 export interface TargetPickerProps extends Pick<FieldProps, "label" | "description" | "error" | "required" | "id" | "className"> {
@@ -560,14 +559,14 @@ interface PickerItem extends TargetOption {
 }
 
 function sourceLabel(m: ReturnType<typeof useMessages>, source: TargetSource): string {
-  return source === "mine" ? m.project_search_my_targets() : source === "catalogue" ? m.project_search_catalogues() : SIMBAD
+  return source === "mine" ? m.project_search_my_targets() : source === "catalogue" ? m.project_search_catalogues() : source === "sesame" ? m.targets_source_sesame() : m.targets_source_simbad()
 }
 
 function lookupLine(m: ReturnType<typeof useMessages>, status: NonNullable<TargetResultGroup["status"]>): string {
-  return status === "loading" ? m.targets_simbad_searching() : status === "error" ? m.targets_simbad_unreachable() : m.targets_simbad_off()
+  return status === "loading" ? m.targets_lookup_searching() : status === "error" ? m.targets_lookup_unreachable() : status === "unavailable" ? m.targets_lookup_no_results() : m.settings_lookup_off_title()
 }
 
-/** Search across My targets, the catalogues and SIMBAD; a result acts when chosen (click or Enter). */
+/** Search across My targets, the catalogues and the online lookup; a result acts when chosen (click or Enter). */
 export function TargetPicker({ query, onQueryChange, groups, onPick, placeholder, disabled = false, label, description, ...chrome }: TargetPickerProps) {
   const m = useMessages()
   const ordered = SOURCE_ORDER.flatMap((source) => groups.filter((g) => g.source === source))

@@ -14,13 +14,14 @@ import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import type { LocationState } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
-import { setLocale } from "@/app/preferences"
+import { setLocale, setSingleKeyShortcuts } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
 import { formatBytes, formatCount, formatList } from "@/lib/format"
 import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
-import { CRITERIA, catalog, location, nativePath, scan, settingsHost } from "./__fixtures__/settings-host"
+import { CRITERIA, WORKFLOW, catalog, location, nativePath, scan, settingsHost } from "./__fixtures__/settings-host"
 import { argsText, parseArgs } from "./applications-page"
+import { roleTitle } from "./locations"
 import { endWalk, walkIsOpen, walkStops } from "./walk"
 
 const TEST_MS = 30_000
@@ -31,10 +32,10 @@ function serve(...args: Parameters<typeof settingsHost>) {
   return host
 }
 
-function renderAt(url: string) {
+function renderAt(url: string, client = createQueryClient()) {
   const history = createMemoryHistory({ initialEntries: [url] })
-  render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
-  return { history, user: userEvent.setup() }
+  render(<AppRoot router={createAppRouter(history)} client={client} />)
+  return { history, user: userEvent.setup(), client }
 }
 
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
@@ -286,6 +287,40 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
     await user.click(await screen.findByRole("menuitem", { name: named(m.location_remap()) }))
     return row
   }
+  it(
+    "names the Default archive and makes another Captures location the Default at the revision read, without a file change (J28 S1a)",
+    async () => {
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), location("loc-2", "Cold", "captures")], workflow: { ...structuredClone(WORKFLOW), settings: { ...structuredClone(WORKFLOW).settings, storage: { lowSpacePercent: 10, defaultArchive: "loc-1" } } } }))
+      const { user } = renderAt("/settings/locations")
+      const section = (await screen.findByRole("heading", { name: m.location_default_archive() })).closest("section") as HTMLElement
+      await waitFor(() => expect(within(section).getByText("Lights")).toBeInTheDocument())
+      const row = (await screen.findByRole("rowheader", { name: "Cold" })).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: new RegExp("Cold") }))
+      await user.click(await screen.findByRole("menuitem", { name: named(m.settings_make_default()) }))
+      await waitFor(() => expect(host.sent("archive_default_set")).toEqual([{ location: "loc-2", expectedRevision: 5 }]))
+      await waitFor(() => expect(within(section).getByText("Cold")).toBeInTheDocument())
+      // The new Default offers no Make default.
+      const cold = (await screen.findByRole("rowheader", { name: "Cold" })).closest("tr") as HTMLElement
+      await user.click(within(cold).getByRole("button", { name: new RegExp("Cold") }))
+      await screen.findByRole("menuitem", { name: named(m.location_remap()) })
+      expect(screen.queryByRole("menuitem", { name: named(m.settings_make_default()) })).toBeNull()
+    },
+  )
+
+  it("says a failed read of the Default archive failed, never \"No default set\"; a read with none says so", async () => {
+    const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
+    host.fail("archive_destinations", "persistence_failure")
+    renderAt("/settings/locations")
+    const section = (await screen.findByRole("heading", { name: m.location_default_archive() })).closest("section") as HTMLElement
+    expect(await within(section).findByText(m.home_read_failed())).toBeInTheDocument()
+    expect(within(section).queryByText(m.location_default_archive_none())).toBeNull()
+    cleanup()
+    serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
+    renderAt("/settings/locations")
+    const read = (await screen.findByRole("heading", { name: m.location_default_archive() })).closest("section") as HTMLElement
+    expect(await within(read).findByText(m.location_default_archive_none())).toBeInTheDocument()
+  })
+
   // Read in the locale the test runs in, not when the suite is collected.
   const remapTitle = () => m.location_remap_title({ name: "Lights", path: "/Volumes/Cold-1/Lights" })
   const remapOne = () => m.location_remap_confirm({ count: 1, frames: formatCount(1) })
@@ -319,6 +354,40 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
       expect(host.sent("library_apply_remap")).toEqual([{ reviewId: host.state.reviews[1]?.id, expectedRevision: 6 }])
       expect(await within(row).findByText("/Volumes/Cold-1/Lights")).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "gives an unreadable location Grant access, which re-picks its folder, and one whose folder can't be verified Re-point, which reviews a remap",
+    async () => {
+      const host = serve(
+        catalog({
+          locations: [location("loc-1", "Lights", "captures", { availability: "unreadable" }), location("loc-2", "Flats", "calibration", { availability: "identity_conflict" })],
+        }),
+      )
+      const { user } = renderAt("/settings/locations")
+      const menu = async (name: string) => {
+        const row = (await screen.findByRole("rowheader", { name })).closest("tr") as HTMLElement
+        await user.click(within(row).getByRole("button", { name: new RegExp(name) }))
+        return row
+      }
+      host.state.picked = nativePath("/Volumes/Cold-1/Lights")
+
+      const lights = await menu("Lights")
+      expect(within(lights).getByText(m.status_unreadable())).toBeInTheDocument()
+      expect(screen.queryByRole("menuitem", { name: named(m.verb_repoint()) })).toBeNull()
+      await user.click(await screen.findByRole("menuitem", { name: named(m.verb_grant_access()) }))
+      await waitFor(() => expect(host.sent("library_reselect_location")).toEqual([{ locationId: "loc-1", path: nativePath("/Volumes/Cold-1/Lights"), expectedDecisionRevision: 1 }]))
+      expect(host.sent("library_review_remap")).toEqual([])
+
+      const flats = await menu("Flats")
+      expect(within(flats).getByText(m.status_unverified())).toBeInTheDocument()
+      expect(screen.queryByRole("menuitem", { name: named(m.verb_grant_access()) })).toBeNull()
+      expect(screen.queryByRole("menuitem", { name: named(m.location_choose_folder_again()) })).toBeNull()
+      await user.click(await screen.findByRole("menuitem", { name: named(m.verb_repoint()) }))
+      await waitFor(() => expect(host.sent("library_review_remap")).toEqual([{ locationId: "loc-2", proposedPath: nativePath("/Volumes/Cold-1/Lights") }]))
+      expect(host.sent("library_reselect_location")).toHaveLength(1)
     },
     TEST_MS,
   )
@@ -576,15 +645,130 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
   )
 
   it(
-    "shows the native catalog directory on About and keeps unrelated gaps named",
+    "shows the native catalog directory on About",
     async () => {
       const host = serve()
-      const { user } = renderAt("/settings/about")
+      renderAt("/settings/about")
       expect(await screen.findByText(m.about_stored_in())).toBeInTheDocument()
       expect(await screen.findByText("/PlateVault/Data")).toBeInTheDocument()
       expect(host.sent("library_data_location")).toEqual([{}])
-      await user.click(screen.getByRole("link", { name: m.settings_target_lookup() }))
-      expect(await screen.findByText(m.settings_gap_target_lookup())).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "saves Target lookup over its revision, shows it after a remount, and names the provider that answered the test",
+    async () => {
+      const resolved = {
+        id: "t-ned",
+        designation: "PVQ NED Galaxy",
+        aliases: [],
+        commonName: null,
+        objectType: "galaxy",
+        coordinates: { raDeg: 200.5, decDeg: -20.25, frame: "icrs" },
+        provenance: { source: "provider" as const, name: "sesame", id: null },
+        providerId: null,
+      }
+      const host = serve(catalog({ resolved }))
+      const { user } = renderAt("/settings/targets")
+      const page = await screen.findByRole("main")
+      expect(await within(page).findByText(m.status_off())).toBeInTheDocument()
+      expect(within(page).getByText(m.targets_source_sesame())).toBeInTheDocument()
+
+      // Off: Test sends nothing.
+      await user.type(within(page).getByRole("textbox", { name: m.settings_lookup_query() }), "PVQ NED Galaxy")
+      await user.click(within(page).getByRole("button", { name: m.settings_lookup_test() }))
+      expect(await within(page).findByText(m.settings_lookup_off())).toBeInTheDocument()
+      expect(host.sent("library_resolve_target")).toEqual([])
+
+      await user.click(within(page).getByRole("button", { name: named(m.settings_edit()) }))
+      const dialog = await screen.findByRole("dialog")
+      await user.click(within(dialog).getByRole("switch", { name: m.settings_lookup_online() }))
+      await user.click(within(dialog).getByRole("button", { name: m.targets_source_simbad() }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("lookup_provider_save")).toEqual([{ settings: { online: true, provider: "simbad" }, expectedRevision: 0 }])
+      expect(host.state.lookup).toEqual({ settings: { online: true, provider: "simbad" }, revision: 1 })
+
+      cleanup()
+      renderAt("/settings/targets")
+      const reloaded = await screen.findByRole("main")
+      expect(await within(reloaded).findByText(m.status_on())).toBeInTheDocument()
+      expect(within(reloaded).getByText(m.targets_source_simbad())).toBeInTheDocument()
+
+      await user.type(within(reloaded).getByRole("textbox", { name: m.settings_lookup_query() }), "PVQ NED Galaxy")
+      await user.click(within(reloaded).getByRole("button", { name: m.settings_lookup_test() }))
+      // The saved choice is SIMBAD, but Sesame answered (another writer switched): the heading names Sesame.
+      expect(await within(reloaded).findByText(m.settings_lookup_resolved({ provider: m.targets_source_sesame() }))).toBeInTheDocument()
+      expect(host.sent("library_resolve_target")).toEqual([{ query: "PVQ NED Galaxy" }])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "names no provider when a Test misses after another writer switched, and does not call an ambiguous name a timeout",
+    async () => {
+      const host = serve(catalog({ lookup: { settings: { online: true, provider: "simbad" }, revision: 0 } }))
+      const { user } = renderAt("/settings/targets")
+      const page = await screen.findByRole("main")
+      expect(await within(page).findByText(m.targets_source_simbad())).toBeInTheDocument()
+      // Someone else switched to Sesame since the page read SIMBAD; Sesame knows no such object.
+      host.state.lookup = { settings: { online: true, provider: "sesame" }, revision: 1 }
+      await user.type(within(page).getByRole("textbox", { name: m.settings_lookup_query() }), "PVQ Unknown")
+      await user.click(within(page).getByRole("button", { name: m.settings_lookup_test() }))
+      const miss = await within(page).findByText(m.settings_lookup_not_found({ query: "PVQ Unknown" }))
+      expect(miss.textContent).not.toContain(m.targets_source_simbad())
+      expect(miss.textContent).not.toContain(m.targets_source_sesame())
+
+      // Several objects match: the provider answered, so the notice is not "didn't answer".
+      host.state.resolveRefusal = "invalid_input"
+      await user.click(within(page).getByRole("button", { name: m.settings_lookup_test() }))
+      expect(await within(page).findByText(m.settings_lookup_ambiguous({ query: "PVQ Unknown" }))).toBeInTheDocument()
+      expect(within(page).queryByText(m.settings_lookup_failed())).toBeNull()
+      expect(host.sent("library_resolve_target")).toEqual([{ query: "PVQ Unknown" }, { query: "PVQ Unknown" }])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "calls a punctuation-only Test name invalid, not ambiguous, and sends nothing",
+    async () => {
+      const host = serve(catalog({ lookup: { settings: { online: true, provider: "sesame" }, revision: 1 } }))
+      host.state.resolveRefusal = "invalid_input"
+      const { user } = renderAt("/settings/targets")
+      const page = await screen.findByRole("main")
+      await user.type(await within(page).findByRole("textbox", { name: m.settings_lookup_query() }), "?!")
+      await user.click(within(page).getByRole("button", { name: m.settings_lookup_test() }))
+      expect(await within(page).findByText(m.settings_lookup_invalid_name({ query: "?!" }))).toBeInTheDocument()
+      expect(within(page).queryByText(m.settings_lookup_ambiguous({ query: "?!" }))).toBeNull()
+      expect(host.sent("library_resolve_target")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps another writer's offline choice when a stale provider edit is saved again",
+    async () => {
+      const host = serve(catalog({ lookup: { settings: { online: true, provider: "sesame" }, revision: 0 } }))
+      const { user } = renderAt("/settings/targets")
+      const page = await screen.findByRole("main")
+      expect(await within(page).findByText(m.status_on())).toBeInTheDocument()
+      await user.click(within(page).getByRole("button", { name: named(m.settings_edit()) }))
+      const dialog = await screen.findByRole("dialog")
+      await user.click(within(dialog).getByRole("button", { name: m.targets_source_simbad() }))
+      // Someone else turned online lookup off since the page read it.
+      host.state.lookup = { settings: { online: false, provider: "sesame" }, revision: 1 }
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      // The fresh read shows the other writer's choice; the user's own edit stays.
+      await waitFor(() => expect(within(dialog).getByRole("switch", { name: m.settings_lookup_online() })).not.toBeChecked())
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("lookup_provider_save")).toEqual([
+        { settings: { online: true, provider: "simbad" }, expectedRevision: 0 },
+        { settings: { online: false, provider: "simbad" }, expectedRevision: 1 },
+      ])
+      expect(host.state.lookup).toEqual({ settings: { online: false, provider: "simbad" }, revision: 2 })
     },
     TEST_MS,
   )
@@ -596,26 +780,243 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   })
 
   it(
-    "keeps Continue on Locations unavailable until a Captures location is registered",
+    "keeps Start scan unavailable until a Captures location is registered, with the criteria set",
     async () => {
-      serve()
-      renderAt("/setup/locations")
-      const proceed = await screen.findByRole("button", { name: m.setup_continue_short() })
+      serve(catalog({ criteria: { criteria: CRITERIA, revision: 2 } }))
+      renderAt("/setup")
+      const proceed = await screen.findByRole("button", { name: m.setup_start_scan() })
       expect(proceed).toHaveAttribute("aria-disabled", "true")
       cleanup()
-      serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
-      renderAt("/setup/locations")
+      serve(catalog({ locations: [location("loc-1", "Lights", "captures")], criteria: { criteria: CRITERIA, revision: 2 } }))
+      renderAt("/setup")
       await screen.findByRole("rowheader", { name: "Lights" })
-      await waitFor(() => expect(screen.getByRole("button", { name: m.setup_continue_short() })).not.toHaveAttribute("aria-disabled", "true"))
+      await waitFor(() => expect(screen.getByRole("button", { name: m.setup_start_scan() })).not.toHaveAttribute("aria-disabled", "true"))
     },
     TEST_MS,
   )
 
   it(
-    "adds a Captures location from the native picker on the Locations step, and Cancel adds nothing",
+    "names Captures as the only required role while Start scan is unavailable (J19 S1)",
     async () => {
-      const host = serve()
-      const { user } = renderAt("/setup/locations")
+      serve()
+      renderAt("/setup")
+      await screen.findByRole("button", { name: m.setup_start_scan() })
+      expect((await screen.findAllByText(m.setup_continue_reason_captures())).length).toBeGreaterThan(0)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "is one page in the order language, locations, Scan, with no step header and no does or never-does list (D-W172, J19 S1)",
+    async () => {
+      serve(catalog({ setup: "not_started", locations: [location("loc-1", "Lights", "captures")] }))
+      const { user } = renderAt("/setup")
+      expect(await screen.findByRole("button", { name: m.setup_set_up_later() })).toBeInTheDocument()
+      expect(screen.queryByRole("navigation")).toBeNull()
+      expect(document.querySelector("[data-step-strip]")).toBeNull()
+      for (const gone of ["What PlateVault does", "What it never does", "O que o PlateVault faz", "O que ele nunca faz", m.locale_machine_generated()]) {
+        expect(screen.queryByText(gone, { exact: false })).toBeNull()
+      }
+      expect(screen.queryByRole("heading", { name: /^(Index|Indexar)$/ })).toBeNull()
+      // The column, the status text and the row action read Scan, not Index (the owner's rename).
+      expect((await screen.findAllByRole("columnheader", { name: m.location_col_indexed() })).length).toBeGreaterThan(0)
+      expect(screen.getByText(m.location_not_indexed_yet())).toBeInTheDocument()
+      const row = screen.getByRole("rowheader", { name: /Lights/ }).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: new RegExp("Lights") }))
+      expect(await screen.findByRole("menuitem", { name: named(m.location_index_now()) })).toBeInTheDocument()
+      for (const text of [m.location_col_indexed(), m.location_not_indexed_yet(), m.location_index_now()]) {
+        expect(text).toMatch(locale === "pt-BR" ? /scane/i : /scan/i)
+        expect(text).not.toMatch(/index/i)
+      }
+      const language = screen.getByRole("combobox", { name: m.shell_language() })
+      const captures = screen.getByRole("heading", { name: roleTitle(m, "captures").title })
+      const scan = screen.getByRole("heading", { level: 2, name: m.setup_scan_title() })
+      expect(language.compareDocumentPosition(captures) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(captures.compareDocumentPosition(scan) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "redirects /setup/locations and /setup/index to /setup",
+    async () => {
+      for (const path of ["/setup/locations", "/setup/index"]) {
+        serve(catalog({ setup: "not_started" }))
+        const { history } = renderAt(path)
+        await waitFor(() => expect(history.location.pathname).toBe("/setup"))
+        expect(await screen.findByRole("button", { name: m.setup_start_scan() })).toBeInTheDocument()
+        cleanup()
+      }
+    },
+    TEST_MS,
+  )
+
+  it(
+    "turns single-key shortcuts off in Appearance, and Restore defaults turns them on again (LIB-AC-45)",
+    async () => {
+      serve()
+      // The preference lives outside the library, so a run in the other locale must not leak into this one.
+      act(() => setSingleKeyShortcuts(true))
+      const { user } = renderAt("/settings/appearance")
+      const toggle = await screen.findByRole("switch", { name: m.shortcuts_single_key() })
+      expect(toggle).toBeChecked()
+      await user.click(toggle)
+      await waitFor(() => expect(toggle).not.toBeChecked())
+      await user.click(screen.getByRole("button", { name: named(m.settings_restore_defaults()) }))
+      const confirm = await screen.findByRole("alertdialog")
+      await user.click(within(confirm).getByRole("button", { name: m.settings_restore_defaults() }))
+      await waitFor(() => expect(screen.getByRole("switch", { name: m.shortcuts_single_key() })).toBeChecked())
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows the Developer Mode row in Settings › Applications on Windows only (J18 S7a)",
+    async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
+      const results = location("loc-2", "Results", "results")
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), results] }))
+      const { user } = renderAt("/settings/applications")
+      const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(row).findByText(m.status_not_checked())).toBeInTheDocument()
+      expect(host.sent("library_check_symlinks")).toEqual([])
+      await user.click(within(row).getByRole("button", { name: m.settings_developer_mode_check() }))
+      expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
+      expect(host.sent("library_check_symlinks")).toEqual([{ folder: results.location.path }])
+      await user.click(within(row).getByRole("button", { name: m.settings_open_windows_settings() }))
+      expect(host.sent("library_open_developer_settings")).toEqual([{}])
+      await user.click(within(row).getByRole("button", { name: m.apps_check_again() }))
+      await waitFor(() => expect(host.sent("library_check_symlinks")).toHaveLength(2))
+      cleanup()
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel")
+      const mac = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
+      renderAt("/settings/applications")
+      await screen.findByRole("heading", { level: 2, name: m.settings_applications() })
+      expect(screen.queryByRole("heading", { name: m.settings_developer_mode() })).toBeNull()
+      expect(mac.sent("library_check_symlinks")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "opening Settings on Windows runs no symlink check, which writes a test file (J18 S7a)",
+    async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), location("loc-2", "Results", "results")] }))
+      renderAt("/settings/applications")
+      const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(row).findByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
+      expect(within(row).getByText(m.settings_developer_mode_check_note({ name: "Results" }), { exact: false })).toBeInTheDocument()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(host.sent("library_check_symlinks")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps the Developer Mode row when a scan-history read fails, and shows a locations failure with Check again (J18 S7a)",
+    async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
+      host.fail("library_list_operations", "persistence_failure")
+      renderAt("/settings/applications")
+      const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(row).findByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
+      cleanup()
+      const broken = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
+      let failing = true
+      mockIPC((command, args) => {
+        if (failing && command === "library_list_locations") broken.fail(command, "persistence_failure")
+        return broken.handler(command, args)
+      })
+      const { user } = renderAt("/settings/applications")
+      // The row is replaced by the failure view, so look it up again rather than hold the old node.
+      const again = await screen.findByRole("button", { name: m.apps_check_again() })
+      failing = false
+      await user.click(again)
+      const healed = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(healed).findByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "runs the writing symlink check once, on click, and not again when a saved profile refreshes the library reads (J18 S7a)",
+    async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), location("loc-2", "Results", "results")] }))
+      const { user, client } = renderAt("/settings/applications")
+      const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      await user.click(await within(row).findByRole("button", { name: m.settings_developer_mode_check() }))
+      expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
+      const reads = host.sent("library_list_locations").length
+      // What a saved profile does: every library read is refreshed.
+      await act(() => client.invalidateQueries())
+      await waitFor(() => expect(host.sent("library_list_locations").length).toBeGreaterThan(reads))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(host.sent("library_check_symlinks")).toHaveLength(1)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows Not checked and Check now when the target folder changes after a check, and runs no second check (J18 S7a)",
+    async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
+      const { user, client } = renderAt("/settings/applications")
+      const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      await user.click(await within(row).findByRole("button", { name: m.settings_developer_mode_check() }))
+      expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
+      host.state.locations = [...host.state.locations, location("loc-2", "Results", "results")]
+      await act(() => client.invalidateQueries())
+      const next = (await screen.findByText(m.settings_symlinks_in({ name: "Results" }))).closest("section") as HTMLElement
+      expect(within(next).getByText(m.status_not_checked())).toBeInTheDocument()
+      expect(within(next).queryByText(m.status_off())).toBeNull()
+      expect(within(next).getByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
+      // The Captures result must not drive actions for the unchecked Results folder.
+      expect(within(next).queryByRole("button", { name: m.settings_open_windows_settings() })).toBeNull()
+      host.state.locations = host.state.locations.filter((l) => l.location.role !== "results")
+      await act(() => client.invalidateQueries())
+      const back = (await screen.findByText(m.settings_symlinks_in({ name: "Lights" }))).closest("section") as HTMLElement
+      expect(within(back).getByRole("button", { name: m.settings_open_windows_settings() })).toBeInTheDocument()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(host.sent("library_check_symlinks")).toHaveLength(1)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows a failed locations refresh with Check again over the cached Developer Mode row, then recovers (J18 S7a)",
+    async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
+      let failing = false
+      mockIPC((command, args) => {
+        if (failing && command === "library_list_locations") host.fail(command, "persistence_failure")
+        return host.handler(command, args)
+      })
+      const { user, client } = renderAt("/settings/applications")
+      const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(row).findByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
+      failing = true
+      await act(() => client.invalidateQueries())
+      // The row is replaced by the failure view, so look it up again rather than hold the old node.
+      const again = await screen.findByRole("button", { name: m.apps_check_again() })
+      failing = false
+      await user.click(again)
+      const healed = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(healed).findByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
+      expect(within(healed).queryByRole("button", { name: m.apps_check_again() })).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "adds a Captures location from the native picker in setup, and Cancel adds nothing",
+    async () => {
+      const host = serve(catalog({ criteria: { criteria: CRITERIA, revision: 2 } }))
+      const { user } = renderAt("/setup")
       await user.click(await screen.findByRole("button", { name: named(m.location_role_captures_add()) }))
       const dialog = await screen.findByRole("dialog")
       await user.click(within(dialog).getByRole("button", { name: m.import_choose_a_folder() }))
@@ -626,7 +1027,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       expect(await within(dialog).findByText("/Volumes/Astro/Lights")).toBeInTheDocument()
       await user.click(within(dialog).getByRole("button", { name: m.storage_add_location() }))
       await waitFor(() => expect(host.sent("library_register_location")).toEqual([{ path: nativePath("/Volumes/Astro/Lights"), displayName: "Lights", role: "captures" }]))
-      await waitFor(() => expect(screen.getByRole("button", { name: m.setup_continue_short() })).not.toHaveAttribute("aria-disabled", "true"))
+      await waitFor(() => expect(screen.getByRole("button", { name: m.setup_start_scan() })).not.toHaveAttribute("aria-disabled", "true"))
     },
     TEST_MS,
   )
@@ -637,7 +1038,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       for (const platform of ["MacIntel", "Linux x86_64"]) {
         vi.spyOn(navigator, "platform", "get").mockReturnValue(platform)
         const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
-        renderAt("/setup/locations")
+        renderAt("/setup")
         await screen.findByRole("rowheader", { name: "Lights" })
         expect(screen.queryByRole("heading", { name: m.settings_developer_mode() })).toBeNull()
         expect(host.sent("library_check_symlinks")).toEqual([])
@@ -653,8 +1054,10 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
       const results = location("loc-2", "Results", "results")
       const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), results] }))
-      const { user } = renderAt("/setup/locations")
+      const { user } = renderAt("/setup")
       const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(host.sent("library_check_symlinks")).toEqual([])
+      await user.click(await within(row).findByRole("button", { name: m.settings_developer_mode_check() }))
       expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
       expect(host.sent("library_check_symlinks")).toEqual([{ folder: results.location.path }])
       const open = within(row).getByRole("button", { name: m.settings_open_windows_settings() })
@@ -670,13 +1073,13 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
-    "asks for Home's criteria with no value filled in, keeps Start indexing unavailable until they are set, then saves them, scans and finishes setup on Open library",
+    "asks for Home's criteria with no value filled in, keeps Start scan unavailable until they are set, then saves them, scans and finishes setup on Open library",
     async () => {
       const host = serve(catalog({ setup: "not_started", locations: [location("loc-1", "Lights", "captures"), location("loc-2", "Darks", "calibration")] }))
-      const { user, history } = renderAt("/setup/index")
-      const start = await screen.findByRole("button", { name: m.setup_start_indexing() })
+      const { user, history } = renderAt("/setup")
+      const start = await screen.findByRole("button", { name: m.setup_start_scan() })
       expect(start).toHaveAttribute("aria-disabled", "true")
-      const criteria = screen.getByRole("region", { name: m.setup_step_index() })
+      const criteria = (await screen.findByRole("heading", { level: 2, name: m.setup_scan_title() })).closest("section") as HTMLElement
       const altitude = within(criteria).getByLabelText(label(m.criteria_min_altitude(), m.criteria_unit_degrees()))
       expect(altitude).toHaveValue(null)
 
@@ -698,11 +1101,11 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
-    "keeps Start indexing unavailable without a Captures location, even with the criteria set",
+    "keeps Start scan unavailable without a Captures location, even with the criteria set",
     async () => {
       serve(catalog({ locations: [location("loc-1", "Darks", "calibration")], criteria: { criteria: CRITERIA, revision: 2 } }))
-      renderAt("/setup/index")
-      const start = await screen.findByRole("button", { name: m.setup_start_indexing() })
+      renderAt("/setup")
+      const start = await screen.findByRole("button", { name: m.setup_start_scan() })
       await screen.findByRole("rowheader", { name: "Darks" })
       expect(start).toHaveAttribute("aria-disabled", "true")
     },
@@ -710,12 +1113,12 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
-    "leaves the criteria unset when the user picks Index later, so setup is deferred, not finished (LIB-FR-31)",
+    "leaves the criteria unset when the user picks Set up later after a scan, so setup is deferred, not finished (LIB-FR-31)",
     async () => {
       const host = serve(catalog({ setup: "not_started", locations: [location("loc-1", "Lights", "captures")], scans: [scan("scan-0", "loc-1")] }))
-      const { user, history } = renderAt("/setup/index")
-      await user.click(await screen.findByRole("button", { name: m.setup_index_later() }))
-      await waitFor(() => expect(history.location.pathname).not.toBe("/setup/index"))
+      const { user, history } = renderAt("/setup")
+      await user.click(await screen.findByRole("button", { name: m.setup_set_up_later() }))
+      await waitFor(() => expect(history.location.pathname).toBe("/"))
       expect(host.sent("planning_save_home_criteria")).toEqual([])
       expect(host.state.criteria.criteria).toBeNull()
       expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
@@ -729,7 +1132,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
     async () => {
       const host = serve(catalog({ setup: "not_started" }))
       const { user, history } = renderAt("/setup")
-      await user.click(await screen.findByRole("button", { name: m.setup_later() }))
+      await user.click(await screen.findByRole("button", { name: m.setup_set_up_later() }))
       await waitFor(() => expect(history.location.pathname).toBe("/"))
       expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
       expect(host.state.setup).toBe("deferred")
@@ -743,7 +1146,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
     async () => {
       const host = serve(catalog({ setup: "finished" }))
       const { user, history } = renderAt("/setup")
-      await user.click(await screen.findByRole("button", { name: m.setup_later() }))
+      await user.click(await screen.findByRole("button", { name: m.setup_set_up_later() }))
       await waitFor(() => expect(history.location.pathname).toBe("/"))
       expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
       expect(host.state.setup).toBe("finished")
@@ -759,7 +1162,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const { user, history } = renderAt("/setup")
       // Every read says not_started; another window leaves first, so this write is not the first exit.
       host.exitElsewhere()
-      await user.click(await screen.findByRole("button", { name: m.setup_later() }))
+      await user.click(await screen.findByRole("button", { name: m.setup_set_up_later() }))
       await waitFor(() => expect(history.location.pathname).toBe("/"))
       expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
       expect(host.state.setup).toBe("deferred")
@@ -774,7 +1177,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const host = serve(catalog({ setup: "not_started" }))
       host.fail("library_leave_setup", "persistence_failure")
       const { user, history } = renderAt("/setup")
-      await user.click(await screen.findByRole("button", { name: m.setup_later() }))
+      await user.click(await screen.findByRole("button", { name: m.setup_set_up_later() }))
       await waitFor(() => expect(host.sent("library_leave_setup")).toHaveLength(1))
       expect(history.location.pathname).toBe("/setup")
       expect(host.state.setup).toBe("not_started")

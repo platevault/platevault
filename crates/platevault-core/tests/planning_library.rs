@@ -323,6 +323,7 @@ impl Worked {
             first_night: date!(2026 - 10 - 21),
             nights,
             criteria,
+            moon_curves: None,
         }
     }
 

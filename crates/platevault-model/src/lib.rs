@@ -73,6 +73,8 @@ mod preferences;
 pub use preferences::*;
 mod home;
 pub use home::*;
+mod lookup_provider;
+pub use lookup_provider::*;
 mod setup;
 pub use setup::*;
 

@@ -8,7 +8,7 @@
       "owner": "064-library-inventory",
       "journeyStep": "J19/S1, J19/S2, J19/S3",
       "spec": "064-library-inventory LIB-FR-01, LIB-FR-02; D18, D-W12",
-      "action": "Read the Locations step, then add Astro-T7/Captures with the native folder picker and a display name, and add Cold-1/Captures as a second Captures folder.",
+      "action": "Read the setup page, then add Astro-T7/Captures with the native folder picker and a display name, and add Cold-1/Captures as a second Captures folder.",
       "expect": "Captures is marked required and the optional roles are named. Each row shows its path, role, volume kind, access state and Online.",
       "negative": "Adding a folder starts no indexing and creates, renames, moves or deletes no file. No processing application, Project, run folder, workspace root or account is requested."
     },
@@ -485,7 +485,7 @@
       "owner": "064-library-inventory",
       "journeyStep": "J18/S1, J18/S2, J18/S3, J18/S4, J18/S5",
       "spec": "064-library-inventory LIB-FR-01, LIB-FR-21, LIB-FR-27, LIB-AC-35; D-W117",
-      "action": "Leave first-run setup by finishing it, by Set up later and by Index later; step through the walk, or close it before its last stop; relaunch; replay the walk from Settings › Help. The controls Next, Back, Skip and Escape are provisional (D-W117).",
+      "action": "Leave first-run setup by finishing it and by Set up later; step through the walk, or close it before its last stop; relaunch; replay the walk from Settings › Help. The controls Next, Back, Skip and Escape are provisional (D-W117).",
       "expect": "Each way out of setup hands over to Home and opens the walk once at its first stop. The walk has one stop per main navigation entry, in navigation order, with Home's stop last: provisionally Projects, Targets, Sessions, Calibration, Import, Activity and Settings, then Home. After it is finished or skipped it never opens by itself again, and Settings › Help replays it from its first stop.",
       "negative": "The walk creates, changes or removes no location, session, Project or Target, and no demo or sample record exists."
     },
@@ -836,7 +836,7 @@
       "owner": "072-observing-plans",
       "journeyStep": "J18/S1, J18/S3, J18/S6, J19/S5, J19/S6a, J29/S13, J32/S7, J32/S7a",
       "spec": "072-observing-plans PLAN-FR-08, PLAN-FR-11, PLAN-FR-12, PLAN-AC-11, PLAN-AC-12, PLAN-AC-17; 065-project-goals PRJ-FR-17, PRJ-FR-22; 064-library-inventory LIB-FR-31, LIB-AC-47; D-W89, D-W170",
-      "action": "Set Home's planning criteria in the setup wizard's Index step, or leave setup without them, then read Home's Tonight section and criteria dialog before any site exists and with a default site, and compare its goal windows and five-week calendar with Targets' Plan areas.",
+      "action": "Set Home's planning criteria in first-run setup's Scan section, or leave setup without them, then read Home's Tonight section and criteria dialog before any site exists and with a default site, and compare its goal windows and five-week calendar with Targets' Plan areas.",
       "expect": "Until Home's planning criteria are saved, Tonight and the calendar compute nothing. Without a saved site Tonight lists no windows and reads Add an observing site in Settings. With the criteria from the Index step and the default site, Edit criteria shows those values and Tonight lists best windows for favourites and open-Project subjects, the Moon and darkness window; each names the site and time zone and matches the Plan area.",
       "negative": "No window is computed for assumed criteria, for an assumed location or for another planning site's selector value. Reading Tonight schedules no reminder and starts no indexing."
     },

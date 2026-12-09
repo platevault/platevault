@@ -11,7 +11,7 @@
  * follow HARNESS-V5-IA § Screens: `/`, `/projects`, `/projects/$projectId`,
  * `/targets`, `/targets/$targetId`, `/sessions`, `/sessions/$sessionId`
  * (`?step=` is session intake), `/calibration`, `/activity`,
- * `/settings/<section>` and `/setup/<step>`. Bare `/settings` opens the
+ * `/settings/<section>` and `/setup`. Bare `/settings` opens the
  * first section: the source-list row and `G ,` open that path.
  * An owning page filters its rows to those with issues on
  * `?issues=with-issues` (the status-bar counters' links).
@@ -21,8 +21,8 @@
  *
  * Every app page hangs off the one app window (`AppShell`), and so does the
  * catch-all not-found route, so moving between them never remounts the
- * window or its status bar. First-run setup is the one exception: its step
- * pages hang off the root (`framelessPages`) and draw their own SetupFrame,
+ * window or its status bar. First-run setup is the one exception: its page
+ * hangs off the root (`framelessPages`) and draws its own SetupFrame,
  * with no source list, toolbar or status bar. Hash history keeps the static
  * build portable inside the Tauri webview. Search params are loose string
  * maps, so a page adds keys without a shell change.
@@ -37,6 +37,7 @@ import { SessionPage } from "@/features/library/session-page"
 import { SessionsPage } from "@/features/library/sessions-page"
 import { SessionReview } from "@/features/review/review-workspace"
 import { ProjectPage } from "@/features/projects/project-page"
+import { DeveloperModeCheck } from "@/features/settings/developer-mode"
 import { ProjectsPage } from "@/features/projects/projects-page"
 import { TargetPage } from "@/features/targets/target"
 import { TargetsPage } from "@/features/targets/targets"
@@ -51,7 +52,7 @@ import { SettingsLayout } from "@/features/settings/layout"
 import { LocationsPage } from "@/features/settings/locations-page"
 import { MatchingPage } from "@/features/settings/matching-page"
 import { NamingPage } from "@/features/settings/naming-page"
-import { SetupIndexPage, SetupLocationsPage, WelcomePage } from "@/features/settings/setup-pages"
+import { SetupPage } from "@/features/settings/setup-pages"
 import { SitesPage } from "@/features/settings/sites-page"
 import { TargetLookupPage } from "@/features/settings/target-lookup-page"
 
@@ -114,12 +115,11 @@ function settingsPages(appWindow: AnyRoute): AnyRoute {
   ])
 }
 
-/** First-run setup's step pages (LIB-FR-01, LIB-FR-31): Welcome, Locations and Index, each in its own SetupFrame. */
+/** First-run setup (LIB-FR-01, LIB-FR-31, D-W172): one page at `/setup`; the former step paths redirect to it. */
 function setupPages(root: AnyRoute): AnyRoute[] {
   return [
-    createRoute({ getParentRoute: () => root, path: "/setup", component: WelcomePage, validateSearch: looseSearch }),
-    createRoute({ getParentRoute: () => root, path: "/setup/locations", component: SetupLocationsPage, validateSearch: looseSearch }),
-    createRoute({ getParentRoute: () => root, path: "/setup/index", component: SetupIndexPage, validateSearch: looseSearch }),
+    createRoute({ getParentRoute: () => root, path: "/setup", component: SetupPage, validateSearch: looseSearch }),
+    ...["/setup/locations", "/setup/index"].map((path) => createRoute({ getParentRoute: () => root, path, beforeLoad: () => { throw redirect({ to: "/setup", replace: true }) } })),
   ]
 }
 
@@ -147,7 +147,7 @@ function appPages(appWindow: AnyRoute, behind: () => AnyRouter["state"]["resolve
     createRoute({ getParentRoute: () => appWindow, path: "/sessions/$sessionId", component: () => <SessionPage review={SessionReview} />, validateSearch: looseSearch }),
     importRoute(appWindow, behind),
     createRoute({ getParentRoute: () => appWindow, path: "/projects", component: ProjectsPage, validateSearch: looseSearch }),
-    createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: ProjectPage, validateSearch: looseSearch }),
+    createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: () => <ProjectPage developerMode={DeveloperModeCheck} />, validateSearch: looseSearch }),
     createRoute({ getParentRoute: () => appWindow, path: "/targets", component: TargetsPage, validateSearch: looseSearch }),
     createRoute({ getParentRoute: () => appWindow, path: "/targets/$targetId", component: TargetPage, validateSearch: looseSearch }),
     createRoute({ getParentRoute: () => appWindow, path: "/activity", component: ActivityPage, validateSearch: looseSearch }),
