@@ -65,9 +65,9 @@ impl Shell {
     /// shell's window and app drop first; its Library stays open (see
     /// [`Shell`]), so the new one reads only what the catalog committed.
     fn restart(self) -> Self {
-        let Self { webview, _app, dir } = self;
+        let Self { webview, _app: app, dir } = self;
         drop(webview);
-        drop(_app);
+        drop(app);
         Self::over(dir)
     }
 
