@@ -1,7 +1,7 @@
 ---
 id: J23
 title: Review Project calibration and configure its View
-version: 11
+version: 12
 status: draft
 last_reviewed: 2026-10-29
 actors: [primary-user]
@@ -36,6 +36,9 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 - P4: Siril is installed at a known path and not yet configured in PlateVault.
 - P5: The J19/P5 manifest is available.
 - P7: Outside the library, `Astro-T7/Incoming/MasterDark_2026-09-25.xisf` is a RedCat master dark taken on 25 Sep, with the camera, dimensions, binning, gain, offset, 300 s exposure and temperature of `MasterDark_2026-09-20.xisf`, so it passes every dark check for the five sessions.
+- P8: Two RedCat OIII master flats that outrank the 26 Sep session's best active flat. J19/S10a pinned the 26 Sep session's flats to the raw OIII flats captured 30 Sep. J36/S6 moved those raw flats to the OS Trash once `MasterFlat_2026-09-30.xisf` registered. So before the Project's first Apply, the user reassigned the 26 Sep flats to `MasterFlat_2026-09-26.xisf`. The user confirmed its unknown optical-train criterion (CAL-FR-05, CAL-FR-08). That pin still holds at J23, because a later master never replaces a pin (LIB-FR-25). S7e first reassigns it to `MasterFlat_2026-09-30.xisf`, four nights from the lights. That master is then the best active flat for 26 Sep. `MasterFlat_2026-09-26.xisf` is the same night, but its unknown optical train makes it a suggestion. A suggestion ranks below every fully compatible flat (`crates/platevault-core/src/calibration.rs` `session_rank`). Each P8 flat has INSTRUME `ZWO ASI2600MM Pro`. Each also has TELESCOP `RedCat 51` and FOCALLEN `250`, the header evidence of the RedCat optical train (`optical_train`). Each also has the dimensions, binning, rig version and rotation of `MasterFlat_2026-09-30.xisf`. So each passes every flat check for the 26 Sep session inside the 30-night window (CAL-FR-19, CAL-FR-20). Each is one night from the 26 Sep lights, so each ranks strictly above `MasterFlat_2026-09-30.xisf` for that session (CAL-FR-20, CAL-FR-25). No session pins either flat.
+  - `MasterFlat_OIII_2026-09-27.xisf`: a master flat of the night of 27 Sep. The Calibration library holds it as a master of its own with this one version, not as a version of another master. It was hidden before this journey, so it is absent from matching and offers (CAL-FR-16).
+  - `masterFlat_BIN-1_FILTER-OIII.fit`: a master flat of the night of 25 Sep that Siril generated in Project `NGC 7000 HOO`'s `Processing/Siril/`. PlateVault has newly found it there, so the Project's Output step offers it once (CAL-FR-06).
 
 ## Steps
 
@@ -116,6 +119,27 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 - **Expect (negative):** Every session keeps `MasterDark_2026-09-20.xisf` pinned. No session enters Needs calibration, no issue or counter changes, and Project `NGC 7000 HOO` gets no pending change.
 - **Trace:** LIB-FR-25, LIB-FR-29, LIB-AC-41 · CAL-FR-21, CAL-FR-25 · D-W106, D-W165
 
+### S7e — Restore and hide again an unused closer flat {#S7e}
+
+- **Do:** After S7d, open the 26 Sep session's details. On flats, choose **Reassign…**, pick `MasterFlat_2026-09-30.xisf`, confirm, and read the flats row. In the Calibration library, open **Show hidden**, choose **Restore** on `MasterFlat_OIII_2026-09-27.xisf` from P8, and read the 26 Sep flats row. Choose **Hide** on that flat again, read the confirmation, confirm, and read the 26 Sep flats row.
+- **Expect:**
+  - After the reassignment, the 26 Sep session has `MasterFlat_2026-09-30.xisf` pinned, the best active flat for it. Its flats row shows no **Better match available** hint.
+  - After Restore, the 27 Sep flat is back in the active list. The 26 Sep flats row shows **Better match available** beside **Reassign…**. No import review and no **Better for: …** choice appears.
+  - Hide is allowed. Its confirmation lists no session and names no Project, because the flat is pinned on none. After it, the 26 Sep flats row shows no hint.
+  - The 27 Sep flat is OIII, so it never matches the Ha sessions of 18 and 28 Sep. This step reads the 26 Sep flats row. The darks rows keep what S7d showed.
+- **Expect (negative):** Restore and Hide change no pin. The 26 Sep session keeps `MasterFlat_2026-09-30.xisf` pinned, and every other session keeps its flat. No session enters Needs calibration, and no issue or counter changes. The 26 Sep reassignment is the only new pending change on Project `NGC 7000 HOO`. Hide and Restore move, rename or delete no file.
+- **Trace:** CAL-FR-04, CAL-FR-16, CAL-FR-19, CAL-FR-20, CAL-FR-25 · LIB-FR-23, LIB-FR-25, LIB-FR-29, LIB-AC-42 · D-W106, D-W165
+
+### S7f — Adopt a closer generated flat {#S7f}
+
+- **Do:** After S7e, with the 27 Sep flat hidden, open Project `NGC 7000 HOO`'s **Output** step. Choose **Add to calibration library** on the P8 offer `masterFlat_BIN-1_FILTER-OIII.fit`, read the adoption review and confirm. Open the 26 Sep session's details and read its flats row.
+- **Expect:**
+  - Before adoption, the 26 Sep flats row shows no hint, as S7e left it. So a hint after adoption comes from the adopted flat.
+  - Output offers the generated master once, with **Add to calibration library** and **Hide**. The adoption review names the file's identity and SHA-256. After confirmation the master is registered, and the generated file stays in `Processing/Siril/`.
+  - After adoption, the 26 Sep flats row shows **Better match available** beside **Reassign…**, as for a restored master. Adoption shows no **Better for: …** choice.
+- **Expect (negative):** Adoption pins the master on no session. The 26 Sep session keeps `MasterFlat_2026-09-30.xisf` pinned, and every other session keeps its flat. No session enters Needs calibration, and no issue or counter changes. Project `NGC 7000 HOO` gets no pending change beyond the S7e reassignment.
+- **Trace:** CAL-FR-06, CAL-FR-07, CAL-FR-20, CAL-FR-25 · LIB-FR-29 · D-W98, D-W119, D-W165
+
 ### S8 — Choose Siril in the Project's View {#S8}
 
 - **Do:** Open Project `NGC 7000 HOO`'s **View** step and choose **Siril** under Application. If its executable is not found, locate it in Settings › Applications and return to View.
@@ -133,7 +157,7 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 ### S10 — Read the corrected values in Apply {#S10}
 
 - **Do:** With the S9 generic application selected in View and the View in Copies mode, open the Apply sheet and read its Corrected values section.
-- **Expect:** The section reads "2 corrected values", the two that held sessions recorded at ingestion in J19/S10. It lists each with its session, field, header value and corrected value. 24 Sep's Target shows "–" recorded and `NGC 7000` corrected. 28 Sep's Equipment shows "–" recorded and `RedCat` corrected. The section names isolated patched copies in the Copies View because the generic application reads no corrected value through its configuration. The sheet also shows the pending calibration change and the new View as a folder tree.
+- **Expect:** The section reads "2 corrected values", the two that held sessions recorded at ingestion in J19/S10. It lists each with its session, field, header value and corrected value. 24 Sep's Target shows "–" recorded and `NGC 7000` corrected. 28 Sep's Equipment shows "–" recorded and `RedCat` corrected. The section names isolated patched copies in the Copies View because the generic application reads no corrected value through its configuration. The sheet also shows the pending calibration changes from S6 and S7e and the new View as a folder tree.
 - **Expect (negative):** The sheet offers no per-value choice: no accepting the source value and no excluding an input. Apply creates or changes no catalog correction; it only delivers the ones already recorded.
 - **Trace:** PREP-FR-03, PREP-FR-08, PREP-FR-16, PREP-FR-20, PREP-AC-06, PREP-AC-39 · VSEL-FR-14 · LIB-FR-12, LIB-FR-20 · D-W100, D-W122 · HARNESS-V5-FEEDBACK-R1.md Round 9 C15
 
@@ -155,6 +179,7 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 - SC7: Apply patches all 20 corrected 24 Sep FITS lights with `OBJECT = 'NGC 7000'`. PlateVault's FITS reader returns that object value from every patched copy, and all 20 original digests remain unchanged (S10, S11).
 - SC8: Apply patches all 56 corrected 28 Sep FITS lights with the RedCat rig values from J19/P2 and J15/S3. PlateVault's reader returns `TELESCOP = 'RedCat 51'`, `INSTRUME = 'ZWO ASI2600MM Pro'` and `FOCALLEN = 250 mm` from every patched copy. Where a source frame contains `FOCAL`, the patched value is 250 mm; where it contains `FLENGTH`, the patched value is 0.25 m. All 56 original digests remain unchanged (S10, S11).
 - SC9: Importing a closer dark lists exactly the four sessions it outranks under an unticked **Better for: …** choice. While unticked, it changes no pin, adds no pending change, and shows **Better match available** only on those sessions' darks rows (S7d).
+- SC10: With `MasterFlat_2026-09-30.xisf` pinned on 26 Sep, that session's flats row shows no hint. Restoring the hidden 27 Sep flat shows **Better match available** there, and hiding it again removes the hint (S7e). Adopting a closer generated flat from the Output step shows the hint again (S7f). Restore and adoption show no import review or **Better for: …** choice, and change no pin or issue. The Project gets no pending change beyond the S7e reassignment.
 
 ## Known gaps
 
@@ -202,3 +227,6 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 - **Δ11** 2026-10-29 · S7c · behavior-change
   PlateVault refuses Hide and Restore of a generated master offer that belongs to a Closed or Archived Project, and J26/S8 exercises it. S7c's Hide and Restore of an unused adopted master stay unchanged.
   Evidence: D-W168, CAL-FR-16, RES-FR-07, RES-AC-29 · owner's answer, 2026-10-29, astro-plan-0v2o0.4 · by: Amend5Fix (intent-gated)
+- **Δ12** 2026-12-09 · +P8, +S7e, +S7f, S10 · behavior-change
+  LIB-FR-29 and LIB-AC-42 (D-W165): the passive **Better match available** hint shows however the better master reached the library. S7e pins the 26 Sep session's best active flat and checks the hint is absent. It then restores a hidden, unused closer RedCat OIII flat, a master of its own. The hint appears with no import review, and hiding the flat again removes it. S7f adopts a closer generated flat from the Project's Output step, and the hint appears. Both use flats. A better dark for these sessions would be a version of the pinned dark master, so CAL-FR-16 refuses Hide for it. S10 now lists the S7e reassignment among the pending changes. SC10 is new.
+  Evidence: specs/064-library-inventory LIB-FR-25, LIB-FR-29, LIB-AC-42; specs/068-calibration-inputs CAL-FR-05, CAL-FR-06, CAL-FR-07, CAL-FR-08, CAL-FR-14, CAL-FR-16, CAL-FR-20, CAL-FR-25; `crates/platevault-core/src/calibration.rs` `session_rank`; J19/S10a; J36/S6; owner's decision 2026-12-09 to keep flats; astro-plan-0vep6 · by: kirocrew-worker (intent-gated)
