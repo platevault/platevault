@@ -11,6 +11,7 @@ pub mod apply;
 pub mod calendar;
 pub mod calibration;
 pub mod calibration_inputs;
+pub mod catalog_owner;
 pub mod custody;
 pub mod frame_review;
 pub mod goal_grades;
