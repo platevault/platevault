@@ -4674,6 +4674,7 @@
   "review_note_mad": "MAD",
   "review_note_mad_unscaled": "Sem escala",
   "review_note_samples_of": "{count} de {total}, região exibida",
+  "review_mark_rest_changed": "Só {marked} de {count} quadros ainda estavam sem revisão, então só esses foram marcados como Utilizáveis.",
   "review_mark_rest_usable": "Marcar o resto como utilizável",
   "review_mark_rest_none": "Nenhum frame não revisado",
   "review_mark_rest_title": [

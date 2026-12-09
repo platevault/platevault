@@ -5,7 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import type { MeasurementRun, Quality } from "@/api/ipc"
-import { createQueryClient, libraryQuery } from "@/api/query"
+import { createQueryClient, libraryKey, libraryQuery } from "@/api/query"
 import { setLocale, setSingleKeyShortcuts } from "@/app/preferences"
 import { ZOOM_LABEL } from "@/components/domain/plate"
 import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
@@ -74,10 +74,11 @@ async function renderReview({
   onFinished = vi.fn(),
   readOnly = null,
   prepare,
-}: { count?: number; marked?: number; onFinished?: () => void; readOnly?: { reason: string } | null; prepare?: (host: ReviewHost) => void } = {}) {
+  client,
+}: { count?: number; marked?: number; onFinished?: () => void; readOnly?: { reason: string } | null; prepare?: (host: ReviewHost) => void; client?: QueryClient } = {}) {
   host = installReviewHost({ count, marked })
   prepare?.(host)
-  const view = mountReview({ onFinished, readOnly })
+  const view = mountReview({ onFinished, readOnly, client })
   await waitFor(() => expect(caption()).toContain(`${nameOf(1)} · ${m.review_frame_position({ index: 1, total: count })}`))
   return { onFinished, view }
 }
@@ -689,6 +690,24 @@ describe("Mark rest usable (PIX-FR-14, PIX-AC-20, J22)", () => {
     expect(restButton()).toHaveAccessibleDescription(`${label} · ${reason}`)
     const unavailable = Object.fromEntries((palette?.("Review") ?? []).map((c) => [c.label, c.unavailable]))
     expect(unavailable[`${label}…`]).toBe(reason)
+  })
+
+  it("leaves a frame rejected while the dialog was open, marks the rest and says how many it marked", async () => {
+    const client = createQueryClient()
+    await renderReview({ marked: 2, client })
+    const user = userEvent.setup()
+    const said = { count: 4, n: 4, quality: m.status_usable() }
+    await user.click(restButton())
+    const confirm = await screen.findByRole("alertdialog", { name: m.review_mark_rest_title(said) })
+    // Frame 4 is rejected elsewhere and the list is read again while the dialog stays open.
+    host.frames[3] = { ...host.frames[3]!, asset: { ...host.frames[3]!.asset, decisionRevision: 9, quality: "unusable" }, label: "rejected", quality: "unusable" }
+    await client.invalidateQueries({ queryKey: libraryKey("pixSessionReviewList", SESSION_ID) })
+    await user.click(within(confirm).getByRole("button", { name: m.store_label_mark_frames(said) }))
+    await waitFor(() => expect(marksSent().map((x) => x.assetId)).toEqual(["asset-3", "asset-5", "asset-6"]))
+    expect(host.frames[3]!.label).toBe("rejected")
+    await waitFor(() => expect(announcements).toHaveBeenCalledWith(m.review_announce_rest_usable({ count: 3 })))
+    expect(announcements).not.toHaveBeenCalledWith(m.review_announce_rest_usable({ count: 4 }))
+    expect(toasts).toHaveBeenCalledWith({ message: m.review_mark_rest_changed({ count: 4, marked: 3 }) })
   })
 
   it("says how many frames it had marked when the library refused the rest", async () => {

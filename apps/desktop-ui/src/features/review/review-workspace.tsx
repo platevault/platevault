@@ -179,11 +179,13 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     select(id)
   }
 
-  async function mark(quality: Quality, list: readonly Frame[], always: boolean, announcement?: string) {
+  async function mark(quality: Quality, list: readonly Frame[], always: boolean, rest?: { announce: (count: number) => string; changed: (said: { count: number; marked: number }) => string }) {
     const before = { ordered: orderedIds, current: currentId, stored: storedCurrent, filter, autoAdvance: prefs.autoAdvance }
-    const { marked, result } = await writes.mark(list, quality)
+    const { marked, result } = await writes.mark(list, quality, rest !== undefined)
+    if (result.ok && rest && marked < list.length) toast({ message: rest.changed({ count: list.length, marked }) })
+    if (result.ok && rest && marked === 0) return result
     if (result.ok) {
-      announce(announcement ?? m.review_mark_announcement({ mark: qualityName(m, quality), what: list.length === 1 ? name(list[0]!) : m.review_frames_count({ count: list.length }) }))
+      announce(rest ? rest.announce(marked) : m.review_mark_announcement({ mark: qualityName(m, quality), what: list.length === 1 ? name(list[0]!) : m.review_frames_count({ count: list.length }) }))
       const next = currentAfterMark({ ...before, marked: list.map((f) => f.asset.id), quality, always })
       // A frame the user moved to while the mark was under way stays current.
       if (next !== null && storedRef.current === before.stored) select(next)
@@ -228,7 +230,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         ? { action: restLabel, reason: m.review_mark_rest_none(), blockers: [] }
         : undefined,
     confirm: { title: m.review_mark_rest_title(restSaid), confirm: { label: m.store_label_mark_frames(restSaid) } },
-    run: () => mark("usable", rest, false, m.review_announce_rest_usable({ count: rest.length })),
+    // The frames are read again when the dialog is confirmed: a frame marked since it opened keeps its mark.
+    run: () => mark("usable", rest, false, { announce: (count) => m.review_announce_rest_usable({ count }), changed: (said) => m.review_mark_rest_changed(said) }),
   }
 
   // Measurement from Review (PIX-FR-01, J22 S1-S4): only Measure frames starts it, the current frame first; Cancel stops it.

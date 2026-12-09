@@ -4350,6 +4350,7 @@
   "review_note_mad": "MAD",
   "review_note_mad_unscaled": "Unscaled",
   "review_note_samples_of": "{count} of {total}, region shown",
+  "review_mark_rest_changed": "Only {marked} of {count} frames were still unreviewed, so only those were marked Usable.",
   "review_mark_rest_usable": "Mark rest usable",
   "review_mark_rest_none": "No frame is unreviewed",
   "review_mark_rest_title": [

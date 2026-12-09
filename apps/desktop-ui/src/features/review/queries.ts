@@ -153,9 +153,12 @@ export function useReviewWrites(sessionId: string) {
       ])
     const latest = (frame: ReviewFrame_Serialize) => client.getQueryData(listKey)?.frames.find((f) => f.asset.id === frame.asset.id)?.asset ?? frame.asset
     let queue: Promise<unknown> = Promise.resolve()
-    async function markNow(frames: readonly ReviewFrame_Serialize[], quality: Quality): Promise<MarkOutcome> {
+    const stillUnreviewed = (frame: ReviewFrame_Serialize) => client.getQueryData(listKey)?.frames.find((f) => f.asset.id === frame.asset.id)?.label === "unreviewed"
+    async function markNow(frames: readonly ReviewFrame_Serialize[], quality: Quality, onlyUnreviewed: boolean): Promise<MarkOutcome> {
       let marked = 0
       for (const frame of frames) {
+        // Read when this frame's turn comes: a frame marked since the caller chose its list keeps its mark.
+        if (onlyUnreviewed && !stillUnreviewed(frame)) continue
         const result = await library.pixSessionReviewMark(sessionId, { asset: expected(latest(frame)), quality })
         if (!result.ok) {
           // A refusal (often a stale revision) waits for the re-read, so the next mark names what the library holds now.
@@ -171,9 +174,12 @@ export function useReviewWrites(sessionId: string) {
       return { marked, result: { ok: true, data: marked } }
     }
     return {
-      /** One mark per frame, in order; stops at the first refusal. */
-      mark(frames: readonly ReviewFrame_Serialize[], quality: Quality): Promise<MarkOutcome> {
-        const run = queue.then(() => markNow(frames, quality))
+      /**
+       * One mark per frame, in order; stops at the first refusal. With `onlyUnreviewed`, a frame the list no longer holds
+       * Unreviewed when its turn comes is left alone, and `marked` counts the frames actually marked.
+       */
+      mark(frames: readonly ReviewFrame_Serialize[], quality: Quality, onlyUnreviewed = false): Promise<MarkOutcome> {
+        const run = queue.then(() => markNow(frames, quality, onlyUnreviewed))
         queue = run.catch(() => undefined)
         return run
       },
