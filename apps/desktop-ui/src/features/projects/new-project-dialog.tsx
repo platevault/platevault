@@ -6,7 +6,9 @@
  * saved yet acts on it first (`targets_search_result_action`, which adds and
  * favourites it), so the Project names a Target the library holds. Goals are
  * set once for the sheet, by hand or copied from a template
- * (`goal_template_list`), and Create sets them for every subject.
+ * (`goal_template_list`), and Create sets them for every subject. The goals
+ * share one FWHM limit, as the library keeps one quality bar per subject. A
+ * failed template read says so with Retry; the draft stays as it is.
  * Create Project opens the new Project.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
@@ -44,6 +46,7 @@ function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject
   // Goals are set once for the sheet and copied to every subject on Create; a template copies its values in (PRJ-FR-01/03).
   const [goals, setGoals] = useState<GoalDraft>(NO_GOALS)
   const templates = useQuery(libraryQuery("goalTemplateList"))
+  const templatesFailure = templates.error ? failureOf(templates.error) : null
   const applyTemplate = (id: string) => {
     const template = templates.data?.find((t) => t.id === id)
     if (template) setGoals(draftOf(template))
@@ -91,7 +94,14 @@ function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject
         channels={[]}
         onChange={(values) => setGoals((was) => ({ ...was, values }))}
         templates={{ items: (templates.data ?? []).map((t) => ({ id: t.id, label: t.builtin ? t.name : m.newproject_template_yours({ name: t.name }) })), apply: applyTemplate }}
+        bar={{ maxArcsec: goals.maxArcsec, onChange: (maxArcsec) => setGoals((was) => ({ ...was, maxArcsec })) }}
       />
+      {templates.error ? (
+        <ActionError
+          message={m.newproject_templates_failed({ reason: templatesFailure ? failureMessage(m, templatesFailure) : m.action_failure_unreachable() })}
+          onRetry={() => void templates.refetch()}
+        />
+      ) : null}
       <TextAreaField label={m.newproject_notes()} value={notes} onChange={setNotes} />
     </FormDialog>
   )

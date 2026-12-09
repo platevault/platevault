@@ -8273,5 +8273,7 @@
   "wrapup_choose_sessions": "Escolha as sessões a arquivar",
   "wrapup_link_updates": "Referências da View a reapontar",
   "wrapup_link_current": "Alvo atual",
-  "wrapup_link_proposed": "Alvo proposto"
+  "wrapup_link_proposed": "Alvo proposto",
+  "goal_fwhm_shared": "Um limite para todas as metas: cada alvo guarda um único critério de qualidade.",
+  "newproject_templates_failed": "Não foi possível ler os modelos de meta: {reason}"
 }

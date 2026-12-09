@@ -7733,5 +7733,7 @@
   "wrapup_choose_sessions": "Choose the sessions to archive",
   "wrapup_link_updates": "View references to repoint",
   "wrapup_link_current": "Current target",
-  "wrapup_link_proposed": "Proposed target"
+  "wrapup_link_proposed": "Proposed target",
+  "goal_fwhm_shared": "One limit for every goal: a subject keeps one quality bar.",
+  "newproject_templates_failed": "Goal templates could not be read: {reason}"
 }
