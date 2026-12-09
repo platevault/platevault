@@ -605,8 +605,64 @@ describe("Review command palette (FR-042)", () => {
         [m.review_cmd_view(), "V"],
         [m.review_cmd_height(), "T"],
         [m.review_cmd_fullscreen(), "F"],
+        [m.review_show_inspector(), "I"],
+        [m.review_select_by_threshold_ellipsis(), undefined],
       ]),
     )
+  })
+})
+
+describe("Review frame inspector (PIX-FR-02, PIX-FR-16, J22 S2, S5b)", () => {
+  it("opens with I and the toolbar, shows the current frame's header metadata and full path, and follows the current frame", async () => {
+    await renderReview()
+    press("i")
+    const inspector = await screen.findByRole("complementary", { name: m.review_frame_inspector() })
+    expect(inspector.textContent).toContain(nameOf(1))
+    expect(inspector.textContent).toContain(`/Volumes/Captures/2026-10-12/${nameOf(1)}`)
+    expect(inspector.textContent).toContain("ASI2600MM")
+    expect(inspector.textContent).toContain(m.session_filter())
+    press("j")
+    await waitFor(() => expect(inspector.textContent).toContain(`/Volumes/Captures/2026-10-12/${nameOf(2)}`))
+    press("i")
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: m.review_frame_inspector() })).toBeNull())
+    await userEvent.setup().click(screen.getByRole("button", { name: m.review_show_inspector() }))
+    expect(await screen.findByRole("complementary", { name: m.review_frame_inspector() })).toBeTruthy()
+  })
+})
+
+describe("Review select by threshold (PIX-FR-15, J22 S7a)", () => {
+  // FWHM 2.8, 2.9, 3.0, 3.1, 3.2 px on frames 1-5; frame 6 has none.
+  it("selects exactly the measured frames above the value, names the unmeasured one, and asks before a mark", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: m.review_select_by_threshold_ellipsis() }))
+    const dialog = await screen.findByRole("dialog", { name: m.review_select_by_threshold() })
+    await user.type(within(dialog).getByRole("spinbutton", { name: m.review_threshold_value() }), "2.95")
+    expect(dialog.textContent).toContain(m.review_frames_count({ count: 3 }))
+    expect(dialog.textContent).toContain(m.status_not_measured())
+    await user.click(within(dialog).getByRole("button", { name: m.review_select_frames({ count: 3 }) }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: m.review_select_by_threshold() })).toBeNull())
+    expect(statusLine()).toContain(m.status_bar_selected({ count: 3 }))
+    expect(announcements).toHaveBeenCalledWith(m.review_announce_threshold_above({ count: 3, metric: m.measure_metric_fwhm(), value: m.review_value_px({ value: "2.95" }) }))
+
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    press("x")
+    const said = { count: 3, n: 3, quality: m.status_unusable() }
+    const confirm = await screen.findByRole("alertdialog", { name: m.review_bulk_mark_title(said) })
+    await user.click(within(confirm).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(marksSent()).toEqual([])
+  })
+
+  it("marks a hand-picked selection at once, without asking", async () => {
+    await renderReview()
+    press(" ")
+    press("j")
+    press(" ")
+    expect(statusLine()).toContain(m.status_bar_selected({ count: 2 }))
+    press("x")
+    await waitFor(() => expect(marksSent()).toHaveLength(2))
+    expect(screen.queryByRole("alertdialog")).toBeNull()
   })
 })
 

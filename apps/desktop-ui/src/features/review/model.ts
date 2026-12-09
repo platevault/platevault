@@ -17,8 +17,8 @@ export const HEIGHT_NEXT: Record<TableHeight, TableHeight> = { rows: "strip", st
 /** ⌥1 to ⌥4, in order (D-W14). */
 export const FILTER_ORDER: readonly ReviewFilter[] = ["all", "picked", "rejected", "unreviewed"]
 
-/** How the selection was made: a mark on an "all" selection (⌘A) asks first, whatever its count (PIX-FR-14). */
-export type SelectionOrigin = "hand" | "all"
+/** How the selection was made: a mark on an "all" (⌘A) or "threshold" (Select by threshold…) selection asks first, whatever its count (PIX-FR-14). */
+export type SelectionOrigin = "hand" | "all" | "threshold"
 
 export interface Selection {
   ids: ReadonlySet<string>

@@ -1,0 +1,31 @@
+import { describe, expect, it } from "vitest"
+import type { MetricValue, ReviewFrame_Serialize } from "@/api/ipc"
+import { thresholdSelection } from "./threshold"
+
+function frameWith(id: string, fwhm: number | null, state: "measured" | "failed" = "measured"): ReviewFrame_Serialize {
+  const values: MetricValue[] =
+    fwhm === null ? [] : [{ metric: "fwhm_median", label: "FWHM", value: state === "measured" ? fwhm : null, units: "arcsec", state, reason: null, source: { kind: "built_in", method: "psf", version: 1 } } as MetricValue]
+  return { asset: { id }, state: { values } } as unknown as ReviewFrame_Serialize
+}
+
+describe("threshold selection (PIX-FR-15, J22 S7a)", () => {
+  const frames = [frameWith("a", 3.2), frameWith("b", 3.6), frameWith("c", null), frameWith("d", 4.1), frameWith("e", 3.5), frameWith("f", 9, "failed")]
+
+  it("selects exactly the measured frames above the value, in list order", () => {
+    expect(thresholdSelection(frames, "fwhm_median", "above", 3.5).ids).toEqual(["b", "d"])
+  })
+
+  it("selects the measured frames below the value", () => {
+    expect(thresholdSelection(frames, "fwhm_median", "below", 3.5).ids).toEqual(["a"])
+  })
+
+  it("names the frames with no value as not measured and never selects them", () => {
+    const result = thresholdSelection(frames, "fwhm_median", "above", 0)
+    expect(result.ids).toEqual(["a", "b", "d", "e"])
+    expect(result.notMeasured).toEqual(["c", "f"])
+  })
+
+  it("selects nothing without a value", () => {
+    expect(thresholdSelection(frames, "fwhm_median", "above", null)).toEqual({ ids: [], notMeasured: ["c", "f"] })
+  })
+})
