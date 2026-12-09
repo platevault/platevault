@@ -58,7 +58,8 @@ async fn measurement_run(
 
 async fn import(conn: &mut SqliteConnection, state: &str, phases: &[&str], at: &str) -> Uuid {
     let id = Uuid::new_v4();
-    let mode = (state != "previewed").then_some("copy");
+    let keeps = phases.iter().any(|phase| matches!(*phase, "moved" | "source_kept"));
+    let mode = (state != "previewed").then_some(if keeps { "move" } else { "copy" });
     let settled = (state == "settled").then_some(at);
     sqlx::query(
         "INSERT INTO import_operations (id, source_path, source_identity, mode, state, choices, \
@@ -97,11 +98,18 @@ async fn transfer(
     at: &str,
 ) -> Uuid {
     let id = Uuid::new_v4();
+    // The storage validator allows `moved` and `source_kept` on a Move only.
+    let kind = if outcomes.iter().any(|o| matches!(*o, Some("moved" | "source_kept"))) {
+        "move"
+    } else {
+        "copy"
+    };
     sqlx::query(
         "INSERT INTO storage_operations (id, kind, state, revision, created_at, updated_at) \
-         VALUES (?1, 'copy', ?2, 1, ?3, ?3)",
+         VALUES (?1, ?2, ?3, 1, ?4, ?4)",
     )
     .bind(id.to_string())
+    .bind(kind)
     .bind(state)
     .bind(at)
     .execute(&mut *conn)
@@ -204,7 +212,7 @@ async fn transfer_rows_read_as_their_outcome_and_exclude_imports_and_unreviewed(
     let at = "2026-12-01T12:00:00Z";
     let reviewed = transfer(&mut conn, "reviewed", &[None], at).await;
     let running = transfer(&mut conn, "running", &[Some("copied"), None], at).await;
-    let clean = transfer(&mut conn, "settled", &[Some("copied"), Some("moved")], at).await;
+    let clean = transfer(&mut conn, "settled", &[Some("moved"), Some("moved")], at).await;
     let blocked = transfer(&mut conn, "settled", &[Some("copied"), Some("blocked")], at).await;
     let none_landed = transfer(&mut conn, "settled", &[Some("blocked")], at).await;
     // An Import's transfer is listed by its Import, never twice.
@@ -431,14 +439,50 @@ async fn a_verified_copy_with_the_source_kept_is_not_a_failure() {
     let at = "2026-12-01T13:00:00Z";
     let no_trash = import(&mut conn, "settled", &["source_kept"], at).await;
     set_reason(&mut conn, true, no_trash, "trash_unsupported").await;
-    let unproven = import(&mut conn, "settled", &["source_kept"], at).await;
-    set_reason(&mut conn, true, unproven, "kept_copy_unproven").await;
     let moved = transfer(&mut conn, "settled", &[Some("source_kept")], at).await;
     set_reason(&mut conn, false, moved, "trash_unsupported").await;
     let rows = feed(&catalog).await;
-    assert_eq!(row(&rows, no_trash).status, OperationStatus::Succeeded);
-    assert_eq!(row(&rows, moved).status, OperationStatus::Succeeded);
-    assert_eq!(row(&rows, unproven).status, OperationStatus::Partial);
+    for id in [no_trash, moved] {
+        assert_eq!(row(&rows, id).status, OperationStatus::Succeeded);
+        assert_eq!(row(&rows, id).reasons.len(), 0);
+    }
+}
+
+// A kept source whose copy failed verification counts once, as unverified:
+// never as both landed and not landed.
+#[tokio::test]
+async fn an_unverified_kept_copy_counts_once_and_says_why() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx).await;
+    let at = "2026-12-01T13:00:00Z";
+    let single_import = import(&mut conn, "settled", &["source_kept"], at).await;
+    set_reason(&mut conn, true, single_import, "kept_copy_unproven").await;
+    let single_transfer = transfer(&mut conn, "settled", &[Some("source_kept")], at).await;
+    set_reason(&mut conn, false, single_transfer, "kept_copy_unproven").await;
+    let mixed_import = import(&mut conn, "settled", &["moved", "source_kept", "failed"], at).await;
+    set_reason(&mut conn, true, mixed_import, "kept_copy_unproven").await;
+    let mixed_transfer =
+        transfer(&mut conn, "settled", &[Some("moved"), Some("source_kept"), Some("blocked")], at)
+            .await;
+    set_reason(&mut conn, false, mixed_transfer, "kept_copy_unproven").await;
+    let rows = feed(&catalog).await;
+    for id in [single_import, single_transfer] {
+        let found = row(&rows, id);
+        assert_eq!(found.status, OperationStatus::Partial);
+        assert_eq!(found.reasons, vec!["1 of 1 items could not be verified".to_string()]);
+    }
+    for id in [mixed_import, mixed_transfer] {
+        let found = row(&rows, id);
+        assert_eq!(found.status, OperationStatus::Partial);
+        assert_eq!(
+            found.reasons,
+            vec![
+                "1 of 3 items did not land".to_string(),
+                "1 of 3 items could not be verified".to_string(),
+            ]
+        );
+    }
 }
 
 #[tokio::test]

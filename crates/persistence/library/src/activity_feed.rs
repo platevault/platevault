@@ -239,9 +239,10 @@ async fn measurement_rows(
         .collect()
 }
 
-// A copy that verified landed, whether or not its source could then be trashed.
-// A kept source counts as not landed only when a verification reason says the
-// copy or the source is unproven: the Import list's own rule.
+// Each item counts once. A copy that verified landed, whether or not its source
+// could then be trashed. A kept source whose reason says the copy or the source
+// failed verification is unverified, not landed and not failed: the Import
+// list's own rule.
 //
 // A previewed Import is a review, not an operation, and is left out. An
 // interrupted Import settled when the restart noticed it, at its last update.
@@ -249,11 +250,14 @@ async fn import_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
     let rows = sqlx::query(
         "SELECT o.id, o.state, o.created_at, COALESCE(o.settled_at, o.updated_at) AS ended_at, \
          (SELECT COUNT(*) FROM import_items i WHERE i.op_id = o.id \
-          AND i.phase IN ('landed', 'copied', 'moved', 'source_kept')) AS landed, \
+          AND (i.phase IN ('landed', 'copied', 'moved') OR (i.phase = 'source_kept' \
+           AND NOT IFNULL(json_extract(i.reason, '$.code') IN \
+            (SELECT value FROM json_each(?2)), 0)))) AS landed, \
+         (SELECT COUNT(*) FROM import_items i WHERE i.op_id = o.id AND i.phase = 'source_kept' \
+          AND json_extract(i.reason, '$.code') IN (SELECT value FROM json_each(?2))) \
+          AS unverified, \
          (SELECT COUNT(*) FROM import_items i WHERE i.op_id = o.id \
-          AND (i.phase IN ('failed', 'uncertain') OR (i.phase = 'source_kept' \
-           AND json_extract(i.reason, '$.code') IN (SELECT value FROM json_each(?2))))) \
-          AS not_landed \
+          AND i.phase IN ('failed', 'uncertain')) AS not_landed \
          FROM import_operations o WHERE o.id IN (SELECT value FROM json_each(?1))",
     )
     .bind(id_list(ids)?)
@@ -270,11 +274,15 @@ async fn transfer_rows(
     let rows = sqlx::query(
         "SELECT o.id, o.state, o.created_at, o.updated_at AS ended_at, \
          (SELECT COUNT(*) FROM storage_items i WHERE i.op_id = o.id \
-          AND i.outcome IN ('copied', 'moved', 'source_kept')) AS landed, \
+          AND (i.outcome IN ('copied', 'moved') OR (i.outcome = 'source_kept' \
+           AND NOT IFNULL(json_extract(i.reason, '$.code') IN \
+            (SELECT value FROM json_each(?2)), 0)))) AS landed, \
          (SELECT COUNT(*) FROM storage_items i WHERE i.op_id = o.id \
-          AND (i.outcome IN ('blocked', 'uncertain') OR (i.outcome = 'source_kept' \
-           AND json_extract(i.reason, '$.code') IN (SELECT value FROM json_each(?2))))) \
-          AS not_landed \
+          AND i.outcome = 'source_kept' \
+          AND json_extract(i.reason, '$.code') IN (SELECT value FROM json_each(?2))) \
+          AS unverified, \
+         (SELECT COUNT(*) FROM storage_items i WHERE i.op_id = o.id \
+          AND i.outcome IN ('blocked', 'uncertain')) AS not_landed \
          FROM storage_operations o WHERE o.id IN (SELECT value FROM json_each(?1))",
     )
     .bind(id_list(ids)?)
@@ -294,7 +302,11 @@ fn counted(row: &SqliteRow, kind: ActivityKind) -> Result<ActivityOperation> {
         parse_uuid(&row.try_get::<String, _>("id")?)?,
         kind,
         state,
-        LandCounts { landed: count(row, "landed")?, not_landed: count(row, "not_landed")? },
+        LandCounts {
+            landed: count(row, "landed")?,
+            unverified: count(row, "unverified")?,
+            not_landed: count(row, "not_landed")?,
+        },
         row.try_get("created_at")?,
         row.try_get("ended_at")?,
     ))

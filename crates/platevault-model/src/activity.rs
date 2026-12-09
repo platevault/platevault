@@ -150,10 +150,14 @@ pub enum CountedState {
     Settled,
 }
 
-/// How many items of an Import or transfer landed and did not.
+/// How many items of an Import or transfer landed, could not be verified, and
+/// did not land. Each item counts in exactly one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LandCounts {
     pub landed: u64,
+    /// A copy whose source was kept because the copy or the source failed its
+    /// verification: not proven landed, not proven lost.
+    pub unverified: u64,
     pub not_landed: u64,
 }
 
@@ -274,9 +278,10 @@ impl ActivityOperation {
         )
     }
 
-    /// An Import or transfer, from its state and how many of its items did and
-    /// did not land. Only a settled operation is judged by its items: `landed`
-    /// and `not_landed` leave out items that never reached a transfer.
+    /// An Import or transfer, from its state and how many of its items landed,
+    /// could not be verified, and did not land. Only a settled operation is
+    /// judged by its items; the counts leave out items that never reached a
+    /// transfer.
     #[must_use]
     pub fn from_counted(
         id: Uuid,
@@ -286,22 +291,24 @@ impl ActivityOperation {
         started_at: String,
         finished_at: Option<String>,
     ) -> Self {
+        let LandCounts { landed, unverified, not_landed } = counts;
         let status = match state {
             CountedState::Running => OperationStatus::Running,
             CountedState::Interrupted => OperationStatus::Interrupted,
-            CountedState::Settled if counts.not_landed == 0 => OperationStatus::Succeeded,
-            CountedState::Settled if counts.landed == 0 => OperationStatus::Failed,
+            CountedState::Settled if unverified + not_landed == 0 => OperationStatus::Succeeded,
+            CountedState::Settled if landed + unverified == 0 => OperationStatus::Failed,
             CountedState::Settled => OperationStatus::Partial,
         };
-        let reasons = if state == CountedState::Settled && counts.not_landed > 0 {
-            vec![format!(
-                "{} of {} items did not land",
-                counts.not_landed,
-                counts.landed + counts.not_landed
-            )]
-        } else {
-            Vec::new()
-        };
+        let total = landed + unverified + not_landed;
+        let mut reasons = Vec::new();
+        if state == CountedState::Settled {
+            if not_landed > 0 {
+                reasons.push(format!("{not_landed} of {total} items did not land"));
+            }
+            if unverified > 0 {
+                reasons.push(format!("{unverified} of {total} items could not be verified"));
+            }
+        }
         Self::settled_row(id, kind, status, started_at, finished_at, reasons)
     }
 
