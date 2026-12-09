@@ -5,6 +5,7 @@ A row below its threshold is either a failure with a bead, or "not required" bec
 same element passes. Each cue is a measurement in extra.json or cues.json, re-checked here against 3:1, so a token
 change that breaks the cue turns the row back into a failure. A failing row that matches no bead and no cue stops
 the script with exit code 1.
+J40 focus rings in j40.json are checked against their raw threshold too.
 Run: python3 report.py  ->  writes table.md, sweep.md, table.json next to the JSON.
 """
 import json, os, re, sys
@@ -88,6 +89,15 @@ for th in ["platevault-dark", "platevault-light"]:
     for route, l in icons[th].items():
         if isinstance(l, list) and l and isinstance(l[0], dict) and "raw" in l[0]:
             w = l[0]; add({"/": "Home", "/sessions": "Sessions", "/settings/locations": "Settings > Locations"}[route], f'Icon `svg` (lowest of {len(l)} colour pairs, "{w["ex"][:24]}")', "default", th, w, 3)
+
+# J40 focus rings (j40.json, p11.mjs): each measured ring is gated on its raw ratio. A passing ring adds no row;
+# a failing one is a FAIL row with no bead, so it stops the script and names theme and page. An unmeasured ring
+# (the element did not match :focus-visible) stays unmeasured and is skipped.
+J40_THEME = {"nord": "Nord", "catppuccin-latte": "Catppuccin Latte", "solarized-light": "Solarized Light"}
+for o in load("j40.json"):
+    m = o["ring"]
+    if m.get("unmeasured") or ok(m): continue
+    out.append(dict(page={"/": "Home", "/sessions": "Sessions"}[o["r"]], element="Focus ring", state="focus", theme=J40_THEME[o["theme"]], fg=m["fg"], bg=m["bg"], ratio=m["ratio"], raw=m["raw"], need=f'{m["need"]}:1', note="", st="FAIL", why=""))
 
 fails = [r for r in out if r["st"] == "FAIL"]
 unfiled = [r for r in fails if not re.match(r"astro_plan-\w+", r["why"])]
