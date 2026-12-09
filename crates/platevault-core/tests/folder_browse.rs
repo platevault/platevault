@@ -94,6 +94,7 @@ fn a_permission_failure_on_an_entry_makes_the_listing_denied() {
     std::fs::set_permissions(&names_only, std::fs::Permissions::from_mode(0o444)).unwrap();
     let searchable = std::fs::symlink_metadata(names_only.join("light.fits")).is_ok();
     let listing = browse_folder(&NativePath::from_path(&names_only));
+    let parent = browse_folder(&NativePath::from_path(dir.path()));
     std::fs::set_permissions(&names_only, std::fs::Permissions::from_mode(0o700)).unwrap();
     if searchable {
         return; // running as root: permissions do not deny
@@ -101,6 +102,9 @@ fn a_permission_failure_on_an_entry_makes_the_listing_denied() {
     let listing = listing.unwrap();
     assert!(listing.denied, "{listing:?}");
     assert_eq!(listing.entries.len(), 0);
+    let parent = parent.unwrap();
+    let row = parent.entries.iter().find(|entry| entry.name == "names-only").expect("listed");
+    assert!(row.denied, "its row says what its listing says: {row:?}");
 }
 
 /// A folder that may be passed but not listed (mode `0111`, as shared

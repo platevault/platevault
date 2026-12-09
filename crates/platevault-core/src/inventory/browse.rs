@@ -96,7 +96,7 @@ fn root_of(mount: &Mount) -> Option<FolderRoot> {
         Presence::Empty => false,
         Presence::Denied => true,
         Presence::Mounted => match enter(&mount.at) {
-            Ok(_) => false,
+            Ok(chain) => chain.last().is_none_or(|top| !matches!(searchable(top), Ok(true))),
             Err(Refused::NotAFolder(_)) => return None,
             Err(_) => true,
         },
@@ -398,12 +398,34 @@ fn is_denied(error: &io::Error) -> bool {
 /// out). It is opened through `folder`'s handle, never through a link.
 fn probe_child(folder: &Folder, name: &OsStr) -> io::Result<Option<bool>> {
     match folder.child(name) {
-        Ok(_) => Ok(Some(false)),
+        Ok(child) => Ok(Some(!searchable(&child)?)),
         Err(Unentered::NotAFolder) => Ok(None),
         Err(Unentered::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(Unentered::Io(error)) if is_denied(&error) => Ok(Some(true)),
         Err(Unentered::Io(error)) => Err(error),
     }
+}
+
+/// Whether the opened `folder` may be both read and searched, asked of its
+/// held handle. Opening a folder needs read permission only, but listing the
+/// kinds of its entries needs search permission too: a `0444` folder opens
+/// yet lists as denied.
+#[cfg(unix)]
+fn searchable(folder: &Folder) -> io::Result<bool> {
+    use rustix::fs::{accessat, Access, AtFlags};
+    use rustix::io::Errno;
+    match accessat(folder.handle(), ".", Access::READ_OK | Access::EXEC_OK, AtFlags::EACCESS) {
+        Ok(()) => Ok(true),
+        Err(Errno::ACCESS | Errno::PERM) => Ok(false),
+        Err(errno) => Err(errno.into()),
+    }
+}
+
+/// Opening a folder for listing already proves it can be listed here.
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn searchable(_folder: &Folder) -> io::Result<bool> {
+    Ok(true)
 }
 
 enum Kind {
@@ -695,6 +717,28 @@ map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
         let paths: Vec<_> = roots.iter().map(|root| root.mount_path.clone()).collect();
         assert_eq!(paths, vec![NativePath::from_path(&folder)]);
         assert!(roots[0].mounted && !roots[0].denied);
+    }
+
+    /// A folder that may be read but not searched (mode `0444`) opens, yet
+    /// lists as denied: its root says denied too, and stays listed.
+    #[cfg(unix)]
+    #[test]
+    fn a_root_that_can_be_read_but_not_searched_is_mounted_and_denied() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let names_only = std::fs::canonicalize(dir.path()).unwrap().join("names-only");
+        std::fs::create_dir(&names_only).unwrap();
+        std::fs::write(names_only.join("light.fits"), b"x").unwrap();
+        std::fs::set_permissions(&names_only, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let searchable = std::fs::symlink_metadata(names_only.join("light.fits")).is_ok();
+        let roots = roots_of(vec![mounted(&names_only)]);
+        std::fs::set_permissions(&names_only, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if searchable {
+            return; // running as root: permissions do not deny
+        }
+        assert_eq!(roots.len(), 1, "{roots:?}");
+        assert_eq!(roots[0].mount_path, NativePath::from_path(&names_only));
+        assert!(roots[0].mounted && roots[0].denied, "{roots:?}");
     }
 
     fn mounted(path: &Path) -> Mount {
