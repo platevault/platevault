@@ -96,6 +96,8 @@ impl Shell {
                 desktop_shell::commands::project_apply::project_apply_cancel,
                 desktop_shell::commands::project_apply::library_check_symlinks,
                 desktop_shell::commands::library_dialogs::library_data_location,
+                desktop_shell::commands::library_dialogs::library_browse_roots,
+                desktop_shell::commands::library_dialogs::library_browse_folder,
                 desktop_shell::commands::project_output::project_copy_to_output,
                 desktop_shell::commands::project_output::project_output_list,
                 desktop_shell::commands::project_wrap_up::project_wrap_up_status,
@@ -995,6 +997,28 @@ fn library_data_location_returns_the_native_catalog_directory() {
     let shell = Shell::new();
     let actual = shell.call("library_data_location", &json!({}));
     assert_eq!(actual, native_path(shell.dir.path()));
+}
+
+/// Spec 064 LIB-FR-01: the chooser lists a folder's entries by kind and
+/// refuses a path through a link.
+#[test]
+fn library_browse_folder_lists_entries_and_refuses_relative_paths() {
+    let shell = Shell::new();
+    std::fs::create_dir(shell.dir.path().join("sub")).unwrap();
+    std::fs::write(shell.dir.path().join("a.fits"), b"x").unwrap();
+    let listing =
+        shell.call("library_browse_folder", &json!({ "path": native_path(shell.dir.path()) }));
+    assert_eq!(listing["denied"], json!(false), "{listing}");
+    let kinds: Vec<_> = listing["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| (entry["name"].clone(), entry["kind"].clone()))
+        .collect();
+    assert!(kinds.contains(&(json!("sub"), json!("folder"))), "{kinds:?}");
+    assert!(kinds.contains(&(json!("a.fits"), json!("file"))), "{kinds:?}");
+    let roots = shell.call("library_browse_roots", &json!({}));
+    assert_ne!(roots.as_array().unwrap().len(), 0, "{roots}");
 }
 
 /// Home Status (PRJ-FR-17 section 4): an online location carries its

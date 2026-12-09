@@ -356,6 +356,8 @@ macro_rules! library_commands {
             crate::commands::workflow_settings::workflow_settings_save,
             // native shell (menu bar, tray, OS pickers)
             crate::commands::library_dialogs::library_pick_folder,
+            crate::commands::library_dialogs::library_browse_roots,
+            crate::commands::library_dialogs::library_browse_folder,
             crate::commands::library_dialogs::library_pick_file,
             crate::commands::library_dialogs::library_reveal,
             crate::native_shell_surfaces::library_native_menu_set_labels,

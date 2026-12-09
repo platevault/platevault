@@ -57,6 +57,8 @@ mod catalogue;
 pub use catalogue::*;
 mod volume;
 pub use volume::*;
+mod folder_browse;
+pub use folder_browse::*;
 pub mod import;
 pub use import::*;
 mod session_filters;
