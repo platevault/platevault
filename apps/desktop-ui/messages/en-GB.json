@@ -2686,6 +2686,22 @@
     }
   ],
   "measure_all_have_value": "Every readable frame has a built-in value.",
+  "measure_started_count": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Measuring {count} frame.",
+        "countPlural=*": "Measuring {count} frames."
+      }
+    }
+  ],
+  "measure_failed_not_retried": "Frames that could not be read are measured again only after their file changes.",
   "measure_canceled_summary": [
     {
       "declarations": [
@@ -2824,6 +2840,14 @@
   ],
   "review_histogram_note": "Histogram note",
   "review_note_data": "Data",
+  "review_note_method": "Method",
+  "review_note_method_value": "{method} v{version}",
+  "review_note_measured": "Measured",
+  "review_note_source": "Source",
+  "review_note_source_built_in": "Built-in measurement",
+  "review_note_source_imported": "Imported from SubframeSelector CSV",
+  "review_note_basis": "Basis",
+  "measure_basis_channel": "linear, plane {index} of {count}",
   "review_histogram_range": "Linear ADU 0-{max}",
   "review_note_samples": "Samples",
   "review_note_samples_value": "{count}, region shown",
