@@ -82,10 +82,26 @@ describe("Apply sheet: corrected values", () => {
     expect(sort).toHaveFocus()
   })
 
+  it("names every patched field by its label, never its library name", async () => {
+    const fields = ["equipment", "imageType", "binningX", "binningY"]
+    open(preview({ corrected: fields.map((field) => ({ sessionId: SEP28, night: "2026-09-28", field, header: null, corrected: "1" })) }))
+    const title = m.apply_sheet_corrected({ count: 4, n: "4" })
+    const table = await screen.findByRole("table", { name: title })
+    const shown = within(table).getAllByRole("rowheader").map((cell) => cell.textContent)
+    expect(shown.sort()).toEqual([m.run_field_equipment(), m.session_frame_type(), m.apply_field_binning_x(), m.apply_field_binning_y()].sort())
+  })
+
+  it("names the delivery route when Apply writes corrected values", async () => {
+    open(preview({ corrected: [{ sessionId: SEP24, night: "2026-09-24", field: "object", header: null, corrected: "NGC 7000" }] }))
+    expect(await screen.findByText(m.apply_sheet_delivery())).toBeInTheDocument()
+    expect(screen.getByText(m.apply_sheet_delivery_patched())).toBeInTheDocument()
+  })
+
   it("says there are no corrected values when Apply writes none", async () => {
     open(preview())
     const title = m.apply_sheet_corrected({ count: 0, n: "0" })
     const section = (await screen.findByRole("heading", { name: title })).closest("section")!
     expect(within(section).getByText(m.apply_sheet_corrected_none())).toBeInTheDocument()
+    expect(screen.queryByText(m.apply_sheet_delivery())).not.toBeInTheDocument()
   })
 })

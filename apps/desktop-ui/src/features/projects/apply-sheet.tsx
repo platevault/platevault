@@ -320,6 +320,7 @@ function SheetBody({
       <KeyValueList
         items={[
           { label: m.project_view_mode(), value: modeText(m, preview.mode) },
+          ...((preview.corrected ?? []).length > 0 ? [{ label: m.apply_sheet_delivery(), value: m.apply_sheet_delivery_patched() }] : []),
           { label: m.view_project_folder(), value: preview.projectFolder ? pathText(preview.projectFolder) : m.apply_refused_no_folder(), mono: preview.projectFolder !== null },
           { label: m.dialog_changes(), value: changeCount },
           { label: m.view_entries(), value: formatCount(preview.entries.length) },
@@ -407,6 +408,10 @@ function fieldText(m: Messages, field: string): string {
     gain: m.session_field_gain,
     offset: m.session_field_offset,
     setTemperatureC: m.domain_token_set_temp,
+    equipment: m.run_field_equipment,
+    imageType: m.session_frame_type,
+    binningX: m.apply_field_binning_x,
+    binningY: m.apply_field_binning_y,
   }
   return label[field]?.() ?? field
 }

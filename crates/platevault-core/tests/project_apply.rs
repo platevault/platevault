@@ -1226,7 +1226,7 @@ fn value(path: &Path, keyword: &str) -> Option<String> {
 /// corrected values and `PlateVault`'s FITS reader returns them; its present
 /// aliases, its HIERARCH `TELESCOPE` among them, are overwritten in their
 /// own units, an absent alias isn't added, and the original keeps its
-/// bytes. The report reads "4 corrected values written to 2 patched copies"
+/// bytes. The report reads "2 corrected values written to 2 patched copies"
 /// and claims nothing about what a tool reads.
 #[tokio::test]
 async fn corrected_frames_reach_a_copies_view_as_isolated_patched_copies() {
@@ -1237,7 +1237,7 @@ async fn corrected_frames_reach_a_copies_view_as_isolated_patched_copies() {
     let report = world.apply().await;
     assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
     let wire = serde_json::to_value(&report).unwrap();
-    assert_eq!(wire["correctedValues"], json!(4), "24 Sep's Target, 28 Sep's rig: {wire:#}");
+    assert_eq!(wire["correctedValues"], json!(2), "24 Sep's Target, 28 Sep's rig: {wire:#}");
     assert_eq!(wire["patchedCopies"], json!(2), "{wire:#}");
 
     let sep24 = placed(&world, SEP24);
@@ -1298,13 +1298,8 @@ async fn the_sheet_lists_the_corrected_values_apply_then_reports() {
         .collect();
     assert_eq!(
         fields,
-        [
-            ("object", None, Some("NGC 7000")),
-            ("camera", None, Some("ZWO ASI2600MM Pro")),
-            ("focalLengthMm", None, Some("250.0")),
-            ("telescope", None, Some("RedCat 51")),
-        ],
-        "each value \"–\" at ingestion (J19 S10), its corrected value beside it: {sheet:#?}"
+        [("object", None, Some("NGC 7000")), ("equipment", None, Some("RedCat 51")),],
+        "24 Sep's Target and 28 Sep's rig, each \"–\" at ingestion (J19 S10): {sheet:#?}"
     );
     assert!(sheet
         .corrected
@@ -1315,7 +1310,31 @@ async fn the_sheet_lists_the_corrected_values_apply_then_reports() {
     let report = world.apply().await;
     assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
     assert_eq!(report.corrected, sheet.corrected, "the sheet and the report never disagree");
-    assert_eq!(report.corrected_values, 4);
+    assert_eq!(report.corrected_values, 2);
+}
+
+/// J23 S10: two frames of one held session corrected to different targets
+/// list both values, never only the first frame's.
+#[tokio::test]
+async fn the_sheet_lists_each_distinct_corrected_value_of_a_session() {
+    let world = catalogued(ViewMode::Copies).await;
+    let (first, metadata, bytes) = sep24_frame();
+    let second = first.replace("_001", "_002");
+    let mut other = bytes.clone();
+    *other.last_mut().unwrap() ^= 1;
+    world
+        .add_lights(&[(first.clone(), metadata.clone(), bytes), (second.clone(), metadata, other)])
+        .await;
+    world.correct(&first, &[("object", json!("NGC 7000"))]).await;
+    world.correct(&second, &[("object", json!("M 31"))]).await;
+    world.hold(&first).await;
+    let sheet = world.preview().await;
+    assert_eq!(sheet.blockers, [], "{sheet:#?}");
+    let mut targets: Vec<Option<&str>> =
+        sheet.corrected.iter().map(|value| value.corrected.as_deref()).collect();
+    targets.sort_unstable();
+    assert_eq!(targets, [Some("M 31"), Some("NGC 7000")], "{sheet:#?}");
+    assert!(sheet.corrected.iter().all(|value| value.field == "object"));
 }
 
 /// PREP-FR-03 with PREP-FR-06: a further correction on a held session reaches
