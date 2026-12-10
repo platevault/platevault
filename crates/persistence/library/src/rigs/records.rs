@@ -39,13 +39,16 @@ impl Catalog {
     /// # Errors
     /// `InvalidInput` for a blank name or a focal length that is not
     /// positive; `NotFound` for an edit of an unknown telescope; `Conflict`
-    /// for a stale revision or a new telescope whose id is taken.
+    /// for a stale revision or a new telescope whose id is taken or was deleted.
     pub async fn save_telescope(&self, telescope: &Telescope) -> Result<Telescope> {
         let edit = telescope.normalized()?;
         let saved = write_txn!(self, |conn| {
             let current =
                 current_revision(conn, "SELECT revision FROM telescopes WHERE id = ?1", edit.id)
                     .await?;
+            if current.is_none() && edit.revision == 0 {
+                refuse_deleted(conn, edit.id).await?;
+            }
             let next = next(edit.id, current, edit.revision, "telescope")?;
             sqlx::query(
                 "INSERT INTO telescopes (id, name, focal_length_mm, revision, updated_at) \
@@ -82,13 +85,16 @@ impl Catalog {
     /// # Errors
     /// `InvalidInput` for a blank name or a factor that is not positive;
     /// `NotFound` for an edit of an unknown reducer; `Conflict` for a stale
-    /// revision or a new reducer whose id is taken.
+    /// revision or a new reducer whose id is taken or was deleted.
     pub async fn save_reducer(&self, reducer: &Reducer) -> Result<Reducer> {
         let edit = reducer.normalized()?;
         let saved = write_txn!(self, |conn| {
             let current =
                 current_revision(conn, "SELECT revision FROM reducers WHERE id = ?1", edit.id)
                     .await?;
+            if current.is_none() && edit.revision == 0 {
+                refuse_deleted(conn, edit.id).await?;
+            }
             let next = next(edit.id, current, edit.revision, "reducer")?;
             sqlx::query(
                 "INSERT INTO reducers (id, name, factor, revision, updated_at) \
@@ -132,13 +138,16 @@ impl Catalog {
     /// `InvalidInput` for a blank name or FILTER value or no band, or for an
     /// edit that leaves a rig list selecting it invalid;
     /// `NotFound` for an edit of an unknown filter; `Conflict` for a stale
-    /// revision or a new filter whose id is taken.
+    /// revision or a new filter whose id is taken or was deleted.
     pub async fn save_filter_record(&self, filter: &FilterRecord) -> Result<FilterRecord> {
         let edit = filter.normalized()?;
         let saved = write_txn!(self, |conn| {
             let current =
                 current_revision(conn, "SELECT revision FROM filters WHERE id = ?1", edit.id)
                     .await?;
+            if current.is_none() && edit.revision == 0 {
+                refuse_deleted(conn, edit.id).await?;
+            }
             let next = next(edit.id, current, edit.revision, "filter")?;
             let saved = FilterRecord { revision: next, ..edit };
             write_filter(conn, &saved).await?;
@@ -151,6 +160,21 @@ impl Catalog {
 
 fn next(id: Uuid, current: Option<i64>, read: u64, what: &str) -> Result<u64> {
     next_revision(id, current, (read > 0).then_some(read), what)
+}
+
+/// Refuse creating a record under the id of one deleted before: a `Conflict`
+/// at revision 0, as for a deleted record's edit, so a write read before the
+/// delete never reaches a record created since.
+pub(super) async fn refuse_deleted(conn: &mut SqliteConnection, id: Uuid) -> Result<()> {
+    let deleted: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM deleted_equipment_records WHERE id = ?1")
+            .bind(id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
+    match deleted {
+        Some(_) => Err(crate::conflict(id, 0)),
+        None => Ok(()),
+    }
 }
 
 async fn current_revision(

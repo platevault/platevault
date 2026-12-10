@@ -82,7 +82,15 @@ fn as_rig_filter(record: &FilterRecord) -> RigFilter {
 async fn dump(fx: &Fixture) -> BTreeMap<String, Vec<String>> {
     dump_tables(
         &fx.db,
-        &["telescopes", "reducers", "filters", "rig_filter_lists", "rig_filters", "rig_versions"],
+        &[
+            "telescopes",
+            "reducers",
+            "filters",
+            "deleted_equipment_records",
+            "rig_filter_lists",
+            "rig_filters",
+            "rig_versions",
+        ],
     )
     .await
 }
@@ -528,4 +536,52 @@ async fn a_filter_deleted_since_it_was_read_is_a_conflict_and_is_never_recreated
         .await
         .unwrap();
     assert_eq!(saved.filters, [new]);
+}
+
+#[tokio::test]
+async fn a_deleted_record_id_is_never_created_again() {
+    let (fx, catalog) = open().await;
+    let redcat = rig(&catalog, "RedCat").await;
+    let old_t = catalog.save_telescope(&telescope("RedCat 51", None)).await.unwrap();
+    let old_r = catalog.save_reducer(&reducer("0.8x", 0.8)).await.unwrap();
+    let old_f =
+        catalog.save_filter_record(&filter_record("Ha", &["Ha"], &[Band::Ha])).await.unwrap();
+    catalog.delete_telescope(old_t.id, old_t.revision).await.unwrap();
+    catalog.delete_reducer(old_r.id, old_r.revision).await.unwrap();
+    catalog.delete_filter_record(old_f.id, old_f.revision).await.unwrap();
+    let before = dump(&fx).await;
+
+    // A replacement under a deleted id would start at revision 1 again, where
+    // a delayed delete or edit read from the old record would reach it.
+    let t = catalog
+        .save_telescope(&Telescope { name: "Esprit 100".into(), revision: 0, ..old_t.clone() })
+        .await
+        .unwrap_err();
+    assert!(matches!(t, LibraryError::Conflict { id, current: 0, .. } if id == old_t.id), "{t}");
+    let r = catalog
+        .save_reducer(&Reducer { name: "0.7x".into(), revision: 0, ..old_r.clone() })
+        .await
+        .unwrap_err();
+    assert!(matches!(r, LibraryError::Conflict { id, current: 0, .. } if id == old_r.id), "{r}");
+    let f = catalog
+        .save_filter_record(&FilterRecord { name: "OIII".into(), revision: 0, ..old_f.clone() })
+        .await
+        .unwrap_err();
+    assert!(matches!(f, LibraryError::Conflict { id, current: 0, .. } if id == old_f.id), "{f}");
+    let listed = RigFilter { name: "OIII".into(), ..as_rig_filter(&old_f) };
+    let list =
+        catalog.save_rig_filters(redcat.id, std::slice::from_ref(&listed), 0).await.unwrap_err();
+    assert!(
+        matches!(list, LibraryError::Conflict { id, current: 0, .. } if id == old_f.id),
+        "{list}"
+    );
+    assert_eq!(dump(&fx).await, before, "a refused create writes nothing");
+
+    // The delayed delete and edit from the old lifetime find nothing to reach.
+    let replacement = catalog.save_telescope(&telescope("Esprit 100", None)).await.unwrap();
+    let delete = catalog.delete_telescope(old_t.id, 1).await.unwrap_err();
+    assert_eq!(kind(&delete), "not_found", "{delete}");
+    let edit = catalog.save_telescope(&Telescope { name: "x".into(), ..old_t }).await.unwrap_err();
+    assert_eq!(kind(&edit), "not_found", "{edit}");
+    assert_eq!(catalog.telescopes().await.unwrap(), [replacement], "the other record is unchanged");
 }

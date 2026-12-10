@@ -34,6 +34,13 @@ CREATE TABLE IF NOT EXISTS filters (
     updated_at TEXT NOT NULL
 ) STRICT;
 
+-- Ids of deleted telescope, reducer and filter records. A deleted id is never
+-- created again, so a delete or edit read before the delete can never reach
+-- a later record under the same id and revision.
+CREATE TABLE IF NOT EXISTS deleted_equipment_records (
+    id TEXT PRIMARY KEY NOT NULL
+) STRICT;
+
 -- Rig filter lists (spec 072 PLAN-EQ-FR-01). A rig is a saved `equipment`
 -- row; its list of selected filter records is replaced whole in one
 -- transaction, so a failed save leaves the previous list in effect. The list

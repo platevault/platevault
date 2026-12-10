@@ -118,6 +118,7 @@ impl Catalog {
                 if let Some(record) = records::find_filter(conn, filter.id).await? {
                     selected.push(record.as_rig_filter());
                 } else if created.contains(&filter.id) {
+                    records::refuse_deleted(conn, filter.id).await?;
                     new_records.push(index);
                     selected.push(filter.clone());
                 } else {

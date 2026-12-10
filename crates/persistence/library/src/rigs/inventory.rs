@@ -138,8 +138,14 @@ fn refuse_used(what: &str, name: &str, uses: &[String]) -> Result<()> {
     Err(LibraryError::InvalidInput(format!("{what} {name} is used by {}", uses.join(", "))))
 }
 
+/// Delete a telescope, reducer or filter record and retire its id, so no
+/// later record is created under it (`deleted_equipment_records`).
 async fn delete_row(conn: &mut SqliteConnection, sql: &'static str, id: Uuid) -> Result<()> {
     sqlx::query(sql).bind(id.to_string()).execute(&mut *conn).await?;
+    sqlx::query("INSERT OR IGNORE INTO deleted_equipment_records (id) VALUES (?1)")
+        .bind(id.to_string())
+        .execute(&mut *conn)
+        .await?;
     Ok(())
 }
 
