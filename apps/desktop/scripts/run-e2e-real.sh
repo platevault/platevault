@@ -33,7 +33,7 @@ repo_root="$(cd "$desktop_dir/../.." && pwd)"
 # local run silently exercised another worktree's build and reported errors
 # that had nothing to do with the branch under test.
 e2e_port=5173
-if (command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -q ":${e2e_port} ") ||
+if (command -v ss >/dev/null 2>&1 && grep -q ":${e2e_port} " <<<"$(ss -ltn 2>/dev/null)") ||
    (command -v lsof >/dev/null 2>&1 && lsof -iTCP:"${e2e_port}" -sTCP:LISTEN >/dev/null 2>&1); then
   holder=""
   if command -v ss >/dev/null 2>&1; then
@@ -54,10 +54,17 @@ fi
 
 # --strictPort: never silently drift to another port. Belt-and-braces with the
 # preflight above, which cannot close the race between check and bind.
-# shellcheck disable=SC2086 # E2E_PREVIEW_CMD is a word-split command (test seam)
-(cd "$desktop_dir" && exec ${E2E_PREVIEW_CMD:-pnpm exec vite preview --port "$e2e_port" --strictPort --host 127.0.0.1}) &
+# `set -m` puts the preview in its own process group, so cleanup can stop
+# pnpm and the node server it starts, not only the pnpm wrapper.
+set -m
+(cd "$desktop_dir" && exec pnpm exec vite preview --port "$e2e_port" --strictPort --host 127.0.0.1) &
 preview_pid=$!
-trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
+set +m
+# shellcheck disable=SC2329 # invoked by the EXIT trap
+cleanup() { kill -TERM -- "-$preview_pid" 2>/dev/null || kill -TERM "$preview_pid" 2>/dev/null || true; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # True when $1 is the preview child or one of its descendants (pnpm -> node).
 is_preview_pid() {
@@ -69,24 +76,29 @@ is_preview_pid() {
   return 1
 }
 
-# Ready = our child is alive AND the :5173 listener belongs to it. A foreign
-# server that won the bind race must not count as ours. Where ss cannot name
-# the listener pid, fall back to child-alive + port-listening.
+# PIDs that hold the :5173 listener, one per line. Empty when no listener is
+# visible or neither ss nor lsof can name its owner.
+listener_pids() {
+  local pids=""
+  if command -v ss >/dev/null 2>&1; then
+    pids="$(ss -ltnp 2>/dev/null | grep ":${e2e_port} " | grep -oE 'pid=[0-9]+' | cut -d= -f2 || true)"
+  fi
+  if [ -z "$pids" ] && command -v lsof >/dev/null 2>&1; then
+    pids="$(lsof -tiTCP:"${e2e_port}" -sTCP:LISTEN 2>/dev/null || true)"
+  fi
+  printf '%s\n' "$pids"
+}
+
+# Ready = our child is alive AND the :5173 listener provably belongs to it. A
+# foreign server that won the bind race must not count as ours, and neither
+# does a listener whose owner nobody can name: keep waiting until the timeout.
 preview_ready() {
   kill -0 "$preview_pid" 2>/dev/null || return 1
-  local listener=""
-  if command -v ss >/dev/null 2>&1; then
-    local line
-    line="$(ss -ltnp 2>/dev/null | grep ":${e2e_port} " || true)"
-    [ -n "$line" ] || return 1
-    listener="$(printf '%s\n' "$line" | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2 || true)"
-  elif command -v lsof >/dev/null 2>&1; then
-    listener="$(lsof -tiTCP:"${e2e_port}" -sTCP:LISTEN 2>/dev/null | head -1 || true)"
-    [ -n "$listener" ] || return 1
-  else
-    return 1
-  fi
-  [ -z "$listener" ] || is_preview_pid "$listener"
+  local pid
+  for pid in $(listener_pids); do
+    is_preview_pid "$pid" && return 0
+  done
+  return 1
 }
 
 ready=0
@@ -110,5 +122,14 @@ kill -0 "$preview_pid" 2>/dev/null || {
   echo "ERROR: vite preview died during the build; not running the suite." >&2
   exit 1
 }
+nextest_status=0
 PV_DB_URL="${PV_DB_URL:-sqlite://./e2e-test.db?mode=rwc}" \
-  cargo nextest run -p e2e_tests --profile e2e --run-ignored all --no-tests=warn
+  cargo nextest run -p e2e_tests --profile e2e --run-ignored all --no-tests=warn ||
+  nextest_status=$?
+# A suite that passed against a dead preview tested nothing real.
+kill -0 "$preview_pid" 2>/dev/null || {
+  echo "ERROR: vite preview died during the suite; its results are not trustworthy." >&2
+  [ "$nextest_status" -ne 0 ] && exit "$nextest_status"
+  exit 1
+}
+exit "$nextest_status"
