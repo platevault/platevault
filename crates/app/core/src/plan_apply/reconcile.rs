@@ -71,6 +71,9 @@ fn shape_for(action: &str) -> MutationShape {
 /// `plan_ids` is the list returned by [`super::sweep_crashed_applying_plans`].
 /// Plans paused by an earlier crash are reconciled too, so a boot whose
 /// reconciliation failed is retried on the next boot (astro-plan-2k9bh).
+/// Only plans whose CURRENT run is paused for a crash are touched, checked
+/// again in each write: a plan started or resumed after the sweep is live, and
+/// its items belong to its executor.
 /// Reconciliation is idempotent: healed items are no longer pending, and an
 /// item with no effect on disk stays pending.
 /// Returns a [`ReconcileReport`] summarising the classification.
@@ -85,7 +88,7 @@ pub async fn reconcile_crashed_plans(
     plan_ids: &[String],
 ) -> Result<ReconcileReport, persistence_core::DbError> {
     let mut ids: std::collections::BTreeSet<String> = plan_ids.iter().cloned().collect();
-    ids.extend(apply_repo::list_crash_interrupted_plans(pool).await?);
+    ids.extend(apply_repo::list_crash_paused_plans(pool).await?);
     let ids: Vec<String> = ids.into_iter().collect();
     reconcile_plans(pool, &ids).await
 }
@@ -136,36 +139,39 @@ pub(super) async fn reconcile_plans(
         match verdict {
             ReconcileVerdict::Completed => {
                 let run_id = active_run_id(pool, &item.plan_id).await;
-                apply_repo::record_reconciled_outcome(
+                // false: another recovery recorded it, or the plan resumed.
+                if apply_repo::record_reconciled_outcome(
                     pool,
                     item,
-                    "pending",
                     "succeeded",
                     &run_id,
                     None,
                     &Timestamp::now_iso(),
                     &new_id(),
                 )
-                .await?;
-                report.healed += 1;
+                .await?
+                {
+                    report.healed += 1;
+                }
             }
             ReconcileVerdict::NotStarted => {
                 report.left_for_resume += 1;
             }
             ReconcileVerdict::Ambiguous => {
                 let run_id = active_run_id(pool, &item.plan_id).await;
-                apply_repo::record_reconciled_outcome(
+                if apply_repo::record_reconciled_outcome(
                     pool,
                     item,
-                    "pending",
                     "failed",
                     &run_id,
                     Some("filesystem state ambiguous at boot; needs user resume/repair"),
                     &Timestamp::now_iso(),
                     &new_id(),
                 )
-                .await?;
-                ambiguous.insert(item.plan_id.clone());
+                .await?
+                {
+                    ambiguous.insert(item.plan_id.clone());
+                }
             }
         }
     }

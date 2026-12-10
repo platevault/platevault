@@ -296,8 +296,10 @@ pub async fn sweep_view_staleness(pool: &SqlitePool, view_id: &str) -> Result<()
     if item_updates.is_empty() && view_update.is_none() {
         return Ok(());
     }
-    views_repo::record_staleness_sweep(pool, view_id, &item_updates, view_update)
+    // false: the view changed since the read (such as a removal); skip.
+    views_repo::record_staleness_sweep(pool, view_id, &view.state, &item_updates, view_update)
         .await
+        .map(|_| ())
         .map_err(db_err)
 }
 

@@ -211,6 +211,11 @@ pub async fn mark_view_removed(pool: &SqlitePool, view_id: &str) -> DbResult<()>
 /// and, when given, the view's new `state`, in one transaction. A sweep that
 /// fails part-way records nothing (astro-plan-2k9bh).
 ///
+/// `read_view_state` is the view state the sweep read. The write happens only
+/// while the view still holds it, checked first inside the write transaction,
+/// so a view removed during the sweep stays removed and keeps its items.
+/// Returns whether the sweep was recorded.
+///
 /// # Errors
 ///
 /// Returns `persistence_core::DbError::Database` on query failure; the
@@ -218,10 +223,24 @@ pub async fn mark_view_removed(pool: &SqlitePool, view_id: &str) -> DbResult<()>
 pub async fn record_staleness_sweep(
     pool: &SqlitePool,
     view_id: &str,
+    read_view_state: &str,
     item_states: &[(&str, &str)],
     view_state: Option<&str>,
-) -> DbResult<()> {
+) -> DbResult<bool> {
     let mut tx = pool.begin().await.map_err(DbError::Database)?;
+    // A write first takes the write lock, so the check holds for the items.
+    let held = sqlx::query("UPDATE prepared_source_views SET state = ? WHERE id = ? AND state = ?")
+        .bind(view_state.unwrap_or(read_view_state))
+        .bind(view_id)
+        .bind(read_view_state)
+        .execute(&mut *tx)
+        .await
+        .map_err(DbError::Database)?
+        .rows_affected();
+    if held != 1 {
+        tx.rollback().await.map_err(DbError::Database)?;
+        return Ok(false);
+    }
     for (item_id, observed_state) in item_states {
         sqlx::query(
             "UPDATE prepared_source_view_items
@@ -234,15 +253,8 @@ pub async fn record_staleness_sweep(
         .await
         .map_err(DbError::Database)?;
     }
-    if let Some(state) = view_state {
-        sqlx::query("UPDATE prepared_source_views SET state = ? WHERE id = ?")
-            .bind(state)
-            .bind(view_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(DbError::Database)?;
-    }
-    tx.commit().await.map_err(DbError::Database)
+    tx.commit().await.map_err(DbError::Database)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -348,6 +360,71 @@ mod tests {
         let items = list_view_items(db.pool(), "view-3").await.unwrap();
         assert_eq!(items.len(), 2);
         assert!(items.iter().all(|i| i.last_observed_state == "present"));
+    }
+
+    /// astro-plan-2k9bh: a view removed between the sweep's read and its write
+    /// stays removed, and its items keep their observed state.
+    #[tokio::test]
+    async fn staleness_sweep_skips_a_view_removed_since_its_read() {
+        let db = setup_db().await;
+        sqlx::query(
+            "INSERT INTO projects (id, name, tool, lifecycle, path, created_at, updated_at)
+             VALUES ('proj-9', 'Test9', 'PixInsight', 'ready', 'projects/test9', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        insert_view(
+            db.pool(),
+            &InsertPreparedSourceView { id: "view-9", project_id: "proj-9", kind: "symlink" },
+        )
+        .await
+        .unwrap();
+        insert_view_item(
+            db.pool(),
+            &InsertPreparedSourceViewItem {
+                id: "item-9",
+                view_id: "view-9",
+                inventory_item_id: "inv-9",
+                view_relative_path: "Sources/a.fit",
+                materialization: "symlink",
+            },
+        )
+        .await
+        .unwrap();
+        let read = get_view(db.pool(), "view-9").await.unwrap().state;
+        let item_before =
+            list_view_items(db.pool(), "view-9").await.unwrap()[0].last_observed_state.clone();
+
+        mark_view_removed(db.pool(), "view-9").await.unwrap();
+        let recorded = record_staleness_sweep(
+            db.pool(),
+            "view-9",
+            &read,
+            &[("item-9", "missing")],
+            Some("missing"),
+        )
+        .await
+        .unwrap();
+
+        assert!(!recorded);
+        let row = get_view(db.pool(), "view-9").await.unwrap();
+        assert_eq!(row.state, "removed");
+        assert!(row.removed_at.is_some());
+        let item = &list_view_items(db.pool(), "view-9").await.unwrap()[0];
+        assert_eq!(item.last_observed_state, item_before);
+
+        // Unchanged view: the sweep records.
+        insert_view(
+            db.pool(),
+            &InsertPreparedSourceView { id: "view-10", project_id: "proj-9", kind: "symlink" },
+        )
+        .await
+        .unwrap();
+        assert!(record_staleness_sweep(db.pool(), "view-10", "current", &[], Some("stale"))
+            .await
+            .unwrap());
+        assert_eq!(get_view(db.pool(), "view-10").await.unwrap().state, "stale");
     }
 
     #[tokio::test]

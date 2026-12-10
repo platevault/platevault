@@ -2787,6 +2787,51 @@ async fn reconcile_crashed_plans_classifies_all_three_verdicts() {
     );
 }
 
+/// astro-plan-2k9bh: a plan started after the boot sweep is live. Boot
+/// recovery must leave its items, counters and events alone, even though its
+/// items look unreconciled (rootless items would classify as ambiguous).
+#[tokio::test]
+async fn boot_recovery_leaves_a_fresh_applying_plan_untouched() {
+    let (db, _bus) = setup().await;
+    insert_approved_plan_with_items(&db, "p-crashed", 1).await;
+    apply_repo::cas_approved_to_applying(db.pool(), "p-crashed", &new_id(), "test-token", 1, 1)
+        .await
+        .unwrap();
+    let swept = sweep_crashed_applying_plans(db.pool()).await.unwrap();
+    assert_eq!(swept, vec!["p-crashed".to_owned()]);
+
+    // Started after the sweep: applying, no crash record.
+    insert_approved_plan_with_items(&db, "p-live", 2).await;
+    apply_repo::cas_approved_to_applying(db.pool(), "p-live", &new_id(), "test-token", 2, 2)
+        .await
+        .unwrap();
+    let before = repo::get_plan(db.pool(), "p-live", false).await.unwrap();
+
+    let report = reconcile_crashed_plans(db.pool(), &swept).await.unwrap();
+    assert_eq!(report.ambiguous_plan_ids, vec!["p-crashed".to_owned()]);
+
+    let states: Vec<String> = sqlx::query_scalar(
+        "SELECT item_state FROM plan_items WHERE plan_id = 'p-live' ORDER BY item_index",
+    )
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(states, vec!["pending", "pending"], "live items are untouched");
+    let after = repo::get_plan(db.pool(), "p-live", false).await.unwrap();
+    assert_eq!(after.state, "applying");
+    assert_eq!(
+        (after.items_applied, after.items_failed, after.items_pending),
+        (before.items_applied, before.items_failed, before.items_pending),
+        "live counters are untouched"
+    );
+    let events: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM plan_apply_events WHERE plan_id = 'p-live'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(events, 0, "no event is appended for a live plan");
+}
+
 // ── G-RUNSTATE-TRUTH: a reported lifecycle state is a written one ────────────
 
 /// `pause_run`'s last argument is `items_pending`. It received the settled sum
