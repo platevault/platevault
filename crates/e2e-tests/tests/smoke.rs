@@ -202,27 +202,36 @@ fn only_a_shared_profile_failure_passes_the_control() {
 /// once, on its first attempt, as [`AppExited`] carrying the app's refusal.
 /// At the second, shared launch that is the control's typed catch; at the
 /// first launch it fails. Driven through the real session loop with the
-/// stand-in driver and app (`src/bin/e2e_launcher_standin.rs`).
+/// stand-in driver and app (`src/bin/e2e_launcher_standin.rs`), both for an
+/// app that refuses before its session opens and for one that opens a splash
+/// session, accepts the timeouts and refuses at the `main`-window wait.
 #[tokio::test]
 async fn a_refusing_app_ends_its_launch_at_once() {
     let standin = standin_path();
-    for (shared, windows) in [(false, true), (true, true), (true, false)] {
-        let started = std::time::Instant::now();
-        let launch = E2eApp::launch_through(&standin, Path::new(&standin));
-        // Far inside nextest's 300 s limit; the old loop waited 240 s per attempt.
-        let err = match tokio::time::timeout(Duration::from_secs(60), launch).await {
-            Ok(Ok(_)) => panic!("the refusing app launched"),
-            Ok(Err(err)) => err,
-            Err(_) => panic!("the launch outlived its refused app by 60 s"),
-        };
-        let exited = err.downcast_ref::<AppExited>().unwrap_or_else(|| panic!("{err:#}"));
-        assert_eq!(exited.attempt, 1, "retried on fresh ports: {err:#}");
-        assert!(format!("{err:#}").contains("0x8007139F"), "no refusal: {err:#}");
-        let caught = second_launch_failed(shared, &err, windows)
-            .downcast_ref::<SharedProfileCaught>()
-            .is_some();
-        assert_eq!(caught, shared && windows, "shared {shared}, windows {windows}: {err:#}");
-        eprintln!("refused in {:?}", started.elapsed());
+    // The stand-in's splash-first app: the same binary under the file name
+    // its driver keys on (`SPLASH` in the stand-in).
+    let dir = tempfile::tempdir().expect("temp dir");
+    let splash = dir.path().join(format!("pv-standin-splash{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(&standin, &splash).expect("copy the stand-in");
+    for app in [Path::new(&standin), splash.as_path()] {
+        for (shared, windows) in [(false, true), (true, true), (true, false)] {
+            let started = std::time::Instant::now();
+            let launch = E2eApp::launch_through(&standin, app);
+            // Far inside nextest's 300 s limit; the old loop waited 240 s per attempt.
+            let err = match tokio::time::timeout(Duration::from_secs(60), launch).await {
+                Ok(Ok(_)) => panic!("the refusing app launched: {}", app.display()),
+                Ok(Err(err)) => err,
+                Err(_) => panic!("the launch outlived its refused app by 60 s: {}", app.display()),
+            };
+            let exited = err.downcast_ref::<AppExited>().unwrap_or_else(|| panic!("{err:#}"));
+            assert_eq!(exited.attempt, 1, "retried on fresh ports: {err:#}");
+            assert!(format!("{err:#}").contains("0x8007139F"), "no refusal: {err:#}");
+            let caught = second_launch_failed(shared, &err, windows)
+                .downcast_ref::<SharedProfileCaught>()
+                .is_some();
+            assert_eq!(caught, shared && windows, "shared {shared}, windows {windows}: {err:#}");
+            eprintln!("{} refused in {:?}", app.display(), started.elapsed());
+        }
     }
 }
 

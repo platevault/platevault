@@ -392,15 +392,12 @@ impl E2eApp {
                         // The driver answers but its app is gone: the app
                         // refused to start. Waiting out the deadline or
                         // retrying on fresh ports cannot change that.
-                        if launched && launched_app_exited(driver_proc.id()) == Some(true) {
-                            // Let the drain threads take the app's last lines.
-                            tokio::time::sleep(Duration::from_millis(250)).await;
-                            break Err(AppExited {
-                                attempt,
-                                session_error: format!("{e}"),
-                                log: proc_log.dump(),
+                        if launched {
+                            if let Some(exited) =
+                                exited_app(driver_proc.id(), attempt, &e, &proc_log).await
+                            {
+                                break Err(exited);
                             }
-                            .into());
                         }
                         if Instant::now() >= deadline {
                             // Ask the CLI to kill the app it launched (any
@@ -472,9 +469,14 @@ impl E2eApp {
                 Some(Duration::from_secs(0)),
             );
             if let Err(e) = driver.update_timeouts(timeouts).await {
+                // Look before cleanup kills the app: a dead app is its refusal.
+                let exited = exited_app(driver_proc.id(), attempt, &e, &proc_log).await;
                 blocking_session_delete(proxy_port);
                 kill_driver_proc(&mut driver_proc);
-                return Err(e).context("failed to set explicit WebDriver timeouts");
+                return match exited {
+                    Some(exited) => Err(exited),
+                    None => Err(e).context("failed to set explicit WebDriver timeouts"),
+                };
             }
 
             // The plugin binds a new session to
@@ -485,9 +487,15 @@ impl E2eApp {
             // an explicit switch the session can hold the splash, whose document
             // has no `__PV_E2E__` bridge, and every journey would fail in
             // `wait_bridge_ready` with no indication why.
-            if let Err(e) = Self::switch_to_main_window(&driver, deadline).await {
+            if let Err(e) =
+                Self::switch_to_main_window(&driver, deadline, &driver_proc, attempt, &proc_log)
+                    .await
+            {
                 blocking_session_delete(proxy_port);
                 kill_driver_proc(&mut driver_proc);
+                if e.is::<AppExited>() {
+                    return Err(e);
+                }
                 return Err(e).context(proc_log.dump());
             }
 
@@ -512,16 +520,37 @@ impl E2eApp {
     /// The plugin's window handles ARE the Tauri window labels
     /// (`webview_windows().keys()`), so `main` is matched by name, not by
     /// position.
-    async fn switch_to_main_window(driver: &WebDriver, deadline: Instant) -> Result<()> {
+    ///
+    /// Each poll that does not find `main` first checks the app `driver_proc`
+    /// launched: an app that exited (one that refused after its splash
+    /// opened) ends the wait at once as [`AppExited`], before the caller's
+    /// cleanup kills anything.
+    async fn switch_to_main_window(
+        driver: &WebDriver,
+        deadline: Instant,
+        driver_proc: &std::process::Child,
+        attempt: u32,
+        proc_log: &ProcLog,
+    ) -> Result<()> {
         let deadline = deadline.max(Instant::now() + Duration::from_secs(60));
         let main = WindowHandle::from(MAIN_WINDOW_LABEL);
         loop {
-            let handles = driver.windows().await.unwrap_or_default();
+            let (handles, error) = match driver.windows().await {
+                Ok(handles) => (handles, None),
+                Err(e) => (Vec::new(), Some(e.to_string())),
+            };
             if handles.contains(&main) {
-                return driver
-                    .switch_to_window(main)
-                    .await
-                    .context("failed to switch the session to the `main` window");
+                return match driver.switch_to_window(main).await {
+                    Ok(()) => Ok(()),
+                    Err(e) => match exited_app(driver_proc.id(), attempt, &e, proc_log).await {
+                        Some(exited) => Err(exited),
+                        None => Err(e).context("failed to switch the session to the `main` window"),
+                    },
+                };
+            }
+            let seen = error.unwrap_or_else(|| format!("no `main` window; handles: {handles:?}"));
+            if let Some(exited) = exited_app(driver_proc.id(), attempt, &seen, proc_log).await {
+                return Err(exited);
             }
             if Instant::now() >= deadline {
                 return Err(anyhow!(
@@ -2176,6 +2205,24 @@ impl Drop for E2eApp {
             kill_driver_proc(&mut child);
         }
     }
+}
+
+/// [`AppExited`] when the app the driver (`driver_pid`) launched has exited,
+/// with `error` as what the driver last answered; `None` while the app runs
+/// or when the process table cannot be read. Call it before any cleanup kills
+/// the app, or the kill itself reads as an exit.
+async fn exited_app(
+    driver_pid: u32,
+    attempt: u32,
+    error: &dyn std::fmt::Display,
+    proc_log: &ProcLog,
+) -> Option<anyhow::Error> {
+    if launched_app_exited(driver_pid) != Some(true) {
+        return None;
+    }
+    // Let the drain threads take the app's last lines.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    Some(AppExited { attempt, session_error: error.to_string(), log: proc_log.dump() }.into())
 }
 
 #[cfg(test)]

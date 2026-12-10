@@ -17,6 +17,13 @@
 //! `PV_STANDIN_APP=refuse`), never reaps it, and every request is answered
 //! `session not created`, as the driver does when its app's plugin never
 //! comes up. The app prints WebView2's profile-in-use refusal and exits 1.
+//!
+//! When the application's file name contains [`SPLASH`], the app instead
+//! opens its splash first: the driver answers `/status`, creates session
+//! `splash-session` and accepts its timeouts, and on
+//! `/session/splash-session/window/handles` the app prints the same refusal
+//! and exits 1 (building `main` failed) while the driver stays up and answers
+//! that request, and every later one, with an error.
 
 use std::io::BufRead as _;
 use std::path::PathBuf;
@@ -39,8 +46,15 @@ fn profile() -> Result<PathBuf, String> {
 /// WebView2's refusal of a user-data folder already in use, as the app logs it.
 const REFUSAL: &str = "failed to create the `main` window: WebView2 error: (0x8007139F)";
 
+/// The application file-name marker that selects the splash-first refusal.
+const SPLASH: &str = "pv-standin-splash";
+
 fn main() -> Result<(), String> {
-    if std::env::var_os("PV_STANDIN_APP").is_some() {
+    if let Some(mode) = std::env::var_os("PV_STANDIN_APP") {
+        if mode == "splash" {
+            // Hold the splash until the driver closes stdin at window/handles.
+            let _ = std::io::stdin().lock().read_line(&mut String::new());
+        }
         eprintln!("{REFUSAL}");
         std::process::exit(1);
     }
@@ -80,6 +94,8 @@ fn serve_refusing_driver() -> Result<(), String> {
         .map_err(|e| format!("bind {port}: {e}"))?;
     // Held, never waited on: the real driver keeps its app's handle the same way.
     let mut apps = Vec::new();
+    // The splash app's stdin: closing it makes the app refuse and exit.
+    let mut splash_stdin = None;
     for stream in listener.incoming() {
         let mut stream = stream.map_err(|e| format!("accept: {e}"))?;
         let mut request = Vec::new();
@@ -107,26 +123,62 @@ fn serve_refusing_driver() -> Result<(), String> {
                 }
             }
         };
-        let app = application(&body);
-        if let Some(app) = app {
-            let child = std::process::Command::new(app)
-                .env("PV_STANDIN_APP", "refuse")
-                .spawn()
-                .map_err(|e| format!("spawn the app: {e}"))?;
+        let head = String::from_utf8_lossy(&request);
+        let line = head.lines().next().unwrap_or_default();
+        let (_, path) = line.split_once(' ').unwrap_or((line, ""));
+        let path = path.split(' ').next().unwrap_or_default();
+        let mut reply = (500, REFUSED_SESSION.to_owned());
+        if let Some(app) = application(&body) {
+            let splash = app.contains(SPLASH);
+            let mut command = std::process::Command::new(&app);
+            command.env("PV_STANDIN_APP", if splash { "splash" } else { "refuse" });
+            if splash {
+                command.stdin(std::process::Stdio::piped());
+            }
+            let mut child = command.spawn().map_err(|e| format!("spawn the app: {e}"))?;
+            if splash {
+                splash_stdin = child.stdin.take();
+                reply = (200, SPLASH_SESSION.to_owned());
+            } else {
+                // Answer once the app is gone, as the driver does after its plugin wait.
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
             apps.push(child);
-            // Answer once the app is gone, as the driver does after its plugin wait.
-            std::thread::sleep(std::time::Duration::from_millis(500));
+        } else if path == "/status" {
+            reply = (200, r#"{"value":{"ready":true,"message":"standin"}}"#.to_owned());
+        } else if path.ends_with("/window/handles") {
+            if splash_stdin.take().is_some() {
+                // The app is refusing; answer once it is gone.
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            reply = (
+                500,
+                format!(
+                    r#"{{"value":{{"error":"unknown error","message":"{REFUSAL}","stacktrace":""}}}}"#
+                ),
+            );
+        } else if path.starts_with("/session/splash-session") {
+            // Timeouts, and the DELETE of cleanup.
+            reply = (200, r#"{"value":null}"#.to_owned());
         }
-        let reply = r#"{"value":{"error":"session not created","message":"Plugin server not ready after timeout","stacktrace":""}}"#;
+        let (code, body) = reply;
+        let status = if code == 200 { "200 OK" } else { "500 Internal Server Error" };
         let _ = write!(
             stream,
-            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-            reply.len()
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
         );
     }
     Ok(())
 }
+
+/// The driver's answer to a session request while its app's plugin is down.
+const REFUSED_SESSION: &str = r#"{"value":{"error":"session not created","message":"Plugin server not ready after timeout","stacktrace":""}}"#;
+
+/// The driver's answer to a session request bound to the app's splash.
+const SPLASH_SESSION: &str =
+    r#"{"value":{"sessionId":"splash-session","capabilities":{"browserName":"standin"}}}"#;
 
 /// The `tauri:options.application` string in a session request, unescaped.
 /// shortcut: a string scan, not a JSON parser (the bin has no serde_json);
