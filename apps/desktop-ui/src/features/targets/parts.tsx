@@ -4,14 +4,12 @@
  * compute, and one window as the library computed it.
  */
 import type { QueryClient } from "@tanstack/react-query"
-import { Check, CircleDashed, type LucideIcon, Star, X } from "lucide-react"
+import { Star } from "lucide-react"
 import { failureOf, library, type ObservingWindow_Serialize, type PlanningUnknownReason, type Recommendation } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { Action } from "@/components/app/contracts"
 import { Notice, UnknownValue } from "@/components/app/feedback"
-import { Pill } from "@/components/app/pill"
-import type { Tone } from "@/components/app/status"
-import type { FilterGrade } from "@/components/domain/grade-badges"
+import { GradePill } from "@/components/domain/grade-badges"
 import { failureMessage } from "@/components/app/run-result"
 import { siteTimeRange } from "@/components/domain/sky-lines"
 import { formatHours } from "@/lib/format"
@@ -19,22 +17,10 @@ import type { Messages } from "@/lib/i18n"
 import { targetsWrite } from "./queries"
 import { recommendationGrade, recommendationText, unknownReasonText } from "./targets-model"
 
-// shortcut: mirrors the tones and icons GradeBadges keeps private; share them if a third caller needs them.
-const GRADE_LOOK: Record<FilterGrade, { tone: Tone; icon: LucideIcon }> = {
-  good: { tone: "success", icon: Check },
-  marginal: { tone: "warning", icon: CircleDashed },
-  poor: { tone: "danger", icon: X },
-}
-
-/** The library's recommendation as a badge beside the band badges, toned and shaped like them. */
+/** The library's recommendation as a badge beside the band badges: the same grade Pill. */
 export function RecommendationBadge({ recommendation }: { recommendation: Recommendation }) {
   const m = useMessages()
-  const look = GRADE_LOOK[recommendationGrade(recommendation)]
-  return (
-    <Pill tone={look.tone} icon={look.icon}>
-      {recommendationText(m, recommendation)}
-    </Pill>
-  )
+  return <GradePill grade={recommendationGrade(recommendation)}>{recommendationText(m, recommendation)}</GradePill>
 }
 
 /** Add to or Remove from favourites (PLAN-TGT-FR-17): every label says Favourite, never Star. */

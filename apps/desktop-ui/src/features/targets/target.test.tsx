@@ -667,6 +667,75 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
   )
 
   it(
+    "retries only the sessions that did not save: A saves, B conflicts, the retry sends B and C",
+    async () => {
+      const user = userEvent.setup()
+      let revision = 4
+      let refuseB = true
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }, { sessionId: "s-ha-3" }),
+        library_session: librarySession,
+        project_list: () => [{ ...OPEN, revision }],
+        project_preview_session_addition: (args: Record<string, unknown>) => ({ ...preview(args), projectRevision: revision }),
+        project_add_session: (args: Record<string, unknown>) => {
+          const id = (args.session as { sessionId: string }).sessionId
+          if (id === "s-ha-2" && refuseB) {
+            refuseB = false
+            return refuse("conflict", "review")
+          }
+          expect(args.expectedRevision).toBe(revision)
+          revision += 1
+          return { project: { ...OPEN, revision }, addition: {} }
+        },
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
+      await user.click(sessionBoxes(dialog)[0]!)
+      await user.click(within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 3 }) }))
+      const note = await within(dialog).findByRole("status")
+      expect(note).toHaveTextContent(m.target_sessions_partial({ added: night("2026-09-12", "Ha · 300 s"), remaining: `${night("2026-09-18", "Ha · 300 s")}, ${night("2026-09-18", "Ha · 120 s")}` }))
+      const retry = await within(dialog).findByRole("button", { name: m.verb_retry() })
+      await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(retry)
+      await waitFor(() => expect(lib.sent("project_add_session")).toHaveLength(4))
+      expect(lib.sent("project_add_session").map((c) => [(c.args.session as { sessionId: string }).sessionId, c.args.expectedRevision])).toEqual([
+        ["s-ha", 4],
+        ["s-ha-2", 5],
+        ["s-ha-2", 5],
+        ["s-ha-3", 6],
+      ])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "says Select a session, not Reading, once every pick is cleared",
+    async () => {
+      const user = userEvent.setup()
+      host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }),
+        library_session: librarySession,
+        project_list: () => [OPEN],
+        project_preview_session_addition: preview,
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(3))
+      const [all, first] = sessionBoxes(dialog)
+      await waitFor(() => expect(first).toBeChecked())
+      await user.click(first!)
+      expect(all).toHaveAttribute("aria-checked", "false")
+      const add = within(dialog).getByRole("button", { name: m.session_add_session() })
+      await waitFor(() => expect(add).toHaveAccessibleDescription(expect.stringContaining(m.target_select_session())))
+      expect(add).not.toHaveAccessibleDescription(expect.stringContaining(m.home_reading()))
+    },
+    TEST_MS,
+  )
+
+  it(
     "picks sessions from the keyboard: Space toggles Select all and each session",
     async () => {
       const user = userEvent.setup()

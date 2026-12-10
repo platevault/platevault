@@ -36,7 +36,11 @@ export const openProjects = (projects: readonly ProjectSummary[] | null | undefi
  * last one returned, and stop at the first refusal. Then, on any success or a
  * `conflict`, refresh every library read: the Target's row, Projects and the previews.
  */
-async function addAll(client: ReturnType<typeof useQueryClient>, additions: readonly ProjectAddition[]): Promise<ActionResult<ProjectAdded[]>> {
+async function addAll(
+  client: ReturnType<typeof useQueryClient>,
+  additions: readonly ProjectAddition[],
+  saved: (sessionIds: string[]) => void,
+): Promise<ActionResult<ProjectAdded[]>> {
   const done: ProjectAdded[] = []
   let revision = additions[0]?.projectRevision ?? 0
   let failed: ActionResult<ProjectAdded[]> | undefined
@@ -50,6 +54,8 @@ async function addAll(client: ReturnType<typeof useQueryClient>, additions: read
     revision = result.data.project.revision
   }
   const conflict = failed !== undefined && !failed.ok && failed.failure.source === "library" && failed.failure.error.code === "conflict"
+  // Each saved session is remembered, so a retry sends only the rest.
+  if (failed) saved(additions.slice(0, done.length).map((a) => a.session.sessionId))
   if (done.length > 0 || conflict) await client.invalidateQueries({ queryKey: ["library"] })
   return failed ?? { ok: true, data: done }
 }
@@ -68,11 +74,11 @@ export function AddToProjectDialog({
 }) {
   const m = useMessages()
   const client = useQueryClient()
-  const { values, set } = useDialogForm<{ projectId: string; sessionIds: string[] | null }>(open, () => ({ projectId: "", sessionIds: null }))
+  const { values, set } = useDialogForm<{ projectId: string; sessionIds: string[] | null; saved: string[] }>(open, () => ({ projectId: "", sessionIds: null, saved: [] }))
   const projectId = values.projectId || projects[0]?.id || ""
   const choices = useSessionChoices(m, coverage, open)
   const sessions = choices.state === "ready" ? choices.options : []
-  const offered = sessions.filter((s) => !s.disabled)
+  const offered = sessions.filter((s) => !s.disabled && !values.saved.includes(s.value))
   // Until the user picks, the first available session is picked, as the single choice was.
   const chosen = values.sessionIds ?? offered.slice(0, 1).map((s) => s.value)
   const picked = offered.filter((s) => chosen.includes(s.value))
@@ -93,9 +99,11 @@ export function AddToProjectDialog({
           ? m.target_no_sessions()
           : offered.length === 0
             ? m.target_no_available_session()
-            : previewError
-              ? readFailure(m, previewError)
-              : m.home_reading()
+            : picked.length === 0
+              ? m.target_select_session()
+              : previewError
+                ? readFailure(m, previewError)
+                : m.home_reading()
   const unavailable = !ready || !project ? { action: m.actions_blocked({ action: label }), reason, blockers: [] } : undefined
   return (
     <FormDialog
@@ -109,14 +117,16 @@ export function AddToProjectDialog({
         unavailable,
         run: async () => {
           if (!ready || !project) return
-          const result = await addAll(client, additions)
-          if (result.ok)
+          const result = await addAll(client, additions, (ids) => set({ saved: [...values.saved, ...ids] }))
+          if (result.ok) {
+            const total = values.saved.length + picked.length
             toast({
               message:
-                picked.length > 1
-                  ? m.sessions_added_to_project({ count: picked.length, project: project.name })
+                total > 1
+                  ? m.sessions_added_to_project({ count: total, project: project.name })
                   : m.session_added_to_project({ session: picked[0]?.label ?? "", project: project.name }),
             })
+          }
           return result
         },
       }}
@@ -129,6 +139,14 @@ export function AddToProjectDialog({
         selectAll={m.menu_select_all()}
         onChange={(next) => set({ sessionIds: next })}
       />
+      {values.saved.length > 0 ? (
+        <p role="status">
+          {m.target_sessions_partial({
+            added: sessions.filter((s) => values.saved.includes(s.value)).map((s) => s.label).join(", "),
+            remaining: picked.map((s) => s.label).join(", "),
+          })}
+        </p>
+      ) : null}
       {choices.state === "failed" ? <ActionError message={reason} onRetry={choices.retry} /> : null}
       {ready ? <KeyValueList items={additionItems(m, additions)} /> : null}
     </FormDialog>
