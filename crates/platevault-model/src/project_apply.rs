@@ -11,6 +11,8 @@
 //! `View (previous)/` still holds. It records the Project revision and a
 //! digest of the exact basis it showed; Apply refuses when either moved.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -280,6 +282,8 @@ pub struct ApplyPreview {
     pub changed_copies: Vec<NativePath>,
     /// What `View (previous)/` still holds, with its review.
     pub leftovers: Vec<PreviousItem>,
+    /// Each light session's dark settings key: darks match within one key.
+    pub dark_keys: BTreeMap<Uuid, String>,
     pub blockers: Vec<ApplyBlocker>,
 }
 

@@ -115,38 +115,7 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn trashed_assets(&self, query: &TrashedQuery) -> Result<Vec<TrashedAsset>> {
         let mut conn = self.reader().await?;
-        let listed: BTreeSet<Uuid> =
-            listed_sessions(&mut conn, false, None, Members::Trashed).await?.into_iter().collect();
-        let rows = sqlx::query(
-            "SELECT e.*, a.session_id FROM asset_trash_episodes e \
-             JOIN assets a ON a.id = e.asset_id \
-             WHERE e.put_back_at IS NULL AND a.availability = 'trashed' \
-             AND (?1 IS NULL OR a.session_id = ?1) ORDER BY e.trashed_at DESC, e.id DESC",
-        )
-        .bind(query.session_id.map(|id| id.to_string()))
-        .fetch_all(&mut *conn)
-        .await?;
-        let limit = if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) };
-        let mut page = Vec::new();
-        let mut skipped = 0_u32;
-        for row in &rows {
-            let session_id: Option<String> = row.try_get("session_id")?;
-            let session_id = session_id.as_deref().map(parse_uuid).transpose()?;
-            if !session_id.is_some_and(|id| listed.contains(&id)) {
-                continue;
-            }
-            if skipped < query.offset {
-                skipped += 1;
-                continue;
-            }
-            let episode = episode_from_row(row)?;
-            let asset = load_asset(&mut conn, episode.asset_id).await?;
-            page.push(TrashedAsset { asset, session_id, episode });
-            if page.len() >= usize::try_from(limit).unwrap_or(usize::MAX) {
-                break;
-            }
-        }
-        Ok(page)
+        read_trashed(&mut conn, query, || async {}).await
     }
 
     /// Every trash episode of one asset, oldest first, closed ones included.
@@ -155,14 +124,67 @@ impl Catalog {
     /// `NotFound` for an unknown asset.
     pub async fn trash_episodes(&self, asset_id: Uuid) -> Result<Vec<TrashEpisode>> {
         let mut conn = self.reader().await?;
-        load_asset(&mut conn, asset_id).await?;
+        // One snapshot, so the asset check and the episodes agree.
+        let mut snapshot = conn.begin().await?;
+        load_asset(&mut snapshot, asset_id).await?;
         let rows =
             sqlx::query("SELECT * FROM asset_trash_episodes WHERE asset_id = ?1 ORDER BY id")
                 .bind(asset_id.to_string())
-                .fetch_all(&mut *conn)
+                .fetch_all(&mut *snapshot)
                 .await?;
+        snapshot.rollback().await?;
         rows.iter().map(episode_from_row).collect()
     }
+}
+
+// One page of Trashed frames in one read transaction, so a rescan that closes an
+// episode (and returns the asset) between the episode rows and the asset reads
+// cannot pair an open episode with an Available asset. `between` runs after the
+// episode rows are read; production passes a no-op.
+async fn read_trashed<F, Fut>(
+    conn: &mut SqliteConnection,
+    query: &TrashedQuery,
+    between: F,
+) -> Result<Vec<TrashedAsset>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut snapshot = conn.begin().await?;
+    let listed: BTreeSet<Uuid> =
+        listed_sessions(&mut snapshot, false, None, Members::Trashed).await?.into_iter().collect();
+    let rows = sqlx::query(
+        "SELECT e.*, a.session_id FROM asset_trash_episodes e \
+         JOIN assets a ON a.id = e.asset_id \
+         WHERE e.put_back_at IS NULL AND a.availability = 'trashed' \
+         AND (?1 IS NULL OR a.session_id = ?1) ORDER BY e.trashed_at DESC, e.id DESC",
+    )
+    .bind(query.session_id.map(|id| id.to_string()))
+    .fetch_all(&mut *snapshot)
+    .await?;
+    between().await;
+    let limit = if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) };
+    let mut page = Vec::new();
+    let mut skipped = 0_u32;
+    for row in &rows {
+        let session_id: Option<String> = row.try_get("session_id")?;
+        let session_id = session_id.as_deref().map(parse_uuid).transpose()?;
+        if !session_id.is_some_and(|id| listed.contains(&id)) {
+            continue;
+        }
+        if skipped < query.offset {
+            skipped += 1;
+            continue;
+        }
+        let episode = episode_from_row(row)?;
+        let asset = load_asset(&mut snapshot, episode.asset_id).await?;
+        page.push(TrashedAsset { asset, session_id, episode });
+        if page.len() >= usize::try_from(limit).unwrap_or(usize::MAX) {
+            break;
+        }
+    }
+    snapshot.rollback().await?;
+    Ok(page)
 }
 
 /// The asset's open episode: it is in the OS Trash as far as the catalog knows.
@@ -288,4 +310,58 @@ fn refused(asset: &Asset, reason: &str) -> LibraryError {
 
 fn valid_sha256(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use platevault_model::Availability;
+
+    use super::{read_trashed, TrashedFrame, TrashedQuery};
+    use crate::Catalog;
+
+    use crate::test_support::{self as support, scan, sha_of, Fixture};
+
+    /// A rescan that puts the frame back between the episode rows and the asset
+    /// read must not pair the open episode with an Available asset.
+    #[tokio::test]
+    async fn trashed_page_reads_one_snapshot_across_a_concurrent_put_back() {
+        let fx = Fixture::new();
+        let names = ["Ha_001.fits", "Ha_002.fits"];
+        for name in names {
+            fx.write(name, format!("frame {name}").as_bytes());
+        }
+        let catalog = Catalog::open(&fx.db).await.unwrap();
+        let location = catalog.register_location(&fx.registration()).await.unwrap();
+        scan(&catalog, &fx, &location, &names).await;
+        let assets = catalog.location_assets(location.id).await.unwrap();
+        let frame = support::by_name(&assets, "Ha_002.fits").clone();
+        let bin = fx.temp.path().join("Trash");
+        std::fs::create_dir_all(&bin).unwrap();
+        let sha256 = sha_of(&fx.root.join("Ha_002.fits"));
+        std::fs::rename(fx.root.join("Ha_002.fits"), bin.join("Ha_002.fits")).unwrap();
+        catalog
+            .record_trashed(uuid::Uuid::new_v4(), &[TrashedFrame { asset_id: frame.id, sha256 }])
+            .await
+            .unwrap();
+        scan(&catalog, &fx, &location, &["Ha_001.fits"]).await;
+
+        let mut conn = catalog.reader().await.unwrap();
+        let page = read_trashed(&mut conn, &TrashedQuery::default(), || async {
+            std::fs::rename(bin.join("Ha_002.fits"), fx.root.join("Ha_002.fits")).unwrap();
+            scan(&catalog, &fx, &location, &names).await;
+        })
+        .await
+        .unwrap();
+        assert_eq!(page.len(), 1, "{page:?}");
+        assert!(page[0].episode.put_back_at.is_none());
+        assert_eq!(page[0].asset.availability, Availability::Trashed, "{:?}", page[0]);
+        drop(conn);
+        assert_eq!(
+            catalog.asset(frame.id).await.unwrap().availability,
+            Availability::Available,
+            "the put back did commit"
+        );
+        catalog.close().await.unwrap();
+    }
 }

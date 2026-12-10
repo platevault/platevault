@@ -123,6 +123,11 @@ impl Settings {
     }
 }
 
+/// Each lit session's dark settings key, the one the layout groups darks by.
+pub fn dark_keys(metadata: &BTreeMap<Uuid, CaptureMetadata>) -> BTreeMap<Uuid, String> {
+    metadata.iter().map(|(id, meta)| (*id, Settings::of(Some(meta)).dark_key())).collect()
+}
+
 fn filter_raw(meta: &CaptureMetadata) -> Option<&str> {
     meta.filter.as_deref().map(str::trim).filter(|filter| !filter.is_empty())
 }

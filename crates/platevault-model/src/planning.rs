@@ -1015,6 +1015,62 @@ pub struct CalendarExportReview {
     pub suggested_file_name: String,
 }
 
+/// The Planned view's export request (PLAN-FR-04): every Planned Target's
+/// windows at one site over one night range, under explicit criteria.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PlanCalendarQuery {
+    pub site_id: Uuid,
+    #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
+    #[serde(with = "iso_date")]
+    pub first_night: Date,
+    pub nights: u32,
+    pub criteria: PlanCriteria,
+    /// As [`WindowQuery::moon_curves`].
+    #[serde(default)]
+    pub moon_curves: Option<crate::RigSelection>,
+}
+
+impl PlanCalendarQuery {
+    /// One Planned Target's window request.
+    #[must_use]
+    pub fn for_target(&self, target_id: Uuid) -> WindowQuery {
+        WindowQuery {
+            target_id,
+            site_id: self.site_id,
+            first_night: self.first_night,
+            nights: self.nights,
+            criteria: self.criteria,
+            moon_curves: self.moon_curves,
+        }
+    }
+}
+
+/// A Planned Target by id and designation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PlannedTarget {
+    pub target_id: Uuid,
+    pub designation: String,
+}
+
+/// A read-only review of the Planned view's export (PLAN-FR-04): one snapshot
+/// per Planned Target with a window, all at one site and night range, written
+/// as one `.ics`. Export repeats the request with its digest.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PlanCalendarReview {
+    /// Every Planned Target, with a window in these nights or not, in id order.
+    pub planned: Vec<PlannedTarget>,
+    /// One per Planned Target with a window; each snapshot's windows in time order.
+    pub snapshots: Vec<CalendarSnapshot>,
+    pub snapshot_digest: String,
+    pub suggested_file_name: String,
+}
+
 /// The synced calendar file an export wrote.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

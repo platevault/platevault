@@ -137,7 +137,7 @@ The user sets how imported files are named, which goals a new Project starts wit
 
 ### S14 — Make `Backup archive` the Default {#S14}
 
-- **Do:** Click **Make default** on `Backup archive`. Then open `IC 1396 Ha`'s Wrap up and read the Archive step's destination.
+- **Do:** Click **Make default** on `Backup archive`. Then open Archive from `IC 1396 Ha`'s Wrap up ▾ and read its destination.
 - **Expect:** The "Default" pill moves to `Backup archive`; `Archive` and `Cold-1 archive` now offer Make default. Activity records `Default archive: Backup archive`. In `IC 1396 Ha`'s Wrap up, the destination still reads `Cold-1 archive`, and the destination picker marks `Backup archive` as the Default.
 - **Expect (negative):** `IC 1396 Ha`'s chosen destination does not change. Nothing is archived or moved; the Archive step stays unapproved.
 - **Trace:** P-ARC1 · settings.ts setDefaultArchiveLocation · projects.ts setProjectArchiveLocation · J34

@@ -1,14 +1,14 @@
 /**
  * S3 Project (`/projects/$projectId`; 065 PRJ-FR-07): one page per tab,
- * Sessions · Calibrate · View · Output · Wrap up. Every tab shares the
+ * Sessions · Calibrate · View · Output. Every tab shares the
  * header: the path, the lifecycle badge, Apply… as the one primary while the
- * Project is open, and the Project ▾ menu (Edit…, Duplicate…). A Closing,
+ * Project is open, Wrap up ▾ (`wrap-up.tsx`) and the Project ▾ menu (Edit…, Duplicate…). A Closing,
  * Closed or Archived Project is locked for good (PRJ-FR-32): Edit… stays in
  * the menu, unavailable with "Project closed · Duplicate ▸", the notice slot
  * names when it closed, and Duplicate… continues it on the current pins.
  *
- * Search keys: `?stage=` picks the tab (Sessions by default); Wrap up takes
- * `&step=`; `?apply=open` opens the Apply sheet on the View tab;
+ * Search keys: `?stage=` picks the tab (Sessions by default); the old
+ * `?stage=wrap-up` redirects to the Project page; `?apply=open` opens the Apply sheet on the View tab;
  * `?duplicate=open` opens Duplicate… once and leaves the URL;
  * `?issues=with-issues` (the status-bar counters' link) opens the Project,
  * whose own issues are in the Project ▾ menu with Dismiss and Restore.
@@ -42,9 +42,9 @@ import { PlanningLead } from "./planning-box"
 import { closedSnapshotQuery, inputsQuery, isLocked, type ProjectHeader, useProjectHeader, useProjectRecord } from "./queries"
 import { SessionsTab } from "./sessions-tab"
 import { ViewTab } from "./view-tab"
-import { WrapUpPage } from "./wrap-up"
+import { useWrapUp, type WrapUpChrome } from "./wrap-up"
 
-export const PROJECT_TABS = ["sessions", "calibrate", "view", "output", "wrap-up"] as const
+export const PROJECT_TABS = ["sessions", "calibrate", "view", "output"] as const
 export type ProjectTabId = (typeof PROJECT_TABS)[number]
 
 type Search = Record<string, string | undefined>
@@ -59,6 +59,8 @@ export interface ProjectChrome {
   status: ReactNode
   actions: Action[]
   menu: ObjectMenu
+  /** Wrap up ▾ while the Project is open. */
+  menus: ObjectMenu[]
   notice: PageNotice | null
   views: PageViews
 }
@@ -97,7 +99,8 @@ function ProjectView({ header, search, developerMode }: { header: ProjectHeader;
   const [editing, setEditing] = useState(false)
   const [duplicating, setDuplicating] = useState(false)
   const tabChosen = useRef(false)
-  const chrome = useProjectChrome(header, tab, {
+  const wrapUp = useWrapUp(header)
+  const chrome = useProjectChrome(header, tab, wrapUp, {
     edit: () => setEditing(true),
     duplicate: () => setDuplicating(true),
     tabChosen: () => {
@@ -118,11 +121,18 @@ function ProjectView({ header, search, developerMode }: { header: ProjectHeader;
     setDuplicating(true)
     void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: withoutKey(search, "duplicate"), replace: true })
   }, [duplicateLinked, header.id, navigate, search])
+  // The Wrap up stage is gone (D-W174): an old link lands on the Project page.
+  const wrapUpLinked = search.stage === "wrap-up"
+  useEffect(() => {
+    if (!wrapUpLinked) return
+    void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: {}, replace: true })
+  }, [wrapUpLinked, header.id, navigate])
 
   const props: ProjectTabProps = { header, chrome, search, developerMode }
   return (
     <>
       <TabBody tab={tab} {...props} />
+      {wrapUp.dialogs}
       <ProjectDetailsDialog header={header} open={editing} onOpenChange={setEditing} />
       <DuplicateProjectDialog header={header} open={duplicating} onOpenChange={setDuplicating} />
     </>
@@ -137,8 +147,6 @@ function TabBody({ tab, ...props }: ProjectTabProps & { tab: ProjectTabId }) {
       return <ViewTab {...props} />
     case "output":
       return <OutputTab {...props} />
-    case "wrap-up":
-      return <WrapUpPage {...props} />
     case "sessions":
       return <SessionsTab {...props} />
   }
@@ -155,7 +163,7 @@ function selectedTab(label: string): HTMLElement | null {
   return list?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ?? null
 }
 
-function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, dialogs: { edit: () => void; duplicate: () => void; tabChosen: () => void }): ProjectChrome {
+function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, wrapUp: WrapUpChrome, dialogs: { edit: () => void; duplicate: () => void; tabChosen: () => void }): ProjectChrome {
   const m = useMessages()
   const navigate = useNavigate()
   const record = useProjectRecord(header.id)
@@ -203,12 +211,12 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, dialogs: { e
     { id: "calibrate", label: m.project_tab_calibrate() },
     { id: "view", label: m.project_tab_view(), count: inputs.data && inputs.data.pending.length > 0 ? inputs.data.pending.length : undefined },
     { id: "output", label: m.project_tab_output() },
-    { id: "wrap-up", label: m.wrapup_action() },
   ]
   return {
     path: [{ label: m.nav_projects(), link: { to: "/projects" } }],
     status: <StatusBadge kind="project" value={header.lifecycle} />,
     actions: locked ? [] : [planner, apply],
+    menus: wrapUp.menu ? [wrapUp.menu] : [],
     menu: {
       label: m.project_noun(),
       items: withIssueItems(m, [edit, ...(record.state === "failed" ? [{ id: "retry-record", label: m.verb_retry(), run: async () => void (await record.retry()) }] : []), duplicate], issues.of(header.id), issues.callbacks),
@@ -224,7 +232,12 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, dialogs: { e
       label: m.project_views(),
       value: tab,
       items: tabs,
-      lead: <PlanningLead header={header} />,
+      lead: (
+        <>
+          {wrapUp.lead}
+          <PlanningLead header={header} />
+        </>
+      ),
       onChange: (id) => {
         dialogs.tabChosen()
         void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: id === "sessions" ? {} : { stage: id } })

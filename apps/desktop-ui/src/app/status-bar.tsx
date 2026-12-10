@@ -148,6 +148,7 @@ export function useStatusRefresh(): void {
   const client = useQueryClient()
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryIssues"), settled)
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListLocations"), settled)
+  useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryLocationFootprints"), settled)
   // A scan that starts or settles changes the list; progress within a listed scan does not.
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListOperations"), (event) => settled(event) || !listedRunning(client, event.operationId))
 }

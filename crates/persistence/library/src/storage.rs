@@ -52,7 +52,7 @@ impl Catalog {
     /// `NotFound` for an unknown operation.
     pub async fn storage_operation(&self, id: Uuid) -> Result<StorageOperation> {
         let mut conn = self.reader().await?;
-        load_operation(&mut conn, id).await
+        load_operation_snapshot(&mut conn, id).await
     }
 
     /// Every operation not yet settled, oldest first: reviewed work not started
@@ -62,16 +62,7 @@ impl Catalog {
     /// `PersistenceFailure` when the journal cannot be read.
     pub async fn unsettled_storage_operations(&self) -> Result<Vec<StorageOperation>> {
         let mut conn = self.reader().await?;
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM storage_operations WHERE state <> 'settled' ORDER BY created_at, id",
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut operations = Vec::with_capacity(ids.len());
-        for id in ids {
-            operations.push(load_operation(&mut conn, parse_uuid(&id)?).await?);
-        }
-        Ok(operations)
+        read_unsettled(&mut conn, || async {}).await
     }
 
     /// Mark a reviewed operation running; a running one is returned unchanged.
@@ -364,7 +355,72 @@ async fn set_operation_state(
     Ok(())
 }
 
-async fn load_operation(conn: &mut SqliteConnection, id: Uuid) -> Result<StorageOperation> {
+// Every unsettled operation, ids and items read in one read transaction, so a
+// commit between the reads cannot mix operations. `between` runs after each
+// ids are read; production passes a no-op.
+pub async fn read_unsettled<F, Fut>(
+    conn: &mut SqliteConnection,
+    between: F,
+) -> Result<Vec<StorageOperation>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM storage_operations WHERE state <> 'settled' ORDER BY created_at, id",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    between().await;
+    let mut operations = Vec::with_capacity(ids.len());
+    for id in ids {
+        operations.push(load_operation(&mut tx, parse_uuid(&id)?).await?);
+    }
+    tx.commit().await?;
+    Ok(operations)
+}
+
+// One operation read in its own read transaction, so a commit between its row
+// and its items cannot pair them. Callers already inside a transaction use
+// `load_operation`, which reads on that transaction's snapshot.
+async fn load_operation_snapshot(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+) -> Result<StorageOperation> {
+    load_operation_with(conn, id, || async {}).await
+}
+
+// `between` runs after the operation row is read; production passes a no-op.
+async fn load_operation_with<F, Fut>(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    between: F,
+) -> Result<StorageOperation>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let operation = read_operation_rows(&mut tx, id, between).await?;
+    tx.commit().await?;
+    Ok(operation)
+}
+
+// Reads on the caller's transaction.
+pub async fn load_operation(conn: &mut SqliteConnection, id: Uuid) -> Result<StorageOperation> {
+    read_operation_rows(conn, id, || async {}).await
+}
+
+async fn read_operation_rows<F, Fut>(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    between: F,
+) -> Result<StorageOperation>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let row = sqlx::query(
         "SELECT kind, state, revision, created_at, updated_at FROM storage_operations \
          WHERE id = ?1",
@@ -373,6 +429,7 @@ async fn load_operation(conn: &mut SqliteConnection, id: Uuid) -> Result<Storage
     .fetch_optional(&mut *conn)
     .await?
     .ok_or_else(|| LibraryError::NotFound(format!("storage operation {id}")))?;
+    between().await;
     let rows = sqlx::query(
         "SELECT seq, path, root, identity, sha256, relied_on, destination, written, phase, \
          outcome, reason, revision, updated_at FROM storage_items WHERE op_id = ?1 ORDER BY seq",
@@ -477,4 +534,117 @@ pub async fn advance_item(
     .execute(&mut *conn)
     .await?;
     load_item(conn, id, seq).await
+}
+
+#[cfg(test)]
+mod tests {
+    use platevault_model::{
+        EntryEvidence, EntryKind, FileIdentity, ItemChange, ItemPhase, NativePath,
+        ObservationFingerprint, PathSensitivity, StorageItemDraft, StorageOperation,
+        StorageOperationKind, TransferDestination, VolumeIdentity, WrittenCopy,
+    };
+
+    use super::*;
+    use crate::storage_overview::read_archive_transfers;
+
+    // A reviewed Copy-less Trash operation whose single item a second connection
+    // then advances; the snapshot readers must keep showing it as Pending.
+    async fn running_operation(catalog: &Catalog, dir: &std::path::Path) -> StorageOperation {
+        let path = dir.join("a.fits");
+        std::fs::write(&path, b"frame").unwrap();
+        let draft = StorageItemDraft {
+            source: EntryEvidence {
+                path: NativePath::from_path(&path),
+                root: None,
+                kind: EntryKind::File,
+                fingerprint: ObservationFingerprint {
+                    identity: FileIdentity { volume: volume(), file_id: Some("1".into()) },
+                    size_bytes: 5,
+                    modified_ns: 1,
+                    content_sha256: None,
+                },
+                sha256: Some("0".repeat(64)),
+            },
+            relied_on: Vec::new(),
+            destination: Some(TransferDestination {
+                root: NativePath::from_path(dir),
+                relative: NativePath::from_path(std::path::Path::new("out/a.fits")),
+            }),
+        };
+        let recorded =
+            catalog.record_storage_operation(StorageOperationKind::Copy, &[draft]).await.unwrap();
+        catalog.start_storage_operation(recorded.id).await.unwrap()
+    }
+
+    fn volume() -> VolumeIdentity {
+        VolumeIdentity {
+            filesystem: "apfs".into(),
+            stable_id: Some("test-volume".into()),
+            file_ids_stable: true,
+            case: PathSensitivity::Sensitive,
+            normalization: PathSensitivity::Sensitive,
+        }
+    }
+
+    async fn advance(catalog: &Catalog, id: Uuid) {
+        let change = ItemChange {
+            phase: ItemPhase::Writing,
+            outcome: None,
+            reason: None,
+            written: Some(WrittenCopy {
+                partial: NativePath::from_path(std::path::Path::new("out/.pv-partial")),
+                identity: FileIdentity { volume: volume(), file_id: Some("2".into()) },
+            }),
+        };
+        catalog.advance_storage_item(id, 0, 1, &change).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn operation_reads_row_and_items_from_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let op = running_operation(&catalog, dir.path()).await;
+        let mut conn = catalog.reader().await.unwrap();
+        let read =
+            load_operation_with(&mut conn, op.id, || async { advance(&catalog, op.id).await })
+                .await
+                .unwrap();
+        assert_eq!(read.items[0].phase, ItemPhase::Pending, "{read:?}");
+        drop(conn);
+        assert_eq!(
+            catalog.storage_operation(op.id).await.unwrap().items[0].phase,
+            ItemPhase::Writing
+        );
+        catalog.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unsettled_operations_read_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let op = running_operation(&catalog, dir.path()).await;
+        let mut conn = catalog.reader().await.unwrap();
+        let read =
+            read_unsettled(&mut conn, || async { advance(&catalog, op.id).await }).await.unwrap();
+        drop(conn);
+        // The advance commits after the ids are read; the snapshot still shows Pending.
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].items[0].phase, ItemPhase::Pending, "{read:?}");
+        catalog.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn archive_transfers_read_rows_and_operations_from_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let op = running_operation(&catalog, dir.path()).await;
+        let mut conn = catalog.reader().await.unwrap();
+        let read = read_archive_transfers(&mut conn, || async { advance(&catalog, op.id).await })
+            .await
+            .unwrap();
+        drop(conn);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].operation.items[0].phase, ItemPhase::Pending, "{read:?}");
+        catalog.close().await.unwrap();
+    }
 }

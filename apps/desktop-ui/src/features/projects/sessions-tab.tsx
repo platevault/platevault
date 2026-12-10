@@ -54,24 +54,28 @@ function useRigNames(rigIds: readonly string[]): (rigId: string) => string {
 export function SessionsTab({ header, chrome }: ProjectTabProps) {
   const m = useMessages()
   const inputs = useQuery(inputsQuery(header.id))
+  let fallback: DetailSection | null = null
   if (inputs.error) {
     const failure = failureOf(inputs.error)
-    return <DetailPage {...chrome} title={header.name} sections={[{ id: "sessions-error", title: m.project_tab_sessions(), content: <ActionError message={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void inputs.refetch()} /> }]} />
-  }
-  if (!inputs.data) return <DetailPage {...chrome} title={header.name} sections={[{ id: "sessions-loading", title: m.project_tab_sessions(), content: <TableSkeleton rows={4} columns={4} label={m.common_loading()} /> }]} />
-  return <SessionsBody header={header} chrome={chrome} inputs={inputs.data} />
+    fallback = { id: "sessions-error", title: m.project_tab_sessions(), content: <ActionError message={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void inputs.refetch()} /> }
+  } else if (!inputs.data) fallback = { id: "sessions-loading", title: m.project_tab_sessions(), content: <TableSkeleton rows={4} columns={4} label={m.common_loading()} /> }
+  // One body in every state, so the header (and a menu open in it) stays mounted while the inputs load.
+  return <SessionsBody header={header} chrome={chrome} inputs={fallback ? undefined : inputs.data} fallback={fallback} />
 }
 
-function SessionsBody({ header, chrome, inputs }: { header: ProjectHeader; chrome: ProjectTabProps["chrome"]; inputs: ProjectInputs_Serialize }) {
+function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHeader; chrome: ProjectTabProps["chrome"]; inputs: ProjectInputs_Serialize | undefined; fallback: DetailSection | null }) {
   const m = useMessages()
-  const desired = inputs.desired
-  const locked = isLocked(desired.lifecycle)
+  const desired = inputs?.desired
+  const locked = desired ? isLocked(desired.lifecycle) : false
   const record = useProjectRecord(header.id)
   const progress = useQuery(progressQuery(header.id))
-  const rigName = useRigNames([...(record.state === "ready" ? record.project.rigIds : []), ...desired.groups.map((g) => g.rigId), ...inputs.suggestions.map((s) => s.rigId)])
-  const sessions = useSessionSummaries([...desired.sessions.map((s) => s.sessionId), ...inputs.suggestions.map((s) => s.sessionId)])
+  const groups = desired?.groups ?? []
+  const members = desired?.sessions ?? []
+  const suggestions = inputs?.suggestions ?? []
+  const rigName = useRigNames([...(record.state === "ready" ? record.project.rigIds : []), ...groups.map((g) => g.rigId), ...suggestions.map((s) => s.rigId)])
+  const sessions = useSessionSummaries([...members.map((s) => s.sessionId), ...suggestions.map((s) => s.sessionId)])
   const sessionName = (id: string) => labelOf(m, sessions, id)
-  const groupName = (id: string) => desired.groups.find((g) => g.id === id)?.name ?? m.project_group_missing()
+  const groupName = (id: string) => groups.find((g) => g.id === id)?.name ?? m.project_group_missing()
   const subjectName = (subjectId: string): string => {
     if (record.state === "ready") {
       const subject = record.project.subjects.find((s) => s.id === subjectId)
@@ -81,10 +85,10 @@ function SessionsBody({ header, chrome, inputs }: { header: ProjectHeader; chrom
     return header.subjects.length === 1 ? header.subjects[0]! : m.project_unknown_subject()
   }
   const [dialog, setDialog] = useState<Dialog | null>(null)
-  const writes = useWrites(header.id, desired.revision)
-  const details = useQueries({ queries: desired.sessions.map((s) => libraryQuery("librarySession", s.sessionId)) })
+  const writes = useWrites(header.id, desired?.revision ?? 0)
+  const details = useQueries({ queries: members.map((s) => libraryQuery("librarySession", s.sessionId)) })
   const liveBySession = new Map<string, (capture: ProjectCapture_Serialize) => LiveQuality>()
-  desired.sessions.forEach((s, i) => {
+  members.forEach((s, i) => {
     const detail = details[i]?.data?.detail
     if (!detail) return
     const live = new Set(detail.assets.filter((a) => a.availability !== "trashed" && a.availability !== "retired").map((a) => a.id))
@@ -95,6 +99,14 @@ function SessionsBody({ header, chrome, inputs }: { header: ProjectHeader; chrom
     })
   })
   const liveQuality: SectionContext["liveQuality"] = (sessionId) => liveBySession.get(sessionId)
+  if (fallback || !inputs || !desired) {
+    return (
+      <>
+        <DetailPage {...chrome} title={header.name} sections={fallback ? [fallback] : []} />
+        {null}
+      </>
+    )
+  }
   const ctx: SectionContext = { m, header, desired, locked, record, rigName, sessionName, groupName, writes, open: setDialog, liveQuality }
 
   const sections: DetailSection[] = [

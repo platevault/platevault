@@ -840,3 +840,68 @@ async fn count_root_dependents_counts_plan_items() {
     assert_eq!(counts.plan_items, 1);
     assert_eq!(counts.total(), 1);
 }
+
+/// `roots.list` reads through `read_roots_snapshot`. A rescan, a disable and a
+/// new root committed after the sources read must not reach the scan times or
+/// the flags: each root keeps the scan time and flag of the moment it was read.
+#[tokio::test]
+async fn read_roots_snapshot_keeps_scan_time_and_flag_of_one_moment() {
+    use persistence_inbox::repositories::inbox::{upsert_inbox_source_group, UpsertSourceGroup};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Database::connect(&crate::sqlite_file_url(&dir.path().join("roots.db")))
+        .await
+        .expect("connect");
+    db.migrate().await.expect("migrations");
+    let pool = db.pool().clone();
+    let req = |path: &str| RegisterSourceRequest {
+        kind: SourceKind::LightFrames,
+        path: path.to_owned(),
+        kind_subtype: None,
+        scan_depth: ScanDepth::Recursive,
+        organization_state: OrganizationState::Organized,
+    };
+    let scan = |pool: SqlitePool, root_id: String, group_id: &'static str| async move {
+        upsert_inbox_source_group(
+            &pool,
+            &UpsertSourceGroup {
+                id: group_id,
+                root_id: &root_id,
+                relative_path: group_id,
+                content_signature: None,
+                format: Some("fits"),
+                lane: Some("move"),
+                file_count: 1,
+            },
+        )
+        .await
+        .expect("scan");
+    };
+    let a = register_source(&pool, &req("/astro/a")).await.unwrap().source_id;
+    scan(pool.clone(), a.clone(), "first").await;
+    let first_scan = read_roots_snapshot(&pool).await.unwrap().last_scanned[&a].clone();
+
+    let snap = roots_snapshot::read_roots_snapshot_with(&pool, |step| {
+        let (pool, a) = (pool.clone(), a.clone());
+        async move {
+            if step == roots_snapshot::RootsRead::Sources {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                scan(pool.clone(), a.clone(), "second").await;
+                set_source_active(&pool, &a, false).await.unwrap();
+                register_source(&pool, &req("/astro/b")).await.unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    let ids: Vec<&str> = snap.sources.iter().map(|s| s.source_id.as_str()).collect();
+    assert_eq!(ids, [a.as_str()]);
+    assert_eq!(snap.last_scanned.get(&a), Some(&first_scan), "scan time of the sources read");
+    assert_eq!(snap.active_flags.len(), 1, "no flag for a root the list does not show");
+    assert_eq!(snap.active_flags.get(&a), Some(&true), "flag of the sources read");
+
+    let now = read_roots_snapshot(&pool).await.unwrap();
+    assert_ne!(now.last_scanned[&a], first_scan, "the rescan committed");
+    assert_eq!(now.active_flags.get(&a), Some(&false), "the disable committed");
+}

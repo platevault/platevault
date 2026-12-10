@@ -625,6 +625,50 @@ pub async fn library_list_operations(
     library.catalog().list_operations(location_id, offset, limit).await.map_err(fail(location_id))
 }
 
+/// One location's catalogued frames: how many and the bytes they take.
+#[derive(Clone, Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LocationFootprint {
+    pub location_id: Uuid,
+    pub frame_count: u64,
+    pub footprint_bytes: u64,
+}
+
+/// Every registered location's frame count and footprint: its live frames not
+/// recorded Missing and the bytes they take (LIB-FR-21).
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be read.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_location_footprints(
+    library: State<'_, Arc<Library>>,
+) -> Reply<Vec<LocationFootprint>> {
+    let footprints = library.catalog().location_footprints().await.map_err(fail(None))?;
+    Ok(footprints
+        .into_iter()
+        .map(|f| LocationFootprint {
+            location_id: f.location_id,
+            frame_count: f.frame_count,
+            footprint_bytes: f.footprint_bytes,
+        })
+        .collect())
+}
+
+/// The folders of one location no finished scan has read since they failed,
+/// newest failure first, the root left out (LIB-FR-06).
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be read.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_unread_scopes(
+    library: State<'_, Arc<Library>>,
+    location_id: Uuid,
+) -> Reply<Vec<NativePath>> {
+    library.catalog().unread_scopes(location_id).await.map_err(fail(Some(location_id)))
+}
+
 /// Durable Activity in one common status vocabulary, newest first: scans, measurement
 /// runs, Imports, transfers, refusals and failed saves, read in one snapshot. A
 /// location filter lists that location's scans only.
