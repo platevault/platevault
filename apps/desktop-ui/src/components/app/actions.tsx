@@ -348,7 +348,7 @@ function ActionTrigger({ action: declared, size = "sm", iconOnly = false, runner
   const behaviour = {
     // Focusable while unavailable, so its blockers preview can be reached (P7).
     disabled: unavailable !== undefined,
-    focusableWhenDisabled: true,
+    focusableWhenDisabled: !unavailable?.native,
     "aria-busy": busy || undefined,
     "data-action": action.id,
     onClick: (event: MouseEvent<HTMLButtonElement>) => runner.run(action, event.currentTarget),

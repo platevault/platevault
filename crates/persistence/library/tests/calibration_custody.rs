@@ -279,6 +279,7 @@ async fn references_name_adopted_masters_with_their_revisions() {
         name: format!("flat master {DESTINATION}"),
         revision: master.revision,
         asset_ids: vec![asset_id],
+        entries: Vec::new(),
     };
     assert_eq!(
         catalog.calibration_references(&BTreeSet::from([source.id])).await.unwrap(),
@@ -352,6 +353,7 @@ async fn references_name_sessions_whose_pins_bind_the_files() {
         name: format!("flat master {DESTINATION}"),
         revision: master.revision,
         asset_ids: vec![destination.id],
+        entries: Vec::new(),
     };
     assert_eq!(
         catalog.calibration_references(&asked).await.unwrap(),
@@ -373,6 +375,7 @@ async fn references_name_sessions_whose_pins_bind_the_files() {
         name: format!("dark, flat pinned on session {light}"),
         revision: generation,
         asset_ids: held.into_iter().collect(),
+        entries: Vec::new(),
     };
     assert_eq!(
         catalog.calibration_references(&asked).await.unwrap(),
@@ -384,6 +387,7 @@ async fn references_name_sessions_whose_pins_bind_the_files() {
         [AssetReference {
             name: format!("dark pinned on session {light}"),
             asset_ids: vec![darks[1]],
+            entries: Vec::new(),
             ..pins.clone()
         }],
         "only the asked files count"

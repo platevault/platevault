@@ -1745,6 +1745,8 @@ pub enum ReferenceKind {
     /// An adopted master's provenance record, or a session's calibration pins
     /// (CAL).
     Calibration,
+    /// A Project's installed View, whose entries place library copies (VSEL).
+    View,
 }
 
 /// One record of another feature naming the library assets it holds. The
@@ -1761,6 +1763,20 @@ pub struct AssetReference {
     pub revision: Revision,
     /// The referenced assets among those asked about.
     pub asset_ids: Vec<Uuid>,
+    /// A View's entries placing those assets, one per entry, by the entry's
+    /// own path relative to `View/`; empty for every other kind.
+    #[serde(default)]
+    pub entries: Vec<ReferenceEntry>,
+}
+
+/// One View entry placing a library copy: the copy and the entry's path
+/// relative to the Project's `View/` folder.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ReferenceEntry {
+    pub asset_id: Uuid,
+    pub path: NativePath,
 }
 
 /// A recorded copy of a location under a Retire location review.
@@ -1811,9 +1827,10 @@ pub enum RetireBlock {
 }
 
 /// Durable review of Retire location (LIB-FR-15): the location, its root and
-/// availability, and every asset, session, View, Project and Result referencing
-/// its copies. Calibration pins add a blocker before confirmation, which
-/// rechecks them. Retiring deletes, moves or modifies no file.
+/// availability, and every asset, session, Project and View referencing its
+/// copies, and the adopted masters made from them. Calibration pins add a
+/// blocker before confirmation, which rechecks them. Retiring deletes, moves or
+/// modifies no file.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]

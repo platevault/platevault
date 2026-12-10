@@ -2153,6 +2153,8 @@
   "location_retire_copy": "{path} · {projects}",
   "location_retire_view_entries": "Entradas da Visualização",
   "location_retire_view_entries_unchecked": "Não verificado. Esta revisão ainda não lista entradas da Visualização.",
+  "location_retire_view_entries_none": "Nenhuma",
+  "location_retire_view_entry": "{path} · Visualização de {project}",
   "location_retire_pinned": [
     {
       "declarations": [
@@ -2706,13 +2708,9 @@
   "setup_language_title": "Escolha seu idioma",
   "setup_welcome_title": "Boas-vindas ao PlateVault",
   "setup_set_up_locations": "Configurar locais",
-  "setup_later": "Configurar depois",
-  "setup_set_up_later": "Configurar mais tarde",
   "setup_required": "Obrigatório",
   "setup_add_another": "Adicionar outro local",
   "setup_captures_needed": "Adicione uma pasta de light frames",
-  "setup_deferred": "Não definido · depois",
-  "setup_continue_reason_captures": "Adicione um local de capturas para iniciar a varredura. Capturas é a única função obrigatória.",
   "setup_footer_running": "Varrendo",
   "setup_footer_interrupted": "Interrompida",
   "setup_footer_canceled": "Cancelada",
@@ -6275,6 +6273,8 @@
   "project_view_location_fixed": "Definido pelo primeiro Aplicar",
   "project_view_mode": "Modo de entrada",
   "project_view_no_application": "Não escolhido",
+  "project_view_application_loading": "Carregando o aplicativo",
+  "project_view_application_unavailable": "Aplicativo indisponível",
   "project_view_not_built": "Nenhuma View ainda",
   "project_view_settings": "Configurações da View",
   "wrapup_archive_moves": "Movimentos do arquivamento",
@@ -7479,6 +7479,18 @@
   "view_evidence_input": "Evidência de entrada",
   "view_evidence_layout": "Evidência de layout",
   "view_evidence_configuration": "Evidência de configuração",
+  "view_evidence_covers": "Cobre",
+  "view_evidence_status": "Estado",
+  "view_evidence_source": "Origem",
+  "view_evidence_verified": "Verificado",
+  "view_evidence_no_proof": "Nenhuma prova registrada",
+  "view_layout_note_of": "Layout no {name}",
+  "view_layout_note_provisional": "Provisório",
+  "view_layout_note_siril": "Processing/Siril/<set>/ contém lights/, flats/, darks/ e biases/ como links simbólicos para View/, um conjunto por grupo e filtro. Quando um grupo e filtro abrangem noites com flats separados, cada noite tem seu próprio conjunto, unido com o Sirilic.",
+  "view_layout_note_siril_unsupported": "Não suportado: só Cópias. Os conjuntos do Siril são links simbólicos nos dois modos, então um local sem links simbólicos não pode aplicar.",
+  "view_layout_note_wbpp": "Adicione View/ ao WBPP. Palavras-chave: NIGHT só no Pre, GROUP ou PANEL no Pre e no Post. Referência de registro: auto por GROUP. Pasta de saída: Processing/WBPP/.",
+  "view_layout_note_seti": "Carregue de View/, com uma tag de sessão por noite tirada dos nomes dos arquivos. Pasta de empilhamento: Processing/SASpro/.",
+  "view_layout_note_generic": "Sem layout de ferramenta. O aplicativo recebe View/ como está.",
   "view_input_writes": "Escrita nas entradas",
   "view_open_entries_changed_unnamed": "Algumas entradas da View diferem do seu registro do Aplicar: aplique de novo",
   "view_open_not_located": "{name} não foi localizado: localize-o em Configurações › Aplicativos",
@@ -8255,6 +8267,21 @@
   "newproject_subjects_hint": "Pesquise seus Alvos, os catálogos ou online",
   "output_name_preview": "Output/{name}",
   "project_leave_out_frames": "Deixar quadros de fora",
+  "project_unusable_excluded": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} Inutilizável excluído",
+        "countPlural=*": "{count} Inutilizáveis excluídos"
+      }
+    }
+  ],
   "project_use_unusable": "Usar quadros Inutilizáveis",
   "view_open_unavailable": "O PlateVault ainda não abre a View em um aplicativo",
   "wrapup_closing_state": "Encerrando: o arquivamento termina ou é retomado na próxima abertura do PlateVault",
@@ -8429,5 +8456,72 @@
         "count=*, countPlural=*": "{n} projetos"
       }
     }
-  ]
+  ],
+  "wrapup_cleanup_col_references": "Outros Projetos",
+  "wrapup_cleanup_col_original": "Original mantido",
+  "wrapup_cleanup_used_by": [
+    {
+      "declarations": [
+        "input count",
+        "input names",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Usado por {count} outro Projeto: {names}",
+        "countPlural=*": "Usado por {count} outros Projetos: {names}"
+      }
+    }
+  ],
+  "wrapup_cleanup_no_references": "Nenhum",
+  "wrapup_cleanup_original_missing": "Nenhum original mantido registrado",
+  "wrapup_cleanup_original_placed_from": "Colocado a partir deste original; não corresponde mais a ele",
+  "wrapup_cleanup_sha256": "SHA-256 {digest}",
+  "wrapup_cleanup_row_label": "{path}, {detail}",
+  "wrapup_cleanup_referenced_notice": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} item é usado por outro Projeto, por isso não está marcado.",
+        "countPlural=*": "{count} itens são usados por outros Projetos, por isso não estão marcados."
+      }
+    }
+  ],
+  "review_stars_overlay": "Estrelas",
+  "review_announce_stars_on": "Sobreposição de estrelas ativada",
+  "review_announce_stars_off": "Sobreposição de estrelas desativada",
+  "review_stars_loading": "Carregando estrelas",
+  "review_stars_none": "Nenhuma estrela detectada",
+  "review_stars_pick": "Escolha uma estrela na imagem ou percorra-as com Estrela anterior e Próxima estrela.",
+  "review_star_previous": "Estrela anterior",
+  "review_star_next": "Próxima estrela",
+  "review_star_position": "Estrela {index} de {total}",
+  "frame_star_state": "Estado",
+  "frame_star_not_fitted": "Sem ajuste",
+  "frame_psf_elliptical_gaussian": "Gaussiana elíptica",
+  "frame_fwhm_major": "FWHM, eixo maior",
+  "frame_fwhm_minor": "FWHM, eixo menor",
+  "frame_flux": "Fluxo",
+  "frame_local_background": "Fundo local",
+  "frame_star_no_fit_reason": "Sem ajuste porque",
+  "frame_star_reason_saturated": "O núcleo está saturado",
+  "frame_star_reason_too_many_masked_samples": "Amostras mascaradas demais",
+  "frame_star_reason_no_convergence": "O ajuste não convergiu",
+  "frame_star_reason_sigma_out_of_range": "A largura está fora do intervalo",
+  "frame_star_reason_center_moved": "O centro se moveu durante o ajuste",
+  "frame_star_reason_near_edge": "Perto demais da borda",
+  "frame_star_warnings": "Avisos",
+  "frame_star_warning_saturated": "Saturada",
+  "frame_star_warning_masked_samples_excluded": "Amostras mascaradas excluídas",
+  "frame_star_warning_blended": "Mesclada com uma vizinha",
+  "frame_star_warning_saturation_unknown": "Nível de saturação desconhecido",
+  "frame_cutouts": "Recortes"
 }

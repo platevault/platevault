@@ -37,6 +37,11 @@ const context = {
   fillRect() {},
   fillText() {},
   measureText: () => ({ width: 0 }),
+  beginPath() {},
+  moveTo() {},
+  arc() {},
+  stroke() {},
+  setLineDash() {},
 }
 
 HTMLCanvasElement.prototype.getContext = function getContext() {

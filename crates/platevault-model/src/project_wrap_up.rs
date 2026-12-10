@@ -76,6 +76,39 @@ pub enum CleanUpEntryKind {
     Leftover { reason: PreviousItemReason },
 }
 
+/// Another open Project that still references an entry's original: it
+/// holds the original's session, or its View places the same original
+/// (STO-FR-02).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct CleanUpReference {
+    pub project_id: Uuid,
+    pub name: String,
+}
+
+/// The original the catalogue retains for an entry, the one Clean up
+/// re-verifies before it moves a copy (STO-FR-02/04). Read from the record,
+/// never hashed or guessed at review time.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "evidence", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum RetainedOriginal {
+    /// The original on record: its registered root, its full path (at that
+    /// root, ready to show as is), and the size and SHA-256 Apply placed the
+    /// entry from.
+    OnRecord { root: NativePath, path: NativePath, size_bytes: u64, sha256: String },
+    /// A leftover in `View (previous)/` that an earlier Apply placed from
+    /// this original, with the size and SHA-256 recorded then. The leftover
+    /// no longer verifies against it (it changed, or its original couldn't
+    /// be checked), so this records where it came from, never that it still
+    /// matches.
+    PlacedFrom { root: NativePath, path: NativePath, size_bytes: u64, sha256: String },
+    /// No original is on record for this entry, so nothing proves one is
+    /// retained.
+    Missing,
+}
+
 /// One Clean up row (STO-FR-01/02).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,7 +119,11 @@ pub struct CleanUpEntry {
     pub kind: CleanUpEntryKind,
     /// A link's size is never a promised reclaim.
     pub size_bytes: u64,
-    /// Copies are ticked; Symlinks and leftovers are not.
+    /// Other open Projects that reference the entry's original, by name.
+    pub other_projects: Vec<CleanUpReference>,
+    pub retained_original: RetainedOriginal,
+    /// Copies are ticked, unless another Project references them; Symlinks
+    /// and leftovers are not.
     pub preselected: bool,
 }
 

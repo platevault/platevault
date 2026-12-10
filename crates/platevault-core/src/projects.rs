@@ -478,6 +478,22 @@ impl AssetReferences for ProjectReferences {
     }
 }
 
+/// Installed Views (spec 066) as a reference source for Retire location
+/// review: a View's entries place the library copies the Project holds.
+pub(crate) struct ViewReferences {
+    pub(crate) catalog: Arc<Catalog>,
+}
+
+impl AssetReferences for ViewReferences {
+    fn kind(&self) -> ReferenceKind {
+        ReferenceKind::View
+    }
+
+    fn references_to<'a>(&'a self, assets: &'a BTreeSet<Uuid>) -> ReferencesFuture<'a> {
+        Box::pin(self.catalog.view_references(assets))
+    }
+}
+
 /// Adopted masters (spec 068) as a reference source for Retire location review:
 /// an adopted master holds the library copies it was generated from.
 pub(crate) struct CalibrationReferences {

@@ -14,13 +14,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use platevault_model::{
     builtin_goal_templates, counts_as_confirmed, validate_goals, validate_project_name,
     validate_rigs, validate_subjects, ApplicableQuality, Asset, AssetReference, Availability,
-    CaptureInclusion, CaptureMetadata, DuplicateRequest, ExclusionBasis, GoalIdentity, GoalInput,
-    GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput, InclusionBasis,
+    CaptureInclusion, CaptureMetadata, DuplicateRequest, EntrySource, ExclusionBasis, GoalIdentity,
+    GoalInput, GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput, InclusionBasis,
     LibraryError, MeasurementMethod, MeasurementOutcome, MeasurementRecord, MetricId, MetricState,
     MetricValue, Microseconds, Project, ProjectCandidate, ProjectDesired, ProjectGoal,
     ProjectInput, ProjectQuery, ProjectSubject, ProjectSuggestion, ProjectSummary,
-    ProjectViewSettings, QualityCriterion, RecordValidity, ReferenceKind, Revision, SubjectInput,
-    Units,
+    ProjectViewSettings, QualityCriterion, RecordValidity, ReferenceEntry, ReferenceKind, Revision,
+    SubjectInput, Units,
 };
 
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -305,11 +305,120 @@ impl Catalog {
                         name: row.try_get("name")?,
                         revision: revision(row.try_get("revision")?)?,
                         asset_ids: vec![asset],
+                        entries: Vec::new(),
                     },
                 );
             }
         }
         Ok(references.into_values().collect())
+    }
+
+    /// The Projects whose installed View has an entry placing any of `assets`,
+    /// each naming the asked assets those entries place and every such entry
+    /// by its own path, at the View's generation. A View being built or kept
+    /// as previous is not the Project's View yet or any longer; a Project that
+    /// never applied one has no View and names nothing.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read, or when a View
+    /// placing one of `assets` is damaged: an entry with no View header, or an
+    /// installed entry that does not decode or disagrees with its index. The
+    /// failure names the Project whose View it is.
+    pub async fn view_references(&self, assets: &BTreeSet<Uuid>) -> Result<Vec<AssetReference>> {
+        if assets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = json_ids(assets)?;
+        let mut conn = self.reader().await?;
+        // Entries whose View header is gone: never read as "no View".
+        let orphan: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT e.project_id, p.name FROM view_manifest_entries e \
+             LEFT JOIN view_manifests m ON m.project_id = e.project_id AND m.generation = e.generation \
+             LEFT JOIN projects p ON p.id = e.project_id \
+             WHERE m.project_id IS NULL AND e.asset_id IN (SELECT value FROM json_each(?1)) LIMIT 1",
+        )
+        .bind(&ids)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some((project, name)) = orphan {
+            return Err(LibraryError::PersistenceFailure(format!(
+                "the View of {} is unreadable: its entries have no View record",
+                name.unwrap_or(project)
+            )));
+        }
+        // Every installed entry is read, not only those the index says place
+        // a retiring asset: a damaged index must not hide an entry whose own
+        // stored source is in the location.
+        let rows = sqlx::query(
+            "SELECT p.id AS project_id, p.name, m.generation, e.seq, e.asset_id, e.master_id \
+             FROM view_manifest_entries e JOIN view_manifests m \
+             ON m.project_id = e.project_id AND m.generation = e.generation \
+             JOIN projects p ON p.id = e.project_id WHERE m.state = 'installed' \
+             ORDER BY p.id, e.seq",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        let views = indexed_views(&rows)?;
+        // Each View's entries are read through the manifest reader, so an entry
+        // that does not decode fails the review instead of passing as read.
+        let mut references = Vec::new();
+        for (id, (name, generation, mut placed)) in views {
+            let damaged = |detail: String| {
+                LibraryError::PersistenceFailure(format!(
+                    "the View of {name} is unreadable: {detail}"
+                ))
+            };
+            let manifest = super::project_view::read_manifest(&mut conn, id, generation)
+                .await
+                .map_err(|error| damaged(error.to_string()))?;
+            let mut reference = AssetReference {
+                kind: ReferenceKind::View,
+                id,
+                name: name.clone(),
+                revision: generation,
+                asset_ids: Vec::new(),
+                entries: Vec::new(),
+            };
+            for entry in &manifest.entries {
+                let (indexed, indexed_master) = placed.remove(&entry.seq).unwrap_or_default();
+                let source = match entry.source {
+                    EntrySource::Light { asset_id, .. }
+                    | EntrySource::CalibrationFrame { asset_id, .. } => Some(asset_id),
+                    EntrySource::Master { .. } => None,
+                };
+                let source_master = match entry.source {
+                    EntrySource::Master { master_id, .. } => Some(master_id),
+                    _ => None,
+                };
+                if source_master != indexed_master {
+                    return Err(damaged(format!("entry {} disagrees with its index", entry.seq)));
+                }
+                let names = |asset: Option<Uuid>| asset.is_some_and(|a| assets.contains(&a));
+                if !names(source) && !names(indexed) {
+                    continue;
+                }
+                if source != indexed {
+                    return Err(damaged(format!("entry {} disagrees with its index", entry.seq)));
+                }
+                let asset = source.unwrap_or_default();
+                if !reference.asset_ids.contains(&asset) {
+                    reference.asset_ids.push(asset);
+                }
+                reference
+                    .entries
+                    .push(ReferenceEntry { asset_id: asset, path: entry.path.clone() });
+            }
+            if let Some((seq, _)) =
+                placed.iter().find(|(_, (asset, _))| asset.is_some_and(|a| assets.contains(&a)))
+            {
+                return Err(damaged(format!("entry {seq} is missing")));
+            }
+            if !reference.entries.is_empty() {
+                reference.asset_ids.sort_unstable();
+                references.push(reference);
+            }
+        }
+        Ok(references)
     }
 
     /// The built-in templates in display order, then the user templates by name.
@@ -1481,6 +1590,38 @@ async fn copy_view_settings(
     .execute(&mut *conn)
     .await?;
     Ok(())
+}
+
+/// An installed View's entry index: `seq` to (asset id, master id).
+type EntryIndex = HashMap<u32, (Option<Uuid>, Option<Uuid>)>;
+/// A Project's name, installed generation and entry index.
+type IndexedView = (String, Revision, EntryIndex);
+
+fn optional_uuid(row: &sqlx::sqlite::SqliteRow, column: &str) -> Result<Option<Uuid>> {
+    row.try_get::<Option<String>, _>(column)?.map(|text| parse_uuid(&text)).transpose()
+}
+
+/// The installed Views' entry indexes by Project.
+fn indexed_views(rows: &[SqliteRow]) -> Result<BTreeMap<Uuid, IndexedView>> {
+    let mut views: BTreeMap<Uuid, IndexedView> = BTreeMap::new();
+    for row in rows {
+        let id = parse_uuid(&row.try_get::<String, _>("project_id")?)?;
+        // A Master row is indexed by its master id and has no asset id.
+        let asset = optional_uuid(row, "asset_id")?;
+        let master = optional_uuid(row, "master_id")?;
+        let seq = u32::try_from(row.try_get::<i64, _>("seq")?)
+            .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
+        let (_, _, placed) = match views.entry(id) {
+            std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+            std::collections::btree_map::Entry::Vacant(slot) => slot.insert((
+                row.try_get("name")?,
+                revision(row.try_get("generation")?)?,
+                HashMap::new(),
+            )),
+        };
+        placed.insert(seq, (asset, master));
+    }
+    Ok(views)
 }
 
 #[cfg(test)]

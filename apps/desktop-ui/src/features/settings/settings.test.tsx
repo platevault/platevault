@@ -1201,23 +1201,24 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       serve(catalog({ criteria: { criteria: CRITERIA, revision: 2 } }))
       renderAt("/setup")
       const proceed = await screen.findByRole("button", { name: m.setup_start_scan() })
-      expect(proceed).toHaveAttribute("aria-disabled", "true")
+      expect(proceed).toBeDisabled()
       cleanup()
       serve(catalog({ locations: [location("loc-1", "Lights", "captures")], criteria: { criteria: CRITERIA, revision: 2 } }))
       renderAt("/setup")
       await screen.findByRole("rowheader", { name: "Lights" })
-      await waitFor(() => expect(screen.getByRole("button", { name: m.setup_start_scan() })).not.toHaveAttribute("aria-disabled", "true"))
+      await waitFor(() => expect(screen.getByRole("button", { name: m.setup_start_scan() })).not.toBeDisabled())
     },
     TEST_MS,
   )
 
   it(
-    "names Captures as the only required role while Start scan is unavailable (J19 S1)",
+    "keeps Start scan disabled with a short hover note while no Captures location exists (J19 S1)",
     async () => {
       serve()
       renderAt("/setup")
-      await screen.findByRole("button", { name: m.setup_start_scan() })
-      expect((await screen.findAllByText(m.setup_continue_reason_captures())).length).toBeGreaterThan(0)
+      const start = await screen.findByRole("button", { name: m.setup_start_scan() })
+      expect(start).toBeDisabled()
+      expect(start).toHaveAccessibleDescription(expect.stringContaining(m.setup_captures_needed()))
     },
     TEST_MS,
   )
@@ -1227,7 +1228,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
     async () => {
       serve(catalog({ setup: "not_started", locations: [location("loc-1", "Lights", "captures")] }))
       const { user } = renderAt("/setup")
-      expect(await screen.findByRole("button", { name: m.setup_set_up_later() })).toBeInTheDocument()
+      expect(await screen.findByRole("button", { name: m.setup_start_scan() })).toBeInTheDocument()
       expect(screen.queryByRole("navigation")).toBeNull()
       expect(document.querySelector("[data-step-strip]")).toBeNull()
       for (const gone of ["What PlateVault does", "What it never does", "O que o PlateVault faz", "O que ele nunca faz", m.locale_machine_generated()]) {
@@ -1443,7 +1444,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       expect(await within(dialog).findByText("/Volumes/Astro/Lights")).toBeInTheDocument()
       await user.click(within(dialog).getByRole("button", { name: m.storage_add_location() }))
       await waitFor(() => expect(host.sent("library_register_location")).toEqual([{ path: nativePath("/Volumes/Astro/Lights"), displayName: "Lights", role: "captures" }]))
-      await waitFor(() => expect(screen.getByRole("button", { name: m.setup_start_scan() })).not.toHaveAttribute("aria-disabled", "true"))
+      await waitFor(() => expect(screen.getByRole("button", { name: m.setup_start_scan() })).not.toBeDisabled())
     },
     TEST_MS,
   )
@@ -1494,7 +1495,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const host = serve(catalog({ setup: "not_started", locations: [location("loc-1", "Lights", "captures"), location("loc-2", "Darks", "calibration")] }))
       const { user, history } = renderAt("/setup")
       const start = await screen.findByRole("button", { name: m.setup_start_scan() })
-      expect(start).toHaveAttribute("aria-disabled", "true")
+      expect(start).toBeDisabled()
       const criteria = (await screen.findByRole("heading", { level: 2, name: m.setup_scan_title() })).closest("section") as HTMLElement
       const altitude = within(criteria).getByLabelText(label(m.criteria_min_altitude(), m.criteria_unit_degrees()))
       expect(altitude).toHaveValue(null)
@@ -1503,7 +1504,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       await choose(user, criteria, m.criteria_darkness(), m.criteria_darkness_astronomical())
       await choose(user, criteria, m.criteria_moon(), m.criteria_moon_below_horizon())
       await user.type(within(criteria).getByLabelText(label(m.criteria_min_duration(), m.criteria_unit_minutes())), "60")
-      await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled", "true"))
+      await waitFor(() => expect(start).not.toBeDisabled())
       await user.click(start)
 
       await waitFor(() => expect(host.sent("library_start_scan")).toEqual([{ locationId: "loc-1" }, { locationId: "loc-2" }]))
@@ -1523,35 +1524,40 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       renderAt("/setup")
       const start = await screen.findByRole("button", { name: m.setup_start_scan() })
       await screen.findByRole("rowheader", { name: "Darks" })
-      expect(start).toHaveAttribute("aria-disabled", "true")
+      expect(start).toBeDisabled()
+    },
+    TEST_MS,
+  )
+
+  /** A library whose setup is done but for the exit: a Captures location, scanned, and stored criteria, so Open library shows. */
+  const finishable = (setup: "not_started" | "finished" = "not_started") =>
+    catalog({ setup, locations: [location("loc-1", "Lights", "captures")], scans: [scan("scan-0", "loc-1")], criteria: { criteria: CRITERIA, revision: 2 } })
+
+  it(
+    "offers no Set up later exit and no explanation of the Captures rule (owner ruling 2026-12-10)",
+    async () => {
+      serve(catalog({ setup: "not_started" }))
+      renderAt("/setup")
+      const start = await screen.findByRole("button", { name: m.setup_start_scan() })
+      expect(start).toBeDisabled()
+      expect(start).toHaveAccessibleDescription(new RegExp(m.setup_captures_needed()))
+      for (const gone of ["Set up later", "Configurar mais tarde", "Add a capture location to start the scan", "Adicione um local de capturas para iniciar a varredura", "only required role", "única função obrigatória"]) {
+        expect(screen.queryByRole("button", { name: new RegExp(gone, "i") })).toBeNull()
+        expect(screen.queryByText(gone, { exact: false })).toBeNull()
+      }
     },
     TEST_MS,
   )
 
   it(
-    "leaves the criteria unset when the user picks Set up later after a scan, so setup is deferred, not finished (LIB-FR-31)",
+    "records Open library as finished and opens the walk on the first exit from setup",
     async () => {
-      const host = serve(catalog({ setup: "not_started", locations: [location("loc-1", "Lights", "captures")], scans: [scan("scan-0", "loc-1")] }))
+      const host = serve(finishable())
       const { user, history } = renderAt("/setup")
-      await user.click(await screen.findByRole("button", { name: m.setup_set_up_later() }))
+      await user.click(await screen.findByRole("button", { name: m.setup_open_library() }))
       await waitFor(() => expect(history.location.pathname).toBe("/"))
-      expect(host.sent("planning_save_home_criteria")).toEqual([])
-      expect(host.state.criteria.criteria).toBeNull()
-      expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
-      expect(host.state.setup).toBe("deferred")
-    },
-    TEST_MS,
-  )
-
-  it(
-    "records Set up later as deferred and opens the walk on the first exit from setup",
-    async () => {
-      const host = serve(catalog({ setup: "not_started" }))
-      const { user, history } = renderAt("/setup")
-      await user.click(await screen.findByRole("button", { name: m.setup_set_up_later() }))
-      await waitFor(() => expect(history.location.pathname).toBe("/"))
-      expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
-      expect(host.state.setup).toBe("deferred")
+      expect(host.sent("library_leave_setup")).toEqual([{ exit: "finish" }])
+      expect(host.state.setup).toBe("finished")
       expect(walkIsOpen()).toBe(true)
     },
     TEST_MS,
@@ -1560,11 +1566,11 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   it(
     "opens no walk when a library that already left setup leaves it again",
     async () => {
-      const host = serve(catalog({ setup: "finished" }))
+      const host = serve(finishable("finished"))
       const { user, history } = renderAt("/setup")
-      await user.click(await screen.findByRole("button", { name: m.setup_set_up_later() }))
+      await user.click(await screen.findByRole("button", { name: m.setup_open_library() }))
       await waitFor(() => expect(history.location.pathname).toBe("/"))
-      expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
+      expect(host.sent("library_leave_setup")).toEqual([{ exit: "finish" }])
       expect(host.state.setup).toBe("finished")
       expect(walkIsOpen()).toBe(false)
     },
@@ -1574,14 +1580,14 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   it(
     "opens no walk when another window left setup after this one read it, trusting the write over the read",
     async () => {
-      const host = serve(catalog({ setup: "not_started" }))
+      const host = serve(finishable())
       const { user, history } = renderAt("/setup")
       // Every read says not_started; another window leaves first, so this write is not the first exit.
       host.exitElsewhere()
-      await user.click(await screen.findByRole("button", { name: m.setup_set_up_later() }))
+      await user.click(await screen.findByRole("button", { name: m.setup_open_library() }))
       await waitFor(() => expect(history.location.pathname).toBe("/"))
-      expect(host.sent("library_leave_setup")).toEqual([{ exit: "defer" }])
-      expect(host.state.setup).toBe("deferred")
+      expect(host.sent("library_leave_setup")).toEqual([{ exit: "finish" }])
+      expect(host.state.setup).toBe("finished")
       expect(walkIsOpen()).toBe(false)
     },
     TEST_MS,
@@ -1590,10 +1596,10 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   it(
     "keeps the user in setup when the library refuses to record the exit",
     async () => {
-      const host = serve(catalog({ setup: "not_started" }))
+      const host = serve(finishable())
       host.fail("library_leave_setup", "persistence_failure")
       const { user, history } = renderAt("/setup")
-      await user.click(await screen.findByRole("button", { name: m.setup_set_up_later() }))
+      await user.click(await screen.findByRole("button", { name: m.setup_open_library() }))
       await waitFor(() => expect(host.sent("library_leave_setup")).toHaveLength(1))
       expect(history.location.pathname).toBe("/setup")
       expect(host.state.setup).toBe("not_started")

@@ -34,7 +34,7 @@ export interface Action {
   kind?: ActionKind
   run: () => RunOutcome
   /** Unavailable now: the trigger stays focusable but disabled and previews its blockers (BlockersPreview); with `columns`, as a table. */
-  unavailable?: { action: string; reason: string; blockers: Blocker[]; columns?: BlockerColumns }
+  unavailable?: { action: string; reason: string; blockers: Blocker[]; columns?: BlockerColumns; /** Disable natively, out of the tab order; the hover note stays on the wrapper. */ native?: true }
   /** Opens a ConfirmDialog before `run`. */
   confirm?: ConfirmSpec
   shortcut?: string

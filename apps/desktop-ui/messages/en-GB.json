@@ -2007,6 +2007,8 @@
   "location_retire_copy": "{path} · {projects}",
   "location_retire_view_entries": "View entries",
   "location_retire_view_entries_unchecked": "Not checked. This review doesn't list View entries yet.",
+  "location_retire_view_entries_none": "None",
+  "location_retire_view_entry": "{path} · View of {project}",
   "location_retire_pinned": [
     {
       "declarations": [
@@ -2524,13 +2526,9 @@
   "setup_language_title": "Choose your language",
   "setup_welcome_title": "Welcome to PlateVault",
   "setup_set_up_locations": "Configure locations",
-  "setup_later": "Configure later",
-  "setup_set_up_later": "Set up later",
   "setup_required": "Required",
   "setup_add_another": "Add another location",
   "setup_captures_needed": "Add a light-frame folder",
-  "setup_deferred": "Not set · later",
-  "setup_continue_reason_captures": "Add a capture location to start the scan. Captures is the only required role.",
   "setup_footer_running": "Scanning",
   "setup_footer_interrupted": "Interrupted",
   "setup_footer_canceled": "Cancelled",
@@ -5859,6 +5857,8 @@
   "project_view_location_fixed": "Fixed by the first Apply",
   "project_view_mode": "Input mode",
   "project_view_no_application": "Not chosen",
+  "project_view_application_loading": "Loading the application",
+  "project_view_application_unavailable": "Application unavailable",
   "project_view_not_built": "No View yet",
   "project_view_settings": "View settings",
   "wrapup_archive_moves": "Archive moves",
@@ -6981,6 +6981,18 @@
   "view_evidence_input": "Input evidence",
   "view_evidence_layout": "Layout evidence",
   "view_evidence_configuration": "Configuration evidence",
+  "view_evidence_covers": "Covers",
+  "view_evidence_status": "Status",
+  "view_evidence_source": "Source",
+  "view_evidence_verified": "Verified",
+  "view_evidence_no_proof": "No proof recorded",
+  "view_layout_note_of": "Layout in {name}",
+  "view_layout_note_provisional": "Provisional",
+  "view_layout_note_siril": "Processing/Siril/<set>/ holds lights/, flats/, darks/ and biases/ as symlinks into View/, one set per group and filter. When a group and filter span nights with separate flats, each night gets its own set, merged with Sirilic.",
+  "view_layout_note_siril_unsupported": "Not supported: Copies alone. Siril's sets are symlinks in either mode, so a location that can't hold symlinks can't apply.",
+  "view_layout_note_wbpp": "Add View/ to WBPP. Keywords: NIGHT for Pre only, GROUP or PANEL for Pre and Post. Registration reference: auto by GROUP. Output directory: Processing/WBPP/.",
+  "view_layout_note_seti": "Load from View/, with a session tag per night taken from file names. Stacking folder: Processing/SASpro/.",
+  "view_layout_note_generic": "No tool layout. The application gets View/ as it is.",
   "view_input_writes": "Input writes",
   "view_open_entries_changed_unnamed": "Some View entries differ from their Apply snapshot: apply again",
   "view_open_not_located": "{name} isn't located: locate it in Settings › Applications",
@@ -7715,6 +7727,7 @@
   "newproject_subjects_hint": "Search your Targets, the catalogues or online",
   "output_name_preview": "Output/{name}",
   "project_leave_out_frames": "Leave out frames",
+  "project_unusable_excluded": "{count} Unusable excluded",
   "project_use_unusable": "Use Unusable frames",
   "view_open_unavailable": "PlateVault can't open the View in an application yet",
   "wrapup_closing_state": "Closing: the archive finishes, or resumes when PlateVault next starts",
@@ -7887,5 +7900,72 @@
         "countPlural=*": "{n} Projects"
       }
     }
-  ]
+  ],
+  "wrapup_cleanup_col_references": "Other Projects",
+  "wrapup_cleanup_col_original": "Retained original",
+  "wrapup_cleanup_used_by": [
+    {
+      "declarations": [
+        "input count",
+        "input names",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Used by {count} other Project: {names}",
+        "countPlural=*": "Used by {count} other Projects: {names}"
+      }
+    }
+  ],
+  "wrapup_cleanup_no_references": "None",
+  "wrapup_cleanup_original_missing": "No retained original on record",
+  "wrapup_cleanup_original_placed_from": "Placed from this original; it no longer matches it",
+  "wrapup_cleanup_sha256": "SHA-256 {digest}",
+  "wrapup_cleanup_row_label": "{path}, {detail}",
+  "wrapup_cleanup_referenced_notice": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} entry is used by another Project, so it isn't ticked.",
+        "countPlural=*": "{count} entries are used by other Projects, so they aren't ticked."
+      }
+    }
+  ],
+  "review_stars_overlay": "Stars",
+  "review_announce_stars_on": "Stars overlay on",
+  "review_announce_stars_off": "Stars overlay off",
+  "review_stars_loading": "Loading stars",
+  "review_stars_none": "No stars detected",
+  "review_stars_pick": "Pick a star on the plate, or step through them with Previous star and Next star.",
+  "review_star_previous": "Previous star",
+  "review_star_next": "Next star",
+  "review_star_position": "Star {index} of {total}",
+  "frame_star_state": "State",
+  "frame_star_not_fitted": "Not fitted",
+  "frame_psf_elliptical_gaussian": "Elliptical Gaussian",
+  "frame_fwhm_major": "FWHM, major axis",
+  "frame_fwhm_minor": "FWHM, minor axis",
+  "frame_flux": "Flux",
+  "frame_local_background": "Local background",
+  "frame_star_no_fit_reason": "No fit because",
+  "frame_star_reason_saturated": "The core is saturated",
+  "frame_star_reason_too_many_masked_samples": "Too many masked samples",
+  "frame_star_reason_no_convergence": "The fit did not converge",
+  "frame_star_reason_sigma_out_of_range": "The width is out of range",
+  "frame_star_reason_center_moved": "The centre moved during the fit",
+  "frame_star_reason_near_edge": "Too close to the edge",
+  "frame_star_warnings": "Warnings",
+  "frame_star_warning_saturated": "Saturated",
+  "frame_star_warning_masked_samples_excluded": "Masked samples excluded",
+  "frame_star_warning_blended": "Blended with a neighbour",
+  "frame_star_warning_saturation_unknown": "Saturation level unknown",
+  "frame_cutouts": "Cutouts"
 }

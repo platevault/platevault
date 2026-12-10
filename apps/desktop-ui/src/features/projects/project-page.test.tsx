@@ -937,3 +937,113 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     ])
   })
 })
+
+describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
+  type Inclusion = ProjectInputs_Serialize["desired"]["captures"][number]["inclusion"]
+  const capture = (n: number, inclusion: Inclusion) => ({ captureKey: `c${n}`, sessionId: S1, copies: [], inclusion, qualityWhenAdded: "usable" as const })
+  const included: Inclusion = { state: "included", basis: "usable" }
+  const unusable: Inclusion = { state: "excluded", basis: "unusable" }
+  const user: Inclusion = { state: "excluded", basis: "user" }
+  const run = async (captures: ReturnType<typeof capture>[]) => {
+    host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, captures } }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+  }
+  const many = (n: number, inclusion: Inclusion, from: number) => Array.from({ length: n }, (_, i) => capture(from + i, inclusion))
+
+  it("shows the Unusable-excluded lights as their own count", async () => {
+    await run([...many(3, included, 0), ...many(2, unusable, 10)])
+    expect(await screen.findByText("3 / 5")).toBeInTheDocument()
+    expect(screen.getByText(m.project_unusable_excluded({ count: "2" }))).toBeInTheDocument()
+  })
+
+  it("shows no Unusable count when none are Unusable", async () => {
+    await run(many(3, included, 0))
+    expect(await screen.findByText("3 / 3")).toBeInTheDocument()
+    expect(screen.queryByText(/Unusable excluded/)).toBeNull()
+  })
+
+  it("does not count the user's own exclusions as Unusable", async () => {
+    await run([...many(3, included, 0), ...many(2, user, 10)])
+    expect(await screen.findByText("3 / 5")).toBeInTheDocument()
+    expect(screen.queryByText(/Unusable excluded/)).toBeNull()
+  })
+
+  type Quality = "usable" | "unusable" | { verification_pending: { previous: "unusable" } }
+  const KEY = "capture-v1|type=light|night=2026-09-12@x|filter=Ha|exposure_s=300"
+  /** The Library's read of one session: each asset live, with its logical quality. */
+  const detail = (id: string, qualities: Record<string, Quality>) => ({ detail: { summary: { session: { id, key: KEY } }, assets: Object.keys(qualities).map((a) => ({ id: a, quality: "usable", availability: "available" })), members: Object.entries(qualities).map(([a, q]) => ({ copies: [a], contentSha256: null, applicableQuality: q, duplicateCandidate: false })) } })
+  const held = (inclusions: Inclusion[]) => inclusions.map((inc, i) => ({ ...capture(i, inc), copies: [{ assetId: `a${i}` }] })) as ReturnType<typeof capture>[]
+  const cell = (fraction: string) => screen.getByText(fraction).closest("td, [role=cell], [role=gridcell]")!.textContent
+  const label = (n: number) => m.project_unusable_excluded({ count: String(n) })
+
+  it("moves an applied light out and back when the Library rejects and restores it", async () => {
+    let qualities: Record<string, Quality> = { a0: "usable", a1: "usable" }
+    host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, captures: held([included, included]) } }), library_session: () => detail(S1, qualities) })
+    const { client } = renderAt(`/projects/${P}`)
+    await screen.findByText("2 / 2")
+    expect(cell("2 / 2")).toBe("2 / 2")
+    qualities = { a0: "usable", a1: "unusable" }
+    await act(() => client.refetchQueries())
+    await screen.findByText("1 / 2")
+    expect(cell("1 / 2")).toBe(`1 / 2${label(1)}`)
+    qualities = { a0: "usable", a1: "usable" }
+    await act(() => client.refetchQueries())
+    await screen.findByText("2 / 2")
+    expect(cell("2 / 2")).toBe("2 / 2")
+  })
+
+  it("offers Use Unusable frames for a light the Library rejected after Apply", async () => {
+    host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, captures: held([included, included]) } }), library_session: () => detail(S1, { a0: "usable", a1: "unusable" }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByText("1 / 2")
+    fireEvent.contextMenu(screen.getByText("1 / 2"))
+    expect(await screen.findByRole("menuitem", { name: m.project_use_unusable() })).toBeInTheDocument()
+  })
+
+  it("does not count a pending recheck of an Unusable mark as Unusable", async () => {
+    host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, captures: held([included, included]) } }), library_session: () => detail(S1, { a0: "usable", a1: { verification_pending: { previous: "unusable" } } }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByText("1 / 2")
+    expect(cell("1 / 2")).toBe("1 / 2")
+  })
+
+  it("keeps an explicitly included light out of the Unusable count", async () => {
+    host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, captures: held([{ state: "included", basis: "explicit" }]) } }), library_session: () => detail(S1, { a0: "unusable" }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByText("1 / 1")
+    expect(cell("1 / 1")).toBe("1 / 1")
+  })
+
+  it("includes a light Unusable when added once the Library restores it", async () => {
+    host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, captures: held([unusable]) } }), library_session: () => detail(S1, { a0: "usable" }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByText("1 / 1")
+    expect(cell("1 / 1")).toBe("1 / 1")
+  })
+
+  it("keeps an unread session's stored count when another session loads", async () => {
+    const S2 = "55555555-5555-5555-5555-555555555555"
+    const captures = [{ ...capture(0, included), copies: [{ assetId: "a0" }] }, { ...capture(1, unusable), sessionId: S2, copies: [{ assetId: "b0" }] }] as ReturnType<typeof capture>[]
+    const sessions = [...INPUTS.desired.sessions, { ...INPUTS.desired.sessions[0]!, sessionId: S2 }]
+    host({
+      project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, sessions, captures } }),
+      library_session: (args) => ((args as { sessionId?: string }).sessionId === S2 ? new Promise(() => {}) : detail(S1, { a0: "usable" })),
+    })
+    renderAt(`/projects/${P}`)
+    await screen.findByText("1 / 1")
+    expect(cell("0 / 1")).toBe(`0 / 1${label(1)}`)
+  })
+
+  it("says one Unusable light in the singular in every locale", () => {
+    expect(m.project_unusable_excluded({ count: "1" }, { locale: "pt-BR" })).toBe("1 Inutilizável excluído")
+    expect(m.project_unusable_excluded({ count: "2" }, { locale: "pt-BR" })).toBe("2 Inutilizáveis excluídos")
+    expect(m.project_unusable_excluded({ count: "1" }, { locale: "en-GB" })).toBe("1 Unusable excluded")
+  })
+
+  it("counts only the Unusable lights when both kinds are excluded", async () => {
+    await run([...many(3, included, 0), ...many(2, unusable, 10), ...many(4, user, 20)])
+    expect(await screen.findByText("3 / 9")).toBeInTheDocument()
+    expect(screen.getByText(m.project_unusable_excluded({ count: "2" }))).toBeInTheDocument()
+  })
+})

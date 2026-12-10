@@ -1,20 +1,27 @@
 /**
  * One frame on a stage pane (PIX-FR-03): its plate at the shared zoom, pan
  * and stretch, or the corner inspector's nine 1:1 tiles. The pixels come
- * from the library's display tiles (queries.ts); the corner overlays from
- * the frame's recorded stars. A frame with no readable copy, or whose decode
- * the library refused, says why instead.
+ * from the library's display tiles (queries.ts); the corner overlays and the
+ * Stars overlay from the frame's recorded stars. A frame with no readable
+ * copy, or whose decode the library refused, says why instead.
+ *
+ * The Stars overlay (PIX-FR-05, J22 S6) draws every recorded star on one
+ * canvas layer over the plate, so a frame with thousands of stars adds one
+ * element. A press on a ring picks that star and does not reach the plate's
+ * own click-to-zoom; anywhere else the plate pans and zooms as before. The
+ * frame inspector names the stars and steps through them by keyboard.
  */
-import { useCallback, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { failureOf, type ReviewFrame_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { UnknownValue } from "@/components/app/feedback"
 import { failureMessage } from "@/components/app/run-result"
 import { CornerGrid, type CornerOverlay, type RegionRect } from "@/components/domain/corner-grid"
-import { Plate, type PlateView, type ViewWindow } from "@/components/domain/plate"
+import { Plate, type PlateLayer, type PlateView, type ViewWindow } from "@/components/domain/plate"
 import { availabilityWord } from "./columns"
 import { zoneStats } from "./pixels"
 import { useFramePixels, useFrameStars } from "./queries"
+import { drawStars, hitStar } from "./stars"
 
 export interface FramePlateProps {
   frame: ReviewFrame_Serialize
@@ -25,16 +32,42 @@ export interface FramePlateProps {
   overlay: CornerOverlay
   /** Names the frame: its display name. */
   label: string
+  /** The Stars overlay on the plate. */
+  stars?: boolean
+  /** The chosen star's index, drawn in the primary colour. */
+  starId?: number | null
+  /** A press on a star's ring. */
+  onStar?: (index: number) => void
 }
 
-export function FramePlate({ frame, view, onView, corners, overlay, label }: FramePlateProps) {
+export function FramePlate({ frame, view, onView, corners, overlay, label, stars: starsOn = false, starId = null, onStar }: FramePlateProps) {
   const m = useMessages()
   const [shown, setShown] = useState<ViewWindow | null>(null)
   const readable = frame.state.availability === "available"
   const pixels = useFramePixels(readable ? frame.asset : null, view.stretch, { window: view.zoom === "fit" ? null : shown, corners })
-  const stars = useFrameStars(frame.asset.id, readable && corners && (overlay.fwhm || overlay.eccentricity))
+  const stars = useFrameStars(frame, readable && (corners ? overlay.fwhm || overlay.eccentricity : starsOn))
   const recorded = stars.data?.stars
   const measure = useCallback((zone: RegionRect) => zoneStats(recorded ?? [], zone), [recorded])
+  // The host passes a fresh callback each render; a ref keeps the layer, and so its drawing, to real changes.
+  const pickRef = useRef(onStar)
+  useEffect(() => {
+    pickRef.current = onStar
+  }, [onStar])
+  const pickable = onStar !== undefined
+  const layer = useMemo<PlateLayer>(
+    () => ({
+      draw: (context, window) => {
+        const root = document.documentElement
+        drawStars(context, recorded ?? [], window, starId, { fitted: themeColour(root, "--success", "#3a9d5d"), failed: themeColour(root, "--warning", "#d9a032"), chosen: themeColour(root, "--primary", "#4c8dff") })
+      },
+      pick: (x, y, window) => {
+        const star = pickable ? hitStar(recorded ?? [], window, x, y) : null
+        if (star) pickRef.current?.(star.index)
+        return star !== null
+      },
+    }),
+    [recorded, starId, pickable],
+  )
 
   if (!readable) return <UnknownValue label={m.review_no_pixels()} reason={availabilityWord(m, frame.state.availability)} />
   if (pixels.error) {
@@ -43,5 +76,10 @@ export function FramePlate({ frame, view, onView, corners, overlay, label }: Fra
   }
   if (!pixels.image) return <UnknownValue label={m.status_pending()} />
   if (corners) return <CornerGrid image={pixels.image} measure={measure} stretch={view.stretch} overlay={overlay} label={label} />
-  return <Plate image={pixels.image} view={view} onView={onView} label={label} onWindow={setShown} />
+  return <Plate image={pixels.image} view={view} onView={onView} label={label} onWindow={setShown} layer={starsOn ? layer : undefined} />
+}
+
+/** A theme colour for the canvas, which cannot read a CSS variable itself. */
+function themeColour(element: Element, name: string, fallback: string): string {
+  return getComputedStyle(element).getPropertyValue(name).trim() || fallback
 }

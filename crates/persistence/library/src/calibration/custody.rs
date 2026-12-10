@@ -170,6 +170,7 @@ impl Catalog {
                 name: format!("{} master {}", master.kind.as_str(), master.relative_path.display()),
                 revision: master.revision,
                 asset_ids: held.into_iter().collect(),
+                entries: Vec::new(),
             });
         }
         references.extend(pins);
@@ -254,6 +255,7 @@ async fn pin_references(
                 name: format!("{} pinned on session {session_id}", kinds.join(", ")),
                 revision: pins.generation,
                 asset_ids: pins.assets.into_iter().collect(),
+                entries: Vec::new(),
             }
         })
         .collect())

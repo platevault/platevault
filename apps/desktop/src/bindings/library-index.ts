@@ -2968,6 +2968,11 @@ export type AssetReference = {
 	revision: number,
 	/**  The referenced assets among those asked about. */
 	assetIds: string[],
+	/**
+	 *  A View's entries placing those assets, one per entry, by the entry's
+	 *  own path relative to `View/`; empty for every other kind.
+	 */
+	entries?: ReferenceEntry[],
 };
 
 export type Asset_Deserialize = {
@@ -3707,7 +3712,13 @@ export type CleanUpEntry = {
 	kind: CleanUpEntryKind,
 	/**  A link's size is never a promised reclaim. */
 	sizeBytes: number,
-	/**  Copies are ticked; Symlinks and leftovers are not. */
+	/**  Other open Projects that reference the entry's original, by name. */
+	otherProjects: CleanUpReference[],
+	retainedOriginal: RetainedOriginal,
+	/**
+	 *  Copies are ticked, unless another Project references them; Symlinks
+	 *  and leftovers are not.
+	 */
 	preselected: boolean,
 };
 
@@ -3725,6 +3736,16 @@ export type CleanUpOutcome =
 { outcome: "trashed" } | 
 /**  Left in place, naming why. */
 { outcome: "kept"; reason: ItemReason };
+
+/**
+ *  Another open Project that still references an entry's original: it
+ *  holds the original's session, or its View places the same original
+ *  (STO-FR-02).
+ */
+export type CleanUpReference = {
+	projectId: string,
+	name: string,
+};
 
 export type CleanUpReport = {
 	record: WrapUpRecord,
@@ -8049,6 +8070,15 @@ export type ReducerSaveInput = {
 	factor: number | null,
 };
 
+/**
+ *  One View entry placing a library copy: the copy and the entry's path
+ *  relative to the Project's `View/` folder.
+ */
+export type ReferenceEntry = {
+	assetId: string,
+	path: NativePathWire,
+};
+
 /**  Kind of a record outside the library that holds library asset ids. */
 export type ReferenceKind = 
 /**  A Project holding copies of the captures it holds (PRJ). */
@@ -8057,7 +8087,9 @@ export type ReferenceKind =
  *  An adopted master's provenance record, or a session's calibration pins
  *  (CAL).
  */
-"calibration";
+"calibration" | 
+/**  A Project's installed View, whose entries place library copies (VSEL). */
+"view";
 
 export type RemapBlock = {
 	assetId: string | null,
@@ -8268,6 +8300,32 @@ export type RemovableDevice = {
 	layout: LayoutRecognition | null,
 };
 
+/**
+ *  The original the catalogue retains for an entry, the one Clean up
+ *  re-verifies before it moves a copy (STO-FR-02/04). Read from the record,
+ *  never hashed or guessed at review time.
+ */
+export type RetainedOriginal = 
+/**
+ *  The original on record: its registered root, its full path (at that
+ *  root, ready to show as is), and the size and SHA-256 Apply placed the
+ *  entry from.
+ */
+{ evidence: "on_record"; root: NativePathWire; path: NativePathWire; sizeBytes: number; sha256: string } | 
+/**
+ *  A leftover in `View (previous)/` that an earlier Apply placed from
+ *  this original, with the size and SHA-256 recorded then. The leftover
+ *  no longer verifies against it (it changed, or its original couldn't
+ *  be checked), so this records where it came from, never that it still
+ *  matches.
+ */
+{ evidence: "placed_from"; root: NativePathWire; path: NativePathWire; sizeBytes: number; sha256: string } | 
+/**
+ *  No original is on record for this entry, so nothing proves one is
+ *  retained.
+ */
+{ evidence: "missing" };
+
 /**  A recorded copy of a location under a Retire location review. */
 export type RetireAsset = {
 	assetId: string,
@@ -8296,9 +8354,10 @@ export type RetirePinProject = {
 
 /**
  *  Durable review of Retire location (LIB-FR-15): the location, its root and
- *  availability, and every asset, session, View, Project and Result referencing
- *  its copies. Calibration pins add a blocker before confirmation, which
- *  rechecks them. Retiring deletes, moves or modifies no file.
+ *  availability, and every asset, session, Project and View referencing its
+ *  copies, and the adopted masters made from them. Calibration pins add a
+ *  blocker before confirmation, which rechecks them. Retiring deletes, moves or
+ *  modifies no file.
  */
 export type RetireReview = {
 	id: string,
