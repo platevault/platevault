@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { m } from "@/lib/i18n"
-import { type CalendarNight, NightCalendar } from "./night-calendar"
+import { type CalendarNight, darkPlacement, NightCalendar, NightWeek, type WeekLine, type WeekNight } from "./night-calendar"
 
 /** Wednesday: in en-GB its week starts on Monday 12 October. */
 const TODAY = "2026-10-14"
@@ -94,5 +94,46 @@ describe("NightCalendar", () => {
     expect(night(TODAY)).toHaveAccessibleName(new RegExp(`Moon Waxing gibbous, .*, ${m.calendar_plan_unknown()}$`))
     expect(night(TODAY).querySelector("[data-moon-phase]")).toBeNull()
     expect(night(TODAY)).toHaveTextContent("–")
+  })
+})
+
+describe("NightWeek", () => {
+  const original = globalThis.ResizeObserver
+  beforeAll(() => {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  })
+  afterAll(() => {
+    globalThis.ResizeObserver = original
+  })
+
+  const week = (): WeekNight[] =>
+    Array.from({ length: 7 }, (_, i) => {
+      const date = new Date(Date.parse(`${TODAY}T00:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10)
+      const line = (id: string, colour: number): WeekLine => ({ id: `${id}-${date}`, name: id, detail: null, time: "21:00-23:00 CEST", colour, bar: { left: 20, width: 30 }, card: <p>{`Card ${id} ${date}`}</p>, onOpen: () => {} })
+      return { night: date, lines: i === 1 ? [] : [line("M 31", 0), line("M 33", 1)] }
+    })
+
+  it("draws one column per night, an empty night without text, and each line's bar at its place in the dark period", () => {
+    render(<NightWeek label="Plan" nights={week()} />)
+    expect(document.querySelectorAll("[data-week-night]")).toHaveLength(7)
+    expect(document.querySelector(`[data-week-night="2026-10-15"] [data-week-cell]`)!.textContent).toBe("")
+    const bar = document.querySelector<HTMLElement>("[data-week-bar]")!
+    expect(bar.style.left).toBe("20%")
+    expect(bar.style.width).toBe("30%")
+    expect(darkPlacement({ startUtc: "2026-10-14T20:00:00Z", endUtc: "2026-10-14T23:00:00Z" }, { startUtc: "2026-10-14T18:00:00Z", endUtc: "2026-10-15T04:00:00Z" })).toEqual({ left: 20, width: 30 })
+  })
+
+  it("opens a line's card on keyboard focus, and scrolls sideways instead of folding the nights", async () => {
+    render(<NightWeek label="Plan" nights={week()} />)
+    const region = screen.getByRole("region", { name: "Plan" })
+    expect(region).toHaveClass("overflow-auto")
+    const user = userEvent.setup()
+    region.focus()
+    await user.tab()
+    expect(await screen.findByText(`Card M 31 ${TODAY}`, {}, { timeout: 2000 })).toBeInTheDocument()
   })
 })

@@ -1565,6 +1565,7 @@
   "plan_unknown_target": "Unknown Target",
   "tonight_no_coordinates": "No catalogued coordinates",
   "plan_site": "Planning site",
+  "plan_calendar_band": "Band",
   "tonight_best": "Best",
   "tonight_zero_hours": "0h",
   "plan_moon_away": "Moon {separation}° away",

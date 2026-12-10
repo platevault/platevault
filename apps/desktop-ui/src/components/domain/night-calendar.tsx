@@ -15,10 +15,18 @@
  *   link is the way in.
  * - A legend under the grid names the four figures, so the cells need no
  *   tooltips.
+ *
+ * NightWeek (astro_plan-wht8p) is the same calendar for a plan: a run of
+ * nights side by side, one column each, every column listing its lines (a
+ * Target's window on the Planned view) in the NightCalendar cell's frame.
+ * Each line shows its colour beside its name, so colour is never the only
+ * cue, its detail and time, and a bar placing it inside the night's dark
+ * period; hover and focus open its card. Columns keep a minimum width, so
+ * a narrow window scrolls sideways and never folds the nights (Q35).
  */
 import { Link } from "@tanstack/react-router"
 import { CalendarCheck, Clock, Goal } from "lucide-react"
-import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react"
+import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import type { StepLink } from "@/components/app/contracts"
 import { Preview } from "@/components/app/previews"
@@ -252,5 +260,92 @@ export function MoonPhase({ illuminationPct, waxing }: { illuminationPct: number
       <circle r={r} className="fill-muted stroke-muted-foreground" strokeWidth={1} />
       {lit > 0.01 ? <path d={`M 0 ${-r} A ${r} ${r} 0 0 ${limb} 0 ${r} A ${rx} ${r} 0 0 ${terminator} 0 ${-r} Z`} className="fill-muted-foreground" /> : null}
     </svg>
+  )
+}
+
+/** The chart palette for NightWeek's lines: a line's colour is its index here. */
+export const WEEK_COLOURS = ["bg-chart-1", "bg-chart-2", "bg-chart-3", "bg-chart-4", "bg-chart-5"] as const
+
+export interface WeekLine {
+  /** Unique in the week. */
+  id: string
+  name: string
+  /** Beside the name: a band. */
+  detail: string | null
+  /** The time range, in the site's zone. */
+  time: string
+  /** Index into WEEK_COLOURS: keep it per thing, so it reads the same on every night. */
+  colour: number
+  /** Where the line sits in the night's dark period, in percent of the track; null draws no bar. */
+  bar: { left: number; width: number } | null
+  card: ReactNode
+  onOpen: () => void
+}
+
+export interface WeekNight {
+  /** `YYYY-MM-DD`. */
+  night: string
+  lines: WeekLine[]
+}
+
+/** Where `span` sits inside `dark`, in percent of the dark period, clipped to it. */
+export function darkPlacement(span: { startUtc: string; endUtc: string }, dark: { startUtc: string; endUtc: string }): { left: number; width: number } {
+  const start = Date.parse(dark.startUtc)
+  const length = Date.parse(dark.endUtc) - start
+  if (!(length > 0)) return { left: 0, width: 100 }
+  const at = (iso: string) => Math.min(100, Math.max(0, ((Date.parse(iso) - start) / length) * 100))
+  const left = at(span.startUtc)
+  return { left, width: Math.max(at(span.endUtc) - left, 1) }
+}
+
+export function NightWeek({ label, nights }: { label: string; nights: WeekNight[] }) {
+  const short = dateFormat({ weekday: "short", day: "numeric", month: "short" })
+  const long = dateFormat({ weekday: "long", day: "numeric", month: "long" })
+  return (
+    // A scrolling region takes focus, so the keyboard scrolls it too (WCAG 2.1.1).
+    <section aria-label={label} tabIndex={0} data-night-week="" className="min-h-0 overflow-auto rounded-md focus-visible:outline-2 focus-visible:outline-ring">
+      <div className="grid min-w-max grid-cols-[repeat(var(--week-nights),minmax(8rem,1fr))] gap-1" style={{ "--week-nights": nights.length } as CSSProperties}>
+        {nights.map((n) => (
+          <div key={n.night} data-week-night={n.night} className="flex min-w-0 flex-col gap-1">
+            <h3 aria-label={long.format(atNoon(n.night))} className="truncate text-center text-xs font-normal text-muted-foreground">
+              {short.format(atNoon(n.night))}
+            </h3>
+            <ul data-week-cell="" className="flex min-h-16 flex-1 flex-col gap-1 rounded-md border border-border p-1.5 text-xs tabular-nums">
+              {n.lines.map((line) => (
+                <li key={line.id}>
+                  <WeekLineButton line={line} />
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+function WeekLineButton({ line }: { line: WeekLine }) {
+  const colour = WEEK_COLOURS[line.colour % WEEK_COLOURS.length]!
+  const trigger = (
+    <button type="button" onClick={line.onOpen} data-week-line={line.id} className="flex w-full min-w-0 flex-col gap-1 rounded-sm p-1 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring">
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span aria-hidden="true" data-week-colour={colour} className={cn("size-2.5 shrink-0 rounded-full", colour)} />
+        <span data-week-name="" className="truncate font-medium">
+          {line.name}
+        </span>
+        {line.detail ? <span className="shrink-0 text-muted-foreground">{line.detail}</span> : null}
+      </span>
+      <span className="truncate text-muted-foreground">{line.time}</span>
+      {line.bar ? (
+        <span aria-hidden="true" data-week-track="" className="relative block h-1.5 w-full rounded-full bg-muted">
+          <span data-week-bar="" className={cn("absolute inset-y-0 rounded-full", colour)} style={{ left: `${line.bar.left}%`, width: `${line.bar.width}%` }} />
+        </span>
+      ) : null}
+    </button>
+  )
+  return (
+    <Preview trigger={trigger} title={line.name}>
+      {line.card}
+    </Preview>
   )
 }

@@ -7109,6 +7109,13 @@ export type PlanCalendarReview_Deserialize = {
 	snapshots: CalendarSnapshot_Deserialize[],
 	snapshotDigest: string,
 	suggestedFileName: string,
+	/**
+	 *  Each night of the range, in order, with its darkness at the query's
+	 *  site and darkness level: where the Planned view draws each window.
+	 */
+	nights: PlanNight_Deserialize[],
+	/**  Each window's separation from the Moon at its midpoint, by key. */
+	moonSeparations: WindowMoonSeparation[],
 };
 
 /**
@@ -7123,6 +7130,13 @@ export type PlanCalendarReview_Serialize = {
 	snapshots: CalendarSnapshot_Serialize[],
 	snapshotDigest: string,
 	suggestedFileName: string,
+	/**
+	 *  Each night of the range, in order, with its darkness at the query's
+	 *  site and darkness level: where the Planned view draws each window.
+	 */
+	nights: PlanNight_Serialize[],
+	/**  Each window's separation from the Moon at its midpoint, by key. */
+	moonSeparations: WindowMoonSeparation[],
 };
 
 /**  Explicit astronomical criteria; every field is required and none defaults. */
@@ -7133,6 +7147,25 @@ export type PlanCriteria = {
 	moon: MoonCriterion,
 	/**  Shortest window kept after inward rounding to whole minutes. */
 	minDurationMinutes: number,
+};
+
+/**  One night of a [`PlanCalendarReview`]'s range. */
+export type PlanNight = PlanNight_Serialize | PlanNight_Deserialize;
+
+/**  One night of a [`PlanCalendarReview`]'s range. */
+export type PlanNight_Deserialize = {
+	/**  The site-local evening date. */
+	night: string,
+	/**  Absent on a night never dark at the criteria's level. */
+	darkness: DarknessWindow_Deserialize | null,
+};
+
+/**  One night of a [`PlanCalendarReview`]'s range. */
+export type PlanNight_Serialize = {
+	/**  The site-local evening date. */
+	night: string,
+	/**  Absent on a night never dark at the criteria's level. */
+	darkness: DarknessWindow_Serialize | null,
 };
 
 /**  The plane a value was measured on or a preview shows. */
@@ -10404,6 +10437,12 @@ export type WindowBasis = {
 	timeZone: string,
 	criteria: PlanCriteria,
 	method: string,
+};
+
+/**  A planned window's separation from the Moon at the window's midpoint. */
+export type WindowMoonSeparation = {
+	key: string,
+	moonSeparationDeg: number,
 };
 
 /**
