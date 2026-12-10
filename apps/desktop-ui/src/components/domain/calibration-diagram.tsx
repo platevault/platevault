@@ -24,7 +24,7 @@ import { Pill } from "@/components/app/pill"
 import type { StepLink } from "@/components/app/contracts"
 import { MasterPreview, type MasterSummary, type MasterVersionSummary, PlaceLink } from "@/components/app/previews"
 import { formatCount, formatNight } from "@/lib/format"
-import { type MessageRef, joinRefs, msg, say } from "@/lib/i18n"
+import { type MessageRef, msg, say } from "@/lib/i18n"
 import { CalibrationChoiceBadge, type CalibrationChoiceBadgeProps, evidenceRef } from "./calibration-choices"
 import { KIND_NAME, type MatchEvidence, type PinHealth, type PinKind } from "./calibration-model"
 
@@ -189,9 +189,6 @@ function GroupBox({ group, level }: { group: DiagramGroup; level: 3 | 4 }) {
           ))}
         </div>
       )}
-      {group.mixed.length > 0 ? (
-        <p className="pt-2 text-xs text-muted-foreground">{m.calibration_diagram_mixed_note({ kinds: say(m, joinRefs(group.mixed.map((kind) => KIND_NAME[kind]), ", ")) })}</p>
-      ) : null}
     </Box>
   )
 }

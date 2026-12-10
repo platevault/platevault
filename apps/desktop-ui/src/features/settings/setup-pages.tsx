@@ -205,7 +205,7 @@ export function SetupPage() {
               const roleRows = active.filter((r) => r.state.location.role === role)
               const add: Action = { id: `add-${role}`, label: roleRows.length === 0 ? copy.add : m.setup_add_another(), icon: FolderPlus, opensDialog: true, run: () => setAdding(role) }
               return (
-                <Section key={role} id={`setup-${role}`} title={copy.title} description={m.settings_joined({ first: required ? m.setup_required() : m.site_optional(), second: copy.description })} actions={<ActionBar actions={[add]} />}>
+                <Section key={role} id={`setup-${role}`} title={copy.title} description={required ? m.setup_required() : m.site_optional()} actions={<ActionBar actions={[add]} />}>
                   <DataTable
                     label={copy.list}
                     rows={roleRows}
@@ -222,7 +222,7 @@ export function SetupPage() {
               )
             })}
             {onWindows() ? <DeveloperModeCheck rows={active} /> : null}
-            <Section id="setup-scan" title={m.setup_scan_title()} description={m.setup_criteria_note()}>
+            <Section id="setup-scan" title={m.setup_scan_title()}>
               {record ? (
                 <PlanCriteriaFields values={values} set={set} errorOf={(field) => shown(errors, field)} />
               ) : stored.isError ? (

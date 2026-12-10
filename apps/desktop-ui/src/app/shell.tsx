@@ -321,7 +321,7 @@ export function RouteErrorPage({ error, reset }: ErrorComponentProps) {
       void router.invalidate()
     },
   }
-  return <EmptyState icon={TriangleAlert} title={m.shell_error_title()} description={m.shell_error_body()} titleAs="h1" className="m-auto max-w-lg flex-none" action={<ActionButton action={retry} />} />
+  return <EmptyState icon={TriangleAlert} title={m.shell_error_title()} titleAs="h1" className="m-auto max-w-lg flex-none" action={<ActionButton action={retry} />} />
 }
 
 /** The window itself failed to render: the bare frame says so, with Reload. */
@@ -332,7 +332,7 @@ export function ShellErrorPage({ error }: ErrorComponentProps) {
   const reload: Action = { id: "reload-window", label: m.shell_error_reload(), icon: RotateCw, kind: "primary", run: () => window.location.reload() }
   return (
     <SetupFrame brand={{ name: m.app_name(), icon: Aperture }}>
-      <EmptyState icon={TriangleAlert} title={m.shell_error_title()} description={m.shell_error_body()} titleAs="h1" className="m-auto max-w-lg flex-none" action={<ActionButton action={reload} />} />
+      <EmptyState icon={TriangleAlert} title={m.shell_error_title()} titleAs="h1" className="m-auto max-w-lg flex-none" action={<ActionButton action={reload} />} />
     </SetupFrame>
   )
 }

@@ -84,6 +84,12 @@ Four shippable themes + System (follow-OS), user-switchable, persisted.
   table + pagination), Advanced (good KV + DANGER ZONE), Target Resolution
   (form-row), Equipment (multi-table), Archive list (compact rows).
 
+- **No-description rule** (owner, 2026-12-10): a UI needs no description; if it
+  does, it is not a good UI. No helper text under a heading or field, no "what X
+  does / never does", no reassurance such as "files unchanged". Labels, values,
+  real errors and fact-only empty states stay. Full rule and examples:
+  `docs/design/copy.md`; guarded by `apps/desktop-ui/src/lib/copy-rule.test.tsx`.
+
 ## 4. Per-page decisions (from page-by-page grilling)
 
 ### Inbox

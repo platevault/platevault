@@ -341,7 +341,7 @@ function pendingUndo(m: Messages, client: QueryClient, projectName: string, desi
           label: m.project_remove_session(),
           icon: Trash2,
           kind: "destructive",
-          confirm: { title: m.project_remove_sessions_title({ count: 1, project: projectName }), summary: m.project_remove_session_summary(), confirm: { label: m.project_remove(), kind: "destructive" } },
+          confirm: { title: m.project_remove_sessions_title({ count: 1, project: projectName }), confirm: { label: m.project_remove(), kind: "destructive" } },
           run: () => projectWrite(client, () => library.projectRemoveSessions(projectId, revision, [change.sessionId])),
         },
       ]

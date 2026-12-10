@@ -59,7 +59,6 @@ function DuplicateForm({ header, onClose }: { header: ProjectHeader; onClose: ()
       <TextField label={m.newproject_field_name()} value={name} onChange={setName} autoFocus required />
       <ChoiceListField
         label={m.project_duplicate_part_count({ part: m.project_duplicate_part_sessions(), count: chosen.length })}
-        description={m.project_duplicate_current_pins()}
         value={chosen}
         options={held.map((id) => ({ value: id, label: labelOf(m, sessions, id) }))}
         onChange={setTicked}
@@ -67,7 +66,7 @@ function DuplicateForm({ header, onClose }: { header: ProjectHeader; onClose: ()
       />
       <SwitchField label={m.project_duplicate_part_goals()} checked={goals} onChange={setGoals} />
       <SwitchField label={m.project_duplicate_part_notes()} checked={notes} onChange={setNotes} />
-      <SwitchField label={m.project_view_settings()} checked={settings} onChange={setSettings} description={m.project_duplicate_no_files()} />
+      <SwitchField label={m.project_view_settings()} checked={settings} onChange={setSettings} />
     </FormDialog>
   )
 }

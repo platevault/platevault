@@ -17,7 +17,7 @@ import type { PaletteCommand } from "./contracts"
 import { IconButton } from "@/components/app/actions"
 import { Button } from "@/components/ui/button"
 import { Combobox, ComboboxCollection, ComboboxEmpty, ComboboxGroup, ComboboxInput, ComboboxItem, ComboboxLabel, ComboboxList } from "@/components/ui/combobox"
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { InputGroupAddon } from "@/components/ui/input-group"
 import { Kbd } from "@/components/ui/kbd"
 
@@ -49,7 +49,6 @@ export function CommandPalette({ open, onOpenChange, groups, onRun }: CommandPal
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent showCloseButton={false} size="lg" className="top-24 translate-y-0 gap-0 overflow-hidden p-0" data-palette="">
         <DialogTitle className="sr-only">{m.palette_title()}</DialogTitle>
-        <DialogDescription className="sr-only">{m.palette_description()}</DialogDescription>
         <Combobox
           inline
           items={groups}

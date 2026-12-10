@@ -331,6 +331,18 @@ describe("Targets list", () => {
   )
 
   it(
+    "shows a built-in preset as filter values, not a sentence",
+    async () => {
+      host({ planning_target_rows: () => targetsPage([row(M31)]) })
+      renderAt("/targets?preset=best_tonight_broadband")
+      await screen.findByRole("table", { name: m.nav_targets() })
+      expect(await screen.findByText(new RegExp("Img time > 0 · Broadband available"))).toBeInTheDocument()
+      expect(screen.queryByText(/is above 0 and a broadband filter is ok tonight/)).not.toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
     "saves the current filters as a preset and checks it",
     async () => {
       const user = userEvent.setup()

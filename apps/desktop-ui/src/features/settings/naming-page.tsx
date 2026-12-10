@@ -165,8 +165,8 @@ function KeywordsDialog({ record, open, onOpenChange }: { record: WorkflowSettin
         run: () => settingsWrite(client, () => library.workflowSettingsSave({ ...record.settings, keywords: { group: values.group.trim(), panel: values.panel.trim() } }, record.revision)),
       }}
     >
-      <TextField label={m.naming_keyword_group()} description={m.naming_keyword_group_help({ keyword: values.group.trim() || "–" })} mono value={values.group} onChange={(group) => set({ group })} error={shown(errors, "group")} autoFocus />
-      <TextField label={m.targets_panel()} description={m.naming_keyword_panel_help({ keyword: values.panel.trim() || "–" })} mono value={values.panel} onChange={(panel) => set({ panel })} error={shown(errors, "panel")} />
+      <TextField label={m.naming_keyword_group()} mono value={values.group} onChange={(group) => set({ group })} error={shown(errors, "group")} autoFocus />
+      <TextField label={m.targets_panel()} mono value={values.panel} onChange={(panel) => set({ panel })} error={shown(errors, "panel")} />
     </FormDialog>
   )
 }

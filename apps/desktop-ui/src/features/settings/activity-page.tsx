@@ -74,7 +74,7 @@ export function ActivityPage() {
     <ListPage
       title={m.nav_activity()}
       summary={m.activity_entry_count({ count: rows.length, n: formatCount(rows.length) })}
-      notice={{ tone: "info", title: m.home_unavailable({ what: m.activity_filter_refusals() }), detail: full ? m.settings_gap_refusals_paged({ n: formatCount(ACTIVITY_PAGE) }) : m.settings_gap_refusals() }}
+      notice={{ tone: "info", title: m.home_unavailable({ what: m.activity_filter_refusals() }), detail: full ? m.settings_gap_refusals_paged({ n: formatCount(ACTIVITY_PAGE) }) : undefined }}
       table={{
         label: m.activity_caption(),
         rows,

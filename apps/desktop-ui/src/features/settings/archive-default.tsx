@@ -36,7 +36,7 @@ export function DefaultArchiveSection() {
   // Loading, a failed read and a read with no Default each say so; only a successful read says "No default set".
   const value = destinations.isError ? m.home_read_failed() : !destinations.data ? m.common_loading() : current ? current.location.name : m.location_default_archive_none()
   return (
-    <Section title={m.location_default_archive()} description={m.location_default_archive_help()}>
+    <Section title={m.location_default_archive()}>
       <KeyValueList items={[{ label: m.location_default_archive(), value }]} />
     </Section>
   )
