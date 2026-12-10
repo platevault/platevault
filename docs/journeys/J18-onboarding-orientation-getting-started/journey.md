@@ -118,7 +118,7 @@ first Apply builds the Project's View from the original sessions.
 ### S9a — Create a real Project {#S9a}
 
 - **Do:** In Home's Open work empty state, choose **New Project…** and create a Project named `First light` with subject NGC 7000 and rig `RedCat`. Open Home.
-- **Expect:** Once `First light` is saved, it appears in Home's Open work with its next step. Its Project page shows Sessions, Calibrate, View, Output and Wrap up.
+- **Expect:** Once `First light` is saved, it appears in Home's Open work with its next step. Its Project page shows Sessions, Calibrate, View and Output, with Wrap up ▾ in its header.
 - **Expect (negative):** No demo, sample or placeholder Project is created. `First light` is the only Project, with the subject and rig the user entered.
 - **Trace:** PRJ-FR-01, PRJ-FR-07, PRJ-FR-17, PRJ-FR-22 · LIB-FR-05 · D-W94, D-W96, D-W98
 

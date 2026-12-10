@@ -390,6 +390,8 @@ export interface ActionBarProps {
   overflow?: MenuItem[]
   /** The menu's name: "Project" for an object menu; default "More". */
   menuLabel?: string
+  /** Named pull-downs before the bar's menu: "Wrap up ▾" in a Project's header. */
+  menus?: { label: string; items: MenuItem[] }[]
   runner?: ActionRunner
   /** How many standard actions get a button: 3 in a page header (default), 2 in a narrow detail panel. The rest go to the menu. */
   buttons?: number
@@ -416,16 +418,19 @@ function OwnActionBar(props: Omit<ActionBarProps, "runner">) {
   )
 }
 
-function ActionBarView({ actions, overflow = [], menuLabel, runner, buttons = MAX_STANDARD }: Omit<ActionBarProps, "runner"> & { runner: ActionRunner }) {
+function ActionBarView({ actions, overflow = [], menuLabel, menus = [], runner, buttons = MAX_STANDARD }: Omit<ActionBarProps, "runner"> & { runner: ActionRunner }) {
   const m = useMessages()
   const primary = actions.find((action) => action.kind === "primary")
   const standard = actions.filter((action) => (action.kind ?? "standard") === "standard").slice(0, buttons)
   const menu: MenuItem[] = [...actions.filter((action) => action !== primary && !standard.includes(action)), ...overflow]
-  if (!primary && standard.length === 0 && !hasAction(menu)) return null
+  if (!primary && standard.length === 0 && !hasAction(menu) && !menus.some((named) => hasAction(named.items))) return null
   return (
     <div className="flex flex-wrap items-center justify-end gap-2" data-action-bar="">
       {standard.map((action) => (
         <ActionTrigger key={action.id} action={action} runner={runner} />
+      ))}
+      {menus.map((named) => (
+        <ActionMenuView key={named.label} label={named.label} items={named.items} runner={runner} />
       ))}
       <ActionMenuView label={menuLabel ?? m.common_more()} items={menu} runner={runner} />
       {primary ? <ActionTrigger action={primary} runner={runner} /> : null}
