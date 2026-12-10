@@ -411,23 +411,15 @@ async fn unknown_object_session_backfills_after_resolve() {
     );
     build_applied_plan(pool, "plan-2", root_id, &[("u.fits", "move", true)]).await;
 
-    app_core::inbox::plan_listener::start_inbox_plan_listener(
-        pool.clone(),
-        &bus,
-        targeting_resolver::simbad::ResolveCache::in_memory().unwrap(),
-    );
-    publish_applied(&bus, "plan-2").await;
-    support::poll_until(
-        || async {
-            if session_rows(pool).await.is_empty() {
-                None
-            } else {
-                Some(())
-            }
-        },
-        "acquisition_session row never appeared after plan-2 apply-completed event",
-    )
-    .await;
+    // Drive the ingest directly instead of through the plan listener: the listener
+    // spawns a detached `drain_and_backfill_once` (issue #1256) that runs its own
+    // back-fill concurrently with this test's, so which of the two links the session
+    // (and so whether `backfill_session_targets` below returns 1 or 0) depended on
+    // scheduling. Listener wiring is covered by the other tests in this file.
+    let summary = app_core::ingest_sessions::ingest_light_frames(pool, Some(&bus), "plan-2")
+        .await
+        .expect("ingest light frames");
+    assert_eq!(summary.ingested, 1, "the unresolved-OBJECT frame is still ingested");
 
     let sessions = session_rows(pool).await;
     assert_eq!(sessions.len(), 1, "session created even when OBJECT unresolved");
