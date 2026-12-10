@@ -52,7 +52,7 @@ opens on Home, the control-panel dashboard. Done means:
 ### S1 — Read the setup page {#S1}
 
 - **Do:** Launch PlateVault, then read the setup page without adding anything.
-- **Expect:** Setup is one page at `/setup` with no step header. In order, it shows the language select, the locations and the Scan section. Its welcome is at most one short line. It lists nothing PlateVault does or never does. The language select shows no machine-translation status line, and the page names no part Index. Captures is marked Required. Calibration and Results are marked Optional, and each offers **Set up later**. **Continue** is unavailable and names Captures as the missing role: `Add a capture location to continue. Captures is the only required role.` Calibration is optional because compatible masters can be imported later; raw calibration indexed in a registered location is matched at ingestion (LIB-FR-01, LIB-FR-23).
+- **Expect:** Setup is one page at `/setup` with no step header. In order, it shows the language select, the locations and the Scan section. Its welcome is at most one short line. It lists nothing PlateVault does or never does. The language select shows no machine-translation status line, and the page names no part Index. Captures is marked Required. Calibration and Results are marked Optional. With no Captures location, the Captures table shows the unset badge `Add a light-frame folder`, and **Start scan** is disabled with a short hover note. Calibration is optional because compatible masters can be imported later; raw calibration indexed in a registered location is matched at ingestion (LIB-FR-01, LIB-FR-23).
 - **Expect (negative):** Setup asks for no processing application, Project, workspace root or account. Opening `/setup/locations` or `/setup/index` shows the same page at `/setup`.
 - **Trace:** flow A1 · LIB-FR-01, LIB-FR-31 · root FR-001, FR-015 · D18 · D-W172 · HARNESS-V5-IA.md §Screens (onboarding kept at its v4 path, `src/features/t1/setup/setup-pages.tsx`)
 
@@ -91,7 +91,7 @@ opens on Home, the control-panel dashboard. Done means:
   - unreadable items and completed scope.
 
   The Calibration row names the access failure and offers **Choose folder again** and **Retry**. Both Captures locations keep indexing.
-- **Expect (negative):** The denied folder is not reported as empty, and none of its files is labelled Missing. **Start scan** starts no scan until the user sets Home's planning criteria.
+- **Expect (negative):** The denied folder is not reported as empty, and none of its files is labelled Missing. With Home's planning criteria missing or invalid, **Start scan** starts no scan and saves nothing: each missing or invalid field turns invalid (red outline, `aria-invalid`) and the first is focused.
 - **Trace:** flow A3, A4 · LIB-FR-03, LIB-FR-06, LIB-FR-07, LIB-FR-31 · LIB-AC-07, LIB-AC-47 · D-W170
 
 ### S6 — Browse while indexing runs {#S6}
