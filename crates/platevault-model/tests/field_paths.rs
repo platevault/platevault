@@ -85,7 +85,7 @@ fn a_list_names_the_position_of_the_entry_that_fails() {
     let goal = GoalInput {
         target_id,
         group_id: None,
-        goal: GoalSpec::Integration { channel: None, goal_seconds: 0 },
+        goal: GoalSpec::Integration { channel: None, goal_seconds: 0, quality_bars: Vec::new() },
     };
     let no_time = ProjectInput {
         subjects: vec![SubjectInput { target_id, name: None }],

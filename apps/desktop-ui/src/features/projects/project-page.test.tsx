@@ -701,7 +701,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     const user = userEvent.setup()
     const { sent } = host(answers())
     const { dialog, subject } = await openGoals(user)
-    const hours = within(subject).getByRole("spinbutton", { name: m.goal_usable_hours() })
+    const hours = within(subject).getByRole("spinbutton", { name: m.goal_hours() })
     await user.clear(hours)
     await user.type(hours, "12")
     await save(dialog, user)
@@ -721,7 +721,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     await user.click(within(ask).getByRole("button", { name: m.goal_apply_template() }))
     await waitFor(() => expect(sent("project_apply_goal_template")).toHaveLength(1))
     expect(sent("project_apply_goal_template")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, templateId: "hoo", targetId: "t-ngc7000", groupId: null })
-    await waitFor(() => expect(within(subject).getAllByRole("spinbutton", { name: m.goal_usable_hours() })).toHaveLength(2))
+    await waitFor(() => expect(within(subject).getAllByRole("spinbutton", { name: m.goal_hours() })).toHaveLength(2))
   })
 
   it("applies a template to a subject without goals at once", async () => {
@@ -745,13 +745,13 @@ describe("Goals…", { timeout: TEST_MS }, () => {
       }),
     )
     const { dialog, subject } = await openGoals(user)
-    const hours = within(subject).getByRole("spinbutton", { name: m.goal_usable_hours() })
+    const hours = within(subject).getByRole("spinbutton", { name: m.goal_hours() })
     await user.clear(hours)
     await user.type(hours, "12")
     await save(dialog, user)
     await waitFor(() => expect(sent("project_set_goals")).toHaveLength(1))
     expect(screen.getByRole("dialog", { name: m.project_goals_edit() })).toBeInTheDocument()
-    expect(within(subject).getByRole("spinbutton", { name: m.goal_usable_hours() })).toHaveValue(12)
+    expect(within(subject).getByRole("spinbutton", { name: m.goal_hours() })).toHaveValue(12)
   })
 
   it("closes on a stale revision and never sends it again", async () => {
@@ -790,12 +790,11 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     expect(within(dirty).getByText(m.project_goals_unsaved_lost())).toBeInTheDocument()
   })
 
-  it("keeps a panel's saved goals and quality bar when the panel list is older than the goals", async () => {
+  it("keeps a panel's saved goals and their quality bar when the panel list is older than the goals", async () => {
     const user = userEvent.setup()
     const panelGoals: Project["goals"] = [
       { id: "g1", subjectId: "s1", kind: "integration", channel: "Ha", goalSeconds: 36_000 },
-      { id: "g2", subjectId: "s1", groupId: "panel-2", kind: "frame_count", channel: "OIII", goalFrames: 50 },
-      { id: "g3", subjectId: "s1", groupId: "panel-2", kind: "quality_bar", criterion: { criterion: "max_fwhm_median", maxArcsec: 2.5 } },
+      { id: "g2", subjectId: "s1", groupId: "panel-2", kind: "frame_count", channel: "OIII", goalFrames: 50, qualityBars: [{ criterion: "max_fwhm_median", maxArcsec: 2.5 }] },
     ]
     // project_inputs still answers revision 4 with no panel; the record is already at 5 with a panel's goals.
     const { sent } = host(answers({ project_get: () => ({ ...record, revision: 5, goals: panelGoals }) }))
@@ -804,8 +803,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     await waitFor(() => expect(sent("project_set_goals")).toHaveLength(1))
     expect(sent("project_set_goals")[0]!.args.goals).toEqual(
       expect.arrayContaining([
-        { targetId: "t-ngc7000", groupId: "panel-2", kind: "frame_count", channel: "OIII", goalFrames: 50 },
-        { targetId: "t-ngc7000", groupId: "panel-2", kind: "quality_bar", criterion: { criterion: "max_fwhm_median", maxArcsec: 2.5 } },
+        { targetId: "t-ngc7000", groupId: "panel-2", kind: "frame_count", channel: "OIII", goalFrames: 50, qualityBars: [{ criterion: "max_fwhm_median", maxArcsec: 2.5 }] },
       ]),
     )
   })
@@ -820,9 +818,9 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     expect(sent("project_apply_goal_template")).toEqual([])
   })
 
-  it("asks before a template changes a saved quality bar", async () => {
+  it("asks before a template changes a saved goal with its own quality bar", async () => {
     const user = userEvent.setup()
-    const { sent } = host(answers({ project_get: () => ({ ...record, goals: [{ id: "g9", subjectId: "s1", kind: "quality_bar", criterion: { criterion: "usable_only" } }] }) }))
+    const { sent } = host(answers({ project_get: () => ({ ...record, goals: [{ id: "g9", subjectId: "s1", kind: "frame_count", channel: "SII", goalFrames: 40, qualityBars: [{ criterion: "usable_only" }] }] }) }))
     const { subject } = await openGoals(user)
     await pickHoo(subject, user)
     await screen.findByRole("alertdialog", { name: m.project_goals_replace_title({ scope: "NGC 7000", template: "HOO" }) })
@@ -872,7 +870,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     const user = userEvent.setup()
     const { sent } = host(answers({ project_get: () => ({ ...record, goals: [...record.goals, { id: "g2", subjectId: "s1", kind: "frame_count", channel: "Ha", goalFrames: 100 }] }) }))
     const { dialog, subject } = await openGoals(user)
-    const frames = within(subject).getByRole("spinbutton", { name: m.goal_usable_frames() })
+    const frames = within(subject).getByRole("spinbutton", { name: m.goal_frames() })
     // Select and overtype: a cleared amount reads as no frames goal, which shows the hours field.
     await user.tripleClick(frames)
     await user.keyboard("120")

@@ -199,7 +199,6 @@ impl GoalShortfall {
             GoalSpec::FrameCount { goal_frames, .. } => Some(Self::FrameCount {
                 frames: goal_frames.saturating_sub(progress.in_project.frames),
             }),
-            GoalSpec::QualityBar { .. } => None,
         }
     }
 }

@@ -2,9 +2,8 @@
  * Goal fields (L2-domain): one channel's goal as C7 settles it, an amount of
  * time or of frames with an optional quality bar ("count only frames with
  * FWHM ≤ x″"), the line that sums it up, and the per-channel editor of
- * template values. Every goal counts Usable frames only, so the amount says
- * so ("Usable hours", "Usable frames") and the line names only the FWHM
- * limit. A Project's goals (Add goal…,
+ * template values. The amount says "Usable" only when the goal's bar counts
+ * Usable frames only. A Project's goals (Add goal…,
  * Edit…), New Project and Settings › Goal templates all edit goals through
  * these, so a template edits exactly like a Project's goals. Channels come
  * from the band set (`GOAL_CHANNELS`) through "Add goal ▾", never free text
@@ -12,11 +11,13 @@
  * editable (D-W30).
  */
 import { X } from "lucide-react"
+import { useEffect, useId, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { ActionMenu, IconButton } from "@/components/app/actions"
 import { Box } from "@/components/app/box"
 import type { MenuItem } from "@/components/app/contracts"
 import { FieldGroup, NumberField, SegmentedField } from "@/components/app/fields"
+import type { GoalSpec, QualityCriterion } from "@/api/ipc"
 import { formatCount, formatHours, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 
@@ -47,9 +48,84 @@ export function qualityBarFor(maxArcsec: number | null): QualityBar {
   return maxArcsec === null ? { kind: "usable-only" } : { kind: "usable-max-fwhm", maxArcsec }
 }
 
+/** `bar` with its FWHM limit set to `maxArcsec`, keeping whether it counts Usable frames only. */
+export function barWithFwhm(bar: QualityBar | null, maxArcsec: number | null): QualityBar | null {
+  const usable = bar === null ? false : bar.kind !== "max-fwhm"
+  if (maxArcsec === null) return usable ? { kind: "usable-only" } : null
+  return usable ? { kind: "usable-max-fwhm", maxArcsec } : { kind: "max-fwhm", maxArcsec }
+}
+
+/** A goal's own quality criteria as its row's bar (PRJ-FR-03, D-W90). */
+export function barOfCriteria(criteria: readonly QualityCriterion[]): QualityBar | null {
+  const usable = criteria.some((c) => c.criterion === "usable_only")
+  const fwhm = criteria.find((c) => c.criterion === "max_fwhm_median")
+  const maxArcsec = fwhm?.criterion === "max_fwhm_median" ? fwhm.maxArcsec : null
+  if (maxArcsec === null) return usable ? { kind: "usable-only" } : null
+  return usable ? { kind: "usable-max-fwhm", maxArcsec } : { kind: "max-fwhm", maxArcsec }
+}
+
+/** A row's bar as the goal's own quality criteria, Usable-only first. */
+export function criteriaOfBar(bar: QualityBar | null): QualityCriterion[] {
+  if (bar === null) return []
+  const fwhm: QualityCriterion[] = bar.kind === "usable-only" ? [] : [{ criterion: "max_fwhm_median", maxArcsec: bar.maxArcsec }]
+  return bar.kind === "max-fwhm" ? fwhm : [{ criterion: "usable_only" }, ...fwhm]
+}
+
+/** `criteria` as a goal's `qualityBars` field: none is left out, as the library reads it. */
+export const barsField = (criteria: readonly QualityCriterion[]): { qualityBars?: QualityCriterion[] } => (criteria.length > 0 ? { qualityBars: [...criteria] } : {})
+
+/** A row's values as the goal a write sends, its own quality bar included. */
+export function specOfValue(value: GoalTemplateValue): GoalSpec {
+  const bars = barsField(criteriaOfBar(value.qualityBar))
+  return value.integrationS !== null
+    ? { kind: "integration", channel: value.channel, goalSeconds: value.integrationS, ...bars }
+    : { kind: "frame_count", channel: value.channel, goalFrames: value.frameCount ?? 0, ...bars }
+}
+
+/** A goal as a row on `channel`, with the goal's own quality bar. */
+export function valueOfSpec(spec: GoalSpec, channel: GoalChannel | null): GoalTemplateValue {
+  return {
+    channel,
+    integrationS: spec.kind === "integration" ? spec.goalSeconds : null,
+    frameCount: spec.kind === "frame_count" ? spec.goalFrames : null,
+    qualityBar: barOfCriteria(spec.qualityBars ?? []),
+  }
+}
+
+export interface GoalDraft {
+  values: GoalTemplateValue[]
+  kept: GoalSpec[]
+}
+
+export const NO_GOALS: GoalDraft = { values: [], kept: [] }
+
+const isRowChannel = (value: string | null): value is GoalChannel | null => value === null || (GOAL_CHANNELS as readonly string[]).includes(value)
+
+/** Goals as editor rows, one row per channel and unit, the no-filter channel included; a goal on a channel the editor doesn't offer, or a second one of the same kind on a channel, is kept apart. */
+export function draftOfSpecs(goals: readonly GoalSpec[]): GoalDraft {
+  const values: GoalTemplateValue[] = []
+  const kept: GoalSpec[] = []
+  for (const goal of goals) {
+    const channel = goal.channel
+    // Ha hours and Ha frames are two goals, so each gets a row; only a repeat of the same kind on a channel is kept apart.
+    const frames = goal.kind === "frame_count"
+    if (!isRowChannel(channel) || values.some((v) => v.channel === channel && (v.frameCount !== null) === frames)) {
+      kept.push(goal)
+      continue
+    }
+    values.push(valueOfSpec(goal, channel))
+  }
+  return { values, kept }
+}
+
+/** The goals of a draft: one per row, each with its own quality bar, then the kept ones. */
+export function specsOf(draft: GoalDraft): GoalSpec[] {
+  return [...draft.values.map(specOfValue), ...draft.kept]
+}
+
 export type GoalKinds = Pick<GoalTemplateValue, "integrationS" | "frameCount" | "qualityBar">
 
-export const DEFAULT_GOAL: GoalKinds = { integrationS: 10 * 3600, frameCount: null, qualityBar: qualityBarFor(null) }
+export const DEFAULT_GOAL: GoalKinds = { integrationS: 10 * 3600, frameCount: null, qualityBar: null }
 
 type Unit = "time" | "frames"
 
@@ -57,7 +133,7 @@ function unitOf(kinds: GoalKinds): Unit {
   return kinds.integrationS === null && kinds.frameCount !== null ? "frames" : "time"
 }
 
-/** "10 h · FWHM ≤ 2.5″", "120 frames"; "Not set" without an amount. Usable goes unsaid: every goal counts Usable frames only (C7). */
+/** "10 h · FWHM ≤ 2.5″", "120 frames"; "Not set" without an amount. */
 export function kindsLine(m: Messages, goal: GoalKinds): string {
   const amount = goal.integrationS !== null ? formatHours(goal.integrationS) : goal.frameCount !== null ? m.project_frames_count({ count: goal.frameCount, n: formatCount(goal.frameCount) }) : null
   const limit = fwhmBar(goal.qualityBar)
@@ -74,6 +150,7 @@ export function goalKindsError(m: Messages, kinds: GoalKinds): string | undefine
 export function GoalKindsFields({ value, onChange, withFwhm = true }: { value: GoalKinds; onChange: (patch: Partial<GoalKinds>) => void; withFwhm?: boolean }) {
   const m = useMessages()
   const unit = unitOf(value)
+  const usable = value.qualityBar !== null && value.qualityBar.kind !== "max-fwhm"
   const switchTo = (next: Unit) => {
     if (next === unit) return
     // The amount keeps its number: 10 h becomes 10 frames, and back.
@@ -93,7 +170,7 @@ export function GoalKindsFields({ value, onChange, withFwhm = true }: { value: G
       />
       {unit === "time" ? (
         <NumberField
-          label={m.goal_usable_hours()}
+          label={usable ? m.goal_usable_hours() : m.goal_hours()}
           min={0}
           step={0.5}
           value={value.integrationS === null ? null : value.integrationS / 3600}
@@ -101,9 +178,9 @@ export function GoalKindsFields({ value, onChange, withFwhm = true }: { value: G
           error={goalKindsError(m, value)}
         />
       ) : (
-        <NumberField label={m.goal_usable_frames()} min={0} step={1} value={value.frameCount} onChange={(frames) => onChange({ frameCount: frames === null ? null : Math.round(frames) })} error={goalKindsError(m, value)} />
+        <NumberField label={usable ? m.goal_usable_frames() : m.goal_frames()} min={0} step={1} value={value.frameCount} onChange={(frames) => onChange({ frameCount: frames === null ? null : Math.round(frames) })} error={goalKindsError(m, value)} />
       )}
-      {withFwhm ? <NumberField label={m.goal_fwhm_max()} min={0.5} step={0.1} value={fwhmBar(value.qualityBar)} onChange={(limit) => onChange({ qualityBar: qualityBarFor(limit) })} /> : null}
+      {withFwhm ? <NumberField label={m.goal_fwhm_max()} min={0.5} step={0.1} value={fwhmBar(value.qualityBar)} onChange={(limit) => onChange({ qualityBar: barWithFwhm(value.qualityBar, limit) })} /> : null}
     </>
   )
 }
@@ -113,30 +190,71 @@ export interface GoalTemplateChoice {
   label: string
 }
 
+/** How the editor's rows changed, for `nextRowIds`. */
+export type RowChange = { kind: "add" } | { kind: "remove"; index: number } | { kind: "fit"; length: number }
+
+/**
+ * Each goal row's stable id, held beside the rows: an added row gets a new
+ * id, a removed row takes its id with it, and rows that change from outside
+ * keep theirs by position, new ones getting a new id. Goals carry no backend
+ * id, so `mint` makes them; never from channel, unit or index.
+ */
+export function nextRowIds(ids: readonly string[], change: RowChange, mint: () => string): string[] {
+  if (change.kind === "add") return [...ids, mint()]
+  if (change.kind === "remove") return ids.filter((_, i) => i !== change.index)
+  return Array.from({ length: change.length }, (_, i) => ids[i] ?? mint())
+}
+
+let rowCounter = 0
+const mintRowId = () => `row${++rowCounter}`
+
 /**
  * Template values: one FieldGroup per channel with its goal kinds and a
  * Remove. "Add goal ▾" offers the channels the rigs capture (every channel
  * without rigs) and, with `templates`, "From template ▸", whose values
- * replace the rows. With `bar`, the rows share one FWHM limit, shown once
- * under them, for a write that keeps one quality bar for all the goals.
+ * replace the rows. Each row carries its own FWHM limit: the quality bar
+ * belongs to the goal (PRJ-FR-03, D-W90).
  */
 export function GoalValuesEditor({
   values,
   channels,
   onChange,
   templates,
-  bar,
 }: {
   values: GoalTemplateValue[]
   channels: GoalChannel[]
   onChange: (next: GoalTemplateValue[]) => void
   templates?: { items: GoalTemplateChoice[]; apply: (id: string) => void }
-  bar?: { maxArcsec: number | null; onChange: (maxArcsec: number | null) => void }
 }) {
   const m = useMessages()
+  const editorId = useId()
+  const [rowIds, setRowIds] = useState<string[]>(() => nextRowIds([], { kind: "fit", length: values.length }, mintRowId))
+  // Rows set from outside (a template, a reload) keep their ids by position.
+  const ids = rowIds.length === values.length ? rowIds : nextRowIds(rowIds, { kind: "fit", length: values.length }, mintRowId)
+  if (ids !== rowIds) setRowIds(ids)
+  const removeId = (rowId: string) => `${editorId}-goal-${rowId}-remove`
+  // After a Remove: the next row's Remove, else the previous row's, else Add.
+  const focusAfter = useRef<{ rowId: string | null; box: Element | null } | null>(null)
+  useEffect(() => {
+    const target = focusAfter.current
+    if (!target) return
+    focusAfter.current = null
+    // shortcut: Add is found as the box's menu trigger, as ActionMenu takes no ref; give it one if this breaks.
+    const next = target.rowId ? document.getElementById(removeId(target.rowId)) : target.box?.querySelector<HTMLElement>("[data-chrome] [aria-haspopup]")
+    next?.focus()
+  })
+  const remove = (index: number, box: Element | null) => {
+    focusAfter.current = { rowId: ids[index + 1] ?? ids[index - 1] ?? null, box }
+    setRowIds(nextRowIds(ids, { kind: "remove", index }, mintRowId))
+    onChange(values.filter((_, i) => i !== index))
+  }
+  const add = (channel: GoalChannel) => {
+    setRowIds(nextRowIds(ids, { kind: "add" }, mintRowId))
+    onChange([...values, { channel, ...DEFAULT_GOAL }])
+  }
   const offered = (channels.length > 0 ? channels : GOAL_CHANNELS).filter((c) => !values.some((v) => v.channel === c))
   const menu: MenuItem[] = [
-    ...offered.map((channel) => ({ id: `add-goal-${channel}`, label: channel, run: () => onChange([...values, { channel, ...DEFAULT_GOAL }]) })),
+    ...offered.map((channel) => ({ id: `add-goal-${channel}`, label: channel, run: () => add(channel) })),
     ...(templates && templates.items.length > 0
       ? [{ separator: true } as const, { submenu: m.goal_from_template(), items: templates.items.map((t) => ({ id: `template-${t.id}`, label: t.label, run: () => templates.apply(t.id) })) }]
       : []),
@@ -147,19 +265,23 @@ export function GoalValuesEditor({
     <Box title={m.project_goals_title()} count={values.length} actions={<ActionMenu label={m.goal_add()} items={menu} />}>
       {values.length === 0
         ? m.projects_no_goals()
-        : values.map((value, index) => {
-            const channel = value.channel ?? m.palette_session_no_filter()
+        : ids.map((rowId, index) => {
+            const value = values[index]
+            if (!value) return null
+            const named = value.channel ?? m.palette_session_no_filter()
+            // Two goals on one channel (hours and frames) are told apart by their unit.
+            const twin = values.some((other, i) => i !== index && other.channel === value.channel)
+            const channel = !twin ? named : unitOf(value) === "frames" ? m.goal_channel_frames({ channel: named }) : m.goal_channel_hours({ channel: named })
             return (
               <FieldGroup
-                key={`${channel}-${index}`}
+                key={rowId}
                 label={m.goal_channel_goal({ channel })}
-                action={<IconButton label={m.goal_remove_goal({ channel })} icon={X} onClick={() => onChange(values.filter((_, i) => i !== index))} />}
+                action={<IconButton id={removeId(rowId)} label={m.goal_remove_goal({ channel })} icon={X} onClick={(event) => remove(index, event.currentTarget.closest('[data-slot="box"]'))} />}
               >
-                <GoalKindsFields value={value} onChange={(patch) => edit(index, patch)} withFwhm={!bar} />
+                <GoalKindsFields value={value} onChange={(patch) => edit(index, patch)} />
               </FieldGroup>
             )
           })}
-      {bar && values.length > 0 ? <NumberField label={m.goal_fwhm_max()} min={0.5} step={0.1} value={bar.maxArcsec} onChange={bar.onChange} /> : null}
     </Box>
   )
 }
