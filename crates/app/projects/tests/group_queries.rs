@@ -7,8 +7,8 @@
 use sqlx::Acquire;
 
 use app_core_projects::group_queries::{
-    mosaic_edge_list, mosaic_query, panel_group_list, panel_group_membership_list,
-    panel_group_query,
+    mosaic_edge_list, mosaic_panel_list, mosaic_query, panel_group_list,
+    panel_group_membership_list, panel_group_query,
 };
 use contracts_core::error_code::ErrorCode;
 use contracts_core::sessions::heterogeneity::relations::{
@@ -605,4 +605,20 @@ async fn mosaic_query_returns_head_without_settings_substitution() {
     assert_eq!(res.accepted_head.panel_count, 2);
     assert_eq!(res.accepted_head.edge_count, 1);
     assert_eq!(res.accepted_head.matching_settings_revision, None);
+}
+
+#[tokio::test]
+async fn mosaic_panel_list_pages_panels_in_ordinal_order() {
+    let db = support::setup_db().await;
+    let m = seed_mosaic(&db, 0).await;
+    let first = mosaic_panel_list(db.pool(), &edge_req(&m, page(1, None))).await.unwrap();
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].ordinal, 0);
+    assert_eq!(first.items[0].panel_revision_id.as_str(), m.left.revision_id);
+    let second =
+        mosaic_panel_list(db.pool(), &edge_req(&m, page(1, first.next_cursor))).await.unwrap();
+    assert_eq!(second.items.len(), 1);
+    assert_eq!(second.items[0].ordinal, 1);
+    assert_eq!(second.items[0].panel_group_id.as_str(), m.right.group_id);
+    assert!(second.next_cursor.is_none());
 }

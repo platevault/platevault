@@ -634,3 +634,39 @@ pub async fn mosaic_object_evidence_list(
         .collect::<Result<Vec<_>, ContractError>>()?;
     build_page(rows, limit, QUERY, &filters, watermark)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_page_stops_before_the_response_budget_and_resumes_after_the_last_item() {
+        // Each item is about 1.1 MB of JSON, so only three fit in 4 MiB less the
+        // envelope reserve.
+        let big = "x".repeat(1_100_000);
+        let rows: Vec<(String, Vec<String>)> =
+            (0..6).map(|i| (big.clone(), vec![i.to_string()])).collect();
+        let page = build_page(rows, 5, "q", "f", 7).unwrap();
+        assert_eq!(page.items.len(), 3);
+        let cursor = page.next_cursor.expect("more items remain");
+        let req = PageRequest::try_new(Some(cursor), 5).unwrap();
+        let (watermark, key) = decode_cursor(&req, "q", "f", &[KeyPart::Ordinal]).unwrap().unwrap();
+        assert_eq!((watermark, key), (7, vec!["2".to_owned()]));
+    }
+
+    #[test]
+    fn build_page_rejects_a_single_item_over_the_budget() {
+        let huge = "x".repeat(5_000_000);
+        let err = build_page(vec![(huge, vec!["0".to_owned()])], 1, "q", "f", 1).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ValidationPayloadTooLarge);
+    }
+
+    #[test]
+    fn decode_cursor_checks_the_typed_sort_key() {
+        let cursor = encode_cursor("q", "f", 1, &["not-a-number".to_owned()]).unwrap();
+        let req = PageRequest::try_new(Some(cursor), 1).unwrap();
+        let err = decode_cursor(&req, "q", "f", &[KeyPart::Ordinal]).unwrap_err();
+        assert_eq!(err.code, ErrorCode::PaginationCursorInvalid);
+    }
+}
