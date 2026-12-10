@@ -17,7 +17,7 @@ Answers to the questions `astro-plan-v25w` and issue #1370 leave for this spec, 
 
 ## R3. Filtering never changes identity
 
-- Sessions are keyed by `capture_key` (`schema.sql:96`). The key already includes `camera`, `camera_id`, `telescope` and `focal_length_mm` from the headers (`crates/platevault-core/src/grouping.rs:220-223`). So frames whose header text differs are already in different sessions, and a rig filter only selects among them. The header text does not prove the physical telescope: two telescopes with the same, or an absent, `TELESCOP` value land in one session. That is why the rig, not the header, is the dimension.
+- Sessions are keyed by `capture_key` (`schema.sql:96`). The key already includes `camera`, `camera_id`, `telescope` and `focal_length_mm` from the headers (`crates/platevault-core/src/grouping.rs:220-223`). So frames whose header text differs are already in different sessions, and a rig filter only selects among them. Matching header text can group frames together, but only when the other key fields (camera, camera id, focal length, night, filter, exposure) match too. The header text does not prove the physical telescope: two telescopes with the same, or an absent, `TELESCOP` value can land in one session. That is why the rig, not the header, is the dimension.
 - The rig association and rig version are separate rows (`schema.sql:283`, `rig_versions.sql:49`), so reading them for a filter cannot touch the key.
 
 ## R4. Where equipment is a query dimension today

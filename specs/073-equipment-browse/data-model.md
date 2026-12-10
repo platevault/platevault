@@ -125,7 +125,7 @@ Each Status option counts its own members: Trashed counts the Trashed members, t
 | `name` | `String` | `equipment.name` at read time. |
 | `state` | `suggested \| needs_review` | The association's state. |
 
-It is set under three conditions (EQB-FR-20). The `rig` is `null`. The equipment association is `suggested` or `needs_review`. Its `equipment_id` names a saved rig. A regroup that merges two confirmed rigs writes a `needs_review` association with no `equipment_id` (`crates/persistence/library/src/lib.rs:5063-5072`). It gives `suggestedRig: null`. The cell reads "No rig". Display only: no facet, count, group, sort or search reads it (EQB-FR-05, EQB-FR-10). If Q3 = hide, the field does not exist.
+It is set under three conditions (EQB-FR-20). The `rig` is `null`. The equipment association is `suggested` or `needs_review`. Its `equipment_id` names a saved rig. A regroup that merges two confirmed rigs writes a `needs_review` association with no `equipment_id` (`crates/persistence/library/src/lib.rs:5063-5072`). It gives `suggestedRig: null`, and with `rig: null` the cell reads "No rig". A confirmed row also has `suggestedRig: null`; its cell shows `rig.name` (EQB-FR-20 display rule). Display only: no facet, count, group, sort or search reads it (EQB-FR-05, EQB-FR-10). If Q3 = hide, the field does not exist.
 
 ### `telescope: SessionTelescope | null` (Q1)
 
@@ -138,7 +138,7 @@ It is set under three conditions (EQB-FR-20). The `rig` is `null`. The equipment
 
 ## Invariants
 
-- No field above is stored. A rig or telescope rename changes `name` on the next read and nothing else.
+- No field above is stored. A rig or telescope rename leaves every stored session field unchanged: identity, capture key, revisions, associations and rig version. It changes `name` on the next read. Name-based search matches, group and sort order, and the counts a search narrows can change with it.
 - One browse read takes one read transaction on `Catalog::reader`. Its rows, `total`, `groups`, `facets` and issue set all see the same snapshot and the same location and superseded scope (EQB-FR-16). Only the member set differs: each Status count uses its own, every other field the selected option's.
 - With no rig facet, the `rig` counts add up to `total`. With the Status option All, `facets.status.all` equals `total`; with Trashed, `facets.status.trashed` equals `total`. With `group != none`, the `groups` counts add up to `total`.
 - A session's capture key, revisions, associations and rig version are the same before and after any read (EQB-FR-06).
