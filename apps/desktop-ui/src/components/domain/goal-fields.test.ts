@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest"
 import { formatCount, formatHours, numberText } from "@/lib/format"
 import { m } from "@/lib/i18n"
-import { barOfCriteria, barWithFwhm, criteriaOfBar, kindsLine, qualityBarFor, specOfValue } from "./goal-fields"
+import { barOfCriteria, barWithFwhm, criteriaOfBar, kindsLine, nextRowIds, qualityBarFor, specOfValue } from "./goal-fields"
+import type { RowChange } from "./goal-fields"
 
 describe("kindsLine", () => {
   it("words time with a FWHM limit", () => {
@@ -43,5 +44,23 @@ describe("a goal's own quality bar (PRJ-FR-03, D-W90)", () => {
     expect(barWithFwhm({ kind: "usable-only" }, 2)).toEqual({ kind: "usable-max-fwhm", maxArcsec: 2 })
     expect(barWithFwhm({ kind: "usable-max-fwhm", maxArcsec: 2 }, null)).toEqual({ kind: "usable-only" })
     expect(barWithFwhm({ kind: "max-fwhm", maxArcsec: 2 }, null)).toBeNull()
+  })
+})
+
+describe("nextRowIds", () => {
+  const mint = () => {
+    let n = 0
+    return () => `new${++n}`
+  }
+  it.each<[string, string[], RowChange, string[]]>([
+    ["an add appends a new id", ["a", "b"], { kind: "add" }, ["a", "b", "new1"]],
+    ["a remove drops that row's id", ["a", "b", "c"], { kind: "remove", index: 0 }, ["b", "c"]],
+    ["a remove of the last row", ["a", "b"], { kind: "remove", index: 1 }, ["a"]],
+    ["a fit to the same length keeps every id", ["a", "b"], { kind: "fit", length: 2 }, ["a", "b"]],
+    ["a fit to more rows keeps ids by position and mints the rest", ["a"], { kind: "fit", length: 3 }, ["a", "new1", "new2"]],
+    ["a fit to fewer rows drops the tail", ["a", "b", "c"], { kind: "fit", length: 1 }, ["a"]],
+    ["a fit of no rows from none", [], { kind: "fit", length: 0 }, []],
+  ])("%s", (_, ids, change, expected) => {
+    expect(nextRowIds(ids, change, mint())).toEqual(expected)
   })
 })

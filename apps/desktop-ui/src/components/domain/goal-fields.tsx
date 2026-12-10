@@ -11,6 +11,7 @@
  * editable (D-W30).
  */
 import { X } from "lucide-react"
+import { useEffect, useId, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { ActionMenu, IconButton } from "@/components/app/actions"
 import { Box } from "@/components/app/box"
@@ -189,6 +190,24 @@ export interface GoalTemplateChoice {
   label: string
 }
 
+/** How the editor's rows changed, for `nextRowIds`. */
+export type RowChange = { kind: "add" } | { kind: "remove"; index: number } | { kind: "fit"; length: number }
+
+/**
+ * Each goal row's stable id, held beside the rows: an added row gets a new
+ * id, a removed row takes its id with it, and rows that change from outside
+ * keep theirs by position, new ones getting a new id. Goals carry no backend
+ * id, so `mint` makes them; never from channel, unit or index.
+ */
+export function nextRowIds(ids: readonly string[], change: RowChange, mint: () => string): string[] {
+  if (change.kind === "add") return [...ids, mint()]
+  if (change.kind === "remove") return ids.filter((_, i) => i !== change.index)
+  return Array.from({ length: change.length }, (_, i) => ids[i] ?? mint())
+}
+
+let rowCounter = 0
+const mintRowId = () => `row${++rowCounter}`
+
 /**
  * Template values: one FieldGroup per channel with its goal kinds and a
  * Remove. "Add goal ▾" offers the channels the rigs capture (every channel
@@ -208,9 +227,34 @@ export function GoalValuesEditor({
   templates?: { items: GoalTemplateChoice[]; apply: (id: string) => void }
 }) {
   const m = useMessages()
+  const editorId = useId()
+  const [rowIds, setRowIds] = useState<string[]>(() => nextRowIds([], { kind: "fit", length: values.length }, mintRowId))
+  // Rows set from outside (a template, a reload) keep their ids by position.
+  const ids = rowIds.length === values.length ? rowIds : nextRowIds(rowIds, { kind: "fit", length: values.length }, mintRowId)
+  if (ids !== rowIds) setRowIds(ids)
+  const removeId = (rowId: string) => `${editorId}-goal-${rowId}-remove`
+  // After a Remove: the next row's Remove, else the previous row's, else Add.
+  const focusAfter = useRef<{ rowId: string | null; box: Element | null } | null>(null)
+  useEffect(() => {
+    const target = focusAfter.current
+    if (!target) return
+    focusAfter.current = null
+    // shortcut: Add is found as the box's menu trigger, as ActionMenu takes no ref; give it one if this breaks.
+    const next = target.rowId ? document.getElementById(removeId(target.rowId)) : target.box?.querySelector<HTMLElement>("[data-chrome] [aria-haspopup]")
+    next?.focus()
+  })
+  const remove = (index: number, box: Element | null) => {
+    focusAfter.current = { rowId: ids[index + 1] ?? ids[index - 1] ?? null, box }
+    setRowIds(nextRowIds(ids, { kind: "remove", index }, mintRowId))
+    onChange(values.filter((_, i) => i !== index))
+  }
+  const add = (channel: GoalChannel) => {
+    setRowIds(nextRowIds(ids, { kind: "add" }, mintRowId))
+    onChange([...values, { channel, ...DEFAULT_GOAL }])
+  }
   const offered = (channels.length > 0 ? channels : GOAL_CHANNELS).filter((c) => !values.some((v) => v.channel === c))
   const menu: MenuItem[] = [
-    ...offered.map((channel) => ({ id: `add-goal-${channel}`, label: channel, run: () => onChange([...values, { channel, ...DEFAULT_GOAL }]) })),
+    ...offered.map((channel) => ({ id: `add-goal-${channel}`, label: channel, run: () => add(channel) })),
     ...(templates && templates.items.length > 0
       ? [{ separator: true } as const, { submenu: m.goal_from_template(), items: templates.items.map((t) => ({ id: `template-${t.id}`, label: t.label, run: () => templates.apply(t.id) })) }]
       : []),
@@ -221,16 +265,18 @@ export function GoalValuesEditor({
     <Box title={m.project_goals_title()} count={values.length} actions={<ActionMenu label={m.goal_add()} items={menu} />}>
       {values.length === 0
         ? m.projects_no_goals()
-        : values.map((value, index) => {
+        : ids.map((rowId, index) => {
+            const value = values[index]
+            if (!value) return null
             const named = value.channel ?? m.palette_session_no_filter()
             // Two goals on one channel (hours and frames) are told apart by their unit.
             const twin = values.some((other, i) => i !== index && other.channel === value.channel)
             const channel = !twin ? named : unitOf(value) === "frames" ? m.goal_channel_frames({ channel: named }) : m.goal_channel_hours({ channel: named })
             return (
               <FieldGroup
-                key={`${value.channel ?? ""}-${index}`}
+                key={rowId}
                 label={m.goal_channel_goal({ channel })}
-                action={<IconButton label={m.goal_remove_goal({ channel })} icon={X} onClick={() => onChange(values.filter((_, i) => i !== index))} />}
+                action={<IconButton id={removeId(rowId)} label={m.goal_remove_goal({ channel })} icon={X} onClick={(event) => remove(index, event.currentTarget.closest('[data-slot="box"]'))} />}
               >
                 <GoalKindsFields value={value} onChange={(patch) => edit(index, patch)} />
               </FieldGroup>
