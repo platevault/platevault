@@ -1200,6 +1200,27 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
+    "marks and focuses a bad duration on Open library, keeps setup open and saves nothing (astro_plan-iwp5e)",
+    async () => {
+      const host = serve(finishable())
+      const { user, history } = renderAt("/setup")
+      const criteria = (await screen.findByRole("heading", { level: 2, name: m.setup_scan_title() })).closest("section") as HTMLElement
+      const duration = await within(criteria).findByLabelText(label(m.criteria_min_duration(), m.criteria_unit_minutes()))
+      await user.clear(duration)
+      await user.type(duration, "5000")
+      await user.click(await screen.findByRole("button", { name: m.setup_open_library() }))
+
+      await waitFor(() => expect(duration).toHaveFocus())
+      expect(duration).toHaveAttribute("aria-invalid", "true")
+      expect(within(criteria).queryByText(m.criteria_error_duration())).toBeNull()
+      expect(history.location.pathname).toBe("/setup")
+      expect(host.sent("library_leave_setup")).toEqual([])
+      expect(host.sent("planning_save_home_criteria")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "opens no walk when a library that already left setup leaves it again",
     async () => {
       const host = serve(finishable("finished"))

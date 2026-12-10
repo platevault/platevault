@@ -150,18 +150,19 @@ export function SetupPage() {
   const changed = record != null && criteriaChanged(criteria, record.criteria)
   const saveCriteria = (next: PlanCriteria, revision: number) => settingsWrite(client, () => library.planningSaveHomeCriteria(next, revision))
 
+  // Never a silent no-op: every missing or invalid field turns invalid, and focus goes to the first.
+  const markInvalid = () => {
+    flushSync(() => set({}, Object.keys(errors) as CriteriaField[]))
+    document.getElementById("setup-scan-title")?.closest("section")?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
+  }
+
   const start: Action = {
     id: "setup-start-scan",
     label: m.setup_start_scan(),
     icon: Play,
     run: async () => {
       if (!record) return
-      if (!criteria || !valid) {
-        // Never a silent no-op: every missing or invalid field turns invalid, and focus goes to the first.
-        flushSync(() => set({}, Object.keys(errors) as CriteriaField[]))
-        document.getElementById("setup-scan-title")?.closest("section")?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
-        return
-      }
+      if (!criteria || !valid) return markInvalid()
       const saved = await saveCriteria(criteria, record.revision)
       if (!saved.ok) return saved
       const scans: ActionResult<unknown>[] = []
@@ -174,7 +175,9 @@ export function SetupPage() {
     id: "setup-open-library",
     label: m.setup_open_library(),
     run: async () => {
-      if (changed && criteria && valid && record) {
+      // A bad edit never drops silently and never leaves setup: same rule as Start scan.
+      if (changed && (!criteria || !valid)) return markInvalid()
+      if (changed && criteria && record) {
         const saved = await saveCriteria(criteria, record.revision)
         if (!saved.ok) return saved
       }
