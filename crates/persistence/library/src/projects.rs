@@ -216,41 +216,7 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn list_projects(&self, query: &ProjectQuery) -> Result<Vec<ProjectSummary>> {
         let mut conn = self.reader().await?;
-        let rows = sqlx::query(
-            "SELECT p.id, p.name, p.lifecycle, p.revision, \
-             (SELECT count(*) FROM project_rigs r WHERE r.project_id = p.id) AS rigs, \
-             (SELECT count(*) FROM project_goals g WHERE g.project_id = p.id) AS goals \
-             FROM projects p WHERE (?1 IS NULL OR EXISTS (SELECT 1 FROM project_subjects s \
-             WHERE s.project_id = p.id AND s.target_id = ?1)) AND (?4 OR p.lifecycle = 'open') \
-             ORDER BY p.name, p.id LIMIT ?2 OFFSET ?3",
-        )
-        .bind(query.target_id.map(|id| id.to_string()))
-        .bind(i64::from(if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) }))
-        .bind(i64::from(query.offset))
-        .bind(query.include_closed)
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut summaries = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
-            let subjects: Vec<String> = sqlx::query_scalar(
-                "SELECT coalesce(s.name, t.designation) FROM project_subjects s \
-                 JOIN targets t ON t.id = s.target_id WHERE s.project_id = ?1 ORDER BY s.position",
-            )
-            .bind(id.to_string())
-            .fetch_all(&mut *conn)
-            .await?;
-            summaries.push(ProjectSummary {
-                id,
-                name: row.try_get("name")?,
-                lifecycle: from_text(&row.try_get::<String, _>("lifecycle")?)?,
-                revision: revision(row.try_get("revision")?)?,
-                subjects,
-                rig_count: count(row, "rigs")?,
-                goal_count: count(row, "goals")?,
-            });
-        }
-        Ok(summaries)
+        read_project_summaries(&mut conn, query, || async {}).await
     }
 
     /// The Project's candidates, derived now: every current session whose Target
@@ -1624,6 +1590,59 @@ fn indexed_views(rows: &[SqliteRow]) -> Result<BTreeMap<Uuid, IndexedView>> {
     Ok(views)
 }
 
+// One page of summaries in one read transaction, so a commit between the page
+// query and the subject reads cannot pair a revision with another revision's
+// subjects. `between` runs after the page is read; production passes a no-op.
+async fn read_project_summaries<F, Fut>(
+    conn: &mut SqliteConnection,
+    query: &ProjectQuery,
+    between: F,
+) -> Result<Vec<ProjectSummary>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut snapshot = conn.begin().await?;
+    let conn = &mut *snapshot;
+    let rows = sqlx::query(
+        "SELECT p.id, p.name, p.lifecycle, p.revision, \
+         (SELECT count(*) FROM project_rigs r WHERE r.project_id = p.id) AS rigs, \
+         (SELECT count(*) FROM project_goals g WHERE g.project_id = p.id) AS goals \
+         FROM projects p WHERE (?1 IS NULL OR EXISTS (SELECT 1 FROM project_subjects s \
+         WHERE s.project_id = p.id AND s.target_id = ?1)) AND (?4 OR p.lifecycle = 'open') \
+         ORDER BY p.name, p.id LIMIT ?2 OFFSET ?3",
+    )
+    .bind(query.target_id.map(|id| id.to_string()))
+    .bind(i64::from(if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) }))
+    .bind(i64::from(query.offset))
+    .bind(query.include_closed)
+    .fetch_all(&mut *conn)
+    .await?;
+    between().await;
+    let mut summaries = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
+        let subjects: Vec<String> = sqlx::query_scalar(
+            "SELECT coalesce(s.name, t.designation) FROM project_subjects s \
+             JOIN targets t ON t.id = s.target_id WHERE s.project_id = ?1 ORDER BY s.position",
+        )
+        .bind(id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
+        summaries.push(ProjectSummary {
+            id,
+            name: row.try_get("name")?,
+            lifecycle: from_text(&row.try_get::<String, _>("lifecycle")?)?,
+            revision: revision(row.try_get("revision")?)?,
+            subjects,
+            rig_count: count(row, "rigs")?,
+            goal_count: count(row, "goals")?,
+        });
+    }
+    snapshot.rollback().await?;
+    Ok(summaries)
+}
+
 #[cfg(test)]
 mod tests {
     use platevault_model::{
@@ -1695,5 +1714,44 @@ mod tests {
         let saved = reopened.create_project(&input).await.unwrap();
         assert_eq!(reopened.project(saved.id).await.unwrap(), saved, "an unlimited writer saves");
         reopened.close().await.unwrap();
+    }
+
+    /// A subject change that commits after the page is read must not give a
+    /// summary its revision with the next revision's subjects.
+    #[tokio::test]
+    async fn project_summaries_read_one_snapshot_across_a_concurrent_subject_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let first = catalog.save_target(&target(), None).await.unwrap();
+        let mut other = target();
+        other.designation = "M 31".into();
+        let other = catalog.save_target(&other, None).await.unwrap();
+        let rig = catalog.save_equipment(&rig(), None).await.unwrap();
+        let project = catalog
+            .create_project(&ProjectInput {
+                name: "P".into(),
+                notes: None,
+                subjects: vec![SubjectInput { target_id: first.candidate.id, name: None }],
+                rig_ids: vec![rig.id],
+                goals: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let mut conn = catalog.reader().await.unwrap();
+        let summaries =
+            super::read_project_summaries(&mut conn, &ProjectQuery::default(), || async {
+                let subjects = [SubjectInput { target_id: other.candidate.id, name: None }];
+                catalog
+                    .set_project_subjects(project.id, project.revision, &subjects)
+                    .await
+                    .unwrap();
+            })
+            .await
+            .unwrap();
+        assert_eq!(summaries[0].revision, project.revision);
+        assert_eq!(summaries[0].subjects, vec!["NGC 7000".to_owned()], "{summaries:?}");
+        drop(conn);
+        assert_ne!(catalog.project(project.id).await.unwrap().revision, project.revision);
+        catalog.close().await.unwrap();
     }
 }
