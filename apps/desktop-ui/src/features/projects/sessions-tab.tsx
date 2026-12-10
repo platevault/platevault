@@ -22,6 +22,7 @@ import { useNavigate } from "@tanstack/react-router"
 import { Eye, FolderPlus, LayoutGrid, Pencil, Plus, Scissors, Trash2 } from "lucide-react"
 import { useState } from "react"
 import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion } from "@/api/ipc"
+import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { BoxTable } from "@/components/app/box"
@@ -39,6 +40,7 @@ import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
 import { GoalsDialog } from "./goals-dialog"
+import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
 
 /** Each rig's saved name, read once per rig. */
@@ -80,7 +82,20 @@ function SessionsBody({ header, chrome, inputs }: { header: ProjectHeader; chrom
   }
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const writes = useWrites(header.id, desired.revision)
-  const ctx: SectionContext = { m, header, desired, locked, record, rigName, sessionName, groupName, writes, open: setDialog }
+  const details = useQueries({ queries: desired.sessions.map((s) => libraryQuery("librarySession", s.sessionId)) })
+  const liveBySession = new Map<string, (capture: ProjectCapture_Serialize) => LiveQuality>()
+  desired.sessions.forEach((s, i) => {
+    const detail = details[i]?.data?.detail
+    if (!detail) return
+    const live = new Set(detail.assets.filter((a) => a.availability !== "trashed" && a.availability !== "retired").map((a) => a.id))
+    // shortcut: a member's quality covers all its copies, trashed ones too; per-live-copy quality needs a Library read that returns it.
+    liveBySession.set(s.sessionId, (capture) => {
+      if (!capture.copies.some((c) => live.has(c.assetId))) return null
+      return detail.members.find((mem) => capture.copies.some((c) => mem.copies.includes(c.assetId)))?.applicableQuality ?? null
+    })
+  })
+  const liveQuality: SectionContext["liveQuality"] = (sessionId) => liveBySession.get(sessionId)
+  const ctx: SectionContext = { m, header, desired, locked, record, rigName, sessionName, groupName, writes, open: setDialog, liveQuality }
 
   const sections: DetailSection[] = [
     groupsSection(ctx, inputs),
@@ -150,6 +165,8 @@ interface SectionContext {
   groupName: (groupId: string) => string
   writes: Writes
   open: (dialog: Dialog) => void
+  /** The Library's live quality per light of one session, or undefined while that session's read has not arrived. */
+  liveQuality: (sessionId: string) => ((capture: ProjectCapture_Serialize) => LiveQuality) | undefined
 }
 
 function lockedReason(ctx: SectionContext, label: string): Action["unavailable"] {
@@ -212,13 +229,16 @@ interface HeldRow {
   member: ProjectSessionMember
   label: string
   captures: ProjectCapture_Serialize[]
-  included: number
+  count: FrameCount
+  /** Each light's decision, in `captures` order. */
+  decisions: FrameDecision[]
 }
 
 function heldRows(ctx: SectionContext): HeldRow[] {
   return ctx.desired.sessions.map((member) => {
     const captures = ctx.desired.captures.filter((c) => c.sessionId === member.sessionId)
-    return { member, label: ctx.sessionName(member.sessionId), captures, included: captures.filter((c) => c.inclusion.state === "included").length }
+    const live = ctx.liveQuality(member.sessionId)
+    return { member, label: ctx.sessionName(member.sessionId), captures, count: frameCount(captures, live), decisions: captures.map((c) => frameDecision(c, live?.(c))) }
   })
 }
 
@@ -241,7 +261,20 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
     { id: "session", header: m.project_col_session(), cell: (r) => r.label, sortValue: (r) => r.label, rowHeader: true, truncate: true },
     { id: "group", header: m.project_col_group(), cell: (r) => ctx.groupName(r.member.groupId), sortValue: (r) => ctx.groupName(r.member.groupId), truncate: true },
     { id: "placement", header: m.project_col_framing(), cell: (r) => placementText(m, r.member), sortValue: (r) => r.member.placement },
-    { id: "frames", header: m.goal_frames(), cell: (r) => `${formatCount(r.included)} / ${formatCount(r.captures.length)}`, sortValue: (r) => r.included, align: "right" },
+    { id: "frames", header: m.goal_frames(), cell: (r) => (
+        <>
+          <span>{`${formatCount(r.count.included)} / ${formatCount(r.count.total)}`}</span>
+          {r.count.unusableExcluded > 0 ? (
+            <>
+              <br />
+              <small>{m.project_unusable_excluded({ count: formatCount(r.count.unusableExcluded) })}</small>
+            </>
+          ) : null}
+        </>
+      ),
+      sortValue: (r) => r.count.included,
+      align: "right",
+    },
     { id: "added", header: m.project_pending_added(), cell: (r) => formatDateTime(r.member.addedAt), sortValue: (r) => r.member.addedAt },
   ]
   const remove = (ids: string[]): Action => ({
@@ -290,8 +323,8 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
     ]
   }
   const rowActions = (r: HeldRow): MenuItem[] => {
-    const unusable = r.captures.filter((c) => c.inclusion.state === "excluded" && c.inclusion.basis === "unusable").map((c) => c.captureKey)
-    const userExcluded = r.captures.filter((c) => c.inclusion.state === "excluded" && c.inclusion.basis === "user").map((c) => c.captureKey)
+    const unusable = r.captures.filter((_, i) => r.decisions[i] === "unusable").map((c) => c.captureKey)
+    const userExcluded = r.captures.filter((_, i) => r.decisions[i] === "user").map((c) => c.captureKey)
     const all = r.captures.map((c) => c.captureKey)
     return [
       { id: "open", label: m.project_open_session(), icon: Eye, run: () => open(r) },
