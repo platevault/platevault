@@ -240,7 +240,6 @@ async fn build_root_map(
     pool: &SqlitePool,
     items: &[&repo::PlanItemRow],
 ) -> Result<HashMap<String, Utf8PathBuf>, ContractError> {
-    try_build_root_map(pool, items.iter().filter_map(|i| i.from_root_id.as_deref()))
-        .await
-        .map_err(db_err)
+    let root_ids: Vec<&str> = items.iter().filter_map(|i| i.from_root_id.as_deref()).collect();
+    try_build_root_map(pool, &root_ids).await.map_err(db_err)
 }

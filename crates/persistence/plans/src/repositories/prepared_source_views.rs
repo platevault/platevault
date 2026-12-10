@@ -207,29 +207,6 @@ pub async fn mark_view_removed(pool: &SqlitePool, view_id: &str) -> DbResult<()>
     Ok(())
 }
 
-/// Update a single item's `last_observed_state`.
-///
-/// # Errors
-///
-/// Returns `persistence_core::DbError::Database` on query failure.
-pub async fn update_item_observed_state(
-    pool: &SqlitePool,
-    item_id: &str,
-    observed_state: &str,
-) -> DbResult<()> {
-    sqlx::query(
-        "UPDATE prepared_source_view_items
-         SET last_observed_state = ?
-         WHERE id = ?",
-    )
-    .bind(observed_state)
-    .bind(item_id)
-    .execute(pool)
-    .await
-    .map_err(DbError::Database)?;
-    Ok(())
-}
-
 /// Persist one staleness sweep: every changed item's `last_observed_state`
 /// and, when given, the view's new `state`, in one transaction. A sweep that
 /// fails part-way records nothing (astro-plan-2k9bh).

@@ -110,13 +110,12 @@ pub(super) async fn reconcile_plans(
     // paths as None, which the classifier treats as ambiguous. A lookup ERROR
     // is returned before any item is classified (astro-plan-2k9bh): an
     // unread source must never be recorded as a failed item.
-    let root_map = try_build_root_map(
-        pool,
-        items.iter().flat_map(|i| {
-            [i.from_root_id.as_deref(), i.to_root_id.as_deref()].into_iter().flatten()
-        }),
-    )
-    .await?;
+    let root_ids: Vec<&str> = items
+        .iter()
+        .flat_map(|i| [i.from_root_id.as_deref(), i.to_root_id.as_deref()])
+        .flatten()
+        .collect();
+    let root_map = try_build_root_map(pool, &root_ids).await?;
 
     let mut report = ReconcileReport::default();
     let mut ambiguous: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();

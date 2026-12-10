@@ -423,14 +423,12 @@ pub async fn resume_plan(
 
     // astro-plan-2k9bh: a lookup error aborts before the resume transition
     // and the worker launch; see `apply_plan`.
-    let root_map = try_build_root_map(
-        pool,
-        item_rows.iter().flat_map(|r| {
-            [r.from_root_id.as_deref(), r.to_root_id.as_deref()].into_iter().flatten()
-        }),
-    )
-    .await
-    .map_err(db_err)?;
+    let root_ids: Vec<&str> = item_rows
+        .iter()
+        .flat_map(|r| [r.from_root_id.as_deref(), r.to_root_id.as_deref()])
+        .flatten()
+        .collect();
+    let root_map = try_build_root_map(pool, &root_ids).await.map_err(db_err)?;
 
     // `pending` items are the genuine remaining work; `failed` items are
     // included too (not for re-execution — `execute_plan`'s forward loop

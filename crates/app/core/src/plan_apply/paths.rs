@@ -375,12 +375,16 @@ pub async fn try_resolve_root_path(
 /// database error is NOT a miss: it is returned before the caller claims,
 /// moves, trashes, deletes or records anything (astro-plan-2k9bh), so a
 /// half-built map can never send a file to the wrong root.
-pub async fn try_build_root_map<'a>(
+///
+/// Takes a slice, not an iterator: a borrowing closure held across the
+/// lookups makes the caller's future not `Send` for every lifetime, which
+/// breaks the desktop shell's spawned tasks and Tauri commands.
+pub async fn try_build_root_map(
     pool: &SqlitePool,
-    root_ids: impl IntoIterator<Item = &'a str>,
+    root_ids: &[&str],
 ) -> Result<HashMap<String, Utf8PathBuf>, DbError> {
     let mut root_map = HashMap::new();
-    for rid in root_ids {
+    for &rid in root_ids {
         if root_map.contains_key(rid) {
             continue;
         }

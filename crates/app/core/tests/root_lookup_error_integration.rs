@@ -615,3 +615,18 @@ async fn later_boot_reconciles_plan_whose_reconciliation_failed() {
     assert_eq!(plan_state(db.pool(), &plan_id).await, "paused");
     assert_moved_once(&src, &dst);
 }
+
+/// Compile-time check, never run: the desktop shell spawns these entry points
+/// and Tauri commands need their futures `Send` for every lifetime. A
+/// borrowing iterator held across the root lookups broke that on CI.
+#[allow(dead_code)]
+fn root_lookup_entry_points_are_send(pool: SqlitePool, bus: audit::EventBus) {
+    tokio::spawn(async move {
+        let ids = vec![String::new()];
+        let _ = app_core::plan_apply::reconcile_crashed_plans(&pool, &ids).await;
+        let _ = app_core::plan_apply::apply_plan(&pool, &bus, "p", "t", None).await;
+        let _ = app_core::plan_apply::resume_plan(&pool, &bus, "p", "r").await;
+        let _ = app_core::plans::approve_plan(&pool, &bus, "p", "a").await;
+        let _ = app_core::plans::send_archive_to_trash(&pool, &bus, "p").await;
+    });
+}

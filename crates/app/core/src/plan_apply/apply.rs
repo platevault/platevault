@@ -87,14 +87,12 @@ pub async fn apply_plan(
     // and the state CAS. A partial map would let a relative destination fall
     // back to the SOURCE root and move a cross-root file within the wrong
     // volume.
-    let root_map = try_build_root_map(
-        pool,
-        item_rows.iter().flat_map(|r| {
-            [r.from_root_id.as_deref(), r.to_root_id.as_deref()].into_iter().flatten()
-        }),
-    )
-    .await
-    .map_err(db_err)?;
+    let root_ids: Vec<&str> = item_rows
+        .iter()
+        .flat_map(|r| [r.from_root_id.as_deref(), r.to_root_id.as_deref()])
+        .flatten()
+        .collect();
+    let root_map = try_build_root_map(pool, &root_ids).await.map_err(db_err)?;
 
     let plan_destination_root: Option<Utf8PathBuf> =
         plan_row.destination_root.as_deref().map(Utf8PathBuf::from);
