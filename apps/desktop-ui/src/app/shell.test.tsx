@@ -335,6 +335,23 @@ describe("boot", () => {
   })
 })
 
+describe("Go to Calibration", () => {
+  it("lists G C in Help and G then C opens Calibration", async () => {
+    const user = userEvent.setup()
+    libraryHost()
+    const history = createMemoryHistory({ initialEntries: ["/design-system"] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })
+    await user.keyboard("?")
+    const help = await screen.findByRole("dialog", { name: m.shortcuts_title() })
+    expect(within(help).getByText(m.shortcuts_go_to({ name: m.nav_calibration() }))).toBeInTheDocument()
+    await user.keyboard("{Escape}")
+    await user.keyboard("gc")
+    await waitFor(() => expect(history.location.pathname).toBe("/calibration"))
+    expect(await screen.findByRole("heading", { level: 1, name: m.nav_calibration() })).toBeInTheDocument()
+  })
+})
+
 describe("first-run routing", () => {
   it("sends a library that has not started setup to Setup without drawing Home first", async () => {
     let answer: (state: string) => void = () => {}

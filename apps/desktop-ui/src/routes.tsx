@@ -34,6 +34,7 @@ import { AppShell, NotFoundPage, RootLayout, RouteErrorPage, ShellErrorPage } fr
 import { HomePage } from "@/features/library/home-page"
 import { ImportSheet, importSheetRedirect } from "@/features/library/import-sheet"
 import { SessionPage } from "@/features/library/session-page"
+import { CalibrationPage } from "@/features/library/calibration-page"
 import { SessionsPage } from "@/features/library/sessions-page"
 import { SessionReview } from "@/features/review/review-workspace"
 import { ProjectPage } from "@/features/projects/project-page"
@@ -145,6 +146,7 @@ function appPages(appWindow: AnyRoute, behind: () => AnyRouter["state"]["resolve
     createRoute({ getParentRoute: () => appWindow, path: "/", component: HomePage, validateSearch: looseSearch }),
     createRoute({ getParentRoute: () => appWindow, path: "/sessions", component: SessionsPage, validateSearch: looseSearch }),
     createRoute({ getParentRoute: () => appWindow, path: "/sessions/$sessionId", component: () => <SessionPage review={SessionReview} />, validateSearch: looseSearch }),
+    createRoute({ getParentRoute: () => appWindow, path: "/calibration", component: CalibrationPage, validateSearch: looseSearch }),
     importRoute(appWindow, behind),
     createRoute({ getParentRoute: () => appWindow, path: "/projects", component: ProjectsPage, validateSearch: looseSearch }),
     createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: () => <ProjectPage developerMode={DeveloperModeCheck} />, validateSearch: looseSearch }),
