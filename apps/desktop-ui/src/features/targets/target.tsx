@@ -222,6 +222,7 @@ function TargetBody({
         menu={{ label: m.target_menu(), items: [exportAction] }}
         sections={sections}
         aside={aside}
+        alignColumns
       />
       {runner.dialog}
       {open.length > 0 ? <AddToProjectDialog projects={open} coverage={coverage} open={dialog === "project"} onOpenChange={(next) => setDialog(next ? "project" : null)} /> : null}
