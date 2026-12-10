@@ -122,7 +122,8 @@ export function TargetsPage() {
   // The criteria the bar last started from: edits equal to them filter nothing.
   const startedFrom = useRef<PlanCriteria | null>(null)
   const edited = criteriaEdits.whole && !sameCriteria(criteriaEdits.whole, startedFrom.current) ? criteriaEdits.whole : null
-  const listQuery: TargetsQuery_Deserialize = { ...targetsQuery(state), catalogues: state.catalogues, text: query || null, criteria: edited }
+  // The Planned view reads every match: its windows are intersected with these rows, so a paged list would drop matches past the cap. Only the library table is paged.
+  const listQuery: TargetsQuery_Deserialize = { ...targetsQuery(state), catalogues: state.catalogues, text: query || null, criteria: edited, ...(planned ? { limit: null } : {}) }
   // The previous page stays while a filter change reads the next one.
   const page = useQuery({ ...libraryQueryWhen("planningTargetRows", searching ? null : [listQuery]), placeholderData: keepPreviousData })
   const pageBasis = page.data?.basis ?? null

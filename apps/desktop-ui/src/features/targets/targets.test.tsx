@@ -1009,4 +1009,25 @@ describe("Targets filter bar", () => {
     },
     TEST_MS,
   )
+  it(
+    "keeps a Planned window past row 1,000 when a broad search matches more than a page of Targets",
+    async () => {
+      const candidates = Array.from({ length: 1001 }, (_, i) => candidate(`t-${i + 1}`, `NGC ${i + 1}`))
+      const all = candidates.map((c) => row(c))
+      const last = candidates[1000]!
+      const review = planReview([{ targetId: last.id, designation: last.designation }], [snapshot(last.id, last.designation, [planWindow(last.id, "2026-10-29", "2026-10-29T19:40:00Z", "2026-10-30T00:30:00Z")])])
+      host({
+        // The library pages what it matches; no limit means every match.
+        planning_target_rows: (args) => {
+          const limit = (args.query as { limit?: number | null }).limit
+          return targetsPage(limit == null ? all : all.slice(0, limit), { total: all.length })
+        },
+        planning_review_plan_calendar_export: () => review,
+      })
+      renderAt("/targets?view=planned&q=NGC")
+      const table = await screen.findByRole("table", { name: m.targets_planned_windows() })
+      expect(within(table).getByText("NGC 1001")).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
 })
