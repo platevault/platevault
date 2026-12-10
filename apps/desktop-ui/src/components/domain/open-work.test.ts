@@ -58,15 +58,10 @@ describe("goals", () => {
     expect(goalAmount(frames!.goals[0]!)).toMatchObject({ unit: "frames", target: 120, inProject: 80, waiting: 15 })
   })
 
-  it("has no amount for a quality bar", () => {
-    const bar = { ...hours!.goals[0]!, goal: { id: "q", subjectId: "s-1", kind: "quality_bar", criterion: {} } } as never
-    expect(goalAmount(bar)).toBeNull()
-  })
-
   it("never reads waiting below zero", () => {
     const g = structuredClone(hours!.goals[0]!)
     g.captured.seconds = 100
-    expect(goalAmount(g)!.waiting).toBe(0)
+    expect(goalAmount(g).waiting).toBe(0)
   })
 
   it("shows the least-met goal of several, with how many are met", () => {

@@ -89,7 +89,11 @@ fn integration(target: Uuid, channel: &str, goal_seconds: u64) -> GoalInput {
     GoalInput {
         target_id: target,
         group_id: None,
-        goal: GoalSpec::Integration { channel: Some(channel.into()), goal_seconds },
+        goal: GoalSpec::Integration {
+            channel: Some(channel.into()),
+            goal_seconds,
+            quality_bars: Vec::new(),
+        },
     }
 }
 
@@ -97,12 +101,22 @@ fn frame_count(target: Uuid, channel: &str, goal_frames: u64) -> GoalInput {
     GoalInput {
         target_id: target,
         group_id: None,
-        goal: GoalSpec::FrameCount { channel: Some(channel.into()), goal_frames },
+        goal: GoalSpec::FrameCount {
+            channel: Some(channel.into()),
+            goal_frames,
+            quality_bars: Vec::new(),
+        },
     }
 }
 
-fn bar(target: Uuid, criterion: QualityCriterion) -> GoalInput {
-    GoalInput { target_id: target, group_id: None, goal: GoalSpec::QualityBar { criterion } }
+/// `input` with `bars` as its own quality bars.
+fn barred(mut input: GoalInput, bars: &[QualityCriterion]) -> GoalInput {
+    match &mut input.goal {
+        GoalSpec::Integration { quality_bars, .. } | GoalSpec::FrameCount { quality_bars, .. } => {
+            *quality_bars = bars.to_vec();
+        }
+    }
+    input
 }
 
 struct World {
@@ -489,9 +503,8 @@ async fn in_project_never_exceeds_captured() {
     let ngc = world.ngc.candidate.id;
     let project = world
         .project(vec![
-            integration(ngc, "Ha", 3600),
-            frame_count(ngc, "OIII", 10),
-            bar(ngc, QualityCriterion::UsableOnly),
+            barred(integration(ngc, "Ha", 3600), &[QualityCriterion::UsableOnly]),
+            barred(frame_count(ngc, "OIII", 10), &[QualityCriterion::UsableOnly]),
         ])
         .await;
     assert_never_exceeds(&world.progress(project.id).await);
@@ -576,7 +589,7 @@ async fn quality_bar_usable_only_admits_only_usable_frames() {
     let world = world(&[], &[]).await;
     let ngc = world.ngc.candidate.id;
     let project = world
-        .project(vec![integration(ngc, "Ha", 3600), bar(ngc, QualityCriterion::UsableOnly)])
+        .project(vec![barred(integration(ngc, "Ha", 3600), &[QualityCriterion::UsableOnly])])
         .await;
     let ha = world.session(HA[0]).await.id;
     world.set_quality(HA[0], Quality::Usable).await;
@@ -587,7 +600,35 @@ async fn quality_bar_usable_only_admits_only_usable_frames() {
     let row = goal(&progress, "Ha");
     assert_eq!(row.quality_bars, [QualityCriterion::UsableOnly]);
     assert_eq!((row.in_project, row.captured, row.unknown_for_bar), (frames(1), frames(4), 0));
-    assert!(progress.goals.iter().all(|row| row.goal.goal.counts_frames()), "a bar is no row");
+    world.catalog.close().await.unwrap();
+}
+
+/// PRJ-FR-03, D-W90: a quality bar belongs to its goal. Two goals on the same
+/// subject and channel, one with a Usable-only bar and one without, count the
+/// same held frames differently: the bar limits only its own goal.
+#[tokio::test]
+async fn quality_bar_limits_only_its_own_goal() {
+    let world = world(&[], &[]).await;
+    let ngc = world.ngc.candidate.id;
+    let project = world
+        .project(vec![
+            barred(integration(ngc, "Ha", 3600), &[QualityCriterion::UsableOnly]),
+            frame_count(ngc, "Ha", 10),
+        ])
+        .await;
+    let ha = world.session(HA[0]).await.id;
+    world.set_quality(HA[0], Quality::Usable).await;
+    admit(&world.catalog, ha, Quality::Unusable).await;
+    add(&world.catalog, project.id, ha, world.redcat.id).await.unwrap();
+    world.choose(project.id, &HA[1..], FrameChoice::Include).await;
+    let progress = world.progress(project.id).await;
+    let of_kind =
+        |kind: &str| progress.goals.iter().find(|row| row.goal.goal.kind_name() == kind).unwrap();
+    let (barred_goal, plain) = (of_kind("integration"), of_kind("frame_count"));
+    assert_eq!(barred_goal.quality_bars, [QualityCriterion::UsableOnly]);
+    assert_eq!(barred_goal.in_project, frames(1), "only the Usable frame passes its bar");
+    assert_eq!(plain.quality_bars, [], "the plain goal has no bar");
+    assert_eq!(plain.in_project, frames(4), "the other goal's bar does not limit it");
     world.catalog.close().await.unwrap();
 }
 
@@ -638,7 +679,9 @@ async fn fwhm_bar_in_arcseconds_converts_through_each_frames_pixel_scale() {
         serde_json::json!({ "criterion": "max_fwhm_median", "maxArcsec": 2.5 }),
         "the bar crosses IPC in arcseconds",
     );
-    let project = world.project(vec![integration(ngc, "Ha", 3600), bar(ngc, limit.clone())]).await;
+    let project = world
+        .project(vec![barred(integration(ngc, "Ha", 3600), std::slice::from_ref(&limit))])
+        .await;
 
     // Esprit 100 at 550 mm on an ASI6200MM (3.76 µm, 1.41″/px), at bin 1 and
     // bin 2 (XPIXSZ 7.52 µm); FRA400 at 400 mm on an ASI183MM (2.4 µm,

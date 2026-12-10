@@ -350,7 +350,7 @@ fn subject_gaps(
     }
 }
 
-/// The gap of an integration or frame-count goal; a quality bar is no gap.
+/// The gap of an integration or frame-count goal.
 fn gap(progress: GoalProgress) -> Option<GoalGap> {
     let remaining = match progress.goal.goal {
         GoalSpec::Integration { goal_seconds, .. } => {
@@ -362,7 +362,6 @@ fn gap(progress: GoalProgress) -> Option<GoalGap> {
         GoalSpec::FrameCount { goal_frames, .. } => GapRemaining::FrameCount {
             frames: goal_frames.saturating_sub(progress.in_project.frames),
         },
-        GoalSpec::QualityBar { .. } => return None,
     };
     Some(GoalGap {
         goal: progress.goal,

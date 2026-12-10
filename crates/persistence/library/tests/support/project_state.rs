@@ -47,7 +47,11 @@ pub fn ha_frames(target: Uuid, goal_frames: u64) -> GoalInput {
     GoalInput {
         target_id: target,
         group_id: None,
-        goal: GoalSpec::FrameCount { channel: Some("Ha".into()), goal_frames },
+        goal: GoalSpec::FrameCount {
+            channel: Some("Ha".into()),
+            goal_frames,
+            quality_bars: Vec::new(),
+        },
     }
 }
 
