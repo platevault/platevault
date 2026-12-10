@@ -63,7 +63,7 @@ export const CATALOGUE: CatalogueEntry[] = [
     components: ["Plate", "Histogram", "MoonLine", "DarkLine", "AltitudeSpark", "NightCalendar", "MoonPhase", "MosaicField", "SiteMap", "CornerGrid", "FrameThumbnails", "SessionPlots", "StarCutouts"],
     Entry: DomainCatalogue,
   },
-  { id: "f4", components: ["CalibrationDiagram", "CalibrationChoices", "CalibrationChoiceBadge", "MixedDarksNotice", "ViewFolderTree", "PlaceLink", "DuplicatesBadge", "ReadinessBadge", "MasterAgeBadge", "LocationFreeSpace", "NoSavedRigs", "StageCell", "GoalsCell", "ProjectCell"], Entry: F4Catalogue },
+  { id: "f4", components: ["CalibrationDiagram", "CalibrationChoices", "CalibrationChoiceBadge", "MixedDarksNotice", "MixedDarksHover", "ViewFolderTree", "PlaceLink", "DuplicatesBadge", "ReadinessBadge", "MasterAgeBadge", "LocationFreeSpace", "NoSavedRigs", "StageCell", "GoalsCell", "ProjectCell"], Entry: F4Catalogue },
   { id: "goal-fields", components: ["GoalKindsFields", "GoalValuesEditor"], Entry: GoalFieldsCatalogue },
   { id: "planning-fields", components: ["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog"], Entry: PlanningFieldsCatalogue },
   { id: "step-flow", components: ["StepStrip", "StepFooter", "CurrentLink"], Entry: StepFlowCatalogue },

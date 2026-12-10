@@ -22,6 +22,7 @@ import { useMessages } from "@/app/preferences"
 import { Box } from "@/components/app/box"
 import { ActionError, TableSkeleton } from "@/components/app/feedback"
 import { Pill } from "@/components/app/pill"
+import { MixedDarksHover, type MixedDarksProps } from "./mixed-darks-notice"
 import type { StepLink } from "@/components/app/contracts"
 import { MasterPreview, type MasterSummary, type MasterVersionSummary, PlaceLink } from "@/components/app/previews"
 import { formatCount, formatNight } from "@/lib/format"
@@ -154,7 +155,7 @@ function NightBlock({ night, level }: { night: DiagramNight; level: 4 | 5 }) {
   )
 }
 
-function GroupBox({ group, level }: { group: DiagramGroup; level: 3 | 4 }) {
+function GroupBox({ group, level, mixedDarks }: { group: DiagramGroup; level: 3 | 4; mixedDarks?: MixedDarksProps }) {
   const m = useMessages()
   const columns = [m.calibration_diagram_lights(), ...DIAGRAM_KINDS.map((kind) => say(m, KIND_NAME[kind]))]
   return (
@@ -164,9 +165,17 @@ function GroupBox({ group, level }: { group: DiagramGroup; level: 3 | 4 }) {
       actions={
         <>
           {group.mixed.map((kind) => (
-            <Pill key={kind} tone="warning" icon={TriangleAlert}>
-              {say(m, MIXED_NAME[kind])}
-            </Pill>
+            kind === "dark" && mixedDarks ? (
+              <MixedDarksHover key={kind} {...mixedDarks} trigger={<button type="button" className="cursor-default rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2" />}>
+                <Pill tone="warning" icon={TriangleAlert}>
+                  {say(m, MIXED_NAME[kind])}
+                </Pill>
+              </MixedDarksHover>
+            ) : (
+              <Pill key={kind} tone="warning" icon={TriangleAlert}>
+                {say(m, MIXED_NAME[kind])}
+              </Pill>
+            )
           ))}
           {group.panel ? <Pill tone="neutral">{m.common_mosaic_panel()}</Pill> : null}
           {group.folder ? <span className="font-mono text-xs text-muted-foreground">{group.folder}</span> : null}
@@ -203,9 +212,11 @@ export interface CalibrationDiagramProps {
   error?: { message: string; onRetry: () => void }
   /** Shown when no group holds a session; default "No sessions yet…". */
   empty?: ReactNode
+  /** The dark versions behind a "Mixed dark versions" badge; with them the badge opens their card on hover and focus. */
+  mixedDarks?: MixedDarksProps
 }
 
-export function CalibrationDiagram({ groups, level = 3, loading = false, error, empty }: CalibrationDiagramProps) {
+export function CalibrationDiagram({ groups, level = 3, loading = false, error, empty, mixedDarks }: CalibrationDiagramProps) {
   const m = useMessages()
   if (loading) return <TableSkeleton rows={3} columns={4} label={m.calibration_diagram_loading()} />
   if (error) return <ActionError message={error.message} onRetry={error.onRetry} />
@@ -213,7 +224,7 @@ export function CalibrationDiagram({ groups, level = 3, loading = false, error, 
   return (
     <div className="space-y-3" data-calibration-diagram="">
       {groups.map((group) => (
-        <GroupBox key={group.id} group={group} level={level} />
+        <GroupBox key={group.id} group={group} level={level} mixedDarks={mixedDarks} />
       ))}
     </div>
   )

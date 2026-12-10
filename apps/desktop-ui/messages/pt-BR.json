@@ -8166,6 +8166,7 @@
   "output_source": "Arquivo a copiar",
   "calibrate_master_dated": "Master · {date} (revisão {revision})",
   "calibrate_master_revision": "Master (revisão {revision})",
+  "calibrate_dark_revision": "Revisão {revision}",
   "calibrate_declined": "Nenhum: recusado",
   "calibrate_source": "Origem",
   "calibrate_master": "Master",

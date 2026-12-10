@@ -98,7 +98,7 @@ function Diagrams() {
   const [sample, setSample] = useState<SampleState>("live")
   const error = useSampleError(sample, () => setSample("live"))
   return (
-    <ComponentSection components={["CalibrationDiagram", "CalibrationChoiceBadge", "MixedDarksNotice", "PlaceLink"]} description={m.catalogue_f4_diagram_desc()} level={3}>
+    <ComponentSection components={["CalibrationDiagram", "CalibrationChoiceBadge", "MixedDarksNotice", "MixedDarksHover", "PlaceLink"]} description={m.catalogue_f4_diagram_desc()} level={3}>
       <div className="space-y-4">
         <Specimen caption={m.catalogue_f4_states()}>
           <div className="w-full space-y-2">

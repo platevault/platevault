@@ -230,7 +230,7 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     act(() => label.focus())
     const card = await screen.findByLabelText(m.calibration_diagram_mixed_darks(), { selector: "[data-slot=hover-card-content]" })
     const items = within(card).getAllByRole("listitem")
-    expect(items.map((li) => li.textContent)).toEqual([expect.stringContaining(m.calibrate_master_revision({ revision: 3 })), expect.stringContaining(m.calibrate_master_revision({ revision: 4 }))])
+    expect(items.map((li) => li.textContent)).toEqual([expect.stringContaining(m.calibrate_dark_revision({ revision: 3 })), expect.stringContaining(m.calibrate_dark_revision({ revision: 4 }))])
     expect(items[0]!.textContent).toMatch(/Ha/)
     expect(items[1]!.textContent).toMatch(/OIII/)
   })
