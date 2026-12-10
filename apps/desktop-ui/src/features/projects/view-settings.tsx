@@ -1,10 +1,10 @@
 /**
  * View settings: the chosen application, its recorded capability evidence,
- * its tool layout note, the View mode and the processing location (J23 S8,
+ * the View mode and the processing location (J23 S8,
  * PREP-FR-01, PREP-FR-02, PREP-FR-17).
  */
 import { useQuery } from "@tanstack/react-query"
-import type { Capability, InputBehavior, Profile, ProfileKind, ProjectViewSettings_Serialize } from "@/api/ipc"
+import type { Capability, InputBehavior, Profile, ProjectViewSettings_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { BoxTable } from "@/components/app/box"
@@ -57,45 +57,12 @@ function EvidenceTable({ profile }: { profile: Profile }) {
 }
 
 /**
- * PREP-FR-17's provisional tool layout, per profile kind.
- * shortcut: static per kind; the Project-dependent parts (GAIN/OFFSET Pre
- * keywords, SASpro's two passes for mixed dark versions) need Project data
- * the View settings IPC does not carry yet (astro_plan-0k68e).
- */
-function layoutLines(m: Messages, kind: ProfileKind): string[] {
-  switch (kind) {
-    case "siril":
-      return [m.view_layout_note_siril(), m.view_layout_note_siril_unsupported()]
-    case "wbpp":
-      return [m.view_layout_note_wbpp()]
-    case "seti":
-      return [m.view_layout_note_seti()]
-    case "generic":
-      return [m.view_layout_note_generic()]
-  }
-}
-
-function LayoutNote({ profile }: { profile: Profile }) {
-  const m = useMessages()
-  return (
-    <>
-      {profile.kind === "generic" ? null : <p>{m.view_layout_note_provisional()}</p>}
-      {layoutLines(m, profile.kind).map((line) => (
-        <p key={line}>{line}</p>
-      ))}
-    </>
-  )
-}
-
-/**
- * The chosen application's evidence and tool layout, as View step sections
- * right after View settings: the layout note sits here, not in the Apply sheet.
+ * The chosen application's evidence, as a View step section right after View settings.
  */
 export function applicationSections(m: Messages, profile: Profile | undefined): DetailSection[] {
   if (!profile) return []
   return [
     { id: "view-evidence", title: m.calibration_choices_evidence_of({ name: profile.name }), flush: true, content: <EvidenceTable profile={profile} /> },
-    { id: "view-layout", title: m.view_layout_note_of({ name: profile.name }), content: <LayoutNote profile={profile} /> },
   ]
 }
 

@@ -1,0 +1,27 @@
+# Copy rule: no descriptions
+
+Owner rule, 2026-12-10: **a UI should not need a description; if it does, it is not a good UI.**
+
+Spec: `specs/043-ui-redesign-platevault/spec.md` (section 3).
+
+## Remove
+
+- Helper text under a heading, field, switch or dialog.
+- "What X does" and "what X never does" sentences.
+- Reassurance: "Your library and its files are unchanged", "Nothing was written".
+- Hints that restate the label, such as a search placeholder that lists the sources it searches.
+- Notes that explain how a number is built or how a layout works.
+
+## Keep
+
+- Labels and values.
+- Real errors: what failed and what to do.
+- Empty states that state a fact ("No sessions yet.").
+- Confirm titles and the consequence a person must decide on, when it is not visible elsewhere.
+
+## In code
+
+- Do not pass `description`, `help` or `summary` to a field or section to explain it. Pass one only for a value or a state.
+- Drop any `aria-describedby` that pointed at removed text.
+- Delete the message key in every locale when its last use goes.
+- `apps/desktop-ui/src/lib/copy-rule.test.tsx` lists the strings the owner named; none may return.

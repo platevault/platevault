@@ -264,7 +264,6 @@ export function SingleKeyShortcutsField() {
   return (
     <SwitchField
       label={m.shortcuts_single_key()}
-      description={m.shortcuts_single_key_hint({ mod: MOD_LABEL, escape: m.key_escape() })}
       checked={singleKeyShortcuts}
       onChange={(value) => setSingleKeyShortcuts(value)}
     />

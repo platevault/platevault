@@ -206,7 +206,7 @@ function SwitchAndPathFields() {
         <PathField label={m.run_profile_application()} mode="executable" source={FIXTURE_DISK} value={app} onChange={setApp} />
         <PathField label={m.import_type_light()} mode="file" source={FIXTURE_DISK} filters={FRAME_FILES} initialPath="/Volumes/Astro/Captures" value={file} onChange={setFile} error={file ? undefined : m.settings_name_required()} />
         <PathField label={m.run_layout_output_folder()} mode="folder" source={FIXTURE_DISK} value={folder} onChange={setFolder} disabled />
-        <FilesField label={m.calibration_import_files_label()} description={m.calibration_import_files_help()} source={FIXTURE_DISK} filters={FRAME_FILES} initialPath="/Volumes/Astro/Captures" value={files} onChange={setFiles} />
+        <FilesField label={m.calibration_import_files_label()} source={FIXTURE_DISK} filters={FRAME_FILES} initialPath="/Volumes/Astro/Captures" value={files} onChange={setFiles} />
       </div>
     </ComponentSection>
   )

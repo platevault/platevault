@@ -907,7 +907,6 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       renderAt("/settings/applications")
       const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
       expect(await within(row).findByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
-      expect(within(row).getByText(m.settings_developer_mode_check_note({ name: "Results" }), { exact: false })).toBeInTheDocument()
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(host.sent("library_check_symlinks")).toEqual([])
     },

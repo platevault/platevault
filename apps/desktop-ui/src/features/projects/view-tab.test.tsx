@@ -272,36 +272,6 @@ describe("View step", { timeout: TEST_MS }, () => {
     expect(screen.queryByText(m.project_view_no_application())).toBeNull()
   }, TEST_MS)
 
-  it("says Siril needs one set per night when flats differ by night", async () => {
-    host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(PROFILE) })
-    renderView()
-    const note = await screen.findByRole("region", { name: m.view_layout_note_of({ name: "Siril" }) })
-    expect(note).toHaveTextContent(/each night gets its own set/)
-    expect(note).toHaveTextContent(/Sirilic/)
-  })
-
-  it("shows the chosen application's layout note, naming what Siril does not support", async () => {
-    host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(PROFILE) })
-    renderView()
-    const note = await screen.findByRole("region", { name: m.view_layout_note_of({ name: "Siril" }) })
-    expect(note).toHaveTextContent(m.view_layout_note_siril())
-    expect(note).toHaveTextContent(m.view_layout_note_siril_unsupported())
-  })
-
-  it("shows the WBPP layout note for a WBPP application", async () => {
-    host({ prepare_profiles: () => [{ ...profile("read_only"), name: "PixInsight", kind: "wbpp" }], project_inputs: () => inputs(PROFILE) })
-    renderView()
-    const note = await screen.findByRole("region", { name: m.view_layout_note_of({ name: "PixInsight" }) })
-    expect(note).toHaveTextContent(m.view_layout_note_wbpp())
-  })
-
-  it("says a generic application gets no tool layout", async () => {
-    host({ prepare_profiles: () => [{ ...profile("unknown"), name: "Tool", kind: "generic", capabilityEvidence: {} }], project_inputs: () => inputs(PROFILE) })
-    renderView()
-    const note = await screen.findByRole("region", { name: m.view_layout_note_of({ name: "Tool" }) })
-    expect(note).toHaveTextContent(m.view_layout_note_generic())
-  })
-
   it("names the evidence table's columns, and its sort controls take the keyboard", async () => {
     const user = userEvent.setup()
     host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(PROFILE) })
@@ -319,12 +289,11 @@ describe("View step", { timeout: TEST_MS }, () => {
     expect(names).toEqual([...names].sort((a, b) => a!.localeCompare(b!)))
   })
 
-  it("shows no evidence or layout note while no application is chosen", async () => {
+  it("shows no evidence while no application is chosen", async () => {
     host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(null) })
     renderView()
     expect(await screen.findByText(m.project_view_no_application())).toBeInTheDocument()
     expect(screen.queryByRole("table", { name: m.calibration_choices_evidence_of({ name: "Siril" }) })).toBeNull()
-    expect(screen.queryByRole("region", { name: m.view_layout_note_of({ name: "Siril" }) })).toBeNull()
   })
 
   it("reads input writes as unknown when the application has no evidence", async () => {
@@ -633,61 +602,6 @@ describe("Apply sheet: the changes it applies (J21 S9, J25 S5)", { timeout: TEST
     expect(dialogApply(dialog)).toHaveAttribute("aria-disabled", "true")
   })
 
-  it("says to re-add the View in the tool when a split gives the Project its first group folders", async () => {
-    host({
-      project_inputs: () => {
-        const base = inputs(null)
-        base.desired.groups.push(group2(base))
-        base.desired.sessions = [member(base, S1, G2, "user"), member(base, S2, G1)]
-        base.pending = [
-          { change: "group_added", groupId: G2, name: "Rig · 2" },
-          { change: "session_moved", sessionId: S1, fromGroup: G1, toGroup: G2 },
-        ]
-        return base
-      },
-    })
-    renderView("stage=view&apply=open")
-    const dialog = await screen.findByRole("dialog")
-    expect(await within(dialog).findByText(m.project_apply_readd_view())).toBeInTheDocument()
-  })
-
-  it("says nothing about re-adding the View when the only group is renamed: a one-group View has no group folder", async () => {
-    host({ project_inputs: () => ({ ...inputs(null), pending: [{ change: "group_renamed", groupId: G1, from: "Rig · Framing 0", to: "Rig · Framing 1" }] }) })
-    renderView("stage=view&apply=open")
-    const dialog = await screen.findByRole("dialog")
-    expect(await within(dialog).findByText(m.project_change_group_renamed({ from: "Rig · Framing 0", to: "Rig · Framing 1" }))).toBeInTheDocument()
-    expect(within(dialog).queryByText(m.project_apply_readd_view())).not.toBeInTheDocument()
-  })
-
-  it("says nothing about re-adding the View when only the panel keyword changes and no group is a panel", async () => {
-    host({
-      project_inputs: () => {
-        const base = inputs(null)
-        base.desired.groups.push(group2(base))
-        base.pending = [{ change: "keywords_changed", from: { group: "GROUP", panel: "PANEL" }, to: { group: "GROUP", panel: "MOSAIC" } }]
-        return base
-      },
-    })
-    renderView("stage=view&apply=open")
-    const dialog = await screen.findByRole("dialog")
-    expect(await within(dialog).findByText(m.project_change_keywords())).toBeInTheDocument()
-    expect(within(dialog).queryByText(m.project_apply_readd_view())).not.toBeInTheDocument()
-  })
-
-  it("says to re-add the View when the group keyword changes", async () => {
-    host({
-      project_inputs: () => {
-        const base = inputs(null)
-        base.desired.groups.push(group2(base))
-        base.pending = [{ change: "keywords_changed", from: { group: "GROUP", panel: "PANEL" }, to: { group: "SET", panel: "PANEL" } }]
-        return base
-      },
-    })
-    renderView("stage=view&apply=open")
-    const dialog = await screen.findByRole("dialog")
-    expect(await within(dialog).findByText(m.project_apply_readd_view())).toBeInTheDocument()
-  })
-
   it("never lets a change list read before the sheet opened stand in for the plan, even at the same Project revision", async () => {
     let reads = 0
     let release: (value: ProjectInputs_Serialize) => void = () => {}
@@ -788,7 +702,6 @@ describe("Apply sheet: the changes it applies (J21 S9, J25 S5)", { timeout: TEST
     renderView("stage=view&apply=open")
     const dialog = await screen.findByRole("dialog")
     expect(await within(dialog).findByText(m.pending_session_added({ session: "–", group: "Rig · Framing 1" }))).toBeInTheDocument()
-    expect(within(dialog).queryByText(m.project_apply_readd_view())).not.toBeInTheDocument()
   })
 
   it("names the group a moved session left even when the move removed that group", async () => {

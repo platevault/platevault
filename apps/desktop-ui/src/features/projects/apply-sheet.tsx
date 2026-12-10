@@ -37,7 +37,7 @@ import { formatBytes, formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { startApply } from "./apply-run"
 import { gateReducer, type Gate, openGate } from "./apply-gate"
-import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeText, pendingGroupName, sourceText } from "./apply-words"
+import { applyBlocker, changeSession, changeSource, changeText, pendingGroupName, sourceText } from "./apply-words"
 import { applyPreviewQuery, inputsQuery, type ProjectHeader, projectWrite } from "./queries"
 import { modeText, pathText } from "./words"
 
@@ -323,7 +323,7 @@ function SheetBody({
         </Section>
       ) : null}
       {preview.foreign.length > 0 ? (
-        <Section title={m.project_apply_unplaced()} description={m.apply_sheet_foreign_hint()}>
+        <Section title={m.project_apply_unplaced()}>
           <BoxTable
             label={m.project_apply_unplaced()}
             rows={preview.foreign}
@@ -374,9 +374,8 @@ function ChangesSection({ review, first, plan, onRefresh }: { review: ChangeRevi
     { id: "change", header: m.dialog_changes(), cell: (r) => r.change, sortValue: (r) => r.change, rowHeader: true, truncate: true },
     { id: "source", header: m.project_change_source(), cell: (r) => r.source, sortValue: (r) => r.source },
   ]
-  const relayout = !first && changesFolderLayout(ready.desired.groups, ready.pending)
   return (
-    <Section title={m.dialog_changes()} description={relayout ? m.project_apply_readd_view() : undefined}>
+    <Section title={m.dialog_changes()}>
       <BoxTable label={m.dialog_changes()} rows={shown} columns={columns} getRowId={(r) => r.id} rowLabel={(r) => r.change} />
     </Section>
   )

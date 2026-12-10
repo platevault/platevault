@@ -98,7 +98,7 @@ export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: 
                   action={<IconButton label={m.equipment_remove_filter({ n })} icon={X} onClick={() => set({ filters: values.filters.filter((f) => f.key !== draft.key) })} />}
                 >
                   <TextField label={m.equipment_name()} value={draft.name} onChange={(name) => edit(draft.key, { name })} error={shown.name} />
-                  <TextField label={m.equipment_matches_filter()} description={m.equipment_comma_separated()} value={draft.matchValues} onChange={(matchValues) => edit(draft.key, { matchValues })} />
+                  <TextField label={m.equipment_matches_filter()} value={draft.matchValues} onChange={(matchValues) => edit(draft.key, { matchValues })} />
                   <ChoiceListField<Band> label={m.equipment_bands()} value={draft.bands} options={BANDS.map((band) => ({ value: band, label: band }))} onChange={(bands) => edit(draft.key, { bands })} error={shown.bands} />
                 </FieldGroup>
               )

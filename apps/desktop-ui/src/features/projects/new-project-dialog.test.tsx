@@ -244,7 +244,7 @@ describe("New Project", () => {
     await screen.findByRole("group", { name: m.goal_channel_goal({ channel: "Ha" }) })
     const limits = screen.getAllByRole("spinbutton", { name: m.goal_fwhm_max() })
     expect(limits).toHaveLength(1)
-    expect(limits[0]).toHaveAccessibleDescription(m.goal_fwhm_shared())
+    expect(limits[0]).not.toHaveAccessibleDescription()
     await user.type(limits[0]!, "2.5")
     await user.click(createButton())
     expect(await createdGoals(created)).toEqual([

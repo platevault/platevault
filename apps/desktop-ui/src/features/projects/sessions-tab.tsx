@@ -283,7 +283,7 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
     icon: Trash2,
     kind: "destructive",
     unavailable: lockedReason(ctx, m.project_remove_session()),
-    confirm: { title: m.project_remove_sessions_title({ count: ids.length, project: ctx.header.name }), summary: m.project_remove_session_summary(), confirm: { label: m.project_remove(), kind: "destructive" } },
+    confirm: { title: m.project_remove_sessions_title({ count: ids.length, project: ctx.header.name }), confirm: { label: m.project_remove(), kind: "destructive" } },
     run: async () => {
       const result = await ctx.writes.removeSessions(ids)
       if (result.ok) setSelected([])

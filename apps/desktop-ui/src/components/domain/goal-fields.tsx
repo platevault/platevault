@@ -159,7 +159,7 @@ export function GoalValuesEditor({
               </FieldGroup>
             )
           })}
-      {bar && values.length > 0 ? <NumberField label={m.goal_fwhm_max()} description={m.goal_fwhm_shared()} min={0.5} step={0.1} value={bar.maxArcsec} onChange={bar.onChange} /> : null}
+      {bar && values.length > 0 ? <NumberField label={m.goal_fwhm_max()} min={0.5} step={0.1} value={bar.maxArcsec} onChange={bar.onChange} /> : null}
     </Box>
   )
 }

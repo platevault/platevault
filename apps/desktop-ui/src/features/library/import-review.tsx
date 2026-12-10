@@ -40,11 +40,6 @@ import { blockText, duplicateText, frameTypeText, itemType, phaseText } from "./
 
 const TYPES: NamingFrameType[] = ["light", "flat", "dark", "bias", "master_flat", "master_dark", "master_bias"]
 
-/** What Copy and Move do to the sources (STO-IMP-FR-04): Copy keeps them; Move trashes each once its copy and it re-verify. */
-export function modeEffect(m: Messages, mode: ImportMode): string {
-  return mode === "copy" ? m.import_copy_effect() : m.import_move_effect()
-}
-
 /** Import N frames, with every destination in its confirm; unavailable while nothing is Ready or the source is away. */
 export function startAction(m: Messages, op: ImportOperation_Serialize, mode: ImportMode, run: () => Promise<unknown> | unknown): Action {
   const ready = op.summary.ready
@@ -59,7 +54,7 @@ export function startAction(m: Messages, op: ImportOperation_Serialize, mode: Im
     unavailable,
     confirm: {
       title: m.import_import_frames_title({ count: ready, frames: formatCount(ready) }),
-      summary: `${m.import_copies_into({ size: formatBytes(bytes), locations: chosen.map((d) => d.name).join(", ") })} · ${modeEffect(m, mode)}`,
+      summary: m.import_copies_into({ size: formatBytes(bytes), locations: chosen.map((d) => d.name).join(", ") }),
       confirm: { label: mode === "move" ? m.import_move() : m.import_copy(), kind: "primary" },
     },
     run: run as Action["run"],
@@ -74,7 +69,7 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
   const s = op.summary
   return (
     <>
-      {op.sourceAvailability !== "available" ? <Notice tone="offline" title={m.import_source_disconnected({ name: op.sourcePath.display })}>{m.import_source_offline_detail()}</Notice> : null}
+      {op.sourceAvailability !== "available" ? <Notice tone="offline" title={m.import_source_disconnected({ name: op.sourcePath.display })} /> : null}
       <Section
         title={m.import_preview()}
         actions={editable ? <ActionBar actions={[{ id: "recheck", label: m.apps_check_again(), run: () => write(() => library.importRecheck(op.id, op.revision)) }]} /> : undefined}
@@ -110,7 +105,6 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
           ]}
           onChange={onMode}
           disabled={!editable}
-          description={modeEffect(m, mode)}
         />
       </Section>
     </>

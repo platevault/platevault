@@ -145,29 +145,6 @@ export function pendingGroupName(m: Messages, groups: readonly ProjectGroup[], p
   return (id) => groups.find((g) => g.id === id)?.name ?? pending.find((c) => c.change === "group_removed" && c.groupId === id)?.name ?? m.project_group_missing()
 }
 
-/** Changes to the set or the names of the View's group folders. */
-const FOLDER_CHANGES: ReadonlySet<PendingChange_Serialize["change"]> = new Set(["group_added", "group_removed", "group_renamed", "group_panel_changed"])
-
-/**
- * Whether this Apply changes the View's group folders, so the tool's View
- * must be added again (J25 S5). The installed layout is the Project's groups
- * without the pending additions and with the pending removals. A one-group
- * View has no group folder level (`group_folders` in platevault-core), so a
- * change there alters no folder; a move between groups that stay alters none.
- * A keyword change alters the folders only for the keyword a folder uses: the
- * group keyword names every group folder, the panel keyword only a panel's.
- * shortcut: a rename whose folder token stays the same still counts; exact once the preview carries the installed folders.
- */
-export function changesFolderLayout(groups: readonly ProjectGroup[], pending: readonly PendingChange_Serialize[]): boolean {
-  const groupCount = groups.length
-  const added = pending.filter((c) => c.change === "group_added").length
-  const removed = pending.filter((c) => c.change === "group_removed").length
-  const installed = groupCount - added + removed
-  if (installed <= 1 && groupCount <= 1) return false
-  if (installed > 1 !== groupCount > 1) return true
-  return pending.some((c) => FOLDER_CHANGES.has(c.change) || (c.change === "keywords_changed" && (c.from.group !== c.to.group || (c.from.panel !== c.to.panel && groups.some((g) => g.panel)))))
-}
-
 /** One pending change in words; `groupName` words a group id. */
 export function changeText(m: Messages, change: PendingChange_Serialize, sessionName: (id: string) => string, groupName: (id: string) => string): string {
   switch (change.change) {

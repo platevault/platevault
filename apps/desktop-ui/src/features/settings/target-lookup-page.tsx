@@ -147,7 +147,7 @@ function LookupDialog({ record, open, onOpenChange }: { record: LookupSettingsRe
         run: () => refusing(settingsWrite(client, () => library.lookupProviderSave(values, record.revision)), {}),
       }}
     >
-      <SwitchField label={m.settings_lookup_online()} description={m.settings_lookup_online_help()} checked={values.online} onChange={(online) => set({ online })} />
+      <SwitchField label={m.settings_lookup_online()} checked={values.online} onChange={(online) => set({ online })} />
       <SegmentedField<LookupProvider>
         label={m.settings_lookup_provider()}
         value={values.provider}
