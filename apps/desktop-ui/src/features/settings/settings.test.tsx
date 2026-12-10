@@ -889,7 +889,11 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       expect(host.sent("library_check_symlinks")).toEqual([{ folder: results.location.path }])
       await user.click(within(row).getByRole("button", { name: m.settings_open_windows_settings() }))
       expect(host.sent("library_open_developer_settings")).toEqual([{}])
+      // Check again rereads the setting only; the folder probe runs again only through Check now.
       await user.click(within(row).getByRole("button", { name: m.apps_check_again() }))
+      await waitFor(() => expect(host.sent("library_developer_mode")).toHaveLength(2))
+      expect(host.sent("library_check_symlinks")).toHaveLength(1)
+      await user.click(within(row).getByRole("button", { name: m.settings_developer_mode_check() }))
       await waitFor(() => expect(host.sent("library_check_symlinks")).toHaveLength(2))
       cleanup()
       vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel")
@@ -922,7 +926,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
-    "offers Open Windows settings when the status read says Off, and reads Not checked when it is unknown (J18 S7a)",
+    "offers Open Windows settings when the status read says Off, and reads Unknown when it cannot be read (J18 S7a)",
     async () => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
       const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
@@ -938,6 +942,43 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const blank = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
       expect(await within(blank).findByText(m.status_unknown())).toBeInTheDocument()
       await waitFor(() => expect(unknown.sent("library_developer_mode")).toHaveLength(1))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "Check again rereads Developer Mode: Off, the switch turns on, Check again reads On, with no folder probe (J18 S7a)",
+    async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
+      // No folder registered: Check again must still reread the setting.
+      const host = serve(catalog({ locations: [] }))
+      host.state.developerMode = false
+      const { user } = renderAt("/settings/applications")
+      const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
+      expect(within(row).queryByRole("button", { name: m.settings_developer_mode_check() })).toBeNull()
+      await user.click(within(row).getByRole("button", { name: m.settings_open_windows_settings() }))
+      expect(host.sent("library_open_developer_settings")).toEqual([{}])
+      // Open Windows settings alone does not change the row.
+      expect(within(row).getByText(m.status_off())).toBeInTheDocument()
+      host.state.developerMode = true
+      await user.click(within(row).getByRole("button", { name: m.apps_check_again() }))
+      expect(await within(row).findByText(m.status_on())).toBeInTheDocument()
+      expect(within(row).queryByText(m.status_off())).toBeNull()
+      expect(host.sent("library_developer_mode")).toHaveLength(2)
+      expect(host.sent("library_check_symlinks")).toEqual([])
+      cleanup()
+      // With a folder registered, Check again still reads the setting and never probes the folder.
+      const withFolder = serve(catalog({ locations: [location("loc-2", "Results", "results")] }))
+      withFolder.state.developerMode = false
+      const second = renderAt("/settings/applications")
+      const again = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(again).findByText(m.status_off())).toBeInTheDocument()
+      withFolder.state.developerMode = true
+      await second.user.click(within(again).getByRole("button", { name: m.apps_check_again() }))
+      expect(await within(again).findByText(m.status_on())).toBeInTheDocument()
+      expect(within(again).getByText(m.status_not_checked())).toBeInTheDocument()
+      expect(withFolder.sent("library_check_symlinks")).toEqual([])
     },
     TEST_MS,
   )
@@ -1068,13 +1109,17 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       expect(await within(row).findByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
       failing = true
       await act(() => client.invalidateQueries())
-      // The row is replaced by the failure view, so look it up again rather than hold the old node.
+      // The row is replaced by the failure view, so look it up again rather than hold the old node;
+      // wait for the swap first, since the row's own Check again (the setting's reread) shares the label.
+      await waitFor(() => expect(screen.queryByRole("button", { name: m.settings_developer_mode_check() })).toBeNull())
       const again = await screen.findByRole("button", { name: m.apps_check_again() })
       failing = false
       await user.click(again)
       const healed = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
       expect(await within(healed).findByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
-      expect(within(healed).queryByRole("button", { name: m.apps_check_again() })).toBeNull()
+      // The failure view is gone: the healed row names its folder, and its one Check again is the setting's own.
+      expect(within(healed).getByText(m.settings_symlinks_in({ name: "Lights" }))).toBeInTheDocument()
+      expect(within(healed).getAllByRole("button", { name: m.apps_check_again() })).toHaveLength(1)
     },
     TEST_MS,
   )
@@ -1133,7 +1178,11 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       expect(host.sent("library_open_developer_settings")).toEqual([{}])
       expect(await within(row).findByText(m.targets_permission_denied())).toBeInTheDocument()
       expect(host.sent("library_pick_folder")).toEqual([])
+      // Check again rereads the setting and probes no folder; Check now probes it again.
       await user.click(within(row).getByRole("button", { name: m.apps_check_again() }))
+      await waitFor(() => expect(host.sent("library_developer_mode")).toHaveLength(2))
+      expect(host.sent("library_check_symlinks")).toHaveLength(1)
+      await user.click(within(row).getByRole("button", { name: m.settings_developer_mode_check() }))
       await waitFor(() => expect(host.sent("library_check_symlinks")).toHaveLength(2))
     },
     TEST_MS,

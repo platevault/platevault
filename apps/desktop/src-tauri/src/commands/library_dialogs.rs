@@ -127,7 +127,6 @@ impl DataDirectory {
 
 #[cfg(test)]
 mod settings_tests {
-    use std::cell::RefCell;
     use std::io::{Error, ErrorKind};
 
     use platevault_core::LibraryErrorCode;
@@ -159,38 +158,89 @@ mod settings_tests {
         }
     }
 
-    /// Every operation a reader performs, in order.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Op {
-        OpenKey,
-        ReadValue,
-        CreateFile,
-        RemoveFile,
-    }
+    /// The env var that turns `monitored_reader_child` into a real run; unset, it does nothing.
+    const CHILD_READER: &str = "PLATEVAULT_MONITORED_READER";
 
-    /// J18 S7a: the status read may only read; any create counts, even one removed again.
-    fn only_reads(ops: &[Op]) -> bool {
-        ops.iter().all(|op| matches!(op, Op::OpenKey | Op::ReadValue))
-    }
-
+    /// What the child process runs under monitoring: the real status command, or the control.
     #[test]
-    fn a_create_then_remove_fails_the_read_only_check() {
-        assert!(only_reads(&[Op::OpenKey, Op::ReadValue]));
-        assert!(!only_reads(&[Op::OpenKey, Op::CreateFile, Op::RemoveFile, Op::ReadValue]));
-    }
-
-    #[test]
-    fn reading_developer_mode_only_reads() {
-        for (open, value) in [(Ok(()), Ok(1)), (Ok(()), Err(denied())), (Err(denied()), Ok(1))] {
-            let ops = RefCell::new(Vec::new());
-            ops.borrow_mut().push(Op::OpenKey);
-            let mut value = Some(value);
-            developer_mode_from_reads(open, |()| {
-                ops.borrow_mut().push(Op::ReadValue);
-                value.take().unwrap()
-            });
-            assert!(only_reads(&ops.borrow()), "{:?}", ops.borrow());
+    fn monitored_reader_child() {
+        let Ok(which) = std::env::var(CHILD_READER) else { return };
+        match which.as_str() {
+            // The production path: the IPC command and the registry reader it spawns.
+            "status" => {
+                let _ = tauri::async_runtime::block_on(library_developer_mode());
+            }
+            // The control: a write that leaves no file behind, as a probe file would.
+            "control" => {
+                std::fs::write("probe.tmp", b"x").unwrap();
+                std::fs::remove_file("probe.tmp").unwrap();
+            }
+            other => panic!("unknown reader {other}"),
         }
+    }
+
+    /// Every entry under `root`, directories included, with its kind, length and
+    /// modified time: a create then remove leaves no entry but moves its folder's time.
+    fn snapshot(root: &std::path::Path) -> Vec<(std::path::PathBuf, bool, u64, std::time::SystemTime)> {
+        let mut entries = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(path) = pending.pop() {
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                for entry in std::fs::read_dir(&path).unwrap() {
+                    pending.push(entry.unwrap().path());
+                }
+            }
+            entries.push((path, meta.is_dir(), meta.len(), meta.modified().unwrap()));
+        }
+        entries.sort();
+        entries
+    }
+
+    /// Run `which` in a child test process whose working directory, home, app
+    /// data and temp folders all sit in one fresh folder, and report whether
+    /// that folder is byte-for-byte and time-for-time unchanged afterwards.
+    fn touches_no_file(which: &str) -> bool {
+        let root = tempfile::tempdir().unwrap();
+        // Instrumented builds write their profile elsewhere, never into the watched folder.
+        let profiles = tempfile::tempdir().unwrap();
+        let (cwd, home, temp) = (root.path().join("cwd"), root.path().join("home"), root.path().join("temp"));
+        let (roaming, local) = (home.join("AppData/Roaming"), home.join("AppData/Local"));
+        for dir in [&cwd, &temp, &roaming, &local] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let name = format!("{}::monitored_reader_child", module_path!().split_once("::").unwrap().1);
+        let before = snapshot(root.path());
+        // Folder times have a resolution; a pause makes any later change visible.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", &name, "--nocapture", "--test-threads=1"]).current_dir(&cwd).env(CHILD_READER, which);
+        for key in ["HOME", "USERPROFILE"] {
+            child.env(key, &home);
+        }
+        child.env("APPDATA", &roaming).env("LOCALAPPDATA", &local);
+        for key in ["TMPDIR", "TMP", "TEMP"] {
+            child.env(key, &temp);
+        }
+        if std::env::var_os("LLVM_PROFILE_FILE").is_none() {
+            child.env("LLVM_PROFILE_FILE", profiles.path().join("child-%p.profraw"));
+        }
+        let out = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        // The child must have run exactly the one test, or a clean result proves nothing.
+        assert!(out.status.success() && stdout.contains("1 passed"), "child {which} did not run: {stdout}");
+        snapshot(root.path()) == before
+    }
+
+    #[test]
+    fn a_create_then_remove_is_seen_by_the_file_monitor() {
+        assert!(!touches_no_file("control"));
+    }
+
+    /// J18 S7a: reading Developer Mode creates, links or moves no file.
+    #[test]
+    fn reading_developer_mode_touches_no_file() {
+        assert!(touches_no_file("status"));
     }
 
     #[cfg(not(windows))]

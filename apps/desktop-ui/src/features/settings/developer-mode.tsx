@@ -7,9 +7,10 @@
  * nothing waits for it. When Off, Open Windows settings starts the OS settings page.
  *
  * J18 S7a: "the check creates, links or moves no file". On open the row reads
- * the setting through `library_developer_mode`, which touches no folder. The
- * folder probe writes a test file and a link, so it never runs by itself: it
- * runs only when the user chooses Check now, and the row names the folder.
+ * the setting through `library_developer_mode`, which touches no folder, and
+ * Check again reads it once more, folder or not. The folder probe writes a
+ * test file and a link, so it never runs by itself: it runs only when the user
+ * chooses Check now, and the row names the folder.
  */
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { data, type LocationState, library, type NativePathWire } from "@/api/ipc"
@@ -38,9 +39,9 @@ export function DeveloperModeCheck({ rows }: { rows: { state: LocationState }[] 
   const probe = () => {
     if (path !== null) checked.mutate(path)
   }
-  const check: Action = asked
-    ? { id: "check-symlinks", label: m.apps_check_again(), run: probe }
-    : { id: "check-symlinks", label: m.settings_developer_mode_check(), run: probe }
+  // Check again rereads the setting only (J18 S7a: after turning the switch on, it reads On); it never probes a folder.
+  const recheck: Action = { id: "check-developer-mode", label: m.apps_check_again(), run: () => void status.refetch() }
+  const check: Action = { id: "check-symlinks", label: m.settings_developer_mode_check(), run: probe }
   const openSettings: Action = {
     id: "open-windows-settings",
     label: m.settings_open_windows_settings(),
@@ -73,7 +74,7 @@ export function DeveloperModeCheck({ rows }: { rows: { state: LocationState }[] 
           : checked.isError
             ? readError(m, checked.error)
             : m.common_loading()
-  const actions = path === null ? (off ? [openSettings] : []) : off ? [check, openSettings] : [check]
+  const actions = [...(off ? [openSettings] : []), recheck, ...(path === null ? [] : [check])]
   return (
     <Section id="setup-developer-mode" title={m.settings_developer_mode()} actions={actions.length > 0 ? <ActionBar actions={actions} /> : undefined}>
       <KeyValueList
