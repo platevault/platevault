@@ -64,7 +64,8 @@ export function DeveloperModeCheck({ rows, refusal }: { rows: { state: LocationS
     run: () => library.libraryOpenDeveloperSettings(),
   }
   const result = asked ? checked.data : undefined
-  const read = status.data
+  // A failed reread keeps the last good value; it must not stand in for the current setting.
+  const read = status.isSuccess ? status.data : undefined
   // A current registry On wins over an earlier folder denial: the switch is already on, so the settings page has nothing to offer.
   const off = read === false || (read !== true && (result === "developer_mode_off" || refusal !== undefined))
   // The registry says whether the switch is on; the folder probe says only whether a link can be made

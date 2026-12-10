@@ -110,7 +110,8 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   const [reviewed, setReviewed] = useState<ApplyPreview_Serialize | null>(null)
   const [ticked, setTicked] = useState<string[]>([])
   // The reviewed basis is the first read that finished after the sheet opened; a cached one never stands in for it.
-  if (!reviewed && preview.data && !preview.isFetching) setReviewed(preview.data)
+  // A failed read keeps the last good data, so only a successful read counts.
+  if (!reviewed && preview.status === "success" && !preview.isFetching) setReviewed(preview.data)
   const shown = reviewed
   const stale = reviewed !== null && preview.data !== undefined && !sameBasis(reviewed, preview.data)
   // Like the preview, the change list counts only when read after the sheet opened (or after Show latest).
@@ -146,10 +147,16 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
       })
     },
   }
+  // A read again becomes the reviewed basis only when it succeeded: a failed refetch still
+  // carries the last good data, which must not replace the reviewed plan or clear the selections.
+  const adopt = (next: { status: string; data?: ApplyPreview_Serialize }) => {
+    if (next.status !== "success" || !next.data) return
+    setReviewed(next.data)
+    setTicked([])
+  }
   const refresh = async () => {
     const [next] = await Promise.all([preview.refetch(), readChanges()])
-    if (next.data) setReviewed(next.data)
-    setTicked([])
+    adopt(next)
   }
   const error = preview.error ? failureOf(preview.error) : null
   return (
@@ -178,9 +185,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
           onChecked={async () => {
             // The next finished read becomes the reviewed basis: the check asked the platform now.
             // The reviewed read stays shown until then, so the check row (and its result) stays mounted.
-            const next = await preview.refetch()
-            if (next.data) setReviewed(next.data)
-            setTicked([])
+            adopt(await preview.refetch())
           }}
         />
       ) : null}
