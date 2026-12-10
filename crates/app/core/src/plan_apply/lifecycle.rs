@@ -1,11 +1,11 @@
 use super::{
     active_runs, append_plan_transition, apply_repo, audit_item_cancelled, bus_err,
     check_overlap_and_register, compute_plan_path_set, db_err, item_row_to_executor_item,
-    plans_repo, resolve_root_path, spawn_executor_run, ActiveRun, CancellationToken, CasSnapshot,
-    ContractError, ErrorCode, ErrorSeverity, EventBus, ExecutorItem, HashMap, PlanApplyStatus,
-    PlanApplyingResumed, PlanCancelResponse, PlanItemRetryResponse, PlanItemSkipResponse,
-    PlanResumeResponse, RetryQueue, SkipSet, Source, SpawnExecutorParams, SqlitePool, Timestamp,
-    Utf8Path, Utf8PathBuf, TOPIC_PLAN_APPLYING_RESUMED,
+    plans_repo, resolve_root_path, spawn_executor_run, try_resolve_root_path, ActiveRun,
+    CancellationToken, CasSnapshot, ContractError, ErrorCode, ErrorSeverity, EventBus,
+    ExecutorItem, HashMap, PlanApplyStatus, PlanApplyingResumed, PlanCancelResponse,
+    PlanItemRetryResponse, PlanItemSkipResponse, PlanResumeResponse, RetryQueue, SkipSet, Source,
+    SpawnExecutorParams, SqlitePool, Timestamp, Utf8Path, Utf8PathBuf, TOPIC_PLAN_APPLYING_RESUMED,
 };
 
 // ── startup sweep ────────────────────────────────────────────────────────────
@@ -272,7 +272,9 @@ pub(super) async fn revalidate_pause_condition(
                 return Ok(());
             };
             let Some(root_id) = item.from_root_id.as_deref() else { return Ok(()) };
-            let Some(root) = resolve_root_path(pool, root_id).await else { return Ok(()) };
+            let Some(root) = try_resolve_root_path(pool, root_id).await.map_err(db_err)? else {
+                return Ok(());
+            };
             let abs = Utf8PathBuf::from(root).join(&item.from_relative_path);
             let snapshot = CasSnapshot {
                 approved_mtime: item.approved_mtime.clone(),

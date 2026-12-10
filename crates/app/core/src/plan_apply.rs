@@ -254,7 +254,7 @@ pub use lifecycle::{
     cancel_plan, confirm_plan_destructive_items, get_apply_status, list_crash_interrupted_plans,
     resume_plan, retry_plan_item, skip_plan_item, sweep_crashed_applying_plans,
 };
-pub(crate) use paths::resolve_root_path;
+pub(crate) use paths::{resolve_root_path, try_resolve_root_path};
 pub use reconcile::{reconcile_crashed_plans, ReconcileReport};
 
 use apply::{spawn_executor_run, SpawnExecutorParams};

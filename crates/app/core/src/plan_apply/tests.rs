@@ -3443,3 +3443,26 @@ async fn partially_applied_view_generation_leaves_lifecycle_ready() {
         "a partial apply must not claim the project is prepared"
     );
 }
+
+/// astro-plan-2k9bh: a failed root lookup must not read as "no root" and skip
+/// the stale-file check; resume stays refused with a database error.
+#[tokio::test]
+async fn revalidate_stale_pause_propagates_root_lookup_error() {
+    let (db, _bus) = setup().await;
+    let plan_id = "p-2k9bh";
+    insert_approved_plan_with_items(&db, plan_id, 1).await;
+    sqlx::query("PRAGMA foreign_keys = OFF").execute(db.pool()).await.unwrap();
+    sqlx::query(
+        "UPDATE plan_items SET item_stale = 1, from_root_id = 'gone-root' WHERE plan_id = ?",
+    )
+    .bind(plan_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query("DROP TABLE library_root").execute(db.pool()).await.unwrap();
+
+    let err = lifecycle::revalidate_pause_condition(db.pool(), plan_id, Some("item.stale"))
+        .await
+        .expect_err("a failed root lookup must keep the run paused");
+    assert_eq!(err.code, ErrorCode::InternalDatabase);
+}
