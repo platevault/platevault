@@ -16,6 +16,8 @@ import { setLocale } from "@/app/preferences"
 import { m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { resetApplyRuns } from "./apply-run"
+import { inputsQuery } from "./queries"
+import { kindText } from "./words"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
@@ -330,5 +332,372 @@ describe("Apply sheet: symlinks need Windows Developer Mode", { timeout: TEST_MS
     await user.click(await within(dialog).findByRole("button", { name: m.project_use_copies() }))
     expect(await within(dialog).findByText(m.status_not_checked())).toBeInTheDocument()
     expect(within(dialog).getByText(m.settings_symlinks_in({ name: "/q" }))).toBeInTheDocument()
+  })
+})
+
+describe("Pending changes: Discard where the Project made the change (J25 S4)", { timeout: TEST_MS }, () => {
+  const S2 = "44444444-4444-4444-4444-444444444444"
+  const S3 = "66666666-6666-6666-6666-666666666666"
+  const G2 = "77777777-7777-7777-7777-777777777777"
+  function pendingInputs(lifecycle: "open" | "closed" = "open"): ProjectInputs_Serialize {
+    const base = inputs(null)
+    base.desired.lifecycle = lifecycle
+    base.desired.groups.push({ ...base.desired.groups[0]!, id: G2, name: "Rig · 2", position: 1 })
+    base.desired.sessions.push({ ...base.desired.sessions[0]!, sessionId: S2, groupId: G2, placement: "user" }, { ...base.desired.sessions[0]!, sessionId: S3 })
+    base.pending = [
+      { change: "session_added", sessionId: S1, groupId: G1 },
+      { change: "session_moved", sessionId: S2, fromGroup: G1, toGroup: G2 },
+      { change: "calibration_changed", sessionId: S3, kind: "flat", from: { state: "declined" }, to: { state: "declined" } },
+      { change: "library_rejected", sessionId: S3, captureKeys: ["a", "b"] },
+    ]
+    return base
+  }
+  const added = () => m.pending_session_added({ session: "–", group: "Rig · Framing 1" })
+  const moved = () => m.project_change_session_moved({ session: "–", from: "Rig · Framing 1", to: "Rig · 2" })
+  const recalibrated = () => m.project_change_calibration({ kind: kindText(m, "flat"), session: "–" })
+  const rejected = () => m.project_change_frames_rejected({ frames: m.project_frames_count({ count: 2, n: 2 }), session: "–" })
+  const rowMenu = async (user: ReturnType<typeof userEvent.setup>, name: string) => user.click(await screen.findByRole("button", { name: m.actions_for({ name }) }))
+
+  it("discards an added session by removing it at the read revision", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ project_inputs: () => pendingInputs(), project_remove_sessions: () => pendingInputs().desired })
+    renderView()
+    await rowMenu(user, added())
+    await user.click(await screen.findByRole("menuitem", { name: m.project_discard() }))
+    await waitFor(() => expect(sent("project_remove_sessions")).toHaveLength(1))
+    expect(sent("project_remove_sessions")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, sessions: [S1] })
+  })
+
+  it("offers no Discard on a group move: the library cannot put back where the session was placed", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ project_inputs: () => pendingInputs() })
+    renderView()
+    await rowMenu(user, moved())
+    expect(await screen.findByRole("menuitem", { name: m.project_open_session() })).toBeInTheDocument()
+    expect(screen.queryByRole("menuitem", { name: m.project_discard() })).not.toBeInTheDocument()
+    expect(sent("project_move_sessions")).toHaveLength(0)
+  })
+
+  it("discards a session added then moved by removing it: the library lists it as added in its last group", async () => {
+    const user = userEvent.setup()
+    // project_inputs emits one session_added in the final group for a pending addition, never a move row.
+    const addedThenMoved = () => {
+      const base = pendingInputs()
+      base.desired.sessions = base.desired.sessions.map((s) => (s.sessionId === S1 ? { ...s, groupId: G2, placement: "user" as const } : s))
+      base.pending = [{ change: "session_added", sessionId: S1, groupId: G2 }]
+      return base
+    }
+    const { sent } = host({ project_inputs: addedThenMoved, project_remove_sessions: () => addedThenMoved().desired })
+    renderView()
+    await rowMenu(user, m.pending_session_added({ session: "–", group: "Rig · 2" }))
+    expect(await screen.findAllByRole("menuitem", { name: m.project_discard() })).toHaveLength(1)
+    await user.click(screen.getByRole("menuitem", { name: m.project_discard() }))
+    await waitFor(() => expect(sent("project_remove_sessions")).toHaveLength(1))
+    expect(sent("project_remove_sessions")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, sessions: [S1] })
+    expect(sent("project_move_sessions")).toHaveLength(0)
+  })
+
+  it("offers no Discard on a calibration reassignment: it links the session and offers Remove from Project", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ project_inputs: () => pendingInputs(), project_remove_sessions: () => pendingInputs().desired })
+    renderView()
+    await rowMenu(user, recalibrated())
+    expect(await screen.findByRole("menuitem", { name: m.project_open_session() })).toBeInTheDocument()
+    expect(screen.queryByRole("menuitem", { name: m.project_discard() })).not.toBeInTheDocument()
+    await user.click(screen.getByRole("menuitem", { name: new RegExp(m.project_remove_session()) }))
+    const confirm = await screen.findByRole("alertdialog")
+    await user.click(within(confirm).getByRole("button", { name: m.project_remove() }))
+    await waitFor(() => expect(sent("project_remove_sessions")).toHaveLength(1))
+    expect(sent("project_remove_sessions")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, sessions: [S3] })
+  })
+
+  it("offers Remove from Project and no Discard on a Library rejection; cancel keeps it, confirm removes only the membership", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ project_inputs: () => pendingInputs(), project_remove_sessions: () => pendingInputs().desired })
+    renderView()
+    await rowMenu(user, rejected())
+    expect(await screen.findByRole("menuitem", { name: m.project_open_session() })).toBeInTheDocument()
+    expect(screen.queryByRole("menuitem", { name: m.project_discard() })).not.toBeInTheDocument()
+    await user.click(screen.getByRole("menuitem", { name: new RegExp(m.project_remove_session()) }))
+    const cancel = await screen.findByRole("alertdialog")
+    await user.click(within(cancel).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument())
+    expect(sent("project_remove_sessions")).toHaveLength(0)
+    await rowMenu(user, rejected())
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(m.project_remove_session()) }))
+    const confirm = await screen.findByRole("alertdialog")
+    await user.click(within(confirm).getByRole("button", { name: m.project_remove() }))
+    await waitFor(() => expect(sent("project_remove_sessions")).toHaveLength(1))
+    expect(sent("project_remove_sessions")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, sessions: [S3] })
+    // The Library's mark is the Library's: nothing restores or changes the frames.
+    expect(sent("project_set_frames")).toHaveLength(0)
+  })
+
+  it("offers no Discard on a Closed Project", async () => {
+    const user = userEvent.setup()
+    host({ project_list: () => [{ ...summary, lifecycle: "closed" }], project_inputs: () => pendingInputs("closed") })
+    renderView()
+    await rowMenu(user, added())
+    expect(await screen.findByRole("menuitem", { name: m.project_open_session() })).toBeInTheDocument()
+    expect(screen.queryByRole("menuitem", { name: m.project_discard() })).not.toBeInTheDocument()
+  })
+})
+
+describe("Apply sheet: the changes it applies (J21 S9, J25 S5)", { timeout: TEST_MS }, () => {
+  const G2 = "77777777-7777-7777-7777-777777777777"
+  const S2 = "44444444-4444-4444-4444-444444444444"
+  const S3 = "66666666-6666-6666-6666-666666666666"
+  const S4 = "88888888-8888-8888-8888-888888888888"
+  const group2 = (base: ProjectInputs_Serialize) => ({ ...base.desired.groups[0]!, id: G2, name: "Rig · 2", position: 1 })
+  const member = (base: ProjectInputs_Serialize, sessionId: string, groupId: string, placement: "framing" | "user" = "framing") => ({ ...base.desired.sessions[0]!, sessionId, groupId, placement })
+  const capture = (sessionId: string, n: number, inclusion: ProjectInputs_Serialize["desired"]["captures"][number]["inclusion"]) => ({ captureKey: `${sessionId}-${n}`, sessionId, copies: [], inclusion, qualityWhenAdded: "usable" as const })
+  const lightEntry = (captureKey: string): ApplyPreview_Serialize["entries"][number] => ({ path: path(`/p/Cygnus HOO/View/${captureKey}.fits`), source: { source: "light", captureKey, assetId: `asset-${captureKey}` }, placement: { kind: "copy" }, sizeBytes: 1 })
+  const dialogApply = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: m.project_apply() })
+
+  it("lists each pending change with its source", async () => {
+    host({
+      project_inputs: () => {
+        const base = inputs(null)
+        base.desired.groups.push(group2(base))
+        base.desired.sessions.push(member(base, S2, G2, "user"), member(base, S3, G1))
+        base.pending = [
+          { change: "session_added", sessionId: S1, groupId: G1 },
+          { change: "session_moved", sessionId: S2, fromGroup: G1, toGroup: G2 },
+          { change: "calibration_changed", sessionId: S3, kind: "flat", from: { state: "declined" }, to: { state: "declined" } },
+        ]
+        return base
+      },
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.pending_session_added({ session: "–", group: "Rig · Framing 1" }))).toBeInTheDocument()
+    expect(within(dialog).getByText(m.project_change_session_moved({ session: "–", from: "Rig · Framing 1", to: "Rig · 2" }))).toBeInTheDocument()
+    expect(within(dialog).getByText(m.project_change_calibration({ kind: kindText(m, "flat"), session: "–" }))).toBeInTheDocument()
+    expect(within(dialog).getByText(m.project_change_source_calibration())).toBeInTheDocument()
+    await waitFor(() => expect(dialogApply(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+  })
+
+  it("lists each session and its included lights on a first Apply, which has no pending changes yet", async () => {
+    const lights = [42, 48, 40, 36]
+    const sessions = [S1, S2, S3, S4]
+    // The reviewed plan places each included light but one in S1 that was marked Unusable after it was added: its stored flag still says included.
+    const stale = capture(S1, 999, { state: "included", basis: "usable" })
+    const planned = sessions.flatMap((id, i) => Array.from({ length: lights[i]! }, (_, n) => lightEntry(`${id}-${n}`)))
+    host({
+      project_apply_preview: () => ({ ...preview, appliedGeneration: null, entries: planned }),
+      project_inputs: () => {
+        const base = inputs(null)
+        base.desired.sessions = sessions.map((id) => member(base, id, G1))
+        base.desired.captures = sessions.flatMap((id, i) => Array.from({ length: lights[i]! }, (_, n) => capture(id, n, { state: "included", basis: "usable" })))
+        // Six Unusable lights are excluded and are not in the View.
+        base.desired.captures.push(...Array.from({ length: 6 }, (_, n) => capture(S2, 100 + n, { state: "excluded", basis: "unusable" })), stale)
+        base.pending = []
+        return base
+      },
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    for (const count of lights)
+      expect(await within(dialog).findByText(m.project_apply_first_session({ session: "–", frames: m.project_frames_count({ count, n: count }), group: "Rig · Framing 1" }))).toBeInTheDocument()
+    expect(within(dialog).getAllByText(m.project_change_source_project())).toHaveLength(4)
+    expect(lights.reduce((a, b) => a + b)).toBe(166)
+  })
+
+  it("shows the change list as unread, not as no changes, and keeps Apply unavailable when it cannot be read", async () => {
+    host({
+      project_inputs: () => {
+        throw { code: "persistence_failure", retry: "retry", successors: [] }
+      },
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.view_changes_unread())).toBeInTheDocument()
+    expect(dialogApply(dialog)).toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("keeps Apply unavailable when the change list is of another revision than the reviewed plan", async () => {
+    host({ project_inputs: () => ({ ...inputs(null), desired: { ...inputs(null).desired, revision: 5 }, pending: [{ change: "session_added", sessionId: S1, groupId: G1 }] }) })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.view_changes_mismatch())).toBeInTheDocument()
+    expect(within(dialog).queryByText(m.pending_session_added({ session: "–", group: "Rig · Framing 1" }))).not.toBeInTheDocument()
+    expect(dialogApply(dialog)).toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("says to re-add the View in the tool when a split gives the Project its first group folders", async () => {
+    host({
+      project_inputs: () => {
+        const base = inputs(null)
+        base.desired.groups.push(group2(base))
+        base.desired.sessions = [member(base, S1, G2, "user"), member(base, S2, G1)]
+        base.pending = [
+          { change: "group_added", groupId: G2, name: "Rig · 2" },
+          { change: "session_moved", sessionId: S1, fromGroup: G1, toGroup: G2 },
+        ]
+        return base
+      },
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.project_apply_readd_view())).toBeInTheDocument()
+  })
+
+  it("says nothing about re-adding the View when the only group is renamed: a one-group View has no group folder", async () => {
+    host({ project_inputs: () => ({ ...inputs(null), pending: [{ change: "group_renamed", groupId: G1, from: "Rig · Framing 0", to: "Rig · Framing 1" }] }) })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.project_change_group_renamed({ from: "Rig · Framing 0", to: "Rig · Framing 1" }))).toBeInTheDocument()
+    expect(within(dialog).queryByText(m.project_apply_readd_view())).not.toBeInTheDocument()
+  })
+
+  it("says nothing about re-adding the View when only the panel keyword changes and no group is a panel", async () => {
+    host({
+      project_inputs: () => {
+        const base = inputs(null)
+        base.desired.groups.push(group2(base))
+        base.pending = [{ change: "keywords_changed", from: { group: "GROUP", panel: "PANEL" }, to: { group: "GROUP", panel: "MOSAIC" } }]
+        return base
+      },
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.project_change_keywords())).toBeInTheDocument()
+    expect(within(dialog).queryByText(m.project_apply_readd_view())).not.toBeInTheDocument()
+  })
+
+  it("says to re-add the View when the group keyword changes", async () => {
+    host({
+      project_inputs: () => {
+        const base = inputs(null)
+        base.desired.groups.push(group2(base))
+        base.pending = [{ change: "keywords_changed", from: { group: "GROUP", panel: "PANEL" }, to: { group: "SET", panel: "PANEL" } }]
+        return base
+      },
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.project_apply_readd_view())).toBeInTheDocument()
+  })
+
+  it("never lets a change list read before the sheet opened stand in for the plan, even at the same Project revision", async () => {
+    let reads = 0
+    let release: (value: ProjectInputs_Serialize) => void = () => {}
+    const fresh = new Promise<ProjectInputs_Serialize>((resolve) => (release = resolve))
+    host({
+      // The first read is the View tab's (before the mark); the sheet's own read is held back.
+      project_inputs: () => (++reads === 1 ? inputs(null) : fresh),
+    })
+    const history = createMemoryHistory({ initialEntries: [`/projects/${P}?stage=view`] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    await waitFor(() => expect(reads).toBe(1))
+    await act(async () => history.push(`/projects/${P}?stage=view&apply=open`))
+    const dialog = await screen.findByRole("dialog")
+    await waitFor(() => expect(reads).toBeGreaterThan(1))
+    expect(dialogApply(dialog)).toHaveAttribute("aria-disabled", "true")
+    const rejected = { ...inputs(null), pending: [{ change: "library_rejected" as const, sessionId: S1, captureKeys: [`${S1}-0`] }] }
+    await act(async () => release(rejected))
+    expect(await within(dialog).findByText(m.project_change_frames_rejected({ frames: m.project_frames_count({ count: 1, n: 1 }), session: "–" }))).toBeInTheDocument()
+    await waitFor(() => expect(dialogApply(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+  })
+
+  it("keeps Apply disabled when a change list read started before the sheet opened finishes after it", async () => {
+    let reads = 0
+    const held: Array<(value: ProjectInputs_Serialize) => void> = []
+    host({
+      // Read 1 fills the cache; read 2 is a View refresh still in flight when the sheet opens; read 3 is the sheet's own.
+      project_inputs: () => {
+        reads++
+        return reads === 1 ? inputs(null) : new Promise<ProjectInputs_Serialize>((resolve) => held.push(resolve))
+      },
+    })
+    const client = createQueryClient()
+    const history = createMemoryHistory({ initialEntries: [`/projects/${P}?stage=view`] })
+    render(<AppRoot router={createAppRouter(history)} client={client} />)
+    await waitFor(() => expect(reads).toBe(1))
+    await act(async () => void client.refetchQueries({ queryKey: inputsQuery(P).queryKey }))
+    await waitFor(() => expect(reads).toBe(2))
+    await act(async () => history.push(`/projects/${P}?stage=view&apply=open`))
+    const dialog = await screen.findByRole("dialog")
+    await waitFor(() => expect(reads).toBe(3))
+    await act(async () => held[0]?.(inputs(null)))
+    expect(dialogApply(dialog)).toHaveAttribute("aria-disabled", "true")
+    await act(async () => held[1]?.(inputs(null)))
+    await waitFor(() => expect(dialogApply(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+  })
+
+  it("keeps Apply disabled when the View's first change list read, in flight on a cold open, finishes after the sheet opened", async () => {
+    let reads = 0
+    const held: Array<(value: ProjectInputs_Serialize) => void> = []
+    host({
+      // Read 1 is the View's first, still in flight with nothing cached when the sheet opens; read 2 is the sheet's own.
+      project_inputs: () => {
+        reads++
+        return new Promise<ProjectInputs_Serialize>((resolve) => held.push(resolve))
+      },
+    })
+    const history = createMemoryHistory({ initialEntries: [`/projects/${P}?stage=view`] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    await waitFor(() => expect(reads).toBe(1))
+    await act(async () => history.push(`/projects/${P}?stage=view&apply=open`))
+    const dialog = await screen.findByRole("dialog")
+    await waitFor(() => expect(reads).toBe(2))
+    await act(async () => held[0]?.(inputs(null)))
+    await act(async () => new Promise((r) => setTimeout(r, 20)))
+    expect(dialogApply(dialog)).toHaveAttribute("aria-disabled", "true")
+    await act(async () => held[1]?.(inputs(null)))
+    await waitFor(() => expect(dialogApply(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+  })
+
+  it("enables Apply and hides Retry when a refresh started after a failed read succeeds", async () => {
+    let reads = 0
+    host({
+      // Read 1 is the View's; read 2, the sheet's own, fails; read 3 is the app's refresh.
+      project_inputs: () => {
+        reads++
+        if (reads === 2) throw { code: "persistence_failure", retry: "retry", successors: [] }
+        return inputs(null)
+      },
+    })
+    const client = createQueryClient()
+    const history = createMemoryHistory({ initialEntries: [`/projects/${P}?stage=view`] })
+    render(<AppRoot router={createAppRouter(history)} client={client} />)
+    await waitFor(() => expect(reads).toBe(1))
+    await act(async () => history.push(`/projects/${P}?stage=view&apply=open`))
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.view_changes_unread())).toBeInTheDocument()
+    expect(within(dialog).getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+    expect(dialogApply(dialog)).toHaveAttribute("aria-disabled", "true")
+    await act(async () => void client.refetchQueries({ queryKey: inputsQuery(P).queryKey }))
+    await waitFor(() => expect(reads).toBe(3))
+    await waitFor(() => expect(dialogApply(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+    expect(within(dialog).queryByRole("button", { name: m.verb_retry() })).not.toBeInTheDocument()
+    expect(within(dialog).queryByText(m.view_changes_unread())).not.toBeInTheDocument()
+  })
+
+  it("says nothing about re-adding the View when only a session is added", async () => {
+    host({ project_inputs: () => ({ ...inputs(null), pending: [{ change: "session_added", sessionId: S1, groupId: G1 }] }) })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.pending_session_added({ session: "–", group: "Rig · Framing 1" }))).toBeInTheDocument()
+    expect(within(dialog).queryByText(m.project_apply_readd_view())).not.toBeInTheDocument()
+  })
+
+  it("names the group a moved session left even when the move removed that group", async () => {
+    host({
+      project_inputs: () => {
+        const base = inputs(null)
+        base.desired.groups = [group2(base)]
+        base.desired.sessions = [member(base, S1, G2, "user")]
+        base.pending = [
+          { change: "group_removed", groupId: G1, name: "Rig · Framing 1" },
+          { change: "session_moved", sessionId: S1, fromGroup: G1, toGroup: G2 },
+        ]
+        return base
+      },
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.project_change_session_moved({ session: "–", from: "Rig · Framing 1", to: "Rig · 2" }))).toBeInTheDocument()
+    expect(within(dialog).queryByText(new RegExp(m.project_group_missing()))).not.toBeInTheDocument()
   })
 })
