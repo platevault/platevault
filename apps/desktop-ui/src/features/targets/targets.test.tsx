@@ -58,6 +58,23 @@ function reminderReview(targetId: string) {
   }
 }
 const M33 = candidate("t-m33", "M 33")
+function blockedSubscription() {
+  return {
+    targetId: "t-m31",
+    siteId: SITE.id,
+    siteName: SITE.name,
+    siteRevision: SITE.revision,
+    settingsRevision: 5,
+    criteria: CRITERIA,
+    leadMinutes: 720,
+    state: "blocked",
+    blockReason: "permission_denied",
+    actions: ["settings", "retry"],
+    revision: 4,
+    activatedAt: "2026-10-28T10:00:00Z",
+    updatedAt: "2026-10-28T10:00:00Z",
+  }
+}
 
 function renderAt(url: string) {
   const history = createMemoryHistory({ initialEntries: [url] })
@@ -358,6 +375,79 @@ describe("Targets list", () => {
         ["t-m33", 720],
       ])
       expect(lib.sent("planning_enable_reminders")[0]?.args).toMatchObject({ siteId: SITE.id, siteRevision: SITE.revision, settingsRevision: 5, expectedRevision: null })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows a denied notification permission in the Planned header with Settings and Retry",
+    async () => {
+      const user = userEvent.setup()
+      const review = planReview([{ targetId: "t-m31", designation: "M 31" }], [snapshot("t-m31", "M 31", [planWindow("t-m31", NIGHT, "2026-10-29T19:40:00Z", "2026-10-30T00:30:00Z")])])
+      let subs: ReturnType<typeof blockedSubscription>[] = []
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        planning_review_plan_calendar_export: () => review,
+        planning_review_reminders: (args) => ({ ...reminderReview((args.reminder as { targetId: string }).targetId), permission: { state: "not_determined" } }),
+        planning_reminder_status: () => ({ schedulerRunning: true, permission: { state: "denied" }, appClosedDelivery: { available: false, reason: "no_installed_scheduler" }, subscriptions: subs, upcoming: [], deliveries: [] }),
+        planning_enable_reminders: () => {
+          subs = [blockedSubscription()]
+          return subs[0]
+        },
+        planning_open_notification_settings: () => ({ opened: true, reason: null }),
+      })
+      renderAt("/targets?view=planned")
+      await user.click(await screen.findByRole("button", { name: `${m.targets_enable_notifications()}…` }))
+      const dialog = await screen.findByRole("dialog", { name: m.targets_plan_notifications_title() })
+      const confirm = within(dialog).getByRole("button", { name: m.targets_enable_notifications() })
+      await waitFor(() => expect(confirm).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(confirm)
+      expect(await screen.findByText(m.targets_notifications_blocked({ reason: m.plan_reason_notifications_denied() }))).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: m.targets_notification_settings() }))
+      await waitFor(() => expect(lib.sent("planning_open_notification_settings")).toHaveLength(1))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows no blocked notice in the Planned header when notifications are enabled",
+    async () => {
+      const user = userEvent.setup()
+      const review = planReview([{ targetId: "t-m31", designation: "M 31" }], [snapshot("t-m31", "M 31", [planWindow("t-m31", NIGHT, "2026-10-29T19:40:00Z", "2026-10-30T00:30:00Z")])])
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        planning_review_plan_calendar_export: () => review,
+        planning_review_reminders: (args) => reminderReview((args.reminder as { targetId: string }).targetId),
+        planning_enable_reminders: (args) => ({ ...blockedSubscription(), targetId: (args.reminder as { targetId: string }).targetId, state: "enabled", blockReason: null, actions: [] }),
+      })
+      renderAt("/targets?view=planned")
+      await user.click(await screen.findByRole("button", { name: `${m.targets_enable_notifications()}…` }))
+      const dialog = await screen.findByRole("dialog", { name: m.targets_plan_notifications_title() })
+      const confirm = within(dialog).getByRole("button", { name: m.targets_enable_notifications() })
+      await waitFor(() => expect(confirm).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(confirm)
+      await waitFor(() => expect(lib.sent("planning_enable_reminders")).toHaveLength(1))
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(screen.queryByText(/Notifications blocked/)).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "lists each exported window by Target, night and local time in the export dialog",
+    async () => {
+      const user = userEvent.setup()
+      const m31 = [planWindow("t-m31", "2026-10-29", "2026-10-29T19:40:00Z", "2026-10-30T00:30:00Z"), planWindow("t-m31", "2026-10-30", "2026-10-30T19:36:00Z", "2026-10-31T00:26:00Z")]
+      const review = planReview([{ targetId: "t-m31", designation: "M 31" }], [snapshot("t-m31", "M 31", m31)])
+      host({ planning_target_rows: () => targetsPage([row(M31)]), planning_review_plan_calendar_export: () => review })
+      renderAt("/targets?view=planned")
+      await user.click(await screen.findByRole("button", { name: `${m.plan_export_calendar()}…` }))
+      const dialog = await screen.findByRole("dialog", { name: m.targets_export_plan_title() })
+      for (const w of m31) {
+        expect(within(dialog).getByText(siteTimeRange(w.startUtc, w.endUtc, "Europe/Amsterdam"), { exact: false })).toBeInTheDocument()
+        expect(within(dialog).getByText(`M 31 · ${formatNight(w.night, true)} · `, { exact: false })).toBeInTheDocument()
+      }
     },
     TEST_MS,
   )

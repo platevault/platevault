@@ -53,7 +53,7 @@ import { formatCount, formatDegrees, formatList, formatNight } from "@/lib/forma
 import type { Messages } from "@/lib/i18n"
 import { suitableFacet } from "./good-tonight"
 import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
-import { ExportPlanCalendarDialog, PlanRemindersDialog } from "./planned-tools"
+import { ExportPlanCalendarDialog, PlanRemindersDialog, usePlanNotificationsNotice } from "./planned-tools"
 import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite } from "./queries"
 import { useResultAction } from "./search"
 import { darknessTonight, moonTonight, sparkNight, sparkOf } from "./sky-tonight"
@@ -214,6 +214,7 @@ export function TargetsPage() {
     </>
   )
 
+  const planNotice = usePlanNotificationsNotice(plan.data?.planned.map((t) => t.targetId) ?? [], planned)
   const notice = pageNotice(m, {
     result,
     presetFailure: writes.failure,
@@ -222,7 +223,7 @@ export function TargetsPage() {
     simbadSkipped: searching && (results.data?.simbad.state === "not_searched" || results.data?.simbad.state === "off"),
     onAddSite: () => void navigate({ to: "/settings/sites" }),
     onSetCriteria: () => void navigate({ to: "/" }),
-  })
+  }) ?? planNotice
 
   const actions: Action[] = [{ id: "moon-limits", label: m.tonight_moon_limits(), icon: MoonStar, opensDialog: true, run: () => setDialog("moon") }]
   if (activeSaved) actions.push({ id: "rename-preset", label: m.targets_rename_preset(), opensDialog: true, run: () => setDialog("rename") })

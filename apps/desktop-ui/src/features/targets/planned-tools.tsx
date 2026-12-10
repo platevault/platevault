@@ -42,7 +42,7 @@ import { useMessages } from "@/app/preferences"
 import { ActionBar } from "@/components/app/actions"
 import type { Action } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
-import { Notice, toast } from "@/components/app/feedback"
+import { Notice, type PageNotice, toast } from "@/components/app/feedback"
 import { NumberField, SelectField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { fileName, formatDateTime, formatNight, zoneAbbreviation } from "@/lib/format"
@@ -285,6 +285,46 @@ export function NotificationsPanel({ targetId, onEnable }: { targetId: string; o
   )
 }
 
+/**
+ * The Planned header's notification state: a Target of the plan whose
+ * subscription the library recorded as blocked shows why, with Settings and
+ * Retry (as a Target's own panel does).
+ */
+export function usePlanNotificationsNotice(targetIds: string[], enabled: boolean): PageNotice | null {
+  const m = useMessages()
+  const client = useQueryClient()
+  const status = useQuery({ ...reminderStatusQuery(), enabled })
+  const [settingsRefused, setSettingsRefused] = useState(false)
+  const blocked = enabled ? (status.data?.subscriptions.filter((s) => s.state === "blocked" && targetIds.includes(s.targetId)) ?? []) : []
+  const first = blocked[0]
+  if (!first) return null
+  const retry: Action = { id: "retry-notifications", label: m.verb_retry(), icon: RotateCw, run: () => targetsWrite(client, async () => {
+    let result: Awaited<ReturnType<typeof retryEnable>> | undefined
+    for (const sub of blocked) {
+      result = await retryEnable(sub)
+      if (!result.ok) return result
+    }
+    return result!
+  }) }
+  const openSettings: Action = {
+    id: "notification-settings",
+    label: m.targets_notification_settings(),
+    icon: Settings,
+    run: async () => {
+      const result = await library.planningOpenNotificationSettings()
+      setSettingsRefused(result.ok && !result.data.opened)
+      return result
+    },
+  }
+  const actions = first.actions.map((a) => (a === "settings" ? openSettings : retry))
+  return {
+    tone: "warning",
+    title: m.targets_notifications_blocked({ reason: blockText(m, first) }),
+    detail: settingsRefused ? m.targets_settings_not_opened() : undefined,
+    actions: <ActionBar actions={actions} />,
+  }
+}
+
 /** Retry: the same request with the values and revisions the user confirmed; the library asks the OS again. */
 function retryEnable(sub: ReminderSubscription) {
   return library.planningEnableReminders({ targetId: sub.targetId, criteria: sub.criteria, leadMinutes: sub.leadMinutes }, sub.siteId, sub.siteRevision, sub.settingsRevision, sub.revision)
@@ -400,6 +440,17 @@ export function ExportPlanCalendarDialog({ query, open, onOpenChange }: { query:
             { label: m.review_name_file(), value: reviewed.suggestedFileName },
           ]}
         />
+      ) : null}
+      {reviewed ? (
+        <ul>
+          {reviewed.snapshots.flatMap((snap) =>
+            snap.windows.map((w) => (
+              <li key={`${snap.targetId}-${w.key}`}>
+                {snap.designation} · {formatNight(w.night, true)} · {windowText(m, w)}
+              </li>
+            )),
+          )}
+        </ul>
       ) : null}
     </FormDialog>
   )
