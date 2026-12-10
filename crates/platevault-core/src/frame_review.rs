@@ -1623,6 +1623,53 @@ mod tests {
         assert_eq!(order, [1, 3, 4, 2]);
     }
 
+    /// Preview, tile and frame state of a queued frame are served while the
+    /// run is Running. The one worker stays parked after its first commit
+    /// until the last read, so the previewed frame cannot be measured yet.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_queued_frame_previews_while_the_run_is_parked() {
+        let (_temp, _library, assets, review, park) = parked_review(3).await;
+        let run = review.start_measurement(&assets, &[]).await.unwrap().operation_id;
+        tokio::time::timeout(Duration::from_secs(120), park.parked.notified())
+            .await
+            .expect("the worker commits its first frame");
+        assert_eq!(review.measurement_status(run).await.unwrap().state, RunState::Running);
+        assert!(review.open_frame(assets[0]).await.unwrap().matches_record, "committed frame");
+
+        let previewed = assets[2];
+        let preview = review.open_frame(previewed).await.unwrap();
+        assert_eq!((preview.width, preview.height), (64, 64));
+        assert!(!preview.matches_record);
+        let tile = review
+            .preview_tile(&TileRequest {
+                asset_id: previewed,
+                sha256: preview.sha256.clone(),
+                plane: 0,
+                level: 1,
+                x: 0,
+                y: 0,
+                width: 32,
+                height: 32,
+                stretch: Stretch::Auto,
+            })
+            .await
+            .unwrap();
+        assert_eq!((tile.level, tile.width, tile.height), (1, 32, 32));
+        assert_eq!(BASE64.decode(&tile.gray).unwrap().len(), 32 * 32);
+        let state = &review.frame_states(&[previewed]).await.unwrap()[0];
+        assert_eq!(state.state, FrameStateKind::Pending, "the previewed frame is still queued");
+        park.release.notify_one();
+
+        tokio::time::timeout(Duration::from_secs(120), async {
+            while review.measurement_status(run).await.unwrap().state == RunState::Running {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the run settles");
+        assert_eq!(review.measurement_status(run).await.unwrap().state, RunState::Completed);
+    }
+
     /// Cancel lands while work remains: the one worker is parked after its
     /// first commit with two frames still queued. The run must end Canceled
     /// with that record and leave the rest unmeasured; a cancel that answers

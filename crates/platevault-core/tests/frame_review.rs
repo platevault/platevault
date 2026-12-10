@@ -176,17 +176,6 @@ async fn settled_frame(progress: &mut broadcast::Receiver<MeasurementProgress>, 
     .expect("a frame must settle");
 }
 
-/// Poll the durable state until `asset` is no longer Pending in the run.
-async fn until_settled(review: &FrameReview, asset: Uuid) {
-    tokio::time::timeout(Duration::from_secs(120), async {
-        while review.frame_states(&[asset]).await.unwrap()[0].state == FrameStateKind::Pending {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the frame must settle");
-}
-
 /// A library over one generated root, with the SHA-256 of every file.
 struct Indexed {
     temp: tempfile::TempDir,
@@ -420,7 +409,9 @@ async fn frame_states_come_from_the_catalog_and_a_run_queues_only_frames_without
     }
 
     // Starting all 208 reports the cached 100 and queues the other 108, the
-    // priority frame first.
+    // priority frame first. Prioritize and preview against a running run are
+    // covered with a parked worker by the unit tests in `src/frame_review.rs`:
+    // here the workers run free, so no queued frame stays queued.
     let queued = &assets[MEASURED..];
     let priority = queued[50];
     let second = review.start_measurement(&assets, &[priority]).await.unwrap();
@@ -429,49 +420,12 @@ async fn frame_states_come_from_the_catalog_and_a_run_queues_only_frames_without
     assert_eq!(second.counters.requested, 208);
     assert_eq!(second.counters.already_cached, 100);
     assert_eq!(second.counters.remaining, 108);
-    let mut order = vec![priority];
-    order.extend(queued.iter().copied().filter(|id| *id != priority));
-    let moved = order[order.len() - 1];
-    let previewed = order[order.len() - 2];
-    // The workers run free here, so `moved` may already be dequeued when
-    // prioritize runs; the ordering below holds either way. That prioritize
-    // puts a queued frame ahead is pinned deterministically by the unit test
-    // `prioritize_moves_a_queued_frame_ahead_of_the_rest` (parked worker).
-    until_settled(review, priority).await;
-    let prioritized = review.prioritize(second.operation_id, &[moved]).await.unwrap();
-    assert_eq!(prioritized.operation_id, second.operation_id);
-
-    // Preview of a queued frame is served while the run is Running. It reads
-    // through the run's probe, so it costs one frame of the queue on every
-    // platform and the frame is still queued when it is served.
-    let preview = review.open_frame(previewed).await.unwrap();
-    assert_eq!((preview.width, preview.height), (64, 64));
-    assert!(!preview.matches_record);
-    let tile = review
-        .preview_tile(&TileRequest {
-            asset_id: previewed,
-            sha256: preview.sha256.clone(),
-            plane: 0,
-            level: 1,
-            x: 0,
-            y: 0,
-            width: 32,
-            height: 32,
-            stretch: Stretch::Auto,
-        })
-        .await
-        .unwrap();
-    assert_eq!((tile.level, tile.width, tile.height), (1, 32, 32));
-    assert_eq!(BASE64.decode(&tile.gray).unwrap().len(), 32 * 32);
-    let state = &review.frame_states(&[previewed]).await.unwrap()[0];
-    assert_eq!(state.state, FrameStateKind::Pending, "the previewed frame was still queued");
 
     let second = finished(review, second.operation_id).await;
     assert_eq!(second.state, RunState::Completed);
     assert_eq!(second.counters, counters(208, 100, 108, 0));
 
-    // Dequeue order: the priority frame first, the prioritized frame right
-    // after the frames already dequeued, every other frame in queue order.
+    // Dequeue order: the priority frame first, then every queued frame once.
     let states = review.frame_states(&assets).await.unwrap();
     assert!(states.iter().all(|state| state.state == FrameStateKind::Cached));
     let mut sequence = HashMap::new();
@@ -489,11 +443,6 @@ async fn frame_states_come_from_the_catalog_and_a_run_queues_only_frames_without
     let mut all: Vec<u64> = sequence.values().copied().collect();
     all.sort_unstable();
     assert_eq!(all, (1..=108).collect::<Vec<_>>());
-    let moved_at = sequence[&moved];
-    let ahead: BTreeSet<Uuid> =
-        order.iter().copied().filter(|id| sequence[id] < moved_at).collect();
-    let dequeued_before: BTreeSet<Uuid> = order[..moved_at as usize - 1].iter().copied().collect();
-    assert_eq!(ahead, dequeued_before);
 
     assert_eq!(indexed.library_state().await, before);
     indexed.assert_manifest();
