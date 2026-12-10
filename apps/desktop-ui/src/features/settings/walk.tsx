@@ -27,11 +27,13 @@ const listeners = new Set<() => void>()
 // setup exit (LIB-FR-27, owner ruling 2026-12-10). Help's replay ignores it.
 const ENDED_KEY = "platevault.walk"
 
+let endedInMemory = false
+
 function walkEnded(): boolean {
   try {
     return localStorage.getItem(ENDED_KEY) === "ended"
   } catch {
-    return false
+    return endedInMemory
   }
 }
 
@@ -39,7 +41,8 @@ function rememberEnded(): void {
   try {
     localStorage.setItem(ENDED_KEY, "ended")
   } catch {
-    // Storage refused: the walk still ends; only a later first exit could open it again.
+    // shortcut: storage refused, so the end lasts only for this window.
+    endedInMemory = true
   }
 }
 
@@ -66,6 +69,12 @@ export function walkIsOpen(): boolean {
 /** End the walk: Done, Skip, Close or Escape, or no stop left on screen. */
 export function endWalk(): void {
   setOpen(false)
+}
+
+/** The walk ended by the user: remember it, then close. */
+export function finishWalk(): void {
+  rememberEnded()
+  endWalk()
 }
 
 function subscribe(listener: () => void): () => void {
@@ -115,10 +124,7 @@ export function OrientationWalk() {
     <CoachWalk
       steps={walkStops(m, routable, (to) => router.history.push(to))}
       waitFrames={30}
-      onEnd={() => {
-        rememberEnded()
-        endWalk()
-      }}
+      onEnd={finishWalk}
     />
   )
 }
