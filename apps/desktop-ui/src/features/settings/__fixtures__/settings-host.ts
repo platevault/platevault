@@ -150,6 +150,10 @@ export function settingsHost(state: Catalog = catalog()) {
   let next = 1
   // Filter record revisions by id; a listed filter never saved here is at 1.
   const filterRevisions = new Map<string, number>()
+  // Records no rig selects any more. As in the library, taking a filter off
+  // its last rig keeps its record; only `library_delete_filter` deletes it.
+  const unlisted = new Map<string, RigFilter>()
+  const filterRecords = () => new Map([...unlisted, ...state.rigs.flatMap((r) => r.filters.filters).map((f) => [f.id, f] as const)])
   const handler = (command: string, args?: unknown): unknown => {
     const a = (args ?? {}) as Record<string, unknown>
     if (command === "plugin:event|listen") return a.handler
@@ -274,18 +278,25 @@ export function settingsHost(state: Catalog = catalog()) {
         if (a.expectedRevision !== old.filters.revision) throw refusal("conflict", "review", old.filters.revision)
         // Record edits and the list commit together: every check runs before anything is written.
         const edits = (a.edits ?? []) as RigFilterEditInput[]
-        const records = new Map(state.rigs.flatMap((r) => r.filters.filters).map((f) => [f.id, f]))
+        const records = filterRecords()
         const revisions = new Map(filterRevisions)
         for (const edit of edits) {
           const record = records.get(edit.id)
-          if (!record) throw refusal("not_found")
+          // A record deleted since it was read is a conflict at revision 0, as in the library.
+          if (!record) throw refusal("conflict", "review", 0)
           const current = revisions.get(edit.id) ?? 1
           if (edit.revision !== current) throw refusal("conflict", "review", current)
           records.set(edit.id, { id: edit.id, name: edit.name ?? record.name, matchValues: edit.matchValues ?? record.matchValues, bands: edit.bands ?? record.bands })
           revisions.set(edit.id, current + 1)
         }
-        // A listed filter keeps its record's fields; only a new one takes the input's.
-        const filters = (a.filters as RigFilterInput[]).map((f) => (f.id !== null && records.get(f.id)) || { ...f, id: f.id ?? `f-${next++}` })
+        // A listed filter keeps its record's fields; only a new one (no id) takes the input's. An id
+        // whose record is gone is a conflict: the library never creates a record again under it.
+        const filters = (a.filters as RigFilterInput[]).map((f) => {
+          if (f.id === null) return { ...f, id: `f-${next++}` }
+          const record = records.get(f.id)
+          if (!record) throw refusal("conflict", "review", 0)
+          return record
+        })
         const bandsOf = (list: RigFilter[]) => (["L", "R", "G", "B", "Ha", "SII", "OIII"] as Band[]).filter((band) => list.some((f) => f.bands.includes(band)))
         const rigs = state.rigs.map((r) =>
           r === old
@@ -299,11 +310,23 @@ export function settingsHost(state: Catalog = catalog()) {
         filterRevisions.clear()
         for (const [id, revision] of revisions) filterRevisions.set(id, revision)
         state.rigs = rigs
+        const selected = new Set(rigs.flatMap((r) => r.filters.filters.map((f) => f.id)))
+        unlisted.clear()
+        for (const [id, record] of records) if (!selected.has(id)) unlisted.set(id, record)
         return rigs.find((r) => r.equipment.id === old.equipment.id)
       }
-      case "library_list_filters": {
-        const records = new Map(state.rigs.flatMap((r) => r.filters.filters).map((f) => [f.id, { ...f, revision: filterRevisions.get(f.id) ?? 1 }]))
-        return [...records.values()]
+      case "library_list_filters":
+        return [...filterRecords().values()].map((f) => ({ ...f, revision: filterRevisions.get(f.id) ?? 1 }))
+      case "library_delete_filter": {
+        const id = a.filterId as string
+        const record = filterRecords().get(id)
+        if (!record) throw refusal("not_found", "none")
+        const current = filterRevisions.get(id) ?? 1
+        if (a.expectedRevision !== current) throw refusal("conflict", "review", current)
+        if (state.rigs.some((r) => r.filters.filters.some((f) => f.id === id))) throw refusal("invalid_input", "none")
+        unlisted.delete(id)
+        filterRevisions.delete(id)
+        return null
       }
       case "library_save_filter": {
         const input = a.input as RigFilterInput & { id: string }
@@ -311,6 +334,7 @@ export function settingsHost(state: Catalog = catalog()) {
         if (a.expectedRevision !== current) throw refusal("conflict", "review", current)
         filterRevisions.set(input.id, current + 1)
         const saved = { id: input.id, name: input.name, matchValues: input.matchValues, bands: input.bands }
+        if (unlisted.has(input.id)) unlisted.set(input.id, saved)
         state.rigs = state.rigs.map((r) => ({ ...r, filters: { ...r.filters, filters: r.filters.filters.map((f) => (f.id === input.id ? saved : f)) } }))
         return { ...saved, revision: current + 1 }
       }

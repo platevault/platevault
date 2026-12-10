@@ -396,8 +396,9 @@ pub async fn library_delete_filter(
 ///
 /// # Errors
 /// `InvalidInput` for an invalid list or an edit that leaves any rig's list
-/// invalid, `Conflict` for a stale list or record revision,
-/// `NotFound` for unknown equipment and a retryable `PersistenceFailure` when
+/// invalid, `Conflict` for a stale list or record revision or a filter
+/// record deleted since it was read (edited or selected by id; current
+/// revision 0), `NotFound` for unknown equipment and a retryable `PersistenceFailure` when
 /// the save did not commit; the previous list then stays in effect.
 #[tauri::command]
 #[specta::specta]
@@ -418,17 +419,23 @@ pub async fn rig_filters_save(
             revision: edit.revision,
         })
         .collect();
+    // Only a filter sent without an id is new: an id sent selects its record.
+    let mut created = Vec::new();
     let filters: Vec<RigFilter> = filters
         .into_iter()
         .map(|filter| RigFilter {
-            id: filter.id.unwrap_or_else(Uuid::new_v4),
+            id: filter.id.unwrap_or_else(|| {
+                let id = Uuid::new_v4();
+                created.push(id);
+                id
+            }),
             name: filter.name,
             match_values: filter.match_values,
             bands: filter.bands,
         })
         .collect();
     library
-        .save_rig_filters_editing(equipment_id, &filters, expected_revision, &edits)
+        .save_rig_filters_editing(equipment_id, &filters, expected_revision, &edits, &created)
         .await
         .map_err(fail(Some(equipment_id)))
 }

@@ -2,7 +2,8 @@
  * Settings › Equipment › Edit filters… (PLAN-EQ-FR-01, PLAN-EQ-FR-02): a
  * rig's filter list, saved whole over the list's revision
  * (`rig_filters_save`). Each filter has a name, the FITS FILTER values it
- * matches (comma-separated, `\,` for a comma inside a value) and the bands it
+ * matches (comma-separated, `\,` for a comma inside a value, `\n` and `\r` for
+ * a line break, which the one-line field cannot hold) and the bands it
  * passes, at least one.
  *
  * A filter is a record other rigs may select too. The list save selects
@@ -21,7 +22,8 @@
  * that read's order: each filter's comparison snapshot takes the record as
  * read, and so does each field the user left or changed back to the old
  * snapshot. A filter added elsewhere joins in its saved place, one removed
- * elsewhere leaves it unless the user changed it, and the user's own edits,
+ * elsewhere leaves it unless the user changed it (then it stays only while the
+ * change does: undone, it is not selected again), and the user's own edits,
  * additions and removals stay. Save then saves them over that read. Any
  * refusal keeps the dialog and the draft (PLAN-EQ-FR-06). The library checks
  * the rest, such as a FILTER value two filters both match, and its refusal
@@ -58,6 +60,8 @@ interface FilterDraft {
   touched: FilterField[]
   /** A listed filter's record as the dialog last read it (on open, then after a conflict); null for one added here. */
   base: FilterFields | null
+  /** Kept only for the user's edit after another save took it off this rig: once that edit is undone, Save drops it. */
+  retained: boolean
 }
 
 interface FiltersDraft {
@@ -70,10 +74,16 @@ interface FiltersDraft {
   listed: string[]
 }
 
-/** FILTER values as one editable text: `, ` between values; `\` and `,` inside a value escaped with `\`. */
+/**
+ * FILTER values as one editable text: `, ` between values; `\` and `,` inside
+ * a value escaped with `\`, and a line break as `\n` or `\r`, so the one-line
+ * field, which drops line breaks, keeps every value as saved.
+ */
 function formatValues(values: readonly string[]): string {
-  return values.map((value) => value.replace(/\\/g, "\\\\").replace(/,/g, "\\,")).join(", ")
+  return values.map((value) => value.replace(/\\/g, "\\\\").replace(/,/g, "\\,").replace(/\n/g, "\\n").replace(/\r/g, "\\r")).join(", ")
 }
+
+const ESCAPED: Record<string, string> = { n: "\n", r: "\r" }
 
 /** The inverse of `formatValues` for what the user typed: split on unescaped commas, trim, drop empties. */
 function parseValues(text: string): string[] {
@@ -83,7 +93,8 @@ function parseValues(text: string): string[] {
     const c = text.charAt(i)
     if (c === "\\" && i + 1 < text.length) {
       i += 1
-      current += text.charAt(i)
+      const next = text.charAt(i)
+      current += ESCAPED[next] ?? next
     } else if (c === ",") {
       values.push(current)
       current = ""
@@ -98,7 +109,7 @@ function fieldsOf(f: FilterFields): FilterFields {
 }
 
 function filterDraftOf(f: RigFilter): FilterDraft {
-  return { key: f.id, id: f.id, name: f.name, matchValues: formatValues(f.matchValues), bands: [...f.bands], edited: true, touched: [], base: fieldsOf(f) }
+  return { key: f.id, id: f.id, name: f.name, matchValues: formatValues(f.matchValues), bands: [...f.bands], edited: true, touched: [], base: fieldsOf(f), retained: false }
 }
 
 function draftOf(rig: Rig): FiltersDraft {
@@ -139,7 +150,9 @@ function changedFields(draft: FilterDraft, input: RigFilterInput): FilterField[]
  * `conflict`.
  */
 async function saveFilters(equipmentId: string, draft: FiltersDraft): Promise<ActionResult<Rig>> {
-  const changed = draft.filters.flatMap((f) => {
+  // A filter kept only for an edit the user has since undone is not selected again.
+  const filters = draft.filters.filter((f) => !f.retained || changedFields(f, inputOf(f)).length > 0)
+  const changed = filters.flatMap((f) => {
     const input = inputOf(f)
     const fields = changedFields(f, input)
     return fields.length > 0 && f.id !== null && f.base !== null ? [{ input, id: f.id, base: f.base, fields }] : []
@@ -160,7 +173,7 @@ async function saveFilters(equipmentId: string, draft: FiltersDraft): Promise<Ac
       }
     })
   }
-  return library.rigFiltersSave(equipmentId, draft.filters.map(inputOf), draft.listRevision, edits)
+  return library.rigFiltersSave(equipmentId, filters.map(inputOf), draft.listRevision, edits)
 }
 
 /**
@@ -196,7 +209,7 @@ async function rebased(equipmentId: string, draft: FiltersDraft): Promise<Filter
   const byId = new Map(draft.filters.flatMap((f) => (f.id === null ? [] : [[f.id, f] as const])))
   const listed = rig.filters.filters.flatMap((record) => {
     const mine = byId.get(record.id)
-    if (mine !== undefined) return [merged(mine, record)]
+    if (mine !== undefined) return [{ ...merged(mine, record), retained: false }]
     return draft.listed.includes(record.id) ? [] : [filterDraftOf(record)]
   })
   // A filter the user changed that left this rig keeps its edit. Its snapshot
@@ -209,13 +222,13 @@ async function rebased(equipmentId: string, draft: FiltersDraft): Promise<Filter
     const records = await library.libraryListFilters()
     if (!records.ok) return undefined
     const byRecord = new Map(records.data.map((r) => [r.id, r]))
-    goneElsewhere = gone.flatMap((f) => {
+    goneElsewhere = gone.flatMap((f): FilterDraft[] => {
       const record = byRecord.get(f.id as string)
       if (record !== undefined) {
         const kept = merged(f, fieldsOf(record))
-        return kept.touched.length > 0 ? [kept] : []
+        return kept.touched.length > 0 ? [{ ...kept, retained: true }] : []
       }
-      return [{ ...f, id: null, base: null, touched: [] }]
+      return [{ ...f, id: null, base: null, touched: [], retained: false }]
     })
   }
   const additions = draft.filters.filter((f) => f.id === null)
@@ -237,7 +250,7 @@ export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: 
       filters: values.filters.map((f) => (f.key === key ? { ...f, ...patch, edited: true, touched: [...new Set([...f.touched, ...FIELDS.filter((field) => field in patch)])] } : f)),
     })
   const add = () =>
-    set({ filters: [...values.filters, { key: `new-${values.next}`, id: null, name: "", matchValues: "", bands: [], edited: false, touched: [], base: null }], next: values.next + 1 })
+    set({ filters: [...values.filters, { key: `new-${values.next}`, id: null, name: "", matchValues: "", bands: [], edited: false, touched: [], base: null, retained: false }], next: values.next + 1 })
   return (
     <FormDialog
       open={open}

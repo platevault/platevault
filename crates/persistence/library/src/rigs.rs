@@ -44,8 +44,10 @@ impl Catalog {
     /// the filter record of its id, in list order; a known record keeps its
     /// saved name, FILTER values and bands, whatever the list carries, so a
     /// list read before another edit of a shared filter cannot undo that edit
-    /// (`save_filter_record` edits a record). Only an id with no record
-    /// creates one from the filter given (the unknown-filter prompt's add).
+    /// (`save_filter_record` edits a record). Every id with no record creates
+    /// one from the filter given (the unknown-filter prompt's add); use
+    /// [`Self::save_rig_filters_editing`] to tell a new filter from a
+    /// selection of a record deleted since it was read.
     /// The list is checked as it will read, saved records included. Only this
     /// rig's list and the new records are written: neither the equipment
     /// record nor any session, association or observation.
@@ -60,7 +62,8 @@ impl Catalog {
         filters: &[RigFilter],
         expected_revision: Revision,
     ) -> Result<RigFilters> {
-        self.save_rig_filters_editing(equipment_id, filters, expected_revision, &[]).await
+        let created: Vec<Uuid> = filters.iter().map(|f| f.id).collect();
+        self.save_rig_filters_editing(equipment_id, filters, expected_revision, &[], &created).await
     }
 
     /// Save edits of filter records on a rig's list together with the list,
@@ -69,17 +72,25 @@ impl Catalog {
     /// saves it. Every rig list selecting an edited record is checked as it
     /// will read. Any refusal saves nothing: no record, no list of any rig.
     ///
+    /// `created` names the filters new to the list: only those may create a
+    /// record. Any other id selects an existing record, so one deleted since
+    /// the caller read it is refused as a conflict, never created again under
+    /// its old id from the caller's stale fields.
+    ///
     /// # Errors
     /// As for [`Self::save_rig_filters`]; also `InvalidInput` for an edit of a
     /// filter not on `filters` or one that leaves a rig list selecting it
-    /// invalid, `NotFound` for an edit of an unknown filter and `Conflict` for
-    /// an edit read at a stale revision.
+    /// invalid, and `Conflict` (current revision 0 for a record that no
+    /// longer exists) for an edit read at a stale revision, an edit of a
+    /// deleted filter or a selection of a deleted filter not in `created`. A
+    /// missing rig stays `NotFound`.
     pub async fn save_rig_filters_editing(
         &self,
         equipment_id: Uuid,
         filters: &[RigFilter],
         expected_revision: Revision,
         edits: &[FilterRecordEdit],
+        created: &[Uuid],
     ) -> Result<RigFilters> {
         if let Some(edit) = edits.iter().find(|edit| filters.iter().all(|f| f.id != edit.id)) {
             return Err(LibraryError::InvalidInput(format!(
@@ -102,17 +113,19 @@ impl Catalog {
                 records::apply_filter_edit(conn, edit).await?;
             }
             let mut selected = Vec::with_capacity(filters.len());
-            let mut created = Vec::new();
+            let mut new_records = Vec::new();
             for (index, filter) in filters.iter().enumerate() {
                 if let Some(record) = records::find_filter(conn, filter.id).await? {
                     selected.push(record.as_rig_filter());
-                } else {
-                    created.push(index);
+                } else if created.contains(&filter.id) {
+                    new_records.push(index);
                     selected.push(filter.clone());
+                } else {
+                    return Err(conflict(filter.id, 0));
                 }
             }
             let selected = normalize_rig_filters(&selected)?;
-            for index in created {
+            for index in new_records {
                 let record = FilterRecord::from_rig_filter(selected[index].clone(), 1);
                 records::write_filter(conn, &record).await?;
             }

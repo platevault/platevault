@@ -389,7 +389,13 @@ async fn a_record_edit_saved_with_a_rig_list_reaches_every_rig() {
     catalog.save_rig_filters(esprit.id, &[as_rig_filter(&ha)], 0).await.unwrap();
 
     let saved = catalog
-        .save_rig_filters_editing(redcat.id, &[as_rig_filter(&ha)], 1, &[rename(&ha, "Ha 3nm")])
+        .save_rig_filters_editing(
+            redcat.id,
+            &[as_rig_filter(&ha)],
+            1,
+            &[rename(&ha, "Ha 3nm")],
+            &[],
+        )
         .await
         .unwrap();
 
@@ -434,14 +440,14 @@ async fn a_refused_list_save_writes_no_record_edit_and_no_rig() {
     };
     let list = [as_rig_filter(&ha), duplicate];
     let error = catalog
-        .save_rig_filters_editing(redcat.id, &list, 1, &[rename(&ha, "Ha 3nm")])
+        .save_rig_filters_editing(redcat.id, &list, 1, &[rename(&ha, "Ha 3nm")], &[list[1].id])
         .await
         .unwrap_err();
     assert_eq!(kind(&error), "invalid_input", "{error}");
 
     let stale = FilterRecordEdit { revision: 0, ..rename(&ha, "Ha 3nm") };
     let error = catalog
-        .save_rig_filters_editing(redcat.id, &[as_rig_filter(&ha)], 1, &[stale])
+        .save_rig_filters_editing(redcat.id, &[as_rig_filter(&ha)], 1, &[stale], &[])
         .await
         .unwrap_err();
     assert_eq!(kind(&error), "conflict", "{error}");
@@ -453,7 +459,7 @@ async fn a_refused_list_save_writes_no_record_edit_and_no_rig() {
         ..FilterRecordEdit::default()
     };
     let error = catalog
-        .save_rig_filters_editing(redcat.id, &[as_rig_filter(&ha)], 1, &[widened])
+        .save_rig_filters_editing(redcat.id, &[as_rig_filter(&ha)], 1, &[widened], &[])
         .await
         .unwrap_err();
     assert_eq!(
@@ -464,4 +470,62 @@ async fn a_refused_list_save_writes_no_record_edit_and_no_rig() {
     assert_eq!(dump(&fx).await, before, "a refused save writes nothing");
     assert_eq!(catalog.filter_records().await.unwrap(), records_before, "records and revisions");
     assert_eq!(rigs().await, rigs_before, "both rigs and their revisions");
+}
+
+/// A filter record deleted after the caller read it (taken off its last rig,
+/// then deleted) is a recoverable conflict at revision 0, never `NotFound`:
+/// both an edit of it and a selection of its old id. Neither creates it again
+/// under that id, and a refused save writes nothing. A filter sent as new
+/// (named in `created`) is still created; an unknown rig stays `NotFound`.
+#[tokio::test]
+async fn a_filter_deleted_since_it_was_read_is_a_conflict_and_is_never_recreated() {
+    let (fx, catalog) = open().await;
+    let (redcat, esprit) = (rig(&catalog, "RedCat").await, rig(&catalog, "Esprit").await);
+    let ha = catalog.save_filter_record(&filter_record("Ha", &["Ha"], &[Band::Ha])).await.unwrap();
+    catalog.save_rig_filters(esprit.id, &[as_rig_filter(&ha)], 0).await.unwrap();
+    // Elsewhere: unlinked from its last rig, then deleted explicitly.
+    catalog.save_rig_filters(esprit.id, &[], 1).await.unwrap();
+    catalog.delete_filter_record(ha.id, ha.revision).await.unwrap();
+    let before = dump(&fx).await;
+
+    let edit = catalog
+        .save_rig_filters_editing(
+            redcat.id,
+            &[as_rig_filter(&ha)],
+            0,
+            &[rename(&ha, "Ha 3nm")],
+            &[],
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(edit, LibraryError::Conflict { id, current: 0, .. } if id == ha.id), "{edit}");
+    let selected = catalog
+        .save_rig_filters_editing(redcat.id, &[as_rig_filter(&ha)], 0, &[], &[])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(selected, LibraryError::Conflict { id, current: 0, .. } if id == ha.id),
+        "{selected}"
+    );
+    assert_eq!(dump(&fx).await, before, "a refused save writes nothing");
+    assert!(catalog.filter_records().await.unwrap().is_empty(), "the deleted record stays deleted");
+
+    let missing_rig = catalog
+        .save_rig_filters_editing(
+            Uuid::new_v4(),
+            &[as_rig_filter(&ha)],
+            0,
+            &[rename(&ha, "x")],
+            &[],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(kind(&missing_rig), "not_found", "{missing_rig}");
+
+    let new = RigFilter { id: Uuid::new_v4(), ..as_rig_filter(&ha) };
+    let saved = catalog
+        .save_rig_filters_editing(redcat.id, std::slice::from_ref(&new), 0, &[], &[new.id])
+        .await
+        .unwrap();
+    assert_eq!(saved.filters, [new]);
 }

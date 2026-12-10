@@ -191,15 +191,17 @@ pub(super) async fn check_rigs_selecting(
 }
 
 /// Write the fields `edit` changed onto its record, at the revision the edit
-/// was read at. Rig lists are not checked here: the caller checks each list
+/// was read at. A record deleted since it was read is a conflict at current
+/// revision 0, so the caller reads again and recovers, as for any edit made
+/// elsewhere. Rig lists are not checked here: the caller checks each list
 /// selecting the record once every write of its transaction is done.
 pub(super) async fn apply_filter_edit(
     conn: &mut SqliteConnection,
     edit: &FilterRecordEdit,
 ) -> Result<FilterRecord> {
-    let record = find_filter(conn, edit.id)
-        .await?
-        .ok_or_else(|| LibraryError::NotFound(format!("filter {}", edit.id)))?;
+    let Some(record) = find_filter(conn, edit.id).await? else {
+        return Err(crate::conflict(edit.id, 0));
+    };
     if record.revision != edit.revision {
         return Err(crate::conflict(edit.id, record.revision));
     }
