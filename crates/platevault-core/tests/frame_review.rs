@@ -336,6 +336,9 @@ async fn multichannel_measurement_failure_has_its_own_stable_ipc_code() {
     let wire = serde_json::to_value(detail.record.unwrap()).unwrap();
     assert_eq!(wire["outcome"], "failed");
     assert_eq!(wire["code"], "multichannel_unqualified");
+    let stars = indexed.review().frame_stars(indexed.id("colour.fits")).await.unwrap();
+    assert_eq!(stars.state.state, FrameStateKind::Failed);
+    assert_eq!(stars.stars, []);
     assert_eq!(run.counters.failed, 1);
 }
 
