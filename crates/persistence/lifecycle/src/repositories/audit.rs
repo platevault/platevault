@@ -22,7 +22,7 @@
 use std::fmt::Write as _;
 
 use audit_types::AuditLogEntry;
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use persistence_core::repositories::audit_writes;
 use persistence_core::DbResult;
@@ -139,8 +139,8 @@ fn build_where(filter: &AuditLogFilter) -> (String, Vec<String>) {
 ///
 /// # Errors
 /// Returns `DbError::Database` if the query fails.
-pub async fn list_audit_entries(
-    pool: &SqlitePool,
+pub async fn list_audit_entries_conn(
+    conn: &mut SqliteConnection,
     filter: &AuditLogFilter,
 ) -> DbResult<Vec<AuditLogRow>> {
     let (where_sql, binds) = build_where(filter);
@@ -170,14 +170,29 @@ pub async fn list_audit_entries(
         q = q.bind(v);
     }
 
-    Ok(q.fetch_all(pool).await?)
+    Ok(q.fetch_all(&mut *conn).await?)
+}
+
+/// Pool variant of [`list_audit_entries_conn`]; reads on one pooled connection.
+///
+/// # Errors
+/// Returns `DbError::Database` if the query fails.
+pub async fn list_audit_entries(
+    pool: &SqlitePool,
+    filter: &AuditLogFilter,
+) -> DbResult<Vec<AuditLogRow>> {
+    let mut conn = pool.acquire().await?;
+    list_audit_entries_conn(&mut conn, filter).await
 }
 
 /// Count `audit_log_entry` rows matching `filter` (ignores `limit`/`offset`).
 ///
 /// # Errors
 /// Returns `DbError::Database` if the query fails.
-pub async fn count_audit_entries(pool: &SqlitePool, filter: &AuditLogFilter) -> DbResult<u32> {
+pub async fn count_audit_entries_conn(
+    conn: &mut SqliteConnection,
+    filter: &AuditLogFilter,
+) -> DbResult<u32> {
     let (where_sql, binds) = build_where(filter);
     let sql = format!("SELECT COUNT(*) FROM audit_log_entry{where_sql}");
 
@@ -188,8 +203,49 @@ pub async fn count_audit_entries(pool: &SqlitePool, filter: &AuditLogFilter) -> 
         q = q.bind(v);
     }
 
-    let (count,) = q.fetch_one(pool).await?;
+    let (count,) = q.fetch_one(&mut *conn).await?;
     Ok(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+/// Pool variant of [`count_audit_entries_conn`]; reads on one pooled connection.
+///
+/// # Errors
+/// Returns `DbError::Database` if the query fails.
+pub async fn count_audit_entries(pool: &SqlitePool, filter: &AuditLogFilter) -> DbResult<u32> {
+    let mut conn = pool.acquire().await?;
+    count_audit_entries_conn(&mut conn, filter).await
+}
+
+/// Read one `audit.list` page and its total in one read transaction, so an
+/// entry committed between the two reads cannot make `total` disagree with
+/// the page.
+///
+/// # Errors
+/// Returns `DbError::Database` if a query fails.
+pub async fn read_audit_page(
+    pool: &SqlitePool,
+    filter: &AuditLogFilter,
+) -> DbResult<(Vec<AuditLogRow>, u32)> {
+    read_audit_page_with(pool, filter, || async {}).await
+}
+
+/// [`read_audit_page`] with a hook between the page read and the count, so a
+/// test can commit a writer there.
+async fn read_audit_page_with<F, Fut>(
+    pool: &SqlitePool,
+    filter: &AuditLogFilter,
+    after_page: F,
+) -> DbResult<(Vec<AuditLogRow>, u32)>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = pool.begin().await?;
+    let rows = list_audit_entries_conn(&mut tx, filter).await?;
+    after_page().await;
+    let total = count_audit_entries_conn(&mut tx, filter).await?;
+    tx.commit().await?;
+    Ok((rows, total))
 }
 
 /// Insert a system-driven ("auto") project lifecycle-transition audit row.
@@ -731,5 +787,39 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(total, 5);
+    }
+
+    /// `audit.list` reads its page and total through `read_audit_page`. An
+    /// entry committed between the two reads must not reach the total: the
+    /// page shows one entry, so the total must say one.
+    #[tokio::test]
+    async fn read_audit_page_counts_the_page_snapshot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let url = crate::sqlite_file_url(&dir.path().join("audit.db"));
+        let db = persistence_core::Database::connect(&url).await.expect("connect");
+        db.migrate().await.expect("migrate");
+        let pool = db.pool().clone();
+        let row = |id: &'static str, at: &'static str| {
+            let pool = pool.clone();
+            async move {
+                insert(
+                    &pool, id, "session", "s", "confirm", "user", "applied", "workflow", at, None,
+                )
+                .await;
+            }
+        };
+        row("a1", "2026-01-01T00:00:00Z").await;
+
+        let filter = AuditLogFilter::default();
+        // A writer on another connection commits between the page and the count.
+        let (rows, total) =
+            super::read_audit_page_with(&pool, &filter, || row("a2", "2026-01-02T00:00:00Z"))
+                .await
+                .expect("read page");
+
+        let ids: Vec<&str> = rows.iter().map(|r| r.audit_id.as_str()).collect();
+        assert_eq!(ids, ["a1"]);
+        assert_eq!(total, 1, "the total must count the same snapshot as the page");
+        assert_eq!(count_audit_entries(&pool, &filter).await.expect("count"), 2, "a2 committed");
     }
 }
