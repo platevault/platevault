@@ -1,12 +1,12 @@
 /**
- * Wrap up's Archive dialog over a mocked library host: the Project's own
- * destination choice survives leaving and reopening the Project, a session's
+ * Wrap up's Archive dialog over a mocked library host: a destination changed
+ * and not confirmed is discarded on Escape and Cancel, a session's
  * own hold never blames a healthy destination, and an offline destination is
  * named even when a source is offline too (J28 S1a, S2).
  */
 import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { ArchiveReview, NativePathWire, ProjectInputs_Serialize, ProjectSummary, WrapUpStatus } from "@/api/ipc"
@@ -122,29 +122,28 @@ afterEach(() => {
 })
 
 describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
-  it("keeps the Project's own destination after leaving the Project and coming back, without changing the Default", async () => {
+  it("discards a destination changed and not confirmed, on Escape and on Cancel", async () => {
     const user = userEvent.setup()
     const { sent } = host({
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", false), dest("loc-b", "Archive/Long-term", true)],
       project_wrap_up_archive_review: ({ destination }) => review(String(destination)),
     })
-    const { history } = renderAt(`/projects/${P}?stage=wrap-up`)
-    await openArchive()
-    await waitFor(() => expect(sent("project_wrap_up_archive_review").map((c) => c.args.destination)).toContain("loc-b"))
-    await user.click(screen.getByRole("combobox", { name: m.wrapup_destination() }))
-    await user.click(await screen.findByRole("option", { name: "Archive/NGC7000" }))
-    await waitFor(() => expect(sent("project_wrap_up_archive_review").map((c) => c.args.destination)).toContain("loc-a"))
-    await user.keyboard("{Escape}")
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-
-    act(() => history.push("/projects"))
-    await waitFor(() => expect(screen.queryByRole("button", { name: m.wrapup_action() })).toBeNull())
-    const before = sent("project_wrap_up_archive_review").length
-    act(() => history.push(`/projects/${P}?stage=wrap-up`))
-    await openArchive()
-    const field = await screen.findByRole("combobox", { name: m.wrapup_destination() })
-    await waitFor(() => expect(field).toHaveTextContent("Archive/NGC7000"))
-    expect(sent("project_wrap_up_archive_review").slice(before).map((c) => c.args.destination)).not.toContain("loc-b")
+    renderAt(`/projects/${P}?stage=wrap-up`)
+    const defaultName = m.wrapup_destination_default({ name: "Archive/Long-term" })
+    for (const dismiss of ["escape", "cancel"] as const) {
+      const dialog = await openArchive()
+      const field = await within(dialog).findByRole("combobox", { name: m.wrapup_destination() })
+      await waitFor(() => expect(field).toHaveTextContent(defaultName))
+      await user.click(field)
+      await user.click(await screen.findByRole("option", { name: "Archive/NGC7000" }))
+      await waitFor(() => expect(field).toHaveTextContent("Archive/NGC7000"))
+      if (dismiss === "escape") await user.keyboard("{Escape}")
+      else await user.click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    }
+    const dialog = await openArchive()
+    await waitFor(() => expect(within(dialog).getByRole("combobox", { name: m.wrapup_destination() })).toHaveTextContent(defaultName))
+    expect(sent("project_close")).toHaveLength(0)
     expect(sent("archive_default_set")).toHaveLength(0)
   })
 

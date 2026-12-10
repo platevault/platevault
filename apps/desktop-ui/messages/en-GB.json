@@ -7774,6 +7774,8 @@
   "walk_stop_settings": "Settings holds locations, equipment, sites, naming and appearance.",
   "walk_stop_targets": "Targets lists what you shoot and what is good tonight from your site.",
   "wrapup_destination_default": "{name} · Default",
+  "wrapup_keeps_copy": "Keeps {name}",
+  "wrapup_choose_sessions": "Choose the sessions to archive",
   "wrapup_destination_refused": "{name} can't take the archive: {reason}",
   "wrapup_destination_not_online": "it isn't connected",
   "wrapup_link_updates": "View references to repoint",

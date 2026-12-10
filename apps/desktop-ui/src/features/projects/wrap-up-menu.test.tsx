@@ -206,7 +206,6 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     expect(await within(dialog).findByRole("combobox", { name: m.wrapup_destination() })).toHaveTextContent(m.wrapup_destination_default({ name: "Archive/Long-term" }))
     expect(within(dialog).getByRole("combobox", { name: m.wrapup_originals() })).toHaveTextContent(m.common_move_to_trash())
     expect(within(dialog).getAllByRole("combobox")).toHaveLength(2)
-    expect(within(dialog).queryByRole("checkbox")).toBeNull()
     expect(await within(dialog).findByText(m.wrapup_files_to_archive({ count: "1" }))).toBeInTheDocument()
     const confirm = within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
     await waitFor(() => expect(confirm).not.toHaveAttribute("aria-disabled", "true"))
@@ -247,5 +246,91 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     await waitFor(() => expect(confirm).toHaveAttribute("aria-disabled", "true"))
     await user.click(confirm)
     expect(sent("project_close")).toHaveLength(0)
+  })
+})
+
+const OTHER = "55555555-5555-5555-5555-555555555555"
+const naming = { code: "write_failed" as const, detail: "naming" }
+
+describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, () => {
+  it("archives only the checked sessions, all checked at first, and holds Archive with none checked", async () => {
+    const user = userEvent.setup()
+    atStep("archive")
+    const two = (destination: string) =>
+      review(destination, { sessions: [{ sessionId: S1, files: [file("a1", destination)], keptBy: [], hold: null }, { sessionId: OTHER, files: [file("b1", destination)], keptBy: [], hold: null }] })
+    const { sent } = host({ archive_destinations: () => [dest("loc-b", "Archive/Long-term", true)], project_wrap_up_archive_review: ({ destination }) => two(String(destination)) })
+    renderAt(`/projects/${P}?stage=wrap-up`)
+    const dialog = await openItem(user, m.wrapup_archive_title())
+    await waitFor(() => expect(within(dialog).getAllByRole("checkbox", { checked: true }).length).toBeGreaterThanOrEqual(2))
+    const rows = () => within(dialog).getAllByRole("checkbox").filter((b) => b.getAttribute("aria-label") !== m.table_select_all({ count: 2 }))
+    const confirm = () => within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
+    expect(rows()).toHaveLength(2)
+    await user.click(rows()[1]!)
+    await waitFor(() => expect(rows()[1]).not.toBeChecked())
+    await waitFor(() => expect(confirm()).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(rows()[0]!)
+    await waitFor(() => expect(rows()[0]).not.toBeChecked())
+    await waitFor(() => expect(confirm()).toHaveAttribute("aria-disabled", "true"))
+    expect(confirm()).toHaveAccessibleDescription(new RegExp(m.wrapup_choose_sessions()))
+    await user.click(rows()[0]!)
+    await waitFor(() => expect(confirm()).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(confirm())
+    await waitFor(() => expect(sent("project_close")).toHaveLength(1))
+    expect((sent("project_close")[0]!.args.request as { archive: { sessions: string[] } }).archive.sessions).toHaveLength(1)
+  })
+
+  it("lists each file Archive moves, from where to where, before the confirm", async () => {
+    const user = userEvent.setup()
+    atStep("archive")
+    host({ archive_destinations: () => [dest("loc-b", "Archive/Long-term", true)], project_wrap_up_archive_review: ({ destination }) => review(String(destination)) })
+    renderAt(`/projects/${P}?stage=wrap-up`)
+    const dialog = await openItem(user, m.wrapup_archive_title())
+    expect((await within(dialog).findAllByText("/Astro-T7/Captures/a1.fit")).length).toBeGreaterThan(0)
+    expect(within(dialog).getByText("/loc-b/a1.fit")).toBeInTheDocument()
+  })
+
+  it("lists each file Move to Trash takes and the duplicate copy that stays, before the confirm", async () => {
+    const user = userEvent.setup()
+    atStep("trash")
+    const dupes: TrashReview = {
+      ...trashReview,
+      groups: [
+        ...trashReview.groups,
+        { group: "duplicate_copies", preselected: true, sizeBytes: 5, items: [{ id: "d", files: [path("/A/dup.fit")], sizeBytes: 5, kept: path("/A/keep.fit") }], refused: [] },
+      ],
+    }
+    host({ project_trash_review: () => dupes })
+    renderAt(`/projects/${P}?stage=wrap-up`)
+    const dialog = await openItem(user, m.common_move_to_trash())
+    expect((await within(dialog).findAllByText("/A/r1.fit")).length).toBeGreaterThan(0)
+    expect(within(dialog).getAllByText("/A/dup.fit").length).toBeGreaterThan(0)
+    expect(within(dialog).getByText(m.wrapup_keeps_copy({ name: "/A/keep.fit" }))).toBeInTheDocument()
+  })
+
+  it("keeps the files Clean up left in place, with why, after the dialog closes", async () => {
+    const user = userEvent.setup()
+    atStep("clean_up")
+    host({
+      project_clean_up_review: () => cleanUpReview,
+      project_clean_up: () => ({ results: [{ path: path("/p/Cygnus HOO/View/a.fit"), outcome: { outcome: "kept", reason: naming } }] }),
+    })
+    renderAt(`/projects/${P}?stage=wrap-up`)
+    const dialog = await openItem(user, m.wrapup_clean_up())
+    await user.click(await within(dialog).findByRole("button", { name: m.wrapup_clean_up() }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(await screen.findByText("/p/Cygnus HOO/View/a.fit")).toBeInTheDocument()
+    expect(screen.getByText(m.project_reason_write_failed())).toBeInTheDocument()
+  })
+
+  it("keeps the files Move to Trash refused, with why, after the dialog closes", async () => {
+    const user = userEvent.setup()
+    atStep("trash")
+    host({ project_trash_review: () => trashReview, project_wrap_up_trash: () => ({ moved: [path("/A/r1.fit")], refused: [{ path: path("/A/r2.fit"), reason: naming }] }) })
+    renderAt(`/projects/${P}?stage=wrap-up`)
+    const dialog = await openItem(user, m.common_move_to_trash())
+    await user.click(await within(dialog).findByRole("button", { name: m.common_move_to_trash() }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(await screen.findByText("/A/r2.fit")).toBeInTheDocument()
+    expect(screen.getByText(m.project_reason_write_failed())).toBeInTheDocument()
   })
 })

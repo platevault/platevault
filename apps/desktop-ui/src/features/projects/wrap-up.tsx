@@ -29,10 +29,12 @@ import { Square } from "lucide-react"
 import { type ReactNode, useEffect, useState } from "react"
 import {
   type ArchiveProgress,
+  type ArchiveFile,
   type ArchiveSessionOffer,
   type CleanUpEntry,
   type CleanUpReport,
   failureOf,
+  type KeptViewLink,
   library,
   type ReasonCode,
   type TrashGroup,
@@ -48,7 +50,8 @@ import { ActionButton, ActionMenu } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import { DigestText, PathText } from "@/components/app/data"
 import { ActionError, Notice, TableSkeleton, toast } from "@/components/app/feedback"
-import type { Action, Blocker, Column, StepLink } from "@/components/app/contracts"
+import { FileReview } from "@/components/app/confirm-dialog"
+import type { Action, Blocker, Column, FileRow, StepLink } from "@/components/app/contracts"
 import { SelectField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
@@ -123,6 +126,8 @@ function WrapUpFlow({ header, chrome, status }: { header: ProjectHeader; chrome:
     ) : (
       <>
         <ActionMenu label={m.wrapup_action()} items={items} />
+        {views.clean_up.result}
+        {views.trash.result}
         {status.records.length > 0 ? <RecordTable status={status} /> : null}
       </>
     )
@@ -149,6 +154,8 @@ function WrapUpFlow({ header, chrome, status }: { header: ProjectHeader; chrome:
 interface WrapUpActionView {
   confirm: Action
   fields: ReactNode
+  /** What a confirmed action left in place, each file with why; stays on the page once the dialog closes (STO-FR-05). */
+  result?: ReactNode
   /** Archive only: a Close running now, or its settled archive, and how it reads. */
   closing?: ArchiveProgress | "running" | null
   closingView?: ReactNode
@@ -312,7 +319,6 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
   const kept = report?.results.flatMap((r) => (r.outcome.outcome === "kept" ? [{ path: pathText(r.path), reason: reasonText(m, r.outcome.reason.code) }] : [])) ?? []
   const fields = (
     <>
-      <KeptNotice kept={kept} />
       {referenced > 0 ? <Notice tone="info" title={m.wrapup_cleanup_referenced_notice({ count: referenced })} /> : null}
       <Reviewed read={read}>
         {(data) => (
@@ -331,7 +337,7 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
       </Reviewed>
     </>
   )
-  return { confirm, fields }
+  return { confirm, fields, result: <KeptNotice kept={kept} /> }
 }
 
 // ---------------------------------------------------------------------------
@@ -342,8 +348,17 @@ function groupLabel(m: Messages, group: TrashGroup): string {
   return group === "rejected_frames" ? m.wrapup_offer_rejects() : group === "processing_files" ? m.wrapup_offer_processing_label() : m.wrapup_offer_duplicates_label()
 }
 
-function trashFiles(group: TrashGroupOffer): number {
-  return group.items.reduce((n, item) => n + item.files.length, 0)
+function trashRows(m: Messages, group: TrashGroupOffer): FileRow[] {
+  return group.items.flatMap((item) =>
+    item.files.map((f): FileRow => ({
+      file: pathText(f),
+      from: pathText(f),
+      action: "trash",
+      size: item.files.length > 0 ? Math.round(item.sizeBytes / item.files.length) : 0,
+      // A duplicate names the copy it keeps (J27 S13).
+      status: item.kept ? { label: m.wrapup_keeps_copy({ name: pathText(item.kept) }) } : undefined,
+    })),
+  )
 }
 
 function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionView {
@@ -381,8 +396,9 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
     { id: "size", header: m.dialog_col_size(), cell: (g) => formatBytes(g.sizeBytes), sortValue: (g) => g.sizeBytes, align: "right" },
     { id: "refused", header: m.wrapup_refused(), cell: (g) => (g.refused.length > 0 ? m.wrapup_items({ count: g.refused.length }) : "–"), sortValue: (g) => g.refused.length, align: "right" },
   ]
-  // What stays: each row's refusals as the review names them, then what the Trash move itself left.
-  const refused = (report?.refused ?? review?.groups.flatMap((g) => g.refused) ?? []).map((r) => ({ path: pathText(r.path), reason: reasonText(m, r.reason.code) }))
+  // What stays: each row's refusals as the review names them; what the Trash move itself left stays on the page.
+  const refused = (review?.groups.flatMap((g) => g.refused) ?? []).map((r) => ({ path: pathText(r.path), reason: reasonText(m, r.reason.code) }))
+  const left = (report?.refused ?? []).map((r) => ({ path: pathText(r.path), reason: reasonText(m, r.reason.code) }))
   const fields = (
     <>
       <Reviewed read={read}>
@@ -397,14 +413,15 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
               empty={m.wrapup_nothing_to_trash()}
             />
             {data.protectedMasters.length > 0 ? <Notice tone="info" title={m.wrapup_protected_masters({ count: data.protectedMasters.length })} /> : null}
-            <p>{m.wrapup_files_to_trash({ count: formatCount(chosen.reduce((n, g) => n + trashFiles(g), 0)) })}</p>
+            <p>{m.wrapup_files_to_trash({ count: formatCount(chosen.reduce((n, g) => n + trashRows(m, g).length, 0)) })}</p>
+            {chosen.length > 0 ? <FileReview groups={chosen.map((g) => ({ label: groupLabel(m, g.group), rows: trashRows(m, g), defaultOpen: true }))} /> : null}
           </>
         )}
       </Reviewed>
       <KeptNotice kept={refused} />
     </>
   )
-  return { confirm, fields }
+  return { confirm, fields, result: <KeptNotice kept={left} /> }
 }
 
 // ---------------------------------------------------------------------------
@@ -425,8 +442,14 @@ const movable = (s: ArchiveSessionOffer) => s.keptBy.length === 0 && s.hold === 
  */
 const DESTINATION_REFUSALS: ReadonlySet<ReasonCode> = new Set<ReasonCode>(["destination_changed"])
 
-// Each Project's own destination choice, kept across the Project page's remounts (a trip to Settings, J28 S1a).
-// The global Default stays the library's; this only overrides it for one Project.
+/** A kept-View link the archive repoints, with the file it points at. */
+interface LinkRow {
+  link: KeptViewLink
+  file: ArchiveFile
+}
+
+// Each Project's own confirmed destination. The open dialog edits a draft of it, so Escape and Cancel discard a change;
+// only Archive writes it. The global Default stays the library's; this only overrides it for one Project.
 // shortcut: held for the window's life only, not across restarts; persist it if a journey needs that.
 const projectDestinations = new Map<string, string>()
 
@@ -450,6 +473,14 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
   // The library lists the Active Captures locations an archive can go to, and which is the Default (STO-FR-06).
   const destinations = locations.data ?? []
   const [destination, setDestination] = useState(() => projectDestinations.get(header.id) ?? "")
+  // Null keeps every movable session checked until the user unticks one.
+  const [ticked, setTicked] = useState<string[] | null>(null)
+  // Each opening starts from the confirmed destination and every movable session checked.
+  useEffect(() => {
+    if (!enabled) return
+    setDestination(projectDestinations.get(header.id) ?? "")
+    setTicked(null)
+  }, [enabled, header.id])
   // Until the user picks one, the Default is preselected (J28 S1, S1a).
   const chosen = destinations.some((l) => l.location.id === destination) ? destination : (destinations.find((l) => l.isDefault)?.location.id ?? "")
   const read = useQuery({ ...libraryQuery("projectWrapUpArchiveReview", header.id, chosen), enabled: enabled && chosen !== "" })
@@ -459,8 +490,9 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
   const durableState: "running" | "stopped" | "settled" | null = status.lifecycle === "closing" ? (durable.data?.state ?? null) : null
   const progress = status.lifecycle === "closing" && durable.data ? durable.data.state === "settled" ? durable.data.report : durable.data.progress : null
   const closing: ArchiveProgress | "running" | null = run?.phase === "running" || durableState === "running" ? "running" : run?.phase === "settled" && run.result.ok ? run.result.data.archive : progress
-  // Every session the archive can move goes; those another Project keeps or a hold stops stay, named.
-  const picked = review?.sessions.filter(movable).map((s) => s.sessionId) ?? []
+  // The checked sessions the archive can move go (all at first); those another Project keeps or a hold stops stay, named.
+  const offered = review?.sessions.filter(movable).map((s) => s.sessionId) ?? []
+  const picked = ticked === null ? offered : offered.filter((id) => ticked.includes(id))
 
   const label = m.wrapup_archive_title()
   const blocked = (reason: string, blockers: Blocker[] = []): Action["unavailable"] => ({ action: m.actions_blocked({ action: label }), reason, blockers })
@@ -475,7 +507,7 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
   const refusal = target && reason ? m.wrapup_destination_refused({ name: target.name, reason }) : null
   const archivable = review?.sessions.filter((s) => s.keptBy.length === 0 && s.files.length > 0) ?? []
   const firstHold = archivable.find((s) => s.hold !== null)?.hold ?? null
-  // Every archivable session held: Archive never closes as if nothing needed archiving (STO-FR-13).
+  // Every archivable session held, or none checked: Archive never closes as if nothing needed archiving (STO-FR-13).
   const unmoved = review && picked.length === 0 && archivable.length > 0
   const unavailable: Action["unavailable"] = !locations.data
     ? blocked(m.common_loading())
@@ -488,20 +520,39 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
           : refusal && archivable.length > 0
             ? blocked(refusal, [{ label: m.common_locations(), link: { to: "/settings/locations" } }])
             : unmoved
-              ? blocked(firstHold ? reasonText(m, firstHold.code) : m.wrapup_nothing_to_archive())
+              ? blocked(offered.length > 0 ? m.wrapup_choose_sessions() : firstHold ? reasonText(m, firstHold.code) : m.wrapup_nothing_to_archive())
               : undefined
   const moves = review ? review.sessions.filter((s) => picked.includes(s.sessionId)).flatMap((s) => s.files) : []
   const confirm: Action = {
     id: "archive",
     label,
     unavailable,
-    run: () =>
-      startClose(client, {
+    run: () => {
+      projectDestinations.set(header.id, chosen)
+      return startClose(client, {
         projectId: header.id,
         desiredRevision: status.desiredRevision,
         archive: review && picked.length > 0 ? { destination: review.destination, sessions: picked, digest: review.digest } : null,
-      }),
+      })
+    },
   }
+  // The kept-View links the archive repoints, each from the file's current path to its archive path (J28 S4, D-W111).
+  const byAsset = new Map(moves.map((f) => [f.assetId, f]))
+  const links: LinkRow[] = (review?.links ?? []).flatMap((link) => {
+    const file = byAsset.get(link.assetId)
+    return file ? [{ link, file }] : []
+  })
+  const columns: Column<ArchiveSessionOffer>[] = [
+    { id: "session", header: m.project_col_session(), cell: (s) => labelOf(m, sessions, s.sessionId), sortValue: (s) => labelOf(m, sessions, s.sessionId), rowHeader: true, truncate: true },
+    { id: "files", header: m.wrapup_col_detail(), cell: (s) => m.wrapup_items({ count: s.files.length }), sortValue: (s) => s.files.length, align: "right" },
+    { id: "size", header: m.dialog_col_size(), cell: (s) => formatBytes(s.files.reduce((t, f) => t + f.sizeBytes, 0)), sortValue: (s) => s.files.reduce((t, f) => t + f.sizeBytes, 0), align: "right" },
+  ]
+  const linkColumns: Column<LinkRow>[] = [
+    { id: "link", header: m.wrapup_cleanup_link(), cell: (r) => pathText(r.link.link), sortValue: (r) => pathText(r.link.link), rowHeader: true, truncate: true },
+    { id: "project", header: m.project_noun(), cell: (r) => r.link.project, sortValue: (r) => r.link.project, truncate: true },
+    { id: "current", header: m.wrapup_link_current(), cell: (r) => pathText(r.file.from), sortValue: (r) => pathText(r.file.from), truncate: true },
+    { id: "proposed", header: m.wrapup_link_proposed(), cell: (r) => pathText(r.file.to), sortValue: (r) => pathText(r.file.to), truncate: true },
+  ]
   // The sessions that stay, each with why.
   const staying = (review?.sessions ?? []).filter((s) => !movable(s) && s.files.length > 0).map((s) => ({ path: labelOf(m, sessions, s.sessionId), reason: offerStatus(m, s) }))
   const fields = (
@@ -511,8 +562,8 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
         value={chosen}
         options={[{ value: "", label: destinations.length === 0 ? m.wrapup_no_archive_location() : m.wrapup_choose_destination() }, ...destinations.map((l) => ({ value: l.location.id, label: l.isDefault ? m.wrapup_destination_default({ name: l.location.name }) : l.location.name }))]}
         onChange={(value) => {
-          projectDestinations.set(header.id, value)
           setDestination(value)
+          setTicked(null)
         }}
         disabled={destinations.length === 0}
       />
@@ -521,9 +572,23 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
       {refusal ? <Notice tone="warning" title={refusal} /> : null}
       {chosen !== "" ? (
         <Reviewed read={read}>
-          {() => (
+          {(data) => (
             <>
+              <BoxTable
+                label={m.wrapup_choose_sessions()}
+                rows={data.sessions.filter(movable)}
+                columns={columns}
+                getRowId={(s) => s.sessionId}
+                selection={{ selected: picked, onChange: setTicked, rowLabel: (s) => labelOf(m, sessions, s.sessionId) }}
+                empty={m.wrapup_nothing_to_archive()}
+              />
               <p>{m.wrapup_files_to_archive({ count: formatCount(moves.length) })}</p>
+              {moves.length > 0 ? (
+                <FileReview
+                  groups={[{ label: m.wrapup_archive_moves(), rows: moves.map((f): FileRow => ({ file: pathText(f.from), from: pathText(f.from), to: pathText(f.to), action: "move", size: f.sizeBytes })), defaultOpen: true }]}
+                />
+              ) : null}
+              {links.length > 0 ? <BoxTable label={m.wrapup_link_updates()} rows={links} columns={linkColumns} getRowId={(r) => `${r.link.projectId}:${r.link.generation}:${r.link.seq}`} /> : null}
               <KeptNotice kept={staying} />
             </>
           )}
