@@ -42,6 +42,24 @@ pub fn snapshot_digest(snapshot: &CalendarSnapshot) -> Result<String, LibraryErr
 /// Render the snapshot as an RFC 5545 calendar, deterministically for `stamp`.
 #[must_use]
 pub fn render_ics(snapshot: &CalendarSnapshot, stamp: OffsetDateTime) -> String {
+    let name = format!("{} from {}", snapshot.designation, snapshot.site.name);
+    render_calendar(&name, &snapshot.time_zone, std::slice::from_ref(snapshot), stamp)
+}
+
+/// Render several Targets' snapshots as one RFC 5545 calendar named `name`,
+/// every window of every snapshot in time order, deterministically for `stamp`.
+#[must_use]
+pub fn render_calendar(
+    name: &str,
+    time_zone: &str,
+    snapshots: &[CalendarSnapshot],
+    stamp: OffsetDateTime,
+) -> String {
+    let mut events: Vec<(&CalendarSnapshot, &ObservingWindow)> = snapshots
+        .iter()
+        .flat_map(|snapshot| snapshot.windows.iter().map(move |window| (snapshot, window)))
+        .collect();
+    events.sort_by_key(|(_, window)| (window.start_utc, window.key));
     let mut out = String::new();
     let mut line = |text: String| fold_into(&mut out, &text);
     line("BEGIN:VCALENDAR".into());
@@ -49,12 +67,9 @@ pub fn render_ics(snapshot: &CalendarSnapshot, stamp: OffsetDateTime) -> String 
     line("PRODID:-//PlateVault//Observing plans 1//EN".into());
     line("CALSCALE:GREGORIAN".into());
     line("METHOD:PUBLISH".into());
-    line(format!(
-        "X-WR-CALNAME:{}",
-        escape(&format!("{} from {}", snapshot.designation, snapshot.site.name))
-    ));
-    line(format!("X-WR-TIMEZONE:{}", escape(&snapshot.time_zone)));
-    for window in &snapshot.windows {
+    line(format!("X-WR-CALNAME:{}", escape(name)));
+    line(format!("X-WR-TIMEZONE:{}", escape(time_zone)));
+    for (snapshot, window) in events {
         line("BEGIN:VEVENT".into());
         line(format!("UID:{}", uid(window)));
         line(format!("DTSTAMP:{}", utc_stamp(stamp)));

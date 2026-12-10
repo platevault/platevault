@@ -32,7 +32,7 @@ import { numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { DefaultArchiveSection } from "./archive-default"
 import { AddLocationDialog, failureDetail, hasIssue, locationColumns, useLocationActions, useLocationRows } from "./locations"
-import { Gap, Read, readError } from "./parts"
+import { Read, readError } from "./parts"
 import { settingsWrite, workflowQuery } from "./queries"
 
 /** The share the library accepts, as `StorageSettings::LOW_SPACE_PERCENT` validates it. */
@@ -71,7 +71,7 @@ export function LocationsPage() {
           table={{
             label: m.location_list_title(),
             rows: shown,
-            columns: locationColumns(m, { role: true, space: true }),
+            columns: locationColumns(m, { role: true, space: true, frames: true }),
             getRowId: (r) => r.state.location.id,
             rowLabel: (r) => r.state.location.name,
             rowActions: actions.rowActions,
@@ -88,7 +88,6 @@ export function LocationsPage() {
       )}
       <DefaultArchiveSection />
       <LowSpaceSection />
-      <Gap what={m.settings_location_footprint_title()} detail={m.settings_gap_location_footprint()} />
       <AddLocationDialog role={null} open={adding} onOpenChange={setAdding} />
       {actions.dialogs}
     </SettingsPage>

@@ -20,10 +20,12 @@ use crate::{
     calendar, planning, AppClosedDelivery, CalendarExportOutcome, CalendarExportReview,
     CalendarFile, CalendarSnapshot, Darkness, DefaultSiteSaved, EnableReminders, ExportSelection,
     HomeCriteria, LibraryError, NativePath, NightMoonLimit, NightSky, ObservingSite,
-    ObservingWindow, PermissionState, PlanCriteria, PlanningSites, ReminderInput, ReminderLeadTime,
-    ReminderReview, ReminderStatus, ReminderSubscription, Revision, SiteInput, SiteSaved,
-    SubscriptionState, UnavailableReason, WindowQuery, WindowSet,
+    ObservingWindow, PermissionState, PlanCalendarQuery, PlanCalendarReview, PlanCriteria,
+    PlannedTarget, PlanningSites, ReminderInput, ReminderLeadTime, ReminderReview, ReminderStatus,
+    ReminderSubscription, Revision, SiteInput, SiteSaved, SubscriptionState, UnavailableReason,
+    WindowQuery, WindowSet,
 };
+use sha2::{Digest as _, Sha256};
 
 /// The planning runtime: the attached notification adapter, the wall clock,
 /// and the reminder scheduler, which exists only while a notifier is attached
@@ -71,25 +73,23 @@ impl PlanningRuntime {
     }
 }
 
-/// A reviewed calendar snapshot rendered for one export. Only
-/// [`Library::prepare_calendar_export`] makes one, after the snapshot matched
-/// its reviewed digest; [`Library::write_calendar_export`] writes it once.
+/// A reviewed calendar rendered for one export. Only
+/// [`Library::prepare_calendar_export`] and
+/// [`Library::prepare_plan_calendar_export`] make one, after the snapshot
+/// matched its reviewed digest; [`Library::write_calendar_export`] writes it
+/// once.
 #[derive(Debug)]
 pub struct PreparedCalendar {
-    review: CalendarExportReview,
+    suggested_file_name: String,
+    window_count: usize,
     bytes: Vec<u8>,
 }
 
 impl PreparedCalendar {
-    #[must_use]
-    pub const fn review(&self) -> &CalendarExportReview {
-        &self.review
-    }
-
     /// The file name the save dialog proposes.
     #[must_use]
     pub fn suggested_file_name(&self) -> &str {
-        &self.review.suggested_file_name
+        &self.suggested_file_name
     }
 }
 
@@ -470,7 +470,85 @@ impl Library {
         }
         let stamp = self.now().await;
         let bytes = calendar::render_ics(&review.snapshot, stamp).into_bytes();
-        Ok(PreparedCalendar { review, bytes })
+        Ok(PreparedCalendar {
+            window_count: review.snapshot.windows.len(),
+            suggested_file_name: review.suggested_file_name,
+            bytes,
+        })
+    }
+
+    /// Review the Planned view's export (PLAN-FR-04): every window of every
+    /// Planned Target at the query's site and nights, as
+    /// [`Self::review_calendar_export`] reviews one Target's. A Planned
+    /// Target with no window in those nights has no snapshot. Writes nothing.
+    ///
+    /// # Errors
+    /// The errors of [`Self::compute_windows`] and
+    /// [`Self::review_calendar_export`] for each Planned Target.
+    pub async fn review_plan_calendar_export(
+        &self,
+        query: &PlanCalendarQuery,
+    ) -> Result<PlanCalendarReview, LibraryError> {
+        let mut snapshots: Vec<CalendarSnapshot> = Vec::new();
+        let mut planned = Vec::new();
+        for target in self.catalog().planned_target_ids().await? {
+            let designation = self.catalog().target(target).await?.candidate.designation;
+            planned.push(PlannedTarget { target_id: target, designation });
+            let windows = query.for_target(target);
+            // shortcut: computes each Target's windows twice (here and in the
+            // review); share the computation if a long plan makes it slow.
+            let keys: Vec<_> =
+                self.compute_windows(&windows).await?.windows().map(|window| window.key).collect();
+            if keys.is_empty() {
+                continue;
+            }
+            let selection = ExportSelection { query: windows, window_keys: keys };
+            snapshots.push(self.review_calendar_export(&selection).await?.snapshot);
+        }
+        let snapshot_digest = hex::encode(Sha256::digest(serde_json::to_vec(&snapshots)?));
+        let site = self.catalog().site(query.site_id).await?.name;
+        let last = query.first_night + time::Duration::days(i64::from(query.nights.max(1)) - 1);
+        let suggested_file_name =
+            format!("Plan-{}-{}-to-{}.ics", slug(&site), query.first_night, last);
+        Ok(PlanCalendarReview { planned, snapshots, snapshot_digest, suggested_file_name })
+    }
+
+    /// Recompute the reviewed plan export and render it as one calendar,
+    /// before the save dialog opens.
+    ///
+    /// # Errors
+    /// `Conflict` naming the first Target when the recomputed snapshots no
+    /// longer have `digest`; see [`Self::review_plan_calendar_export`].
+    pub async fn prepare_plan_calendar_export(
+        &self,
+        query: &PlanCalendarQuery,
+        digest: &str,
+    ) -> Result<PreparedCalendar, LibraryError> {
+        let review = self.review_plan_calendar_export(query).await?;
+        if review.snapshots.is_empty() {
+            return Err(LibraryError::invalid_field(
+                "query",
+                "query: no Planned Target has a window in these nights",
+            ));
+        }
+        if review.snapshot_digest != digest {
+            let first = &review.snapshots[0];
+            return Err(LibraryError::Conflict {
+                id: first.target_id,
+                current: first.target_revision,
+                successors: Vec::new(),
+            });
+        }
+        let stamp = self.now().await;
+        let first = &review.snapshots[0];
+        let name = format!("Observing plan from {}", first.site.name);
+        let bytes = calendar::render_calendar(&name, &first.time_zone, &review.snapshots, stamp)
+            .into_bytes();
+        Ok(PreparedCalendar {
+            window_count: review.snapshots.iter().map(|snapshot| snapshot.windows.len()).sum(),
+            suggested_file_name: review.suggested_file_name,
+            bytes,
+        })
     }
 
     /// Write a prepared calendar to the path the user chose in the save
@@ -489,7 +567,7 @@ impl Library {
         prepared: PreparedCalendar,
         path: PathBuf,
     ) -> Result<CalendarExportOutcome, LibraryError> {
-        let window_count = u32::try_from(prepared.review.snapshot.windows.len())
+        let window_count = u32::try_from(prepared.window_count)
             .map_err(|_| LibraryError::InvalidInput("too many calendar windows".into()))?;
         let native = NativePath::from_path(&path);
         let saved = blocking(move || calendar::write_snapshot(&path, &prepared.bytes)).await?;
@@ -575,18 +653,19 @@ fn default_site(sites: &PlanningSites) -> Result<ObservingSite, LibraryError> {
 
 /// `NGC-7000-Backyard-2026-10-21-to-2026-10-27.ics`: letters and digits of
 /// the designation and site, with the night range.
-fn suggested_file_name(snapshot: &CalendarSnapshot) -> String {
-    let slug = |text: &str| {
-        let mut slug = String::with_capacity(text.len());
-        for character in text.chars() {
-            if character.is_alphanumeric() {
-                slug.push(character);
-            } else if !slug.is_empty() && !slug.ends_with('-') {
-                slug.push('-');
-            }
+fn slug(text: &str) -> String {
+    let mut slug = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_alphanumeric() {
+            slug.push(character);
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
         }
-        slug.trim_end_matches('-').to_owned()
-    };
+    }
+    slug.trim_end_matches('-').to_owned()
+}
+
+fn suggested_file_name(snapshot: &CalendarSnapshot) -> String {
     format!(
         "{}-{}-{}-to-{}.ics",
         slug(&snapshot.designation),

@@ -32,8 +32,8 @@ Project counts those sessions "in project" and its matching suggestions as
 
 ### S1 — Orient on the Project page {#S1}
 
-- **Do:** Open Project `NGC 7000 HOO`. Read the steps Sessions, Calibrate, View, Output and Wrap up. On Sessions, toggle **Sky coverage** on and off; open Calibrate and read its diagram, then return to Sessions.
-- **Expect:** The Project page lists Sessions, Calibrate, View, Output and Wrap up. Calibrate is a read-only check with a WBPP-style diagram of the groups, nights and pinned calibration or No choices. **Sky coverage** shows and hides the linked spatial view. View holds the application, the input mode and **Apply…**; Symlinks is the default mode.
+- **Do:** Open Project `NGC 7000 HOO`. Read the tabs Sessions, Calibrate, View and Output. On Sessions, toggle **Sky coverage** on and off; open Calibrate and read its diagram, then return to Sessions.
+- **Expect:** The Project page lists Sessions, Calibrate, View and Output, with Wrap up ▾ in its header. Calibrate is a read-only check with a WBPP-style diagram of the groups, nights and pinned calibration or No choices. **Sky coverage** shows and hides the linked spatial view. View holds the application, the input mode and **Apply…**; Symlinks is the default mode.
 - **Expect (negative):** Reading Project steps or the calibration diagram makes no calibration assignment, changes no source file and builds no View. Moving between steps creates no membership revision and computes no measurement.
 - **Trace:** PRJ-FR-07, PRJ-FR-27, PRJ-FR-31 · CAL-FR-09 · VSEL-FR-02, VSEL-FR-07 · FR-033, FR-035 · D-W94, D-W95, D-W101
 
