@@ -121,15 +121,20 @@ export function useWrapUp(header: ProjectHeader): WrapUpChrome {
     archive: useArchiveAction(header, status, !locked && open === "archive"),
   }
   const label = (item: WrapUpItem) => (item === "close" ? m.wrapup_close_title() : stepLabel(m, item))
+  const readFailure = read.error ? failureOf(read.error) : null
+  const readError = read.error ? (readFailure ? failureMessage(m, readFailure) : m.action_failure_unreachable()) : null
   const unavailable = (item: WrapUpItem): Action["unavailable"] => {
-    if (!read.data) return { action: m.actions_blocked({ action: label(item) }), reason: read.error ? m.action_failure_unreachable() : m.common_loading(), blockers: [] }
+    if (!read.data) return { action: m.actions_blocked({ action: label(item) }), reason: readError ?? m.common_loading(), blockers: [] }
     // The library closes only on Archive's turn, so Close is held as Archive is.
     return item === "close" ? closeUnavailable(m, wrapUpItemUnavailable(m, status, "archive", gate)) : wrapUpItemUnavailable(m, status, item, gate)
   }
   const items: Action[] = WRAP_UP_ITEMS.map((item) => ({ id: `wrap-up-${item}`, label: label(item), opensDialog: true, unavailable: unavailable(item), run: () => setOpen(item) }))
   const closing = views.archive.closing
   const lead =
-    closing !== null && closing !== undefined ? (
+    readError && !read.data ? (
+      // Every item stays held until the status reads; Retry reads it again.
+      <ActionError message={readError} onRetry={() => void read.refetch()} />
+    ) : closing !== null && closing !== undefined ? (
       views.archive.closingView
     ) : status.lifecycle === "closing" ? (
       <ClosingNotice projectId={header.id} />

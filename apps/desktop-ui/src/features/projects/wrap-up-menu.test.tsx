@@ -171,6 +171,52 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     expect(trigger).toHaveFocus()
   })
 
+  it("keeps a menu opened while Sessions loads open, with the same item focused, once it loads", async () => {
+    const user = userEvent.setup()
+    atStep("clean_up")
+    let release: (value: ProjectInputs_Serialize) => void = () => {}
+    const held = new Promise<ProjectInputs_Serialize>((resolve) => (release = resolve))
+    const { sent } = host({ project_inputs: () => held })
+    renderAt(`/projects/${P}`)
+    const trigger = await screen.findByRole("button", { name: m.wrapup_action() })
+    await waitFor(() => expect(sent("project_inputs").length).toBeGreaterThan(0))
+    trigger.focus()
+    await user.keyboard("{Enter}")
+    const menu = await screen.findByRole("menu")
+    await user.keyboard("{ArrowDown}")
+    const focused = document.activeElement
+    expect(focused).toHaveAttribute("role", "menuitem")
+    release(INPUTS)
+    await waitFor(() => expect(screen.queryByLabelText(m.common_loading())).toBeNull())
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(menu.isConnected).toBe(true)
+    expect(screen.getByRole("menu")).toBe(menu)
+    expect(document.activeElement).toBe(focused)
+  })
+
+  it("shows a failed status read with Retry, and Retry reads it again", async () => {
+    const user = userEvent.setup()
+    atStep("clean_up")
+    let failing = true
+    const { sent } = host({
+      project_wrap_up_status: () => {
+        if (failing) throw { code: "persistence_failure", message: "status unreadable" }
+        return status
+      },
+    })
+    renderAt(`/projects/${P}`)
+    const alert = await screen.findByRole("alert")
+    const retry = within(alert).getByRole("button", { name: m.verb_retry() })
+    const reads = sent("project_wrap_up_status").length
+    failing = false
+    await user.click(retry)
+    await waitFor(() => expect(sent("project_wrap_up_status").length).toBe(reads + 1))
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
+    await user.click(menuButton())
+    const menu = await screen.findByRole("menu")
+    expect(within(menu).getByRole("menuitem", { name: `${m.wrapup_clean_up()}…` })).not.toHaveAttribute("aria-disabled", "true")
+  })
+
   it("opens Clean up with only which intermediates go, and confirms them", async () => {
     const user = userEvent.setup()
     atStep("clean_up")
