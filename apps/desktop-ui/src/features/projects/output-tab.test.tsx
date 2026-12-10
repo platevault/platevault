@@ -1,0 +1,290 @@
+/**
+ * The Project's Output step over a mocked library host (070 RES-AC-24, J26
+ * S5): each Result's Kind and channel… sets both through
+ * `project_output_set_details`, keeps the row a Result with no acceptance,
+ * shows a refusal in the dialog and works from the keyboard.
+ */
+import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
+import type { NativePathWire, OutputObservation_Serialize, ProjectInputs_Serialize, ProjectSummary } from "@/api/ipc"
+import { createQueryClient } from "@/api/query"
+import { AppRoot } from "@/app/root"
+import { setLocale } from "@/app/preferences"
+import { m } from "@/lib/i18n"
+import { formatBytes } from "@/lib/format"
+import { createShellRouter } from "@/routes"
+import { resetApplyRuns } from "./apply-run"
+import { ProjectPage } from "./project-page"
+
+const P = "11111111-1111-1111-1111-111111111111"
+const G1 = "33333333-3333-3333-3333-333333333333"
+const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
+const TEST_MS = 30_000
+
+const summary: ProjectSummary = { id: P, name: "Cygnus HOO", lifecycle: "open", revision: 4, subjects: ["NGC 7000"], rigCount: 1, goalCount: 0 }
+
+const INPUTS: ProjectInputs_Serialize = {
+  desired: {
+    projectId: P,
+    revision: 4,
+    lifecycle: "open",
+    settings: { mode: "copies", keywords: null, profileId: null, parent: path("/p") },
+    groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, focalLengthMm: null, reducer: null }, framing: null, position: 0 }],
+    sessions: [],
+    captures: [],
+  },
+  keywords: { group: "GROUP", panel: "PANEL" },
+  folders: [],
+  pending: [],
+  suggestions: [],
+  panels: [],
+  panelOffers: [],
+}
+
+const file = (name: string, over: Partial<OutputObservation_Serialize> = {}): OutputObservation_Serialize => ({
+  path: path(name), kind: null, channel: null, panelGroupId: null, state: "settled", sizeBytes: 7, fingerprint: null, sha256: null, origin: "observed", ...over,
+})
+
+type Answer = (args: Record<string, unknown>) => unknown
+
+/** The library's structured refusal with `code`, as `ErrorResponse` carries it. */
+const refusal = (code: string) => ({ code, identity: P, scope: null, retry: "none", currentRevision: null, successors: [], window: null, correction: null })
+
+const samePath = (a: NativePathWire, b: NativePathWire) => a.encoding === b.encoding && a.payload.length === b.payload.length && a.payload.every((unit, i) => unit === b.payload[i])
+
+/**
+ * A library host whose Output list is `rows`: a save persists its Kind and
+ * Channel on the row whose path matches by encoding and payload, as the
+ * library does, so the refetch after a save supplies the saved row.
+ */
+function host(answers: Record<string, Answer> = {}, rows: OutputObservation_Serialize[] = [file("a.fit"), file("b.fit"), file("c.fit")]) {
+  const calls: { command: string; args: Record<string, unknown> }[] = []
+  const persist = (args: Record<string, unknown>, saved: unknown) => {
+    if (saved && typeof saved === "object" && "path" in saved) {
+      const at = rows.findIndex((f) => samePath(f.path, args.path as NativePathWire))
+      if (at >= 0) rows[at] = { ...rows[at]!, kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }
+    }
+    return saved
+  }
+  mockIPC((command, args) => {
+    const fields = (args ?? {}) as Record<string, unknown>
+    if (command === "plugin:event|listen") return fields.handler
+    if (command === "plugin:event|unlisten") return null
+    calls.push({ command, args: fields })
+    const answer = answers[command]
+    if (answer) {
+      const answered = answer(fields)
+      if (command !== "project_output_set_details") return answered
+      return answered instanceof Promise ? answered.then((saved) => persist(fields, saved)) : persist(fields, answered)
+    }
+    switch (command) {
+      case "library_issues":
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+      case "library_list_locations":
+      case "library_list_operations":
+      case "project_previous_items":
+      case "prepare_profiles":
+        return []
+      case "project_list":
+        return [summary]
+      case "project_inputs":
+        return INPUTS
+      case "project_progress":
+        return { projectId: P, revision: 4, goals: [], warnings: [] }
+      case "project_output_list":
+        return rows.map((f) => ({ ...f }))
+      default:
+        return null
+    }
+  })
+  return { sent: (command: string) => calls.filter((c) => c.command === command), rows }
+}
+
+function renderOutput() {
+  const history = createMemoryHistory({ initialEntries: [`/projects/${P}?stage=output`] })
+  const pages = (appWindow: AnyRoute): AnyRoute[] => [createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: ProjectPage })]
+  render(<AppRoot router={createShellRouter(history, pages)} client={createQueryClient()} />)
+}
+
+/** Pick `option` in the dropdown `label` of `dialog`. */
+async function pick(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement, label: string, option: string) {
+  await user.click(within(dialog).getByRole("combobox", { name: label }))
+  await user.click(await screen.findByRole("option", { name: option }))
+}
+
+/** The row of `name` in the Output table. */
+async function row(name: string): Promise<HTMLElement> {
+  return (await screen.findByRole("rowheader", { name })).closest("tr")!
+}
+
+const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
+
+beforeAll(() => {
+  setLocale("en-GB")
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Element.prototype.scrollIntoView = () => {}
+})
+afterEach(() => {
+  cleanup()
+  clearMocks()
+  resetApplyRuns()
+})
+afterAll(() => {
+  act(() => setLocale("en-GB"))
+  globalThis.ResizeObserver = original.resizeObserver
+  Element.prototype.scrollIntoView = original.scrollIntoView
+})
+
+describe("Output Kind and channel", { timeout: TEST_MS }, () => {
+  it("sets one Result's Kind and Channel and keeps it listed as a Result", async () => {
+    const user = userEvent.setup()
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const { sent } = host({
+      project_output_set_details: async (args) => {
+        await held
+        return file("b.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null })
+      },
+    })
+    renderOutput()
+    await user.click(within(await row("b.fit")).getByRole("button", { name: `${m.output_kind_channel()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.output_kind_channel_title({ name: "b.fit" }) })
+    await pick(user, dialog, m.output_label_kind({ name: "b.fit" }), m.domain_result_channel_product())
+    await pick(user, dialog, m.output_label_channel({ name: "b.fit" }), "Ha")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    expect(sent("project_output_set_details")[0]!.args).toEqual({ projectId: P, path: path("b.fit"), kind: { kind: "channel_product" }, channel: "Ha" })
+    expect(within(dialog).getByRole("button", { name: m.settings_save() })).toHaveAttribute("aria-busy", "true")
+    release()
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(within(await row("b.fit")).getByText(`${m.domain_result_channel_product()} · Ha`)).toBeInTheDocument()
+    expect(sent("project_output_rescan")).toHaveLength(0)
+  })
+
+  it("names an Other kind and clears the Channel, from the keyboard", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(
+      { project_output_set_details: (args) => file("a.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }) },
+      [file("a.fit", { kind: { kind: "final_image" }, channel: "L" })],
+    )
+    renderOutput()
+    within(await row("a.fit")).getByRole("button", { name: `${m.output_kind_channel()}…` }).focus()
+    await user.keyboard("{Enter}")
+    const dialog = await screen.findByRole("dialog", { name: m.output_kind_channel_title({ name: "a.fit" }) })
+    within(dialog).getByRole("combobox", { name: m.output_label_kind({ name: "a.fit" }) }).focus()
+    await user.keyboard("{Enter}")
+    await screen.findByRole("option", { name: m.domain_result_other() })
+    await user.keyboard("{End}{Enter}")
+    expect(within(dialog).getByRole("button", { name: m.settings_save() })).toHaveAttribute("aria-disabled", "true")
+    await user.type(await within(dialog).findByRole("textbox", { name: m.output_kind_name() }), "Starless")
+    await pick(user, dialog, m.output_label_channel({ name: "a.fit" }), m.status_not_set())
+    within(dialog).getByRole("button", { name: m.settings_save() }).focus()
+    await user.keyboard("{Enter}")
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    expect(sent("project_output_set_details")[0]!.args).toMatchObject({ kind: { kind: "other", label: "Starless" }, channel: null })
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(within(await row("a.fit")).getByText("Starless")).toBeInTheDocument()
+  })
+
+  it("keeps the dialog open with the library's refusal", async () => {
+    const user = userEvent.setup()
+    host({ project_output_set_details: () => Promise.reject(refusal("not_found")) })
+    renderOutput()
+    await user.click(within(await row("c.fit")).getByRole("button", { name: `${m.output_kind_channel()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.output_kind_channel_title({ name: "c.fit" }) })
+    await pick(user, dialog, m.output_label_channel({ name: "c.fit" }), "OIII")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(m.action_failure_not_found())
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+    expect(within(screen.getByRole("rowheader", { name: "c.fit", hidden: true }).closest("tr")!).queryByText("OIII")).toBeNull()
+  })
+
+  it("shows the library's typed refusal of an unknown Kind as invalid input", async () => {
+    const user = userEvent.setup()
+    host({ project_output_set_details: () => Promise.reject(refusal("invalid_input")) })
+    renderOutput()
+    await user.click(within(await row("c.fit")).getByRole("button", { name: `${m.output_kind_channel()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.output_kind_channel_title({ name: "c.fit" }) })
+    await pick(user, dialog, m.output_label_kind({ name: "c.fit" }), m.domain_result_final_image())
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(m.action_failure_invalid_input())
+  })
+
+  it("offers every Kind RES-FR-01 names and the Channels, and sends a named Channel", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ project_output_set_details: (args) => file("a.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }) })
+    renderOutput()
+    await user.click(within(await row("a.fit")).getByRole("button", { name: `${m.output_kind_channel()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.output_kind_channel_title({ name: "a.fit" }) })
+    await user.click(within(dialog).getByRole("combobox", { name: m.output_label_kind({ name: "a.fit" }) }))
+    const kinds = (await screen.findAllByRole("option")).map((o) => o.textContent)
+    expect(kinds).toEqual([m.status_not_set(), m.domain_result_final_image(), m.domain_result_linear_integration(), m.domain_result_channel_product(), m.common_mosaic_panel(), m.domain_result_assembled_mosaic(), m.domain_result_other()])
+    await user.click(screen.getByRole("option", { name: m.domain_result_assembled_mosaic() }))
+    await user.click(within(dialog).getByRole("combobox", { name: m.output_label_channel({ name: "a.fit" }) }))
+    const channels = (await screen.findAllByRole("option")).map((o) => o.textContent)
+    expect(channels).toEqual([m.status_not_set(), "L", "R", "G", "B", "Ha", "SII", "OIII", m.domain_result_other()])
+    await user.click(screen.getByRole("option", { name: m.domain_result_other() }))
+    expect(within(dialog).getByRole("button", { name: m.settings_save() })).toHaveAttribute("aria-disabled", "true")
+    await user.type(await within(dialog).findByRole("textbox", { name: m.output_channel_name() }), " HOO ")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    expect(sent("project_output_set_details")[0]!.args).toMatchObject({ kind: { kind: "assembled_mosaic" }, channel: "HOO" })
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(within(await row("a.fit")).getByText(`${m.domain_result_assembled_mosaic()} · HOO`)).toBeInTheDocument()
+  })
+
+  it("keeps a Channel outside the list as a choice", async () => {
+    const user = userEvent.setup()
+    host({}, [file("a.fit", { channel: "Hβ" })])
+    renderOutput()
+    await user.click(within(await row("a.fit")).getByRole("button", { name: `${m.output_kind_channel()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.output_kind_channel_title({ name: "a.fit" }) })
+    expect(within(dialog).getByRole("combobox", { name: m.output_label_channel({ name: "a.fit" }) })).toHaveTextContent("Hβ")
+  })
+
+  it("saves only its own row when two names display alike, and a later list wins", async () => {
+    const user = userEvent.setup()
+    const shown = "\uFFFD.fit"
+    const first: NativePathWire = { encoding: "unix-bytes", payload: [0x80, 0x2e, 0x66, 0x69, 0x74], display: shown }
+    const second: NativePathWire = { encoding: "unix-bytes", payload: [0x81, 0x2e, 0x66, 0x69, 0x74], display: shown }
+    const rows = [file("x", { path: first, sizeBytes: 100 }), file("x", { path: second, sizeBytes: 100 })]
+    const { sent } = host(
+      {
+        project_output_set_details: (args) => {
+          const saved = { ...rows.find((f) => samePath(f.path, args.path as NativePathWire))!, kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }
+          // A rescan lands while the save runs: the next list says 200 bytes, the save reply still 100.
+          rows.forEach((f) => (f.sizeBytes = 200))
+          return { ...saved, sizeBytes: 100 }
+        },
+      },
+      rows,
+    )
+    renderOutput()
+    const rowsShown = () => screen.getAllByRole("rowheader", { name: shown }).map((h) => h.closest("tr")!)
+    await waitFor(() => expect(rowsShown()).toHaveLength(2))
+    await user.click(within(rowsShown()[0]!).getByRole("button", { name: `${m.output_kind_channel()}…` }))
+    let dialog = await screen.findByRole("dialog")
+    await pick(user, dialog, m.output_label_kind({ name: shown }), m.domain_result_final_image())
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(sent("project_output_set_details")[0]!.args.path).toEqual(first)
+    expect(rowsShown().map((r) => within(r).queryByText(formatBytes(200)) !== null)).toEqual([true, true])
+    expect(rowsShown().filter((r) => within(r).queryByText(m.domain_result_final_image()) !== null)).toHaveLength(1)
+    const other = rowsShown().find((r) => within(r).queryByText(m.domain_result_final_image()) === null)!
+    await user.click(within(other).getByRole("button", { name: `${m.output_kind_channel()}…` }))
+    dialog = await screen.findByRole("dialog")
+    await pick(user, dialog, m.output_label_kind({ name: shown }), m.domain_result_linear_integration())
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(2))
+    expect(sent("project_output_set_details")[1]!.args.path).toEqual(second)
+    expect(rows.map((f) => f.kind?.kind)).toEqual(["final_image", "linear_integration"])
+  })
+})
+

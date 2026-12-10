@@ -48,7 +48,7 @@ use crate::library::{blocking, Library};
 use crate::{
     CalibrationRules, CaptureMetadata, Classification, EntryKind, ItemOutcome, ItemReason,
     LibraryError, LibraryErrorCode, MasterOfferState, NativePath, ObservationFingerprint,
-    OutputObservation, OutputOrigin, OutputState, ProcessingMasterOffer, ReasonCode,
+    OutputKind, OutputObservation, OutputOrigin, OutputState, ProcessingMasterOffer, ReasonCode,
     TransferDestination, OUTPUT_PANELS,
 };
 
@@ -505,6 +505,25 @@ impl Library {
         project_id: Uuid,
     ) -> Result<Vec<OutputObservation>, LibraryError> {
         self.catalog().project_outputs(project_id).await
+    }
+
+    /// Set the Kind and Channel of the Result at `path`, relative to the
+    /// Project's `Output/` (RES-AC-24, J26 S5). Nothing else of the row
+    /// changes, nothing asks for acceptance and no lineage is recorded; a
+    /// later pass keeps both.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown Project or a path the Output step does not
+    /// list; `InvalidInput` for a Project that is not open, a blank Channel or
+    /// a blank Other kind. Catalog errors.
+    pub async fn set_output_details(
+        &self,
+        project_id: Uuid,
+        path: &NativePath,
+        kind: Option<OutputKind>,
+        channel: Option<String>,
+    ) -> Result<OutputObservation, LibraryError> {
+        self.catalog().set_output_details(project_id, path, kind, channel).await
     }
 }
 

@@ -197,10 +197,11 @@ macro_rules! library_commands {
             crate::commands::project_apply::project_apply_status,
             crate::commands::project_apply::project_apply_cancel,
             crate::commands::project_apply::library_check_symlinks,
-            // output (070 RES-FR-01/02)
+            // output (070 RES-FR-01/02, RES-AC-24)
             crate::commands::project_output::project_copy_to_output,
             crate::commands::project_output::project_output_list,
             crate::commands::project_output::project_output_rescan,
+            crate::commands::project_output::project_output_set_details,
             crate::commands::project_output::project_dismiss_processing_master,
             crate::commands::project_output::project_restore_processing_master,
             // wrap up (065 PRJ-FR-14/25/30, 071)
