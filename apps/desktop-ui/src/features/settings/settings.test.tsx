@@ -315,6 +315,93 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
     TEST_MS,
   )
 
+  /** The first `rig_filters_save` commits and its reply is lost; `between` runs as another writer before the user's Retry. */
+  async function lostReplyThen(between: (host: ReturnType<typeof serve>) => void) {
+    const host = serve()
+    let lost = false
+    mockIPC((command, args) => {
+      const answer = host.handler(command, args)
+      if (command === "rig_filters_save" && !lost) {
+        lost = true
+        between(host)
+        throw refusal("persistence_failure")
+      }
+      return answer
+    })
+    const { user } = renderAt("/settings/equipment")
+    const dialog = await openRigFilters(user)
+    await addFilter(user, dialog, "OIII 3nm", "OIII")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+    return { host, user, dialog }
+  }
+
+  it(
+    "a Retry after a lost reply keeps a rename another writer saved meanwhile",
+    async () => {
+      const { host, user, dialog } = await lostReplyThen((host) => {
+        const created = host.state.rigs[0]?.filters.filters.find((f) => f.name === "OIII 3nm")
+        if (!created) throw new Error("the first save committed")
+        host.handler("library_save_filter", { input: { ...created, name: "Saved elsewhere" }, expectedRevision: 1, submissionId: crypto.randomUUID() })
+      })
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha", "Saved elsewhere"])
+      const ids = host.submissionIds("rig_filters_save")
+      expect(ids).toHaveLength(2)
+      expect(ids[1]).toBe(ids[0])
+      expect(host.sent("rig_filters_save")[1]).toEqual(host.sent("rig_filters_save")[0])
+    },
+    TEST_MS,
+  )
+
+  it.each([
+    ["kept as a record", false],
+    ["then deleted", true],
+  ])(
+    "a Retry after a lost reply does not select again a filter another save deselected (%s)",
+    async (_, deleted) => {
+      const { host, user, dialog } = await lostReplyThen((host) => {
+        const rig = host.state.rigs[0]
+        const created = rig?.filters.filters.find((f) => f.name === "OIII 3nm")
+        if (!rig || !created) throw new Error("the first save committed")
+        const ha = rig.filters.filters.filter((f) => f.id !== created.id).map((f) => ({ ...f, createId: null }))
+        host.handler("rig_filters_save", { equipmentId: rig.equipment.id, filters: ha, expectedRevision: rig.filters.revision, edits: [], submissionId: crypto.randomUUID() })
+        if (deleted) host.handler("library_delete_filter", { filterId: created.id, expectedRevision: 1 })
+      })
+      const after = host.state.rigs[0]?.filters
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.filters).toEqual(after)
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Retry after a lost reply keeps only the edits made since, over the saved state",
+    async () => {
+      const { host, user, dialog } = await lostReplyThen((host) => {
+        const created = host.state.rigs[0]?.filters.filters.find((f) => f.name === "OIII 3nm")
+        if (!created) throw new Error("the first save committed")
+        host.handler("library_save_filter", { input: { ...created, name: "Saved elsewhere" }, expectedRevision: 1, submissionId: crypto.randomUUID() })
+      })
+      // After the failed reply the user changes the Ha filter's bands.
+      const ha = within(dialog).getAllByRole("group")[0] as HTMLElement
+      await user.click(within(ha).getByRole("checkbox", { name: "R" }))
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      const filters = host.state.rigs[0]?.filters.filters
+      expect(filters?.map((f) => [f.name, f.bands])).toEqual([["Ha", ["R", "Ha"]], ["Saved elsewhere", ["OIII"]]])
+      const sent = host.sent("rig_filters_save")
+      expect(sent).toHaveLength(3)
+      expect(host.submissionIds("rig_filters_save")[2]).not.toBe(host.submissionIds("rig_filters_save")[0])
+      // The new save edits only the Ha record's bands and selects the renamed record by id.
+      expect(sent[2]?.edits).toEqual([expect.objectContaining({ id: "f-ha", name: null, matchValues: null, bands: ["R", "Ha"] })])
+    },
+    TEST_MS,
+  )
+
   it(
     "a list save refused before it writes keeps the unsaved filter, and Retry adds it once",
     async () => {
@@ -1231,6 +1318,12 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       expect(cameraIds[0]).toEqual(expect.any(String))
       expect(cameraIds[1]).toBe(cameraIds[0])
       expect(host.state.cameras.filter((c) => c.model === "ASI533MC")).toHaveLength(1)
+      // Each Retry sends the submission id of the save it retries.
+      for (const command of ["library_save_equipment", "library_save_camera"]) {
+        const ids = host.submissionIds(command)
+        expect(ids[0]).toEqual(expect.any(String))
+        expect(ids[1]).toBe(ids[0])
+      }
     },
     TEST_MS,
   )

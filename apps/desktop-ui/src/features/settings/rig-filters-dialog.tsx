@@ -30,11 +30,20 @@
  * elsewhere leaves it unless the user changed it (then it stays only while the
  * change does: undone, it is not selected again), and the user's own edits,
  * additions and removals stay. Save then saves them over that read. Any
- * refusal keeps the dialog and the draft (PLAN-EQ-FR-06). The library checks
+ * refusal keeps the dialog and the draft (PLAN-EQ-FR-06).
+ *
+ * A save that may have committed (its reply was lost) is settled before
+ * anything else: the next Save sends it again exactly as sent, with the
+ * same submission id, so the library answers a committed save with its
+ * recorded result and writes nothing, never undoing a rename or a
+ * deselection another writer saved since. The dialog then reads the rig and
+ * keeps only the edits made after that save was sent; when there are none
+ * it closes. The library checks
  * the rest, such as a FILTER value two filters both match, and its refusal
  * shows in the dialog.
  */
 import { useQueryClient } from "@tanstack/react-query"
+import { useRef } from "react"
 import { Plus, X } from "lucide-react"
 import { type ActionResult, type Band, library, type Rig, type RigFilter, type RigFilterEditInput, type RigFilterInput } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
@@ -42,7 +51,7 @@ import { ActionButton, IconButton } from "@/components/app/actions"
 import { Box } from "@/components/app/box"
 import { ChoiceListField, FieldGroup, TextField } from "@/components/app/fields"
 import { blockedByErrors, type FieldErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
-import { isConflict, settingsWrite } from "./queries"
+import { isConflict, mayHaveCommitted, settingsWrite } from "./queries"
 import { formatName, formatValues, parseName, parseValues } from "./rig-filter-text"
 
 /** Every band, in `Band` order: the order the library keeps a filter's bands in. */
@@ -146,7 +155,7 @@ function changedFields(draft: FilterDraft, input: RigFilterInput): FilterField[]
  * one differs, 0 (no saved record's revision) makes the library answer
  * `conflict`.
  */
-async function saveFilters(equipmentId: string, draft: FiltersDraft): Promise<ActionResult<Rig>> {
+async function saveFilters(equipmentId: string, draft: FiltersDraft): Promise<ActionResult<(submissionId: string) => Promise<ActionResult<Rig>>>> {
   const writer = await writerValues(draft.filters)
   if (!writer.ok) return writer
   const inputFor = (f: FilterDraft) => inputOf(f, writer.data)
@@ -173,7 +182,59 @@ async function saveFilters(equipmentId: string, draft: FiltersDraft): Promise<Ac
       }
     })
   }
-  return library.rigFiltersSave(equipmentId, filters.map(inputFor), draft.listRevision, edits)
+  const inputs = filters.map(inputFor)
+  return { ok: true, data: (submissionId) => library.rigFiltersSave(equipmentId, inputs, draft.listRevision, edits, submissionId) }
+}
+
+/** A save sent but not answered: its submission, the request as sent and the draft it was built from. */
+interface Pending {
+  submissionId: string
+  send: (submissionId: string) => Promise<ActionResult<Rig>>
+  draft: FiltersDraft
+}
+
+function sameFields(a: FilterDraft, b: FilterDraft, field: FilterField): boolean {
+  if (field === "bands") return a.bands.length === b.bands.length && a.bands.every((band) => b.bands.includes(band))
+  return a[field] === b[field]
+}
+
+/**
+ * The draft over the rig as it reads now, after a save whose reply was lost
+ * has been settled, keeping only the edits the user made after that save
+ * was sent: a field changed since, a filter added since and a filter removed
+ * since. Everything else is the saved state, so another writer's rename or
+ * removal stands, and a filter the settled save created is its record by id.
+ * `edited` is false when the user changed nothing since. Undefined when the
+ * read fails.
+ */
+async function carried(equipmentId: string, sent: FiltersDraft, now: FiltersDraft): Promise<{ draft: FiltersDraft; edited: boolean } | undefined> {
+  const read = await library.libraryListRigFilters()
+  const rig = read.ok ? read.data.find((r) => r.equipment.id === equipmentId) : undefined
+  if (rig === undefined) return undefined
+  const fresh = draftOf(rig)
+  const before = new Map(sent.filters.map((f) => [f.key, f]))
+  const after = new Map(now.filters.map((f) => [f.key, f]))
+  const recordOf = (f: FilterDraft) => f.id ?? f.createId
+  const removed = new Set(sent.filters.filter((f) => !after.has(f.key)).map(recordOf))
+  const changedOf = new Map(
+    now.filters.flatMap((f) => {
+      const old = before.get(f.key)
+      if (old === undefined) return []
+      const fields = FIELDS.filter((field) => !sameFields(f, old, field))
+      return fields.length > 0 ? [[recordOf(old), { f, fields }] as const] : []
+    }),
+  )
+  const filters = fresh.filters
+    .filter((f) => !removed.has(f.id))
+    .map((f) => {
+      const change = changedOf.get(f.id)
+      if (change === undefined) return f
+      const patch = Object.fromEntries(change.fields.map((field) => [field, change.f[field]])) as Partial<Pick<FilterDraft, FilterField>>
+      return { ...f, ...patch, touched: [...change.fields] }
+    })
+  const added = now.filters.filter((f) => !before.has(f.key))
+  const edited = removed.size > 0 || changedOf.size > 0 || added.length > 0
+  return { draft: { ...fresh, filters: [...filters, ...added], next: now.next }, edited }
 }
 
 /**
@@ -251,6 +312,7 @@ export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: 
   const m = useMessages()
   const client = useQueryClient()
   const { values, set } = useDialogForm<FiltersDraft>(open, () => draftOf(rig))
+  const pending = useRef<Pending | null>(null)
   const label = m.settings_save()
   const fieldErrors = (draft: FilterDraft) => ({
     name: parseName(draft.name) ? undefined : m.settings_name_required(),
@@ -275,9 +337,35 @@ export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: 
         unavailable: blockedByErrors(m, label, errors),
         run: () =>
           settingsWrite(client, async () => {
-            const result = await saveFilters(rig.equipment.id, values)
+            let draft = values
+            // A save whose reply was lost is settled first, by sending it again
+            // as it was sent: if it committed, the library answers its recorded
+            // result and writes nothing, so another writer's later rename or
+            // removal stands. Then only the edits made since it was sent are kept.
+            const held = pending.current
+            if (held !== null) {
+              const settled = await held.send(held.submissionId)
+              if (mayHaveCommitted(settled)) return settled
+              pending.current = null
+              if (!settled.ok) {
+                if (isConflict(settled)) {
+                  const again = await rebased(rig.equipment.id, values)
+                  if (again !== undefined) set(again)
+                }
+                return settled
+              }
+              const again = await carried(rig.equipment.id, held.draft, values)
+              if (again === undefined || !again.edited) return settled
+              set(again.draft)
+              draft = again.draft
+            }
+            const prepared = await saveFilters(rig.equipment.id, draft)
+            if (!prepared.ok) return prepared
+            const submissionId = crypto.randomUUID()
+            const result = await prepared.data(submissionId)
+            if (mayHaveCommitted(result)) pending.current = { submissionId, send: prepared.data, draft }
             if (isConflict(result)) {
-              const again = await rebased(rig.equipment.id, values)
+              const again = await rebased(rig.equipment.id, draft)
               if (again !== undefined) set(again)
             }
             return result

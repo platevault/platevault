@@ -34,15 +34,27 @@ impl Catalog {
         rows.iter().map(telescope_from_row).collect()
     }
 
+    /// [`Self::save_telescope_as`] with no submission.
+    ///
+    /// # Errors
+    /// As for [`Self::save_telescope_as`].
+    pub async fn save_telescope(&self, telescope: &Telescope) -> Result<Telescope> {
+        self.save_telescope_as(telescope, None).await
+    }
+
     /// Create a telescope (`revision` 0) or edit it at its read revision.
     ///
     /// # Errors
     /// `InvalidInput` for a blank name or a focal length that is not
     /// positive; `NotFound` for an edit of an unknown telescope; `Conflict`
     /// for a stale revision or a new telescope whose id is taken or was deleted.
-    pub async fn save_telescope(&self, telescope: &Telescope) -> Result<Telescope> {
+    pub async fn save_telescope_as(
+        &self,
+        telescope: &Telescope,
+        submission: Option<&crate::Submission>,
+    ) -> Result<Telescope> {
         let edit = telescope.normalized()?;
-        let saved = write_txn!(self, |conn| {
+        let saved = submitted_txn!(self, submission, |conn| {
             let current =
                 current_revision(conn, "SELECT revision FROM telescopes WHERE id = ?1", edit.id)
                     .await?;
@@ -80,15 +92,27 @@ impl Catalog {
         rows.iter().map(reducer_from_row).collect()
     }
 
+    /// [`Self::save_reducer_as`] with no submission.
+    ///
+    /// # Errors
+    /// As for [`Self::save_reducer_as`].
+    pub async fn save_reducer(&self, reducer: &Reducer) -> Result<Reducer> {
+        self.save_reducer_as(reducer, None).await
+    }
+
     /// Create a reducer (`revision` 0) or edit it at its read revision.
     ///
     /// # Errors
     /// `InvalidInput` for a blank name or a factor that is not positive;
     /// `NotFound` for an edit of an unknown reducer; `Conflict` for a stale
     /// revision or a new reducer whose id is taken or was deleted.
-    pub async fn save_reducer(&self, reducer: &Reducer) -> Result<Reducer> {
+    pub async fn save_reducer_as(
+        &self,
+        reducer: &Reducer,
+        submission: Option<&crate::Submission>,
+    ) -> Result<Reducer> {
         let edit = reducer.normalized()?;
-        let saved = write_txn!(self, |conn| {
+        let saved = submitted_txn!(self, submission, |conn| {
             let current =
                 current_revision(conn, "SELECT revision FROM reducers WHERE id = ?1", edit.id)
                     .await?;
@@ -128,6 +152,14 @@ impl Catalog {
         rows.iter().map(filter_from_row).collect()
     }
 
+    /// [`Self::save_filter_record_as`] with no submission.
+    ///
+    /// # Errors
+    /// As for [`Self::save_filter_record_as`].
+    pub async fn save_filter_record(&self, filter: &FilterRecord) -> Result<FilterRecord> {
+        self.save_filter_record_as(filter, None).await
+    }
+
     /// Create a filter record (`revision` 0) or edit it at its read revision.
     /// Every rig list that selects it shows the edit; no list's revision
     /// changes. Each such list is checked as it will read, in the same
@@ -139,9 +171,13 @@ impl Catalog {
     /// edit that leaves a rig list selecting it invalid;
     /// `NotFound` for an edit of an unknown filter; `Conflict` for a stale
     /// revision or a new filter whose id is taken or was deleted.
-    pub async fn save_filter_record(&self, filter: &FilterRecord) -> Result<FilterRecord> {
+    pub async fn save_filter_record_as(
+        &self,
+        filter: &FilterRecord,
+        submission: Option<&crate::Submission>,
+    ) -> Result<FilterRecord> {
         let edit = filter.normalized()?;
-        let saved = write_txn!(self, |conn| {
+        let saved = submitted_txn!(self, submission, |conn| {
             let current =
                 current_revision(conn, "SELECT revision FROM filters WHERE id = ?1", edit.id)
                     .await?;

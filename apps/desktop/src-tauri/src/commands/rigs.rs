@@ -9,23 +9,30 @@
 //! saved list still in effect; the UI keeps the edit unsaved and retries it
 //! with the same expected revision. A filter is deleted by saving its rig's
 //! list without it.
+//!
+//! Every save takes a `submissionId` the caller mints once per user submit
+//! and sends again on each retry of it. A retry of a save that committed
+//! returns the recorded result and writes nothing, so a lost reply never
+//! makes a second record nor undoes another writer's later edit; the id
+//! sent with another request is refused.
 
 use std::sync::Arc;
 
+use persistence_library::Submission;
 use platevault_core::library::Library;
 use platevault_core::writer_match_values;
 use platevault_core::{
     Band, Camera, FilterRecord, FilterRecordEdit, LibraryError, Reducer, Revision, Rig, RigFilter,
     RigFilterValues, RigVersion, Telescope,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
 use super::library::{fail, Reply};
 
 /// One filter on a saved list. `id` is absent for a filter new to the list, which carries `createId`: the id its record takes, chosen when the user added it and sent again on every retry, so a retry of a save that committed selects that record instead of creating a second one.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(specta::Type)]
 pub struct RigFilterInput {
@@ -37,7 +44,7 @@ pub struct RigFilterInput {
 }
 
 /// An edit of a listed filter's record, saved with the list: the fields the user changed (`null` keeps the saved one), at the record revision read.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(specta::Type)]
 pub struct RigFilterEditInput {
@@ -49,7 +56,7 @@ pub struct RigFilterEditInput {
 }
 
 /// Editable fields for one camera create or update.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(specta::Type)]
 pub struct CameraSaveInput {
@@ -61,7 +68,7 @@ pub struct CameraSaveInput {
 }
 
 /// Editable fields for one telescope create or update.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(specta::Type)]
 pub struct TelescopeSaveInput {
@@ -71,7 +78,7 @@ pub struct TelescopeSaveInput {
 }
 
 /// Editable fields for one reducer create or update.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(specta::Type)]
 pub struct ReducerSaveInput {
@@ -81,7 +88,7 @@ pub struct ReducerSaveInput {
 }
 
 /// Editable fields for one filter record create or update.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(specta::Type)]
 pub struct FilterRecordSaveInput {
@@ -89,6 +96,18 @@ pub struct FilterRecordSaveInput {
     pub name: String,
     pub match_values: Vec<String>,
     pub bands: Vec<Band>,
+}
+
+/// The submission a retried write records (PLAN-EQ-FR-06): `submission_id` is
+/// minted by the caller once per user submit and sent again on each retry,
+/// so a retry of a write that committed returns its recorded result and
+/// writes nothing. The same id with another request is refused.
+pub(crate) fn submission<R: Serialize>(
+    submission_id: Uuid,
+    command: &str,
+    request: &R,
+) -> Reply<Submission> {
+    Submission::new(submission_id, command, request).map_err(fail(None))
 }
 
 /// The id a record save writes: the input's for an edit, a new one for a
@@ -145,7 +164,10 @@ pub async fn library_save_camera(
     library: State<'_, Arc<Library>>,
     input: CameraSaveInput,
     expected_revision: Option<Revision>,
+    submission_id: Uuid,
 ) -> Reply<Camera> {
+    let submission =
+        submission(submission_id, "library_save_camera", &(&input, expected_revision))?;
     let id = match (input.id, expected_revision) {
         (Some(id), _) => id,
         (None, None) => Uuid::new_v4(),
@@ -163,17 +185,18 @@ pub async fn library_save_camera(
         no_bias: input.no_bias,
         revision: expected_revision.unwrap_or_default(),
     };
-    let mut saved = library.catalog().save_cameras(&[camera]).await.map_err(|error| {
-        let mut response = fail(Some(id))(error);
-        if let Some(field) = response
-            .field
-            .as_ref()
-            .and_then(|field| field.as_str().strip_prefix("0.").map(str::to_owned))
-        {
-            response.field = Some(platevault_core::FieldPath::new(&field));
-        }
-        response
-    })?;
+    let mut saved =
+        library.catalog().save_cameras_as(&[camera], Some(&submission)).await.map_err(|error| {
+            let mut response = fail(Some(id))(error);
+            if let Some(field) = response
+                .field
+                .as_ref()
+                .and_then(|field| field.as_str().strip_prefix("0.").map(str::to_owned))
+            {
+                response.field = Some(platevault_core::FieldPath::new(&field));
+            }
+            response
+        })?;
     Ok(saved.remove(0))
 }
 
@@ -252,7 +275,10 @@ pub async fn library_save_telescope(
     library: State<'_, Arc<Library>>,
     input: TelescopeSaveInput,
     expected_revision: Option<Revision>,
+    submission_id: Uuid,
 ) -> Reply<Telescope> {
+    let submission =
+        submission(submission_id, "library_save_telescope", &(&input, expected_revision))?;
     let id = record_id(input.id, expected_revision, "telescope")?;
     let telescope = Telescope {
         id,
@@ -260,7 +286,7 @@ pub async fn library_save_telescope(
         focal_length_mm: input.focal_length_mm,
         revision: expected_revision.unwrap_or_default(),
     };
-    library.catalog().save_telescope(&telescope).await.map_err(fail(Some(id)))
+    library.catalog().save_telescope_as(&telescope, Some(&submission)).await.map_err(fail(Some(id)))
 }
 
 /// Delete a telescope nothing refers to; nothing cascades.
@@ -306,7 +332,10 @@ pub async fn library_save_reducer(
     library: State<'_, Arc<Library>>,
     input: ReducerSaveInput,
     expected_revision: Option<Revision>,
+    submission_id: Uuid,
 ) -> Reply<Reducer> {
+    let submission =
+        submission(submission_id, "library_save_reducer", &(&input, expected_revision))?;
     let id = record_id(input.id, expected_revision, "reducer")?;
     let reducer = Reducer {
         id,
@@ -314,7 +343,7 @@ pub async fn library_save_reducer(
         factor: input.factor,
         revision: expected_revision.unwrap_or_default(),
     };
-    library.catalog().save_reducer(&reducer).await.map_err(fail(Some(id)))
+    library.catalog().save_reducer_as(&reducer, Some(&submission)).await.map_err(fail(Some(id)))
 }
 
 /// Delete a reducer nothing refers to; nothing cascades.
@@ -371,7 +400,10 @@ pub async fn library_save_filter(
     library: State<'_, Arc<Library>>,
     input: FilterRecordSaveInput,
     expected_revision: Option<Revision>,
+    submission_id: Uuid,
 ) -> Reply<FilterRecord> {
+    let submission =
+        submission(submission_id, "library_save_filter", &(&input, expected_revision))?;
     let id = record_id(input.id, expected_revision, "filter")?;
     let filter = FilterRecord {
         id,
@@ -380,7 +412,11 @@ pub async fn library_save_filter(
         bands: input.bands,
         revision: expected_revision.unwrap_or_default(),
     };
-    library.catalog().save_filter_record(&filter).await.map_err(fail(Some(id)))
+    library
+        .catalog()
+        .save_filter_record_as(&filter, Some(&submission))
+        .await
+        .map_err(fail(Some(id)))
 }
 
 /// Delete a filter record no rig selects; nothing cascades.
@@ -424,7 +460,13 @@ pub async fn rig_filters_save(
     filters: Vec<RigFilterInput>,
     expected_revision: Revision,
     edits: Vec<RigFilterEditInput>,
+    submission_id: Uuid,
 ) -> Reply<Rig> {
+    let submission = submission(
+        submission_id,
+        "rig_filters_save",
+        &(equipment_id, &filters, expected_revision, &edits),
+    )?;
     let edits: Vec<FilterRecordEdit> = edits
         .into_iter()
         .map(|edit| FilterRecordEdit {
@@ -462,7 +504,14 @@ pub async fn rig_filters_save(
     }
     let filters = filters_out;
     library
-        .save_rig_filters_editing(equipment_id, &filters, expected_revision, &edits, &created)
+        .save_rig_filters_editing_as(
+            equipment_id,
+            &filters,
+            expected_revision,
+            &edits,
+            &created,
+            Some(&submission),
+        )
         .await
         .map_err(fail(Some(equipment_id)))
 }

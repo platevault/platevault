@@ -86,7 +86,7 @@ pub enum TargetInput {
 }
 
 /// Explicit camera/optical-train fields. `id` is absent on create.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(specta::Type)]
 pub struct EquipmentInput {
@@ -362,18 +362,28 @@ pub async fn library_associate_target(
     library.catalog().associate_target(&expected, target_id).await.map_err(fail(Some(target_id)))
 }
 
-/// Durably save confirmed user equipment evidence.
+/// Durably save confirmed user equipment evidence, as one user submit:
+/// `submission_id` is minted once per submit and sent again on each retry, so
+/// a retry of a save that committed returns its recorded result and writes
+/// nothing (PLAN-EQ-FR-06).
 ///
 /// # Errors
-/// `InvalidInput` for invalid fields or an update without an id; `Conflict` for a
-/// stale revision.
+/// `InvalidInput` for invalid fields, an update without an id or a
+/// `submission_id` already used for another request; `Conflict` for a stale
+/// revision.
 #[tauri::command]
 #[specta::specta]
 pub async fn library_save_equipment(
     library: State<'_, Arc<Library>>,
     equipment: EquipmentInput,
     expected_revision: Option<Revision>,
+    submission_id: Uuid,
 ) -> Reply<Equipment> {
+    let submission = super::rigs::submission(
+        submission_id,
+        "library_save_equipment",
+        &(&equipment, expected_revision),
+    )?;
     let id = match (equipment.id, expected_revision) {
         (Some(id), _) => id,
         (None, None) => Uuid::new_v4(),
@@ -399,7 +409,11 @@ pub async fn library_save_equipment(
         state: AssociationState::Confirmed,
         provenance: Provenance::User,
     };
-    library.catalog().save_equipment(&record, expected_revision).await.map_err(fail(Some(id)))
+    library
+        .catalog()
+        .save_equipment_as(&record, expected_revision, Some(&submission))
+        .await
+        .map_err(fail(Some(id)))
 }
 
 /// Every saved rig, by name: the rig pickers' list (id, name and the

@@ -155,6 +155,7 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
   let next = 1
   // Filter record revisions by id; a listed filter never saved here is at 1.
   const filterRevisions = new Map<string, number>()
+  const submissions = new Map<string, { command: string; request: string; result: unknown }>()
   // Records no rig selects any more. As in the library, taking a filter off
   // its last rig keeps its record; only `library_delete_filter` deletes it.
   const unlisted = new Map<string, RigFilter>()
@@ -172,6 +173,23 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
       failures.delete(command)
       throw failure
     }
+    // As in the library (PLAN-EQ-FR-06): a write sent with a submission id
+    // that already committed answers its recorded result and writes nothing;
+    // the id with another command or request is refused.
+    const submissionId = a.submissionId as string | undefined
+    if (submissionId === undefined) return answer(command, a)
+    const { submissionId: _, ...request } = a
+    const key = JSON.stringify(request)
+    const recorded = submissions.get(submissionId)
+    if (recorded !== undefined) {
+      if (recorded.command !== command || recorded.request !== key) throw refusal("invalid_input", "none")
+      return structuredClone(recorded.result)
+    }
+    const result = answer(command, a)
+    submissions.set(submissionId, { command, request: key, result: structuredClone(result) })
+    return result
+  }
+  const answer = (command: string, a: Record<string, unknown>): unknown => {
     switch (command) {
       case "library_issues":
         return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
@@ -407,7 +425,14 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
     handler,
     state,
     calls,
-    sent: (command: string) => calls.filter((c) => c.command === command).map((c) => c.args),
+    /** The requests sent for `command`, without their submission ids (see `submissionIds`). */
+    sent: (command: string) =>
+      calls.filter((c) => c.command === command).map((c) => {
+        const { submissionId: _, ...request } = c.args
+        return request
+      }),
+    /** The submission id each `command` call carried, in order. */
+    submissionIds: (command: string) => calls.filter((c) => c.command === command).map((c) => c.args.submissionId as string | undefined),
     /** The next `command` call is refused with `code`. */
     /** Another window leaves setup just before the next `library_leave_setup` write, after any read. */
     exitElsewhere: () => {

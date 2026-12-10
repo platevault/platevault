@@ -978,11 +978,11 @@ fn a_rig_version_selects_its_telescope_and_reducer_by_id_over_ipc() {
     let (_, _, rig) = shell.open_project_details();
     let telescope = shell.call(
         "library_save_telescope",
-        &json!({ "input": { "id": null, "name": "RedCat 51", "focalLengthMm": 250.0 }, "expectedRevision": null }),
+        &json!({ "input": { "id": null, "name": "RedCat 51", "focalLengthMm": 250.0 }, "expectedRevision": null, "submissionId": Uuid::new_v4() }),
     );
     let reducer = shell.call(
         "library_save_reducer",
-        &json!({ "input": { "id": null, "name": "0.8x", "factor": 0.8 }, "expectedRevision": null }),
+        &json!({ "input": { "id": null, "name": "0.8x", "factor": 0.8 }, "expectedRevision": null, "submissionId": Uuid::new_v4() }),
     );
     let version = json!({
         "id": Uuid::new_v4(),
@@ -1035,6 +1035,7 @@ fn library_save_camera_uses_camera_revisions_and_validation() {
                 "noBias": false,
             },
             "expectedRevision": expected_revision,
+            "submissionId": Uuid::new_v4(),
         })
     };
 
@@ -1103,6 +1104,36 @@ fn library_save_camera_uses_camera_revisions_and_validation() {
     assert_eq!(refusal["field"], json!("alias"), "{refusal}");
     assert_eq!(refusal["identity"], json!(aliased_request), "{refusal}");
 }
+/// A standalone create sent with `id: null` mints its record id on each call,
+/// so only the submission id tells a retry from a new submit: the same
+/// submission sent again is one telescope and answers the recorded one, a
+/// fresh submit with equal fields is a second, and the id sent with another
+/// request is refused.
+#[test]
+fn a_repeated_create_over_ipc_is_one_record_and_a_fresh_one_is_two() {
+    let shell = Shell::new();
+    let submission = Uuid::new_v4();
+    let request = |submission: Uuid, name: &str| {
+        json!({
+            "input": { "id": null, "name": name, "focalLengthMm": 250.0 },
+            "expectedRevision": null,
+            "submissionId": submission,
+        })
+    };
+    let first = shell.call("library_save_telescope", &request(submission, "RedCat 51"));
+    let again = shell.call("library_save_telescope", &request(submission, "RedCat 51"));
+    assert_eq!(again, first, "the retry answers the recorded telescope");
+    let listed = shell.call("library_list_telescopes", &json!({}));
+    assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
+    shell.call("library_save_telescope", &request(Uuid::new_v4(), "RedCat 51"));
+    let listed = shell.call("library_list_telescopes", &json!({}));
+    assert_eq!(listed.as_array().map(Vec::len), Some(2), "a fresh submit is a second record");
+    let refused = shell
+        .invoke("library_save_telescope", &request(submission, "Esprit 100"))
+        .expect_err("a reused submission id is refused");
+    assert_eq!(refused["code"], json!("invalid_input"), "{refused}");
+}
+
 #[test]
 fn library_data_location_returns_the_native_catalog_directory() {
     let shell = Shell::new();

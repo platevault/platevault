@@ -61,3 +61,16 @@ CREATE TABLE IF NOT EXISTS rig_filters (
     UNIQUE (equipment_id, position)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS rig_filters_filter ON rig_filters (filter_id);
+
+-- Submitted equipment and rig writes (PLAN-EQ-FR-06): the id a caller mints
+-- once per user submit and sends again on each retry, recorded in the
+-- write's own transaction with its command, request and result. A retry of
+-- a recorded id returns `result` and writes nothing; the id sent with another
+-- command or request is refused.
+CREATE TABLE IF NOT EXISTS equipment_submissions (
+    id TEXT PRIMARY KEY NOT NULL,
+    command TEXT NOT NULL,
+    request TEXT NOT NULL,
+    result TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+) STRICT;

@@ -152,13 +152,17 @@ export const commands = {
 	 */
 	libraryAssociateTarget: (expected: ExpectedSession[], targetId: string) => typedError<Association_Serialize[], ErrorResponse>(__TAURI_INVOKE("library_associate_target", { expected, targetId })),
 	/**
-	 *  Durably save confirmed user equipment evidence.
+	 *  Durably save confirmed user equipment evidence, as one user submit:
+	 *  `submission_id` is minted once per submit and sent again on each retry, so
+	 *  a retry of a save that committed returns its recorded result and writes
+	 *  nothing (PLAN-EQ-FR-06).
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for invalid fields or an update without an id; `Conflict` for a
-	 *  stale revision.
+	 *  `InvalidInput` for invalid fields, an update without an id or a
+	 *  `submission_id` already used for another request; `Conflict` for a stale
+	 *  revision.
 	 */
-	librarySaveEquipment: (equipment: EquipmentInput, expectedRevision: number | null) => typedError<Equipment, ErrorResponse>(__TAURI_INVOKE("library_save_equipment", { equipment, expectedRevision })),
+	librarySaveEquipment: (equipment: EquipmentInput, expectedRevision: number | null, submissionId: string) => typedError<Equipment, ErrorResponse>(__TAURI_INVOKE("library_save_equipment", { equipment, expectedRevision, submissionId })),
 	/**
 	 *  Every saved rig, by name: the rig pickers' list (id, name and the
 	 *  revision a later save or delete expects).
@@ -1536,7 +1540,7 @@ export const commands = {
 	 *  `PersistenceFailure` when the save did not commit; the previous list then
 	 *  stays in effect.
 	 */
-	rigFiltersSave: (equipmentId: string, filters: RigFilterInput[], expectedRevision: number, edits: RigFilterEditInput[]) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_save", { equipmentId, filters, expectedRevision, edits })),
+	rigFiltersSave: (equipmentId: string, filters: RigFilterInput[], expectedRevision: number, edits: RigFilterEditInput[], submissionId: string) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_save", { equipmentId, filters, expectedRevision, edits, submissionId })),
 	/**
 	 *  FILTER values on sessions confirmed to a rig that none of its filters
 	 *  match, for one rig or, without `equipment_id`, every rig.
@@ -1567,7 +1571,7 @@ export const commands = {
 	 *  `Conflict` for a stale revision or a new id already in use;
 	 *  `NotFound` for an edit of an unknown camera.
 	 */
-	librarySaveCamera: (input: CameraSaveInput, expectedRevision: number | null) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision })),
+	librarySaveCamera: (input: CameraSaveInput, expectedRevision: number | null, submissionId: string) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision, submissionId })),
 	/**
 	 *  Delete a camera nothing refers to; nothing cascades.
 	 * 
@@ -1613,7 +1617,7 @@ export const commands = {
 	 *  an edit without an id; `Conflict` for a stale revision or a new id already
 	 *  in use; `NotFound` for an edit of an unknown telescope.
 	 */
-	librarySaveTelescope: (input: TelescopeSaveInput, expectedRevision: number | null) => typedError<Telescope, ErrorResponse>(__TAURI_INVOKE("library_save_telescope", { input, expectedRevision })),
+	librarySaveTelescope: (input: TelescopeSaveInput, expectedRevision: number | null, submissionId: string) => typedError<Telescope, ErrorResponse>(__TAURI_INVOKE("library_save_telescope", { input, expectedRevision, submissionId })),
 	/**
 	 *  Delete a telescope nothing refers to; nothing cascades.
 	 * 
@@ -1639,7 +1643,7 @@ export const commands = {
 	 *  without an id; `Conflict` for a stale revision or a new id already in use;
 	 *  `NotFound` for an edit of an unknown reducer.
 	 */
-	librarySaveReducer: (input: ReducerSaveInput, expectedRevision: number | null) => typedError<Reducer, ErrorResponse>(__TAURI_INVOKE("library_save_reducer", { input, expectedRevision })),
+	librarySaveReducer: (input: ReducerSaveInput, expectedRevision: number | null, submissionId: string) => typedError<Reducer, ErrorResponse>(__TAURI_INVOKE("library_save_reducer", { input, expectedRevision, submissionId })),
 	/**
 	 *  Delete a reducer nothing refers to; nothing cascades.
 	 * 
@@ -1672,7 +1676,7 @@ export const commands = {
 	 *  without an id; `Conflict` for a stale revision or a new id already in use;
 	 *  `NotFound` for an edit of an unknown filter.
 	 */
-	librarySaveFilter: (input: FilterRecordSaveInput, expectedRevision: number | null) => typedError<FilterRecord, ErrorResponse>(__TAURI_INVOKE("library_save_filter", { input, expectedRevision })),
+	librarySaveFilter: (input: FilterRecordSaveInput, expectedRevision: number | null, submissionId: string) => typedError<FilterRecord, ErrorResponse>(__TAURI_INVOKE("library_save_filter", { input, expectedRevision, submissionId })),
 	/**
 	 *  Delete a filter record no rig selects; nothing cascades.
 	 * 

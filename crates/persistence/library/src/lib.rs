@@ -166,6 +166,26 @@ macro_rules! write_txn {
     }};
 }
 
+/// [`write_txn!`] for a submitted write: a `submission` already recorded
+/// returns its recorded result and writes nothing; a new one is recorded
+/// with the body's result in the same transaction (`submissions`). `None`
+/// writes as [`write_txn!`] does.
+macro_rules! submitted_txn {
+    ($catalog:expr, $submission:expr, |$conn:ident| $body:expr) => {{
+        let submission: Option<&$crate::submissions::Submission> = $submission;
+        write_txn!($catalog, |$conn| {
+            match $crate::submissions::replayed(&mut *$conn, submission).await? {
+                Some(recorded) => recorded,
+                None => {
+                    let value = $body;
+                    $crate::submissions::record(&mut *$conn, submission, &value).await?;
+                    value
+                }
+            }
+        })
+    }};
+}
+
 /// The asset row columns joined with their location's state, read from `assets`
 /// (every record, Trashed ones included) or with `live` from `live_assets`.
 /// `brief` reads only the columns of a [`CopyBrief`].
@@ -207,10 +227,12 @@ macro_rules! asset_sql {
 mod naming;
 mod planning;
 mod rigs;
+mod submissions;
 pub use planning::{
     DeliveryClaim, DeliveryOutcome, SubscriptionWrite, HOME_CRITERIA_ID, PLANNING_SETTINGS_ID,
     REMINDER_LEAD_TIME_ID,
 };
+pub use submissions::Submission;
 mod calibration;
 use calibration::pinned_calibration_kinds;
 
@@ -1917,17 +1939,30 @@ impl Catalog {
         self.confirm_association(expected, AssociationKind::Target, target_id).await
     }
 
-    /// Save explicit camera/optical-train equipment; `None` creates, `Some` updates.
+    /// [`Self::save_equipment_as`] with no submission.
     ///
     /// # Errors
-    /// `Conflict`/`NotFound`/`InvalidInput` as for [`Self::save_target`].
+    /// As for [`Self::save_equipment_as`].
     pub async fn save_equipment(
         &self,
         equipment: &Equipment,
         expected_revision: Option<Revision>,
     ) -> Result<Equipment> {
+        self.save_equipment_as(equipment, expected_revision, None).await
+    }
+
+    /// Save explicit camera/optical-train equipment; `None` creates, `Some` updates.
+    ///
+    /// # Errors
+    /// `Conflict`/`NotFound`/`InvalidInput` as for [`Self::save_target`].
+    pub async fn save_equipment_as(
+        &self,
+        equipment: &Equipment,
+        expected_revision: Option<Revision>,
+        submission: Option<&crate::Submission>,
+    ) -> Result<Equipment> {
         validate_equipment(equipment)?;
-        let saved = write_txn!(self, |conn| {
+        let saved = submitted_txn!(self, submission, |conn| {
             let current: Option<i64> =
                 sqlx::query_scalar("SELECT decision_revision FROM equipment WHERE id = ?1")
                     .bind(equipment.id.to_string())

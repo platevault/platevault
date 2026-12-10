@@ -106,9 +106,42 @@ impl Library {
         edits: &[FilterRecordEdit],
         created: &[Uuid],
     ) -> Result<Rig, LibraryError> {
+        self.save_rig_filters_editing_as(
+            equipment_id,
+            filters,
+            expected_revision,
+            edits,
+            created,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::save_rig_filters_editing`] as one user submit: a `submission`
+    /// that already committed returns the list it saved and writes nothing,
+    /// with the rig as it reads now.
+    ///
+    /// # Errors
+    /// As for [`persistence_library::Catalog::save_rig_filters_editing_as`].
+    pub async fn save_rig_filters_editing_as(
+        &self,
+        equipment_id: Uuid,
+        filters: &[RigFilter],
+        expected_revision: Revision,
+        edits: &[FilterRecordEdit],
+        created: &[Uuid],
+        submission: Option<&persistence_library::Submission>,
+    ) -> Result<Rig, LibraryError> {
         let filters = self
             .catalog()
-            .save_rig_filters_editing(equipment_id, filters, expected_revision, edits, created)
+            .save_rig_filters_editing_as(
+                equipment_id,
+                filters,
+                expected_revision,
+                edits,
+                created,
+                submission,
+            )
             .await?;
         let equipment = self.catalog().equipment(equipment_id).await?;
         Ok(rig(equipment, filters))

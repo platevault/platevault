@@ -27,7 +27,7 @@ import { formatList, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { Read } from "./parts"
 import { RigFiltersDialog } from "./rig-filters-dialog"
-import { camerasQuery, rigsQuery, settingsWrite } from "./queries"
+import { camerasQuery, rigsQuery, settingsWrite, useSubmission } from "./queries"
 
 
 type ColorChoice = ColorKind | "unknown"
@@ -181,6 +181,7 @@ function RigDialog({ rig, open, onOpenChange }: { rig: Rig | null; open: boolean
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<RigDraft>(open, () => draftOf(rig))
+  const submit = useSubmission()
   const label = m.settings_save()
   const errors = {
     name: values.name.trim() ? undefined : m.settings_name_required(),
@@ -204,7 +205,11 @@ function RigDialog({ rig, open, onOpenChange }: { rig: Rig | null; open: boolean
         label,
         kind: "primary",
         unavailable: blockedByErrors(m, label, errors),
-        run: () => refusing(settingsWrite(client, () => library.librarySaveEquipment(inputOf(rig, values), rig ? rig.equipment.decisionRevision : null)), RIG_PATHS),
+        run: () => {
+          const input = inputOf(rig, values)
+          const expected = rig ? rig.equipment.decisionRevision : null
+          return refusing(settingsWrite(client, () => submit([input, expected], (id) => library.librarySaveEquipment(input, expected, id))), RIG_PATHS)
+        },
       }}
     >
       <TextField label={m.equipment_rig_name()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
@@ -245,13 +250,18 @@ function CameraDialog({ camera, open, onOpenChange }: { camera: Camera | null; o
   const { values, set, shown, refusing } = useDialogForm<CameraDraft>(open, () => cameraDraftOf(camera))
   const label = m.settings_save()
   const errors = { model: values.model.trim() ? undefined : m.settings_name_required() }
-  const save = () => settingsWrite(client, () => library.librarySaveCamera({
-    id: camera?.id ?? values.createId,
-    model: values.model.trim(),
-    alias: values.alias.trim() || null,
-    noDarks: values.noDarks,
-    noBias: values.noBias,
-  }, camera?.revision ?? null))
+  const submit = useSubmission()
+  const save = () => {
+    const input = {
+      id: camera?.id ?? values.createId,
+      model: values.model.trim(),
+      alias: values.alias.trim() || null,
+      noDarks: values.noDarks,
+      noBias: values.noBias,
+    }
+    const expected = camera?.revision ?? null
+    return settingsWrite(client, () => submit([input, expected], (id) => library.librarySaveCamera(input, expected, id)))
+  }
 
   return (
     <FormDialog

@@ -90,6 +90,29 @@ impl Catalog {
         self.save_rig_filters_editing(equipment_id, filters, expected_revision, &[], &created).await
     }
 
+    /// [`Self::save_rig_filters_editing_as`] with no submission.
+    ///
+    /// # Errors
+    /// As for [`Self::save_rig_filters_editing_as`].
+    pub async fn save_rig_filters_editing(
+        &self,
+        equipment_id: Uuid,
+        filters: &[RigFilter],
+        expected_revision: Revision,
+        edits: &[FilterRecordEdit],
+        created: &[Uuid],
+    ) -> Result<RigFilters> {
+        self.save_rig_filters_editing_as(
+            equipment_id,
+            filters,
+            expected_revision,
+            edits,
+            created,
+            None,
+        )
+        .await
+    }
+
     /// Save edits of filter records on a rig's list together with the list,
     /// in one writer transaction (PLAN-EQ-FR-06): each edit at the record
     /// revision it was read at, then the list as [`Self::save_rig_filters`]
@@ -108,13 +131,14 @@ impl Catalog {
     /// longer exists) for an edit read at a stale revision, an edit of a
     /// deleted filter or a selection of a deleted filter not in `created`. A
     /// missing rig stays `NotFound`.
-    pub async fn save_rig_filters_editing(
+    pub async fn save_rig_filters_editing_as(
         &self,
         equipment_id: Uuid,
         filters: &[RigFilter],
         expected_revision: Revision,
         edits: &[FilterRecordEdit],
         created: &[Uuid],
+        submission: Option<&crate::Submission>,
     ) -> Result<RigFilters> {
         if let Some(edit) = edits.iter().find(|edit| filters.iter().all(|f| f.id != edit.id)) {
             return Err(LibraryError::InvalidInput(format!(
@@ -122,7 +146,7 @@ impl Catalog {
                 edit.id
             )));
         }
-        let saved = write_txn!(self, |conn| {
+        let saved = submitted_txn!(self, submission, |conn| {
             load_equipment(conn, equipment_id).await?;
             let current: Option<i64> =
                 sqlx::query_scalar("SELECT revision FROM rig_filter_lists WHERE equipment_id = ?1")
@@ -136,19 +160,7 @@ impl Catalog {
             for edit in edits {
                 records::apply_filter_edit(conn, edit).await?;
             }
-            let mut selected = Vec::with_capacity(filters.len());
-            let mut new_records = Vec::new();
-            for (index, filter) in filters.iter().enumerate() {
-                if let Some(record) = records::find_filter(conn, filter.id).await? {
-                    selected.push(record.as_rig_filter());
-                } else if created.contains(&filter.id) {
-                    records::refuse_deleted(conn, filter.id).await?;
-                    new_records.push(index);
-                    selected.push(filter.clone());
-                } else {
-                    return Err(conflict(filter.id, 0));
-                }
-            }
+            let (selected, new_records) = select_filters(conn, filters, created).await?;
             let selected = normalize_rig_filters(&selected)?;
             for index in new_records {
                 let record = FilterRecord::from_rig_filter(selected[index].clone(), 1);
@@ -278,4 +290,28 @@ async fn replace_rig_filters(
         .await?;
     }
     Ok(())
+}
+
+/// The filters a list save selects: a known record as saved, a filter
+/// `created` names as given (its index in `new_records`), or a conflict at
+/// revision 0 for any other id, whose record is gone.
+async fn select_filters(
+    conn: &mut SqliteConnection,
+    filters: &[RigFilter],
+    created: &[Uuid],
+) -> Result<(Vec<RigFilter>, Vec<usize>)> {
+    let mut selected = Vec::with_capacity(filters.len());
+    let mut new_records = Vec::new();
+    for (index, filter) in filters.iter().enumerate() {
+        if let Some(record) = records::find_filter(conn, filter.id).await? {
+            selected.push(record.as_rig_filter());
+        } else if created.contains(&filter.id) {
+            records::refuse_deleted(conn, filter.id).await?;
+            new_records.push(index);
+            selected.push(filter.clone());
+        } else {
+            return Err(conflict(filter.id, 0));
+        }
+    }
+    Ok((selected, new_records))
 }
