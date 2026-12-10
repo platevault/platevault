@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime};
 use platevault_core::calibration_process::ProcessHost;
 use platevault_core::custody::trash::OsTrash;
 use platevault_core::handoff::{ViewLaunch, ViewLauncher};
-use platevault_core::library::Library;
+use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::*;
 use uuid::Uuid;
 
@@ -483,20 +483,220 @@ async fn raws_keep_when_the_registered_master_is_gone() {
     assert!(fx.raw_darks().iter().all(|path| path.is_file()), "both raws stay");
 }
 
-/// Blocker 7: a move whose record was lost is reconciled on Retry, not
-/// counted from the missing file alone.
+// ── Review probes (w2r2-review-2038-3) ───────────────────────────────────────
+
+/// Review 3, blocker 1: a settled header with no pixel bytes is no master.
 #[tokio::test]
-async fn an_unrecorded_move_is_reconciled_on_retry() {
+async fn a_master_with_no_pixels_is_never_registered() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let folder = fx.dark_process().await.output_folder.unwrap().to_path_buf().unwrap();
+    let master = folder.join("master_dark_300s.fits");
+    let file = fs::File::options().write(true).open(&master).unwrap();
+    file.set_len(2880).unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(60)).unwrap();
+    drop(file);
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let _ = fx.library().calibration_detect_now(id, &fx.host).await;
+    let process = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert!(process.master_id.is_none(), "{:?}", process.steps);
+    assert!(fx.trash.moved.lock().unwrap().is_empty(), "no raw moved");
+    assert!(fx.raw_darks().iter().all(|path| path.is_file()));
+}
+
+/// Review 3, blocker 1: the same Ha flat in both sets' folders registers for
+/// the Ha set only, and two sets never share a master.
+#[tokio::test]
+async fn one_flat_in_two_folders_registers_for_its_own_set_only() {
+    let fx = fixture().await;
+    let output = NativePath::from_path(&fx.output);
+    let ha = fx.process_of(apply_support::HA_FLATS[0]).await;
+    let oiii = fx.process_of(apply_support::OIII_FLATS[0]).await;
+    let ha = fx.library().calibration_stack(ha.id, fx.profile, output.clone(), &fx.host).await;
+    let oiii = fx.library().calibration_stack(oiii.id, fx.profile, output, &fx.host).await;
+    let (ha, oiii) = (ha.unwrap(), oiii.unwrap());
+    let keywords = [("IMAGETYP", "'Master Flat'"), ("NCOMBINE", "2"), ("FILTER", "'Ha      '")];
+    for process in [&ha, &oiii] {
+        let folder = process.output_folder.clone().unwrap().to_path_buf().unwrap();
+        settled_fits(&folder.join("master_flat_ha.fits"), &keywords);
+    }
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let ha = fx.library().catalog().calibration_process(ha.id).await.unwrap();
+    let oiii = fx.library().catalog().calibration_process(oiii.id).await.unwrap();
+    assert!(oiii.master_id.is_none(), "the Ha master is not OIII's: {:?}", oiii.steps);
+    assert_ne!(ha.master_id, oiii.master_id);
+    let moved = fx.trash.moved.lock().unwrap().clone();
+    assert!(fx.raws(&apply_support::OIII_FLATS).iter().all(|raw| !moved.contains(raw)));
+    assert!(fx.raws(&apply_support::OIII_FLATS).iter().all(|raw| raw.is_file()));
+}
+
+/// Review 3, blocker 2: a refused re-Stack leaves the earlier manifest, so
+/// a raw changed in between is never trashed by the earlier run.
+#[tokio::test]
+async fn a_refused_restack_keeps_the_earlier_manifest() {
+    let fx = fixture().await;
+    let first = fx.stack().await;
+    let id = first.id;
+    fx.library().calibration_detect_now(id, &fx.host).await.unwrap();
+    let raw = fx.raw_darks()[0].clone();
+    let mut bytes = fs::read(&raw).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x55;
+    fs::write(&raw, &bytes).unwrap();
+    let output = NativePath::from_path(&fx.output);
+    let refused = fx.library().calibration_stack(id, Uuid::new_v4(), output, &fx.host).await;
+    assert!(refused.is_err());
+    let after = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(after.raws_frozen, first.raws_frozen, "the manifest is the earlier one");
+    assert_eq!(after.output_folder, first.output_folder);
+    fx.write_master().await;
+    let _ = fx.library().calibration_retry(id, &fx.host).await;
+    assert!(raw.is_file(), "the changed raw stays");
+    assert!(!fx.trash.moved.lock().unwrap().contains(&raw));
+}
+
+/// Review 3, blocker 3: Stack hands over only the inventory's included
+/// members, and refuses a set whose every frame is Unusable.
+#[tokio::test]
+async fn stack_refuses_a_set_whose_frames_are_all_unusable() {
+    let fx = fixture().await;
+    let process = fx.dark_process().await;
+    let session = fx.world.catalog().session(process.session_id).await.unwrap();
+    let mut marks = Vec::new();
+    for asset in &session.assets {
+        let asset = fx.world.catalog().asset(asset.id).await.unwrap();
+        marks.push(ExpectedAsset {
+            asset_id: asset.id,
+            decision_revision: asset.decision_revision,
+            fingerprint: asset.fingerprint,
+        });
+    }
+    fx.world
+        .catalog()
+        .set_quality(&marks, Quality::Unusable, InventoryProbe::default())
+        .await
+        .unwrap();
+    let output = NativePath::from_path(&fx.output);
+    let refused = fx.library().calibration_stack(process.id, fx.profile, output, &fx.host).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(fx.launcher.0.lock().unwrap().is_empty(), "nothing handed over");
+}
+
+/// Review 3, blocker 4: a raw whose bytes differ from its indexed digest is
+/// refused before handoff, and checked again before its move.
+#[tokio::test]
+async fn raws_that_differ_from_their_indexed_digest_never_move() {
+    let fx = fixture().await;
+    let process = fx.dark_process().await;
+    let session = fx.world.catalog().session(process.session_id).await.unwrap();
+    let asset = session.assets[0].id.to_string();
+    fx.world.sql("UPDATE assets SET fingerprint = json_set(fingerprint, '$.contentSha256', ?2) WHERE id = ?1", &[&asset, &"0".repeat(64)]).await;
+    let output = NativePath::from_path(&fx.output);
+    let refused = fx.library().calibration_stack(process.id, fx.profile, output, &fx.host).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(fx.launcher.0.lock().unwrap().is_empty());
+
+    fx.world.sql("UPDATE assets SET fingerprint = json_remove(fingerprint, '$.contentSha256') WHERE id = ?1", &[&asset]).await;
+    let id = fx.stack().await.id;
+    fx.world.sql("UPDATE assets SET fingerprint = json_set(fingerprint, '$.contentSha256', ?2) WHERE id = ?1", &[&asset, &"0".repeat(64)]).await;
+    fx.write_master().await;
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let process = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(process.failure().map(|f| f.step), Some(ProcessStep::Raws), "{:?}", process.steps);
+    assert!(fx.raw_darks().iter().all(|path| path.is_file()), "no raw left its path");
+}
+
+/// Review 3, blocker 5: equal bytes already at the storage path are not
+/// this process's install.
+#[tokio::test]
+async fn an_equal_file_at_the_storage_path_is_not_claimed() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let folder = fx.dark_process().await.output_folder.unwrap().to_path_buf().unwrap();
+    let root = fx.world.calibration.path.to_path_buf().unwrap();
+    let taken = root.join("masters/darks/300/master_dark_300s.fits");
+    fs::create_dir_all(taken.parent().unwrap()).unwrap();
+    fs::copy(folder.join("master_dark_300s.fits"), &taken).unwrap();
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let process = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(
+        process.failure().map(|f| (f.step, f.reason)),
+        Some((ProcessStep::Import, Some(ProcessReason::NameTaken))),
+        "{:?}",
+        process.steps
+    );
+    assert!(fx.trash.moved.lock().unwrap().is_empty());
+}
+
+/// Review 3, blockers 6 and 7: an uncertain move stays pending through a
+/// relaunch, a Retry and Keep raw frames; only a per-frame confirmation
+/// settles it.
+#[tokio::test]
+async fn an_uncertain_move_waits_for_its_confirmation() {
     let fx = fixture().await;
     let id = fx.stack().await.id;
     fx.write_master().await;
     fx.trash.lose_next.store(true, Ordering::SeqCst);
     fx.library().calibration_watch(&fx.host, false).await.unwrap();
-    let process = fx.library().catalog().calibration_process(id).await.unwrap();
-    assert_eq!(process.failure().map(|f| f.step), Some(ProcessStep::Raws), "{:?}", process.steps);
     let reopened = Library::open(&fx.world.db, None).await.unwrap();
     reopened.calibration_watch(&fx.host, true).await.unwrap();
+    let after = reopened.catalog().calibration_process(id).await.unwrap();
+    assert_eq!(after.failure().map(|f| f.step), Some(ProcessStep::Raws), "{:?}", after.steps);
+    let retried = reopened.calibration_retry(id, &fx.host).await.unwrap();
+    assert_eq!(retried.failure().map(|f| f.step), Some(ProcessStep::Raws), "{:?}", retried.steps);
+    fx.keep_raws().await;
+    let kept = reopened.calibration_retry(id, &fx.host).await.unwrap();
+    assert_ne!(kept.raws, Some(RawsOutcome::Kept), "a moved frame is never reported kept");
+    assert_eq!(kept.failure().map(|f| f.step), Some(ProcessStep::Raws), "{:?}", kept.steps);
+    assert_eq!(fx.trash.moved.lock().unwrap().len(), 1, "nothing else moved");
+
+    let uncertain = kept.raws_journal[0].asset_id;
+    reopened.calibration_confirm_trashed(id, uncertain).await.unwrap();
     let done = reopened.calibration_retry(id, &fx.host).await.unwrap();
     assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.steps);
-    assert!(fx.raw_darks().iter().all(|path| !path.exists()), "both raws in the Trash");
+    assert_eq!(fx.trash.moved.lock().unwrap().len(), 1, "Keep leaves the other raw");
+}
+
+struct Held {
+    entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl ViewLauncher for Held {
+    fn launch(&self, _: &ViewLaunch) -> Result<(), String> {
+        if let Some(entered) = self.entered.lock().unwrap().take() {
+            entered.send(()).unwrap();
+        }
+        self.release.lock().unwrap().recv().unwrap();
+        Err("refused".into())
+    }
+}
+
+/// Review 3, blocker 8: a relaunch pass never takes a live Stack claim.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relaunch_pass_leaves_a_live_stack_claim_alone() {
+    let fx = fixture().await;
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let held =
+        Arc::new(Held { entered: Mutex::new(Some(entered_tx)), release: Mutex::new(release_rx) });
+    let host = ProcessHost {
+        launcher: Arc::clone(&held) as Arc<dyn ViewLauncher>,
+        trash: Arc::clone(&fx.host.trash),
+    };
+    let process = fx.dark_process().await;
+    let library = Arc::clone(fx.library());
+    let (profile, output) = (fx.profile, NativePath::from_path(&fx.output));
+    let stack_host = host.clone();
+    let stack = tokio::spawn(async move {
+        library.calibration_stack(process.id, profile, output, &stack_host).await
+    });
+    tokio::task::spawn_blocking(move || entered_rx.recv().unwrap()).await.unwrap();
+    fx.library().calibration_watch(&fx.host, true).await.unwrap();
+    release_tx.send(()).unwrap();
+    assert!(stack.await.unwrap().is_err());
+    let after = fx.library().catalog().calibration_process(process.id).await.unwrap();
+    assert_eq!(after.status(), ProcessStatus::AwaitingStack, "{:?}", after.steps);
 }

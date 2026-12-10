@@ -133,6 +133,21 @@ impl Library {
         self.detect_one(id, host, true).await
     }
 
+    /// The user confirms one frame whose move to the OS Trash did not report
+    /// its outcome is in the OS Trash: it is recorded as trashed under the
+    /// process's operation. Only an Uncertain frame can be confirmed.
+    ///
+    /// # Errors
+    /// `InvalidInput` when the frame's move is not uncertain.
+    pub async fn calibration_confirm_trashed(
+        &self,
+        id: Uuid,
+        asset_id: Uuid,
+    ) -> Result<CalibrationProcess, LibraryError> {
+        let _ = (id, asset_id);
+        Err(LibraryError::InvalidInput("not supported yet".into()))
+    }
+
     /// Cancel a running stack: Stack is To do again; nothing moves.
     ///
     /// # Errors
