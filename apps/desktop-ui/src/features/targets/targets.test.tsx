@@ -769,8 +769,13 @@ describe("Targets list", () => {
       const oiii = cell("OIII", m.tonight_curve_separation())
       await user.clear(oiii)
       await user.type(oiii, "999")
+      const before = dialog.textContent
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
       expect(oiii).toHaveAttribute("aria-invalid", "true")
+      // No added text, no Retry: an invalid cell is marked and nothing else changes.
+      expect(dialog.textContent).toBe(before)
+      expect(within(dialog).queryByRole("button", { name: m.verb_retry() })).toBeNull()
+      expect(within(dialog).getByRole("button", { name: m.settings_save() })).not.toHaveAttribute("aria-disabled", "true")
       expect(cell("L", m.tonight_curve_separation())).not.toHaveAttribute("aria-invalid")
       await waitFor(() => expect(oiii).toHaveFocus())
       expect(lib.sent("workflow_settings_save")).toEqual([])
@@ -778,7 +783,7 @@ describe("Targets list", () => {
       await user.clear(oiii)
       await user.type(oiii, "60")
       expect(oiii).not.toHaveAttribute("aria-invalid")
-      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
       await waitFor(() => expect(lib.sent("workflow_settings_save")).toHaveLength(1))
       const sent = lib.sent("workflow_settings_save")[0]?.args as { settings: { moonAvoidance: Record<string, unknown> } }
       expect(sent.settings.moonAvoidance.OIII).toEqual({ distanceDeg: 60, widthDays: 7 })
