@@ -8,11 +8,13 @@
  * - `BoxTable`: a DataTable that fills a flush Box. The Box frame is the
  *   table's frame, so the table draws no second border and grows with its
  *   rows. A DetailPage section is a Box holding a BoxTable or a KeyValueList.
- * - A Box taller than its content (a grid row, Home's columns) grows as one
- *   surface: the body takes the spare height, a sole child fills it, so an
- *   empty state centres and no bare filler shows under a table.
+ * - A Box taller than its content (a grid row, Home's rows) grows as one
+ *   surface: the body takes the spare height. A sole empty state, or a sole
+ *   child marked `data-fill` (an empty BoxTable), fills it, so the empty
+ *   state centres. A table with rows keeps its height and the Box paints the
+ *   room under it.
  */
-import type { ReactNode } from "react"
+import type { CSSProperties, ReactNode } from "react"
 import { cn } from "@/lib/utils"
 import { DataTable, type DataTableProps } from "./data-table"
 import { CountBadge } from "./pill"
@@ -28,13 +30,15 @@ export interface BoxProps {
   flush?: boolean
   id?: string
   className?: string
+  /** Inline style, such as a grid cell's place (Home's rows). */
+  style?: CSSProperties
   children: ReactNode
 }
 
-export function Box({ title, count, level = 3, actions, flush = false, id, className, children }: BoxProps) {
+export function Box({ title, count, level = 3, actions, flush = false, id, className, style, children }: BoxProps) {
   const Heading = `h${level}` as const
   return (
-    <section data-slot="box" aria-labelledby={title && id ? `${id}-title` : undefined} className={cn("flex min-w-0 flex-col overflow-hidden rounded-md border border-border bg-card", className)}>
+    <section data-slot="box" aria-labelledby={title && id ? `${id}-title` : undefined} className={cn("flex min-w-0 flex-col overflow-hidden rounded-md border border-border bg-card", className)} style={style}>
       {title || actions ? (
         <div data-chrome data-box-header="" className="flex min-h-8 shrink-0 items-center gap-2 border-b border-border px-3 py-1">
           {title ? (
@@ -48,7 +52,7 @@ export function Box({ title, count, level = 3, actions, flush = false, id, class
           {actions ? <div className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}
         </div>
       ) : null}
-      <div data-box-body="" className={cn("flex-1 [&>:only-child]:h-full", !flush && "p-3")}>
+      <div data-box-body="" className={cn("flex-1 [&>[data-fill]:only-child]:h-full [&>[data-slot=empty]:only-child]:h-full", !flush && "p-3")}>
         {children}
       </div>
     </section>

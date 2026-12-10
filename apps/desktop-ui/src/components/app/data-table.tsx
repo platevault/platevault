@@ -929,11 +929,13 @@ export function DataTable<T>({
   const lastSegment = segments.at(-1)
   if (lastSegment !== undefined) lastSegment.after = room.after
 
+  // An empty boxed table fills its Box, so a Box taller than its rows centres the empty state (Home's rows).
+  // A table with rows stays content height: the Box, not the table, paints the room under them.
+  const fillsBox = scroll === "none" && !loading && !error && sorted.length === 0
   const table = (
     <Table
       ref={tableRef}
-      // An empty boxed table fills its Box, so a Box taller than its rows centres the empty state (Home's columns).
-      className={cn(scroll === "none" && !loading && !error && sorted.length === 0 && "h-full")}
+      className={cn(fillsBox && "h-full")}
       aria-rowcount={rowsShown ? lines.list.length + 1 : undefined}
       onContextMenu={menuEnabled ? onContextMenu : undefined}
       onTouchStart={menuEnabled ? onTouchStart : undefined}
@@ -1138,12 +1140,12 @@ export function DataTable<T>({
   )
   const busy = loading || undefined
   const framed = !menuEnabled ? (
-    <div ref={frame} className={frameClass} aria-busy={busy} {...scrollRegion}>
+    <div ref={frame} className={frameClass} aria-busy={busy} data-fill={fillsBox ? "" : undefined} {...scrollRegion}>
       {table}
     </div>
   ) : (
     <ContextMenu>
-      <ContextMenuTrigger ref={frame} className={frameClass} aria-busy={busy} {...scrollRegion}>
+      <ContextMenuTrigger ref={frame} className={frameClass} aria-busy={busy} data-fill={fillsBox ? "" : undefined} {...scrollRegion}>
         {table}
       </ContextMenuTrigger>
       <ContextMenuContent aria-label={menuRow === undefined ? undefined : nameOf(menuRow)} finalFocus={menuFinalFocus}>

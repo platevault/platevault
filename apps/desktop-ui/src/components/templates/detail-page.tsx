@@ -18,14 +18,13 @@
  *
  * Home is a DetailPage with sections and an aside (C8).
  */
-import type { ReactNode } from "react"
+import type { CSSProperties, ReactNode } from "react"
 import { useMessages } from "@/app/preferences"
 import { Box } from "@/components/app/box"
 import type { Action, MenuItem } from "@/components/app/contracts"
 import type { PageNotice } from "@/components/app/feedback"
 import { PageHeader, type PathItem } from "@/components/app/page"
 import { DetailDock, type PageDetail } from "./detail-panel"
-import { cn } from "@/lib/utils"
 import { asStandard, headerActions, headerBar, type ObjectMenu, type PageViews, ViewTabs } from "./parts"
 
 /** One section of a DetailPage: a Box. */
@@ -63,7 +62,12 @@ export interface DetailPageProps {
   sections: DetailSection[]
   /** The right column from 1280 px; below, it stacks under `sections`. */
   aside?: DetailSection[]
-  /** With an aside, from 1280 px the last Box of the shorter column grows so both columns end on one line, and every Box header is one height so a row's titles share a line (Home). */
+  /**
+   * With an aside, from 1280 px the Boxes themselves form one two-column grid of shared rows (Home): the
+   * i-th section beside the i-th aside Box, each row as tall as its taller Box; Boxes left unpaired, then
+   * wide sections, span both columns below. Every Box header is one height, so a row's titles share a line.
+   * Narrower, the order is the stacked one: sections, wide sections, then the aside.
+   */
   alignColumns?: boolean
   detail?: PageDetail | null
 }
@@ -72,7 +76,8 @@ export function DetailPage({ path, title, level = 1, status, statusFeedback, act
   const m = useMessages()
   const sectionLevel = level === 1 ? 2 : 3
   const wide = sections.filter((s) => s.wide)
-  const box = (section: DetailSection, index: number, column: DetailSection[]) => (
+  const left = sections.filter((s) => !s.wide)
+  const box = (section: DetailSection, cell?: CSSProperties) => (
     <Box
       key={section.id}
       id={section.id}
@@ -80,8 +85,8 @@ export function DetailPage({ path, title, level = 1, status, statusFeedback, act
       title={section.title}
       count={section.count}
       flush={section.flush}
-      // The column's last Box takes the column's spare height, below its content.
-      className={alignColumns && index === column.length - 1 ? "xl:shrink-0 xl:grow" : undefined}
+      className={cell ? "xl:[grid-column:var(--detail-col)] xl:[grid-row:var(--detail-row)]" : undefined}
+      style={cell}
       actions={headerActions(asStandard(section.actions), section.more?.length ? { label: m.common_more(), items: section.more } : undefined)}
     >
       {section.content}
@@ -94,12 +99,16 @@ export function DetailPage({ path, title, level = 1, status, statusFeedback, act
         <DetailDock detail={detail} level={level}>
           <div className="min-h-0 flex-1 overflow-y-auto">
             {aside.length === 0 ? (
-              <div className="space-y-4 px-5 py-4">{sections.map(box)}</div>
+              <div className="space-y-4 px-5 py-4">{sections.map((section) => box(section))}</div>
+            ) : alignColumns ? (
+              <div className="grid gap-4 px-5 py-4 xl:grid-cols-2 [&_[data-box-header]]:py-0" data-detail-columns="">
+                {[...left, ...wide, ...aside].map((section) => box(section, rowCell(section, left, aside, wide)))}
+              </div>
             ) : (
-              <div className={cn("grid gap-4 px-5 py-4 xl:grid-cols-2", !alignColumns && "xl:items-start", alignColumns && "[&_[data-box-header]]:py-0")} data-detail-columns="" data-columns-free={alignColumns ? undefined : ""}>
-                <div className={cn("min-w-0 space-y-4 xl:col-start-1 xl:row-start-1", alignColumns && "xl:flex xl:flex-col")}>{sections.filter((s) => !s.wide).map(box)}</div>
-                {wide.length > 0 ? <div className="min-w-0 space-y-4 xl:col-span-2 xl:row-start-2">{wide.map(box)}</div> : null}
-                <div className={cn("min-w-0 space-y-4 xl:col-start-2 xl:row-start-1", alignColumns && "xl:flex xl:flex-col")}>{aside.map(box)}</div>
+              <div className="grid gap-4 px-5 py-4 xl:grid-cols-2 xl:items-start" data-detail-columns="" data-columns-free="">
+                <div className="min-w-0 space-y-4 xl:col-start-1 xl:row-start-1">{left.map((section) => box(section))}</div>
+                {wide.length > 0 ? <div className="min-w-0 space-y-4 xl:col-span-2 xl:row-start-2">{wide.map((section) => box(section))}</div> : null}
+                <div className="min-w-0 space-y-4 xl:col-start-2 xl:row-start-1">{aside.map((section) => box(section))}</div>
               </div>
             )}
           </div>
@@ -107,4 +116,20 @@ export function DetailPage({ path, title, level = 1, status, statusFeedback, act
       </ViewTabs>
     </div>
   )
+}
+
+/** A Box's place in the shared-rows grid from 1280 px: pairs first, then the unpaired Boxes, then the wide ones, each across both columns. */
+function rowCell(section: DetailSection, left: DetailSection[], aside: DetailSection[], wide: DetailSection[]): CSSProperties {
+  const pairs = Math.min(left.length, aside.length)
+  const unpaired = [...left.slice(pairs), ...aside.slice(pairs)]
+  const l = left.indexOf(section)
+  const a = aside.indexOf(section)
+  const u = unpaired.indexOf(section)
+  const place =
+    l >= 0 && l < pairs
+      ? { row: l + 1, col: "1" }
+      : a >= 0 && a < pairs
+        ? { row: a + 1, col: "2" }
+        : { row: pairs + 1 + (u >= 0 ? u : unpaired.length + wide.indexOf(section)), col: "1 / -1" }
+  return { "--detail-row": String(place.row), "--detail-col": place.col } as CSSProperties
 }
