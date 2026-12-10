@@ -87,7 +87,7 @@ mod windows;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod xdg;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
@@ -308,7 +308,7 @@ enum Event {
 
 /// Which alert: the release it offers and the check that found it. A press,
 /// a result or a response acts on an alert only when both match.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Alert {
     version: String,
     check: u64,
@@ -503,6 +503,7 @@ impl Offers {
             offered: None,
             rendered: None,
             held: None,
+            answered: BTreeSet::new(),
             outstanding: None,
             launched: BTreeMap::new(),
             #[cfg(test)]
@@ -567,6 +568,10 @@ struct Offer<P, S, L> {
     /// The check whose alert the status last rendered held back for a press
     /// bound to it: rendered again, once, when that check settles.
     held: Option<u64>,
+    /// The alerts a press from an earlier run answered, kept apart from
+    /// `offered`: one of these is never posted, whatever was posted last.
+    /// Forgotten once a later check renders.
+    answered: BTreeSet<Alert>,
     /// The notification for `offered`, while it is posted and unanswered.
     outstanding: Option<Outstanding>,
     /// The button pressed on each release's notification an earlier run
@@ -632,6 +637,7 @@ where
     /// counts as already posted.
     async fn render(&mut self, check: u64, status: UpdateStatus) {
         self.held = None;
+        self.answered.retain(|alert| alert.check >= check);
         let available = status.version.filter(|_| status.phase == UpdatePhase::Available);
         match available {
             // A press from an earlier run for this release, bound to this
@@ -657,6 +663,13 @@ where
                 if self.carried_until().is_none() {
                     self.publish(&version, OfferChannel::InApp);
                 }
+            }
+            // A press answered this check's alert before it rendered: the
+            // in-app notice offers it, and another alert for it goes.
+            Some(version) if self.answered.contains(&Alert { version: version.clone(), check }) => {
+                self.withdraw();
+                self.publish(&version, OfferChannel::InApp);
+                self.offered = Some(Alert { version, check });
             }
             Some(version) => {
                 self.withdraw();
@@ -811,14 +824,16 @@ where
             return;
         }
         let own = Alert { version: version.to_owned(), check };
+        // Recorded before the hold lifts, whatever alert was posted last.
+        self.answered.insert(own.clone());
         match &self.offered {
             // This run's alert from the press's own check is still on
             // screen: the user answered the earlier one.
             Some(alert) if *alert == own => self.withdraw(),
-            // Another check's alert for the release: not this press's.
-            Some(alert) if alert.version == version => {}
-            // Answered already: offered in-app, not posted. An alert for
-            // another release goes, as a newer release replaces it.
+            // A newer check's alert for the release: not this press's.
+            Some(alert) if alert.version == version && alert.check > check => {}
+            // Answered already: offered in-app, not posted. An older
+            // check's alert, or one for another release, goes.
             _ if result.phase == UpdatePhase::Available => {
                 self.withdraw();
                 self.offered = Some(own);

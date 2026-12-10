@@ -1029,6 +1029,34 @@ async fn a_late_native_callback_for_an_earlier_alert_of_the_same_release_leaves_
 }
 
 #[tokio::test]
+async fn a_press_bound_to_a_later_check_answers_its_alert_while_an_older_one_is_recorded() {
+    // With B's Checking rendered, and with the feed skipping it: then the
+    // alert last posted is still A's when B's hold lifts.
+    for checking_rendered in [true, false] {
+        let (port, system, offers) = on_screen().await;
+        port.publish(UpdatePhase::Checking, "0.7.0");
+        if checking_rendered {
+            until("A's alert withdrawn", || system.withdrawn() == 1).await;
+        }
+        // The press arrives while B checks: it is bound to B.
+        system.answer_from_earlier_run("0.7.0", OfferAction::InstallNow.identifier());
+        assert_eq!(port.launch_checks(), 1);
+        port.publish(UpdatePhase::Available, "0.7.0");
+        settle().await;
+        port.finish_launch_check(Some(status_of(UpdatePhase::Available, "0.7.0")));
+        until("the press settled", || offers.launches_settled() == 1).await;
+        settle().await;
+        assert_eq!(port.calls(), ["install_now"], "Checking rendered: {checking_rendered}");
+        assert_eq!(
+            system.posts(),
+            1,
+            "B's answered alert was posted; rendered: {checking_rendered}"
+        );
+        assert_eq!(offers.current(), offer("0.7.0", OfferChannel::InApp));
+    }
+}
+
+#[tokio::test]
 async fn a_settled_press_does_not_render_the_status_already_rendered_again() {
     let (port, system, offers) = started(Answer::Now(Ok(Delivery::Transient)));
     system.answer_from_earlier_run("0.7.1", OfferAction::InstallNow.identifier());
