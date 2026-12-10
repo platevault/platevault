@@ -111,9 +111,72 @@ impl Catalog {
     }
 }
 
+impl Catalog {
+    /// Run `act` on a blocking thread with the catalog writer held, and save
+    /// the process it returns in the same transaction (review 6, blocker 5).
+    /// `act` runs only while the stored process still has `process`'s
+    /// revision; otherwise nothing runs and the result is `Conflict`. The
+    /// transaction runs in a task of its own that owns the writer, `act` and
+    /// the save through completion, so dropping the caller's future never
+    /// releases the writer while `act` runs.
+    ///
+    /// `act` gets the process and returns its value with the process to
+    /// save, or `None` to save nothing.
+    ///
+    /// # Errors
+    /// `Conflict` for a stale revision; a persistence failure.
+    pub async fn calibration_process_guarded<T, F>(
+        self: &std::sync::Arc<Self>,
+        process: CalibrationProcess,
+        act: F,
+    ) -> Result<(T, CalibrationProcess)>
+    where
+        F: FnOnce(&CalibrationProcess) -> (T, Option<CalibrationProcess>) + Send + 'static,
+        T: Send + 'static,
+    {
+        let catalog = std::sync::Arc::clone(self);
+        let owned = tokio::spawn(async move {
+            let outcome = write_txn!(catalog, |conn| {
+                let current: Option<i64> =
+                    sqlx::query_scalar("SELECT revision FROM calibration_processes WHERE id = ?1")
+                        .bind(process.id.to_string())
+                        .fetch_optional(&mut *conn)
+                        .await?;
+                let current = current.ok_or_else(|| {
+                    LibraryError::NotFound(format!("calibration process {}", process.id))
+                })?;
+                let current = u64::try_from(current).unwrap_or_default();
+                if current != process.revision {
+                    return Err(LibraryError::Conflict {
+                        id: process.id,
+                        current,
+                        successors: Vec::new(),
+                    });
+                }
+                let checked = process.clone();
+                let (value, next) =
+                    tokio::task::spawn_blocking(move || act(&checked)).await.map_err(|error| {
+                        LibraryError::PersistenceFailure(format!(
+                            "the step did not finish: {error}"
+                        ))
+                    })?;
+                let saved = match next {
+                    Some(next) => save_process_on(conn, &next).await?,
+                    None => process.clone(),
+                };
+                (value, saved)
+            });
+            Ok(outcome)
+        });
+        owned.await.map_err(|error| {
+            LibraryError::PersistenceFailure(format!("the guarded step did not finish: {error}"))
+        })?
+    }
+}
+
 /// Save `process` over its revision on `conn`, returning it at the new
 /// revision; the caller's transaction commits it.
-pub async fn save_process_on(
+async fn save_process_on(
     conn: &mut SqliteConnection,
     process: &CalibrationProcess,
 ) -> Result<CalibrationProcess> {

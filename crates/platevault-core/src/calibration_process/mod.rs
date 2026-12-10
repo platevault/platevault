@@ -4,8 +4,10 @@
 //! The calibration process (spec 068 CAL-FR-01, CAL-FR-07; J36 P-CAL3;
 //! astro-plan-1dhpb): Stack hands a raw session to a stacking application
 //! with an output folder, Detect watches that folder for the master, Import
-//! stores it, Register records it, and Raws moves the raw frames to the OS
-//! Trash unless the user keeps them.
+//! stores it, Register records it, and Raws records what happens to the raw
+//! frames: they stay in place, Kept or pending the user's review. Nothing
+//! here moves or trashes a raw frame; confirmed retirement is the follow-up
+//! bead "1dhpb P2: confirmed raw retirement".
 //!
 //! The transitions here are pure; the file and catalog work arrives through
 //! [`ProcessEffects`] and every step outcome is saved through
@@ -22,7 +24,7 @@ pub use library::ProcessHost;
 
 use crate::{
     CalibrationProcess, DetectedMaster, LibraryError, NativePath, ProcessReason, ProcessStep,
-    RawMoveState, RawsOutcome, StepRecord, StepState,
+    RawsOutcome, StepRecord, StepState,
 };
 
 /// A step's failure: the reason code and an English diagnostic.
@@ -60,9 +62,6 @@ pub trait ProcessEffects {
     async fn import(&self, process: &mut CalibrationProcess) -> Result<NativePath, StepError>;
     /// Register the stored master; returns the master's id.
     async fn register(&self, process: &CalibrationProcess) -> Result<Uuid, StepError>;
-    /// Move the raw frames Stack froze to the OS Trash, journaling each
-    /// frame's intent and outcome on the process before and after its move.
-    async fn trash_raws(&self, process: &mut CalibrationProcess) -> Result<(), StepError>;
 }
 
 /// Durable saves: each call commits the process and bumps its revision.
@@ -126,9 +125,8 @@ pub fn begin_stack(
     process.import_target = None;
     process.import_staging = None;
     process.import_staged = None;
+    process.import_installed = None;
     process.raws = None;
-    process.raws_operation = None;
-    process.raws_journal.clear();
     process.steps.stack = StepRecord { state: StepState::Running, ..StepRecord::todo() };
     for step in [ProcessStep::Detect, ProcessStep::Import, ProcessStep::Register, ProcessStep::Raws]
     {
@@ -194,29 +192,10 @@ pub fn recover(process: &mut CalibrationProcess) -> bool {
         }
     }
     if process.steps.raws.state == StepState::Running {
-        // A move whose outcome no record holds waits for the user's
-        // per-frame confirmation; recovery never settles it.
-        process.steps.raws = if unsettled(process) > 0 {
-            failed(StepError::new(
-                ProcessReason::TrashFailed,
-                "a move to the OS Trash stopped before it reported its outcome; confirm \
-                 each uncertain frame",
-            ))
-        } else {
-            StepRecord::todo()
-        };
+        process.steps.raws = StepRecord::todo();
         changed = true;
     }
     changed
-}
-
-/// Frames whose move to the OS Trash started and was never recorded.
-pub(crate) fn unsettled(process: &CalibrationProcess) -> usize {
-    process
-        .raws_journal
-        .iter()
-        .filter(|entry| matches!(entry.state, RawMoveState::Intent | RawMoveState::Uncertain))
-        .count()
 }
 
 /// Look for the master. While the watch runs and nothing is there, Detect
@@ -254,51 +233,6 @@ pub async fn detect<E: ProcessEffects, S: ProcessStore>(
     }
 }
 
-/// Keep raw frames: never once a frame's move is unsettled. The outcome
-/// counts the frozen frames an earlier attempt moved: none is Kept, all is
-/// Trashed, some is Partial (review 4, blocker 7).
-fn kept(process: &mut CalibrationProcess) -> Result<(), StepError> {
-    let pending = unsettled(process);
-    if pending > 0 {
-        return Err(StepError::new(
-            ProcessReason::TrashFailed,
-            format!(
-                "{pending} frame moves to the OS Trash did not report their outcome; confirm \
-                 each before the rest are kept"
-            ),
-        ));
-    }
-    process.raws = Some(outcome(process));
-    Ok(())
-}
-
-/// The Raws outcome the journal records for the frozen frames: every one
-/// moved is Trashed, none moved or settled elsewhere is Kept, and anything
-/// between, a frame settled elsewhere included, is Partial (review 5,
-/// blocker 8).
-fn outcome(process: &CalibrationProcess) -> RawsOutcome {
-    let count = |state: RawMoveState| {
-        process
-            .raws_frozen
-            .iter()
-            .filter(|raw| {
-                process
-                    .raws_journal
-                    .iter()
-                    .any(|entry| entry.asset_id == raw.asset_id && entry.state == state)
-            })
-            .count()
-    };
-    let (moved, elsewhere) = (count(RawMoveState::Moved), count(RawMoveState::Elsewhere));
-    if moved > 0 && moved == process.raws_frozen.len() {
-        RawsOutcome::Trashed
-    } else if moved + elsewhere == 0 {
-        RawsOutcome::Kept
-    } else {
-        RawsOutcome::Partial
-    }
-}
-
 /// Run Import, Register and Raws in order from the first that is To do,
 /// saving each outcome before the next starts. Stops at a failure, and never
 /// starts while Detect is not Done.
@@ -332,18 +266,11 @@ pub async fn advance<E: ProcessEffects, S: ProcessStore>(
             ProcessStep::Register => effects.register(process).await.map(|master| {
                 process.master_id = Some(master);
             }),
-            _ if keep_raws => kept(process),
+            // The raws stay where they are either way; nothing moves them.
             _ => {
-                let trashed = effects.trash_raws(process).await;
-                // A finished Raws journals every frozen frame; with none
-                // frozen, nothing was kept.
-                trashed.map(|()| {
-                    process.raws = Some(if process.raws_frozen.is_empty() {
-                        RawsOutcome::Trashed
-                    } else {
-                        outcome(process)
-                    });
-                })
+                process.raws =
+                    Some(if keep_raws { RawsOutcome::Kept } else { RawsOutcome::PendingReview });
+                Ok(())
             }
         };
         let ok = outcome.is_ok();

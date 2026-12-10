@@ -65,11 +65,6 @@ impl ProcessEffects for Fake {
         self.calls.borrow_mut().push("register".into());
         Ok(Uuid::nil())
     }
-    async fn trash_raws(&self, process: &mut CalibrationProcess) -> Result<(), StepError> {
-        let registered = process.steps.register.state == StepState::Done;
-        self.calls.borrow_mut().push(format!("trash registered={registered}"));
-        Ok(())
-    }
 }
 
 #[derive(Default)]
@@ -125,7 +120,7 @@ async fn a_refused_launch_starts_nothing() {
 }
 
 #[tokio::test]
-async fn the_watch_runs_through_a_relaunch_then_registers_before_trashing_raws() {
+async fn the_watch_runs_through_a_relaunch_then_registers_and_leaves_the_raws_pending() {
     let (fx, store, mut p) = (Fake::default(), Store::default(), process());
     stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), BTreeMap::new(), T1)
         .await
@@ -144,12 +139,12 @@ async fn the_watch_runs_through_a_relaunch_then_registers_before_trashing_raws()
     detect(&mut p, &fx, &store, false, false, T2).await.expect("tick");
     assert_eq!(states(&p), vec![StepState::Done; 5]);
     assert_eq!(p.status(), ProcessStatus::Done);
-    assert_eq!(p.raws, Some(RawsOutcome::Trashed));
+    assert_eq!(p.raws, Some(RawsOutcome::PendingReview), "the raws stay, pending review");
     assert_eq!(p.detected.as_ref().and_then(|d| d.stack_count), Some(20));
     assert_eq!(
         *fx.calls.borrow(),
-        vec!["launch", "import", "register", "trash registered=true"],
-        "J36 S5: no raw reaches the Trash before Register reads Done"
+        vec!["launch", "import", "register"],
+        "the effects never touch a raw: Raws only records the outcome"
     );
     assert!(p.open_work(vec![]).is_none(), "a Done process is not open work");
 }
@@ -171,7 +166,7 @@ async fn name_taken_fails_import_and_retry_resumes_without_restacking() {
     );
     assert_eq!(p.steps.register.state, StepState::Todo);
     assert_eq!(p.steps.raws.state, StepState::Todo);
-    assert!(!fx.calls.borrow().iter().any(|c| c.starts_with("trash")), "J36 S4: raws stay");
+    assert!(p.raws.is_none(), "J36 S4: Raws records nothing before Register");
 
     fx.name_taken.set(false);
     retry(&mut p).expect("retry");
@@ -232,7 +227,6 @@ async fn keep_raw_frames_registers_and_keeps_the_raws() {
     detect(&mut p, &fx, &store, true, false, T1).await.expect("tick");
     assert_eq!(p.status(), ProcessStatus::Done);
     assert_eq!(p.raws, Some(RawsOutcome::Kept), "J36 S8");
-    assert!(!fx.calls.borrow().iter().any(|c| c.starts_with("trash")));
 }
 
 #[tokio::test]

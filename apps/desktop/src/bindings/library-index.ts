@@ -1308,22 +1308,6 @@ export const commands = {
 	 */
 	calibrationRetry: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_retry", { processId })),
 	/**
-	 *  Settle one raw frame whose move to the OS Trash did not report its
-	 *  outcome: still at its path (verified), in the OS Trash, or neither.
-	 * 
-	 *  # Errors
-	 *  `InvalidInput` when the frame's move is settled; `IdentityConflict`
-	 *  when the frame's path contradicts the answer.
-	 */
-	calibrationReconcileFrame: (processId: string, assetId: string, answer: FrameReconcile) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_reconcile_frame", { processId, assetId, answer })),
-	/**
-	 *  The raw frames whose move to the OS Trash did not report its outcome.
-	 * 
-	 *  # Errors
-	 *  `NotFound` for an unknown process.
-	 */
-	calibrationPendingFrames: (processId: string) => typedError<PendingFrame[], ErrorResponse>(__TAURI_INVOKE("calibration_pending_frames", { processId })),
-	/**
 	 *  Every handoff profile by name.
 	 * 
 	 *  # Errors
@@ -4714,21 +4698,6 @@ export type FramePreview_Serialize = {
 };
 
 /**  The stars of a frame's valid record, or its state when none exists. */
-/**
- *  The user's answer for one frame whose move did not report its outcome
- *  (review 4, blocker 6).
- */
-export type FrameReconcile = 
-/**
- *  The frame is still at its path with the bytes Stack froze; the app
- *  verifies that before it settles the frame as not moved.
- */
-"still_present" | 
-/**  The frame is in the OS Trash. */
-"trashed" | 
-/**  The frame is neither at its path nor in the OS Trash. */
-"not_trashed";
-
 export type FrameStars = FrameStars_Serialize | FrameStars_Deserialize;
 
 /**  The stars of a frame's valid record, or its state when none exists. */
@@ -7065,20 +7034,6 @@ export type PendingChange_Serialize = ({ change: "session_added"; sessionId: str
  *  OS notification permission as the notification adapter reports it. Only
  *  `granted` lets a reminder be submitted.
  */
-/**
- *  One raw frame whose move to the OS Trash did not report its outcome,
- *  with what the user needs to answer for it.
- */
-export type PendingFrame = {
-	assetId: string,
-	/**  Absolute path the frame had at Stack. */
-	path: NativePathWire,
-	/**  The path still holds the bytes Stack handed over. */
-	present: boolean,
-	/**  Something else is at the path. */
-	replaced: boolean,
-};
-
 export type PermissionState = { state: "granted" } | { state: "denied" } | { state: "not_determined" } | { state: "unavailable"; reason: UnavailableReason };
 
 /**
@@ -7446,9 +7401,7 @@ export type ProcessReason =
 /**  Import: the copy into storage failed; `detail` names why. */
 "import_failed" | 
 /**  Register: the master could not be registered; `detail` names why. */
-"register_failed" | 
-/**  Raws: a raw frame could not be moved to the OS Trash. */
-"trash_failed";
+"register_failed";
 
 /**  A process as the list and Home's Open work read it. */
 export type ProcessStatus = 
@@ -7458,8 +7411,8 @@ export type ProcessStatus =
 "stacking" | 
 /**  Import or Register is the current step. */
 "importing" | 
-/**  Raws is the current step. */
-"trashing_raws" | "failed" | "done";
+/**  Raws is the current step: the outcome for the raws is being recorded. */
+"recording_raws" | "failed" | "done";
 
 /**  The five steps, in order. */
 export type ProcessStep = "stack" | "detect" | "import" | "register" | "raws";
@@ -8080,17 +8033,18 @@ export type QuitWork = {
 	applies: string[],
 };
 
-/**  What the Raws step did with the raw frames. */
+/**
+ *  What the Raws step did with the raw frames. Both leave every raw frame
+ *  in place.
+ */
 export type RawsOutcome = 
-/**  Moved to the OS Trash after Register read Done. */
-"trashed" | 
 /**  Left in place: Keep raw calibration frames was on (J36 S8). */
 "kept" | 
 /**
- *  Some frames moved to the OS Trash before Keep raw calibration frames
- *  was turned on; the rest were left in place.
+ *  Left in place, pending the user's review: the detection evidence
+ *  (stack count, kind, criteria) is shown, and nothing moves them.
  */
-"partial";
+"pending_review";
 
 /**
  *  A session an open Project suggests and doesn't hold (PRJ-FR-09,

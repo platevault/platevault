@@ -60,8 +60,6 @@ pub enum ProcessReason {
     ImportFailed,
     /// Register: the master could not be registered; `detail` names why.
     RegisterFailed,
-    /// Raws: a raw frame could not be moved to the OS Trash.
-    TrashFailed,
 }
 
 /// One step's state, when it last read Done, and why it is not Done.
@@ -131,30 +129,43 @@ impl ProcessSteps {
     }
 }
 
-/// The master Detect found in the output folder.
+/// The master Detect found in the output folder, as stored. The digest and
+/// identity never leave storage: IPC sends [`DetectedMasterView`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct DetectedMaster {
     /// Absolute path of the master file.
     pub path: NativePath,
-    /// NCOMBINE: the number of frames the tool stacked.
+    /// NCOMBINE: the number of frames the tool stacked: evidence the user
+    /// reviews, never proof of which raws went in.
     pub stack_count: Option<u32>,
     /// The master's SHA-256 when Detect read it; Import copies only these
     /// bytes.
     #[serde(default)]
-    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
     pub sha256: Option<String>,
     /// The output file's identity when Detect read it; Register re-reads the
     /// application's output against it and records it as the source.
     #[serde(default)]
-    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
     pub fingerprint: Option<ObservationFingerprint>,
 }
 
-/// One raw frame Stack handed over, with the bytes it had then: Raws moves
-/// only these frames, and only while they still hold these bytes. Process
-/// evidence only, never the master's provenance (D-W93).
+// IPC sends this as `DetectedMaster` ([`DetectedMaster`] without its digest
+// and identity).
+/// The master Detect found in the output folder.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename = "DetectedMaster", rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct DetectedMasterView {
+    /// Absolute path of the master file.
+    pub path: NativePath,
+    /// NCOMBINE: the number of frames the tool stacked.
+    pub stack_count: Option<u32>,
+}
+
+/// One raw frame Stack handed over, with the bytes it had then. Process
+/// evidence only, never the master's provenance (D-W93). This process never
+/// moves a raw frame: confirmed retirement is astro-plan-1dhpb's follow-up
+/// ("1dhpb P2: confirmed raw retirement").
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FrozenRaw {
@@ -166,78 +177,24 @@ pub struct FrozenRaw {
     pub sha256: String,
 }
 
-/// Where one raw frame's move to the OS Trash stands.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RawMoveState {
-    /// The move was about to start; a stop leaves its outcome unknown.
-    Intent,
-    /// The move's outcome is unknown and the frame is gone from its path;
-    /// the user's Retry confirms it is in the OS Trash.
-    Uncertain,
-    /// Moved and recorded in the catalog.
-    Moved,
-    /// The user reported the frame is neither at its path nor in the OS
-    /// Trash: it is settled, never moved by this process and not kept.
-    Elsewhere,
-}
-
-/// One raw frame whose move to the OS Trash did not report its outcome,
-/// with what the user needs to answer for it.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
-pub struct PendingFrame {
-    pub asset_id: Uuid,
-    /// Absolute path the frame had at Stack.
-    pub path: NativePath,
-    /// The path still holds the bytes Stack handed over.
-    pub present: bool,
-    /// Something else is at the path.
-    pub replaced: bool,
-}
-
-/// The user's answer for one frame whose move did not report its outcome
-/// (review 4, blocker 6).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
-pub enum FrameReconcile {
-    /// The frame is still at its path with the bytes Stack froze; the app
-    /// verifies that before it settles the frame as not moved.
-    StillPresent,
-    /// The frame is in the OS Trash.
-    Trashed,
-    /// The frame is neither at its path nor in the OS Trash.
-    NotTrashed,
-}
-
-/// One frame's entry in the Raws journal.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RawMove {
-    pub asset_id: Uuid,
-    pub state: RawMoveState,
-}
-
-/// What the Raws step did with the raw frames.
+/// What the Raws step did with the raw frames. Both leave every raw frame
+/// in place.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum RawsOutcome {
-    /// Moved to the OS Trash after Register read Done.
-    Trashed,
     /// Left in place: Keep raw calibration frames was on (J36 S8).
     Kept,
-    /// Some frames moved to the OS Trash before Keep raw calibration frames
-    /// was turned on; the rest were left in place.
-    Partial,
+    /// Left in place, pending the user's review: the detection evidence
+    /// (stack count, kind, criteria) is shown, and nothing moves them.
+    PendingReview,
 }
 
-/// One raw calibration session's process.
+/// One raw calibration session's process, as stored. IPC sends
+/// [`CalibrationProcessView`], so the journal fields below never leave
+/// storage.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct CalibrationProcess {
     pub id: Uuid,
     pub revision: Revision,
@@ -254,34 +211,21 @@ pub struct CalibrationProcess {
     pub raws: Option<RawsOutcome>,
     pub steps: ProcessSteps,
     /// The stored master's SHA-256 and identity as Import installed it;
-    /// Register and Raws re-read the file against them. This and the raw
-    /// evidence below are stored, never sent over IPC.
+    /// Register re-reads the file against them.
     #[serde(default)]
-    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
     pub stored_sha256: Option<String>,
     #[serde(default)]
-    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
     pub stored_fingerprint: Option<ObservationFingerprint>,
     /// The raw frames Stack handed over, frozen at Stack.
     #[serde(default)]
-    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
     pub raws_frozen: Vec<FrozenRaw>,
-    /// The storage operation every Raws move of this attempt records under.
-    #[serde(default)]
-    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
-    pub raws_operation: Option<Uuid>,
-    #[serde(default)]
-    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
-    pub raws_journal: Vec<RawMove>,
     /// The set's catalog evidence Stack froze (canonical field name to
     /// value): Detect takes only a master that records every one of them.
     #[serde(default)]
-    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
     pub set_evidence: std::collections::BTreeMap<String, String>,
     /// Where this attempt's Import installs the master, journaled before the
     /// file is written, so a resumed Import recognizes its own file.
     #[serde(default)]
-    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
     pub import_target: Option<NativePath>,
     /// The process-owned staging file Import writes the master into before
     /// its no-replace install at `import_target`, and that file's identity
@@ -289,13 +233,67 @@ pub struct CalibrationProcess {
     /// resumed Import touches the target or the staging file only while it
     /// is this object.
     #[serde(default)]
-    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
     pub import_staging: Option<NativePath>,
     #[serde(default)]
-    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
     pub import_staged: Option<ObservationFingerprint>,
+    /// The object the install put at `import_target` when the volume had no
+    /// no-replace rename and it was copied there with an identity of its own
+    /// (review 6, blocker 4), journaled in the transaction that ran the
+    /// install. A resumed Import takes that object as its own, never another
+    /// one with the same bytes.
+    #[serde(default)]
+    pub import_installed: Option<ObservationFingerprint>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+// IPC sends this as `CalibrationProcess`: the stored process without its
+// journal (staging path, digests, identities, frozen raws and set evidence;
+// review 6).
+/// One raw calibration session's process.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename = "CalibrationProcess", rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct CalibrationProcessView {
+    pub id: Uuid,
+    pub revision: Revision,
+    pub session_id: Uuid,
+    pub kind: InputKind,
+    /// The stacking application Stack handed the raws to.
+    pub profile_id: Option<Uuid>,
+    /// The absolute folder the application writes the master into.
+    pub output_folder: Option<NativePath>,
+    pub detected: Option<DetectedMasterView>,
+    /// Where Import stored the master, absolute.
+    pub stored: Option<NativePath>,
+    pub master_id: Option<Uuid>,
+    pub raws: Option<RawsOutcome>,
+    pub steps: ProcessSteps,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<&CalibrationProcess> for CalibrationProcessView {
+    fn from(process: &CalibrationProcess) -> Self {
+        Self {
+            id: process.id,
+            revision: process.revision,
+            session_id: process.session_id,
+            kind: process.kind,
+            profile_id: process.profile_id,
+            output_folder: process.output_folder.clone(),
+            detected: process.detected.as_ref().map(|detected| DetectedMasterView {
+                path: detected.path.clone(),
+                stack_count: detected.stack_count,
+            }),
+            stored: process.stored.clone(),
+            master_id: process.master_id,
+            raws: process.raws,
+            steps: process.steps.clone(),
+            created_at: process.created_at.clone(),
+            updated_at: process.updated_at.clone(),
+        }
+    }
 }
 
 /// A process as the list and Home's Open work read it.
@@ -309,8 +307,8 @@ pub enum ProcessStatus {
     Stacking,
     /// Import or Register is the current step.
     Importing,
-    /// Raws is the current step.
-    TrashingRaws,
+    /// Raws is the current step: the outcome for the raws is being recorded.
+    RecordingRaws,
     Failed,
     Done,
 }
@@ -362,12 +360,11 @@ impl CalibrationProcess {
             stored_sha256: None,
             stored_fingerprint: None,
             raws_frozen: Vec::new(),
-            raws_operation: None,
-            raws_journal: Vec::new(),
             set_evidence: std::collections::BTreeMap::new(),
             import_target: None,
             import_staging: None,
             import_staged: None,
+            import_installed: None,
             created_at: now.to_owned(),
             updated_at: now.to_owned(),
         }
@@ -398,7 +395,7 @@ impl CalibrationProcess {
             None => ProcessStatus::Done,
             Some(ProcessStep::Stack) => ProcessStatus::AwaitingStack,
             Some(ProcessStep::Detect) => ProcessStatus::Stacking,
-            Some(ProcessStep::Raws) => ProcessStatus::TrashingRaws,
+            Some(ProcessStep::Raws) => ProcessStatus::RecordingRaws,
             Some(ProcessStep::Import | ProcessStep::Register) => ProcessStatus::Importing,
         }
     }

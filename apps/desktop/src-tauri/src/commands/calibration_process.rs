@@ -3,7 +3,9 @@
 
 //! Calibration process IPC (J36 P-CAL3; PRJ-FR-17 §3): each raw set's Stack
 //! → Detect → Import → Register → Raws, its Retry and Cancel, and Home's
-//! Open work. Registered only by the isolated rebuilt shell
+//! Open work. No command moves a raw frame: they stay in place, pending
+//! review. Replies are [`CalibrationProcessView`], without the stored
+//! journal (staging path, digests, identities, frozen raws). Registered only by the isolated rebuilt shell
 //! ([`crate::library_shell`]) under its `calibration` block. The shell's
 //! [`watch`] task resumes processes on start and watches stacking output.
 
@@ -12,27 +14,24 @@ use std::time::Duration;
 
 use platevault_core::calibration_process::ProcessHost;
 use platevault_core::library::Library;
-use platevault_core::{
-    CalibrationProcess, FrameReconcile, NativePath, OpenCalibrationProcess, PendingFrame,
-};
+use platevault_core::{CalibrationProcessView, NativePath, OpenCalibrationProcess};
 use tauri::State;
 use uuid::Uuid;
 
 use super::library::{fail, Reply};
 use super::profiles::ProcessLauncher;
-use super::project_wrap_up::WrapUpTrash;
 
 /// How often a running watch looks at its output folder.
 const WATCH_INTERVAL: Duration = Duration::from_secs(15);
 
-fn host(trash: &WrapUpTrash) -> ProcessHost {
-    ProcessHost { launcher: Arc::new(ProcessLauncher), trash: trash.get() }
+fn host() -> ProcessHost {
+    ProcessHost { launcher: Arc::new(ProcessLauncher) }
 }
 
 /// Resume what a stop left (in-flight steps run on, a watch keeps waiting
 /// without a failure), then watch each stacking process's output folder.
-pub async fn watch(library: Arc<Library>, trash: WrapUpTrash) {
-    let host = host(&trash);
+pub async fn watch(library: Arc<Library>) {
+    let host = host();
     let mut relaunch = true;
     loop {
         // The relaunch recovery repeats until every process recovered.
@@ -55,8 +54,9 @@ pub async fn watch(library: Arc<Library>, trash: WrapUpTrash) {
 #[specta::specta]
 pub async fn calibration_processes(
     library: State<'_, Arc<Library>>,
-) -> Reply<Vec<CalibrationProcess>> {
-    library.calibration_processes().await.map_err(fail(None))
+) -> Reply<Vec<CalibrationProcessView>> {
+    let processes = library.calibration_processes().await.map_err(fail(None))?;
+    Ok(processes.iter().map(CalibrationProcessView::from).collect())
 }
 
 /// Home's Open work: every running, waiting or failed process with its
@@ -82,14 +82,14 @@ pub async fn calibration_open_work(
 #[specta::specta]
 pub async fn calibration_stack(
     library: State<'_, Arc<Library>>,
-    trash: State<'_, WrapUpTrash>,
     process_id: Uuid,
     profile_id: Uuid,
     output_folder: NativePath,
-) -> Reply<CalibrationProcess> {
+) -> Reply<CalibrationProcessView> {
     library
-        .calibration_stack(process_id, profile_id, output_folder, &host(&trash))
+        .calibration_stack(process_id, profile_id, output_folder, &host())
         .await
+        .map(|process| CalibrationProcessView::from(&process))
         .map_err(fail(Some(process_id)))
 }
 
@@ -101,10 +101,13 @@ pub async fn calibration_stack(
 #[specta::specta]
 pub async fn calibration_detect_now(
     library: State<'_, Arc<Library>>,
-    trash: State<'_, WrapUpTrash>,
     process_id: Uuid,
-) -> Reply<CalibrationProcess> {
-    library.calibration_detect_now(process_id, &host(&trash)).await.map_err(fail(Some(process_id)))
+) -> Reply<CalibrationProcessView> {
+    library
+        .calibration_detect_now(process_id, &host())
+        .await
+        .map(|process| CalibrationProcessView::from(&process))
+        .map_err(fail(Some(process_id)))
 }
 
 /// Cancel a running stack; nothing moves.
@@ -116,8 +119,12 @@ pub async fn calibration_detect_now(
 pub async fn calibration_cancel_stack(
     library: State<'_, Arc<Library>>,
     process_id: Uuid,
-) -> Reply<CalibrationProcess> {
-    library.calibration_cancel_stack(process_id).await.map_err(fail(Some(process_id)))
+) -> Reply<CalibrationProcessView> {
+    library
+        .calibration_cancel_stack(process_id)
+        .await
+        .map(|process| CalibrationProcessView::from(&process))
+        .map_err(fail(Some(process_id)))
 }
 
 /// Retry the failed step; the raws are never handed over again.
@@ -128,41 +135,11 @@ pub async fn calibration_cancel_stack(
 #[specta::specta]
 pub async fn calibration_retry(
     library: State<'_, Arc<Library>>,
-    trash: State<'_, WrapUpTrash>,
     process_id: Uuid,
-) -> Reply<CalibrationProcess> {
-    library.calibration_retry(process_id, &host(&trash)).await.map_err(fail(Some(process_id)))
-}
-
-/// Settle one raw frame whose move to the OS Trash did not report its
-/// outcome: still at its path (verified), in the OS Trash, or neither.
-///
-/// # Errors
-/// `InvalidInput` when the frame's move is settled; `IdentityConflict`
-/// when the frame's path contradicts the answer.
-#[tauri::command]
-#[specta::specta]
-pub async fn calibration_reconcile_frame(
-    library: State<'_, Arc<Library>>,
-    process_id: Uuid,
-    asset_id: Uuid,
-    answer: FrameReconcile,
-) -> Reply<CalibrationProcess> {
+) -> Reply<CalibrationProcessView> {
     library
-        .calibration_reconcile_frame(process_id, asset_id, answer)
+        .calibration_retry(process_id, &host())
         .await
+        .map(|process| CalibrationProcessView::from(&process))
         .map_err(fail(Some(process_id)))
-}
-
-/// The raw frames whose move to the OS Trash did not report its outcome.
-///
-/// # Errors
-/// `NotFound` for an unknown process.
-#[tauri::command]
-#[specta::specta]
-pub async fn calibration_pending_frames(
-    library: State<'_, Arc<Library>>,
-    process_id: Uuid,
-) -> Reply<Vec<PendingFrame>> {
-    library.calibration_pending_frames(process_id).await.map_err(fail(Some(process_id)))
 }
