@@ -57,8 +57,8 @@ CREATE TABLE IF NOT EXISTS project_rigs (
 CREATE INDEX IF NOT EXISTS project_rigs_equipment ON project_rigs (equipment_id);
 
 -- Goals per subject and channel, or per mosaic panel group. A NULL channel is
--- the channel of frames that record no FILTER. A quality bar names one
--- criterion (JSON) and applies to every goal of its subject or panel group.
+-- the channel of frames that record no FILTER. `quality_bars` is the goal's
+-- own JSON list of quality criteria, at most one of each (PRJ-FR-03, D-W90).
 CREATE TABLE IF NOT EXISTS project_goals (
     id TEXT PRIMARY KEY NOT NULL,
     project_id TEXT NOT NULL REFERENCES projects (id),
@@ -66,18 +66,16 @@ CREATE TABLE IF NOT EXISTS project_goals (
     -- A goal of a mosaic panel group (PRJ-FR-03, PRJ-FR-29); groups, not
     -- names, scope panel goals (project_inputs.sql).
     group_id TEXT,
-    kind TEXT NOT NULL CHECK (kind IN ('integration', 'frame_count', 'quality_bar')),
+    kind TEXT NOT NULL CHECK (kind IN ('integration', 'frame_count')),
     channel TEXT CHECK (channel IS NULL OR length(trim(channel)) > 0),
     goal_seconds INTEGER CHECK (goal_seconds IS NULL OR goal_seconds > 0),
     goal_frames INTEGER CHECK (goal_frames IS NULL OR goal_frames > 0),
-    criterion TEXT,
+    quality_bars TEXT NOT NULL,
     position INTEGER NOT NULL,
     FOREIGN KEY (project_id, subject_id) REFERENCES project_subjects (project_id, id),
     FOREIGN KEY (project_id, group_id) REFERENCES project_groups (project_id, id),
     CHECK ((kind = 'integration') = (goal_seconds IS NOT NULL)),
-    CHECK ((kind = 'frame_count') = (goal_frames IS NOT NULL)),
-    CHECK ((kind = 'quality_bar') = (criterion IS NOT NULL)),
-    CHECK (kind <> 'quality_bar' OR channel IS NULL)
+    CHECK ((kind = 'frame_count') = (goal_frames IS NOT NULL))
 ) STRICT;
 CREATE INDEX IF NOT EXISTS project_goals_project ON project_goals (project_id, position);
 
@@ -105,7 +103,7 @@ CREATE TABLE IF NOT EXISTS project_hidden_goals (
     channel TEXT,
     goal_seconds INTEGER,
     goal_frames INTEGER,
-    criterion TEXT,
+    quality_bars TEXT NOT NULL,
     position INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS project_hidden_goals_target
