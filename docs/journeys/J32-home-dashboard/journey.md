@@ -89,7 +89,7 @@ The user opens PlateVault and decides what to do next from Home. Home shows pend
 
 ### S5 — Follow the other Next actions {#S5}
 
-- **Do:** Return to Home after each action. Click `M 31 OSC`'s Next, then `Veil Mosaic HOO`'s **Plan tonight**. Then click the `IC 1396 Ha` row and, on its Project page, open the **Wrap up** step.
+- **Do:** Return to Home after each action. Click `M 31 OSC`'s Next, then `Veil Mosaic HOO`'s **Plan tonight**. Then click the `IC 1396 Ha` row and, on its Project page, open its header's **Wrap up ▾**.
 - **Expect:**
   - `M 31 OSC`'s Next opens its View step, where the failed Apply is shown on the Project.
   - **Plan tonight** on `Veil Mosaic HOO` opens the Targets page with its night set to tonight and scoped to that Project (`?project=`). It lists `Veil Mosaic` with its panels and unmet goals, and its best window and altitude are computed for the mosaic's centre at Backyard.
