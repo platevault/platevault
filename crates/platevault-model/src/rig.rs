@@ -245,9 +245,11 @@ mod writer_text_rules {
             std::fs::write(FIXTURE, &rules).expect("fixture written");
         }
         let saved = std::fs::read_to_string(FIXTURE).unwrap_or_default();
-        // A Windows checkout may end the one-line file with CRLF.
+        // Compare values, not bytes: a Windows checkout may end the file with
+        // CRLF, and serde_json's key order depends on enabled features.
+        let parse = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok();
         assert!(
-            saved.trim_end() == rules.trim_end(),
+            parse(&saved).is_some() && parse(&saved) == parse(&rules),
             "{FIXTURE} is stale; rerun with PLATEVAULT_WRITE_FIXTURES=1 and update the dialog"
         );
     }
