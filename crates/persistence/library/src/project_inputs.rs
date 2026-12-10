@@ -1883,8 +1883,9 @@ async fn discard_one(
     let carried = Carried::of(desired, applied);
     match change {
         PendingChange::SessionAdded { session_id, .. } => {
+            let left = held_group(desired, *session_id)?;
             delete_member(conn, project, *session_id).await?;
-            drop_empty_framing_groups(conn, project).await
+            drop_group_it_created(conn, applied, left).await
         }
         PendingChange::SessionRemoved { session_id, .. } => {
             let (group, session) = basis_session(applied, *session_id)?;
@@ -1893,6 +1894,7 @@ async fn discard_one(
         }
         PendingChange::SessionMoved { session_id, .. } => {
             let (group, session) = basis_session(applied, carried.basis_of(*session_id))?;
+            let left = held_group(desired, *session_id)?;
             bring_back_group(conn, desired, group).await?;
             sqlx::query(
                 "UPDATE project_sessions SET group_id = ?3, placement = ?4 \
@@ -1904,7 +1906,7 @@ async fn discard_one(
             .bind(to_text(&session.placement)?)
             .execute(&mut *conn)
             .await?;
-            drop_empty_framing_groups(conn, project).await
+            drop_group_it_created(conn, applied, left).await
         }
         PendingChange::FramesIncluded { session_id, capture_keys }
         | PendingChange::FramesExcluded { session_id, capture_keys } => {
@@ -1972,6 +1974,39 @@ async fn discard_one(
                 .into(),
         )),
     }
+}
+
+/// The group `session` sits in now.
+fn held_group(desired: &ProjectDesired, session: Uuid) -> Result<Uuid> {
+    desired
+        .sessions
+        .iter()
+        .find(|member| member.session_id == session)
+        .map(|member| member.group_id)
+        .ok_or_else(|| LibraryError::PersistenceFailure(format!("session {session} is not held")))
+}
+
+/// The framing group a discarded change put a session in goes once that
+/// session has left it, unless the View's basis has it or it holds
+/// sessions or goals. Only this group is looked at: another empty framing
+/// group, such as one a previous discard brought back, stays.
+async fn drop_group_it_created(
+    conn: &mut SqliteConnection,
+    applied: &ProjectBasis,
+    group: Uuid,
+) -> Result<()> {
+    if applied.groups.iter().any(|was| was.id == group) {
+        return Ok(());
+    }
+    sqlx::query(
+        "DELETE FROM project_groups WHERE id = ?1 AND origin = 'framing' \
+         AND NOT EXISTS (SELECT 1 FROM project_sessions WHERE group_id = ?1) \
+         AND NOT EXISTS (SELECT 1 FROM project_goals WHERE group_id = ?1)",
+    )
+    .bind(group.to_string())
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 fn basis_group(applied: &ProjectBasis, group: Uuid) -> Result<&BasisGroup> {

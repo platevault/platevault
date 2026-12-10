@@ -201,6 +201,67 @@ async fn an_added_group_goes_once_it_holds_no_session() {
     assert_eq!(shape(&after), shape(&applied));
 }
 
+/// Framing group A, emptied and then restored by discarding its removal,
+/// and user group B holding an added session, in either discard order.
+async fn restored_a_and_added_to_b() -> (World, Uuid, Session, ProjectDesired) {
+    let (world, ha, oiii, applied) = applied().await;
+    world
+        .catalog()
+        .remove_project_sessions(world.project, applied.revision, &[oiii.id])
+        .await
+        .unwrap();
+    world.apply().await;
+    let applied = desired(&world).await;
+    let a = applied.groups[0].id;
+    let state = world
+        .catalog()
+        .remove_project_sessions(world.project, applied.revision, &[ha.id])
+        .await
+        .unwrap();
+    assert!(state.groups.is_empty(), "A went with its last session");
+    let state = world
+        .library
+        .create_project_group(world.project, state.revision, world.rig, "B", &[])
+        .await
+        .unwrap();
+    let b = state.groups.iter().find(|held| held.id != a).unwrap().id;
+    let adds = [SessionToAdd { session_id: oiii.id, expected: None }];
+    world
+        .library
+        .add_project_sessions(world.project, state.revision, &adds, Some(b))
+        .await
+        .unwrap();
+    (world, a, oiii, applied)
+}
+
+fn is_added(change: &PendingChange, session: Uuid) -> bool {
+    matches!(change, PendingChange::SessionAdded { session_id, .. } if *session_id == session)
+}
+
+#[tokio::test]
+async fn discarding_an_addition_keeps_a_group_restored_before_it() {
+    let (world, a, oiii, applied) = restored_a_and_added_to_b().await;
+    let removed = find(&world, |change| matches!(change, PendingChange::GroupRemoved { .. })).await;
+    discard_ok(&world, &removed).await;
+    let before = pending(&world).await;
+    let added = find(&world, |change| is_added(change, oiii.id)).await;
+    let after = discard_ok(&world, &added).await;
+    assert_eq!(after.groups.iter().find(|held| held.id == a), Some(&applied.groups[0]));
+    let left: Vec<_> = before.into_iter().filter(|change| change != &added).collect();
+    assert_eq!(pending(&world).await, left, "only the addition went");
+}
+
+#[tokio::test]
+async fn discarding_an_addition_then_a_group_removal_restores_the_group() {
+    let (world, a, oiii, applied) = restored_a_and_added_to_b().await;
+    let added = find(&world, |change| is_added(change, oiii.id)).await;
+    discard_ok(&world, &added).await;
+    let removed = find(&world, |change| matches!(change, PendingChange::GroupRemoved { .. })).await;
+    let after = discard_ok(&world, &removed).await;
+    assert_eq!(after.groups.iter().find(|held| held.id == a), Some(&applied.groups[0]));
+    assert!(after.sessions.is_empty(), "the session's removal stays pending");
+}
+
 #[tokio::test]
 async fn frame_choices_return() {
     let (world, ha, _, applied) = applied().await;
