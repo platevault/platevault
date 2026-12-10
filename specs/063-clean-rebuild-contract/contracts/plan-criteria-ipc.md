@@ -1,14 +1,28 @@
 # Plan criteria IPC contract: FROZEN v4
 
-Status: **FROZEN v4** (2026-12-10, D-W178). v4 makes a site save's obstruction floor optional;
-the rest is v3 as clarified by D-W177. w1 builds the UI against this file; w2 implements it.
+Status: **FROZEN v4** (2026-12-10, D-W178), clarified as **v4.1** (D-W179). v4 makes a site
+save's obstruction floor optional. v4.1 fixes which catalogs the migration upgrades. The rest is
+v3 as clarified by D-W177. w1 builds the UI against this file; w2 implements it.
 A wire change after freeze is the next version (v5) with a new decision entry, never an edit in place. A
-clarification that changes no wire shape is listed under
-[Clarifications of v3](#clarifications-of-v3) with its own decision entry.
+clarification that changes no wire shape is listed under the clarifications of its version
+([Clarifications of v4](#clarifications-of-v4), [of v3](#clarifications-of-v3)) with its own
+decision entry.
 Canonical copy: `specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md` in the repo;
 the hand-off copy is `/local/home/sjors/fleet/shared/beads-run/platevault/w2r3-plan-criteria-ipc.md`.
-Decisions: D-W175 (the ruling), D-W176 (v3), D-W177 (v3 clarifications) and D-W178 (v4) in
-`specs/063-clean-rebuild-contract/workflow-decisions.md`.
+Decisions: D-W175 (the ruling), D-W176 (v3), D-W177 (v3 clarifications), D-W178 (v4) and D-W179
+(v4.1) in `specs/063-clean-rebuild-contract/workflow-decisions.md`.
+
+## Clarifications of v4
+
+v4.1, GPT review of PR #2073 at `969fcc2b`; conductor decisions of 2026-12-10, D-W179. No type,
+field, key, command or error code changes: the generated TS is v4's.
+
+1. **The migration upgrades from v29 only.** v4 asked for a catalog at the last released
+   version to upgrade. That release, `rc/v0.7.0-rc.2`, is at schema 23. #2082 at `c3595eab`
+   upgrades only from 29 (`UPGRADE_FROM = 29`, one step `29 => upgrade_from_29`). v29 is the
+   supported baseline of the v30 step. A v29 catalog upgrades and keeps its data; a v23 catalog
+   is refused and left unchanged, as D-W115 rules for any catalog older than the baseline
+   ([Migration](#migration)). The landing-order rule is unchanged.
 
 ## Changes from v3
 
@@ -721,11 +735,12 @@ numbering:
   `main`'s `SCHEMA_VERSION + 1`, and renumbers its own step; no two migrations share a number.
 - A PR never lands with a version that `main` already uses. The criteria migration (#2082) lands
   after #2043 and #2007 when they are ready first, and does not wait for them otherwise.
-- The released schema is the one in the last release tag. w2 tests the criteria migration by
-  upgrading a catalog built at the version just below its own (`main` at rebase time) and one
-  built at the last released version, and checks both read the criteria tables, the seeded
-  library row and `obstruction_floor_deg = 0`. A catalog already at the criteria version skips
-  the step; a catalog at a version above it refuses to open, as today.
+- The supported baseline is the version just below the criteria step. That is 29 for the v30
+  step, or `main`'s version at rebase time when the step is renumbered. Upgrade runs from the baseline
+  only (`UPGRADE_FROM`). A catalog below it, such as one from the last release
+  (`rc/v0.7.0-rc.2`, schema 23), is refused: `InvalidInput` ("unsupported catalog schema
+  version 23"), and the catalog is left as it was (D-W115, D-W179). A catalog already at the
+  criteria version skips the step; a catalog at a version above it refuses to open, as today.
 
 The steps:
 
@@ -756,6 +771,13 @@ Writers after the migration:
 
 Acceptance cases (w2 tests them):
 
+- A catalog built at the baseline (v29) with a project, a library site and a `home_criteria`
+  row upgrades to the criteria version. It reads the criteria tables, the seeded library row and
+  `obstruction_floor_deg = 0`, and its project, site and `home_criteria_retired` row are all
+  still there with their values.
+- A catalog at the released v23 is refused with `InvalidInput`. After the refusal its
+  `schema_version` is still 23, it has no criteria table and no `obstruction_floor_deg` column,
+  and its tables and rows are unchanged.
 - `home_criteria` holds altitude 25, nautical, 45 minutes and an invalid Moon
   (`minSeparationDeg: 400`). The library row reads 25, nautical, 45. `home_criteria_retired`
   still holds the original text.
@@ -779,3 +801,6 @@ Acceptance cases (w2 tests them):
 - v4 (2026-12-10, D-W178): frozen, replacing v3. `SiteInput.obstructionFloorDeg` is optional: left
   out saves 0° on a create and keeps the stored floor on an edit, as PR #2082 ships it; PR #2083
   moves to it. See [Changes from v3](#changes-from-v3).
+- v4.1 (2026-12-10, D-W179): clarified, no wire shape changes. The criteria migration upgrades
+  from the v29 baseline only; a catalog from the last release (v23) is refused unchanged. See
+  [Clarifications of v4](#clarifications-of-v4).
