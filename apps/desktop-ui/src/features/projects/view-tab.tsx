@@ -302,7 +302,7 @@ function ViewSettingsDialog({ projectId, opened, onClose }: { projectId: string;
       />
       <SegmentedField<ViewMode> label={m.project_view_mode()} value={mode} options={[{ value: "symlinks", label: modeText(m, "symlinks") }, { value: "copies", label: modeText(m, "copies") }]} onChange={setMode} />
       <TextField
-        label={m.project_view_location()}
+        label={m.project_view_folder()}
         value={parent ? pathText(parent) : ""}
         placeholder={m.apply_refused_no_folder()}
         onChange={() => undefined}

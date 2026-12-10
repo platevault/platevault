@@ -15,6 +15,11 @@ describe("census mock host", () => {
     expect(misses.has("pix_session_intake")).toBe(false)
   })
 
+  it("answers prepare_profiles with one selectable application beside the unchosen default", async () => {
+    const profiles = (await Promise.resolve(handle("prepare_profiles", {}))) as { id: string; kind: string }[]
+    expect(profiles.map((p) => p.kind)).toEqual(["wbpp"])
+  })
+
   it("answers rig_filters_get with the seeded Rig, as the binding requires", async () => {
     const rig = (await Promise.resolve(handle("rig_filters_get", { equipmentId: "rig-1" }))) as { equipment: { id: string } } | null
     expect(rig?.equipment.id).toBe("rig-1")
