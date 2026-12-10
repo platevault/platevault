@@ -22,12 +22,16 @@ take UUIDv4 or UUIDv7 in exactly these places:
   `PanelListRequest.sessionId`. A read must accept the IDs it returns, or a
   client could not look up a group, revision or session it was just given.
 
-Every other ID field stays UUIDv7-only. In particular, proposal and correction
-inputs (`MosaicEdge`, `ProposalCorrection`, proposal IDs and command IDs) are
-strict UUIDv7.
+Every other entity ID field stays UUIDv7-only. In particular, the entity IDs
+in proposal and correction inputs (`MosaicEdge`, `ProposalCorrection` and
+proposal IDs) are strict UUIDv7.
 
-Both rules reject the nil UUID, any other version, and any variant other
-than RFC 4122: the fourth group must start with `8`, `9`, `a` or `b`.
+Both entity-ID rules reject the nil UUID, any other version, and any variant
+other than RFC 4122. The fourth group must start with `8`, `9`, `a` or `b`.
+
+Command IDs are not entity IDs. `MutationContext.commandId` is the shared
+idempotency key from `README.md`: any UUID in canonical lowercase hyphenated
+form, of any version. These ID rules do not change it.
 
 ## DTOs
 
@@ -125,7 +129,7 @@ PanelGroupRevision {
   sessionCount: uint32,
   representativeSessionId: string,
   representativeEvidenceId?: string,
-  matchingSettingsRevision: uint64,
+  matchingSettingsRevision?: uint64,
   acceptedAt: timestamp,
   acceptedBy: string,
   decisionReason?: string,
@@ -133,6 +137,10 @@ PanelGroupRevision {
   successorGroupCount: uint64
 }
 ```
+
+`representativeEvidenceId` and `matchingSettingsRevision` are absent when the
+stored revision has no such link. A reader treats absence as unknown; the
+service never fills either field with an invented or neighbouring value.
 
 `manualRelation` is present if and only if `kind` is `manual_relation`. The
 stored value contains the same relation kind, target scope, review reason, and
@@ -156,7 +164,7 @@ MosaicRevision {
   panelCount: uint32,
   edgeCount: uint32,
   capturedUnionEvidenceId?: string,
-  matchingSettingsRevision: uint64,
+  matchingSettingsRevision?: uint64,
   acceptedAt: timestamp,
   acceptedBy: string,
   decisionReason?: string,
@@ -178,10 +186,37 @@ MosaicEdge {
   invalidationReasonCode?: string,
   appliedReclassificationPlanRevisionId?: string
 }
+
+MosaicEdgeRecord {
+  edgeId: string,
+  leftPanelRevisionId: string,
+  rightPanelRevisionId: string,
+  overlapPercent: decimal,
+  residualSkyRotationDeg: decimal,
+  allowedResidualRotationRangesDeg?: BoundedList<Range<decimal>, 16>,
+  parityMatch: boolean,
+  acquisitionGeometryCompatible?: boolean,
+  evidenceId?: string,
+  stale: boolean,
+  invalidationReasonCode?: string,
+  appliedReclassificationPlanRevisionId?: string
+}
 ```
 
-`invalidationReasonCode` and `appliedReclassificationPlanRevisionId` are
-present exactly when `stale` is true. They identify the immutable invalidation
+`MosaicEdge` is the input shape that proposals and corrections carry. All its
+fields except the two invalidation fields are required.
+
+`MosaicEdgeRecord` is the read shape `mosaic.edge.list` returns. Its panel
+revision IDs follow the ID rules above. Some evidence fields are absent when
+the stored evidence has no value for them: `capturedUnionEvidenceId` on
+`MosaicRevision`, and `allowedResidualRotationRangesDeg`,
+`acquisitionGeometryCompatible` and `evidenceId` on the record. Absent
+geometry compatibility means unknown, never compatible. The service never
+fills these fields with invented values.
+
+On both edge shapes, `invalidationReasonCode` and
+`appliedReclassificationPlanRevisionId` are present exactly when `stale` is
+true. They identify the immutable invalidation
 record. Historical edge evidence remains queryable.
 
 ### `RelationProposal`
@@ -434,7 +469,7 @@ complete tuple.
 
 - Type: read-only.
 - Request: `{ mosaicId, revisionId, page }`.
-- Response: `Page<{ edge: MosaicEdge, ordinal: uint32 }>`.
+- Response: `Page<{ edge: MosaicEdgeRecord, ordinal: uint32 }>`.
 
 ### `mosaic.history.list`
 

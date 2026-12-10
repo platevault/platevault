@@ -147,12 +147,11 @@ export interface MosaicEdge {
   rightPanelRevisionId: string;
   overlapPercent: number;
   residualSkyRotationDeg: number;
-  /** Absent while edge evidence stores no allowed interval. */
-  allowedResidualRotationRangesDeg?: Array<ContractRange<number>>;
+  /** Required on input; only the read record (`MosaicEdgeRecord`) may omit it. */
+  allowedResidualRotationRangesDeg: Array<ContractRange<number>>;
   parityMatch: boolean;
-  /** Absent means unknown, never compatible. */
-  acquisitionGeometryCompatible?: boolean;
-  evidenceId?: string;
+  acquisitionGeometryCompatible: boolean;
+  evidenceId: string;
   stale: boolean;
   invalidationReasonCode?: string;
   appliedReclassificationPlanRevisionId?: string;

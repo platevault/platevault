@@ -180,8 +180,9 @@ pub struct MosaicRevision {
 }
 
 /// A mosaic edge as a proposal or correction input carries it. Every ID is
-/// strict v7; the read-only [`MosaicEdgeRecord`] accepts stored v4 panel
-/// revision IDs.
+/// strict v7, and the rotation ranges, acquisition compatibility and
+/// evidence ID are required, as on main. The read-only [`MosaicEdgeRecord`]
+/// accepts stored v4 panel revision IDs and may omit those three fields.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MosaicEdge {
@@ -190,17 +191,10 @@ pub struct MosaicEdge {
     pub right_panel_revision_id: CanonicalId,
     pub overlap_percent: FiniteDecimal,
     pub residual_sky_rotation_deg: FiniteDecimal,
-    /// Absent while `mosaic_edge_evidence` stores no allowed interval.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub allowed_residual_rotation_ranges_deg: Option<BoundedList<ContractRange<FiniteDecimal>, 16>>,
+    pub allowed_residual_rotation_ranges_deg: BoundedList<ContractRange<FiniteDecimal>, 16>,
     pub parity_match: bool,
-    /// Absent while `mosaic_edge_evidence` stores no acquisition-geometry
-    /// result; absence is unknown, never compatible.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub acquisition_geometry_compatible: Option<bool>,
-    /// Absent while no `relation_evidence` envelope is stored for the edge.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub evidence_id: Option<CanonicalId>,
+    pub acquisition_geometry_compatible: bool,
+    pub evidence_id: CanonicalId,
     pub stale: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invalidation_reason_code: Option<SafeText>,
@@ -1367,19 +1361,51 @@ mod tests {
         })
     }
 
+    /// A complete proposal/correction input edge: the three evidence fields
+    /// that only the read record may omit are present.
+    fn input_edge(left: &str) -> serde_json::Value {
+        let mut e = edge(left);
+        e["allowedResidualRotationRangesDeg"] = json!([
+            { "min": -1.0, "max": 1.0, "minInclusive": true, "maxInclusive": true }
+        ]);
+        e["acquisitionGeometryCompatible"] = json!(true);
+        e["evidenceId"] = json!(V7);
+        e
+    }
+
+    const INPUT_EDGE_REQUIRED: [&str; 3] =
+        ["allowedResidualRotationRangesDeg", "acquisitionGeometryCompatible", "evidenceId"];
+
     #[test]
     fn proposal_edge_input_stays_uuid_v7_only() {
-        assert!(serde_json::from_value::<MosaicEdge>(edge(V7)).is_ok());
-        assert!(serde_json::from_value::<MosaicEdge>(edge(V4)).is_err());
+        assert!(serde_json::from_value::<MosaicEdge>(input_edge(V7)).is_ok());
+        assert!(serde_json::from_value::<MosaicEdge>(input_edge(V4)).is_err());
         let correction =
-            |left: &str| json!({ "edgeOverrides": [edge(left)], "note": "fix the edge" });
+            |left: &str| json!({ "edgeOverrides": [input_edge(left)], "note": "fix the edge" });
         assert!(serde_json::from_value::<ProposalCorrection>(correction(V7)).is_ok());
         assert!(serde_json::from_value::<ProposalCorrection>(correction(V4)).is_err());
+    }
+
+    /// Input edges require what main requires: each of the three evidence
+    /// fields missing alone is rejected, on the edge and inside a correction.
+    #[test]
+    fn proposal_edge_input_requires_rotation_ranges_geometry_and_evidence() {
+        for field in INPUT_EDGE_REQUIRED {
+            let mut e = input_edge(V7);
+            e.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<MosaicEdge>(e.clone()).is_err(), "edge {field}");
+            let correction = json!({ "edgeOverrides": [e], "note": "fix the edge" });
+            assert!(
+                serde_json::from_value::<ProposalCorrection>(correction).is_err(),
+                "correction {field}"
+            );
+        }
     }
 
     #[test]
     fn read_edge_and_containment_refs_accept_inbox_v4_ids_but_not_nil() {
         assert!(serde_json::from_value::<MosaicEdgeRecord>(edge(V4)).is_ok());
+        assert!(serde_json::from_value::<MosaicEdgeRecord>(input_edge(V4)).is_ok());
         assert!(serde_json::from_value::<MosaicEdgeRecord>(edge(NIL)).is_err());
         let mut strict_edge_id = edge(V4);
         strict_edge_id["edgeId"] = json!(V4);
