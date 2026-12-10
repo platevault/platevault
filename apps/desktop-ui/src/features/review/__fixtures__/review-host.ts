@@ -138,7 +138,7 @@ function tile(level: number, x: number, y: number, width: number, height: number
 }
 
 function refusal(code: LibraryErrorCode, retry: ErrorResponse["retry"], currentRevision: number | null = null): ErrorResponse {
-  return { code, identity: null, scope: null, retry, currentRevision, successors: [], window: null, correction: null, field: null }
+  return { code, identity: null, scope: null, retry, currentRevision, successors: [], window: null, correction: null, field: null, drift: null }
 }
 
 /** A refusal the library sends, for a test's `refuse` map. */

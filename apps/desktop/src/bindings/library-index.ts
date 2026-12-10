@@ -4241,6 +4241,12 @@ export type ErrorResponse = {
 	 *  knows which one failed; the client shows the refusal on that field.
 	 */
 	field: FieldPath | null,
+	/**
+	 *  The View entries an `identity_conflict` refusing Open found changed
+	 *  since Apply; boxed so the response stays below the workspace's
+	 *  `large-error-threshold`.
+	 */
+	drift: ViewDrift | null,
 };
 
 /**
@@ -10224,6 +10230,15 @@ export type Verdict = "compatible" | "incompatible" | "unknown";
 
 /**  Whether a cached value was verified against the current file. */
 export type Verification = "current" | "last_observed";
+
+/**
+ *  The View entries that differ from their Apply snapshot: the first few by
+ *  View-relative path, and how many more there are (PREP-FR-10).
+ */
+export type ViewDrift = {
+	entries: NativePathWire[],
+	more: number,
+};
 
 /**
  *  What a View takes (PREP-FR-04): "Linked · 0 B" while it holds only

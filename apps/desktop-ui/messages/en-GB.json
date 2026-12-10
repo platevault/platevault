@@ -6898,6 +6898,8 @@
   "view_notes_for": "Notes for {name}",
   "view_offline": "The Project folder's volume isn't connected",
   "view_offline_original": "Offline original",
+  "view_open_changed_entries": "Changed View entries",
+  "view_open_changed_more": "and {n} more",
   "view_open_entries_changed": [
     {
       "declarations": [
