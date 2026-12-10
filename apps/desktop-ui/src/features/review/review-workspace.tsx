@@ -57,6 +57,7 @@ import { admitted, afterHeightKey, currentAfterMark, currentIn, FILTER_ORDER, ty
 import { setReviewPrefs, useReviewPrefs } from "./prefs"
 import { grayBmpUrl, grayTile } from "./pixels"
 import { useMeasurement, useReviewWrites, useSessionReview, useThumbnails } from "./queries"
+import { ImportMeasurementsDialog } from "./import-measurements"
 import { type ThresholdChoice, ThresholdDialog } from "./threshold-dialog"
 
 type Frame = ReviewFrame_Serialize
@@ -121,6 +122,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const [plateView, setPlateView] = useState<PlateView>({ zoom: "fit", centre: null, stretch: "auto" })
   const [corners, setCorners] = useState(false)
   const [thresholdOpen, setThresholdOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   // The threshold the selection was made by: its line shows on its plot while that selection stands.
   const [threshold, setThreshold] = useState<PlotThreshold | null>(null)
@@ -371,6 +373,20 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     run: () => setThresholdOpen(true),
   }
 
+  const importLabel = m.review_import_measurements_ellipsis()
+  // Import writes measurements, as a mark writes quality: read-only Review offers it for intake's reason.
+  const importAction: Action = {
+    id: "review-import",
+    label: importLabel,
+    opensDialog: true,
+    unavailable: readOnly
+      ? { action: importLabel, reason: readOnly.reason, blockers: [] }
+      : frames.length === 0
+        ? { action: importLabel, reason: m.review_empty_none(), blockers: [] }
+        : undefined,
+    run: () => setImportOpen(true),
+  }
+
   function selectAll() {
     setSelection({ ids: new Set(orderedIds), origin: "all" })
     announce(m.review_announce_selected({ count: orderedIds.length }))
@@ -464,6 +480,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         act("inspector", inspectorOpen ? m.review_close_inspector() : m.review_show_inspector(), REVIEW_KEYS.inspector, { id: "inspector" }, noFrame),
         act("select-all", m.review_cmd_select_all(), `${MOD_LABEL}A`, { id: "select-all" }, orderedIds.length === 0 ? m.review_empty_none() : null),
         thresholdAction,
+        importAction,
         finishAction,
       ]
       return actions.map((action) => actionCommand(action, group, runner))
@@ -707,6 +724,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     runner.feedback,
     inspectorOpen || !current ? null : <ActionButton action={{ id: "inspector", label: m.review_show_inspector(), shortcut: REVIEW_KEYS.inspector, run: toggleInspector }} />,
     <ActionButton action={restAction} runner={runner} />,
+    <ActionButton action={importAction} runner={runner} />,
     <ActionButton action={finishAction} runner={runner} />,
   ]
 
@@ -793,6 +811,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       {runner.dialog}
       {measureRunner.dialog}
       <ThresholdDialog open={thresholdOpen} onOpenChange={setThresholdOpen} frames={frames} onSelect={selectByThreshold} />
+      <ImportMeasurementsDialog open={importOpen} onOpenChange={setImportOpen} frames={frames} writes={writes} />
     </>
   )
 }

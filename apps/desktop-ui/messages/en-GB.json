@@ -4367,6 +4367,14 @@
   "review_histogram_bin_last": "≥ {from} ADU · {count} px · {percent} %",
   "review_histogram_extremes": "Min {min} · Max {max}",
   "review_import_measurements_ellipsis": "Import measurements…",
+  "review_import_reading": "Reading the export",
+  "review_import_imported_unverified": "Imported, unverified",
+  "review_import_reason_units": "no units",
+  "review_import_reason_unknown": "no PlateVault equivalent",
+  "review_import_reason_circular_psf": "the export fitted a circular PSF, so eccentricity was not measured",
+  "review_import_reason_not_supported": "PlateVault does not import this column",
+  "importdlg_changed_since_review": "Nothing was imported: a frame's content changed after this review. Choose the export again to review it.",
+  "importdlg_held_title": "Rows held for review",
   "review_imported_measurements_ellipsis": [
     {
       "declarations": [

@@ -6,7 +6,7 @@
  * Unreviewed; a decision that no longer applies to the current bytes reads
  * Unreviewed with its reason.
  */
-import type { Availability, MetricId, MetricValue, ReviewFrame_Serialize, ThumbnailState_Serialize } from "@/api/ipc"
+import type { Availability, ImportedValue, MetricId, MetricValue, ReviewFrame_Serialize, ThumbnailState_Serialize } from "@/api/ipc"
 import type { Column } from "@/components/app/contracts"
 import { failureMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
@@ -215,5 +215,53 @@ export function frameColumns(m: Messages): Column<Frame>[] {
     { id: "quality", header: m.review_col_quality(), sortValue: (f) => qualityWord(m, f, true), cell: (f) => <QualityLabel frame={f} short /> },
     measurementColumn(m),
     ...FRAME_METRICS.map((metric) => metricColumn(m, metric)),
+    importedFwhmColumn(m),
   ]
+}
+
+/** The frame's newest imported FWHM whose basis still matches the frame (PIX-FR-06): never read as built-in FWHM. */
+export function importedFwhm(frame: Frame): ImportedValue | null {
+  return frame.state.imported.find((v) => v.column === "FWHM" && v.value !== null && v.drift !== "differs") ?? null
+}
+
+/** One imported value in words, with its unit when it has one. */
+function importedText(m: Messages, value: ImportedValue): string {
+  if (value.value === null) return value.raw
+  return value.units === null ? formatDecimal(value.value, 2) : formatMetric(m, value.value, value.units)
+}
+
+/**
+ * FWHM imported, beside the built-in FWHM: "–" for a frame without a current one. Its note reads every imported
+ * value of the frame (eccentricity, stars), each Imported, unverified with the date it was imported; a value whose
+ * frame bytes changed since import reads as earlier bytes, never as current (J22 S14, PIX-AC-04, PIX-FR-06).
+ */
+function importedFwhmColumn(m: Messages): Column<Frame> {
+  return {
+    id: "fwhm-imported",
+    header: m.review_col_fwhm_imported(),
+    align: "right",
+    sortValue: (f) => importedFwhm(f)?.value ?? null,
+    cell: (f) => {
+      const current = importedFwhm(f)
+      // The note describes the import the cell's value came from; without a current FWHM, the newest import.
+      const newest = current ?? f.state.imported[0]
+      if (!newest) return "–"
+      const latest = f.state.imported.filter((v) => v.importId === newest.importId)
+      const source = newest.source.kind === "imported" ? [newest.source.moduleVersion, newest.source.psfType].filter(Boolean).join(" · ") : ""
+      const rows = [
+        { label: m.review_note_source(), value: m.review_note_source_imported() },
+        { label: m.review_col_measurement(), value: m.review_import_imported_unverified() },
+        ...(source ? [{ label: m.review_note_method(), value: source }] : []),
+        { label: m.importdlg_imported_at(), value: formatDateTime(newest.importedAt) },
+        ...latest.map((v) => ({ label: v.column, value: v.drift === "differs" ? m.frame_value_history({ value: importedText(m, v) }) : importedText(m, v) })),
+      ]
+      return (
+        <>
+          {current ? importedText(m, current) : "–"}
+          <NoteMarker label={m.review_col_fwhm_imported()} rows={rows} />
+        </>
+      )
+    },
+    hideable: true,
+  }
 }

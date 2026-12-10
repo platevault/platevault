@@ -852,9 +852,17 @@ impl Catalog {
     /// basis, then commit the state, the resolutions and the values of mapped
     /// columns together. Nothing is written on refusal.
     ///
+    /// `current` is the SHA-256 of each attaching asset's bytes, hashed by the
+    /// caller just before confirming (`None` when unreadable). A matched row
+    /// held at review (its basis has no digest, or its current bytes differed
+    /// from the digest `PlateVault` recorded) attaches nothing and is returned
+    /// unattached; the other rows still attach.
+    ///
     /// # Errors
     /// `Conflict` naming the review when it is already confirmed, or naming
-    /// an attached asset that changed or was retired since review;
+    /// an attached asset that changed or was retired since review, whose
+    /// `current` digest differs from its basis, or a resolved candidate that
+    /// was held at review;
     /// `InvalidInput` for a resolution of a row that is not ambiguous, an asset
     /// outside the row's candidates, a row resolved twice or one asset on two
     /// rows; `NotFound` for an unknown review.
@@ -862,6 +870,7 @@ impl Catalog {
         &self,
         id: Uuid,
         resolutions: &[RowResolution],
+        current: &BTreeMap<Uuid, Option<String>>,
     ) -> Result<ConfirmedImport> {
         let confirmed = write_txn!(self, |conn| {
             let review = load_review(conn, id).await?;
@@ -876,13 +885,20 @@ impl Catalog {
                 .into_iter()
                 .map(|asset| (asset.id, asset))
                 .collect();
+            let mut held = BTreeSet::new();
             for row in &rows {
                 let (Some(asset_id), Some(basis)) = (row.asset_id, row.basis.as_ref()) else {
                     continue;
                 };
                 let asset = &assets[&asset_id];
-                if asset.availability == Availability::Retired
+                if held_at_review(basis) && row.match_state != RowMatch::Resolved {
+                    held.insert(row.line);
+                    continue;
+                }
+                if held_at_review(basis)
+                    || asset.availability == Availability::Retired
                     || !fingerprint_matches(&asset.fingerprint, &reviewed_fingerprint(basis))
+                    || current.get(&asset_id).cloned().flatten() != basis.sha256
                 {
                     return Err(conflict(asset.id, asset.observation_revision));
                 }
@@ -897,7 +913,9 @@ impl Catalog {
                 if row.match_state != reviewed.match_state {
                     write_row(conn, id, row, false).await?;
                 }
-                let Some(asset_id) = row.asset_id else { continue };
+                let Some(asset_id) = row.asset_id.filter(|_| !held.contains(&row.line)) else {
+                    continue;
+                };
                 for cell in &row.values {
                     let Some(column) = mapped.get(&cell.position) else { continue };
                     let stored = StoredValue {
@@ -938,8 +956,11 @@ impl Catalog {
                 .fetch_all(&mut *conn)
                 .await?;
             let values = imported_rows(&rows, &assets)?;
-            let (attached, unattached) =
-                review.rows.iter().cloned().partition(|row| row.asset_id.is_some());
+            let (attached, unattached) = review
+                .rows
+                .iter()
+                .cloned()
+                .partition(|row| row.asset_id.is_some() && !held.contains(&row.line));
             ConfirmedImport { review, attached, unattached, values }
         });
         Ok(confirmed)
@@ -1095,6 +1116,16 @@ fn resolve_rows(
         }
     }
     Ok(rows)
+}
+
+/// A row whose frame bytes could not be hashed at review, or hashed to other
+/// bytes than the digest `PlateVault` recorded for that frame, never attaches.
+fn held_at_review(basis: &ImportBasis) -> bool {
+    match (&basis.sha256, &basis.fingerprint.content_sha256) {
+        (None, _) => true,
+        (Some(current), Some(recorded)) => current != recorded,
+        (Some(_), None) => false,
+    }
 }
 
 /// The reviewed fingerprint with the review's digest when it records none.
@@ -1455,6 +1486,13 @@ mod tests {
         }
     }
 
+    const DIGEST: &str = "5ab3c4e1b0d6f2a79e88c0d1f3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6";
+
+    /// The bytes of every asset still hash to the reviewed digest.
+    fn unchanged(assets: &[Asset]) -> BTreeMap<Uuid, Option<String>> {
+        assets.iter().map(|asset| (asset.id, Some(DIGEST.to_owned()))).collect()
+    }
+
     /// Every asset matched by path with `MAPPED` mapped cells: 3000 values.
     fn review(assets: &[Asset]) -> ImportReviewInput {
         let mut columns = vec![identity_column("Index", 0), identity_column("File", 1)];
@@ -1477,7 +1515,10 @@ mod tests {
                 reason: None,
                 candidates: vec![asset.id],
                 asset_id: Some(asset.id),
-                basis: Some(ImportBasis { fingerprint: asset.fingerprint.clone(), sha256: None }),
+                basis: Some(ImportBasis {
+                    fingerprint: asset.fingerprint.clone(),
+                    sha256: Some(DIGEST.into()),
+                }),
                 values: (0..MAPPED)
                     .map(|offset| ImportCell {
                         position: offset + 2,
@@ -1547,7 +1588,8 @@ mod tests {
 
         let limited = Catalog::open(&path).await.unwrap();
         limited.limit_writer_pages_for_test().await.unwrap();
-        let error = limited.confirm_import(reviewed.review_id, &[]).await.unwrap_err();
+        let error =
+            limited.confirm_import(reviewed.review_id, &[], &unchanged(&assets)).await.unwrap_err();
         assert_eq!(kind(&error), "persistence_failure", "{error}");
         assert!(error.to_string().contains("full"), "{error}");
         assert_eq!(limited.import_review(reviewed.review_id).await.unwrap(), reviewed);
@@ -1571,7 +1613,8 @@ mod tests {
         let retried = reopened.record_measurement(retry.operation_id, &record).await.unwrap();
         assert_eq!((retried.counters.measured, retried.counters.remaining), (1, 0));
         assert_eq!(reopened.measurement(record.id).await.unwrap(), record);
-        let confirmed = reopened.confirm_import(reviewed.review_id, &[]).await.unwrap();
+        let confirmed =
+            reopened.confirm_import(reviewed.review_id, &[], &unchanged(&assets)).await.unwrap();
         assert_eq!(confirmed.review.state, ImportReviewState::Confirmed);
         assert_eq!(confirmed.values.len(), (FRAMES * MAPPED) as usize);
     }

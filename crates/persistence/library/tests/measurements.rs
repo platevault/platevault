@@ -612,6 +612,16 @@ fn row(
     }
 }
 
+/// The SHA-256 of every asset's bytes now, as the caller hashes them before
+/// confirming.
+fn current(ix: &Indexed) -> std::collections::BTreeMap<Uuid, Option<String>> {
+    ix.assets
+        .iter()
+        .enumerate()
+        .map(|(index, asset)| (asset.id, Some(sha_of(&ix.path(index)))))
+        .collect()
+}
+
 fn review_input(ix: &Indexed) -> ImportReviewInput {
     let [first, second, third] = [&ix.assets[0], &ix.assets[1], &ix.assets[2]];
     ImportReviewInput {
@@ -690,11 +700,17 @@ async fn reviewed_imports_confirm_once_within_candidates_and_against_unchanged_a
     );
 
     let outside = [RowResolution { index: 2, asset_id: ix.assets[0].id }];
-    let error = ix.catalog.confirm_import(review.review_id, &outside).await.unwrap_err();
+    let error =
+        ix.catalog.confirm_import(review.review_id, &outside, &current(&ix)).await.unwrap_err();
     assert_eq!(kind(&error), "invalid_input");
     let not_ambiguous = [RowResolution { index: 1, asset_id: ix.assets[0].id }];
     assert_eq!(
-        kind(&ix.catalog.confirm_import(review.review_id, &not_ambiguous).await.unwrap_err()),
+        kind(
+            &ix.catalog
+                .confirm_import(review.review_id, &not_ambiguous, &current(&ix))
+                .await
+                .unwrap_err()
+        ),
         "invalid_input"
     );
     assert_eq!(
@@ -710,14 +726,15 @@ async fn reviewed_imports_confirm_once_within_candidates_and_against_unchanged_a
     ix.refresh().await;
     let changed = [RowResolution { index: 2, asset_id: ix.assets[1].id }];
     assert!(matches!(
-        ix.catalog.confirm_import(review.review_id, &changed).await,
+        ix.catalog.confirm_import(review.review_id, &changed, &current(&ix)).await,
         Err(LibraryError::Conflict { .. })
     ));
     assert_eq!(ix.catalog.import_review(review.review_id).await.unwrap(), review);
 
     let before = dump(&ix.fx).await;
     let resolve = [RowResolution { index: 2, asset_id: ix.assets[2].id }];
-    let confirmed = ix.catalog.confirm_import(review.review_id, &resolve).await.unwrap();
+    let confirmed =
+        ix.catalog.confirm_import(review.review_id, &resolve, &current(&ix)).await.unwrap();
     assert_eq!(dump(&ix.fx).await, before, "confirmation writes only import tables");
     assert_eq!(confirmed.review.state, ImportReviewState::Confirmed);
     assert_eq!(confirmed.review.revision, 2);
@@ -733,7 +750,8 @@ async fn reviewed_imports_confirm_once_within_candidates_and_against_unchanged_a
         assert_eq!(value.units, Some(Units::Arcsec));
         assert_eq!(value.column, "FWHM");
     }
-    let again = ix.catalog.confirm_import(review.review_id, &resolve).await.unwrap_err();
+    let again =
+        ix.catalog.confirm_import(review.review_id, &resolve, &current(&ix)).await.unwrap_err();
     assert!(
         matches!(again, LibraryError::Conflict { .. }),
         "confirmation is single-use: {again:?}"
