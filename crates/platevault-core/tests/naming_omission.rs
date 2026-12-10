@@ -223,3 +223,49 @@ async fn preview_and_destination_resolve_the_same_name() {
     assert_eq!(preview.relative_path, "M42/300s");
     assert_eq!(preview, destination);
 }
+
+/// Templates with no token that name no folder even at every fallback.
+const NO_FOLDER_TEMPLATES: [&str; 7] = ["/", "//", "///", " / ", "", "   ", "\t"];
+
+#[test]
+fn a_template_that_never_names_a_folder_fails_preview() {
+    for template in NO_FOLDER_TEMPLATES {
+        for sample in [None, Some(metadata()), Some(NamingMetadata::default())] {
+            let refused = Library::preview_naming(NamingFrameType::Dark, template, sample);
+            assert!(
+                matches!(refused, Err(LibraryError::InvalidInput(_))),
+                "{template:?} must fail preview, got {refused:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_lone_token_stays_valid_when_only_the_sample_lacks_it() {
+    let resolved = Library::preview_naming(NamingFrameType::Dark, "{filter}", None).unwrap();
+    assert_eq!(resolved.relative_path, "");
+    assert_eq!(resolved.omitted, ["filter"]);
+}
+
+#[tokio::test]
+async fn a_template_that_never_names_a_folder_fails_save_and_keeps_the_override() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(temp.path()).await;
+    library.save_naming_template(NamingFrameType::Dark, "{filter}").await.unwrap();
+    for template in NO_FOLDER_TEMPLATES {
+        let refused = library.save_naming_template(NamingFrameType::Dark, template).await;
+        assert!(
+            matches!(refused, Err(LibraryError::InvalidInput(_))),
+            "{template:?} must fail save, got {refused:?}"
+        );
+        let dark = library
+            .naming_templates()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|t| t.frame_type == NamingFrameType::Dark)
+            .unwrap();
+        assert_eq!(dark.template, "{filter}", "{template:?} replaced the override");
+        assert!(dark.overridden);
+    }
+}
