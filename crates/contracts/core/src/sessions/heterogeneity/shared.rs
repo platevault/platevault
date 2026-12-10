@@ -242,6 +242,9 @@ fn validate_canonical_id(value: &str) -> Result<(), ValidationError> {
     if parsed.get_version_num() != 7 {
         return Err(ValidationError::new("id", "uuid_version_invalid"));
     }
+    if parsed.get_variant() != uuid::Variant::RFC4122 {
+        return Err(ValidationError::new("id", "uuid_variant_invalid"));
+    }
     Ok(())
 }
 
@@ -251,8 +254,11 @@ fn validate_canonical_id(value: &str) -> Result<(), ValidationError> {
 /// `UUIDv4` session, panel-group and panel-revision IDs
 /// (`app_core_inbox::session_materialization::apply`), and existing rows keep
 /// them. Only the fields that carry those IDs in the panel-group and mosaic
-/// reads use this type; every other ID stays `UUIDv7`-only. The nil UUID and
-/// other versions are rejected.
+/// reads use this type: read results, their cursors, and the request lookup
+/// keys and filters that name those stored entities (contract
+/// `sessions-groups-proposals.md`, "ID rules"). Every other ID stays
+/// `UUIDv7`-only. The nil UUID, other versions and non-RFC 4122 variants are
+/// rejected.
 fn validate_legacy_canonical_id(value: &str) -> Result<(), ValidationError> {
     let parsed =
         uuid::Uuid::parse_str(value).map_err(|_| ValidationError::new("id", "uuid_invalid"))?;
@@ -261,6 +267,9 @@ fn validate_legacy_canonical_id(value: &str) -> Result<(), ValidationError> {
     }
     if !matches!(parsed.get_version_num(), 4 | 7) {
         return Err(ValidationError::new("id", "uuid_version_invalid"));
+    }
+    if parsed.get_variant() != uuid::Variant::RFC4122 {
+        return Err(ValidationError::new("id", "uuid_variant_invalid"));
     }
     Ok(())
 }
@@ -1374,6 +1383,29 @@ mod tests {
         assert!(CanonicalId::try_new(V7).is_ok());
         assert!(CanonicalId::try_new(V4).is_err());
         assert!(CanonicalId::try_new(NIL).is_err());
+    }
+
+    const V7_WRONG_VARIANT: &str = "00000000-0000-7000-0000-000000000000";
+    const V4_WRONG_VARIANT: &str = "00000000-0000-4000-0000-000000000000";
+    const V7_MIN_VALID: &str = "00000000-0000-7000-8000-000000000000";
+    const V4_MIN_VALID: &str = "00000000-0000-4000-8000-000000000000";
+
+    #[test]
+    fn both_id_validators_require_the_rfc4122_variant() {
+        // Controls differ from the wrong-variant values only in the variant nibble.
+        assert!(CanonicalId::try_new(V7_MIN_VALID).is_ok());
+        assert!(LegacyCanonicalId::try_new(V7_MIN_VALID).is_ok());
+        assert!(LegacyCanonicalId::try_new(V4_MIN_VALID).is_ok());
+        for wrong in [
+            V7_WRONG_VARIANT,
+            "00000000-0000-7000-c000-000000000000",
+            "00000000-0000-7000-e000-000000000000",
+        ] {
+            assert!(CanonicalId::try_new(wrong).is_err(), "{wrong}");
+            assert!(LegacyCanonicalId::try_new(wrong).is_err(), "{wrong}");
+        }
+        assert!(LegacyCanonicalId::try_new(V4_WRONG_VARIANT).is_err());
+        assert!(LegacyCanonicalId::try_new("00000000-0000-4000-c000-000000000000").is_err());
     }
 
     #[test]

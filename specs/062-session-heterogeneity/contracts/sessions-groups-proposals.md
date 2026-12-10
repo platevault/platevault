@@ -3,6 +3,32 @@
 This surface queries immutable session and group history. It also records
 reviewed relation decisions without editing accepted revisions.
 
+## ID rules
+
+Public entity IDs are UUIDv7 (see `README.md`). One exception covers
+IDs the Inbox already stored. The Inbox writer stores session, panel-group and
+panel-revision IDs as UUIDv4, and existing rows keep them. Those IDs therefore
+take UUIDv4 or UUIDv7 in exactly these places:
+
+- **Read results** that carry them: `PanelGroupRevision.panelGroupId`,
+  `.revisionId`, `.parentRevisionId` and `.representativeSessionId`;
+  `MosaicEdgeRecord.leftPanelRevisionId` and `.rightPanelRevisionId`;
+  `ContainmentRef.entityId`; `PanelMembershipItem.sessionId`;
+  `MosaicPanelItem.panelGroupId` and `.panelRevisionId`.
+- **List cursors** whose sort key holds one of those IDs.
+- **Request lookup keys and filters that name those stored entities**:
+  `PanelGroupQueryRequest.panelGroupId` and `.revisionId`,
+  `PanelGroupRevisionPageRequest.panelGroupId` and `.revisionId`, and
+  `PanelListRequest.sessionId`. A read must accept the IDs it returns, or a
+  client could not look up a group, revision or session it was just given.
+
+Every other ID field stays UUIDv7-only. In particular, proposal and correction
+inputs (`MosaicEdge`, `ProposalCorrection`, proposal IDs and command IDs) are
+strict UUIDv7.
+
+Both rules reject the nil UUID, any other version, and any variant other
+than RFC 4122: the fourth group must start with `8`, `9`, `a` or `b`.
+
 ## DTOs
 
 ### `SessionSummary`

@@ -1331,12 +1331,28 @@ mod tests {
         );
     }
 
+    const V4_WRONG_VARIANT: &str = "2f1c3b5e-8a4d-4c6f-1b2e-1d3f5a7c9e0b";
+
+    /// The five request fields that name stored Inbox v4 entities (contract:
+    /// `sessions-groups-proposals.md`, ID rules) take v4 and v7, and reject nil
+    /// and the wrong variant. Each field is varied alone; the others hold V7.
     #[test]
-    fn panel_group_query_accepts_inbox_v4_ids_but_not_nil() {
-        let query = |group: &str| json!({ "panelGroupId": group, "revisionId": V4 });
-        assert!(serde_json::from_value::<PanelGroupQueryRequest>(query(V4)).is_ok());
-        assert!(serde_json::from_value::<PanelGroupQueryRequest>(query(V7)).is_ok());
-        assert!(serde_json::from_value::<PanelGroupQueryRequest>(query(NIL)).is_err());
+    fn stored_entity_request_fields_accept_inbox_v4_ids() {
+        fn check<T: serde::de::DeserializeOwned>(build: impl Fn(&str) -> serde_json::Value) {
+            assert!(serde_json::from_value::<T>(build(V4)).is_ok(), "v4");
+            assert!(serde_json::from_value::<T>(build(V7)).is_ok(), "v7 control");
+            assert!(serde_json::from_value::<T>(build(NIL)).is_err(), "nil");
+            assert!(serde_json::from_value::<T>(build(V4_WRONG_VARIANT)).is_err(), "variant");
+        }
+        check::<PanelGroupQueryRequest>(|id| json!({ "panelGroupId": id, "revisionId": V7 }));
+        check::<PanelGroupQueryRequest>(|id| json!({ "panelGroupId": V7, "revisionId": id }));
+        check::<PanelGroupRevisionPageRequest>(
+            |id| json!({ "panelGroupId": id, "revisionId": V7, "page": {} }),
+        );
+        check::<PanelGroupRevisionPageRequest>(
+            |id| json!({ "panelGroupId": V7, "revisionId": id, "page": {} }),
+        );
+        check::<PanelListRequest>(|id| json!({ "sessionId": id, "page": {} }));
     }
 
     fn edge(left: &str) -> serde_json::Value {
