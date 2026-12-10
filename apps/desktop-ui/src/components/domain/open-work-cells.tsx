@@ -2,7 +2,7 @@
  * The cells of Home's Open work table: stage pips, goal bar, project name and
  * waits. What they show is derived in `open-work.ts`; these only draw it.
  */
-import type { CSSProperties } from "react"
+import { type CSSProperties, useId } from "react"
 import type { HomeProject, ProjectWait } from "@/api/ipc"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { formatCount, formatHours, formatList } from "@/lib/format"
@@ -24,6 +24,7 @@ export function StageCell({ project }: { project: HomeProject }) {
   const stage = stageOf(project.goals.length, project.next)
   const name = stageName(m, stage)
   const { goals } = summariseGoals(project.goals)
+  const descId = useId()
   const body = (
     <div className="flex flex-col gap-1" data-stage={stage}>
       <span className="sr-only">{m.home_stage_position({ n: STAGES.indexOf(stage) + 1, total: STAGES.length, stage: name })}</span>
@@ -40,7 +41,12 @@ export function StageCell({ project }: { project: HomeProject }) {
   if (goals.length === 0) return body
   return (
     <Tooltip>
-      <TooltipTrigger render={<div tabIndex={0} className={FOCUS_RING} />}>{body}</TooltipTrigger>
+      <TooltipTrigger render={<div tabIndex={0} className={FOCUS_RING} aria-describedby={descId} />}>
+        {body}
+        <span id={descId} className="sr-only">
+          {goals.map((g) => `${g.channel ?? m.palette_session_no_filter()}: ${m.home_goal_tip_target()} ${amountText(m, g.unit, g.target)}, ${m.home_goal_tip_done()} ${amountText(m, g.unit, g.inProject)}`).join("; ")}
+        </span>
+      </TooltipTrigger>
       <TooltipContent side="bottom">
         <GoalsTip goals={goals} />
       </TooltipContent>

@@ -72,4 +72,17 @@ describe("goal hover (owner B1)", () => {
     const text = await tipText()
     for (const part of ["Ha", "120 frames", "80 frames"]) expect(text).toContain(part)
   })
+
+  it("describes the focused stage pips with each goal's channel, target and amount (accessibility tree)", async () => {
+    const user = userEvent.setup()
+    render(
+      <TooltipProvider>
+        <StageCell project={project([HA, OIII])} />
+      </TooltipProvider>,
+    )
+    await user.tab()
+    const trigger = document.activeElement as HTMLElement
+    expect(trigger).toHaveAccessibleDescription(expect.stringContaining("Ha"))
+    for (const part of ["120 frames", "80 frames", "OIII", "10h", "2h"]) expect(trigger).toHaveAccessibleDescription(expect.stringContaining(part))
+  })
 })
