@@ -18,6 +18,7 @@ capability file grants one of its permissions.
 |---|---|---|
 | `PV_MCP_BRIDGE_ENABLE` | unset | `1` starts the bridge. Every other value, including `0`, `true`, and empty, leaves the port closed. |
 | `PV_MCP_BRIDGE_BIND` | `127.0.0.1` | Address the bridge binds. Blank falls back to the default. |
+| `PV_MCP_BRIDGE_PORT` | plugin default (9223) | Library shell only. `auto` picks a free port for this run and logs it (`base_port` in the `MCP bridge starting` line), so concurrent instances never share one. A number must be free on loopback, or start-up fails instead of falling back to the next port. |
 
 A `dev-tools` build started without `PV_MCP_BRIDGE_ENABLE=1` does not open the
 port, and logs `MCP bridge not started`.
