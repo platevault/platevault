@@ -16,9 +16,9 @@ use tokio::sync::{oneshot, watch};
 
 use super::requests::Responders;
 use super::{
-    allows, judge_launched, request_for, version_of, Delivery, LaunchResponder, Launched,
-    OfferAction, OfferChannel, OfferText, Offers, Refusal, Responder, Response, SystemOffer,
-    UpdateOffer, OFFER_DEADLINE, PERSISTENT_OFFER_TIMEOUT,
+    allows, judge_launched, request_for, request_for_alert, version_of, Alert, Delivery,
+    LaunchResponder, Launched, OfferAction, OfferChannel, OfferText, Offers, Refusal, Responder,
+    Response, SystemOffer, UpdateOffer, OFFER_DEADLINE, PERSISTENT_OFFER_TIMEOUT,
 };
 use crate::channels::{Feed as _, Latest};
 use crate::locale::{self, ShippedLocale};
@@ -220,8 +220,11 @@ struct FakeSystem {
     withdrawn: Arc<Mutex<usize>>,
     /// Where a response to an alert from an earlier run goes.
     launch: Arc<Mutex<Option<LaunchResponder>>>,
-    /// The macOS request map, which [`Answer::LateResponse`] posts through.
+    /// The macOS request map every post registers in, as the macOS offer
+    /// does, and [`Answer::LateResponse`] posts through.
     requests: Arc<Mutex<Responders>>,
+    /// The request identifier of each post, in order.
+    requested: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeSystem {
@@ -233,7 +236,21 @@ impl FakeSystem {
             withdrawn: Arc::default(),
             launch: Arc::default(),
             requests: Arc::default(),
+            requested: Arc::default(),
         }
+    }
+
+    /// The native center reports `identifier` for the `index`th post's
+    /// request, routed by request as on macOS.
+    fn respond_natively(&self, index: usize, identifier: &str) {
+        let request = self.requested.lock().unwrap()[index].clone();
+        self.requests.lock().unwrap().respond(&request, identifier);
+    }
+
+    /// The native center presents the `index`th post's request as a banner.
+    fn present_natively(&self, index: usize) {
+        let request = self.requested.lock().unwrap()[index].clone();
+        self.requests.lock().unwrap().present(&request);
     }
 
     fn posted(&self) -> Vec<OfferText> {
@@ -293,13 +310,12 @@ impl SystemOffer for FakeSystem {
             Answer::Now(_) | Answer::Never | Answer::LateResponse(_) => None,
         };
         self.posted.lock().unwrap().push((text.clone(), responder.clone()));
+        let request = self.requests.lock().unwrap().add(responder);
+        self.requested.lock().unwrap().push(request.clone());
         match (&self.answer, decided) {
             (Answer::Now(result), _) => result.clone(),
             (Answer::LateResponse(identifier), _) => {
-                let mut requests = self.requests.lock().unwrap();
-                let request = requests.add(responder);
-                requests.respond(&request, identifier);
-                drop(requests);
+                self.requests.lock().unwrap().respond(&request, identifier);
                 Ok(Delivery::Persistent)
             }
             (_, Some(decided)) => decided.await.expect("the test decides the post"),
@@ -941,6 +957,94 @@ async fn statuses_queued_behind_a_release_already_rendered_leave_its_alert_poste
 }
 
 #[tokio::test]
+async fn a_later_check_that_finds_the_posted_release_again_posts_its_own_alert() {
+    // With B's Checking rendered, and with the feed skipping it.
+    for checking_rendered in [true, false] {
+        let (port, system, offers) = on_screen().await;
+        port.publish(UpdatePhase::Checking, "0.7.0");
+        if checking_rendered {
+            until("A's alert withdrawn", || system.withdrawn() == 1).await;
+        }
+        port.publish(UpdatePhase::Available, "0.7.0");
+        until("B's alert posted", || system.posts() == 2).await;
+        published(&offers, &offer("0.7.0", OfferChannel::System)).await;
+        assert_eq!(system.withdrawn(), 1, "Checking rendered: {checking_rendered}");
+        // A retry within B's check posts nothing.
+        port.publish(UpdatePhase::DownloadFailed, "0.7.0");
+        published(&offers, &offer("0.7.0", OfferChannel::InApp)).await;
+        port.publish(UpdatePhase::Available, "0.7.0");
+        settle().await;
+        assert_eq!(offers.current(), offer("0.7.0", OfferChannel::InApp));
+        assert_eq!(system.posts(), 2, "a retry within B's check posted again");
+    }
+}
+
+#[tokio::test]
+async fn an_earlier_checks_result_before_a_later_checks_alert_renders_leaves_it_unanswered() {
+    let (port, system, offers) = started(Answer::OnDemand);
+    system.answer_from_earlier_run("0.7.0", OfferAction::InstallNow.identifier());
+    until("the launch check", || port.launch_checks() == 1).await;
+    // Check A finds V, which waits for the press.
+    port.publish(UpdatePhase::Available, "0.7.0");
+    settle().await;
+    // Check B finds W; the OS holds the offer task in W's post.
+    port.publish(UpdatePhase::Checking, "0.7.0");
+    port.publish(UpdatePhase::Available, "0.7.1");
+    until("W posted", || system.posts() == 1).await;
+    // A's result is queued; then check C finds V, not yet rendered.
+    port.finish_launch_check(Some(status_of(UpdatePhase::Available, "0.7.0")));
+    settle().await;
+    port.publish(UpdatePhase::Checking, "0.7.1");
+    port.publish(UpdatePhase::Available, "0.7.0");
+    settle().await;
+    system.decide(Ok(Delivery::Persistent));
+    // A's result answers A's V only: C posts its own alert for V.
+    until("C's alert posted", || system.posts() == 2).await;
+    system.decide(Ok(Delivery::Persistent));
+    published(&offers, &offer("0.7.0", OfferChannel::System)).await;
+    assert_eq!(system.posted()[1].body, OfferText::new(base(), "0.7.0").unwrap().body);
+    assert_eq!(port.calls(), ["install_now"]);
+}
+
+#[tokio::test]
+async fn a_late_native_callback_for_an_earlier_alert_of_the_same_release_leaves_the_new_one() {
+    let (port, system, offers) = on_screen().await;
+    port.publish(UpdatePhase::Checking, "0.7.0");
+    port.publish(UpdatePhase::Available, "0.7.1");
+    until("W posted", || system.posts() == 2).await;
+    port.publish(UpdatePhase::Checking, "0.7.1");
+    port.publish(UpdatePhase::Available, "0.7.0");
+    until("V posted again", || system.posts() == 3).await;
+    published(&offers, &offer("0.7.0", OfferChannel::System)).await;
+    let withdrawn = system.withdrawn();
+    // The first V's presentation and close arrive late, by request.
+    system.present_natively(0);
+    system.respond_natively(0, "com.apple.UNNotificationDismissActionIdentifier");
+    settle().await;
+    assert_eq!(offers.current(), offer("0.7.0", OfferChannel::System), "B's alert was demoted");
+    assert_eq!(system.withdrawn(), withdrawn, "B's alert was withdrawn");
+    // The last V's own callback still counts.
+    system.present_natively(2);
+    published(&offers, &offer("0.7.0", OfferChannel::InApp)).await;
+}
+
+#[tokio::test]
+async fn a_settled_press_does_not_render_the_status_already_rendered_again() {
+    let (port, system, offers) = started(Answer::Now(Ok(Delivery::Transient)));
+    system.answer_from_earlier_run("0.7.1", OfferAction::InstallNow.identifier());
+    until("the launch check", || port.launch_checks() == 1).await;
+    port.publish(UpdatePhase::Available, "0.7.0");
+    published(&offers, &offer("0.7.0", OfferChannel::InApp)).await;
+    let mut feed = past_current(&offers).await;
+    port.finish_launch_check(Some(status_of(UpdatePhase::Available, "0.7.0")));
+    until("the press dropped", || offers.launches_settled() == 1).await;
+    settle().await;
+    let replay = tokio::time::timeout(Duration::from_millis(100), feed.next()).await;
+    assert!(replay.is_err(), "the rendered status was rendered again: {replay:?}");
+    assert_eq!(system.posts(), 1);
+}
+
+#[tokio::test]
 async fn a_late_answer_to_an_earlier_alert_under_the_same_request_withdraws_the_new_one() {
     let (port, system, offers) =
         started(Answer::LateResponse(OfferAction::InstallNow.identifier()));
@@ -994,7 +1098,10 @@ fn a_launch_response_waits_for_the_check_and_acts_only_for_its_installable_relea
 fn an_offer_request_names_its_release_and_nothing_else_does() {
     assert_eq!(request_for("0.7.0"), "update-offer-0.7.0");
     assert_eq!(version_of(&request_for("0.7.0-rc.1")), Some("0.7.0-rc.1"));
-    for other in ["update-offer", "update-offer-", "reminder-window-3", ""] {
+    let alert = Alert { version: "0.7.0-rc.1".to_owned(), check: 4 };
+    assert_eq!(request_for_alert(9, &alert), "update-offer-r9c4-0.7.0-rc.1");
+    assert_eq!(version_of(&request_for_alert(9, &alert)), Some("0.7.0-rc.1"));
+    for other in ["update-offer", "update-offer-", "update-offer-r9c4-", "reminder-window-3", ""] {
         assert_eq!(version_of(other), None, "{other}");
     }
 }

@@ -60,10 +60,12 @@
 //! release this run posts withdraws the one still posted.
 //!
 //! Each status carries the check it belongs to and its place in the order
-//! the updater published it ([`StampedStatus`]). Statuses render in that
-//! order: one older than the last rendered is dropped. An alert is keyed by
-//! the check that found its release, and a press, its check's result or a
-//! response suppresses, withdraws or answers an alert only of its own check.
+//! the updater published it ([`StampedStatus`]). Statuses render once each,
+//! in that order: one at or below the last rendered is dropped. An alert is
+//! keyed by the check that found its release and the release: posting,
+//! the duplicate check, the native request identifier, and what a press,
+//! its check's result or a response suppresses, withdraws or answers all
+//! use that key.
 //!
 //! [`SystemOffer`] is the seam to the OS ([`platform`]): macOS posts through
 //! `UNUserNotificationCenter` in a category carrying both actions, Windows
@@ -103,20 +105,43 @@ use crate::locale::{self, ShippedLocale};
 use crate::AppIdentity;
 
 /// The request identifier prefix of an offer notification, which the
-/// release's version follows.
+/// release's version follows, after the alert's key in an identifier this
+/// version posts ([`request_for_alert`]).
 const REQUEST_PREFIX: &str = "update-offer-";
 
-/// The request identifier of the offer notification for `version`.
+/// The request identifier a release's offer notification had before alerts
+/// were keyed by their check: `update-offer-<version>`. An earlier run's
+/// notification may still carry one.
 #[must_use]
 pub fn request_for(version: &str) -> String {
     format!("{REQUEST_PREFIX}{version}")
 }
 
+/// The request identifier of the notification for `alert`, posted by the run
+/// `run`: `update-offer-r<run>c<check>-<version>`. Each check's alert, in
+/// each run, has its own, so a later post never takes over an earlier one's
+/// responses.
+fn request_for_alert(run: u64, alert: &Alert) -> String {
+    format!("{REQUEST_PREFIX}r{run}c{}-{}", alert.check, alert.version)
+}
+
 /// The release the offer notification `request` was posted for; `None` for
-/// any other notification.
+/// any other notification. Reads both [`request_for_alert`] and the older
+/// [`request_for`].
 #[must_use]
 pub fn version_of(request: &str) -> Option<&str> {
-    request.strip_prefix(REQUEST_PREFIX).filter(|version| !version.is_empty())
+    let rest = request.strip_prefix(REQUEST_PREFIX)?;
+    let keyed = rest.split_once('-').filter(|(key, _)| is_alert_key(key));
+    let version = keyed.map_or(rest, |(_, version)| version);
+    Some(version).filter(|version| !version.is_empty())
+}
+
+/// Whether `key` is the `r<run>c<check>` key of [`request_for_alert`].
+fn is_alert_key(key: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    key.strip_prefix('r')
+        .and_then(|key| key.split_once('c'))
+        .is_some_and(|(run, check)| digits(run) && digits(check))
 }
 
 /// The longest the OS may take to accept the offer, an unanswered macOS
@@ -477,6 +502,7 @@ impl Offers {
             published: Arc::clone(&published),
             offered: None,
             rendered: None,
+            held: None,
             outstanding: None,
             launched: BTreeMap::new(),
             #[cfg(test)]
@@ -536,9 +562,11 @@ struct Offer<P, S, L> {
     /// The alert last posted: its release and the check that found it.
     offered: Option<Alert>,
     /// The generation of the status last rendered. Statuses render in the
-    /// order the updater published them: an older one that is still queued
-    /// when a newer one rendered is dropped.
+    /// order the updater published them: one at or below it is dropped.
     rendered: Option<u64>,
+    /// The check whose alert the status last rendered held back for a press
+    /// bound to it: rendered again, once, when that check settles.
+    held: Option<u64>,
     /// The notification for `offered`, while it is posted and unanswered.
     outstanding: Option<Outstanding>,
     /// The button pressed on each release's notification an earlier run
@@ -571,7 +599,7 @@ where
                 // is already waiting decides the offer, not the timeout.
                 biased;
                 event = received.recv() => match event {
-                    Some(Event::Status(status)) => self.on_status(status, false).await,
+                    Some(Event::Status(status)) => self.on_status(status).await,
                     Some(Event::Response { alert, response }) => {
                         self.on_response(&alert, response);
                     }
@@ -589,18 +617,21 @@ where
         }
     }
 
-    /// Render `stamped`: offer its release, or withdraw the alert. A status
-    /// older than the one last rendered is dropped; the one last rendered is
-    /// rendered `again` only once a press's check settled, since that lifts
-    /// the wait the press put on its own check's alert.
-    async fn on_status(&mut self, stamped: StampedStatus, again: bool) {
-        if let Some(rendered) = self.rendered {
-            if stamped.generation < rendered || (stamped.generation == rendered && !again) {
-                return;
-            }
+    /// Render `stamped` unless a status at or after its generation already
+    /// rendered: statuses render once each, in the order published.
+    async fn on_status(&mut self, stamped: StampedStatus) {
+        if self.rendered.is_some_and(|rendered| stamped.generation <= rendered) {
+            return;
         }
         self.rendered = Some(stamped.generation);
-        let StampedStatus { check, status, .. } = stamped;
+        self.render(stamped.check, stamped.status).await;
+    }
+
+    /// Offer the release `status` of check `check` names, or withdraw the
+    /// alert. An alert is keyed by its check and release: only the same key
+    /// counts as already posted.
+    async fn render(&mut self, check: u64, status: UpdateStatus) {
+        self.held = None;
         let available = status.version.filter(|_| status.phase == UpdatePhase::Available);
         match available {
             // A press from an earlier run for this release, bound to this
@@ -611,11 +642,18 @@ where
                 if self
                     .launched
                     .get(&check)
-                    .is_some_and(|presses| presses.contains_key(&version)) => {}
-            Some(version)
-                if self.offered.as_ref().is_some_and(|alert| alert.version == version) =>
+                    .is_some_and(|presses| presses.contains_key(&version)) =>
             {
-                // Still posted, or answered, closed or withdrawn earlier.
+                self.held = Some(check);
+            }
+            Some(version)
+                if self
+                    .offered
+                    .as_ref()
+                    .is_some_and(|alert| alert.check == check && alert.version == version) =>
+            {
+                // This check's alert: still posted, or answered, closed or
+                // withdrawn earlier. A retry within the check posts nothing.
                 if self.carried_until().is_none() {
                     self.publish(&version, OfferChannel::InApp);
                 }
@@ -645,7 +683,13 @@ where
                 };
                 self.publish(&alert.version, channel);
             }
-            None => self.withdraw(),
+            None => {
+                self.withdraw();
+                // A new check starts afresh: its alert is its own.
+                if self.offered.as_ref().is_some_and(|alert| alert.check != check) {
+                    self.offered = None;
+                }
+            }
         }
     }
 
@@ -735,7 +779,13 @@ where
             self.settle_launched(check, &version, action, &result);
         }
         let now = self.status.current();
-        self.on_status(now, true).await;
+        if self.held == Some(check) && self.rendered == Some(now.generation) {
+            // The status rendered last held its alert for these presses:
+            // lifting the hold renders it, once, not as a replay.
+            self.render(now.check, now.status).await;
+        } else {
+            self.on_status(now).await;
+        }
     }
 
     /// Run the button pressed on an earlier run's notification for

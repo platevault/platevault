@@ -6,26 +6,39 @@
 //! framework so every platform's tests run it.
 
 use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{request_for, LaunchResponder, Responder};
+use super::{request_for_alert, LaunchResponder, Responder};
 
 /// The responder of every offer posted, by request identifier. Kept for the
-/// process, one per release offered, so a response or presentation that
-/// arrives after a newer post still reaches the responder of its own
-/// release.
-#[derive(Default)]
+/// process, one per alert posted, keyed by its check and release, so a
+/// response or presentation that arrives after a later post, even one for
+/// the same release, still reaches the responder of its own alert.
 pub(super) struct Responders {
     by_request: HashMap<String, Responder>,
+    /// This run's part of every request identifier it posts, so no run
+    /// takes over the requests of another.
+    run: u64,
     /// The request of the last post, which [`SystemOffer::withdraw`] removes.
     pub(super) last: Option<String>,
     /// Where a response to a notification an earlier run posted goes.
     pub(super) launch: Option<LaunchResponder>,
 }
 
+impl Default for Responders {
+    fn default() -> Self {
+        // shortcut: the start time in nanoseconds tells runs apart; two
+        // processes started in the same nanosecond would share requests.
+        let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let run = u64::try_from(started.as_nanos()).unwrap_or(u64::MAX);
+        Self { by_request: HashMap::new(), run, last: None, launch: None }
+    }
+}
+
 impl Responders {
     /// Keep `responder` and return its request identifier.
     pub(super) fn add(&mut self, responder: Responder) -> String {
-        let request = request_for(&responder.alert.version);
+        let request = request_for_alert(self.run, &responder.alert);
         self.by_request.insert(request.clone(), responder);
         self.last = Some(request.clone());
         request
@@ -58,7 +71,8 @@ mod tests {
     use tokio::sync::{mpsc, oneshot};
 
     use super::super::{
-        allows, request_for, Alert, Event, LaunchResponder, OfferAction, Responder, Response,
+        allows, request_for, version_of, Alert, Event, LaunchResponder, OfferAction, Responder,
+        Response,
     };
     use super::Responders;
     use crate::update::LaunchCheck;
@@ -110,6 +124,51 @@ mod tests {
             })
             .collect();
         assert_eq!(reported, ["0.7.0", "0.7.1"]);
+    }
+
+    #[test]
+    fn each_checks_alert_for_one_release_keeps_its_own_responder() {
+        let (events, mut received) = mpsc::unbounded_channel();
+        let responder = |version: &str, check| Responder {
+            alert: Alert { version: version.to_owned(), check },
+            events: events.clone(),
+        };
+        let mut responders = Responders::default();
+        // V from check 1, W from check 2, then V again from check 3.
+        let first = responders.add(responder("0.7.0", 1));
+        responders.add(responder("0.7.1", 2));
+        let last = responders.add(responder("0.7.0", 3));
+        assert_ne!(first, last, "the later post took over the first one's request");
+        assert_eq!(version_of(&first), Some("0.7.0"));
+        // Late callbacks for the first V reach the first V's responder.
+        responders.present(&first);
+        responders.respond(&first, OfferAction::InstallNow.identifier());
+        responders.present(&last);
+        let reported: Vec<_> = std::iter::from_fn(|| received.try_recv().ok())
+            .map(|event| match event {
+                Event::HeadsUp { alert } => ("heads-up", alert.check),
+                Event::Response { alert, .. } => ("response", alert.check),
+                _ => panic!("a callback was reported as something else"),
+            })
+            .collect();
+        assert_eq!(reported, [("heads-up", 1), ("response", 1), ("heads-up", 3)]);
+    }
+
+    #[test]
+    fn another_runs_request_reaches_the_launch_responder() {
+        let (events, mut received) = mpsc::unbounded_channel();
+        let bind = Arc::new(|| LaunchCheck::new(7, oneshot::channel().1));
+        let mut earlier = Responders::default();
+        let request = earlier.add(Responder { alert: alert("0.7.0"), events: events.clone() });
+        let mut responders =
+            Responders { launch: Some(LaunchResponder { events, bind }), ..Responders::default() };
+        responders.run = earlier.run + 1;
+        responders.add(Responder { alert: alert("0.7.0"), events: mpsc::unbounded_channel().0 });
+        responders.respond(&request, OfferAction::InstallNow.identifier());
+        let Ok(Event::Launch { version, .. }) = received.try_recv() else {
+            panic!("an earlier run's response reached this run's responder");
+        };
+        assert_eq!(version, "0.7.0");
     }
 
     #[test]

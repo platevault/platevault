@@ -19,12 +19,13 @@
 //! ([`Responder::heads_up`]). A process without a bundle, such as
 //! `cargo tauri dev`, gets the in-app notice.
 //!
-//! Each release is posted under a request identifier of its own, and the
+//! Each alert is posted under a request identifier of its own, which names
+//! the run, the check that found the release and the release, and the
 //! category's handlers route a response or a presentation by the identifier
-//! of the notification it concerns ([`Responders`]). A response to an older
-//! release's notification, already queued when a newer release registered
-//! the category again, so answers for its own release, which the offer
-//! then drops as stale. Every post first removes every other offer
+//! of the notification it concerns ([`Responders`]). A response to an
+//! earlier alert, already queued when a later post registered the category
+//! again, so answers for its own alert, even one for the same release from
+//! another check, which the offer then drops as stale. Every post first removes every other offer
 //! notification still delivered or pending, so neither an earlier post's
 //! nor one left by an earlier run of the app keeps buttons that reach no
 //! responder. A notification under the identifier about to be posted is
