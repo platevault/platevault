@@ -124,6 +124,8 @@ pub fn begin_stack(
     process.stored_sha256 = None;
     process.stored_fingerprint = None;
     process.import_target = None;
+    process.import_staging = None;
+    process.import_staged = None;
     process.raws = None;
     process.raws_operation = None;
     process.raws_journal.clear();
@@ -209,7 +211,7 @@ pub fn recover(process: &mut CalibrationProcess) -> bool {
 }
 
 /// Frames whose move to the OS Trash started and was never recorded.
-fn unsettled(process: &CalibrationProcess) -> usize {
+pub(crate) fn unsettled(process: &CalibrationProcess) -> usize {
     process
         .raws_journal
         .iter()
@@ -266,6 +268,15 @@ fn kept(process: &mut CalibrationProcess) -> Result<(), StepError> {
             ),
         ));
     }
+    process.raws = Some(outcome(process));
+    Ok(())
+}
+
+/// The Raws outcome the journal records for the frozen frames: every one
+/// moved is Trashed, none moved or settled elsewhere is Kept, and anything
+/// between, a frame settled elsewhere included, is Partial (review 5,
+/// blocker 8).
+fn outcome(process: &CalibrationProcess) -> RawsOutcome {
     let count = |state: RawMoveState| {
         process
             .raws_frozen
@@ -279,14 +290,13 @@ fn kept(process: &mut CalibrationProcess) -> Result<(), StepError> {
             .count()
     };
     let (moved, elsewhere) = (count(RawMoveState::Moved), count(RawMoveState::Elsewhere));
-    process.raws = Some(if moved > 0 && moved == process.raws_frozen.len() {
+    if moved > 0 && moved == process.raws_frozen.len() {
         RawsOutcome::Trashed
     } else if moved + elsewhere == 0 {
         RawsOutcome::Kept
     } else {
         RawsOutcome::Partial
-    });
-    Ok(())
+    }
 }
 
 /// Run Import, Register and Raws in order from the first that is To do,
@@ -325,7 +335,15 @@ pub async fn advance<E: ProcessEffects, S: ProcessStore>(
             _ if keep_raws => kept(process),
             _ => {
                 let trashed = effects.trash_raws(process).await;
-                trashed.map(|()| process.raws = Some(crate::RawsOutcome::Trashed))
+                // A finished Raws journals every frozen frame; with none
+                // frozen, nothing was kept.
+                trashed.map(|()| {
+                    process.raws = Some(if process.raws_frozen.is_empty() {
+                        RawsOutcome::Trashed
+                    } else {
+                        outcome(process)
+                    });
+                })
             }
         };
         let ok = outcome.is_ok();

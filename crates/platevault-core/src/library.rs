@@ -263,6 +263,11 @@ impl Library {
         &self.catalog
     }
 
+    /// The catalog, shared, for work that must outlive its caller.
+    pub(crate) fn catalog_shared(&self) -> Arc<Catalog> {
+        Arc::clone(&self.catalog)
+    }
+
     /// Measurement runs, previews, star diagnostics and imports (spec 067).
     #[must_use]
     pub const fn frame_review(&self) -> &FrameReview {

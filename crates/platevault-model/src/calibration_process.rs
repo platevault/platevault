@@ -283,6 +283,17 @@ pub struct CalibrationProcess {
     #[serde(default)]
     #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
     pub import_target: Option<NativePath>,
+    /// The process-owned staging file Import writes the master into before
+    /// its no-replace install at `import_target`, and that file's identity
+    /// and digest, journaled before the install (review 5, blocker 3). A
+    /// resumed Import touches the target or the staging file only while it
+    /// is this object.
+    #[serde(default)]
+    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
+    pub import_staging: Option<NativePath>,
+    #[serde(default)]
+    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
+    pub import_staged: Option<ObservationFingerprint>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -355,6 +366,8 @@ impl CalibrationProcess {
             raws_journal: Vec::new(),
             set_evidence: std::collections::BTreeMap::new(),
             import_target: None,
+            import_staging: None,
+            import_staged: None,
             created_at: now.to_owned(),
             updated_at: now.to_owned(),
         }

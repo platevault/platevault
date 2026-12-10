@@ -15,6 +15,7 @@ mod custody;
 pub use custody::{pinned_assets, pinned_calibration_kinds};
 mod inventory;
 mod process;
+pub use process::save_process_on;
 mod sessions;
 
 use std::collections::BTreeSet;

@@ -123,22 +123,30 @@ async fn fixture() -> Fixture {
     Fixture { world, launcher, trash, host, profile, output }
 }
 
-/// A master dark that records the dark set's camera, gain and exposure.
-const DARK_MASTER: [(&str, &str); 6] = [
+/// A master dark that records the dark set's camera, gain, offset,
+/// binning and exposure.
+const DARK_MASTER: [(&str, &str); 8] = [
     ("IMAGETYP", "'Master Dark'"),
     ("NCOMBINE", "20"),
     ("EXPTIME", "300"),
     ("INSTRUME", "'ASI2600MM'"),
     ("GAIN", "100"),
     ("OFFSET", "50"),
+    ("XBINNING", "1"),
+    ("YBINNING", "1"),
 ];
 
-const HA_FLAT_MASTER: [(&str, &str); 5] = [
+const HA_FLAT_MASTER: [(&str, &str); 10] = [
     ("IMAGETYP", "'Master Flat'"),
     ("NCOMBINE", "2"),
     ("FILTER", "'Ha      '"),
     ("INSTRUME", "'ASI2600MM'"),
     ("GAIN", "100"),
+    ("OFFSET", "50"),
+    ("XBINNING", "1"),
+    ("YBINNING", "1"),
+    ("TELESCOP", "'RedCat 51'"),
+    ("FOCALLEN", "250.0"),
 ];
 
 fn settled_fits(path: &Path, keywords: &[(&str, &str)]) {
@@ -964,4 +972,313 @@ async fn keep_after_every_raw_moved_reports_trashed() {
     let done = reopened.catalog().calibration_process(id).await.unwrap();
     assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.steps);
     assert_eq!(done.raws, Some(RawsOutcome::Trashed), "no raw was kept");
+}
+
+// ── Review probes (w2r2-review-2038-5) ───────────────────────────────────────
+
+/// `DARK_MASTER` with `drop` removed and `with` added or replacing.
+fn dark_master_with(
+    drop: &[&str],
+    with: &[(&'static str, &'static str)],
+) -> Vec<(&'static str, &'static str)> {
+    let mut keywords: Vec<_> = DARK_MASTER
+        .into_iter()
+        .filter(|(key, _)| !drop.contains(key) && !with.iter().any(|(k, _)| k == key))
+        .collect();
+    keywords.extend_from_slice(with);
+    keywords
+}
+
+/// Stack the dark set, write `keywords` as its master named `name`, watch
+/// and Detect now; true when no master was registered and no raw moved.
+async fn dark_master_refused(name: &str, keywords: &[(&str, &str)]) -> bool {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    let folder = fx.dark_process().await.output_folder.unwrap().to_path_buf().unwrap();
+    settled_fits(&folder.join(name), keywords);
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let _ = fx.library().calibration_detect_now(id, &fx.host).await;
+    let process = fx.library().catalog().calibration_process(id).await.unwrap();
+    process.master_id.is_none()
+        && fx.trash.moved.lock().unwrap().is_empty()
+        && fx.raw_darks().iter().all(|raw| raw.is_file())
+}
+
+/// Review 5, blocker 1: each grouping criterion on its own, a different
+/// value or an omitted one, keeps the raws: offset, binning.
+#[tokio::test]
+async fn a_master_of_another_offset_or_binning_is_not_the_sets() {
+    let cases = [
+        ("offset 7", dark_master_with(&[], &[("OFFSET", "7")])),
+        ("offset omitted", dark_master_with(&["OFFSET"], &[])),
+        ("binning 2x2", dark_master_with(&[], &[("XBINNING", "2"), ("YBINNING", "2")])),
+        ("binning omitted", dark_master_with(&["XBINNING", "YBINNING"], &[])),
+    ];
+    for (case, keywords) in cases {
+        assert!(dark_master_refused("master_dark.fits", &keywords).await, "{case}");
+    }
+    // The control: the set's own master still registers.
+    assert!(!dark_master_refused("master_dark.fits", &DARK_MASTER).await, "the control");
+}
+
+/// Review 5, blocker 1: a flat master of the same filter through another
+/// telescope, or with no optical train, is not the Ha set's.
+#[tokio::test]
+async fn a_flat_master_of_another_optical_train_is_not_the_sets() {
+    let other_scope: Vec<_> = HA_FLAT_MASTER
+        .into_iter()
+        .map(|(key, value)| if key == "TELESCOP" { (key, "'Samyang 135'") } else { (key, value) })
+        .collect();
+    let no_train: Vec<_> = HA_FLAT_MASTER
+        .into_iter()
+        .filter(|(key, _)| !["TELESCOP", "FOCALLEN"].contains(key))
+        .collect();
+    for (case, keywords) in [("another telescope", other_scope), ("no optical train", no_train)] {
+        let fx = fixture().await;
+        let ha = fx.process_of(apply_support::HA_FLATS[0]).await;
+        let output = NativePath::from_path(&fx.output);
+        let ha = fx.library().calibration_stack(ha.id, fx.profile, output, &fx.host).await.unwrap();
+        let folder = ha.output_folder.clone().unwrap().to_path_buf().unwrap();
+        settled_fits(&folder.join("master_flat_ha.fits"), &keywords);
+        fx.library().calibration_watch(&fx.host, false).await.unwrap();
+        let _ = fx.library().calibration_detect_now(ha.id, &fx.host).await;
+        let ha = fx.library().catalog().calibration_process(ha.id).await.unwrap();
+        assert!(ha.master_id.is_none(), "{case}: {:?}", ha.steps);
+        assert!(fx.trash.moved.lock().unwrap().is_empty(), "{case}: no raw moved");
+    }
+}
+
+/// Review 5, blocker 2: a raw renamed to a master's name (IMAGETYP Dark, no
+/// stack count) never authorizes the raws' retirement.
+#[tokio::test]
+async fn a_raw_renamed_as_a_master_is_not_a_master() {
+    let keywords = dark_master_with(&["NCOMBINE"], &[("IMAGETYP", "'Dark'")]);
+    assert!(dark_master_refused("master_dark_300s.fits", &keywords).await);
+}
+
+/// Stop the dark process at Import's Running claim with `target` journaled.
+async fn import_stopped(fx: &Fixture, id: Uuid) -> PathBuf {
+    fx.trash.refuse.store(true, Ordering::SeqCst);
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let catalog = fx.library().catalog();
+    let mut process = catalog.calibration_process(id).await.unwrap();
+    let stored = process.stored.clone().unwrap().to_path_buf().unwrap();
+    process.steps.import = StepRecord { state: StepState::Running, ..StepRecord::todo() };
+    process.steps.register = StepRecord::todo();
+    process.steps.raws = StepRecord::todo();
+    process.stored = None;
+    process.master_id = None;
+    catalog.save_calibration_process(&mut process).await.unwrap();
+    fx.trash.refuse.store(false, Ordering::SeqCst);
+    stored
+}
+
+/// Review 5, blocker 3, window 2: after the install a stop, then the
+/// installed entry replaced by independent bytes; resumed Import returns
+/// `NameTaken` and leaves those bytes.
+#[tokio::test]
+async fn a_resumed_import_leaves_a_replaced_install_alone() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let stored = import_stopped(&fx, id).await;
+    fs::remove_file(&stored).unwrap();
+    fs::write(&stored, b"someone else's file").unwrap();
+    let reopened = Library::open(&fx.world.db, None).await.unwrap();
+    reopened.calibration_watch(&fx.host, true).await.unwrap();
+    let after = reopened.catalog().calibration_process(id).await.unwrap();
+    let failure = after.failure().unwrap();
+    assert_eq!(failure.step, ProcessStep::Import, "{:?}", after.steps);
+    assert_eq!(failure.reason, Some(ProcessReason::NameTaken), "{:?}", after.steps);
+    assert_eq!(fs::read(&stored).unwrap(), b"someone else's file");
+    assert!(fx.trash.moved.lock().unwrap().is_empty(), "no raw moved");
+}
+
+/// Review 5, blocker 3, window 1: the target journaled, then a file of its
+/// own at the target before Import writes: `NameTaken`, its bytes kept.
+#[tokio::test]
+async fn an_entry_that_appears_before_the_install_is_never_replaced() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let stored = import_stopped(&fx, id).await;
+    // The journaled target is free again, as before Import wrote it.
+    fs::remove_file(&stored).unwrap();
+    let catalog = fx.library().catalog();
+    let mut process = catalog.calibration_process(id).await.unwrap();
+    process.stored_sha256 = None;
+    process.stored_fingerprint = None;
+    catalog.save_calibration_process(&mut process).await.unwrap();
+    fs::write(&stored, b"appeared meanwhile").unwrap();
+    let reopened = Library::open(&fx.world.db, None).await.unwrap();
+    reopened.calibration_watch(&fx.host, true).await.unwrap();
+    let after = reopened.catalog().calibration_process(id).await.unwrap();
+    assert_eq!(after.failure().and_then(|f| f.reason), Some(ProcessReason::NameTaken));
+    assert_eq!(fs::read(&stored).unwrap(), b"appeared meanwhile");
+    assert!(fx.trash.moved.lock().unwrap().is_empty(), "no raw moved");
+}
+
+/// A host whose OS Trash pauses the first move until released.
+fn paused_host(
+    fx: &Fixture,
+) -> (ProcessHost, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let paused = Arc::new(Paused {
+        entered: Mutex::new(Some(entered_tx)),
+        release: Mutex::new(release_rx),
+        inner: Arc::clone(&fx.trash),
+    });
+    let host =
+        ProcessHost { launcher: Arc::clone(&fx.host.launcher), trash: paused as Arc<dyn OsTrash> };
+    (host, entered_rx, release_tx)
+}
+
+async fn entered(rx: std::sync::mpsc::Receiver<()>) -> bool {
+    tokio::task::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(60)).is_ok())
+        .await
+        .unwrap()
+}
+
+/// Review 5, blocker 4: the watch cancelled while its move is paused; a
+/// quality decision still waits for the move and its record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_watch_keeps_the_guard_through_its_move() {
+    let fx = fixture().await;
+    fx.stack().await;
+    fx.write_master().await;
+    let (host, entered_rx, release_tx) = paused_host(&fx);
+    let first = fx.trash_target().await;
+    let path = fx.raw_darks();
+    let asset = fx.world.catalog().asset(first).await.unwrap();
+    let library = Arc::clone(fx.library());
+    let watch = tokio::spawn(async move { library.calibration_watch(&host, false).await });
+    assert!(entered(entered_rx).await, "the move started");
+    watch.abort();
+    let _ = watch.await;
+    let expected = ExpectedAsset {
+        asset_id: first,
+        decision_revision: asset.decision_revision,
+        fingerprint: asset.fingerprint,
+    };
+    let library = Arc::clone(fx.library());
+    let decide = tokio::spawn(async move {
+        library
+            .catalog()
+            .set_quality(&[expected], Quality::Unusable, InventoryProbe::default())
+            .await
+            .map(|_| ())
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let overlapped = decide.is_finished();
+    release_tx.send(()).unwrap();
+    let _ = decide.await.unwrap();
+    assert!(!overlapped, "the decision committed while the cancelled move was paused");
+    let after = fx.world.catalog().asset(first).await.unwrap();
+    let gone = path.iter().filter(|raw| !raw.is_file()).count();
+    assert_eq!(
+        after.availability == Availability::Trashed,
+        gone == 1,
+        "the catalog records the move exactly when a raw left its path"
+    );
+}
+
+/// Review 5, blocker 5: Keep turned on while the first move holds the
+/// writer keeps the second raw; the outcome is Partial.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn keep_turned_on_during_a_move_keeps_the_rest() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let (host, entered_rx, release_tx) = paused_host(&fx);
+    let library = Arc::clone(fx.library());
+    let watch = tokio::spawn(async move { library.calibration_watch(&host, false).await });
+    assert!(entered(entered_rx).await, "the move started");
+    let library = Arc::clone(fx.library());
+    let keep = tokio::spawn(async move {
+        let record = library.workflow_settings().await.unwrap();
+        let mut settings = record.settings;
+        settings.calibration.keep_raw_frames = true;
+        library.save_workflow_settings(record.revision, &settings).await.unwrap();
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    release_tx.send(()).unwrap();
+    keep.await.unwrap();
+    watch.await.unwrap().unwrap();
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    assert_eq!(fx.trash.moved.lock().unwrap().len(), 1, "only the first raw moved");
+    let process = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(process.status(), ProcessStatus::Done, "{:?}", process.steps);
+    assert_eq!(process.raws, Some(RawsOutcome::Partial));
+}
+
+/// Review 5, blocker 6: Retry with Keep off never moves a frame whose
+/// Intent is unresolved, even one still at its path.
+#[tokio::test]
+async fn retry_never_moves_an_unresolved_intent() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    fx.trash.refuse.store(true, Ordering::SeqCst);
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    fx.trash.refuse.store(false, Ordering::SeqCst);
+    let catalog = fx.library().catalog();
+    let mut process = catalog.calibration_process(id).await.unwrap();
+    let frame = process.raws_frozen[0].asset_id;
+    process.raws_operation.get_or_insert_with(Uuid::new_v4);
+    process.raws_journal = vec![RawMove { asset_id: frame, state: RawMoveState::Intent }];
+    process.steps.raws = StepRecord { state: StepState::Running, ..StepRecord::todo() };
+    catalog.save_calibration_process(&mut process).await.unwrap();
+    let reopened = Library::open(&fx.world.db, None).await.unwrap();
+    reopened.calibration_watch(&fx.host, true).await.unwrap();
+    let retried = reopened.calibration_retry(id, &fx.host).await.unwrap();
+    assert_eq!(retried.failure().map(|f| f.step), Some(ProcessStep::Raws), "{:?}", retried.steps);
+    assert!(fx.trash.moved.lock().unwrap().is_empty(), "no frame moved");
+    assert!(fx.raw_darks().iter().all(|raw| raw.is_file()));
+}
+
+/// An uncertain first move: the frame left its path, its outcome unknown.
+async fn uncertain_first(fx: &Fixture) -> (Uuid, Uuid, Arc<Library>) {
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    fx.trash.lose_next.store(true, Ordering::SeqCst);
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let reopened = Library::open(&fx.world.db, None).await.unwrap();
+    reopened.calibration_watch(&fx.host, true).await.unwrap();
+    let process = reopened.catalog().calibration_process(id).await.unwrap();
+    (id, process.raws_journal[0].asset_id, reopened)
+}
+
+/// Review 5, blocker 7: a new capture at an uncertain frame's old path
+/// lets a truthful Trashed settle the old frame, without moving or
+/// trashing the replacement; `StillPresent` is refused.
+#[tokio::test]
+async fn a_replacement_at_the_path_settles_the_old_frame() {
+    let fx = fixture().await;
+    let (id, frame, reopened) = uncertain_first(&fx).await;
+    let old = fx.trash.moved.lock().unwrap()[0].clone();
+    fs::write(&old, b"a new capture").unwrap();
+    let pending = reopened.calibration_pending_frames(id).await.unwrap();
+    assert!(pending[0].replaced, "the path holds other bytes");
+    assert!(reopened
+        .calibration_reconcile_frame(id, frame, FrameReconcile::StillPresent)
+        .await
+        .is_err());
+    reopened.calibration_reconcile_frame(id, frame, FrameReconcile::Trashed).await.unwrap();
+    let done = reopened.calibration_retry(id, &fx.host).await.unwrap();
+    assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.steps);
+    assert_eq!(fs::read(&old).unwrap(), b"a new capture", "the replacement stays");
+    assert!(!fx.trash.moved.lock().unwrap()[1..].contains(&old), "the replacement never moved");
+}
+
+/// Review 5, blocker 8: a frame settled elsewhere and the rest moved is
+/// Partial, never Trashed.
+#[tokio::test]
+async fn a_frame_settled_elsewhere_makes_the_outcome_partial() {
+    let fx = fixture().await;
+    let (id, frame, reopened) = uncertain_first(&fx).await;
+    reopened.calibration_reconcile_frame(id, frame, FrameReconcile::NotTrashed).await.unwrap();
+    let done = reopened.calibration_retry(id, &fx.host).await.unwrap();
+    assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.steps);
+    assert_eq!(done.raws, Some(RawsOutcome::Partial));
 }

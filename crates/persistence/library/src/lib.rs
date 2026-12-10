@@ -213,7 +213,9 @@ pub use calibration::{
     InputQuery, ProjectDarkBasis, StoredMaster,
 };
 mod trash;
-pub use trash::{TrashEpisode, TrashedAsset, TrashedFrame, TrashedQuery};
+pub use trash::{
+    GuardRefusal, GuardedMove, TrashEpisode, TrashedAsset, TrashedFrame, TrashedQuery,
+};
 mod frame_thumbnails;
 mod measurements;
 mod projects;

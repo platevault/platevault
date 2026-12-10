@@ -11,12 +11,18 @@
 //! the episode, which stays as history.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use platevault_model::{ApplicableQuality, Asset, Availability, LibraryError, Revision};
+use platevault_model::{
+    ApplicableQuality, Asset, Availability, CalibrationProcess, LibraryError, Revision,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Connection, Row, SqliteConnection};
 use uuid::Uuid;
+
+use crate::calibration::save_process_on;
+use crate::workflow_settings::read_workflow_settings;
 
 use super::{
     listed_sessions, load_asset, now, parse_uuid, scoped, Catalog, Members, Result, MAX_PAGE,
@@ -29,6 +35,22 @@ pub struct TrashedFrame {
     pub asset_id: Uuid,
     /// SHA-256 of the bytes the custody verified immediately before the move (D19).
     pub sha256: String,
+}
+
+/// Why a guarded move did not run.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GuardRefusal {
+    /// Keep raw calibration frames was on at the final check.
+    Keep,
+    /// The frame's catalog state refused the move.
+    Refused(String),
+}
+
+/// A guarded move that ran: the mover's value and, when the frame left its
+/// path, the process as saved with it.
+pub struct GuardedMove<T> {
+    pub value: T,
+    pub process: Option<CalibrationProcess>,
 }
 
 /// One stay of a frame in the OS Trash.
@@ -109,24 +131,32 @@ impl Catalog {
     }
 
     /// Move one frame and record it with the catalog writer held, so no
-    /// quality decision or other write lands between the check and the
-    /// record (review 4, blocker 3). The frame must still be Available, not
-    /// Unusable, hold `frame.sha256` and, when `decision_revision` is given,
-    /// carry that decision revision; otherwise nothing moves and the reason
+    /// quality decision or other write lands between the final check and
+    /// the record (review 4, blocker 3). The frame must still be Available,
+    /// not Unusable, hold `frame.sha256` and, when `decision_revision` is
+    /// given, carry that decision revision; Keep raw calibration frames must
+    /// be off (review 5, blocker 5). Otherwise nothing moves and the refusal
     /// is returned. `mover` runs on a blocking thread and reports whether the
-    /// frame left its path; a moved frame is recorded in the same
+    /// frame left its path; a moved frame is recorded, and `on_moved` (the
+    /// process with the frame journaled as moved) saved, in the same
     /// transaction.
+    ///
+    /// The transaction runs in a task of its own that owns the writer, the
+    /// move and the record through completion: dropping the caller's future
+    /// never releases the writer while the move is running (review 5,
+    /// blocker 4).
     ///
     /// # Errors
     /// A persistence failure, or the record's refusal (the move is then
     /// unrecorded and the caller treats it as uncertain).
     pub async fn trash_guarded<T, F>(
-        &self,
+        self: &Arc<Self>,
         storage_operation_id: Uuid,
-        frame: &TrashedFrame,
+        frame: TrashedFrame,
         decision_revision: Option<Revision>,
+        on_moved: CalibrationProcess,
         mover: F,
-    ) -> Result<std::result::Result<T, String>>
+    ) -> Result<std::result::Result<GuardedMove<T>, GuardRefusal>>
     where
         F: FnOnce() -> (T, bool) + Send + 'static,
         T: Send + 'static,
@@ -134,8 +164,38 @@ impl Catalog {
         if !valid_sha256(&frame.sha256) {
             return Err(LibraryError::InvalidInput("a trashed frame needs a SHA-256".into()));
         }
+        let catalog = Arc::clone(self);
+        let owned = tokio::spawn(async move {
+            catalog
+                .trash_guarded_owned(
+                    storage_operation_id,
+                    &frame,
+                    decision_revision,
+                    on_moved,
+                    mover,
+                )
+                .await
+        });
+        owned.await.map_err(|error| {
+            LibraryError::PersistenceFailure(format!("the guarded move did not finish: {error}"))
+        })?
+    }
+
+    async fn trash_guarded_owned<T, F>(
+        &self,
+        storage_operation_id: Uuid,
+        frame: &TrashedFrame,
+        decision_revision: Option<Revision>,
+        on_moved: CalibrationProcess,
+        mover: F,
+    ) -> Result<std::result::Result<GuardedMove<T>, GuardRefusal>>
+    where
+        F: FnOnce() -> (T, bool) + Send + 'static,
+        T: Send + 'static,
+    {
         let outcome = write_txn!(self, |conn| {
             let asset = load_asset(conn, frame.asset_id).await?;
+            let (settings, _) = read_workflow_settings(conn).await?;
             let refusal = if asset.availability != Availability::Available {
                 Some("is not available in the catalog")
             } else if asset.applicable_quality() == ApplicableQuality::Unusable {
@@ -153,8 +213,13 @@ impl Catalog {
             } else {
                 None
             };
-            if let Some(why) = refusal {
-                Err(format!("{} {why}; it stays in place", asset.relative_path.display()))
+            if settings.calibration.keep_raw_frames {
+                Err(GuardRefusal::Keep)
+            } else if let Some(why) = refusal {
+                Err(GuardRefusal::Refused(format!(
+                    "{} {why}; it stays in place",
+                    asset.relative_path.display()
+                )))
             } else {
                 let (value, left_path) =
                     tokio::task::spawn_blocking(mover).await.map_err(|error| {
@@ -162,10 +227,13 @@ impl Catalog {
                             "the move did not finish: {error}"
                         ))
                     })?;
-                if left_path {
+                let process = if left_path {
                     record_one(conn, storage_operation_id, frame, &now()?).await?;
-                }
-                Ok(value)
+                    Some(save_process_on(conn, &on_moved).await?)
+                } else {
+                    None
+                };
+                Ok(GuardedMove { value, process })
             }
         });
         Ok(outcome)

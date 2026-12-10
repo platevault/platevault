@@ -105,13 +105,26 @@ impl Catalog {
     /// `Conflict` when another write saved it first; `NotFound` for an
     /// unknown process.
     pub async fn save_calibration_process(&self, process: &mut CalibrationProcess) -> Result<()> {
+        let saved = write_txn!(self, |conn| { save_process_on(conn, process).await? });
+        *process = saved;
+        Ok(())
+    }
+}
+
+/// Save `process` over its revision on `conn`, returning it at the new
+/// revision; the caller's transaction commits it.
+pub async fn save_process_on(
+    conn: &mut SqliteConnection,
+    process: &CalibrationProcess,
+) -> Result<CalibrationProcess> {
+    {
         let expected = process.revision;
         let mut next = process.clone();
         next.revision = expected + 1;
         next.updated_at = now()?;
         let json = to_json(&next)?;
         let id = process.id;
-        write_txn!(self, |conn| {
+        {
             let updated = sqlx::query(
                 "UPDATE calibration_processes SET revision = ?3, process = ?4, updated_at = ?5 \
                  WHERE id = ?1 AND revision = ?2",
@@ -139,11 +152,12 @@ impl Catalog {
                     },
                 });
             }
-        });
-        *process = next;
-        Ok(())
+        }
+        Ok(next)
     }
+}
 
+impl Catalog {
     /// Register a master a calibration process stored (J36 Register,
     /// D-W93): it links to the file it came from and records no raw inputs.
     /// A master already registered at that path with the same bytes is
