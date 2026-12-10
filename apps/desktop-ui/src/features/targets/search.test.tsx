@@ -81,4 +81,44 @@ describe("useResultAction", () => {
     expect(seen.some((s) => s === "M 31:failed")).toBe(false)
     expect(result.current.failed).toBeNull()
   })
+
+  it("ignores a failure from an earlier search that has the same text as the current one", async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mockIPC(
+      host({
+        targets_search_result_action: async () => {
+          await gate
+          refuse("provider_unavailable")
+        },
+      }).handler,
+    )
+    const client = createQueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const seen: string[] = []
+    const { result, rerender } = renderHook(
+      ({ q }) => {
+        const r = useResultAction(() => {}, q)
+        seen.push(`${q}:${r.failed ? "failed" : "none"}`)
+        return r
+      },
+      { wrapper, initialProps: { q: "M 31" } },
+    )
+    const old = { target: candidate("t-m31", "M 31"), source: "catalogue", inMyTargets: false, matchedAlias: null } as TargetsSearchResult
+    let acting: Promise<void> = Promise.resolve()
+    act(() => {
+      acting = result.current.act(old)
+    })
+    rerender({ q: "M 33" })
+    rerender({ q: "M 31" })
+    await act(async () => {
+      release()
+      await acting
+    })
+    await waitFor(() => expect(result.current.pending).toBeNull())
+    expect(seen.some((s) => s.endsWith(":failed"))).toBe(false)
+    expect(result.current.failed).toBeNull()
+  })
 })
