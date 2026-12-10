@@ -69,7 +69,8 @@
 mod macos;
 #[cfg(not(target_os = "macos"))]
 mod notify;
-#[cfg(any(target_os = "macos", test))]
+// Only macOS posts through it; every platform's tests run it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod requests;
 #[cfg(test)]
 mod tests;
