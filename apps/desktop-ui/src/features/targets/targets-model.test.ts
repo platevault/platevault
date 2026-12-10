@@ -12,6 +12,7 @@ import {
   presetName,
   presetSearch,
   readState,
+  recommendationGrade,
   targetContext,
   targetsQuery,
   unknownReasonText,
@@ -81,6 +82,12 @@ describe("row words", () => {
       { band: "Ha", grade: "marginal" },
       { band: "OIII", grade: "poor" },
     ])
+  })
+
+  it("grades the recommendation the way the strip grades a band", () => {
+    expect(recommendationGrade("broadband_ok")).toBe("good")
+    expect(recommendationGrade("narrowband_only")).toBe("marginal")
+    expect(recommendationGrade("avoid_tonight")).toBe("poor")
   })
 })
 

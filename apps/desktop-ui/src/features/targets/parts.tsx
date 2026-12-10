@@ -5,16 +5,23 @@
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { Star } from "lucide-react"
-import { failureOf, library, type ObservingWindow_Serialize, type PlanningUnknownReason } from "@/api/ipc"
+import { failureOf, library, type ObservingWindow_Serialize, type PlanningUnknownReason, type Recommendation } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { Action } from "@/components/app/contracts"
 import { Notice, UnknownValue } from "@/components/app/feedback"
+import { GradePill } from "@/components/domain/grade-badges"
 import { failureMessage } from "@/components/app/run-result"
 import { siteTimeRange } from "@/components/domain/sky-lines"
 import { formatHours } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { targetsWrite } from "./queries"
-import { unknownReasonText } from "./targets-model"
+import { recommendationGrade, recommendationText, unknownReasonText } from "./targets-model"
+
+/** The library's recommendation as a badge beside the band badges: the same grade Pill. */
+export function RecommendationBadge({ recommendation }: { recommendation: Recommendation }) {
+  const m = useMessages()
+  return <GradePill grade={recommendationGrade(recommendation)}>{recommendationText(m, recommendation)}</GradePill>
+}
 
 /** Add to or Remove from favourites (PLAN-TGT-FR-17): every label says Favourite, never Star. */
 export function favouriteAction(m: Messages, client: QueryClient, targetId: string, favourite: boolean): Action {
