@@ -24,7 +24,7 @@ import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { ActionButton } from "@/components/app/actions"
-import type { Action, Column, MenuItem } from "@/components/app/contracts"
+import type { Action, Blocker, Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { Notice, toast } from "@/components/app/feedback"
 import { SegmentedField, SelectField, TextField } from "@/components/app/fields"
@@ -52,7 +52,7 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
   const previous = useQuery(previousItemsQuery(header.id))
   const run = useApplyRun(header.id)
   const [editing, setEditing] = useState(false)
-  const [openRefused, setOpenRefused] = useState<{ action: string; reason: string } | null>(null)
+  const [openRefused, setOpenRefused] = useState<OpenRefusal | null>(null)
   const desired = inputs.data?.desired
   const pending = inputs.data?.pending ?? []
   const sessions = useSessionSummaries(pending.flatMap((c) => changeSession(c) ?? []))
@@ -74,7 +74,7 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
       more: viewMore(m, header.id, desired.settings.profileId ?? null, appName, setOpenRefused),
       content: (
         <>
-          {openRefused ? <Refusal action={openRefused.action} reason={openRefused.reason} blockers={[]} /> : null}
+          {openRefused ? <Refusal action={openRefused.action} reason={openRefused.reason} blockers={openRefused.blockers} listLabel={m.view_open_changed_entries()} /> : null}
           <ViewSettingsSummary settings={desired.settings} />
         </>
       ),
@@ -213,12 +213,12 @@ function ApplyReportView({ report, dismiss }: { report: ApplyReport_Serialize; d
  * executable or a changed entry, and the refusal shows beside the trigger.
  * Without an application, Open in is unavailable and names why.
  */
-function viewMore(m: Messages, projectId: string, profileId: string | null, appName: string | null, onRefused: (refusal: { action: string; reason: string } | null) => void): MenuItem[] {
+function viewMore(m: Messages, projectId: string, profileId: string | null, appName: string | null, onRefused: (refusal: OpenRefusal | null) => void): MenuItem[] {
   const generic = m.project_open_in({ name: m.view_your_tool() })
   const openIn = async (name: string) => {
     const result = await library.projectViewOpen(projectId)
     const reason = result.ok ? null : openRefusal(m, result.failure, projectId, profileId, name)
-    onRefused(reason === null ? null : { action: m.actions_blocked({ action: m.project_open_in({ name }) }), reason })
+    onRefused(reason === null ? null : { action: m.actions_blocked({ action: m.project_open_in({ name }) }), ...reason })
     // A refusal worded here shows beside the settings; any other failure goes to the generic host.
     return reason === null ? result : undefined
   }
@@ -228,21 +228,33 @@ function viewMore(m: Messages, projectId: string, profileId: string | null, appN
   return [open, { id: "reveal-view", label: m.view_reveal(), run: () => library.projectViewReveal(projectId) }]
 }
 
+/** An Open in refusal shown beside the View settings: the changed entries, when it names them, are its blockers. */
+interface OpenRefusal {
+  action: string
+  reason: string
+  blockers: Blocker[]
+}
+
 /**
- * Why Open in was refused, in the Project's words (J24 S10/S10a). The
- * library's refusals carry no typed reason: `source_unavailable` on the
- * profile covers both an executable that isn't located and a launch the OS
- * refused, and `identity_conflict` on the Project covers changed entries, an
- * Apply still running and a change during the check. So the words name the
- * application or the View and claim no cause (backend gap astro_plan-cdowl).
- * Null for any other failure.
+ * Why Open in was refused, in the Project's words (J24 S10/S10a).
+ * `source_unavailable` on the profile covers both an executable that isn't
+ * located and a launch the OS refused, so the words name the application and
+ * claim no cause. `identity_conflict` on the Project with `drift` names the
+ * entries that differ from their Apply snapshot, the first few and a count
+ * of the rest (PREP-FR-10); without it (an Apply still running, a change
+ * during the check) the words name the View and claim no cause. Null for any
+ * other failure.
  */
-function openRefusal(m: Messages, failure: LibraryFailure, projectId: string, profileId: string | null, name: string): string | null {
+function openRefusal(m: Messages, failure: LibraryFailure, projectId: string, profileId: string | null, name: string): Omit<OpenRefusal, "action"> | null {
   if (failure.source !== "library") return null
-  const { code, identity } = failure.error
-  if (code === "source_unavailable" && identity !== null && identity === profileId) return m.view_open_launch_fails({ name })
-  if (code === "identity_conflict" && identity === projectId) return m.view_open_not_confirmed({ name })
-  return null
+  const { code, identity, drift } = failure.error
+  if (code === "source_unavailable" && identity !== null && identity === profileId) return { reason: m.view_open_launch_fails({ name }), blockers: [] }
+  if (code !== "identity_conflict" || identity !== projectId) return null
+  if (!drift || drift.entries.length === 0) return { reason: m.view_open_not_confirmed({ name }), blockers: [] }
+  const count = drift.entries.length + drift.more
+  const blockers: Blocker[] = drift.entries.map((entry) => ({ label: entry.display }))
+  if (drift.more > 0) blockers.push({ label: m.view_open_changed_more({ n: formatCount(drift.more) }) })
+  return { reason: m.view_open_entries_changed({ count, n: formatCount(count) }), blockers }
 }
 
 /** Edit View settings…: the application, Symlinks or Copies, and the processing location; each reaches the View on the next Apply. */

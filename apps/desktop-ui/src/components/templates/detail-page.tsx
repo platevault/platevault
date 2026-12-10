@@ -25,6 +25,7 @@ import type { Action, MenuItem } from "@/components/app/contracts"
 import type { PageNotice } from "@/components/app/feedback"
 import { PageHeader, type PathItem } from "@/components/app/page"
 import { DetailDock, type PageDetail } from "./detail-panel"
+import { cn } from "@/lib/utils"
 import { asStandard, headerActions, headerBar, type ObjectMenu, type PageViews, ViewTabs } from "./parts"
 
 /** One section of a DetailPage: a Box. */
@@ -62,14 +63,16 @@ export interface DetailPageProps {
   sections: DetailSection[]
   /** The right column from 1280 px; below, it stacks under `sections`. */
   aside?: DetailSection[]
+  /** With an aside, from 1280 px the last Box of the shorter column grows so both columns end on one line (Home). */
+  alignColumns?: boolean
   detail?: PageDetail | null
 }
 
-export function DetailPage({ path, title, level = 1, status, statusFeedback, actions, menu, views, notice, sections, aside = [], detail }: DetailPageProps) {
+export function DetailPage({ path, title, level = 1, status, statusFeedback, actions, menu, views, notice, sections, aside = [], alignColumns = false, detail }: DetailPageProps) {
   const m = useMessages()
   const sectionLevel = level === 1 ? 2 : 3
   const wide = sections.filter((s) => s.wide)
-  const box = (section: DetailSection) => (
+  const box = (section: DetailSection, index: number, column: DetailSection[]) => (
     <Box
       key={section.id}
       id={section.id}
@@ -77,6 +80,8 @@ export function DetailPage({ path, title, level = 1, status, statusFeedback, act
       title={section.title}
       count={section.count}
       flush={section.flush}
+      // The column's last Box takes the column's spare height, below its content.
+      className={alignColumns && index === column.length - 1 ? "xl:shrink-0 xl:grow" : undefined}
       actions={headerActions(asStandard(section.actions), section.more?.length ? { label: m.common_more(), items: section.more } : undefined)}
     >
       {section.content}
@@ -91,10 +96,10 @@ export function DetailPage({ path, title, level = 1, status, statusFeedback, act
             {aside.length === 0 ? (
               <div className="space-y-4 px-5 py-4">{sections.map(box)}</div>
             ) : (
-              <div className="grid gap-4 px-5 py-4 xl:grid-cols-2 xl:items-start" data-detail-columns="">
-                <div className="min-w-0 space-y-4 xl:col-start-1 xl:row-start-1">{sections.filter((s) => !s.wide).map(box)}</div>
+              <div className={cn("grid gap-4 px-5 py-4 xl:grid-cols-2", !alignColumns && "xl:items-start")} data-detail-columns="" data-columns-free={alignColumns ? undefined : ""}>
+                <div className={cn("min-w-0 space-y-4 xl:col-start-1 xl:row-start-1", alignColumns && "xl:flex xl:flex-col")}>{sections.filter((s) => !s.wide).map(box)}</div>
                 {wide.length > 0 ? <div className="min-w-0 space-y-4 xl:col-span-2 xl:row-start-2">{wide.map(box)}</div> : null}
-                <div className="min-w-0 space-y-4 xl:col-start-2 xl:row-start-1">{aside.map(box)}</div>
+                <div className={cn("min-w-0 space-y-4 xl:col-start-2 xl:row-start-1", alignColumns && "xl:flex xl:flex-col")}>{aside.map(box)}</div>
               </div>
             )}
           </div>

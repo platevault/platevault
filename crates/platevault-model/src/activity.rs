@@ -100,6 +100,8 @@ pub enum ActivityKind {
     MeasurementRun,
     Import,
     Transfer,
+    /// A master adoption.
+    Adoption,
     /// An operation the app refused before any effect.
     Refusal,
     /// A save that did not commit.
@@ -334,6 +336,25 @@ impl ActivityOperation {
             }
         }
         Self::settled_row(id, kind, status, started_at, finished_at, reasons)
+    }
+
+    /// A master adoption, from its state and the error a failed one recorded.
+    #[must_use]
+    pub fn from_adoption(
+        id: Uuid,
+        state: &str,
+        error: Option<String>,
+        started_at: String,
+        finished_at: Option<String>,
+    ) -> Self {
+        let status = match state {
+            "completed" => OperationStatus::Succeeded,
+            "failed" => OperationStatus::Failed,
+            "interrupted" => OperationStatus::Interrupted,
+            _ => OperationStatus::Running,
+        };
+        let reasons = error.filter(|_| status == OperationStatus::Failed).into_iter().collect();
+        Self::settled_row(id, ActivityKind::Adoption, status, started_at, finished_at, reasons)
     }
 
     /// A refusal or failed save: it ended where it began, Failed.
