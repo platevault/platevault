@@ -1165,6 +1165,11 @@
   "projects_col_goals": "Goals",
   "projects_col_next_step": "Next step",
   "projects_none": "None",
+  "wrapup_after": "After {step}",
+  "wrapup_originals": "Originals",
+  "wrapup_files_to_trash": "Files to Trash: {count}",
+  "wrapup_files_to_archive": "Files to archive: {count}",
+  "wrapup_entries_to_clean": "Entries to clean up: {count}",
   "wrapup_action": "Wrap up",
   "trash_title": "Trash",
   "projects_count": [
@@ -5863,7 +5868,6 @@
   "wrapup_cleanup_previous": "In View (previous)",
   "wrapup_cleanup_view_title": "Clean up the View",
   "wrapup_col_detail": "Detail",
-  "wrapup_files_of": "Files of {name}",
   "wrapup_group_line": [
     {
       "declarations": [
@@ -5885,21 +5889,6 @@
   "wrapup_nothing_to_trash": "Nothing to trash",
   "wrapup_stays_used_by": "Stays · used by {names}",
   "wrapup_steps": "Wrap up steps",
-  "wrapup_trash_confirm_title": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "Move {count} item to Trash?",
-        "countPlural=*": "Move {count} items to Trash?"
-      }
-    }
-  ],
   "wrapup_clean_up": "Clean up",
   "sessions_empty_needs_review": "None need review",
   "sessions_empty_needs_calibration": "None need calibration",
@@ -6950,7 +6939,6 @@
   "view_siril_set_counts": "{lights} lights · {flats} flats · {darks} darks · {biases} biases",
   "view_tree_of": "New View of {name}",
   "view_your_tool": "your tool",
-  "wrapup_close_for_good": "Close project is for good",
   "view_edit_settings": "Edit View settings",
   "calibrate_layout_title": "Folder names",
   "calibrate_mixed_parts": "Mixed settings in folder names",
@@ -7608,7 +7596,6 @@
   ],
   "wrapup_moves": "Moves",
   "wrapup_choose_destination": "Choose a destination",
-  "wrapup_close_without_archive": "Close without archiving",
   "wrapup_stop_archive": "Stop archiving",
   "wrapup_closing": "Closing the Project and archiving its sessions",
   "wrapup_move_pending": "Not moved yet",
@@ -7788,9 +7775,9 @@
   "walk_stop_targets": "Targets lists what you shoot and what is good tonight from your site.",
   "wrapup_destination_default": "{name} · Default",
   "wrapup_keeps_copy": "Keeps {name}",
+  "wrapup_choose_sessions": "Choose the sessions to archive",
   "wrapup_destination_refused": "{name} can't take the archive: {reason}",
   "wrapup_destination_not_online": "it isn't connected",
-  "wrapup_choose_sessions": "Choose the sessions to archive",
   "wrapup_link_updates": "View references to repoint",
   "wrapup_link_current": "Current target",
   "wrapup_link_proposed": "Proposed target",
