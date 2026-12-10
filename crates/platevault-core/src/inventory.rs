@@ -62,9 +62,9 @@ pub(crate) use identity::link_count;
 #[cfg(target_os = "macos")]
 pub(crate) use identity::run_bounded;
 pub use identity::FolderId;
-#[cfg(test)]
-pub(crate) use identity::Probed;
 use identity::Stamp;
+#[cfg(test)]
+pub(crate) use identity::{HandleVolume, Probed};
 pub(crate) use identity::{OsVolumes, VolumeCache, VolumeProbe};
 
 /// A folder observed for registration: its identity and the kind of volume it

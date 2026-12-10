@@ -63,10 +63,23 @@ pub trait VolumeProbe: Send + Sync {
     /// `IdentityConflict` when the volume cannot be qualified.
     fn probe(&self, path: &Path, meta: &Metadata) -> Result<Probed, LibraryError>;
 
-    /// The stable id of the volume holding `path` as the entry's own
-    /// no-follow handle reports it, in the encoding [`Self::probe`] records;
-    /// `None` where the platform has no such native read.
-    fn handle_volume_id(&self, path: &Path) -> Option<String>;
+    /// The stable id of the volume holding `path`, whose no-follow metadata
+    /// is `meta`, as the platform reports it natively for that entry, in the
+    /// encoding [`Self::probe`] records, and the mount instance it was read
+    /// on; `None` where the platform has no such native read.
+    fn handle_volume(&self, path: &Path, meta: &Metadata) -> Option<HandleVolume>;
+}
+
+/// A volume id read natively for one entry, and the mount instance it was
+/// read on. A cached probe answers only an entry reporting both again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandleVolume {
+    /// The stable volume id, in the encoding [`VolumeProbe::probe`] records.
+    pub id: String,
+    /// An opaque token for the mount instance the entry is on. Windows reads
+    /// the serial from the entry's own handle and leaves it empty; Linux
+    /// names the mount id, device number and block device node.
+    pub mount: String,
 }
 
 /// This host's volume probe, run afresh on every call.
@@ -82,23 +95,30 @@ impl VolumeProbe for OsVolumes {
 
     /// Windows reads the serial `GetFileInformationByHandle` reports, which
     /// the volume probe has to agree with. Linux reads the filesystem UUID
-    /// udev maps to the entry's device in `/dev/disk/by-uuid`, the read the
-    /// probe records: a device number alone is reused by the next disk in the
-    /// slot, its UUID is not. macOS has no such read yet (astro-plan-ocyuc.8).
-    fn handle_volume_id(&self, path: &Path) -> Option<String> {
+    /// udev maps to the device in `meta` (the caller's own observation, never
+    /// a second stat) in `/dev/disk/by-uuid`, the read the probe records, and
+    /// names the mount that holds `path` on that device. A device number
+    /// alone is reused by the next disk in the slot, its UUID is not. macOS
+    /// has no such read yet (astro-plan-ocyuc.8).
+    fn handle_volume(&self, path: &Path, meta: &Metadata) -> Option<HandleVolume> {
         #[cfg(windows)]
         {
-            windows_handle::information(path).ok().map(|info| windows_handle::serial(&info))
+            let _ = meta;
+            windows_handle::information(path).ok().map(|info| HandleVolume {
+                id: windows_handle::serial(&info),
+                mount: String::new(),
+            })
         }
         #[cfg(target_os = "linux")]
         {
-            use std::os::unix::fs::MetadataExt;
-            let device = fs::symlink_metadata(path).ok()?.dev();
-            linux_uuid_of(Path::new(LINUX_BY_UUID), device).ok().flatten()
+            let mountinfo = fs::read_to_string("/proc/self/mountinfo").ok()?;
+            linux_handle(path, meta, &mountinfo, |device| {
+                linux_uuid_of(Path::new(LINUX_BY_UUID), device).ok().flatten()
+            })
         }
         #[cfg(not(any(windows, target_os = "linux")))]
         {
-            let _ = path;
+            let _ = (path, meta);
             None
         }
     }
@@ -107,16 +127,18 @@ impl VolumeProbe for OsVolumes {
 /// The volume probes of one run of reads, reused per location root.
 ///
 /// Invariant: a probe is reused only for an entry at or below the folder it
-/// was probed for, and only while that entry's own handle natively reports
-/// the probed stable volume id ([`VolumeProbe::handle_volume_id`]). A
-/// swapped, reformatted or remounted volume reports another id, so it misses,
-/// is probed afresh, and the caller's comparison with the registered identity
-/// refuses it before a read or write is trusted. A probe is kept only when it
-/// answers the id the handle reported just before it, so a volume swapped
-/// during the probe is never recorded under the old id. Where no native id
-/// exists (macOS, and a Linux volume with no UUID link) every lookup probes:
-/// Unix device numbers are session-local, so they cannot stand in for the
-/// volume UUID. Linux reads the UUID udev links to the device instead.
+/// was probed for, and only while that entry natively reports the probed
+/// stable volume id on the same mount instance ([`VolumeProbe::handle_volume`]).
+/// A swapped, reformatted or remounted volume reports another id or another
+/// mount, so it misses, is probed afresh, and the caller's comparison with the
+/// registered identity refuses it before a read or write is trusted. A probe
+/// is kept only when it answers the id the handle reported just before it, so
+/// a volume swapped during the probe is never recorded under the old id.
+/// Where no native id exists (macOS, and a Linux volume with no UUID link or
+/// no mount entry for the caller's device) every lookup probes: Unix device
+/// numbers are session-local, so they cannot stand in for the volume UUID.
+/// A filesystem UUID names a filesystem, not a physical disk: two clones share
+/// it, which is why a Linux hit also needs the same mount instance.
 ///
 /// Windows reads the serial the volume probe already has to agree with, so a
 /// reused probe differs from a fresh one only for a volume that changes its
@@ -124,7 +146,7 @@ impl VolumeProbe for OsVolumes {
 /// holds the cache, so the concurrent readers of one run share one probe.
 pub struct VolumeCache {
     source: Box<dyn VolumeProbe>,
-    roots: Mutex<Vec<(PathBuf, Probed)>>,
+    roots: Mutex<Vec<(PathBuf, HandleVolume, Probed)>>,
 }
 
 impl Default for VolumeCache {
@@ -143,27 +165,26 @@ impl VolumeCache {
 
 impl VolumeProbe for VolumeCache {
     fn probe(&self, path: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
-        let Some(id) = self.source.handle_volume_id(path) else {
+        let Some(handle) = self.source.handle_volume(path, meta) else {
             return self.source.probe(path, meta);
         };
-        let reports_id = |probed: &Probed| probed.volume.stable_id.as_deref() == Some(id.as_str());
         let mut roots = self.roots.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, probed)) =
-            roots.iter().find(|(root, probed)| path.starts_with(root) && reports_id(probed))
+        if let Some((_, _, probed)) =
+            roots.iter().find(|(root, seen, _)| path.starts_with(root) && *seen == handle)
         {
             return Ok(probed.clone());
         }
         // The miss probes under the lock, so concurrent readers wait for it.
         let probed = self.source.probe(path, meta)?;
-        if meta.is_dir() && reports_id(&probed) {
-            roots.push((path.to_path_buf(), probed.clone()));
+        if meta.is_dir() && probed.volume.stable_id.as_deref() == Some(handle.id.as_str()) {
+            roots.push((path.to_path_buf(), handle, probed.clone()));
         }
         drop(roots);
         Ok(probed)
     }
 
-    fn handle_volume_id(&self, path: &Path) -> Option<String> {
-        self.source.handle_volume_id(path)
+    fn handle_volume(&self, path: &Path, meta: &Metadata) -> Option<HandleVolume> {
+        self.source.handle_volume(path, meta)
     }
 }
 
@@ -684,9 +705,7 @@ fn probe_volume(root: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
     use std::os::unix::fs::MetadataExt;
 
     let device = meta.dev();
-    let major = ((device >> 32) & 0xffff_f000) | ((device >> 8) & 0x0000_0fff);
-    let minor = ((device >> 12) & 0xffff_ff00) | (device & 0x0000_00ff);
-    let wanted = format!("{major}:{minor}");
+    let wanted = linux_device_name(device);
     let mountinfo = fs::read_to_string("/proc/self/mountinfo")
         .map_err(|error| unqualified(root, &format!("mountinfo {error}")))?;
     let mount = mountinfo
@@ -708,13 +727,7 @@ fn probe_volume(root: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
         "vfat" | "exfat" => (false, PathSensitivity::Insensitive, PathSensitivity::Unknown),
         _ => (false, PathSensitivity::Unknown, PathSensitivity::Unknown),
     };
-    // A USB disk or a disk the kernel flags removable; partitions inherit it.
-    let kind =
-        fs::canonicalize(format!("/sys/dev/block/{wanted}")).map_or(VolumeKind::Local, |node| {
-            let flag = |dir: &Path| fs::read_to_string(dir.join("removable")).ok();
-            let removable = flag(&node).or_else(|| node.parent().and_then(flag));
-            sysfs_kind(&node.to_string_lossy(), removable.as_deref())
-        });
+    let (_, kind) = linux_block_node(&wanted);
     Ok(Probed {
         volume: VolumeIdentity { filesystem, stable_id, file_ids_stable, case, normalization },
         kind,
@@ -723,6 +736,95 @@ fn probe_volume(root: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
 
 #[cfg(target_os = "linux")]
 const LINUX_BY_UUID: &str = "/dev/disk/by-uuid";
+
+/// `device` as `major:minor`, the spelling mountinfo and sysfs use.
+#[cfg(target_os = "linux")]
+fn linux_device_name(device: u64) -> String {
+    let major = ((device >> 32) & 0xffff_f000) | ((device >> 8) & 0x0000_0fff);
+    let minor = ((device >> 12) & 0xffff_ff00) | (device & 0x0000_00ff);
+    format!("{major}:{minor}")
+}
+
+/// The sysfs node of block device `wanted` (`major:minor`) and the kind it
+/// makes the volume: a USB disk or a disk the kernel flags removable is
+/// removable; partitions inherit the flag.
+#[cfg(target_os = "linux")]
+fn linux_block_node(wanted: &str) -> (Option<PathBuf>, VolumeKind) {
+    let node = fs::canonicalize(format!("/sys/dev/block/{wanted}")).ok();
+    let kind = node.as_deref().map_or(VolumeKind::Local, |node| {
+        let flag = |dir: &Path| fs::read_to_string(dir.join("removable")).ok();
+        let removable = flag(node).or_else(|| node.parent().and_then(flag));
+        sysfs_kind(&node.to_string_lossy(), removable.as_deref())
+    });
+    (node, kind)
+}
+
+/// The native volume read for `path`, whose no-follow metadata is `meta`:
+/// the UUID `uuid_of` maps `meta`'s device to and the mount instance of
+/// that device holding `path` in `mountinfo`. Every device read comes from
+/// `meta`, the caller's own observation, so a path that moved to another
+/// device since is never paired with it. `None` when either is unknown, so
+/// the caller probes afresh.
+#[cfg(target_os = "linux")]
+fn linux_handle(
+    path: &Path,
+    meta: &Metadata,
+    mountinfo: &str,
+    uuid_of: impl Fn(u64) -> Option<String>,
+) -> Option<HandleVolume> {
+    use std::os::unix::fs::MetadataExt;
+    let device = meta.dev();
+    let wanted = linux_device_name(device);
+    let mount_id = linux_mount_id(path, &wanted, mountinfo)?;
+    let id = uuid_of(device)?;
+    let (node, kind) = linux_block_node(&wanted);
+    let node = node.as_deref().map_or_else(String::new, |node| node.to_string_lossy().into_owned());
+    Some(HandleVolume { id, mount: format!("mount {mount_id} dev {wanted} node {node} {kind:?}") })
+}
+
+/// The id of the innermost mount of device `wanted` (`major:minor`) in
+/// `mountinfo` whose mount point holds `path` with its parent resolved;
+/// `None` when `path` cannot be resolved or no mount of `wanted` holds it.
+/// Mount ids are reused once a mount is gone, so the caller pairs it with the
+/// device and its node rather than trusting it alone.
+#[cfg(target_os = "linux")]
+fn linux_mount_id<'a>(path: &Path, wanted: &str, mountinfo: &'a str) -> Option<&'a str> {
+    let resolved = match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => fs::canonicalize(parent).ok()?.join(name),
+        _ => fs::canonicalize(path).ok()?,
+    };
+    mountinfo
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(' ').collect();
+            (fields.get(2) == Some(&wanted)).then_some(())?;
+            let point = PathBuf::from(unescape_mountinfo(fields.get(4)?));
+            resolved.starts_with(&point).then(|| (point.components().count(), fields[0]))
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, id)| id)
+}
+
+/// A mountinfo field with its `\NNN` octal escapes (space, tab, newline,
+/// backslash) decoded.
+#[cfg(target_os = "linux")]
+fn unescape_mountinfo(field: &str) -> String {
+    let mut out = String::with_capacity(field.len());
+    let mut rest = field;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        let code = rest.get(at + 1..at + 4).and_then(|digits| u8::from_str_radix(digits, 8).ok());
+        if let Some(code) = code {
+            out.push(char::from(code));
+            rest = &rest[at + 4..];
+        } else {
+            out.push('\\');
+            rest = &rest[at + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
 
 /// The lowercased filesystem UUID that `by_uuid` (udev's `/dev/disk/by-uuid`)
 /// links to the block device `device`; `None` when no link names it.
@@ -1177,7 +1279,10 @@ mod tests {
         assert_eq!(probed.volume.filesystem, "ntfs", "{probed:?}");
         assert!(probed.volume.file_ids_stable);
         assert_eq!(probed.kind, VolumeKind::Local);
-        assert_eq!(probed.volume.stable_id, OsVolumes.handle_volume_id(dir.path()));
+        assert_eq!(
+            probed.volume.stable_id,
+            OsVolumes.handle_volume(dir.path(), &meta).map(|handle| handle.id)
+        );
         let verbatim = fs::canonicalize(dir.path()).unwrap();
         assert_eq!(probe_volume(&verbatim, &meta).unwrap().volume, probed.volume);
 
@@ -1295,7 +1400,11 @@ mod tests {
         let meta = fs::symlink_metadata(&root).unwrap();
         let probed = probe_volume(&root, &meta).unwrap();
         assert_eq!(probed.kind, VolumeKind::Network, "{probed:?}");
-        assert_eq!(probed.volume.stable_id, OsVolumes.handle_volume_id(&root), "{probed:?}");
+        assert_eq!(
+            probed.volume.stable_id,
+            OsVolumes.handle_volume(&root, &meta).map(|handle| handle.id),
+            "{probed:?}"
+        );
     }
 
     #[test]
@@ -1386,8 +1495,16 @@ mod tests {
     /// What a fake volume's handles report and what its probe answers.
     struct Mounted {
         handle: Option<&'static str>,
+        mount: &'static str,
         answer: &'static str,
+        kind: VolumeKind,
         probes: usize,
+    }
+
+    impl Mounted {
+        fn new(handle: Option<&'static str>, answer: &'static str) -> Self {
+            Self { handle, mount: "m1", answer, kind: VolumeKind::Local, probes: 0 }
+        }
     }
 
     struct FakeVolumes(std::sync::Arc<Mutex<Mounted>>);
@@ -1404,12 +1521,14 @@ mod tests {
                     case: PathSensitivity::Unknown,
                     normalization: PathSensitivity::Unknown,
                 },
-                kind: VolumeKind::Local,
+                kind: mounted.kind,
             })
         }
 
-        fn handle_volume_id(&self, _path: &Path) -> Option<String> {
-            self.0.lock().unwrap().handle.map(str::to_owned)
+        fn handle_volume(&self, _path: &Path, _meta: &Metadata) -> Option<HandleVolume> {
+            let mounted = self.0.lock().unwrap();
+            let mount = mounted.mount.to_owned();
+            mounted.handle.map(|id| HandleVolume { id: id.to_owned(), mount })
         }
     }
 
@@ -1423,8 +1542,7 @@ mod tests {
         let frame = root.join("light_001.fits");
         fs::write(&frame, [0_u8; 2880]).unwrap();
         let meta = |path: &Path| fs::symlink_metadata(path).unwrap();
-        let state =
-            std::sync::Arc::new(Mutex::new(Mounted { handle: Some("A"), answer: "A", probes: 0 }));
+        let state = std::sync::Arc::new(Mutex::new(Mounted::new(Some("A"), "A")));
         let cache = VolumeCache::over(FakeVolumes(std::sync::Arc::clone(&state)));
         let set = |handle, answer| {
             let mut mounted = state.lock().unwrap();
@@ -1458,18 +1576,176 @@ mod tests {
         assert_eq!(probes(), 8, "without a native volume id every lookup probes");
     }
 
+    /// A filesystem UUID names a filesystem, not a disk: a clone mounted in
+    /// place of the cached disk reports the same UUID on another mount
+    /// instance, and is probed afresh rather than answered from the cache.
+    #[test]
+    fn an_equal_uuid_on_another_mount_instance_is_probed_afresh() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let meta = fs::symlink_metadata(root).unwrap();
+        let state = std::sync::Arc::new(Mutex::new(Mounted::new(Some("A"), "A")));
+        let cache = VolumeCache::over(FakeVolumes(std::sync::Arc::clone(&state)));
+        let kind = || cache.probe(root, &meta).unwrap().kind;
+
+        assert_eq!(kind(), VolumeKind::Local);
+        assert_eq!(kind(), VolumeKind::Local);
+        assert_eq!(state.lock().unwrap().probes, 1);
+        {
+            let mut mounted = state.lock().unwrap();
+            (mounted.mount, mounted.kind) = ("m2", VolumeKind::Removable);
+        }
+        assert_eq!(kind(), VolumeKind::Removable, "the clone's own kind, not the cached one");
+        assert_eq!(state.lock().unwrap().probes, 2);
+        assert_eq!(kind(), VolumeKind::Removable);
+        assert_eq!(state.lock().unwrap().probes, 2, "the clone's probe is kept for its mount");
+    }
+
+    /// A mountinfo line for `point` on `meta`'s device, with mount id `id`.
+    #[cfg(target_os = "linux")]
+    fn mount_line(id: u32, meta: &Metadata, point: &Path) -> String {
+        use std::os::unix::fs::MetadataExt;
+        let device = linux_device_name(meta.dev());
+        let point = point.to_str().unwrap().replace(' ', "\\040");
+        format!("{id} 1 {device} / {point} rw - ext4 /dev/fake rw")
+    }
+
+    /// Two real devices, each mounted (in a fixed mountinfo) at a folder of
+    /// its own and mapped to a UUID of its own: B is the temp folder's disk,
+    /// A the `/proc` filesystem.
+    #[cfg(target_os = "linux")]
+    struct TwoDevices {
+        _folder: tempfile::TempDir,
+        root: PathBuf,
+        on_a: Metadata,
+        on_b: Metadata,
+        mountinfo: String,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl TwoDevices {
+        fn new() -> Self {
+            use std::os::unix::fs::MetadataExt;
+            let folder = tempfile::tempdir().unwrap();
+            let root = fs::canonicalize(folder.path()).unwrap();
+            let on_b = fs::symlink_metadata(&root).unwrap();
+            let on_a = fs::symlink_metadata("/proc/self").unwrap();
+            assert_ne!(on_a.dev(), on_b.dev(), "/proc is a filesystem of its own");
+            let mountinfo =
+                [mount_line(31, &on_a, Path::new("/proc")), mount_line(30, &on_b, &root)]
+                    .join("\n");
+            Self { _folder: folder, root, on_a, on_b, mountinfo }
+        }
+
+        fn uuid_of(&self) -> impl Fn(u64) -> Option<String> {
+            use std::os::unix::fs::MetadataExt;
+            let (a, b) = (self.on_a.dev(), self.on_b.dev());
+            move |device| {
+                (device == a)
+                    .then(|| "a-uuid".to_owned())
+                    .or_else(|| (device == b).then(|| "b-uuid".to_owned()))
+            }
+        }
+
+        fn handle(&self, path: &Path, meta: &Metadata) -> Option<HandleVolume> {
+            linux_handle(path, meta, &self.mountinfo, self.uuid_of())
+        }
+    }
+
+    /// The real Linux native read over [`TwoDevices`], with a probe that
+    /// answers the UUID of the device in the metadata it is handed.
+    #[cfg(target_os = "linux")]
+    struct FixtureVolumes(std::sync::Arc<TwoDevices>);
+
+    #[cfg(target_os = "linux")]
+    impl VolumeProbe for FixtureVolumes {
+        fn probe(&self, _path: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
+            use std::os::unix::fs::MetadataExt;
+            Ok(Probed {
+                volume: VolumeIdentity {
+                    filesystem: "ext4".into(),
+                    stable_id: self.0.uuid_of()(meta.dev()),
+                    file_ids_stable: true,
+                    case: PathSensitivity::Sensitive,
+                    normalization: PathSensitivity::Sensitive,
+                },
+                kind: VolumeKind::Local,
+            })
+        }
+
+        fn handle_volume(&self, path: &Path, meta: &Metadata) -> Option<HandleVolume> {
+            self.0.handle(path, meta)
+        }
+    }
+
+    /// Review 2 of astro-plan-ocyuc.8: the caller observed the entry on
+    /// device A, and the path now resolves to device B, whose probe the
+    /// cache holds. The native read takes its device from the caller's
+    /// metadata, never a second stat, so it never answers B for A's entry.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_linux_handle_reports_the_uuid_its_volume_probe_records() {
+    fn a_warm_cache_never_pairs_another_devices_uuid_with_the_callers_metadata() {
+        let devices = std::sync::Arc::new(TwoDevices::new());
+        let root = devices.root.clone();
+        let handle = devices.handle(&root, &devices.on_b).unwrap();
+        assert_eq!(handle.id, "b-uuid", "B's own metadata reads B's UUID");
+
+        let cache = VolumeCache::over(FixtureVolumes(std::sync::Arc::clone(&devices)));
+        let b = cache.probe(&root, &devices.on_b).unwrap();
+        assert_eq!(b.volume.stable_id.as_deref(), Some("b-uuid"), "the cache is warm with B");
+        assert_eq!(devices.handle(&root, &devices.on_a), None, "no mount of A holds the path");
+        let a = cache.probe(&root, &devices.on_a).unwrap();
+        assert_eq!(a.volume.stable_id.as_deref(), Some("a-uuid"), "A's metadata is probed as A");
+    }
+
+    /// A clone mounted in place of a disk keeps its UUID but not its mount
+    /// instance; a bind mount inside a mount is the innermost one holding a
+    /// path. Mount ids are reused, so the token also names the device.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_handle_names_the_innermost_mount_instance_of_its_device() {
+        let devices = TwoDevices::new();
+        let frame = devices.root.join("light_001.fits");
+        let meta = &devices.on_b;
+        let first = devices.handle(&frame, meta).unwrap();
+        assert!(first.mount.starts_with("mount 30 dev "), "{first:?}");
+
+        let remounted = devices.mountinfo.replace("30 1 ", "47 1 ");
+        let clone = linux_handle(&frame, meta, &remounted, devices.uuid_of()).unwrap();
+        assert_eq!(clone.id, first.id, "an exact clone reports the same UUID");
+        assert_ne!(clone, first, "on another mount instance");
+
+        let bind = devices.root.join("bound");
+        fs::create_dir(&bind).unwrap();
+        let nested = format!("{}\n{}", devices.mountinfo, mount_line(52, meta, &bind));
+        let wanted = linux_device_name(std::os::unix::fs::MetadataExt::dev(meta));
+        assert_eq!(linux_mount_id(&bind.join("x"), &wanted, &nested), Some("52"));
+        assert_eq!(linux_mount_id(&frame, &wanted, &nested), Some("30"));
+        assert_eq!(linux_mount_id(Path::new("/proc/self"), &wanted, &nested), None);
+        assert_eq!(unescape_mountinfo("/mnt/my\\040disk\\134x"), "/mnt/my disk\\x");
+    }
+
+    /// This host's temp folder, whatever volume it is on: a local UUID, a
+    /// volume with none (tmpfs), a network share (whose share address the
+    /// native read never reports; `linux_mountinfo_names_network_shares…`
+    /// covers share ids) or a volume the probe refuses.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_handle_agrees_with_the_probe_on_this_hosts_temp_folder() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path();
-        let probed = OsVolumes.probe(path, &fs::symlink_metadata(path).unwrap()).ok();
-        let recorded = probed.and_then(|probed| probed.volume.stable_id);
-        if recorded.is_none() {
-            eprintln!("skipped: the temp folder is on a volume without a filesystem UUID");
-            return;
+        let meta = fs::symlink_metadata(path).unwrap();
+        let handle = OsVolumes.handle_volume(path, &meta).map(|handle| handle.id);
+        match OsVolumes.probe(path, &meta) {
+            Ok(probed) if probed.kind == VolumeKind::Network => {
+                assert_eq!(handle, None, "a share has no native id: {probed:?}");
+            }
+            Ok(probed) => assert_eq!(handle, probed.volume.stable_id, "{probed:?}"),
+            Err(refused) => {
+                let cached = VolumeCache::default().probe(path, &meta);
+                assert!(cached.is_err(), "the cache refuses what the probe refuses: {refused}");
+            }
         }
-        assert_eq!(OsVolumes.handle_volume_id(path), recorded);
     }
 
     #[cfg(target_os = "linux")]
