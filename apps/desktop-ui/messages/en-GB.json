@@ -7936,5 +7936,34 @@
         "countPlural=*": "{count} entries are used by other Projects, so they aren't ticked."
       }
     }
-  ]
+  ],
+  "review_stars_overlay": "Stars",
+  "review_announce_stars_on": "Stars overlay on",
+  "review_announce_stars_off": "Stars overlay off",
+  "review_stars_loading": "Loading stars",
+  "review_stars_none": "No stars detected",
+  "review_stars_pick": "Pick a star on the plate, or step through them with Previous star and Next star.",
+  "review_star_previous": "Previous star",
+  "review_star_next": "Next star",
+  "review_star_position": "Star {index} of {total}",
+  "frame_star_state": "State",
+  "frame_star_not_fitted": "Not fitted",
+  "frame_psf_elliptical_gaussian": "Elliptical Gaussian",
+  "frame_fwhm_major": "FWHM, major axis",
+  "frame_fwhm_minor": "FWHM, minor axis",
+  "frame_flux": "Flux",
+  "frame_local_background": "Local background",
+  "frame_star_no_fit_reason": "No fit because",
+  "frame_star_reason_saturated": "The core is saturated",
+  "frame_star_reason_too_many_masked_samples": "Too many masked samples",
+  "frame_star_reason_no_convergence": "The fit did not converge",
+  "frame_star_reason_sigma_out_of_range": "The width is out of range",
+  "frame_star_reason_center_moved": "The centre moved during the fit",
+  "frame_star_reason_near_edge": "Too close to the edge",
+  "frame_star_warnings": "Warnings",
+  "frame_star_warning_saturated": "Saturated",
+  "frame_star_warning_masked_samples_excluded": "Masked samples excluded",
+  "frame_star_warning_blended": "Blended with a neighbour",
+  "frame_star_warning_saturation_unknown": "Saturation level unknown",
+  "frame_cutouts": "Cutouts"
 }

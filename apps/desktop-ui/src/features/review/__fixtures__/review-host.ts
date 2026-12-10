@@ -25,6 +25,7 @@ import type {
   ReviewMark_Deserialize,
   RowResolution,
   SessionReviewList_Serialize,
+  StarCutouts_Serialize,
   StarRecord,
   ThumbnailEntry_Serialize,
 } from "@/api/ipc"
@@ -197,7 +198,7 @@ export function importReview(frames: readonly ReviewFrame_Serialize[]): ImportRe
   }
 }
 
-const STARS: StarRecord[] = [
+export const STARS: StarRecord[] = [
   [40, 40],
   [60, 70],
   [90, 50],
@@ -224,8 +225,41 @@ const STARS: StarRecord[] = [
   hfrPx: 1.8,
 }))
 
+/** J22 P2's saturated star: its PSF fit failed, so it has no width, radius or model. */
+export const SATURATED_STAR: StarRecord = {
+  index: 6,
+  x: 300,
+  y: 200,
+  state: "failed",
+  reasons: ["saturated"],
+  warnings: ["saturated"],
+  peak: null,
+  flux: null,
+  localBackground: 410,
+  boxRadius: 8,
+  model: null,
+  fwhmMajorPx: null,
+  fwhmMinorPx: null,
+  fwhmPx: null,
+  eccentricity: null,
+  positionAngleDeg: null,
+  hfrPx: null,
+}
+
+/** A star's fit box as the library returns it: a failed star has the observed array only. */
+function starCutouts(assetId: string, measurementId: string, star: StarRecord): StarCutouts_Serialize {
+  const side = star.boxRadius * 2 + 1
+  const observed = Array.from({ length: side * side }, (_, i) => 400 + 800 * Math.exp(-(((i % side) - star.boxRadius) ** 2 + (Math.floor(i / side) - star.boxRadius) ** 2) / 8))
+  const fitted = star.state === "fitted" ? observed.map((v) => v * 0.98) : null
+  return { assetId, measurementId, star: star.index, x: (star.x ?? 0) - star.boxRadius, y: (star.y ?? 0) - star.boxRadius, width: side, height: side, observed, fitted, residual: fitted ? observed.map((v, i) => v - fitted[i]!) : null }
+}
+
 export interface ReviewHost {
   frames: ReviewFrame_Serialize[]
+  /** The stars `pix_frame_stars` answers for every measured frame; an unmeasured frame answers none. */
+  stars: StarRecord[]
+  /** While set, `pix_frame_stars` answers once it settles. */
+  starsHold: Promise<void> | null
   groupingRevision: number
   /** Every command the workspace sent, with its arguments, in order. */
   calls: { command: string; args: Record<string, unknown> }[]
@@ -260,10 +294,15 @@ export function commandsSent(host: ReviewHost, command: string) {
  * The stand-in host with `count` Unreviewed frames (the first
  * `marked` already Picked); FWHM is measured on every frame but the last.
  */
+/** The SHA-256 `pix_open_frame` reports for a frame: its bytes as read now, not the catalog's record. */
+const openedSha256 = (assetId: string) => `${assetId}`.padStart(64, "b")
+
 export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?: number } = {}): ReviewHost {
   const host: ReviewHost = {
     frames: Array.from({ length: count }, (_, i) => frame(asset(i + 1, i < marked ? "usable" : "unreviewed"), i === count - 1 ? null : 2.8 + i / 10)),
     groupingRevision: 4,
+    stars: STARS,
+    starsHold: null,
     calls: [],
     hold: null,
     startHold: null,
@@ -360,7 +399,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         const { assetId } = args as { assetId: string }
         const preview: FramePreview_Serialize = {
           assetId,
-          sha256: `${assetId}`.padStart(64, "b"),
+          sha256: openedSha256(assetId),
           fingerprint: fingerprint(1),
           container: "fits",
           width: FRAME_WIDTH,
@@ -380,8 +419,18 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
       }
       case "pix_frame_stars": {
         const { assetId } = args as { assetId: string }
-        const stars: FrameStars_Serialize = { assetId, state: host.frames.find((f) => f.asset.id === assetId)!.state, measurementId: `measurement-${assetId}`, stars: STARS }
-        return stars
+        const state = host.frames.find((f) => f.asset.id === assetId)!.state
+        const measured = state.state === "cached"
+        const stars: FrameStars_Serialize = { assetId, state, measurementId: measured ? `measurement-${assetId}` : null, stars: measured ? structuredClone(host.stars) : [] }
+        return Promise.resolve(host.starsHold).then(() => stars)
+      }
+      case "pix_star_cutouts": {
+        const { assetId, measurementId, star, sha256 } = args as { assetId: string; measurementId: string; star: number; sha256: string }
+        const record = host.stars.find((s) => s.index === star)
+        if (!record || measurementId !== `measurement-${assetId}`) return Promise.reject(refusal("not_found", "none"))
+        // As the library does: the cutouts are read only for the bytes the open frame reported.
+        if (sha256 !== openedSha256(assetId)) return Promise.reject(refusal("conflict", "none"))
+        return starCutouts(assetId, measurementId, record)
       }
       case "library_pick_file":
         return structuredClone(host.picked)

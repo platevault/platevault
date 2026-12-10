@@ -27,7 +27,7 @@
  *   views, Compare and the corner inspector still work. The step footer
  *   shows the lock, and fullscreen, which covers it, shows it in its bar.
  */
-import { ArrowLeftRight, ChevronLeft, ChevronRight, Expand, Filter, Grid3x3, ImageOff, Layers, Lock, Minimize, Rows3 } from "lucide-react"
+import { ArrowLeftRight, ChevronLeft, ChevronRight, Expand, Filter, Grid3x3, ImageOff, Layers, Lock, Minimize, Rows3, Sparkles } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { failureOf, type Quality, type ReviewFilter, type ReviewFrame_Serialize } from "@/api/ipc"
 import { getPreferences, useMessages } from "@/app/preferences"
@@ -58,6 +58,7 @@ import { setReviewPrefs, useReviewPrefs } from "./prefs"
 import { grayBmpUrl, grayTile } from "./pixels"
 import { useMeasurement, useReviewWrites, useSessionReview, useThumbnails } from "./queries"
 import { ImportMeasurementsDialog } from "./import-measurements"
+import { StarDetails } from "./star-details"
 import { type ThresholdChoice, ThresholdDialog } from "./threshold-dialog"
 
 type Frame = ReviewFrame_Serialize
@@ -121,6 +122,9 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const [fullscreen, setFullscreen] = useState(false)
   const [plateView, setPlateView] = useState<PlateView>({ zoom: "fit", centre: null, stretch: "auto" })
   const [corners, setCorners] = useState(false)
+  // The Stars overlay (PIX-FR-05) and the star picked on it; a pick belongs to its frame, so another frame has none.
+  const [starsOn, setStarsOn] = useState(false)
+  const [starPick, setStarPick] = useState<{ assetId: string; index: number } | null>(null)
   const [thresholdOpen, setThresholdOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const [inspectorOpen, setInspectorOpen] = useState(false)
@@ -320,6 +324,15 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     setCompare(true)
     const shown = keep ? frames.find((f) => f.asset.id === refId)! : other
     announce(shown ? m.review_announce_compare({ current: currentName, reference: name(shown) }) : m.review_announce_compare_none({ current: currentName }))
+  }
+
+  function toggleStars() {
+    announce(starsOn ? m.review_announce_stars_off() : m.review_announce_stars_on())
+    setStarsOn(!starsOn)
+  }
+  function pickStar(assetId: string, index: number) {
+    setStarPick({ assetId, index })
+    setInspectorOpen(true)
   }
 
   function toggleCorners() {
@@ -612,7 +625,20 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       />
     )
 
-  const plate = (f: Frame) => <FramePlate frame={f} view={plateView} onView={setPlateView} corners={corners} overlay={overlay} label={name(f)} />
+  const chosenStar = (f: Frame) => (starPick?.assetId === f.asset.id ? starPick.index : null)
+  const plate = (f: Frame) => (
+    <FramePlate
+      frame={f}
+      view={plateView}
+      onView={setPlateView}
+      corners={corners}
+      overlay={overlay}
+      label={name(f)}
+      stars={starsOn}
+      starId={chosenStar(f)}
+      onStar={f === current ? (index) => pickStar(f.asset.id, index) : undefined}
+    />
+  )
   const panes: WorkspacePane[] = current
     ? [
         {
@@ -702,9 +728,10 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       kind: "check",
       id: "overlays",
       label: m.display_menu_overlays(),
-      items: [cornersItem, { id: "fwhm", label: m.review_fwhm_overlay(), checked: overlay.fwhm, disabled: !corners }, { id: "ecc", label: m.review_ecc_overlay(), checked: overlay.eccentricity, disabled: !corners }],
+      items: [{ id: "stars", label: m.review_stars_overlay(), checked: starsOn }, cornersItem, { id: "fwhm", label: m.review_fwhm_overlay(), checked: overlay.fwhm, disabled: !corners }, { id: "ecc", label: m.review_ecc_overlay(), checked: overlay.eccentricity, disabled: !corners }],
       onChange: (id, on) => {
-        if (id === "corners") toggleCorners()
+        if (id === "stars") toggleStars()
+        else if (id === "corners") toggleCorners()
         else if (id === "fwhm") setReviewPrefs({ cornerFwhm: on })
         else setReviewPrefs({ cornerEccentricity: on })
       },
@@ -758,6 +785,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
               <IconButton label={m.review_cmd_next()} icon={ChevronRight} shortcut={REVIEW_KEYS.next} disabled={index < 0 || index >= orderedIds.length - 1} onClick={() => step(1)} />
               <IconButton label={m.review_cmd_view()} icon={Layers} shortcut={REVIEW_KEYS.view} onClick={cycleView} />
               <IconButton label={m.review_cmd_height()} icon={Rows3} shortcut={REVIEW_KEYS.height} onClick={cycleHeight} />
+              <IconButton label={m.review_stars_overlay()} icon={Sparkles} aria-pressed={starsOn} disabled={!current} onClick={toggleStars} />
               <ActionButton action={thresholdAction} />
               <ActionButton action={{ id: "compare", label: compare ? m.review_compare_end() : m.review_compare(), icon: ArrowLeftRight, shortcut: REVIEW_KEYS.compare, run: () => startCompare() }} />
               <IconButton label={m.review_cmd_fullscreen()} icon={Expand} shortcut={REVIEW_KEYS.fullscreen} disabled={!current} onClick={() => setFullscreen(true)} />
@@ -779,7 +807,13 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         }
         aside={() =>
           inspectorOpen && current
-            ? { label: m.review_frame_inspector(), title: current.display.name, closeLabel: m.review_close_inspector(), onClose: () => setInspectorOpen(false), children: <FrameInspector frame={current} /> }
+            ? { label: m.review_frame_inspector(), title: current.display.name, closeLabel: m.review_close_inspector(), onClose: () => setInspectorOpen(false), children: (
+                  <FrameInspector
+                    frame={current}
+                    stars={starsOn ? <StarDetails frame={current} chosen={chosenStar(current)} onChoose={(index) => pickStar(current.asset.id, index)} /> : undefined}
+                  />
+                ),
+              }
             : null
         }
         status={status}
