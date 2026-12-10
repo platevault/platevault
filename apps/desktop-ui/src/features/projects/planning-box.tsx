@@ -26,7 +26,7 @@ import { ActionButton } from "@/components/app/actions"
 import { BoxTable, Box } from "@/components/app/box"
 import type { Action, Column } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
-import { ActionError, EmptyState, TableSkeleton, UnknownValue } from "@/components/app/feedback"
+import { ActionError, EmptyState, TableSkeleton } from "@/components/app/feedback"
 import { SitePicker } from "@/components/app/pickers"
 import { failureMessage } from "@/components/app/run-result"
 import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
@@ -117,8 +117,8 @@ function PlanningBox({ header, state, siteId, onPick }: { header: ProjectHeader;
   const timeZone = ready ? (ready.planning.timeZone ?? ready.basis.timeZone) : null
   const items = [{ label: m.plan_site(), value: site }]
   if (ready && timeZone) {
-    items.push({ label: m.plan_dark(), value: <DarkLine darkness={ready.darkness ? { start: ready.darkness.startUtc, end: ready.darkness.endUtc } : null} timeZone={timeZone} /> })
-    if (ready.moon) items.push({ label: m.tonight_moon(), value: <MoonLine moon={moonOf(ready.moon)} timeZone={timeZone} /> })
+    items.push({ label: m.plan_dark(), value: <DarkLine darkness={ready.darkness ? { start: ready.darkness.startUtc, end: ready.darkness.endUtc } : null} timeZone={timeZone} bare /> })
+    if (ready.moon) items.push({ label: m.tonight_moon(), value: <MoonLine moon={moonOf(ready.moon)} timeZone={timeZone} bare /> })
   }
   return (
     <>
@@ -184,6 +184,8 @@ interface SubjectRow {
   /** Why tonight has no window; null with one. */
   tonightWhy: string | null
   next: ObservingWindow_Serialize | null
+  /** Why no later night has a window: "No windows" only when the subject never clears the altitude limit. */
+  nextWhy: string
   gaps: string[]
   hasGoals: boolean
 }
@@ -197,13 +199,13 @@ function SubjectsTable({ name, tonight, subjects, timeZone }: { name: string; to
     {
       id: "tonight",
       header: m.project_tonight(),
-      cell: (r) => (r.tonight ? (r.tonight.peakAltitudeDeg === null ? range(r.tonight) : m.home_window_peak({ range: range(r.tonight), altitude: String(Math.round(r.tonight.peakAltitudeDeg)) })) : <UnknownValue label={r.tonightWhy ?? m.project_none_tonight()} />),
+      cell: (r) => (r.tonight ? (r.tonight.peakAltitudeDeg === null ? range(r.tonight) : m.home_window_peak({ range: range(r.tonight), altitude: String(Math.round(r.tonight.peakAltitudeDeg)) })) : (r.tonightWhy ?? m.project_none_tonight())),
       sortValue: (r) => r.tonight?.startUtc ?? null,
     },
     {
       id: "next",
       header: m.project_next_window(),
-      cell: (r) => (r.next ? m.project_next_window_line({ night: formatNight(r.next.night), range: range(r.next) }) : m.project_no_windows()),
+      cell: (r) => (r.next ? m.project_next_window_line({ night: formatNight(r.next.night), range: range(r.next) }) : r.nextWhy),
       sortValue: (r) => r.next?.startUtc ?? null,
     },
     {
@@ -213,7 +215,7 @@ function SubjectsTable({ name, tonight, subjects, timeZone }: { name: string; to
       sortValue: (r) => r.gaps.length,
     },
   ]
-  return <BoxTable label={m.project_planning_of({ name })} rows={rows} columns={columns} getRowId={(r) => r.id} empty={m.project_no_windows()} />
+  return <BoxTable label={m.project_planning_of({ name })} rows={rows} columns={columns} getRowId={(r) => r.id} empty={m.projects_no_subjects()} />
 }
 
 function rowOf(m: Messages, s: SubjectPlanning_Serialize, tonight: string): SubjectRow {
@@ -222,10 +224,14 @@ function rowOf(m: Messages, s: SubjectPlanning_Serialize, tonight: string): Subj
   const best = tonightNight?.windows.reduce<ObservingWindow_Serialize | null>((a, w) => (a && !isBetter(w, a) ? a : w), null) ?? null
   const next = nights.filter((n) => n.night > tonight).flatMap((n) => n.windows)[0] ?? null
   const unavailable = s.windows?.unavailableReason
-  const tonightWhy = unavailable ? NO_POSITION[unavailable](m) : tonightNight?.noWindowReason ? NO_WINDOW[tonightNight.noWindowReason](m) : null
+  const whole = s.windows === null ? m.project_reason_no_site() : unavailable ? NO_POSITION[unavailable](m) : null
+  const tonightWhy = whole ?? (tonightNight?.noWindowReason ? NO_WINDOW[tonightNight.noWindowReason](m) : null)
+  // Too low is the one reason that means no window at all; any other later night's reason is the short fact instead.
+  const laterWhy = nights.filter((n) => n.night > tonight).find((n) => n.noWindowReason && n.noWindowReason !== "target_never_above")?.noWindowReason
+  const nextWhy = whole ?? (laterWhy ? NO_WINDOW[laterWhy](m) : m.project_no_windows())
   const gaps = [...s.gaps.filter((g) => !g.met).map((g) => gapText(m, g)), ...s.panels.flatMap((p) => p.gaps.filter((g) => !g.met).map((g) => `${p.name}: ${gapText(m, g)}`))]
   const hasGoals = s.gaps.length > 0 || s.panels.some((p) => p.gaps.length > 0)
-  return { id: s.subjectId, name: s.name ?? s.designation, tonight: best, tonightWhy, next, gaps, hasGoals }
+  return { id: s.subjectId, name: s.name ?? s.designation, tonight: best, tonightWhy, next, nextWhy, gaps, hasGoals }
 }
 
 /** The library's order for one night's windows (`tonight.rs` `better`): the longer, then the higher peak, then the earlier. */

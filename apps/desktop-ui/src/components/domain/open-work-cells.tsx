@@ -18,12 +18,13 @@ export function stageName(m: Messages, stage: Stage): string {
   return names[stage]()
 }
 
-/** Five equal pips in a fixed grid with the stage's name under them, so pips and label sit in the same place in every row. */
+/** Five equal pips in a fixed grid with the stage's name under them, so pips and label sit in the same place in every row. Hover or focus shows the goals. */
 export function StageCell({ project }: { project: HomeProject }) {
   const m = useMessages()
   const stage = stageOf(project.goals.length, project.next)
   const name = stageName(m, stage)
-  return (
+  const { goals } = summariseGoals(project.goals)
+  const body = (
     <div className="flex flex-col gap-1" data-stage={stage}>
       <span className="sr-only">{m.home_stage_position({ n: STAGES.indexOf(stage) + 1, total: STAGES.length, stage: name })}</span>
       <div aria-hidden="true" className="grid grid-cols-[repeat(5,0.75rem)] gap-x-1.5 py-0.5">
@@ -35,6 +36,42 @@ export function StageCell({ project }: { project: HomeProject }) {
         {name}
       </span>
     </div>
+  )
+  if (goals.length === 0) return body
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<div tabIndex={0} className={FOCUS_RING} />}>{body}</TooltipTrigger>
+      <TooltipContent side="bottom">
+        <GoalsTip goals={goals} />
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+const FOCUS_RING = "w-fit rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+
+/** Each goal's channel, target and amount so far, as a label/value table. */
+function GoalsTip({ goals }: { goals: GoalAmount[] }) {
+  const m = useMessages()
+  return (
+    <table className="tabular-nums">
+      <thead>
+        <tr className="text-left font-medium">
+          <th className="pr-3">{m.home_goal_tip_channel()}</th>
+          <th className="pr-3">{m.home_goal_tip_target()}</th>
+          <th>{m.home_goal_tip_done()}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {goals.map((g) => (
+          <tr key={g.id}>
+            <td className="pr-3">{g.channel ?? m.palette_session_no_filter()}</td>
+            <td className="pr-3">{amountText(m, g.unit, g.target)}</td>
+            <td>{amountText(m, g.unit, g.inProject)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   )
 }
 
@@ -59,6 +96,7 @@ export function GoalsCell({ project }: { project: HomeProject }) {
   const several = goals.length > 1
   const label = [goalText(m, least), ...(several ? [m.home_goal_met_of({ met: formatCount(met), total: formatCount(goals.length) })] : [])].join(" · ")
   const every = goals.map((g) => m.home_goal_line({ channel: g.channel ?? m.palette_session_no_filter(), text: goalText(m, g) }))
+  const name = every.join("; ") + (several ? `; ${m.home_goal_met_of({ met: formatCount(met), total: formatCount(goals.length) })}` : "")
   const body = (
     <div className="flex min-w-0 flex-col gap-1" data-goal-bar="">
       <div aria-hidden="true" className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted ring-1 ring-inset ring-border">
@@ -71,14 +109,10 @@ export function GoalsCell({ project }: { project: HomeProject }) {
   )
   // Focusable, so the keyboard reaches every goal's line; the accessible name carries them all.
   return (
-    <Tooltip disabled={!several}>
-      <TooltipTrigger render={<div role="group" tabIndex={0} aria-label={every.join("; ") + (several ? `; ${m.home_goal_met_of({ met: formatCount(met), total: formatCount(goals.length) })}` : "")} className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" />}>{body}</TooltipTrigger>
+    <Tooltip>
+      <TooltipTrigger render={<div role="group" tabIndex={0} aria-label={name} className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" />}>{body}</TooltipTrigger>
       <TooltipContent side="bottom">
-        <ul className="space-y-0.5">
-          {every.map((line) => (
-            <li key={line}>{line}</li>
-          ))}
-        </ul>
+        <GoalsTip goals={goals} />
       </TooltipContent>
     </Tooltip>
   )

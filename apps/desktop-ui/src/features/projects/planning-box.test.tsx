@@ -9,7 +9,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
-import type { PlanCriteria, PlanningSites, ProjectInputs_Serialize, ProjectPlanning_Serialize, ProjectSummary, TargetsPage_Serialize } from "@/api/ipc"
+import type { NoWindowReason, PlanCriteria, PlanningSites, ProjectInputs_Serialize, ProjectPlanning_Serialize, ProjectSummary, TargetsPage_Serialize } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
@@ -229,8 +229,7 @@ describe("Planning box", { timeout: TEST_MS }, () => {
       expect(within(ngc).getByText(m.project_next_window_line({ night: formatNight("2026-12-10"), range: siteTimeRange("2026-12-10T17:40:00Z", "2026-12-10T21:00:00Z", TZ) }))).toBeInTheDocument()
       expect(within(ngc).getByText(m.project_gap_channel_left({ channel: "Ha", amount: "10h" }))).toBeInTheDocument()
       const m31 = within(planningBox).getByRole("row", { name: /Andromeda/ })
-      expect(within(m31).getByText(m.targets_no_window_moon())).toBeInTheDocument()
-      expect(within(m31).getByText(m.project_no_windows())).toBeInTheDocument()
+      expect(within(m31).getAllByText(m.targets_no_window_moon())).toHaveLength(2)
       expect(within(m31).getByText(m.projects_no_goals())).toBeInTheDocument()
       expect(within(planningBox).getByText(siteTimeRange("2026-12-09T17:30:00Z", "2026-12-10T05:30:00Z", TZ), { exact: false })).toBeInTheDocument()
       expect(within(planningBox).getByText(/42%/)).toBeInTheDocument()
@@ -440,5 +439,61 @@ describe("Planning box after review", { timeout: TEST_MS }, () => {
     cleanup()
     renderPicked("backyard", `/projects/${P}`)
     expect(await within(await box()).findByRole("row", { name: /NGC 7000/ })).toBeInTheDocument()
+  })
+})
+
+describe("Planning box after the owner's review (B3, B4, B5)", { timeout: TEST_MS }, () => {
+  /** `planning` with the subjects' windows replaced: each entry is one subject's `windows` field. */
+  const withWindows = (siteId: string, sets: ProjectPlanning_Serialize["subjects"][number]["windows"][]) => {
+    const base = planning(siteId)
+    const template = base.subjects[1]!
+    return { ...base, subjects: sets.map((windows, i) => ({ ...template, subjectId: `s-${i}`, designation: `T${i}`, name: `Subject ${i}`, windows })) }
+  }
+  const basis = planning("backyard").subjects[1]!.windows!.basis
+  const nights = (reason: NoWindowReason, laterReason: NoWindowReason = reason) => ({
+    basis,
+    unavailableReason: null,
+    nights: [
+      { night: "2026-12-09", windows: [], noWindowReason: reason },
+      { night: "2026-12-10", windows: [], noWindowReason: laterReason },
+      { night: "2026-12-11", windows: [], noWindowReason: laterReason },
+    ],
+  })
+  const cells = (row: HTMLElement) => within(row).getAllByRole("cell")
+
+  it("names darkness and the Moon once each in the site block", async () => {
+    host()
+    renderPicked("backyard")
+    const planningBox = await box()
+    await within(planningBox).findByRole("row", { name: /NGC 7000/ })
+    expect(within(planningBox).getAllByText(m.plan_dark(), { exact: true })).toHaveLength(1)
+    expect(within(planningBox).getAllByText(m.tonight_moon(), { exact: true })).toHaveLength(1)
+  })
+
+  it("gives Tonight its reason as plain text, with no unexplained ? icon", async () => {
+    host({ planning_project_windows: () => withWindows("backyard", [nights("moon_excluded"), { basis, unavailableReason: null, nights: [] }]) })
+    renderPicked("backyard")
+    const planningBox = await box()
+    const moon = await within(planningBox).findByRole("row", { name: /Subject 0/ })
+    expect(cells(moon)[0]).toHaveTextContent(m.targets_no_window_moon())
+    const empty = within(planningBox).getByRole("row", { name: /Subject 1/ })
+    expect(cells(empty)[0]).toHaveTextContent(m.project_none_tonight())
+    expect(planningBox.querySelector("svg.lucide-circle-help")).toBeNull()
+  })
+
+  it("says No windows only when the object never rises above the limit, and the short reason otherwise", async () => {
+    host({
+      planning_project_windows: () =>
+        withWindows("backyard", [nights("target_never_above"), nights("moon_excluded"), nights("target_never_above", "never_dark"), { basis, unavailableReason: "target_coordinates_unknown", nights: [] }, null]),
+    })
+    renderPicked("backyard")
+    const planningBox = await box()
+    const next = async (i: number) => cells(await within(planningBox).findByRole("row", { name: new RegExp(`Subject ${i}`) }))[1]
+    expect(await next(0)).toHaveTextContent(m.project_no_windows())
+    expect(await next(1)).toHaveTextContent(m.targets_no_window_moon())
+    expect(await next(1)).not.toHaveTextContent(m.project_no_windows())
+    expect(await next(2)).toHaveTextContent(m.targets_no_window_never_dark())
+    expect(await next(3)).toHaveTextContent(m.tonight_no_coordinates())
+    expect(await next(4)).toHaveTextContent(m.project_reason_no_site())
   })
 })
