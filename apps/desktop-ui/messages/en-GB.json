@@ -5395,6 +5395,8 @@
   "location_col_size": "Size",
   "location_col_used": "Used",
   "location_col_free": "Free",
+  "location_col_frames": "Frames",
+  "location_col_footprint": "Footprint",
   "location_free_of": "{free} of {capacity}",
   "location_offline_count": [
     {

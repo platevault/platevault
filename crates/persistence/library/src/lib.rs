@@ -229,6 +229,8 @@ mod session_filters;
 mod storage;
 mod storage_overview;
 pub use storage_overview::{ArchiveOwner, DuplicateCopy, VerifiedTransfer};
+mod location_inventory;
+pub use location_inventory::LocationFootprint;
 mod targets_list;
 // Handoff profiles: the application a Project's View opens in.
 mod home;

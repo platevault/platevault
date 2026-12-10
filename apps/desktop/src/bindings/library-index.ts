@@ -261,6 +261,22 @@ export const commands = {
 	 */
 	libraryListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ScanOperation[], ErrorResponse>(__TAURI_INVOKE("library_list_operations", { locationId, offset, limit })),
 	/**
+	 *  Every registered location's frame count and footprint: its live frames not
+	 *  recorded Missing and the bytes they take (LIB-FR-21).
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	libraryLocationFootprints: () => typedError<LocationFootprint[], ErrorResponse>(__TAURI_INVOKE("library_location_footprints")),
+	/**
+	 *  The folders of one location no finished scan has read since they failed,
+	 *  newest failure first, the root left out (LIB-FR-06).
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	libraryUnreadScopes: (locationId: string) => typedError<NativePathWire[], ErrorResponse>(__TAURI_INVOKE("library_unread_scopes", { locationId })),
+	/**
 	 *  Durable Activity in one common status vocabulary, newest first: scans, measurement
 	 *  runs, Imports, transfers, refusals and failed saves, read in one snapshot. A
 	 *  location filter lists that location's scans only.
@@ -6054,6 +6070,13 @@ export type LocationFailure = {
 	availability: Availability,
 	reason: string,
 	recordedAt: string,
+};
+
+/**  One location's catalogued frames: how many and the bytes they take. */
+export type LocationFootprint = {
+	locationId: string,
+	frameCount: number,
+	footprintBytes: number,
 };
 
 /**
