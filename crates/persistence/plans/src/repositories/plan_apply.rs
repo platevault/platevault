@@ -11,7 +11,7 @@
 //! `partially_applied`, `failed`, `cancelled`) are also written here; the
 //! review-side state transitions live in `plans.rs`.
 
-use domain_core::ids::Timestamp;
+use domain_core::ids::{new_id, Timestamp};
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
 
@@ -833,6 +833,10 @@ pub async fn append_event_conn(
 /// plans to `paused` makes `resume_plan` available and sets a clear reason in
 /// the audit trail.
 ///
+/// Each transitioned plan also gets a plan-level [`CRASH_EVENT_CODE`] event on
+/// its newest run. That event starts a new crash: a boot check recorded
+/// before it no longer counts (astro-plan-2k9bh), even on the same run id.
+///
 /// Returns the ids of the plans that were transitioned.
 ///
 /// # Errors
@@ -863,11 +867,51 @@ pub async fn sweep_crashed_applying_plans(pool: &SqlitePool) -> DbResult<Vec<Str
         .bind(serde_json::to_string(&ids).unwrap_or_default())
         .execute(&mut *tx)
         .await?;
+
+        let runs: Vec<(String, String)> = sqlx::query_as(
+            "SELECT r.plan_id, r.id FROM plan_apply_runs r \
+             WHERE r.plan_id IN (SELECT value FROM json_each(?)) \
+               AND r.rowid = (SELECT r2.rowid FROM plan_apply_runs r2 \
+                              WHERE r2.plan_id = r.plan_id \
+                              ORDER BY r2.started_at DESC, r2.rowid DESC LIMIT 1)",
+        )
+        .bind(serde_json::to_string(&ids).unwrap_or_default())
+        .fetch_all(&mut *tx)
+        .await?;
+        let at = Timestamp::now_iso();
+        for (plan_id, run_id) in &runs {
+            append_event_conn(
+                &mut tx,
+                &new_id(),
+                run_id,
+                plan_id,
+                None,
+                "applying",
+                "paused",
+                &at,
+                Some(&EventFailure {
+                    code: CRASH_EVENT_CODE,
+                    message: "unclean shutdown; run paused at boot",
+                    recoverable: true,
+                }),
+                None,
+            )
+            .await?;
+        }
     }
 
     tx.commit().await?;
     Ok(ids)
 }
+
+/// `failure_code` of the plan-level event the boot sweep writes for each
+/// crash. Boot checks recorded before the newest such event are void.
+pub const CRASH_EVENT_CODE: &str = "run.crashed";
+
+/// `failure_code` of the item event recording that a boot check found the
+/// item's mutation not started during the current crash. The item then
+/// belongs to the executor on resume (astro-plan-2k9bh).
+pub const NOT_STARTED_EVENT_CODE: &str = "reconcile.not_started";
 
 /// List the plan ids interrupted by an unclean shutdown, for the recovery
 /// prompt. A plan qualifies when it is still `applying` (the boot sweep has not
@@ -908,6 +952,20 @@ macro_rules! current_run_crash_paused {
     };
 }
 
+/// SQL predicate, over a `plan_items` row aliased `i`: a boot check already
+/// found the item not started during the plan's CURRENT crash, that is after
+/// the newest crash event (astro-plan-2k9bh). Such an item is no longer
+/// reconciled: resume hands it to the executor as it is.
+macro_rules! checked_not_started {
+    () => {
+        "EXISTS (SELECT 1 FROM plan_apply_events m \
+         WHERE m.item_id = i.id AND m.failure_code = 'reconcile.not_started' \
+           AND m.rowid > COALESCE((SELECT MAX(c.rowid) FROM plan_apply_events c \
+               WHERE c.plan_id = i.plan_id AND c.item_id IS NULL \
+                 AND c.failure_code = 'run.crashed'), 0))"
+    };
+}
+
 /// List the plans whose current run is paused for a crash, for boot
 /// reconciliation. Unlike [`list_crash_interrupted_plans`], this never returns
 /// an `applying` plan: one started after the boot sweep is live
@@ -945,6 +1003,8 @@ pub struct UnreconciledItem {
     pub to_root_id: Option<String>,
     pub to_relative_path: String,
     pub archive_path: Option<String>,
+    /// Free-form provenance JSON; carries a link's materialization kind.
+    pub provenance: Option<String>,
 }
 
 /// List the non-terminal items of the given plans (typically the ids returned
@@ -953,7 +1013,9 @@ pub struct UnreconciledItem {
 ///
 /// Returns only `pending`/`applying` items of plans whose current run is
 /// paused for a crash — terminal items already recorded their outcome, and a
-/// live plan's items belong to its executor (astro-plan-2k9bh).
+/// live plan's items belong to its executor (astro-plan-2k9bh). An item a boot
+/// check already found not started during this crash is left out too: its
+/// disk may change while paused, so only the executor may judge it now.
 ///
 /// # Errors
 ///
@@ -977,14 +1039,18 @@ pub async fn list_unreconciled_items(
             Option<String>,
             String,
             Option<String>,
+            Option<String>,
         ),
     >(concat!(
         "SELECT i.id, i.plan_id, i.item_state, i.action, i.from_root_id, \
-                i.from_relative_path, i.to_root_id, i.to_relative_path, i.archive_path \
+                i.from_relative_path, i.to_root_id, i.to_relative_path, i.archive_path, \
+                i.provenance \
          FROM plan_items i JOIN plans p ON p.id = i.plan_id \
          WHERE i.plan_id IN (SELECT value FROM json_each(?)) \
            AND i.item_state IN ('pending', 'applying') AND ",
         current_run_crash_paused!(),
+        " AND NOT ",
+        checked_not_started!(),
         " ORDER BY i.plan_id ASC, i.item_index ASC",
     ))
     .bind(serde_json::to_string(plan_ids).unwrap_or_default())
@@ -1004,6 +1070,7 @@ pub async fn list_unreconciled_items(
                 to_root_id,
                 to_relative_path,
                 archive_path,
+                provenance,
             )| {
                 UnreconciledItem {
                     id,
@@ -1015,10 +1082,53 @@ pub async fn list_unreconciled_items(
                     to_root_id,
                     to_relative_path,
                     archive_path,
+                    provenance,
                 }
             },
         )
         .collect())
+}
+
+/// Record that a boot check found `item`'s mutation not started during the
+/// current crash, so later checks leave it to the executor
+/// (astro-plan-2k9bh). The item keeps its state and no counter moves; the
+/// event is written only while the plan's current run is crash-paused and the
+/// item is still in its listed state and not yet recorded. A new crash voids
+/// the record ([`sweep_crashed_applying_plans`]). Returns whether it was
+/// written.
+///
+/// # Errors
+///
+/// Returns [`persistence_core::DbError::Database`] on connection failure.
+pub async fn record_checked_not_started(
+    pool: &SqlitePool,
+    item: &UnreconciledItem,
+    run_id: &str,
+    at: &str,
+    event_id: &str,
+) -> DbResult<bool> {
+    let written = sqlx::query(concat!(
+        "INSERT INTO plan_apply_events \
+         (id, run_id, plan_id, item_id, prior_state, new_state, at, \
+          failure_code, failure_message, failure_recoverable) \
+         SELECT ?, ?, i.plan_id, i.id, i.item_state, i.item_state, ?, \
+                'reconcile.not_started', 'boot check: not started', 1 \
+         FROM plan_items i JOIN plans p ON p.id = i.plan_id \
+         WHERE i.id = ? AND i.plan_id = ? AND i.item_state = ? AND ",
+        current_run_crash_paused!(),
+        " AND NOT ",
+        checked_not_started!(),
+    ))
+    .bind(event_id)
+    .bind(run_id)
+    .bind(at)
+    .bind(&item.id)
+    .bind(&item.plan_id)
+    .bind(&item.item_state)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(written == 1)
 }
 
 /// Persist the healed outcome of a boot-reconciled item.

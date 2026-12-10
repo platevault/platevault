@@ -11,8 +11,12 @@
 //!
 //! - **Completed** — the mutation is visible on disk; heal the record to
 //!   `succeeded` (unambiguous, re-derivable — auto-heal per constitution).
-//! - **NotStarted** — no effect on disk; leave the item for the user-approved
-//!   resume path to re-run.
+//! - **NotStarted** — no effect on disk; record that this crash's check found
+//!   it not started, and leave the item for the user-approved resume path. A
+//!   later check during the same crash skips it, so only the executor judges
+//!   it after that (astro-plan-2k9bh).
+//! - **Unreadable** — a probe failed (such as permission denied); record
+//!   nothing, so the next boot or resume checks again.
 //! - **Ambiguous** — inconsistent or unresolvable; mark `failed` with a
 //!   `reconcile.ambiguous` reason so the unclean-shutdown prompt surfaces it for
 //!   an explicit user resume/repair decision.
@@ -40,6 +44,9 @@ pub struct ReconcileReport {
     pub healed: usize,
     /// Items left `pending`/`applying` for the user-approved resume path.
     pub left_for_resume: usize,
+    /// Items whose filesystem state could not be read; left unrecorded so a
+    /// later boot or resume checks them again.
+    pub unreadable: usize,
     /// Ids of plans holding at least one item that needs an explicit user
     /// resume/repair decision (ambiguous filesystem state).
     pub ambiguous_plan_ids: Vec<String>,
@@ -54,14 +61,19 @@ impl ReconcileReport {
 }
 
 /// Map the persistence-layer action string to the executor's filesystem-effect
-/// shape. `link`/`mkdir`/`write_manifest` create a destination entry; `move`/
+/// shape. `mkdir` creates a directory, `link` the recorded materialization of
+/// its source, `write_manifest` a file only the executor can render; `move`/
 /// `archive` relocate; `delete`/`trash` remove; `catalogue`/unknown have no
 /// filesystem effect to probe.
-fn shape_for(action: &str) -> MutationShape {
-    match action {
+fn shape_for(item: &apply_repo::UnreconciledItem) -> MutationShape {
+    match item.action.as_str() {
         "move" | "archive" => MutationShape::Relocate,
         "delete" | "trash" => MutationShape::Remove,
-        "mkdir" | "link" | "write_manifest" => MutationShape::Create,
+        "mkdir" => MutationShape::CreateDir,
+        "link" => MutationShape::CreateLink(super::paths::materialization_from_provenance_json(
+            item.provenance.as_deref(),
+        )),
+        "write_manifest" => MutationShape::WriteFile,
         _ => MutationShape::None,
     }
 }
@@ -75,7 +87,8 @@ fn shape_for(action: &str) -> MutationShape {
 /// again in each write: a plan started or resumed after the sweep is live, and
 /// its items belong to its executor.
 /// Reconciliation is idempotent: healed items are no longer pending, and an
-/// item with no effect on disk stays pending.
+/// item with no effect on disk stays pending, recorded as checked for this
+/// crash so no later check reclassifies it from disk.
 /// Returns a [`ReconcileReport`] summarising the classification.
 ///
 /// # Errors
@@ -124,7 +137,7 @@ pub(super) async fn reconcile_plans(
     let mut ambiguous: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
     for item in &items {
-        let shape = shape_for(&item.action);
+        let shape = shape_for(item);
         let source = resolve(&root_map, item.from_root_id.as_deref(), &item.from_relative_path);
         // Archive stores its destination in `archive_path` (root-relative when a
         // from_root is set, else absolute); other relocates/creates use
@@ -155,7 +168,19 @@ pub(super) async fn reconcile_plans(
                 }
             }
             ReconcileVerdict::NotStarted => {
+                let run_id = active_run_id(pool, &item.plan_id).await;
+                apply_repo::record_checked_not_started(
+                    pool,
+                    item,
+                    &run_id,
+                    &Timestamp::now_iso(),
+                    &new_id(),
+                )
+                .await?;
                 report.left_for_resume += 1;
+            }
+            ReconcileVerdict::Unreadable => {
+                report.unreadable += 1;
             }
             ReconcileVerdict::Ambiguous => {
                 let run_id = active_run_id(pool, &item.plan_id).await;
