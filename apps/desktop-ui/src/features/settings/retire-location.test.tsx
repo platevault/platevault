@@ -110,8 +110,11 @@ async function open(client = createQueryClient()) {
   return { user, dialog }
 }
 
-/** After a refusal the dialog's action reads Retry. */
-const retireButton = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: new RegExp(`^(${m.location_retire()}|${m.verb_retry()})$`) })
+/** The dialog's own action: Retire, or Retry after a refusal. */
+const retireButton = (dialog: HTMLElement) => dialog.querySelector<HTMLElement>('[data-action="retire-location"]')!
+
+/** The value cell of the review's View entries row. */
+const viewEntriesCell = (dialog: HTMLElement) => within(dialog).getByText(m.location_retire_view_entries()).closest("div")!.querySelector("dd") as HTMLElement
 
 describe("Retire location review", () => {
   it(
@@ -203,6 +206,87 @@ describe("Retire location review", () => {
       expect(second.closest("li")?.textContent).not.toContain("NGC 7000 HOO")
       expect(second.closest("li")?.textContent).toContain(m.location_retire_pin_no_project())
       expect(within(dialog).getByText(m.location_retire_view_entries_unchecked())).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "lists each View entry by its own View path and Project, one per entry (S11)",
+    async () => {
+      const assets = [
+        { assetId: "a1", relativePath: nativePath("2026-09-18/light_001.fits") },
+        { assetId: "a2", relativePath: nativePath("2026-09-28/light_002.fits") },
+      ] as RetireReview["assets"]
+      const entries = [
+        { assetId: "a2", path: nativePath("NIGHT_2026-09-28/Lights/Ha_300s/light_002-9c7458b8.fits") },
+        { assetId: "a2", path: nativePath("Extra/light_002.fits") },
+      ] as RetireReview["references"][number]["entries"]
+      const references = [
+        { kind: "project" as const, id: "p1", name: "NGC 7000 HOO", revision: 3, assetIds: ["a1", "a2"], entries: [] },
+        { kind: "view" as const, id: "p1", name: "NGC 7000 HOO", revision: 2, assetIds: ["a2"], entries },
+      ]
+      serve([review({ assets, references, consulted: ["project", "calibration", "view"] })])
+      const { dialog } = await open()
+      await within(dialog).findByText("/Astro/NGC7000")
+      const cell = viewEntriesCell(dialog)
+      const items = within(cell).getAllByRole("listitem")
+      expect(items.map((li) => li.textContent)).toEqual([
+        m.location_retire_view_entry({ path: "NIGHT_2026-09-28/Lights/Ha_300s/light_002-9c7458b8.fits", project: "NGC 7000 HOO" }),
+        m.location_retire_view_entry({ path: "Extra/light_002.fits", project: "NGC 7000 HOO" }),
+      ])
+      expect(within(cell).queryByText(/2026-09-28\/light_002\.fits/)).toBeNull()
+      expect(within(dialog).queryByText(m.location_retire_view_entries_unchecked())).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "never sends a review whose refresh failed: it shows the failure, offers Retry, and Enter on Retire sends nothing (S11)",
+    async () => {
+      const { retires, asked } = serve([review({ consulted: ["project", "calibration", "view"] }), "fail"])
+      const client = createQueryClient()
+      const { user, dialog } = await open(client)
+      await waitFor(() => expect(viewEntriesCell(dialog).textContent).toBe(m.location_retire_view_entries_none()))
+      await waitFor(() => expect(retireButton(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+      await act(() => client.invalidateQueries({ queryKey: ["library", "libraryReviewRetireLocation"] }))
+      await waitFor(() => expect(asked()).toBe(2))
+      await waitFor(() => expect(viewEntriesCell(dialog).textContent).toBe(m.home_read_failed()))
+      expect(within(dialog).queryByText(m.location_retire_view_entries_none())).toBeNull()
+      expect(retireButton(dialog)).toHaveAttribute("aria-disabled", "true")
+      retireButton(dialog).focus()
+      await user.keyboard("{Enter}")
+      expect(retires).toEqual([])
+      const retry = within(within(dialog).getByRole("alert")).getByRole("button", { name: m.verb_retry() })
+      await user.click(retry)
+      await waitFor(() => expect(asked()).toBe(3))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "says None for View entries when Views were read and none places a copy (S11)",
+    async () => {
+      const references = [{ kind: "project" as const, id: "p1", name: "NGC 7000 HOO", revision: 3, assetIds: ["a1"] }]
+      serve([review({ references, consulted: ["project", "calibration", "view"] })])
+      const { dialog } = await open()
+      await within(dialog).findByText("/Astro/NGC7000")
+      expect(viewEntriesCell(dialog).textContent).toBe(m.location_retire_view_entries_none())
+      expect(within(dialog).queryByText(m.location_retire_view_entries_unchecked())).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "says the View entries couldn't be read when the review fails, and offers no Retire",
+    async () => {
+      const { retires } = serve(["fail"])
+      const { user, dialog } = await open()
+      await waitFor(() => expect(retireButton(dialog)).toHaveAttribute("aria-disabled", "true"))
+      await waitFor(() => expect(viewEntriesCell(dialog).textContent).toBe(m.home_read_failed()))
+      const cell = viewEntriesCell(dialog)
+      expect(within(cell).queryAllByRole("listitem")).toEqual([])
+      await user.click(retireButton(dialog))
+      expect(retires).toEqual([])
     },
     TEST_MS,
   )

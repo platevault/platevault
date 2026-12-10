@@ -34,19 +34,22 @@ fn capture_metadata_carries_the_stack_count_and_keeps_an_absent_count_unknown() 
     assert_eq!(read.stack_count, None);
 }
 
-/// F4 references are a Project's held copies and calibration records
-/// (adopted masters and session pins); runs, Views and Results hold none.
+/// F4 references are a Project's held copies, calibration records (adopted
+/// masters and session pins) and a Project's installed View entries
+/// (astro_plan-31cwu); runs and Results hold none.
 #[test]
-fn references_are_project_or_calibration() {
+fn references_are_project_calibration_or_view() {
     use platevault_core::ReferenceKind;
-    for (kind, wire) in
-        [(ReferenceKind::Project, "project"), (ReferenceKind::Calibration, "calibration")]
-    {
+    for (kind, wire) in [
+        (ReferenceKind::Project, "project"),
+        (ReferenceKind::Calibration, "calibration"),
+        (ReferenceKind::View, "view"),
+    ] {
         let text = serde_json::to_value(kind).unwrap();
         assert_eq!(text, serde_json::json!(wire));
         assert_eq!(serde_json::from_value::<ReferenceKind>(text).unwrap(), kind);
     }
-    for gone in ["view", "result"] {
+    for gone in ["run", "result"] {
         assert!(
             serde_json::from_value::<ReferenceKind>(serde_json::json!(gone)).is_err(),
             "{gone}"

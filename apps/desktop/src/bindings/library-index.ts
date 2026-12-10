@@ -2864,6 +2864,11 @@ export type AssetReference = {
 	revision: number,
 	/**  The referenced assets among those asked about. */
 	assetIds: string[],
+	/**
+	 *  A View's entries placing those assets, one per entry, by the entry's
+	 *  own path relative to `View/`; empty for every other kind.
+	 */
+	entries?: ReferenceEntry[],
 };
 
 export type Asset_Deserialize = {
@@ -7920,6 +7925,15 @@ export type RecoveryAction =
 /**  Repeat activation with the shown values. */
 "retry";
 
+/**
+ *  One View entry placing a library copy: the copy and the entry's path
+ *  relative to the Project's `View/` folder.
+ */
+export type ReferenceEntry = {
+	assetId: string,
+	path: NativePathWire,
+};
+
 /**  Kind of a record outside the library that holds library asset ids. */
 export type ReferenceKind = 
 /**  A Project holding copies of the captures it holds (PRJ). */
@@ -7928,7 +7942,9 @@ export type ReferenceKind =
  *  An adopted master's provenance record, or a session's calibration pins
  *  (CAL).
  */
-"calibration";
+"calibration" | 
+/**  A Project's installed View, whose entries place library copies (VSEL). */
+"view";
 
 export type RemapBlock = {
 	assetId: string | null,
@@ -8193,9 +8209,10 @@ export type RetirePinProject = {
 
 /**
  *  Durable review of Retire location (LIB-FR-15): the location, its root and
- *  availability, and every asset, session, View, Project and Result referencing
- *  its copies. Calibration pins add a blocker before confirmation, which
- *  rechecks them. Retiring deletes, moves or modifies no file.
+ *  availability, and every asset, session, Project and View referencing its
+ *  copies, and the adopted masters made from them. Calibration pins add a
+ *  blocker before confirmation, which rechecks them. Retiring deletes, moves or
+ *  modifies no file.
  */
 export type RetireReview = {
 	id: string,

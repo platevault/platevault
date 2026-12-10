@@ -1890,6 +1890,7 @@ async fn create_project_reference(
         name: project.name,
         revision: project.revision,
         asset_ids: ids_of(assets).into_iter().collect(),
+        entries: Vec::new(),
     };
     (session, target.candidate.id, reference)
 }

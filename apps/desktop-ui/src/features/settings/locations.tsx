@@ -49,7 +49,7 @@ import { ActionButton } from "@/components/app/actions"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import type { DataTableExpand } from "@/components/app/data-table"
 import { DateText, KeyValueList, PathText } from "@/components/app/data"
-import { announce, Notice, UnknownValue } from "@/components/app/feedback"
+import { ActionError, announce, Notice, UnknownValue } from "@/components/app/feedback"
 import { FieldGroup, SelectField, TextField } from "@/components/app/fields"
 import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { StatusBadge } from "@/components/app/status"
@@ -58,6 +58,7 @@ import { LocationFreeSpace } from "@/components/domain/location-space"
 import { formatBytes, formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { useMakeDefault } from "./archive-default"
+import { readError } from "./parts"
 import { invalidateSettingsReads, isConflict, locationsQuery, type ScanHistory, scanFold, scanHistoryQuery, scopeKey, settingsWrite } from "./queries"
 
 export const ROLES: readonly LocationRole[] = ["captures", "calibration", "results"]
@@ -506,7 +507,8 @@ function projectText(m: Messages, project: RetirePinProject): string {
 /**
  * Retire location… (LIB-FR-15, LIB-AC-16, J28 S11-S14): the library's durable
  * review of what references the location (sessions, each copy's path and the
- * Projects that reference it, and a pinned calibration file's block), then
+ * Projects that reference it, the View entries placing its copies, and a
+ * pinned calibration file's block), then
  * Retire at that review's id and revision. No file changes. A review is read
  * fresh on every open, and Retire is offered only while the review on screen
  * is one just read: a review refused as `conflict` stays ineligible until a
@@ -521,7 +523,8 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
   // Never reuse a review read earlier: each open asks the library for a new one.
   const review = useQuery({ ...libraryQuery("libraryReviewRetireLocation", location.id), enabled: open, staleTime: 0, gcTime: 0, refetchOnMount: "always", refetchOnWindowFocus: false })
   const label = m.location_retire()
-  const reviewed = review.data
+  // A failed read leaves no review on screen: the one cached from before is no longer current, so it is neither shown nor sent.
+  const reviewed = review.isError ? undefined : review.data
   // The review the library refused as stale: never sent again.
   const [refusedId, setRefusedId] = useState<string | null>(null)
   const fresh = reviewed !== undefined && reviewed.id !== refusedId
@@ -550,6 +553,24 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
     })
     return m.location_retire_copy({ path, projects: names.length > 0 ? formatList(names) : m.location_retire_pin_no_project() })
   }
+  // Each View entry placing a copy here, by the entry's own path in the View and the Project whose View it is.
+  const viewEntries = (reviewed?.references.filter((r) => r.kind === "view") ?? []).flatMap((r) =>
+    (r.entries ?? []).map((e) => ({ key: `${r.id}:${e.path.display}`, path: e.path.display, project: r.name })),
+  )
+  const viewEntriesValue = !reviewed ? (
+    review.isError ? m.home_read_failed() : "–"
+  ) : !reviewed.consulted.includes("view") ? (
+    // A review read without Views says so rather than implying none are affected.
+    m.location_retire_view_entries_unchecked()
+  ) : viewEntries.length === 0 ? (
+    m.location_retire_view_entries_none()
+  ) : (
+    <ul>
+      {viewEntries.map((e) => (
+        <li key={e.key}>{m.location_retire_view_entry({ path: e.path, project: e.project })}</li>
+      ))}
+    </ul>
+  )
   const blockedAction = { action: m.actions_blocked({ action: label }), blockers: [] }
   const unavailable: Action["unavailable"] = !fresh || review.isFetching
     ? { ...blockedAction, reason: review.isFetching ? m.common_loading() : review.isError ? m.home_read_failed() : reviewed ? m.location_retire_stale({ name: location.name }) : m.common_loading() }
@@ -569,7 +590,8 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
         kind: "destructive",
         unavailable,
         run: async () => {
-          if (!reviewed) return
+          // Only the review on screen, just read: never one a failed or running read has replaced.
+          if (!reviewed || review.isError || review.isFetching) return
           const result = await settingsWrite(client, () => library.libraryRetireLocation(reviewed.id, location.id, reviewed.expectedRevision))
           // A conflict is a stale review: it stays named until the dialog closes, and `settingsWrite` reads a new review.
           if (isConflict(result)) setRefusedId(reviewed.id)
@@ -578,6 +600,7 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
       }}
     >
       {refusedId !== null || changed ? <Notice tone="warning" title={m.location_retire_stale({ name: location.name })} /> : null}
+      {review.isError && !review.isFetching ? <ActionError message={readError(m, review.error)} onRetry={() => void review.refetch()} /> : null}
       <KeyValueList
         items={[
           { label: m.location_path(), value: <PathText path={(reviewed?.root ?? location.path).display} /> },
@@ -631,8 +654,7 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
               "–"
             ),
           },
-          // The review lists no View entries yet (astro_plan-31cwu): say so rather than imply none are affected.
-          { label: m.location_retire_view_entries(), value: m.location_retire_view_entries_unchecked() },
+          { label: m.location_retire_view_entries(), value: viewEntriesValue },
           { label: m.settings_retire_files(), value: m.location_no_file_changes() },
         ]}
       />
