@@ -6,6 +6,7 @@
  * D-W144), failures staying visible with Retry, the status live region and
  * the native Quit confirmation.
  */
+import { QueryObserver } from "@tanstack/react-query"
 import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
@@ -15,6 +16,7 @@ import type { Issue, IssueView, LocationState, NativeQuitRequest, ScanOperation,
 import { NATIVE_QUIT_CONFIRM_EVENT, SCAN_PROGRESS_EVENT } from "@/api/ipc"
 import { createQueryClient, libraryKey } from "@/api/query"
 import { SessionReview } from "@/features/review/review-workspace"
+import { footprintsQuery } from "@/features/settings/queries"
 import { endWalk } from "@/features/settings/walk"
 import { commandsSent, reviewHost as createReviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
 import { createAppRouter, createShellRouter } from "@/routes"
@@ -239,6 +241,27 @@ describe("boot", () => {
     await waitFor(() => expect(reads().issues).toBeGreaterThan(before.issues))
     await quiet(reads)
     expect(reads()).toEqual({ issues: before.issues + 1, locations: before.locations + 1 })
+  })
+
+  it("refetches the per-location footprints when a scan settles that the page never saw running", async () => {
+    let answer = [{ locationId: "loc-1", frameCount: 1234, footprintBytes: 61_000_000_000 }]
+    const host = libraryHost({ library_location_footprints: () => answer })
+    const client = createQueryClient()
+    const history = createMemoryHistory({ initialEntries: ["/design-system"] })
+    render(<AppRoot router={createAppRouter(history)} client={client} />)
+    const observer = new QueryObserver(client, footprintsQuery())
+    const stop = observer.subscribe(() => {})
+    try {
+      await waitFor(() => expect(observer.getCurrentResult().data).toEqual(answer))
+      await waitFor(() => expect(host.listening(SCAN_PROGRESS_EVENT)).toBeGreaterThan(0))
+      const reads = () => host.calls.filter((call) => call === "library_location_footprints").length
+      await quiet(reads)
+      answer = [{ locationId: "loc-1", frameCount: 2222, footprintBytes: 72_000_000_000 }]
+      act(() => host.emit(SCAN_PROGRESS_EVENT, scanEvent("scan-9", "Captures", "completed")))
+      await waitFor(() => expect(observer.getCurrentResult().data).toEqual(answer))
+    } finally {
+      stop()
+    }
   })
 
   it("shows an unregistered page inside the one window, which stays mounted when the user moves on", async () => {

@@ -5777,6 +5777,7 @@
   "location_col_size": "Tamanho",
   "location_col_used": "Usado",
   "location_col_free": "Livre",
+  "location_col_footprint": "Ocupação",
   "location_free_of": "{free} de {capacity}",
   "location_offline_count": [
     {

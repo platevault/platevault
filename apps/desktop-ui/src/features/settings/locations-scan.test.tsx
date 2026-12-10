@@ -5,6 +5,8 @@
  * and announces; a folder the last scan could not read is scanned again on
  * its own (`library_retry_scope`), by mouse or keyboard; the root is never
  * offered as a folder; a status read that fails says so and offers Retry.
+ * Which folders are unread is the library's answer (`library_unread_scopes`);
+ * its fold over the scans is tested in the catalog (location_inventory.rs).
  */
 import { createMemoryHistory } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
@@ -18,7 +20,6 @@ import { AppRoot } from "@/app/root"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { catalog, location, nativePath, refusal, scan, settingsHost } from "./__fixtures__/settings-host"
-import { SCAN_HISTORY_PAGES, SCAN_PAGE, scanHistoryQuery } from "./queries"
 
 const TEST_MS = 30_000
 const SETTLE = { timeout: 5_000 }
@@ -140,7 +141,7 @@ describe("Settings › Locations scan recovery", () => {
     "J19 S12-S13: a folder the last scan could not read is scanned again on its own, from the keyboard, and a partial result is announced",
     async () => {
       const captures = location("loc-cap", "Astro-T7 captures", "captures")
-      const { settle, sent } = serve({ locations: [captures], scans: [partial("scan-1", "loc-cap", [nativePath("2026-09-18")])] })
+      const { settle, sent } = serve({ locations: [captures], scans: [partial("scan-1", "loc-cap", [nativePath("2026-09-18")])], unread: { "loc-cap": [nativePath("2026-09-18")] } })
       const { user } = await open()
       const row = await rowOf("Astro-T7 captures")
       await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
@@ -188,17 +189,18 @@ describe("Settings › Locations scan recovery", () => {
       const captures = location("loc-cap", "Astro-T7 captures", "captures")
       const a = nativePath("2026-09-18")
       const b = nativePath("2026-09-19")
-      const { settle } = serve({ locations: [captures], scans: [partial("scan-1", "loc-cap", [a, b])] })
+      const { host, settle } = serve({ locations: [captures], scans: [partial("scan-1", "loc-cap", [a, b])], unread: { "loc-cap": [a, b] } })
       const { user } = await open()
       const row = await rowOf("Astro-T7 captures")
       await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
       await user.click(await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-18" }) }))
       await waitFor(() => expect(screen.getByText(m.location_scan_status_running({ name: "Astro-T7 captures", found: "12", read: "10" }))).toBeTruthy(), SETTLE)
+      // The library's answer once the retry read the first folder.
+      host.state.unread = { "loc-cap": [b] }
       settle("completed", [], [a])
       await waitFor(() => expect(announced()).toBe(m.location_scan_status_completed({ name: "Astro-T7 captures" })), SETTLE)
       expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-19" }) }, SETTLE)).toBeTruthy()
       expect(screen.queryByRole("button", { name: m.location_scope_retry({ path: "2026-09-18" }) })).toBeNull()
-      // Reopening Settings reads the same scans: the second folder is still offered.
       cleanup()
       const again = await open()
       const reopened = await rowOf("Astro-T7 captures")
@@ -210,137 +212,19 @@ describe("Settings › Locations scan recovery", () => {
   )
 
   it(
-    "a folder no scan has read stays actionable however many of its siblings are retried, also after reopening",
+    "lists the unread folders the library reports and reads only the newest scan of a long history",
     async () => {
       const captures = location("loc-cap", "Astro-T7 captures", "captures")
       const b = nativePath("2026-09-19")
-      const siblings = Array.from({ length: 20 }, (_, i) => nativePath(`2026-10-${String(i + 1).padStart(2, "0")}`))
-      // Newest first: twenty sibling retries, each read its folder, then the scan that could not read B or them.
-      const retries = siblings.map((s, i) => ({ ...scan(`scan-r${i}`, "loc-cap", "completed"), completeScopes: [s] })).reverse()
-      serve({ locations: [captures], scans: [...retries, partial("scan-1", "loc-cap", [b, ...siblings])] })
-      for (let pass = 0; pass < 2; pass++) {
-        const { user } = await open()
-        const row = await rowOf("Astro-T7 captures")
-        await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
-        expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-19" }) }, SETTLE)).toBeTruthy()
-        expect(screen.queryByRole("button", { name: m.location_scope_retry({ path: "2026-10-01" }) })).toBeNull()
-        cleanup()
-      }
-    },
-    TEST_MS,
-  )
-
-  it(
-    "a cancelled or failed scan never clears a folder: only a scan that finishes reading it does, also after reopening",
-    async () => {
-      const captures = location("loc-cap", "Astro-T7 captures", "captures")
-      const b = nativePath("2026-09-19")
-      // Newest first: a Rescan cancelled before it reached B (the root left incomplete, nothing complete), a failed
-      // scan that names B complete, then the scan that could not read B.
-      const canceled = { ...scan("scan-3", "loc-cap", "canceled"), incompleteScopes: [nativePath("")] }
-      const failed = { ...scan("scan-2", "loc-cap", "failed"), completeScopes: [b] }
-      serve({ locations: [captures], scans: [canceled, failed, partial("scan-1", "loc-cap", [b])] })
-      for (let pass = 0; pass < 2; pass++) {
-        const { user } = await open()
-        const row = await rowOf("Astro-T7 captures")
-        await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
-        expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-19" }) }, SETTLE)).toBeTruthy()
-        cleanup()
-      }
-    },
-    TEST_MS,
-  )
-
-  it(
-    "reads at most a fixed number of pages of a long history and keeps only the fold of it",
-    async () => {
-      const total = 100_000
-      const record = (i: number): ScanOperation =>
-        i === total - 1 ? partial("scan-old", "loc-cap", [nativePath("2026-09-19")]) : { ...scan(`scan-${i}`, "loc-cap", "completed"), completeScopes: [nativePath(`f-${i % 50}`)] }
-      let reads = 0
-      mockIPC((command, args) => {
-        if (command !== "library_list_operations") throw new Error(command)
-        reads += 1
-        const { offset, limit } = args as { offset: number; limit: number }
-        return Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, k) => record(offset + k))
-      })
-      const folded = await scanHistoryQuery("loc-cap").queryFn()
-      expect(reads).toBeLessThanOrEqual(SCAN_HISTORY_PAGES)
-      // The fold, not the records: the newest scan, the unread folders, and whether older pages went unread.
-      expect(folded).toEqual({ latest: record(0), unread: [], checked: SCAN_HISTORY_PAGES * SCAN_PAGE, truncated: true })
-    },
-    TEST_MS,
-  )
-
-  it(
-    "says older scan results were not checked when the history is longer than the read, and stays quiet when it is not",
-    async () => {
-      const captures = location("loc-cap", "Astro-T7 captures", "captures")
-      const checked = SCAN_HISTORY_PAGES * SCAN_PAGE
-      const capped = m.location_scan_history_capped({ n: String(checked) })
-      const newer = Array.from({ length: checked }, (_, i) => ({ ...scan(`scan-r${i}`, "loc-cap", "completed"), completeScopes: [nativePath(`2026-10-${i}`)] }))
-      const { sent } = serve({ locations: [captures], scans: [...newer, partial("scan-1", "loc-cap", [nativePath("2026-09-19")])] })
+      // The newest scan read the whole location; only the library knows an older failure is still unread.
+      const newer = Array.from({ length: 120 }, (_, i) => ({ ...scan(`scan-r${i}`, "loc-cap", "completed"), completeScopes: [nativePath(`2026-10-${i}`)] }))
+      const { sent } = serve({ locations: [captures], scans: [...newer, partial("scan-1", "loc-cap", [b])], unread: { "loc-cap": [b] } })
       const { user } = await open()
       const row = await rowOf("Astro-T7 captures")
       await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
-      expect(await screen.findByText(capped, undefined, SETTLE)).toBeTruthy()
-      expect(sent("library_list_operations").filter((a) => a.locationId === "loc-cap").length).toBeLessThanOrEqual(SCAN_HISTORY_PAGES)
-      cleanup()
-      serve({ locations: [captures], scans: [partial("scan-1", "loc-cap", [nativePath("2026-09-19")])] })
-      const again = await open()
-      const reopened = await rowOf("Astro-T7 captures")
-      await again.user.click(within(reopened).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
       expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-19" }) }, SETTLE)).toBeTruthy()
-      expect(screen.queryByText(capped)).toBeNull()
-    },
-    TEST_MS,
-  )
-
-  it(
-    "a whole-location scan replaces the list of unread folders",
-    async () => {
-      const captures = location("loc-cap", "Astro-T7 captures", "captures")
-      const whole = { ...scan("scan-2", "loc-cap", "partial"), completeScopes: [nativePath("")], incompleteScopes: [nativePath("2026-09-20")] }
-      serve({ locations: [captures], scans: [whole, partial("scan-1", "loc-cap", [nativePath("2026-09-19")])] })
-      const { user } = await open()
-      const row = await rowOf("Astro-T7 captures")
-      await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
-      expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "2026-09-20" }) })).toBeTruthy()
-      expect(screen.queryByRole("button", { name: m.location_scope_retry({ path: "2026-09-19" }) })).toBeNull()
-    },
-    TEST_MS,
-  )
-
-  it(
-    "a partial root scan that could not open a folder keeps the failures below it",
-    async () => {
-      const captures = location("loc-cap", "Astro-T7 captures", "captures")
-      const [a, b, night] = [nativePath("A"), nativePath("B"), nativePath("B/night")]
-      const newer = { ...scan("scan-2", "loc-cap", "partial"), completeScopes: [nativePath("")], incompleteScopes: [b] }
-      serve({ locations: [captures], scans: [newer, partial("scan-1", "loc-cap", [a, night])] })
-      const { user } = await open()
-      const row = await rowOf("Astro-T7 captures")
-      await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
-      expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "B" }) })).toBeTruthy()
-      expect(screen.getByRole("button", { name: m.location_scope_retry({ path: "B/night" }) })).toBeTruthy()
-      expect(screen.queryByRole("button", { name: m.location_scope_retry({ path: "A" }) })).toBeNull()
-    },
-    TEST_MS,
-  )
-
-  it(
-    "a partial scan of one folder that could not open a subfolder keeps the failures below it",
-    async () => {
-      const captures = location("loc-cap", "Astro-T7 captures", "captures")
-      const [a, b, night] = [nativePath("A"), nativePath("B"), nativePath("B/night")]
-      const newer = { ...scan("scan-2", "loc-cap", "partial"), completeScopes: [a, b], incompleteScopes: [b] }
-      serve({ locations: [captures], scans: [newer, partial("scan-1", "loc-cap", [a, night])] })
-      const { user } = await open()
-      const row = await rowOf("Astro-T7 captures")
-      await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
-      expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "B" }) })).toBeTruthy()
-      expect(screen.getByRole("button", { name: m.location_scope_retry({ path: "B/night" }) })).toBeTruthy()
-      expect(screen.queryByRole("button", { name: m.location_scope_retry({ path: "A" }) })).toBeNull()
+      expect(sent("library_unread_scopes")).toContainEqual({ locationId: "loc-cap" })
+      expect(sent("library_list_operations").filter((a) => a.locationId === "loc-cap")).toEqual(sent("library_list_operations").filter((a) => a.locationId === "loc-cap").map(() => ({ locationId: "loc-cap", offset: 0, limit: 1 })))
     },
     TEST_MS,
   )
@@ -350,26 +234,25 @@ describe("Settings › Locations scan recovery", () => {
     async () => {
       const captures = location("loc-cap", "Astro-T7 captures", "captures")
       const unix = (payload: number[], display: string): NativePathWire => ({ encoding: "unix-bytes", payload, display })
-      // On Unix `\` is part of a name, so `A\B` is a sibling of `A`, not inside it.
-      const a = unix([65], "A")
-      const aSlashB = unix([65, 92, 66], "A\\B")
-      // Two names that are not valid UTF-8 both display as U+FFFD.
+      // Two names that are not valid UTF-8 both display as U+FFFD; each is its own folder.
       const fe = unix([0xfe], "\uFFFD")
       const ff = unix([0xff], "\uFFFD")
-      const done = { ...scan("scan-2", "loc-cap", "completed"), completeScopes: [a, fe] }
-      serve({ locations: [captures], scans: [done, partial("scan-1", "loc-cap", [a, aSlashB, fe, ff])] })
+      const { settle, sent } = serve({ locations: [captures], scans: [partial("scan-1", "loc-cap", [fe, ff])], unread: { "loc-cap": [fe, ff] } })
       const { user } = await open()
       const row = await rowOf("Astro-T7 captures")
       await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
-      expect(await screen.findByRole("button", { name: m.location_scope_retry({ path: "A\\B" }) })).toBeTruthy()
-      expect(screen.getAllByRole("button", { name: m.location_scope_retry({ path: "\uFFFD" }) })).toHaveLength(1)
-      expect(screen.queryByRole("button", { name: m.location_scope_retry({ path: "A" }) })).toBeNull()
+      const buttons = await screen.findAllByRole("button", { name: m.location_scope_retry({ path: "\uFFFD" }) })
+      expect(buttons).toHaveLength(2)
+      await user.click(buttons[1]!)
+      await waitFor(() => expect(sent("library_retry_scope")).toEqual([{ locationId: "loc-cap", scope: ff }]))
+      settle("completed", [], [ff])
+      await waitFor(() => expect(announced()).toBe(m.location_scan_status_completed({ name: "Astro-T7 captures" })), SETTLE)
     },
     TEST_MS,
   )
 
   it(
-    "never offers the location's root as a folder: Rescan scans it",
+    "with no unread folder and no failure the row has no details",
     async () => {
       const captures = location("loc-cap", "Astro-T7 captures", "captures")
       serve({ locations: [captures], scans: [partial("scan-1", "loc-cap", [nativePath("")])] })
