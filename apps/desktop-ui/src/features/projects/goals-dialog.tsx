@@ -11,10 +11,7 @@
  * gets a scope, so Save never drops it. Each write names the revision the dialog holds, so a stale edit is
  * refused: the dialog closes on the re-read and says why, as Subjects and
  * rigs… does. A failed Save keeps the draft.
- *
- * shortcut: the library keeps one quality bar per subject (backend bead
- * astro_plan-pk3j0), so the rows of a scope share one FWHM limit, and the
- * limit of a scope is the one its goals carry; lift this with that bead.
+ * Each goal row carries its own quality bar (PRJ-FR-03, D-W90).
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
@@ -26,8 +23,8 @@ import { ConfirmDialog } from "@/components/app/confirm-dialog"
 import { ActionError, toast } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
-import { goalKindsError, GoalValuesEditor } from "@/components/domain/goal-fields"
-import { draftOfSpecs, type GoalDraft, specOf, specsOf } from "./goal-draft"
+import { draftOfSpecs, type GoalDraft, goalKindsError, GoalValuesEditor, specsOf } from "@/components/domain/goal-fields"
+import { specOf } from "./goal-draft"
 import { projectWrite } from "./queries"
 
 export interface GoalPanel {
@@ -84,7 +81,7 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
   const [applyFailed, setApplyFailed] = useState<{ scope: Scope; templateId: string; failure: LibraryFailure } | null>(null)
   const templates = useQuery(libraryQuery("goalTemplateList"))
   const templatesFailure = templates.error ? failureOf(templates.error) : null
-  const draftOf = (scope: Scope): GoalDraft => drafts[scope.key] ?? { values: [], kept: [], bars: [], maxArcsec: null }
+  const draftOf = (scope: Scope): GoalDraft => drafts[scope.key] ?? { values: [], kept: [] }
   const change = (scope: Scope, patch: Partial<GoalDraft>) => setDrafts((was) => ({ ...was, [scope.key]: { ...draftOf(scope), ...patch } }))
 
   const closeOnConflict = (result: ActionResult<Project>) => {
@@ -114,8 +111,8 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
   const askTemplate = (scope: Scope, templateId: string) => {
     const draft = draftOf(scope)
     const stored = saved[scope.key] ?? []
-    // Saved goals, the bars included, change at once; unsaved rows are discarded: either way, ask first.
-    const hasGoals = stored.length > 0 || draft.values.length > 0 || draft.kept.length > 0 || draft.bars.length > 0 || draft.maxArcsec !== null
+    // Saved goals change at once; unsaved rows are discarded: either way, ask first.
+    const hasGoals = stored.length > 0 || draft.values.length > 0 || draft.kept.length > 0
     const template = templates.data?.find((t) => t.id === templateId)
     if (!hasGoals) return void applyAtOnce(scope, templateId)
     setPending({ scope, templateId, name: template?.name ?? templateId, unsaved: JSON.stringify(draft) !== JSON.stringify(draftOfSpecs(stored)) })
@@ -152,7 +149,6 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
                 channels={[]}
                 onChange={(values) => change(scope, { values })}
                 templates={{ items: (templates.data ?? []).map((t) => ({ id: t.id, label: t.builtin ? t.name : m.newproject_template_yours({ name: t.name }) })), apply: (id) => askTemplate(scope, id) }}
-                bar={{ maxArcsec: draft.maxArcsec, onChange: (maxArcsec) => change(scope, { maxArcsec }) }}
               />
               {applyFailed?.scope.key === scope.key ? (
                 <ActionError message={m.project_goals_template_failed({ reason: failureMessage(m, applyFailed.failure) })} onRetry={() => askTemplate(scope, applyFailed.templateId)} />
