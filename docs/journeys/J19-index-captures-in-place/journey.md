@@ -91,7 +91,7 @@ opens on Home, the control-panel dashboard. Done means:
   - unreadable items and completed scope.
 
   The Calibration row names the access failure and offers **Choose folder again** and **Retry**. Both Captures locations keep indexing.
-- **Expect (negative):** The denied folder is not reported as empty, and none of its files is labelled Missing. **Start scan** stays unavailable until the user sets Home's planning criteria.
+- **Expect (negative):** The denied folder is not reported as empty, and none of its files is labelled Missing. **Start scan** starts no scan until the user sets Home's planning criteria.
 - **Trace:** flow A3, A4 · LIB-FR-03, LIB-FR-06, LIB-FR-07, LIB-FR-31 · LIB-AC-07, LIB-AC-47 · D-W170
 
 ### S6 — Browse while indexing runs {#S6}
