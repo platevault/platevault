@@ -17,8 +17,8 @@ mod records;
 pub mod versions;
 
 use platevault_model::{
-    normalize_rig_filters, FilterRecord, FilterRecordEdit, LibraryError, Revision, RigFilter,
-    RigFilterValue, RigFilterValues, RigFilters,
+    normalize_rig_filters, FilterRecord, FilterRecordEdit, LibraryError, OpticsSignature, Revision,
+    RigFilter, RigFilterValue, RigFilterValues, RigFilters,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -27,6 +27,25 @@ use uuid::Uuid;
 use super::{
     conflict, db_revision, from_json, load_equipment, now, parse_uuid, revision, Catalog, Result,
 };
+
+/// Every telescope and reducer record `optics` names exists, read inside the
+/// caller's write transaction so a record deleted since the caller read it
+/// refuses the write.
+///
+/// # Errors
+/// `NotFound` for a telescope or reducer with no record.
+pub async fn require_optics_records(
+    conn: &mut SqliteConnection,
+    optics: &OpticsSignature,
+) -> Result<()> {
+    if let Some(id) = optics.telescope_id {
+        records::load_telescope(conn, id).await?;
+    }
+    if let Some(id) = optics.reducer_id {
+        records::load_reducer(conn, id).await?;
+    }
+    Ok(())
+}
 
 impl Catalog {
     /// A rig's saved filter list; revision 0 and no filters until first saved.

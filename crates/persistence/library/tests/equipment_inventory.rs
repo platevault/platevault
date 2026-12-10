@@ -21,7 +21,7 @@ use persistence_library::{Catalog, NewGroup};
 use platevault_model::{
     AdoptionDestination, AdoptionSource, AssociationState, Band, Camera, Equipment, GroupName,
     GroupOrigin, LibraryError, LocationRole, NativePath, OpticsSignature, Project, ProjectInput,
-    Provenance, RigFilter, RigVersion, RotatorPresence, Session, SubjectInput,
+    Provenance, Reducer, RigFilter, RigVersion, RotatorPresence, Session, SubjectInput, Telescope,
 };
 use sqlx::Connection;
 use support::{expected, expected_session, kind, scan, target, DiskProbe, Fixture};
@@ -305,6 +305,50 @@ async fn deletes_an_unreferenced_camera_and_refuses_a_used_one() {
     assert_eq!(inv.catalog.cameras().await.unwrap(), [grouped, mounted, linked]);
     let again = inv.catalog.delete_camera(spare.id, spare.revision).await;
     assert!(matches!(again, Err(LibraryError::NotFound(_))), "{again:?}");
+    inv.catalog.close().await.unwrap();
+}
+
+/// A group prepared while its telescope and reducer existed, saved after both
+/// were deleted: the group write reads both records in its own transaction,
+/// so the save is refused whole and the Project is unchanged.
+#[tokio::test]
+async fn a_group_naming_a_deleted_telescope_or_reducer_is_refused() {
+    let inv = Inventory::new().await;
+    let rig = inv.rig("RedCat 51").await;
+    let project = inv.project(&rig).await;
+    let telescope = Telescope {
+        id: Uuid::new_v4(),
+        name: "Esprit 100".into(),
+        focal_length_mm: Some(550.0),
+        revision: 0,
+    };
+    let telescope = inv.catalog.save_telescope(&telescope).await.unwrap();
+    let reducer = Reducer { id: Uuid::new_v4(), name: "0.8x".into(), factor: 0.8, revision: 0 };
+    let reducer = inv.catalog.save_reducer(&reducer).await.unwrap();
+    let group = |telescope_id, reducer_id| NewGroup {
+        id: Uuid::new_v4(),
+        rig_id: rig.id,
+        name: GroupName::new("Esprit nights").unwrap(),
+        origin: GroupOrigin::User,
+        optics: OpticsSignature::new(None, telescope_id, Some(550.0), reducer_id).unwrap(),
+        framing: None,
+    };
+    let both = group(Some(telescope.id), Some(reducer.id));
+    inv.catalog.delete_telescope(telescope.id, telescope.revision).await.unwrap();
+    inv.catalog.delete_reducer(reducer.id, reducer.revision).await.unwrap();
+
+    let before = inv.snapshot().await;
+    for prepared in [both, group(Some(telescope.id), None), group(None, Some(reducer.id))] {
+        let error = inv
+            .catalog
+            .create_project_group(project.id, project.revision, &prepared, &[])
+            .await
+            .unwrap_err();
+        assert!(matches!(error, LibraryError::NotFound(_)), "{error:?}");
+        assert_eq!(inv.snapshot().await, before, "a refused group writes nothing");
+    }
+    let live = group(None, None);
+    inv.catalog.create_project_group(project.id, project.revision, &live, &[]).await.unwrap();
     inv.catalog.close().await.unwrap();
 }
 

@@ -1209,3 +1209,48 @@ async fn a_group_the_view_recorded_keeps_its_rig_and_camera_in_use() {
     let back = restored.groups.iter().find(|held| held.id == group.id).expect("restored");
     assert_eq!((back.rig_id, back.optics.camera_id), (esprit.id, Some(camera.id)));
 }
+
+/// A Discard that brings back a group whose telescope and reducer records are
+/// gone is refused whole. The delete guard counts the installed View's groups,
+/// so the records are removed under it, as a catalog an older build wrote
+/// could hold them; the restore reads both records in its transaction.
+#[tokio::test]
+async fn discard_refuses_a_group_whose_telescope_and_reducer_are_gone() {
+    let world = world().await;
+    let catalog = world.catalog();
+    let ha = world.admissible(HA[0]).await;
+    add(&world, &[ha.id]).await.unwrap();
+    let telescope = Telescope {
+        id: Uuid::new_v4(),
+        name: "Esprit 100".into(),
+        focal_length_mm: Some(550.0),
+        revision: 0,
+    };
+    let telescope = catalog.save_telescope(&telescope).await.unwrap();
+    let reducer = Reducer { id: Uuid::new_v4(), name: "0.8x".into(), factor: 0.8, revision: 0 };
+    let reducer = catalog.save_reducer(&reducer).await.unwrap();
+    let group = persistence_library::NewGroup {
+        id: Uuid::new_v4(),
+        rig_id: world.rig,
+        name: GroupName::new("Esprit nights").unwrap(),
+        origin: GroupOrigin::User,
+        optics: OpticsSignature::new(None, Some(telescope.id), Some(550.0), Some(reducer.id))
+            .unwrap(),
+        framing: None,
+    };
+    let revision = desired(&world).await.revision;
+    catalog.create_project_group(world.project, revision, &group, &[]).await.unwrap();
+    world.apply().await;
+    let revision = desired(&world).await.revision;
+    catalog.remove_project_group(world.project, revision, group.id).await.unwrap();
+    let mut conn = world.conn().await;
+    for sql in ["DELETE FROM telescopes WHERE id = ?1", "DELETE FROM reducers WHERE id = ?1"] {
+        let id = if sql.contains("telescopes") { telescope.id } else { reducer.id };
+        sqlx::query(sql).bind(id.to_string()).execute(&mut conn).await.unwrap();
+    }
+    let before = desired(&world).await;
+
+    let error = discard(&world, before.revision).await.unwrap_err();
+    assert!(matches!(error, LibraryError::NotFound(_)), "{error:?}");
+    assert_eq!(desired(&world).await, before, "a refused Discard writes nothing");
+}
