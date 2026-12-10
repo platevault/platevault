@@ -7764,7 +7764,6 @@
   "settings_volume_local": "Internal disk",
   "settings_volume_network": "Network share",
   "settings_volume_removable": "Removable disk",
-  "setup_criteria_needed": "Set the planning criteria",
   "walk_stop_activity": "Activity lists the scans, measurements and adoptions PlateVault ran.",
   "walk_stop_calibration": "Calibration keeps your darks, flats, bias and masters.",
   "walk_stop_home": "Home shows what needs you, tonight's plan and what came in.",
