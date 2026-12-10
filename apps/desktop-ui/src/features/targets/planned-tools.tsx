@@ -21,10 +21,10 @@
  *   zone, nights, each window in time order and the file name), then the
  *   native save dialog. The export repeats the reviewed digest, so a plan
  *   that moved since is refused as `conflict` and reviewed again. One
- *   Target's windows: an export of every planned night waits for per-night
- *   plans (astro-plan-wre19.14).
+ *   Target's windows; the Planned view's header exports every Planned
+ *   Target's windows in one file (`planning_review_plan_calendar_export`).
  */
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { BellOff, BellRing, CalendarArrowDown, RotateCw, Settings } from "lucide-react"
 import type { ReactNode } from "react"
 import { useState } from "react"
@@ -32,7 +32,9 @@ import {
   type ExportSelection_Deserialize,
   library,
   type PermissionState,
+  type PlanCalendarQuery_Deserialize,
   type PlanCriteria,
+  type PlannedTarget,
   type ReminderInput,
   type ReminderSubscription,
 } from "@/api/ipc"
@@ -108,6 +110,36 @@ function permissionText(m: Messages, permission: PermissionState): string {
 
 export function RemindersDialog({ targetId, criteria, open, onOpenChange, onManageSites }: { targetId: string; criteria: PlanCriteria; open: boolean; onOpenChange: (open: boolean) => void; onManageSites: () => void }) {
   const m = useMessages()
+  return <TargetsRemindersDialog targets={[{ targetId, designation: "" }]} title={m.targets_enable_notifications_title()} criteria={criteria} open={open} onOpenChange={onOpenChange} onManageSites={onManageSites} />
+}
+
+/**
+ * The Planned view's Enable notifications…: one lead time for every Planned
+ * Target, each reviewed and enabled as a Target's own reminders are.
+ */
+export function PlanRemindersDialog({ targets, criteria, open, onOpenChange, onManageSites }: { targets: PlannedTarget[]; criteria: PlanCriteria; open: boolean; onOpenChange: (open: boolean) => void; onManageSites: () => void }) {
+  const m = useMessages()
+  return <TargetsRemindersDialog targets={targets} listed title={m.targets_plan_notifications_title()} criteria={criteria} open={open} onOpenChange={onOpenChange} onManageSites={onManageSites} />
+}
+
+function TargetsRemindersDialog({
+  targets,
+  listed = false,
+  title,
+  criteria,
+  open,
+  onOpenChange,
+  onManageSites,
+}: {
+  targets: PlannedTarget[]
+  listed?: boolean
+  title: string
+  criteria: PlanCriteria
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onManageSites: () => void
+}) {
+  const m = useMessages()
   const client = useQueryClient()
   const stored = useQuery(reminderLeadTimeQuery())
   // The form starts once the stored default is read, so it opens on the user's lead time rather than a guess.
@@ -115,9 +147,14 @@ export function RemindersDialog({ targetId, criteria, open, onOpenChange, onMana
   const sites = useQuery(sitesQuery())
   const lead = stored.isSuccess ? leadMinutes(values.amount, values.unit) : null
   const noDefaultSite = sites.data ? sites.data.defaultSiteId === null : false
-  const reminder: ReminderInput | null = lead !== null && open && sites.data && !noDefaultSite ? { targetId, criteria, leadMinutes: lead } : null
-  const review = useQuery(libraryQueryWhen("planningReviewReminders", reminder ? [reminder] : null))
-  const reviewed = review.data && reminder && review.data.leadMinutes === reminder.leadMinutes ? review.data : null
+  const ready = lead !== null && open && sites.data && !noDefaultSite
+  const reminders: ReminderInput[] = ready ? targets.map((t) => ({ targetId: t.targetId, criteria, leadMinutes: lead })) : []
+  const reviews = useQueries({ queries: reminders.map((reminder) => libraryQueryWhen("planningReviewReminders", [reminder])) })
+  const failed = reviews.find((r) => r.isError)
+  const all = reviews.map((r) => r.data).filter((d): d is NonNullable<typeof d> => d !== undefined && d.leadMinutes === lead)
+  const reviewed = reminders.length > 0 && all.length === reminders.length ? all : null
+  const first = reviewed?.[0] ?? null
+  const next = reviewed?.flatMap((r) => r.upcoming).sort((a, b) => a.dueAt.localeCompare(b.dueAt))[0] ?? null
   const label = m.targets_enable_notifications()
   const blocked = (reason: string): Action["unavailable"] => ({ action: m.actions_blocked({ action: label }), reason, blockers: [] })
   const unavailable = noDefaultSite
@@ -127,23 +164,29 @@ export function RemindersDialog({ targetId, criteria, open, onOpenChange, onMana
       : lead === null
         ? blocked(m.plan_reason_lead_out_of_range())
         : !reviewed
-          ? blocked(review.isError ? m.targets_review_failed() : m.common_loading())
+          ? blocked(failed ? readFailure(m, failed.error) : m.common_loading())
           : undefined
   return (
     <FormDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={m.targets_enable_notifications_title()}
+      title={title}
       confirm={{
         id: "enable-reminders",
         label,
         kind: "primary",
         unavailable,
         run: () => {
-          if (!reviewed || !reminder) return
-          return targetsWrite(client, () =>
-            library.planningEnableReminders(reminder, reviewed.site.id, reviewed.site.revision, reviewed.settingsRevision, reviewed.subscriptionRevision),
-          )
+          if (!reviewed) return
+          // Each Target's reminders as its own review confirmed them; the first refusal stops the rest.
+          return targetsWrite(client, async () => {
+            let result: Awaited<ReturnType<typeof library.planningEnableReminders>> | undefined
+            for (const [i, r] of reviewed.entries()) {
+              result = await library.planningEnableReminders(reminders[i]!, r.site.id, r.site.revision, r.settingsRevision, r.subscriptionRevision)
+              if (!result.ok) return result
+            }
+            return result!
+          })
         },
       }}
     >
@@ -166,15 +209,31 @@ export function RemindersDialog({ targetId, criteria, open, onOpenChange, onMana
         ]}
         onChange={(unit) => set({ unit })}
       />
-      {reviewed ? (
+      {listed ? (
         <KeyValueList
           items={[
-            { label: m.plan_reminders_site(), value: `${reviewed.site.name} · ${reviewed.timeZone}` },
-            { label: m.tonight_criteria(), value: criteriaText(m, reviewed.criteria) },
-            { label: m.plan_reminder_lead(), value: leadText(m, reviewed.leadMinutes) },
-            { label: m.targets_permission(), value: permissionText(m, reviewed.permission) },
-            { label: m.targets_app_closed(), value: reviewed.appClosedDelivery.available ? m.targets_app_closed_yes() : m.plan_reminders_while_open() },
-            { label: m.plan_reminders_next(), value: reviewed.upcoming[0] ? siteDateTime(reviewed.upcoming[0].dueAt, reviewed.upcoming[0].timeZone) : m.plan_nothing_upcoming() },
+            {
+              label: m.targets_plan_notifications_targets(),
+              value: (
+                <ul>
+                  {targets.map((t) => (
+                    <li key={t.targetId}>{t.designation}</li>
+                  ))}
+                </ul>
+              ),
+            },
+          ]}
+        />
+      ) : null}
+      {first ? (
+        <KeyValueList
+          items={[
+            { label: m.plan_reminders_site(), value: `${first.site.name} · ${first.timeZone}` },
+            { label: m.tonight_criteria(), value: criteriaText(m, first.criteria) },
+            { label: m.plan_reminder_lead(), value: leadText(m, first.leadMinutes) },
+            { label: m.targets_permission(), value: permissionText(m, first.permission) },
+            { label: m.targets_app_closed(), value: first.appClosedDelivery.available ? m.targets_app_closed_yes() : m.plan_reminders_while_open() },
+            { label: m.plan_reminders_next(), value: next ? siteDateTime(next.dueAt, next.timeZone) : m.plan_nothing_upcoming() },
           ]}
         />
       ) : null}
@@ -279,7 +338,7 @@ export function ExportCalendarDialog({ selection, open, onOpenChange }: { select
         icon: CalendarArrowDown,
         kind: "primary",
         unavailable: !reviewed
-          ? { action: m.actions_blocked({ action: label }), reason: review.isError ? m.targets_review_failed() : m.common_loading(), blockers: [] }
+          ? { action: m.actions_blocked({ action: label }), reason: review.isError ? readFailure(m, review.error) : m.common_loading(), blockers: [] }
           : reviewed.windows.length === 0
             ? { action: m.actions_blocked({ action: label }), reason: m.plan_nothing_upcoming(), blockers: [] }
             : undefined,
@@ -292,6 +351,56 @@ export function ExportCalendarDialog({ selection, open, onOpenChange }: { select
       }}
     >
       {body}
+    </FormDialog>
+  )
+}
+
+/**
+ * The Planned view's Export calendar…: the library's review of every window
+ * of every Planned Target over the view's nights, then one `.ics` through the
+ * native save dialog. A changed plan refuses the stale digest as `conflict`.
+ */
+export function ExportPlanCalendarDialog({ query, open, onOpenChange }: { query: PlanCalendarQuery_Deserialize; open: boolean; onOpenChange: (open: boolean) => void }) {
+  const m = useMessages()
+  const client = useQueryClient()
+  const review = useQuery(libraryQueryWhen("planningReviewPlanCalendarExport", open ? [query] : null))
+  const reviewed = review.data ?? null
+  const label = m.plan_export_calendar()
+  const windows = reviewed ? reviewed.snapshots.reduce((n, s) => n + s.windows.length, 0) : 0
+  const first = reviewed?.snapshots[0] ?? null
+  return (
+    <FormDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={m.targets_export_plan_title()}
+      confirm={{
+        id: "export-plan-calendar",
+        label,
+        icon: CalendarArrowDown,
+        kind: "primary",
+        unavailable: !reviewed
+          ? { action: m.actions_blocked({ action: label }), reason: review.isError ? readFailure(m, review.error) : m.common_loading(), blockers: [] }
+          : windows === 0
+            ? { action: m.actions_blocked({ action: label }), reason: m.plan_nothing_upcoming(), blockers: [] }
+            : undefined,
+        run: async () => {
+          if (!reviewed) return
+          const result = await targetsWrite(client, () => library.planningExportPlanCalendar(query, reviewed.snapshotDigest))
+          if (result.ok && result.data?.saved) toast({ message: m.plan_exported_calendar({ file: fileName(result.data.path.display) }) })
+          return result
+        },
+      }}
+    >
+      {reviewed && first ? (
+        <KeyValueList
+          items={[
+            { label: m.plan_reminders_site(), value: `${first.site.name} · ${first.timeZone}` },
+            { label: m.tonight_criteria(), value: criteriaText(m, first.criteria) },
+            { label: m.targets_planned_windows(), value: m.targets_plan_windows_count({ count: windows, targets: reviewed.snapshots.length }) },
+            { label: m.review_name_file(), value: reviewed.suggestedFileName },
+          ]}
+        />
+      ) : null}
     </FormDialog>
   )
 }

@@ -7873,5 +7873,27 @@
   "project_apply_readd_view": "Re-add View in your tool",
   "import_move_trashes_sources": "Source files to Trash: {count}",
   "project_goals_unsaved_lost": "Unsaved edits will be lost",
-  "equipment_matches_example": "Ha, SII"
+  "equipment_matches_example": "Ha, SII",
+  "targets_planned_empty": "Nothing planned",
+  "targets_planned_windows": "Planned windows",
+  "targets_export_plan_title": "Export the plan's calendar",
+  "targets_plan_notifications_title": "Notify me of every planned Target's windows",
+  "targets_plan_notifications_targets": "Targets",
+  "targets_plan_no_window": "No window in these nights",
+  "targets_plan_windows_count": [
+    {
+      "declarations": [
+        "input count",
+        "input targets",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} window of {targets} Targets",
+        "countPlural=*": "{count} windows of {targets} Targets"
+      }
+    }
+  ]
 }
