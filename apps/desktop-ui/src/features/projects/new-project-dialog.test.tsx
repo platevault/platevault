@@ -228,7 +228,7 @@ describe("New Project", () => {
     await readySheet(user)
     await applyTemplate(user, name)
     const row = await screen.findByRole("group", { name: m.goal_channel_goal({ channel: m.palette_session_no_filter() }) })
-    const amount = within(row).getByRole("spinbutton", { name: m.goal_usable_hours() })
+    const amount = within(row).getByRole("spinbutton", { name: m.goal_hours() })
     expect(amount).toHaveValue(hours)
     await user.clear(amount)
     await user.type(amount, "12")

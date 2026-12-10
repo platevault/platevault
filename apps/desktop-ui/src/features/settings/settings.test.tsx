@@ -12,7 +12,8 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
-import type { LocationState } from "@/api/ipc"
+import { readFileSync } from "node:fs"
+import type { GoalTemplate, LocationState } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale, setSingleKeyShortcuts } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
@@ -1255,6 +1256,59 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
     },
     TEST_MS,
   )
+})
+
+describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
+  const OSC: GoalTemplate = { id: "builtin:osc", name: "OSC broadband", builtin: true, revision: 1, goals: [{ kind: "integration", channel: null, goalSeconds: 36_000 }] }
+  const TWO_HA: GoalTemplate = {
+    id: "tpl-ha",
+    name: "Ha twice",
+    builtin: false,
+    revision: 1,
+    goals: [
+      { kind: "integration", channel: "Ha", goalSeconds: 7200, qualityBars: [{ criterion: "usable_only" }] },
+      { kind: "frame_count", channel: "Ha", goalFrames: 40 },
+    ],
+  }
+
+  async function duplicate(template: GoalTemplate) {
+    serve(catalog({ templates: [OSC, TWO_HA] }))
+    const { user } = renderAt("/settings/goal-templates")
+    const row = (await screen.findByRole("rowheader", { name: template.name })).closest("tr") as HTMLElement
+    await user.click(within(row).getByRole("button", { name: new RegExp(template.name) }))
+    await user.click(await screen.findByRole("menuitem", { name: named(m.template_duplicate()) }))
+    return screen.findByRole("dialog")
+  }
+
+  it(
+    "duplicating the OSC template shows its no-filter goal with its FWHM field",
+    async () => {
+      const dialog = await duplicate(OSC)
+      const row = within(dialog).getByRole("group", { name: m.goal_channel_goal({ channel: m.palette_session_no_filter() }) })
+      expect(within(row).getByRole("spinbutton", { name: m.goal_hours() })).toHaveValue(10)
+      expect(within(row).getByRole("spinbutton", { name: m.goal_fwhm_max() })).toBeInTheDocument()
+      expect(within(dialog).queryByText(m.projects_no_goals())).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "names each of two goals on one channel by its unit, and says Usable only for a Usable bar",
+    async () => {
+      const dialog = await duplicate(TWO_HA)
+      const hours = within(dialog).getByRole("group", { name: m.goal_channel_goal({ channel: m.project_goals_keep_hours({ channel: "Ha" }) }) })
+      const frames = within(dialog).getByRole("group", { name: m.goal_channel_goal({ channel: m.project_goals_keep_frames({ channel: "Ha" }) }) })
+      expect(within(hours).getByRole("spinbutton", { name: m.goal_usable_hours() })).toHaveValue(2)
+      expect(within(frames).getByRole("spinbutton", { name: m.goal_frames() })).toHaveValue(40)
+      expect(within(hours).getByRole("button", { name: m.goal_remove_goal({ channel: m.project_goals_keep_hours({ channel: "Ha" }) }) })).toBeInTheDocument()
+      expect(within(frames).getByRole("button", { name: m.goal_remove_goal({ channel: m.project_goals_keep_frames({ channel: "Ha" }) }) })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it("no locale keeps the retired shared-limit message", () => {
+    for (const locale of LOCALES) expect(Object.keys(JSON.parse(readFileSync(`messages/${locale}.json`, "utf8")) as object)).not.toContain("goal_fwhm_shared")
+  })
 })
 
 describe("orientation walk stops (LIB-FR-27)", () => {

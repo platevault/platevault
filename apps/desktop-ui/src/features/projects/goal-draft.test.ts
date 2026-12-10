@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { GoalSpec, GoalTemplate, QualityCriterion } from "@/api/ipc"
-import { draftOf, specsOf } from "./goal-draft"
+import { specsOf } from "@/components/domain/goal-fields"
+import { draftOf } from "./goal-draft"
 
 const usable: QualityCriterion = { criterion: "usable_only" }
 const fwhm = (maxArcsec: number): QualityCriterion => ({ criterion: "max_fwhm_median", maxArcsec })

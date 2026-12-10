@@ -739,7 +739,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     const user = userEvent.setup()
     const { sent } = host(answers())
     const { dialog, subject } = await openGoals(user)
-    const hours = within(subject).getByRole("spinbutton", { name: m.goal_usable_hours() })
+    const hours = within(subject).getByRole("spinbutton", { name: m.goal_hours() })
     await user.clear(hours)
     await user.type(hours, "12")
     await save(dialog, user)
@@ -759,7 +759,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     await user.click(within(ask).getByRole("button", { name: m.goal_apply_template() }))
     await waitFor(() => expect(sent("project_apply_goal_template")).toHaveLength(1))
     expect(sent("project_apply_goal_template")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, templateId: "hoo", targetId: "t-ngc7000", groupId: null })
-    await waitFor(() => expect(within(subject).getAllByRole("spinbutton", { name: m.goal_usable_hours() })).toHaveLength(2))
+    await waitFor(() => expect(within(subject).getAllByRole("spinbutton", { name: m.goal_hours() })).toHaveLength(2))
   })
 
   it("applies a template to a subject without goals at once", async () => {
@@ -783,13 +783,13 @@ describe("Goals…", { timeout: TEST_MS }, () => {
       }),
     )
     const { dialog, subject } = await openGoals(user)
-    const hours = within(subject).getByRole("spinbutton", { name: m.goal_usable_hours() })
+    const hours = within(subject).getByRole("spinbutton", { name: m.goal_hours() })
     await user.clear(hours)
     await user.type(hours, "12")
     await save(dialog, user)
     await waitFor(() => expect(sent("project_set_goals")).toHaveLength(1))
     expect(screen.getByRole("dialog", { name: m.project_goals_edit() })).toBeInTheDocument()
-    expect(within(subject).getByRole("spinbutton", { name: m.goal_usable_hours() })).toHaveValue(12)
+    expect(within(subject).getByRole("spinbutton", { name: m.goal_hours() })).toHaveValue(12)
   })
 
   it("closes on a stale revision and never sends it again", async () => {
@@ -908,7 +908,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     const user = userEvent.setup()
     const { sent } = host(answers({ project_get: () => ({ ...record, goals: [...record.goals, { id: "g2", subjectId: "s1", kind: "frame_count", channel: "Ha", goalFrames: 100 }] }) }))
     const { dialog, subject } = await openGoals(user)
-    const frames = within(subject).getByRole("spinbutton", { name: m.goal_usable_frames() })
+    const frames = within(subject).getByRole("spinbutton", { name: m.goal_frames() })
     // Select and overtype: a cleared amount reads as no frames goal, which shows the hours field.
     await user.tripleClick(frames)
     await user.keyboard("120")

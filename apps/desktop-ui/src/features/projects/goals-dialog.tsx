@@ -23,8 +23,8 @@ import { ConfirmDialog } from "@/components/app/confirm-dialog"
 import { ActionError, toast } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
-import { goalKindsError, GoalValuesEditor } from "@/components/domain/goal-fields"
-import { draftOfSpecs, type GoalDraft, specOf, specsOf } from "./goal-draft"
+import { draftOfSpecs, type GoalDraft, goalKindsError, GoalValuesEditor, specsOf } from "@/components/domain/goal-fields"
+import { specOf } from "./goal-draft"
 import { projectWrite } from "./queries"
 
 export interface GoalPanel {

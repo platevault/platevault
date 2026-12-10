@@ -10,9 +10,9 @@
  * - Delete removes one of the user's templates at its revision
  *   (`goal_template_delete`) after a confirmation.
  *
- * The editor holds one goal per channel (time or frames), each with its own
- * FWHM limit (PRJ-FR-03, D-W90). A goal with no channel is kept as it was and
- * is not edited here.
+ * The editor holds one goal per channel and unit (time or frames), the
+ * no-filter channel included, each with its own FWHM limit (PRJ-FR-03,
+ * D-W90), as a Project's goal editor does (`draftOfSpecs`).
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Plus } from "lucide-react"
@@ -22,7 +22,7 @@ import { useMessages } from "@/app/preferences"
 import type { Column, MenuItem } from "@/components/app/contracts"
 import { TextField } from "@/components/app/fields"
 import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
-import { type GoalChannel, GOAL_CHANNELS, type GoalTemplateValue, goalKindsError, GoalValuesEditor, specOfValue, valueOfSpec } from "@/components/domain/goal-fields"
+import { draftOfSpecs, goalKindsError, GoalValuesEditor, specsOf } from "@/components/domain/goal-fields"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import { formatCount, formatHours, formatList, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -41,27 +41,6 @@ function columns(m: Messages): Column<GoalTemplate>[] {
     { id: "name", header: m.site_name(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (t) => t.name, cell: (t) => t.name },
     { id: "goals", header: m.template_goals(), truncate: true, sortValue: (t) => t.goals.length, cell: (t) => (t.goals.length > 0 ? formatList(t.goals.map((g) => specText(m, g))) : m.projects_no_goals()) },
   ]
-}
-
-const isChannel = (value: string | null): value is GoalChannel => value !== null && (GOAL_CHANNELS as readonly string[]).includes(value)
-
-/** The editor's rows of a template's goals, each with its own bar; the goals it cannot edit are kept apart. */
-function editorValues(goals: GoalSpec[]): { values: GoalTemplateValue[]; kept: GoalSpec[] } {
-  const values: GoalTemplateValue[] = []
-  const kept: GoalSpec[] = []
-  for (const goal of goals) {
-    if (!isChannel(goal.channel) || values.some((v) => v.channel === goal.channel)) {
-      kept.push(goal)
-      continue
-    }
-    values.push(valueOfSpec(goal, goal.channel))
-  }
-  return { values, kept }
-}
-
-/** The goals a save sends: one per channel row with its own bar, then the kept ones. */
-function goalsOf(values: GoalTemplateValue[], kept: GoalSpec[]): GoalSpec[] {
-  return [...values.map(specOfValue), ...kept]
 }
 
 /** What the editor opens with; an edit keeps only the template id and reads the template from the current read. */
@@ -120,7 +99,7 @@ export function GoalTemplatesPage() {
 function TemplateDialog({ editing, template, taken, open, onOpenChange }: { editing: NonNullable<Editing>; template: GoalTemplate | null; taken: string[]; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
-  const start = editorValues(editing.goals)
+  const start = draftOfSpecs(editing.goals)
   const { values, set, shown } = useDialogForm(open, () => ({ name: editing.name, goals: start.values }))
   const label = m.settings_save()
   const name = values.name.trim()
@@ -140,7 +119,7 @@ function TemplateDialog({ editing, template, taken, open, onOpenChange }: { edit
         label,
         kind: "primary",
         unavailable: blockedByErrors(m, label, errors),
-        run: () => settingsWrite(client, () => library.goalTemplateSave(template?.id ?? null, name, goalsOf(values.goals, start.kept), template?.revision ?? null)),
+        run: () => settingsWrite(client, () => library.goalTemplateSave(template?.id ?? null, name, specsOf({ values: values.goals, kept: start.kept }), template?.revision ?? null)),
       }}
     >
       <TextField label={m.site_name()} value={values.name} onChange={(next) => set({ name: next })} error={shown(errors, "name")} autoFocus />

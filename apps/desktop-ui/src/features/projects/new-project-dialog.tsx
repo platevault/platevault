@@ -6,8 +6,8 @@
  * saved yet acts on it first (`targets_search_result_action`, which adds and
  * favourites it), so the Project names a Target the library holds. Goals are
  * set once for the sheet, by hand or copied from a template
- * (`goal_template_list`), and Create sets them for every subject. The goals
- * share one FWHM limit, as the library keeps one quality bar per subject. A
+ * (`goal_template_list`), and Create sets them for every subject, each goal
+ * with its own quality bar (D-W90). A
  * failed template read says so with Retry; the draft stays as it is.
  * Create Project opens the new Project.
  */
@@ -23,9 +23,9 @@ import { ChoiceListField, TextAreaField, TextField } from "@/components/app/fiel
 import { ActionError } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
-import { goalKindsError, GoalValuesEditor } from "@/components/domain/goal-fields"
+import { type GoalDraft, goalKindsError, GoalValuesEditor, NO_GOALS } from "@/components/domain/goal-fields"
 import { NoSavedRigs } from "@/components/domain/saved-rigs"
-import { draftOf, type GoalDraft, goalInputsOf, NO_GOALS } from "./goal-draft"
+import { draftOf, goalInputsOf } from "./goal-draft"
 import { projectWrite } from "./queries"
 import { type Subject, SubjectsField } from "./subjects-field"
 

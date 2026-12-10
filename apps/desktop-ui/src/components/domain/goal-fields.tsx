@@ -2,9 +2,8 @@
  * Goal fields (L2-domain): one channel's goal as C7 settles it, an amount of
  * time or of frames with an optional quality bar ("count only frames with
  * FWHM ≤ x″"), the line that sums it up, and the per-channel editor of
- * template values. Every goal counts Usable frames only, so the amount says
- * so ("Usable hours", "Usable frames") and the line names only the FWHM
- * limit. A Project's goals (Add goal…,
+ * template values. The amount says "Usable" only when the goal's bar counts
+ * Usable frames only. A Project's goals (Add goal…,
  * Edit…), New Project and Settings › Goal templates all edit goals through
  * these, so a template edits exactly like a Project's goals. Channels come
  * from the band set (`GOAL_CHANNELS`) through "Add goal ▾", never free text
@@ -92,6 +91,37 @@ export function valueOfSpec(spec: GoalSpec, channel: GoalChannel | null): GoalTe
   }
 }
 
+export interface GoalDraft {
+  values: GoalTemplateValue[]
+  kept: GoalSpec[]
+}
+
+export const NO_GOALS: GoalDraft = { values: [], kept: [] }
+
+const isRowChannel = (value: string | null): value is GoalChannel | null => value === null || (GOAL_CHANNELS as readonly string[]).includes(value)
+
+/** Goals as editor rows, one row per channel and unit, the no-filter channel included; a goal on a channel the editor doesn't offer, or a second one of the same kind on a channel, is kept apart. */
+export function draftOfSpecs(goals: readonly GoalSpec[]): GoalDraft {
+  const values: GoalTemplateValue[] = []
+  const kept: GoalSpec[] = []
+  for (const goal of goals) {
+    const channel = goal.channel
+    // Ha hours and Ha frames are two goals, so each gets a row; only a repeat of the same kind on a channel is kept apart.
+    const frames = goal.kind === "frame_count"
+    if (!isRowChannel(channel) || values.some((v) => v.channel === channel && (v.frameCount !== null) === frames)) {
+      kept.push(goal)
+      continue
+    }
+    values.push(valueOfSpec(goal, channel))
+  }
+  return { values, kept }
+}
+
+/** The goals of a draft: one per row, each with its own quality bar, then the kept ones. */
+export function specsOf(draft: GoalDraft): GoalSpec[] {
+  return [...draft.values.map(specOfValue), ...draft.kept]
+}
+
 export type GoalKinds = Pick<GoalTemplateValue, "integrationS" | "frameCount" | "qualityBar">
 
 export const DEFAULT_GOAL: GoalKinds = { integrationS: 10 * 3600, frameCount: null, qualityBar: null }
@@ -102,7 +132,7 @@ function unitOf(kinds: GoalKinds): Unit {
   return kinds.integrationS === null && kinds.frameCount !== null ? "frames" : "time"
 }
 
-/** "10 h · FWHM ≤ 2.5″", "120 frames"; "Not set" without an amount. Usable goes unsaid: every goal counts Usable frames only (C7). */
+/** "10 h · FWHM ≤ 2.5″", "120 frames"; "Not set" without an amount. */
 export function kindsLine(m: Messages, goal: GoalKinds): string {
   const amount = goal.integrationS !== null ? formatHours(goal.integrationS) : goal.frameCount !== null ? m.project_frames_count({ count: goal.frameCount, n: formatCount(goal.frameCount) }) : null
   const limit = fwhmBar(goal.qualityBar)
@@ -119,6 +149,7 @@ export function goalKindsError(m: Messages, kinds: GoalKinds): string | undefine
 export function GoalKindsFields({ value, onChange, withFwhm = true }: { value: GoalKinds; onChange: (patch: Partial<GoalKinds>) => void; withFwhm?: boolean }) {
   const m = useMessages()
   const unit = unitOf(value)
+  const usable = value.qualityBar !== null && value.qualityBar.kind !== "max-fwhm"
   const switchTo = (next: Unit) => {
     if (next === unit) return
     // The amount keeps its number: 10 h becomes 10 frames, and back.
@@ -138,7 +169,7 @@ export function GoalKindsFields({ value, onChange, withFwhm = true }: { value: G
       />
       {unit === "time" ? (
         <NumberField
-          label={m.goal_usable_hours()}
+          label={usable ? m.goal_usable_hours() : m.goal_hours()}
           min={0}
           step={0.5}
           value={value.integrationS === null ? null : value.integrationS / 3600}
@@ -146,7 +177,7 @@ export function GoalKindsFields({ value, onChange, withFwhm = true }: { value: G
           error={goalKindsError(m, value)}
         />
       ) : (
-        <NumberField label={m.goal_usable_frames()} min={0} step={1} value={value.frameCount} onChange={(frames) => onChange({ frameCount: frames === null ? null : Math.round(frames) })} error={goalKindsError(m, value)} />
+        <NumberField label={usable ? m.goal_usable_frames() : m.goal_frames()} min={0} step={1} value={value.frameCount} onChange={(frames) => onChange({ frameCount: frames === null ? null : Math.round(frames) })} error={goalKindsError(m, value)} />
       )}
       {withFwhm ? <NumberField label={m.goal_fwhm_max()} min={0.5} step={0.1} value={fwhmBar(value.qualityBar)} onChange={(limit) => onChange({ qualityBar: barWithFwhm(value.qualityBar, limit) })} /> : null}
     </>
@@ -191,7 +222,10 @@ export function GoalValuesEditor({
       {values.length === 0
         ? m.projects_no_goals()
         : values.map((value, index) => {
-            const channel = value.channel ?? m.palette_session_no_filter()
+            const named = value.channel ?? m.palette_session_no_filter()
+            // Two goals on one channel (hours and frames) are told apart by their unit.
+            const twin = values.some((other, i) => i !== index && other.channel === value.channel)
+            const channel = !twin ? named : unitOf(value) === "frames" ? m.project_goals_keep_frames({ channel: named }) : m.project_goals_keep_hours({ channel: named })
             return (
               <FieldGroup
                 key={`${channel}-${index}`}
