@@ -66,11 +66,11 @@ import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog, openProjects, openProjectsQuery } from "./add-to-project"
 import { channelCoverageText, coverageByChannel } from "./coverage"
 import { goalGradesFor } from "./good-tonight"
-import { favouriteAction, notYet, readFailure, Unknown, windowText } from "./parts"
+import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
 import { ExportCalendarDialog, NotificationsPanel, RemindersDialog } from "./planned-tools"
 import { gapsQuery, libraryQueryWhen, PLAN_NIGHTS } from "./queries"
 import { darknessTonight, moonTonight } from "./sky-tonight"
-import { bandGrades, capturedText, imgTimeText, parseRigs, recommendationText, type SearchParams, targetContext } from "./targets-model"
+import { bandGrades, capturedText, imgTimeText, parseRigs, type SearchParams, targetContext } from "./targets-model"
 
 export function TargetPage() {
   const m = useMessages()
@@ -253,15 +253,15 @@ function tonightItems(
         ) : (
           <>
             <GradeBadges grades={bandGrades(row.bands)} wrap />
-            {row.recommendation ? ` ${recommendationText(m, row.recommendation)}` : null}
+            {row.recommendation ? <> <RecommendationBadge recommendation={row.recommendation} /></> : null}
           </>
         ),
     },
     { label: m.tonight_lunar(), value: row.lunarSeparationDeg === null ? unknown : formatDegrees(row.lunarSeparationDeg, 0) },
   ]
   const moonLine = moon ? moonTonight(moon) : null
-  if (basis) items.push({ label: m.plan_dark(), value: <DarkLine darkness={darknessTonight(darkness)} timeZone={basis.timeZone} /> })
-  if (moonLine && basis) items.push({ label: m.tonight_moon(), value: <MoonLine moon={moonLine} timeZone={basis.timeZone} /> })
+  if (basis) items.push({ label: m.plan_dark(), value: <DarkLine darkness={darknessTonight(darkness)} timeZone={basis.timeZone} bare /> })
+  if (moonLine && basis) items.push({ label: m.tonight_moon(), value: <MoonLine moon={moonLine} timeZone={basis.timeZone} bare /> })
   if (grades && grades.length > 0) {
     const badges: GradeBadge[] = grades.flatMap((g) => (g.band && g.grade ? [{ band: g.band, grade: g.grade }] : []))
     items.push({ label: m.targets_goal_grades(), value: <GradeBadges grades={badges.length > 0 ? badges : null} wrap /> })

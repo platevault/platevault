@@ -72,8 +72,6 @@ function draftsOf(saved: Record<string, GoalSpec[]>): Record<string, GoalDraft> 
   return Object.fromEntries(Object.entries(saved).map(([key, specs]) => [key, draftOfSpecs(specs)]))
 }
 
-const sameGoal = (a: GoalSpec, b: GoalSpec) => a.kind === b.kind && (a.kind === "quality_bar" ? b.kind === "quality_bar" && a.criterion.criterion === b.criterion.criterion : a.channel === (b.kind === "quality_bar" ? undefined : b.channel))
-
 export function GoalsDialog({ project, panels, onClose }: { project: Project; panels: readonly GoalPanel[]; onClose: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
@@ -82,7 +80,7 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
   const [revision, setRevision] = useState(project.revision)
   const [saved, setSaved] = useState(() => savedOf(project, scopes))
   const [drafts, setDrafts] = useState(() => draftsOf(saved))
-  const [pending, setPending] = useState<{ scope: Scope; templateId: string; name: string; keeps: string[] } | null>(null)
+  const [pending, setPending] = useState<{ scope: Scope; templateId: string; name: string; unsaved: boolean } | null>(null)
   const [applyFailed, setApplyFailed] = useState<{ scope: Scope; templateId: string; failure: LibraryFailure } | null>(null)
   const templates = useQuery(libraryQuery("goalTemplateList"))
   const templatesFailure = templates.error ? failureOf(templates.error) : null
@@ -113,14 +111,6 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
     const result = await applyTemplate(scope, templateId)
     if (!result.ok) setApplyFailed({ scope, templateId, failure: result.failure })
   }
-  const goalName = (goal: GoalSpec) => {
-    if (goal.kind === "quality_bar") {
-      const c = goal.criterion
-      return m.project_goals_keep_bar({ criterion: c.criterion === "usable_only" ? m.goal_usable_frames() : m.domain_quality_max_fwhm({ arcsec: c.maxArcsec === null ? "–" : String(c.maxArcsec) }) })
-    }
-    const channel = goal.channel ?? m.palette_session_no_filter()
-    return goal.kind === "frame_count" ? m.project_goals_keep_frames({ channel }) : m.project_goals_keep_hours({ channel })
-  }
   const askTemplate = (scope: Scope, templateId: string) => {
     const draft = draftOf(scope)
     const stored = saved[scope.key] ?? []
@@ -128,8 +118,7 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
     const hasGoals = stored.length > 0 || draft.values.length > 0 || draft.kept.length > 0 || draft.bars.length > 0 || draft.maxArcsec !== null
     const template = templates.data?.find((t) => t.id === templateId)
     if (!hasGoals) return void applyAtOnce(scope, templateId)
-    const keeps = [...new Set(stored.filter((g) => !(template?.goals ?? []).some((t) => sameGoal(t, g))).flatMap((g) => goalName(g) ?? []))]
-    setPending({ scope, templateId, name: template?.name ?? templateId, keeps })
+    setPending({ scope, templateId, name: template?.name ?? templateId, unsaved: JSON.stringify(draft) !== JSON.stringify(draftOfSpecs(stored)) })
   }
 
   const label = m.settings_save()
@@ -180,7 +169,7 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
           open
           onOpenChange={(next) => !next && setPending(null)}
           title={m.project_goals_replace_title({ scope: pending.scope.label, template: pending.name })}
-          summary={[m.project_goals_replace_summary(), ...(pending.keeps.length > 0 ? [m.project_goals_template_keeps({ goals: pending.keeps.join(", ") })] : [])].join(" ")}
+          summary={pending.unsaved ? m.project_goals_unsaved_lost() : undefined}
           confirm={{ label: m.goal_apply_template(), kind: "destructive" }}
           onConfirm={async () => {
             const result = await applyTemplate(pending.scope, pending.templateId)

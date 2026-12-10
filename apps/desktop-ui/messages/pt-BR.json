@@ -103,7 +103,6 @@
   "history_back": "Voltar",
   "history_forward": "Avançar",
   "palette_title": "Paleta de comandos",
-  "palette_description": "Digite para buscar telas, registros e ações. Use as setas para mover e Enter para abrir.",
   "palette_search_label": "Buscar telas, registros e ações",
   "palette_empty": "Nada corresponde",
   "palette_group_go_to": "Ir para",
@@ -117,7 +116,6 @@
   "shortcuts_title": "Atalhos de teclado",
   "shortcuts_show": "Mostrar atalhos de teclado",
   "shortcuts_single_key": "Atalhos de uma tecla",
-  "shortcuts_single_key_hint": "Desativar os atalhos de tecla única desativa ?, / e [. Também desativa sequências com G e o Espaço em uma linha da tabela. {mod}K e {escape} continuam ativos.",
   "shortcuts_search": "Buscar ou ir para qualquer lugar",
   "shortcuts_focus_search": "Focar a busca ou o filtro da página",
   "shortcuts_toggle_sidebar": "Recolher ou expandir a barra lateral",
@@ -738,7 +736,7 @@
   "home_all_jobs": "Todas as {count} tarefas ›",
   "home_calendar": "Calendário",
   "home_calendar_label": "5 semanas em {site}",
-  "home_no_site_yet": "Adicione um local para ver a escuridão e a Lua desta noite.",
+  "home_no_site_yet": "Nenhum local ainda",
   "home_import_paused": "Importação pausada · {percent}%",
   "home_importing": [
     {
@@ -786,9 +784,8 @@
   "home_column_state": "Estado",
   "home_scan": "Escanear",
   "home_everything_imported": "Tudo foi importado.",
-  "home_add_captures_location": "Adicione um local de Capturas para encontrar novas capturas.",
   "home_ready_for": "Pronta para adicionar a {name}",
-  "home_import_to_start": "Importe capturas para começar a organizá-las.",
+  "home_import_to_start": "Nenhuma captura importada ainda",
   "home_nothing_to_sort": "Nada para organizar ou revisar.",
   "home_column_name": "Nome",
   "home_column_progress": "Progresso",
@@ -943,7 +940,6 @@
   "session_in_os_trash": "Na Lixeira do sistema",
   "session_edit": "Editar",
   "session_edit_name": "Nome",
-  "session_edit_name_help": "Deixe vazio para usar {name}.",
   "session_notes": "Notas",
   "session_rig_evidence": "Evidências de setup de {name}",
   "session_needs_target_first": "Precisa de um Alvo antes",
@@ -1007,7 +1003,6 @@
   "import_name_placeholder": "Nome",
   "import_save_source": "Salvar origem",
   "import_choose_folder_title": "Escolher pasta",
-  "import_choose_folder_description": "Dispositivo, pasta ou compartilhamento montado",
   "import_from_verb": "Importar de",
   "import_column_folder": "Pasta",
   "import_fallback": "Alternativo",
@@ -1459,6 +1454,7 @@
   "project_planner": "Planejador",
   "project_no_windows": "Sem janelas",
   "project_no_site": "nenhum local de observação",
+  "project_reason_no_site": "Sem local",
   "project_no_groups": "Nenhum grupo ainda",
   "project_no_pending_changes": "Nenhuma alteração pendente",
   "project_no_sessions": "Nenhuma sessão ainda · escolha nas Sugestões",
@@ -1468,7 +1464,7 @@
   "project_none_tonight": "Nenhuma hoje à noite",
   "project_planning": "Planejamento",
   "project_planning_of": "Planejamento de {name}",
-  "project_planning_pick_site": "Escolha um local de planejamento para ver as janelas desta noite.",
+  "project_planning_pick_site": "Nenhum local de planejamento escolhido",
   "project_planning_criteria_failed": "Não foi possível ler os critérios de Início",
   "project_next_window": "Próxima janela",
   "project_next_window_line": "{night}, {range}",
@@ -1479,7 +1475,6 @@
   "project_col_archive_path": "Caminho do arquivo",
   "project_remove_named": "Remover {name}",
   "project_remove_session": "Remover do projeto",
-  "project_remove_session_summary": "Sai da View no próximo Aplicar. Os arquivos permanecem no local.",
   "newproject_new_target": "Novo Alvo",
   "newproject_field_name": "Nome",
   "newproject_nothing_prefilled": "Nenhum Alvo confirmado para preencher.",
@@ -1670,19 +1665,19 @@
   "tonight_zero_moon": "Lua",
   "tonight_zero_short": "Curto demais",
   "targets_preset_best": "Melhores esta noite",
-  "targets_preset_best_definition": "O tempo de imagem está acima de 0 e um filtro de banda larga está ok esta noite. A predefinição ordena os alvos pelo tempo de imagem, do maior para o menor.",
+  "targets_preset_best_definition": "Tempo de imagem > 0 · Banda larga disponível",
   "targets_preset_narrowband": "Banda estreita (Lua acima)",
-  "targets_preset_narrowband_definition": "Com a Lua acima do horizonte, o tempo de imagem está acima de 0 e pelo menos um entre Ha, SII ou OIII está ok esta noite.",
+  "targets_preset_narrowband_definition": "Lua acima · Tempo de imagem > 0 · Ha, SII ou OIII disponível",
   "targets_preset_emission": "Nebulosas de emissão Ha",
-  "targets_preset_emission_definition": "Nebulosas de emissão com Ha adequado esta noite.",
+  "targets_preset_emission_definition": "Nebulosas de emissão · Ha disponível",
   "targets_preset_galaxies": "Galáxias céu escuro",
-  "targets_preset_galaxies_definition": "Galáxias, tempo de imagem acima de zero, Lua abaixo.",
+  "targets_preset_galaxies_definition": "Galáxias · Tempo de imagem > 0 · Lua abaixo",
   "targets_preset_planetary": "Nebulosas planetárias OIII",
-  "targets_preset_planetary_definition": "Nebulosas planetárias com OIII adequado esta noite.",
+  "targets_preset_planetary_definition": "Nebulosas planetárias · OIII disponível",
   "targets_preset_mosaic": "Candidatos a mosaico",
-  "targets_preset_mosaic_definition": "Alvos que precisam de 2 ou mais painéis em um equipamento selecionado.",
+  "targets_preset_mosaic_definition": "Painéis ≥ 2 · Equipamento selecionado",
   "targets_preset_fits": "Cabe bem",
-  "targets_preset_fits_definition": "Alvos que cobrem de 25% a 90% do campo de um equipamento selecionado.",
+  "targets_preset_fits_definition": "Cobertura do campo 25%–90% · Equipamento selecionado",
   "targets_preset_needs_rig": "Nenhum equipamento escolhido",
   "targets_preset_needs_narrowband": "Equipamento sem Ha, SII ou OIII",
   "targets_result_gone": "Resultado indisponível",
@@ -1716,6 +1711,23 @@
   "targets_remove_from_plan": "Remover do Plano",
   "target_no_open_project": "Nenhum Projeto aberto",
   "target_no_available_session": "Nenhuma sessão disponível: todas as cópias estão offline",
+  "target_select_session": "Selecione uma sessão",
+  "target_sessions_partial": "Adicionadas: {added}. Não adicionadas: {remaining}.",
+  "target_add_sessions": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Adicionar {count} sessão",
+        "countPlural=*": "Adicionar {count} sessões"
+      }
+    }
+  ],
   "target_open_project": "Abrir Projeto",
   "plan_list": "Lista do Plano",
   "plan_targets_count": [
@@ -2122,19 +2134,15 @@
   "run_entry_offline": "Offline: {name} não está conectado",
   "run_cleanup_volume_offline": "{name} está offline",
   "rungroup_panels_label": "Painéis de {name}",
-  "location_role_captures_description": "Light frames",
   "location_role_captures_add": "Adicionar local de capturas",
   "location_role_captures_picker": "Escolher pasta de capturas",
   "location_role_captures_list": "Locais de capturas",
-  "location_role_calibration_description": "Darks, flats e bias. Masters também.",
   "location_role_calibration_add": "Adicionar local de calibração",
   "location_role_calibration_picker": "Escolher pasta de calibração",
   "location_role_calibration_list": "Locais de calibração",
-  "location_role_results_description": "Imagens finalizadas e produtos",
   "location_role_results_add": "Adicionar local de resultados",
   "location_role_results_picker": "Escolher pasta de resultados",
   "location_role_results_list": "Locais de resultados",
-  "location_role_archive_description": "Transferências verificadas ao arquivo",
   "location_role_archive_add": "Adicionar local de arquivo",
   "location_role_archive_picker": "Escolher pasta de arquivo",
   "location_role_archive_list": "Locais de arquivo",
@@ -2360,7 +2368,6 @@
   "location_choose_folder_again": "Escolher pasta de novo",
   "location_remap": "Remapear",
   "location_default_archive": "Arquivo padrão",
-  "location_default_archive_help": "As etapas de arquivamento oferecem este local primeiro. Mudar isso não move arquivos.",
   "location_default_archive_none": "Nenhum padrão definido",
   "sessions_archive_title_count": [
     {
@@ -2586,7 +2593,6 @@
   "location_unreadable_folders": "Pastas ilegíveis na última varredura",
   "location_scope_retry": "Escanear {path} de novo",
   "location_unread_folders_since": "Pastas que nenhuma varredura leu desde que falharam",
-  "location_unread_folders_hint": "Cada uma fica aqui até que termine uma varredura dela ou de uma pasta acima dela. Um Reescanear do local inteiro concluído substitui esta lista; uma varredura cancelada ou com falha não muda nada.",
   "location_scan_history_capped": "Resultados de varreduras mais antigas não verificados: só as {n} varreduras mais recentes foram lidas, então uma pasta que falhou antes pode não aparecer aqui. Um Reescanear concluído verifica todas as pastas.",
   "location_scan_status_running": "Escaneando {name}: {found} encontrados, {read} lidos",
   "location_scan_status_completed": "{name}: varredura concluída",
@@ -2670,7 +2676,6 @@
   "site_twilight_nautical": "Náutica",
   "site_sun_below": "Sol −{degrees}°",
   "site_min_altitude_field": "Altura mín. (°)",
-  "site_default_help": "Os lembretes passam para o local padrão.",
   "site_save_changes_button": "Salvar alterações",
   "site_no_default": "Sem local padrão",
   "site_none": "Nenhum local",
@@ -2688,13 +2693,12 @@
   "settings_lookup_simbad_only": "Só SIMBAD",
   "settings_lookup_resolved": "Resolvido por {provider}",
   "settings_lookup_not_found": "Não foi possível encontrar online um objeto chamado {query}.",
-  "settings_lookup_failed": "A busca online não respondeu. Nada mudou.",
+  "settings_lookup_failed": "A busca online não respondeu.",
   "settings_lookup_ambiguous": "Nenhum objeto único se chama {query}. Tente um nome mais específico.",
   "settings_lookup_invalid_name": "{query} não tem letras nem dígitos para pesquisar. Digite o nome de um Alvo, por exemplo NGC 7000.",
   "settings_lookup_off": "Busca online desativada · nada enviado",
   "settings_lookup_query_empty": "Digite o nome ou apelido de um Alvo para pesquisar, por exemplo NGC 7000.",
   "settings_lookup_online": "Buscar Alvos online",
-  "settings_lookup_online_help": "Envia nomes de Alvos ao provedor. O escaneamento continua quando uma busca falha.",
   "settings_lookup_provider": "Provedor",
   "settings_lookup_test": "Testar",
   "settings_lookup_query": "Nome a buscar",
@@ -2790,7 +2794,6 @@
   "apps_fail_next_launch": "Falhar próxima abertura",
   "settings_raw_frames": "Frames brutos",
   "settings_keep_raws": "Manter frames brutos de calibração",
-  "settings_keep_raws_help": "Quando desativado, o PlateVault move os frames brutos de calibração para a Lixeira do sistema quando o master correspondente é registrado.",
   "settings_name_required": "Nome obrigatório",
   "settings_name_taken": "Nome em uso",
   "template_add_channel": "Adicione um canal",
@@ -2820,7 +2823,6 @@
   "equipment_add_filter": "Adicionar filtro",
   "equipment_matches_filter": "Corresponde a FILTER",
   "equipment_matches_instrume": "Corresponde a INSTRUME",
-  "equipment_comma_separated": "Separados por vírgula; digite \\, para uma vírgula dentro de um valor",
   "equipment_bands": "Bandas",
   "equipment_error_whole_pixels": "Pixels inteiros > 0",
   "equipment_error_microns": "µm > 0",
@@ -2829,7 +2831,6 @@
   "equipment_camera_alias": "Apelido da câmera",
   "equipment_alias_twice": "Apelido repetido",
   "equipment_twin_alias": "Apelido da outra {name}",
-  "equipment_twin_alias_help": "Em {rigs}",
   "equipment_twin_alias_help_no_rig": "Em nenhum setup",
   "equipment_mono": "Mono",
   "equipment_osc": "OSC",
@@ -3874,7 +3875,7 @@
   "domain_naming_unmatched_brace": "Uma chave está sem par: escreva cada token entre chaves",
   "op_trash_other_copy_refused": "O PlateVault recusou mover outra cópia para a Lixeira: {reason}",
   "op_trash_moved": "Movido para a Lixeira do sistema",
-  "op_trash_summary": "{trashed} movidos para a Lixeira do sistema ({bytes}). {refused} permaneceram no local com um motivo. Esta operação não excluiu nada permanentemente.",
+  "op_trash_summary": "{trashed} movidos para a Lixeira do sistema ({bytes}). {refused} permaneceram no local com um motivo.",
   "op_trash_frames_kept": [
     {
       "declarations": [
@@ -3977,7 +3978,7 @@
       }
     }
   ],
-  "store_catalog_only_detail": "{name}. Apenas no catálogo. Os cabeçalhos dos arquivos de origem não foram alterados.",
+  "store_catalog_only_detail": "{name}. Apenas no catálogo.",
   "store_label_add_to_my_targets": "Adicionar {name} aos favoritos",
   "store_label_remove_from_my_targets": "Remover {name} dos favoritos",
   "store_target_from_resolver": "Coordenadas, tamanho e tipo de {resolver}.",
@@ -4014,7 +4015,6 @@
   "store_label_goal_template": "Modelo de metas {name}",
   "store_saved_goal_template": "Modelo de metas salvo: {name}",
   "store_saved_goal_template_deleted": "Modelo de metas excluído: {name}",
-  "store_goal_template_deleted_detail": "Os Projetos mantêm os valores copiados dele.",
   "store_label_naming_template": "Modelo de nomes para {type}",
   "store_saved_naming_default": "Padrão de nomes restaurado: {type}",
   "store_saved_naming_template": "Modelo de nomes salvo: {type}",
@@ -4027,11 +4027,11 @@
   "store_reason_still_being_written": "Gravação em andamento",
   "store_saved_added_to_library": "{name} adicionado à biblioteca de calibração",
   "store_label_clean_up_named": "Limpeza de {name}",
-  "op_prep_denied": "Não é possível ler {path}. Nada foi gravado.",
-  "op_prep_not_reachable": "Não há um item legível em {path}. Nada foi gravado.",
+  "op_prep_denied": "Não é possível ler {path}.",
+  "op_prep_not_reachable": "Não há um item legível em {path}.",
   "op_prep_source_changed": "Os bytes da origem diferem da impressão digital do catálogo. Antes de preparar, reescaneie e revise a origem.",
   "op_prep_destination_exists": "O destino já existe em {path}. O PlateVault não o sobrescreveu. Escolha outro destino.",
-  "op_prep_write_removed": "Não é possível gravar em {folder}. Nada foi gravado.",
+  "op_prep_write_removed": "Não é possível gravar em {folder}.",
   "op_prep_destination_offline": "O volume de destino de {folder} não está montado.",
   "op_prep_reread_failed": "Não foi possível verificar o arquivo gravado em {path} com o resumo esperado.",
   "op_prep_written_verified": "Gravada e relida em relação ao seu instantâneo.",
@@ -4158,7 +4158,7 @@
   "store_location_repoint_detail": "Nenhum frame escaneado referenciava a pasta anterior.",
   "store_label_removal_of": "Remoção de {name}",
   "store_saved_removed": "{name} removido",
-  "store_location_removed_detail": "Somente o registro. {path} e seus arquivos estão inalterados.",
+  "store_location_removed_detail": "{path}",
   "store_label_retirement_of": "Aposentadoria de {name}",
   "store_saved_retired": "{name} aposentado",
   "store_location_retired_detail": [
@@ -4174,9 +4174,9 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "{n} cópias em {path} estão marcadas como Retired e não contam mais nos totais de integração. Nenhum arquivo foi excluído, movido ou modificado.",
-        "count=*, countPlural=one": "{n} cópia em {path} está marcada como Retired e não conta mais nos totais de integração. Nenhum arquivo foi excluído, movido ou modificado.",
-        "count=*, countPlural=*": "{n} cópias em {path} estão marcadas como Retired e não contam mais nos totais de integração. Nenhum arquivo foi excluído, movido ou modificado."
+        "count=0, countPlural=*": "{n} cópias em {path} estão marcadas como Retired e não contam mais nos totais de integração.",
+        "count=*, countPlural=one": "{n} cópia em {path} está marcada como Retired e não conta mais nos totais de integração.",
+        "count=*, countPlural=*": "{n} cópias em {path} estão marcadas como Retired e não contam mais nos totais de integração."
       }
     }
   ],
@@ -4227,14 +4227,13 @@
   "store_site_default_detail": "{name} é o local padrão.",
   "store_label_default_site": "Local padrão {name}",
   "store_saved_default_site": "{name} é o local padrão",
-  "store_site_reminders_moved": "Os lembretes agora usam {name}. Nenhum campo dos locais foi alterado.",
-  "store_site_pointer_moved": "O local padrão mudou. Nenhum campo dos locais foi alterado.",
+  "store_site_reminders_moved": "Os lembretes agora usam {name}.",
+  "store_site_pointer_moved": "O local padrão mudou.",
   "store_label_removal_of_site": "Remoção do local de observação {name}",
   "store_saved_site_removed": "Local de observação {name} removido",
   "store_label_target_lookup": "Configuração de busca de Alvos",
   "store_saved_lookup_on": "Busca de Alvos online ativada ({provider})",
   "store_saved_lookup_off": "Busca de Alvos online desativada",
-  "store_lookup_off_detail": "A busca local de Alvos continua funcionando offline.",
   "store_saved_measurements_imported": "Medições importadas",
   "store_measurements_detail": [
     {
@@ -4250,9 +4249,9 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "{n} linhas de {path} foram anexadas como valores importados não verificados. {rows} linhas não corresponderam a nenhum frame. A inclusão dos frames e a qualidade permanecem inalteradas.",
-        "count=*, countPlural=one": "{n} linha de {path} foi anexada como valor importado não verificado. {rows} linhas não corresponderam a nenhum frame. A inclusão dos frames e a qualidade permanecem inalteradas.",
-        "count=*, countPlural=*": "{n} linhas de {path} foram anexadas como valores importados não verificados. {rows} linhas não corresponderam a nenhum frame. A inclusão dos frames e a qualidade permanecem inalteradas."
+        "count=0, countPlural=*": "{n} linhas de {path} foram anexadas como valores importados não verificados. {rows} linhas não corresponderam a nenhum frame.",
+        "count=*, countPlural=one": "{n} linha de {path} foi anexada como valor importado não verificado. {rows} linhas não corresponderam a nenhum frame.",
+        "count=*, countPlural=*": "{n} linhas de {path} foram anexadas como valores importados não verificados. {rows} linhas não corresponderam a nenhum frame."
       }
     }
   ],
@@ -4271,9 +4270,9 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "{n} linhas de {path} foram anexadas como valores importados não verificados. {rows} linhas não corresponderam a nenhum frame ({changed} tinham bytes diferentes do registro do PlateVault ou não puderam ser lidas). A inclusão dos frames e a qualidade permanecem inalteradas.",
-        "count=*, countPlural=one": "{n} linha de {path} foi anexada como valor importado não verificado. {rows} linhas não corresponderam a nenhum frame ({changed} tinham bytes diferentes do registro do PlateVault ou não puderam ser lidas). A inclusão dos frames e a qualidade permanecem inalteradas.",
-        "count=*, countPlural=*": "{n} linhas de {path} foram anexadas como valores importados não verificados. {rows} linhas não corresponderam a nenhum frame ({changed} tinham bytes diferentes do registro do PlateVault ou não puderam ser lidas). A inclusão dos frames e a qualidade permanecem inalteradas."
+        "count=0, countPlural=*": "{n} linhas de {path} foram anexadas como valores importados não verificados. {rows} linhas não corresponderam a nenhum frame ({changed} tinham bytes diferentes do registro do PlateVault ou não puderam ser lidas).",
+        "count=*, countPlural=one": "{n} linha de {path} foi anexada como valor importado não verificado. {rows} linhas não corresponderam a nenhum frame ({changed} tinham bytes diferentes do registro do PlateVault ou não puderam ser lidas).",
+        "count=*, countPlural=*": "{n} linhas de {path} foram anexadas como valores importados não verificados. {rows} linhas não corresponderam a nenhum frame ({changed} tinham bytes diferentes do registro do PlateVault ou não puderam ser lidas)."
       }
     }
   ],
@@ -4937,7 +4936,6 @@
   "plan_download_ics": "Baixar .ics",
   "plan_reminder_badge": "Lembrete",
   "plan_reason_lead_out_of_range": "a antecedência deve passar de 30 minutos e ter no máximo 7 dias",
-  "plan_lead_out_of_range": "Acima de 30 min, até 7 dias",
   "plan_reminders_while_open": "Os lembretes só funcionam enquanto o PlateVault está aberto",
   "plan_reminder_notice_hours": "Janela de {name} em {hours} h",
   "plan_reminder_missed_closed": "Perdido enquanto o PlateVault estava fechado: {name}",
@@ -5852,7 +5850,6 @@
   "calibration_settings_saved": "Configurações de calibração salvas",
   "calibration_unit_days": "dias",
   "calibration_replace_file": "Arquivo master",
-  "calibration_replace_file_help": "FITS ou XISF · mesmo tipo",
   "calibration_import_none_imported": "Nenhum master importado",
   "calibration_import_partly": "{imported} importados · {refused} não importados",
   "calibration_import_select_files": "Selecione pelo menos um arquivo",
@@ -6005,7 +6002,6 @@
   "project_apply": "Aplicar",
   "project_apply_first": "Primeiro Aplicar: cria a View",
   "project_apply_in_project_ellipsis": "Aplicar em {name}…",
-  "project_apply_readd_view": "A estrutura de pastas muda: adicione a View de novo na sua ferramenta depois de Aplicar.",
   "project_apply_space": "Espaço necessário",
   "project_apply_space_two_views": "{size} · espaço para duas Views completas durante a execução",
   "project_apply_unplaced": "Arquivos que o PlateVault não colocou",
@@ -6086,7 +6082,6 @@
   ],
   "project_duplicate": "Duplicar",
   "project_duplicate_name": "{name} (cópia)",
-  "project_duplicate_no_files": "Nenhum arquivo copiado",
   "project_duplicate_part_goals": "Metas",
   "project_duplicate_part_groups": "Grupos e seus nomes",
   "project_duplicate_part_notes": "Notas",
@@ -6430,7 +6425,6 @@
   "import_split_limits": "Divisão em sessões",
   "import_split_centre": "Limite do centro",
   "import_split_rotation": "Limite de rotação",
-  "import_split_help": "Um frame inicia outra sessão se exceder qualquer um dos limites em relação ao primeiro frame da sessão. Esses limites valem apenas para esta importação.",
   "import_split_settings": "Configurações: {value}",
   "import_split_use_settings": "Usar limites das Configurações",
   "import_split_settings_in_use": "Usando os limites de Configurações",
@@ -6748,8 +6742,6 @@
   "naming_folder_templates": "Modelos de pasta",
   "naming_no_changes": "Sem alterações",
   "naming_keyword_group": "Grupo",
-  "naming_keyword_group_help": "O WBPP agrupa os frames por este prefixo de pasta, como em {keyword}_<nome do grupo>",
-  "naming_keyword_panel_help": "O WBPP agrupa os painéis de mosaico por este prefixo de pasta, como em {keyword}_<nome do painel>",
   "store_label_naming_omit": "Tokens de nomeação omitidos",
   "store_saved_naming_omit": "Tokens omitidos salvos",
   "template_balance_range": "{min}-{max} %",
@@ -7084,7 +7076,6 @@
   "calibration_diagram_in_night": "Na pasta da noite",
   "calibration_diagram_mixed_darks": "Versões de darks misturadas",
   "calibration_diagram_mixed_bias": "Versões de bias misturadas",
-  "calibration_diagram_mixed_note": "{kinds}: o Projeto mistura versões com as mesmas configurações. Cada pasta de noite usa a versão fixada pelas lights, então nenhuma fica compartilhada.",
   "calibration_diagram_offline": [
     {
       "declarations": [
@@ -7105,9 +7096,9 @@
   ],
   "calibration_diagram_group_empty": "Nenhuma sessão neste grupo",
   "calibration_diagram_loading": "Carregando o diagrama de calibração",
-  "calibration_diagram_empty": "Nenhuma sessão ainda. O diagrama é preenchido conforme o Project as adiciona.",
+  "calibration_diagram_empty": "Nenhuma sessão ainda.",
   "view_tree_loading": "Carregando o plano da View",
-  "view_tree_empty": "Nada para colocar ainda. Adicione sessões para planejar a View.",
+  "view_tree_empty": "Nada para colocar ainda.",
   "view_tree_links": [
     {
       "declarations": [
@@ -7122,43 +7113,6 @@
         "count=0, countPlural=*": "{count} links",
         "count=*, countPlural=one": "{count} link",
         "count=*, countPlural=*": "{count} links"
-      }
-    }
-  ],
-  "view_tree_links_note": [
-    {
-      "declarations": [
-        "input count",
-        "input n",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "count",
-        "countPlural"
-      ],
-      "match": {
-        "count=0, countPlural=*": "Os {n} links apontam para seus originais.",
-        "count=*, countPlural=one": "O {n} link aponta para o original.",
-        "count=*, countPlural=*": "Os {n} links apontam para seus originais."
-      }
-    }
-  ],
-  "view_tree_copies_note": [
-    {
-      "declarations": [
-        "input count",
-        "input n",
-        "input size",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "count",
-        "countPlural"
-      ],
-      "match": {
-        "count=0, countPlural=*": "As {n} cópias independentes ocupam {size} no total. Cada pasta recebe sua cópia de cada arquivo, clonada quando houver suporte.",
-        "count=*, countPlural=one": "A {n} cópia independente ocupa {size} no total. Cada pasta recebe sua cópia de cada arquivo, clonada quando houver suporte.",
-        "count=*, countPlural=*": "As {n} cópias independentes ocupam {size} no total. Cada pasta recebe sua cópia de cada arquivo, clonada quando houver suporte."
       }
     }
   ],
@@ -7262,9 +7216,7 @@
     }
   ],
   "calibration_import_files_label": "Arquivos master",
-  "calibration_import_files_help": "FITS ou XISF",
   "calibration_import_preview_label": "Arquivos master escolhidos",
-  "calibration_old_after_help": "A verificação de idade vale para darks e bias, não para flats",
   "store_cal_camera_needed": "Os rigs têm {cameras} câmeras {model}. Escolha de qual câmera veio este master.",
   "calibration_raw_sets": "Conjuntos brutos",
   "calibration_raw_set": "Conjunto bruto",
@@ -7315,7 +7267,7 @@
   "calibration_open_output": "Abrir Output de {project}",
   "calibration_newest_version": "Versão mais recente",
   "calibrate_check_title": "Verificação da calibração",
-  "calibrate_diagram_title": "O que cada conjunto de lights recebe",
+  "calibrate_diagram_title": "Conjuntos de lights",
   "calibrate_problems_of": "Sessões a corrigir em {name}",
   "calibrate_problems_title": "Sessões a corrigir antes de aplicar",
   "output_choose_file_first": "Escolha primeiro um arquivo em Processing",
@@ -7429,26 +7381,6 @@
   "view_new_view": "A nova View",
   "view_no_applications": "Nenhum localizado · Configurações › Aplicativos",
   "view_note_add_view": "Adicione View/ no {name}",
-  "view_note_saspro_two_passes": "O projeto mistura versões de darks com as mesmas configurações: processe em duas passagens no SASpro, uma por versão.",
-  "view_note_siril_links": "Os conjuntos são links simbólicos em qualquer modo de entrada.",
-  "view_note_siril_sets": [
-    {
-      "declarations": [
-        "input count",
-        "input n",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "count",
-        "countPlural"
-      ],
-      "match": {
-        "count=0, countPlural=*": "Processing/Siril/ contém {n} conjuntos. As pastas lights/, flats/, darks/ e biases/ de cada conjunto apontam para a View.",
-        "count=*, countPlural=one": "Processing/Siril/ contém {n} conjunto. As pastas lights/, flats/, darks/ e biases/ apontam para a View.",
-        "count=*, countPlural=*": "Processing/Siril/ contém {n} conjuntos. As pastas lights/, flats/, darks/ e biases/ de cada conjunto apontam para a View."
-      }
-    }
-  ],
   "view_note_wbpp_group": "Use {keyword} como palavra-chave de Pre e Post",
   "view_note_wbpp_output": "Defina o diretório de saída como {path}",
   "view_note_wbpp_pre": "Use {keyword} como palavra-chave de Pre",
@@ -7484,13 +7416,6 @@
   "view_evidence_source": "Origem",
   "view_evidence_verified": "Verificado",
   "view_evidence_no_proof": "Nenhuma prova registrada",
-  "view_layout_note_of": "Layout no {name}",
-  "view_layout_note_provisional": "Provisório",
-  "view_layout_note_siril": "Processing/Siril/<set>/ contém lights/, flats/, darks/ e biases/ como links simbólicos para View/, um conjunto por grupo e filtro. Quando um grupo e filtro abrangem noites com flats separados, cada noite tem seu próprio conjunto, unido com o Sirilic.",
-  "view_layout_note_siril_unsupported": "Não suportado: só Cópias. Os conjuntos do Siril são links simbólicos nos dois modos, então um local sem links simbólicos não pode aplicar.",
-  "view_layout_note_wbpp": "Adicione View/ ao WBPP. Palavras-chave: NIGHT só no Pre, GROUP ou PANEL no Pre e no Post. Referência de registro: auto por GROUP. Pasta de saída: Processing/WBPP/.",
-  "view_layout_note_seti": "Carregue de View/, com uma tag de sessão por noite tirada dos nomes dos arquivos. Pasta de empilhamento: Processing/SASpro/.",
-  "view_layout_note_generic": "Sem layout de ferramenta. O aplicativo recebe View/ como está.",
   "view_input_writes": "Escrita nas entradas",
   "view_open_entries_changed_unnamed": "Algumas entradas da View diferem do seu registro do Aplicar: aplique de novo",
   "view_open_not_located": "{name} não foi localizado: localize-o em Configurações › Aplicativos",
@@ -7621,7 +7546,6 @@
   "project_add_none": "Nenhuma sessão pronta para adicionar",
   "project_add_no_match": "Nenhuma sessão corresponde aos filtros",
   "project_duplicate_part_count": "{part} ({count})",
-  "project_duplicate_current_pins": "Calibração atual, não o instantâneo do fechamento",
   "project_sessions_need_calibration": [
     {
       "declarations": [
@@ -7652,7 +7576,7 @@
   "action_failure_unsupported_format": "O PlateVault não é compatível com este formato de arquivo.",
   "action_failure_metadata_unreadable": "Não é possível ler os metadados do arquivo.",
   "action_failure_provider_unavailable": "O serviço de consulta está indisponível. Tente de novo mais tarde.",
-  "action_failure_persistence_failure": "O PlateVault não conseguiu salvar a alteração. Nada foi gravado.",
+  "action_failure_persistence_failure": "O PlateVault não conseguiu salvar a alteração.",
   "action_failure_no_byte_proof": "O PlateVault não conseguiu comprovar que a cópia é idêntica ao original byte a byte.",
   "action_failure_symlinks_unavailable": "Links simbólicos não estão disponíveis aqui. Use cópias.",
   "action_failure_links_unsupported": "Este volume não é compatível com links.",
@@ -7735,7 +7659,6 @@
   "history_label": "Histórico",
   "shell_error_doc_title": "Página não exibida",
   "shell_error_title": "O PlateVault não conseguiu mostrar esta página",
-  "shell_error_body": "Sua biblioteca e os arquivos dela não foram alterados.",
   "shell_error_reload": "Recarregar",
   "status_bar_issues_failed": "Não foi possível ler os problemas",
   "status_bar_locations_failed": "Não foi possível ler os locais",
@@ -7819,6 +7742,9 @@
   "home_goal_waiting": "+{amount} aguardando",
   "home_goal_met_of": "{met}/{total} cumpridas",
   "home_goal_line": "{channel}: {text}",
+  "home_goal_tip_channel": "Canal",
+  "home_goal_tip_target": "Meta",
+  "home_goal_tip_done": "Feito",
   "home_wait_calibration": "Calibração necessária",
   "home_wait_apply": "Apply não concluído",
   "home_wait_view": "View antiga a conferir",
@@ -7886,11 +7812,10 @@
   "session_field_number": "Digite um número ou deixe em branco para limpar o valor.",
   "session_apply_correction": "Aplicar correção",
   "session_correction_value": "Valor",
-  "session_correction_blank_clears": "Em branco limpa o valor. Os arquivos de origem não mudam.",
   "session_correction_cleared": "Limpo",
   "session_correction_sessions_after": "Sessões depois",
   "session_correction_replaced": "Sessões substituídas",
-  "session_correction_targets_pending": "Correção aplicada. As sugestões de Alvo serão atualizadas na próxima varredura.",
+  "session_correction_targets_pending": "Correção aplicada.",
   "session_edit_value": "Editar valor",
   "session_correct_metadata_of": "Corrigir metadados de {name}",
   "import_reason_trash_unsupported": "O volume não tem Lixeira; a origem foi mantida",
@@ -7903,7 +7828,7 @@
   "import_reason_destination_changed": "A pasta de destino mudou durante a importação",
   "import_reason_write_failed": "O destino não pôde ser gravado",
   "import_reason_interrupted": "Interrompido antes de o resultado ser registrado",
-  "import_reason_protected": "Protegido: o PlateVault nunca o altera",
+  "import_reason_protected": "Protegido",
   "import_duplicate_same_import": "Igual a {path} nesta importação",
   "import_duplicate_at_destination": "O destino já tem estes bytes",
   "import_device_reads_as": "Lido como",
@@ -7913,10 +7838,7 @@
   "import_saved_sources": "Origens salvas",
   "import_no_saved_sources": "Nenhuma origem salva",
   "import_name_needed": "Dê um nome à origem primeiro",
-  "import_copy_effect": "Copiar: cada origem fica onde está; cada cópia é verificada por SHA-256.",
-  "import_move_effect": "Mover: cada origem vai para a Lixeira do sistema depois que a cópia e a origem conferem por SHA-256. Uma origem num volume sem Lixeira é mantida.",
   "import_source_offline": "A origem não está conectada",
-  "import_source_offline_detail": "Conecte-a de novo para pré-visualizar ou importar; nada nela foi alterado.",
   "import_use_location": "Usar local",
   "import_target_recommended": "Não classificado · mais próximo {name}",
   "import_use_named_target": "Arquivar em {name}",
@@ -7925,13 +7847,12 @@
   "import_take_back": "Incluir de novo",
   "import_leave_out": "Deixar de fora",
   "import_interrupted": "Importação interrompida",
-  "import_interrupted_detail": "Os arquivos verificados mantêm seu estado e o restante aguarda. Tentar de novo retoma quando a origem voltar, sem copiar de novo os arquivos verificados.",
   "import_failed_verification": "Falha na verificação",
   "import_sources_trashed": "Origens na Lixeira",
   "import_sources_kept": "Origens mantidas",
   "import_missing": "Esta importação não está no catálogo",
   "home_import_ellipsis": "Importar…",
-  "home_no_criteria_yet": "Defina os critérios para ver as metas e janelas desta noite.",
+  "home_no_criteria_yet": "Nenhum critério definido",
   "home_set_criteria": "Definir critérios",
   "home_edit_criteria": "Editar critérios",
   "home_save_criteria": "Salvar critérios",
@@ -7942,7 +7863,6 @@
   "criteria_darkness_nautical": "Náutica (Sol abaixo de −12°)",
   "criteria_darkness_astronomical": "Astronômica (Sol abaixo de −18°)",
   "criteria_moon": "Lua",
-  "criteria_moon_note": "As janelas dos alvos usam este limite. As notas das metas usam a curva da Lua de cada filtro nas Configurações.",
   "criteria_moon_none": "Sem limite",
   "criteria_moon_below_horizon": "Abaixo do horizonte",
   "criteria_moon_min_separation": "Pelo menos uma separação",
@@ -7964,7 +7884,7 @@
   "reason_destination_mismatch": "A cópia no destino não corresponde à origem",
   "reason_destination_changed": "O destino mudou",
   "reason_interrupted": "Interrompido: não é possível comprovar o que aconteceu",
-  "reason_protected": "Protegido: o PlateVault nunca o move",
+  "reason_protected": "Protegido",
   "project_record_unavailable": "Os detalhes do Projeto ainda não podem ser lidos",
   "projects_read_failed": "Não foi possível ler os Projetos",
   "wrapup_step_trash": "Lixeira",
@@ -8178,7 +8098,6 @@
       }
     }
   ],
-  "apply_sheet_foreign_hint": "Os arquivos marcados vão para a nova View; os demais ficam em View (previous)/.",
   "wrapup_recorded_at": "Registrado",
   "wrapup_archive_resumes": "O arquivamento parou antes de terminar: o PlateVault o retoma na próxima abertura",
   "wrapup_kept_in_place": [
@@ -8264,7 +8183,6 @@
   "calibrate_source": "Origem",
   "calibrate_none_placed": "Nenhum arquivo de calibração na próxima View",
   "calibrate_frozen_title": "Calibração usada no encerramento",
-  "newproject_subjects_hint": "Pesquise seus Alvos, os catálogos ou online",
   "output_name_preview": "Output/{name}",
   "project_leave_out_frames": "Deixar quadros de fora",
   "project_unusable_excluded": [
@@ -8303,7 +8221,7 @@
   "targets_add_failed": "{name} não foi adicionado a Meus alvos",
   "targets_preset_failed": "A alteração do preset não foi salva",
   "targets_lookup_not_searched": "A busca online não foi feita; os resultados vêm de Meus alvos, da biblioteca e dos catálogos incluídos",
-  "targets_needs_criteria": "Defina os critérios de planejamento no Início para ver os valores desta noite dos seus alvos",
+  "targets_needs_criteria": "Nenhum critério de planejamento definido",
   "targets_reason_no_criteria": "Sem critérios de planejamento",
   "targets_max_alt": "Alt. máx.",
   "tonight_spark_peak": "Máx. {altitude}° às {time}",
@@ -8349,13 +8267,11 @@
   "settings_app_kind_siril": "Siril",
   "settings_app_kind_wbpp": "PixInsight WBPP",
   "settings_gap_location_footprint": "A biblioteca ainda não informa contagem de frames nem ocupação por local.",
-  "settings_gap_refusals": "A biblioteca ainda não guarda histórico de recusas nem de salvamentos que falharam, então Atividade lista só operações.",
-  "settings_gap_refusals_paged": "A biblioteca ainda não guarda histórico de recusas nem de salvamentos que falharam, então Atividade lista só operações: as {n} mais recentes de cada tipo.",
+  "settings_gap_refusals_paged": "As {n} mais recentes de cada tipo",
   "settings_gap_target_lookup": "A biblioteca ainda não tem comando para ler ou mudar a busca online. A busca de alvos continua consultando o provedor.",
   "settings_joined": "{first} · {second}",
   "settings_locale_status": "{name}: {status}",
   "settings_location_footprint_title": "Frames e ocupação",
-  "settings_low_space_help": "Um local mostra Pouco espaço quando o espaço livre do volume fica abaixo desta parte da capacidade do volume.",
   "settings_low_space_below": "Pouco espaço abaixo de",
   "settings_low_space_range": "Digite uma porcentagem inteira de 1 a 50",
   "settings_locations_one": "Mostrando {name}",
@@ -8364,9 +8280,7 @@
   "settings_restore_naming_title": "Restaurar os modelos de pasta padrão?",
   "settings_retire_files": "Arquivos no disco",
   "settings_symlinks_in": "Symlinks em {name}",
-  "settings_symlinks_note": "Views com symlinks precisam do Modo de desenvolvedor no Windows. Cópias sempre funcionam, então a configuração inicial nunca espera por ele.",
   "settings_developer_mode_check": "Verificar agora",
-  "settings_developer_mode_check_note": "A verificação grava e remove um arquivo de teste em {name}.",
   "settings_template_required": "Digite um modelo",
   "settings_unit_arcmin": "′",
   "settings_unit_percent": "%",
@@ -8410,7 +8324,6 @@
   "settings_volume_network": "Compartilhamento de rede",
   "settings_volume_removable": "Disco removível",
   "setup_criteria_needed": "Defina os critérios de planejamento",
-  "setup_criteria_note": "O Esta noite e o calendário do Início usam estes valores. O PlateVault não preenche nenhum deles.",
   "walk_stop_activity": "Atividade lista as varreduras, medições e adoções que o PlateVault executou.",
   "walk_stop_calibration": "Calibração guarda seus darks, flats, bias e masters.",
   "walk_stop_home": "Início mostra o que precisa de você, o plano desta noite e o que chegou.",
@@ -8427,18 +8340,12 @@
   "wrapup_link_updates": "Referências da View a reapontar",
   "wrapup_link_current": "Alvo atual",
   "wrapup_link_proposed": "Alvo proposto",
-  "goal_fwhm_shared": "Um limite para todas as metas: cada alvo guarda um único critério de qualidade.",
   "newproject_templates_failed": "Não foi possível ler os modelos de meta: {reason}",
   "project_goals_edit": "Editar metas",
   "project_goals_scope_panel": "{subject} · {panel}",
   "project_goals_replace_title": "Aplicar {template} a {scope}?",
-  "project_goals_replace_summary": "As metas salvas que o modelo também define recebem os valores dele agora, e as outras metas do modelo são adicionadas. As edições não salvas desta lista são descartadas; as outras listas mantêm as suas.",
-  "project_goals_template_keeps": "Estas metas salvas ficam como estão: {goals}.",
   "project_goals_template_failed": "Não foi possível aplicar o modelo: {reason}",
   "project_goals_duplicate": "{channel} tem duas metas que contam do mesmo jeito. Altere ou remova uma.",
-  "project_goals_keep_hours": "{channel}, horas",
-  "project_goals_keep_frames": "{channel}, quadros",
-  "project_goals_keep_bar": "Barra de qualidade ({criterion})",
   "location_retire_projects_count": [
     {
       "declarations": [
@@ -8523,5 +8430,9 @@
   "frame_star_warning_masked_samples_excluded": "Amostras mascaradas excluídas",
   "frame_star_warning_blended": "Mesclada com uma vizinha",
   "frame_star_warning_saturation_unknown": "Nível de saturação desconhecido",
-  "frame_cutouts": "Recortes"
+  "frame_cutouts": "Recortes",
+  "project_apply_readd_view": "Adicione o View de novo na sua ferramenta",
+  "import_move_trashes_sources": "Arquivos de origem para a Lixeira: {count}",
+  "project_goals_unsaved_lost": "As edições não salvas serão perdidas",
+  "equipment_matches_example": "Ha, SII"
 }

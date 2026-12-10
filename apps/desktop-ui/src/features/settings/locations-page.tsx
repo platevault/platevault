@@ -102,7 +102,7 @@ function LowSpaceSection() {
   const record = workflow.data
   const edit = record ? <ActionButton action={{ id: "edit-low-space", label: m.settings_edit(), icon: Pencil, opensDialog: true, run: () => setEditing(true) }} /> : undefined
   return (
-    <Section title={m.status_low_space()} description={m.settings_low_space_help()} actions={edit}>
+    <Section title={m.status_low_space()} actions={edit}>
       <Read query={workflow} label={m.status_low_space()}>
         {(data) => <KeyValueList items={[{ label: m.settings_low_space_below(), value: m.settings_value_percent({ value: numberText(data.settings.storage.lowSpacePercent) }) }]} />}
       </Read>
@@ -141,7 +141,6 @@ function LowSpaceDialog({ record, open, onOpenChange }: { record: WorkflowSettin
     >
       <NumberField
         label={m.settings_low_space_below()}
-        description={m.settings_low_space_help()}
         unit={m.settings_unit_percent()}
         min={LOW_SPACE.min}
         max={LOW_SPACE.max}

@@ -36,7 +36,6 @@ export function PlanCriteriaFields({ values, set, errorOf }: PlanCriteriaFieldsP
       />
       <SelectField
         label={m.criteria_moon()}
-        description={m.criteria_moon_note()}
         value={values.moon}
         options={[choose, ...MOON.map((value) => ({ value, label: moon[value] }))]}
         onChange={(next) => set({ moon: next })}

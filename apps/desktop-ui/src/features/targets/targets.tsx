@@ -49,7 +49,7 @@ import { ListPage } from "@/components/templates/list-page"
 import { formatCount, formatDegrees, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { suitableFacet } from "./good-tonight"
-import { favouriteAction, notYet, readFailure, Unknown } from "./parts"
+import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown } from "./parts"
 import { equipmentQuery, libraryQueryWhen, presetsQuery, sitesQuery, targetsWrite } from "./queries"
 import { useResultAction } from "./search"
 import { darknessTonight, moonTonight, sparkNight, sparkOf } from "./sky-tonight"
@@ -66,7 +66,6 @@ import {
   presetFilters,
   presetSearch,
   readState,
-  recommendationText,
   type SearchParams,
   sortColumn,
   sortParam,
@@ -466,7 +465,7 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
     { id: "max_alt", header: m.targets_max_alt(), align: "right", sortValue: order, cell: (v) => (v.row.maxAltitudeDeg === null ? unknown(v.row) : formatDegrees(v.row.maxAltitudeDeg, 0)) },
     { id: "lunar", header: m.tonight_lunar(), align: "right", hideable: true, defaultHidden: true, sortValue: order, cell: (v) => (v.row.lunarSeparationDeg === null ? unknown(v.row) : formatDegrees(v.row.lunarSeparationDeg, 0)) },
     { id: "img_time", header: m.tonight_img_time(), align: "right", sortValue: order, cell: (v) => imgTimeText(m, v.row) ?? unknown(v.row) },
-    { id: "filters", header: m.domain_suitable_filters(), sortValue: order, cell: (v) => filtersCell(m, v.row) },
+    { id: "filters", header: m.domain_suitable_filters(), sortValue: order, cell: (v) => filtersCell(v.row) },
   )
   for (const rig of data?.rigs ?? []) {
     columns.push({
@@ -502,12 +501,12 @@ function altitudeCell(basis: TargetsBasis_Serialize | null, darkness: Darkness, 
 }
 
 /** Each band graded for the night, then the library's recommendation; unknown with the row's reason. */
-function filtersCell(m: Messages, row: TargetRow_Serialize) {
+function filtersCell(row: TargetRow_Serialize) {
   if (row.bands.length === 0) return <Unknown reason={row.unknownReason} />
   return (
     <>
       <GradeBadges grades={bandGrades(row.bands)} />
-      {row.recommendation ? ` ${recommendationText(m, row.recommendation)}` : null}
+      {row.recommendation ? <> <RecommendationBadge recommendation={row.recommendation} /></> : null}
     </>
   )
 }

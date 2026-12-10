@@ -104,7 +104,6 @@ export function SitesPage() {
       </Read>
       <Section
         title={m.home_criteria_title()}
-        description={m.setup_criteria_note()}
         level={3}
         actions={criteria.data ? <ActionButton action={{ id: "set-criteria", label: m.home_set_criteria(), icon: SlidersHorizontal, opensDialog: true, run: () => setSettingCriteria(true) }} /> : undefined}
       >

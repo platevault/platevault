@@ -103,7 +103,7 @@ describe("Targets list", () => {
         { band: "OIII", grade: "poor" },
       ] as const
       expect(within(table).getByRole("img", { name: gradeStripLabel(m, strip) })).toBeInTheDocument()
-      expect(within(table).getByText(m.targets_recommend_broadband())).toBeInTheDocument()
+      expect(within(table).getByText(m.targets_recommend_broadband()).closest("[data-pill]")).toHaveAttribute("data-pill", "success")
       // The peak is the library's Max alt; its time is the 22:00 UTC sample, where the samples culminate in darkness.
       expect(within(table).getByRole("img", { name: m.tonight_spark_peak({ altitude: "71", time: siteTime("2026-10-29T22:00:00.000Z", "Europe/Amsterdam") }) })).toBeInTheDocument()
       // The darkness line: "Dark" beside the window in the site's zone.
@@ -326,6 +326,18 @@ describe("Targets list", () => {
       await user.click(screen.getByRole("button", { name: m.targets_clear_project() }))
       await waitFor(() => expect(history.location.search).not.toContain("project"))
       expect(history.location.search).toContain("rig=rig-1")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows a built-in preset as filter values, not a sentence",
+    async () => {
+      host({ planning_target_rows: () => targetsPage([row(M31)]) })
+      renderAt("/targets?preset=best_tonight_broadband")
+      await screen.findByRole("table", { name: m.nav_targets() })
+      expect(await screen.findByText(new RegExp("Img time > 0 · Broadband available"))).toBeInTheDocument()
+      expect(screen.queryByText(/is above 0 and a broadband filter is ok tonight/)).not.toBeInTheDocument()
     },
     TEST_MS,
   )

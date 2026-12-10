@@ -118,7 +118,6 @@ export function CorrectMetadataDialog({ session, open, onOpenChange }: { session
             <SelectField label={m.session_correction_field()} value={values.field} options={FIELDS.map((f) => ({ value: f, label: fieldLabel(m, f) }))} onChange={(field) => set({ field })} disabled={!editable} />
             <TextField
               label={fieldLabel(m, values.field)}
-              description={m.session_correction_blank_clears()}
               value={values.value}
               onChange={(value) => set({ value })}
               inputMode={NUMERIC.has(values.field) ? "decimal" : "text"}

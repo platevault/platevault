@@ -12,6 +12,7 @@
  * every filter is poor it reads "–".
  */
 import { Check, CircleDashed, type LucideIcon, X } from "lucide-react"
+import type { ReactNode } from "react"
 import { useMessages } from "@/app/preferences"
 import { UnknownValue } from "@/components/app/feedback"
 import { Pill } from "@/components/app/pill"
@@ -45,6 +46,15 @@ const GRADE: Record<FilterGrade, { tone: Tone; icon: LucideIcon }> = {
   poor: { tone: "danger", icon: X },
 }
 
+/** One grade as a Pill: the tone and icon of the grade, with the strip's compact spacing. */
+export function GradePill({ grade, children }: { grade: FilterGrade; children: ReactNode }) {
+  return (
+    <Pill tone={GRADE[grade].tone} icon={GRADE[grade].icon} className="gap-0.5 px-1.5">
+      {children}
+    </Pill>
+  )
+}
+
 function gradeWord(m: Messages, grade: FilterGrade): string {
   return grade === "good" ? m.domain_grade_good() : grade === "marginal" ? m.domain_grade_marginal() : m.domain_grade_poor()
 }
@@ -65,9 +75,9 @@ export function GradeBadges({ grades, wrap = false, byGrade = false }: GradeBadg
   return (
     <span role="img" aria-label={gradeStripLabel(m, shown)} className={cn("inline-flex items-center gap-0.5", wrap && "flex-wrap gap-y-1")} data-grade-badges>
       {badges.map((badge) => (
-        <Pill key={badge.bands.join()} tone={GRADE[badge.grade].tone} icon={GRADE[badge.grade].icon} className="gap-0.5 px-1.5">
+        <GradePill key={badge.bands.join()} grade={badge.grade}>
           {badge.bands.join(", ")}
-        </Pill>
+        </GradePill>
       ))}
     </span>
   )

@@ -272,36 +272,6 @@ describe("View step", { timeout: TEST_MS }, () => {
     expect(screen.queryByText(m.project_view_no_application())).toBeNull()
   }, TEST_MS)
 
-  it("says Siril needs one set per night when flats differ by night", async () => {
-    host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(PROFILE) })
-    renderView()
-    const note = await screen.findByRole("region", { name: m.view_layout_note_of({ name: "Siril" }) })
-    expect(note).toHaveTextContent(/each night gets its own set/)
-    expect(note).toHaveTextContent(/Sirilic/)
-  })
-
-  it("shows the chosen application's layout note, naming what Siril does not support", async () => {
-    host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(PROFILE) })
-    renderView()
-    const note = await screen.findByRole("region", { name: m.view_layout_note_of({ name: "Siril" }) })
-    expect(note).toHaveTextContent(m.view_layout_note_siril())
-    expect(note).toHaveTextContent(m.view_layout_note_siril_unsupported())
-  })
-
-  it("shows the WBPP layout note for a WBPP application", async () => {
-    host({ prepare_profiles: () => [{ ...profile("read_only"), name: "PixInsight", kind: "wbpp" }], project_inputs: () => inputs(PROFILE) })
-    renderView()
-    const note = await screen.findByRole("region", { name: m.view_layout_note_of({ name: "PixInsight" }) })
-    expect(note).toHaveTextContent(m.view_layout_note_wbpp())
-  })
-
-  it("says a generic application gets no tool layout", async () => {
-    host({ prepare_profiles: () => [{ ...profile("unknown"), name: "Tool", kind: "generic", capabilityEvidence: {} }], project_inputs: () => inputs(PROFILE) })
-    renderView()
-    const note = await screen.findByRole("region", { name: m.view_layout_note_of({ name: "Tool" }) })
-    expect(note).toHaveTextContent(m.view_layout_note_generic())
-  })
-
   it("names the evidence table's columns, and its sort controls take the keyboard", async () => {
     const user = userEvent.setup()
     host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(PROFILE) })
@@ -319,12 +289,11 @@ describe("View step", { timeout: TEST_MS }, () => {
     expect(names).toEqual([...names].sort((a, b) => a!.localeCompare(b!)))
   })
 
-  it("shows no evidence or layout note while no application is chosen", async () => {
+  it("shows no evidence while no application is chosen", async () => {
     host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(null) })
     renderView()
     expect(await screen.findByText(m.project_view_no_application())).toBeInTheDocument()
     expect(screen.queryByRole("table", { name: m.calibration_choices_evidence_of({ name: "Siril" }) })).toBeNull()
-    expect(screen.queryByRole("region", { name: m.view_layout_note_of({ name: "Siril" }) })).toBeNull()
   })
 
   it("reads input writes as unknown when the application has no evidence", async () => {

@@ -4,12 +4,10 @@ import { describe, expect, it, vi } from "vitest"
 import { VIEW_EMPTY, VIEW_GROUPS, VIEW_ONE_GROUP, VIEW_PANELS } from "@/app/catalogue/fixtures/view-tree"
 import { formatBytes } from "@/lib/format"
 import { m } from "@/lib/i18n"
-import { type ViewFolderNode, ViewFolderTree } from "./view-folder-tree"
+import { ViewFolderTree } from "./view-folder-tree"
 
 const item = (name: string) => screen.getAllByRole("treeitem").find((el) => el.dataset.path?.split("/").pop() === name || (name === "View" && el.dataset.path === ""))!
 const names = () => screen.getAllByRole("treeitem").map((el) => el.dataset.path)
-const entriesIn = (node: ViewFolderNode): number => node.entries + node.children.reduce((n, child) => n + entriesIn(child), 0)
-const bytesIn = (node: ViewFolderNode): number => node.bytes + node.children.reduce((n, child) => n + bytesIn(child), 0)
 
 describe("ViewFolderTree", () => {
   it("renders the planned folders at their depth; Symlinks count each folder's links and the total", () => {
@@ -20,8 +18,7 @@ describe("ViewFolderTree", () => {
     expect(names()).toContain("GROUP_Esprit-100-ASI533MC/Darks/GAIN_101")
     expect(item("GROUP_RedCat-51-ASI2600MM")).toHaveAttribute("aria-level", "2")
     expect(item("Ha_GAIN_100_300s")).toHaveTextContent(m.view_tree_links({ count: 52 }))
-    const total = entriesIn(VIEW_GROUPS)
-    expect(screen.getByText(m.view_tree_links_note({ count: total, n: String(total) }))).toBeInTheDocument()
+    expect(screen.queryByText(/originals?\.$/)).not.toBeInTheDocument()
   })
 
   it("Copies count each folder's copies; folders keep the plan's order", () => {
@@ -30,8 +27,6 @@ describe("ViewFolderTree", () => {
     expect(item("NIGHT_2026-09-02")).toHaveAttribute("aria-level", "2")
     const lights = screen.getAllByRole("treeitem").find((el) => el.dataset.path === "NIGHT_2026-09-02/Lights/L")
     expect(lights).toHaveTextContent(`${m.wrapup_copies({ count: 55 })} · ${formatBytes(55 * 62_000_000)}`)
-    const total = entriesIn(VIEW_ONE_GROUP)
-    expect(screen.getByText(m.view_tree_copies_note({ count: total, n: String(total), size: formatBytes(bytesIn(VIEW_ONE_GROUP)) }))).toBeInTheDocument()
   })
 
   it("lists every top-level folder the plan names", () => {
