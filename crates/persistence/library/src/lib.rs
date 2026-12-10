@@ -1345,11 +1345,7 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn list_sessions(&self, query: &SessionQuery) -> Result<Vec<SessionSummary>> {
         let mut conn = self.reader().await?;
-        let mut rows = Vec::new();
-        for id in session_page(&mut conn, query).await? {
-            rows.push(load_session_row(&mut conn, id).await?);
-        }
-        summarize_rows(&mut conn, rows, Members::of(query.filter)).await
+        read_session_page(&mut conn, query, || async {}).await
     }
 
     /// The ids of the sessions [`Self::list_sessions`] returns for `query`, in
@@ -1369,23 +1365,18 @@ impl Catalog {
     /// `NotFound` for an unknown session.
     pub async fn session(&self, id: Uuid) -> Result<SessionDetail> {
         let mut conn = self.reader().await?;
-        let mut row = load_session_row(&mut conn, id).await?;
-        let assets: Vec<Asset> = scoped_members(&mut conn, &mut row, Members::Live).await?;
-        let view = CaptureView::read(&mut conn, &[id], &assets).await?;
-        let members = view.members(&assets);
-        let associations = load_associations(&mut conn, id).await?;
-        let lineage = session_lineage(&mut conn, id).await?;
-        let successors = successors_of(&mut conn, &row).await?;
-        let summary = view.summary(row, &assets, successors, Members::Live);
-        Ok(SessionDetail { summary, assets, members, associations, lineage })
+        read_session_detail(&mut conn, id, || async {}).await
     }
 
     /// # Errors
     /// `NotFound` for an unknown session.
     pub async fn associations(&self, session_id: Uuid) -> Result<Vec<Association>> {
         let mut conn = self.reader().await?;
-        load_session_row(&mut conn, session_id).await?;
-        load_associations(&mut conn, session_id).await
+        let mut tx = conn.begin().await?;
+        load_session_row(&mut tx, session_id).await?;
+        let associations = load_associations(&mut tx, session_id).await?;
+        tx.commit().await?;
+        Ok(associations)
     }
 }
 
@@ -1839,7 +1830,10 @@ impl Catalog {
     /// `NotFound` for an unknown target.
     pub async fn target(&self, id: Uuid) -> Result<TargetRecord> {
         let mut conn = self.reader().await?;
-        load_target(&mut conn, id).await
+        let mut tx = conn.begin().await?;
+        let record = load_target(&mut tx, id).await?;
+        tx.commit().await?;
+        Ok(record)
     }
 
     /// Saved targets matching every supplied filter: exact normalized alias keys
@@ -1857,7 +1851,9 @@ impl Catalog {
             area.validate()?;
         }
         let limit = usize::try_from(limit.min(MAX_PAGE)).unwrap_or(usize::MAX);
-        let mut conn = self.reader().await?;
+        // One snapshot: the ids and each target's row and aliases agree.
+        let mut reader = self.reader().await?;
+        let mut conn = reader.begin().await?;
         let mut ids: Option<BTreeSet<Uuid>> = None;
         if !alias_keys.is_empty() {
             let rows: Vec<String> = sqlx::query_scalar(
@@ -1892,6 +1888,7 @@ impl Catalog {
                 .cmp(&(&b.candidate.designation, b.candidate.id))
         });
         records.truncate(limit);
+        conn.commit().await?;
         Ok(records)
     }
 
@@ -3683,18 +3680,7 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn list_targets(&self, offset: u32, limit: u32) -> Result<Vec<TargetRecord>> {
         let mut conn = self.reader().await?;
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM targets ORDER BY designation, id LIMIT ?1 OFFSET ?2",
-        )
-        .bind(i64::from(if limit == 0 { MAX_PAGE } else { limit.min(MAX_PAGE) }))
-        .bind(i64::from(offset))
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut records = Vec::with_capacity(ids.len());
-        for id in ids {
-            records.push(load_target(&mut conn, parse_uuid(&id)?).await?);
-        }
-        Ok(records)
+        read_target_page(&mut conn, offset, limit, || async {}).await
     }
 }
 
@@ -4604,6 +4590,83 @@ where
     }
     tx.commit().await?;
     Ok(operations)
+}
+
+// One page of Sessions read in one read transaction, so a commit between the
+// page query and the session rows (an association, a regroup) cannot mix them.
+// `between` runs after the page query; production passes a no-op.
+async fn read_session_page<F, Fut>(
+    conn: &mut SqliteConnection,
+    query: &SessionQuery,
+    between: F,
+) -> Result<Vec<SessionSummary>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let ids = session_page(&mut tx, query).await?;
+    between().await;
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        rows.push(load_session_row(&mut tx, id).await?);
+    }
+    let summaries = summarize_rows(&mut tx, rows, Members::of(query.filter)).await?;
+    tx.commit().await?;
+    Ok(summaries)
+}
+
+// One session's row, members and associations from one snapshot (see
+// `read_session_page`). `between` runs after the session row is read.
+async fn read_session_detail<F, Fut>(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    between: F,
+) -> Result<SessionDetail>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let mut row = load_session_row(&mut tx, id).await?;
+    between().await;
+    let assets: Vec<Asset> = scoped_members(&mut tx, &mut row, Members::Live).await?;
+    let view = CaptureView::read(&mut tx, &[id], &assets).await?;
+    let members = view.members(&assets);
+    let associations = load_associations(&mut tx, id).await?;
+    let lineage = session_lineage(&mut tx, id).await?;
+    let successors = successors_of(&mut tx, &row).await?;
+    tx.commit().await?;
+    let summary = view.summary(row, &assets, successors, Members::Live);
+    Ok(SessionDetail { summary, assets, members, associations, lineage })
+}
+
+// One page of saved targets, their rows and aliases from one snapshot (see
+// `read_session_page`). `between` runs after the id query.
+async fn read_target_page<F, Fut>(
+    conn: &mut SqliteConnection,
+    offset: u32,
+    limit: u32,
+    between: F,
+) -> Result<Vec<TargetRecord>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM targets ORDER BY designation, id LIMIT ?1 OFFSET ?2")
+            .bind(i64::from(if limit == 0 { MAX_PAGE } else { limit.min(MAX_PAGE) }))
+            .bind(i64::from(offset))
+            .fetch_all(&mut *tx)
+            .await?;
+    between().await;
+    let mut records = Vec::with_capacity(ids.len());
+    for id in ids {
+        records.push(load_target(&mut tx, parse_uuid(&id)?).await?);
+    }
+    tx.commit().await?;
+    Ok(records)
 }
 
 // One read transaction for the whole Activity page: a scan's state, issues and
@@ -8385,6 +8448,104 @@ mod tests {
         let detail = catalog.session(sessions[0].session.id).await.unwrap();
         assert!(detail.members.iter().all(|member| member.duplicate_candidate));
         assert_eq!((reads("location_provisional"), reads("candidates")), (2, 1));
+    }
+
+    fn snapshot_target(designation: &str) -> TargetCandidate {
+        TargetCandidate {
+            id: Uuid::new_v4(),
+            designation: designation.into(),
+            aliases: vec![platevault_model::TargetAlias {
+                text: designation.into(),
+                normalized: designation.to_lowercase(),
+                kind: "designation".into(),
+                provenance: Provenance::User,
+            }],
+            common_name: None,
+            object_type: "nebula".into(),
+            coordinates: None,
+            provenance: Provenance::User,
+            provider_id: None,
+            angular_size: None,
+            catalogues: Vec::new(),
+        }
+    }
+
+    /// A Target confirmed between a Sessions read's queries must not show: the
+    /// listed and detailed session keep the revision and associations it had
+    /// when the read began.
+    #[tokio::test]
+    async fn session_reads_take_one_snapshot_across_a_concurrent_association() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 1).await;
+        let target = catalog.save_target(&snapshot_target("NGC 7000"), None).await.unwrap();
+        let before =
+            catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.clone();
+        let expected = || ExpectedSession {
+            session_id: before.id,
+            grouping_revision: before.grouping_revision,
+            decision_revision: before.decision_revision,
+        };
+
+        let mut conn = catalog.reader().await.unwrap();
+        let listed = read_session_page(&mut conn, &SessionQuery::default(), || async {
+            catalog.associate_target(&[expected()], target.candidate.id).await.unwrap();
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(
+            listed[0].session.decision_revision, before.decision_revision,
+            "the page lists a revision committed after its query"
+        );
+
+        let current = catalog.session(before.id).await.unwrap().summary.session;
+        let mut conn = catalog.reader().await.unwrap();
+        let detail = read_session_detail(&mut conn, before.id, || async {
+            let again = ExpectedSession {
+                session_id: current.id,
+                grouping_revision: current.grouping_revision,
+                decision_revision: current.decision_revision,
+            };
+            let other = catalog.save_target(&snapshot_target("M 31"), None).await.unwrap();
+            catalog.associate_target(&[again], other.candidate.id).await.unwrap();
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(detail.summary.session.decision_revision, current.decision_revision);
+        assert_eq!(
+            detail.associations.len(),
+            1,
+            "the detail carries an association committed after its row: {:?}",
+            detail.associations
+        );
+        catalog.close().await.unwrap();
+    }
+
+    /// A target edited between the Targets page's id query and its record reads
+    /// must not show: the page lists each target as it was when the read began.
+    #[tokio::test]
+    async fn target_page_reads_one_snapshot_across_a_concurrent_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let saved = catalog.save_target(&snapshot_target("NGC 7000"), None).await.unwrap();
+        let mut conn = catalog.reader().await.unwrap();
+        let listed = read_target_page(&mut conn, 0, 10, || async {
+            let mut edited = saved.candidate.clone();
+            edited.designation = "NGC 7000 edited".into();
+            edited.aliases.push(platevault_model::TargetAlias {
+                text: "North America".into(),
+                normalized: "north america".into(),
+                kind: "common".into(),
+                provenance: Provenance::User,
+            });
+            catalog.save_target(&edited, Some(saved.decision_revision)).await.unwrap();
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(listed, vec![saved], "the page lists a target edited after its query");
+        catalog.close().await.unwrap();
     }
 
     fn observed_asset(location_id: Uuid, last_observed_at: &str) -> Asset {
