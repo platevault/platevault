@@ -22,7 +22,7 @@ import { createAppRouter } from "@/routes"
 import { CRITERIA, WORKFLOW, catalog, location, nativePath, scan, settingsHost } from "./__fixtures__/settings-host"
 import { argsText, parseArgs } from "./applications-page"
 import { roleTitle } from "./locations"
-import { endWalk, openWalk, walkIsOpen, walkStops } from "./walk"
+import { endWalk, openWalk, resetWalkEndedForTests, walkIsOpen, walkStops } from "./walk"
 
 const TEST_MS = 30_000
 
@@ -55,6 +55,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   act(endWalk)
   localStorage.clear()
+  resetWalkEndedForTests()
   cleanup()
   clearMocks()
   act(() => setLocale(DEFAULT_LOCALE))

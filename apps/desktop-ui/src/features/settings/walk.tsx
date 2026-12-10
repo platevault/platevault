@@ -30,20 +30,27 @@ const ENDED_KEY = "platevault.walk"
 let endedInMemory = false
 
 function walkEnded(): boolean {
+  if (endedInMemory) return true
   try {
     return localStorage.getItem(ENDED_KEY) === "ended"
   } catch {
-    return endedInMemory
+    return false
   }
 }
 
 function rememberEnded(): void {
+  // Memory first, so the end holds whatever storage does.
+  endedInMemory = true
   try {
     localStorage.setItem(ENDED_KEY, "ended")
   } catch {
     // shortcut: storage refused, so the end lasts only for this window.
-    endedInMemory = true
   }
+}
+
+/** Test seam: forget the in-memory end, as a fresh window would. */
+export function resetWalkEndedForTests(): void {
+  endedInMemory = false
 }
 
 function setOpen(next: boolean): void {

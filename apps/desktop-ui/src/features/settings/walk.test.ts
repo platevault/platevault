@@ -27,4 +27,19 @@ describe("walk with blocked storage", () => {
     walk.openWalk()
     expect(walk.walkIsOpen()).toBe(true)
   })
+
+  it("stays ended when reads work but writes throw", async () => {
+    vi.stubGlobal("localStorage", {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error("quota")
+      },
+    })
+    const walk = await import("./walk")
+    walk.startWalk()
+    expect(walk.walkIsOpen()).toBe(true)
+    walk.finishWalk()
+    walk.startWalk()
+    expect(walk.walkIsOpen()).toBe(false)
+  })
 })
