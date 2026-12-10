@@ -1,7 +1,7 @@
 ---
 id: J35
 title: Find, favourite and narrow Targets on the Targets page's All view with search, presets, a rig selector and Fit
-version: 5
+version: 6
 status: draft
 last_reviewed: 2026-10-06
 actors: [primary-user]
@@ -113,6 +113,13 @@ data except Favourite and adding a Target from a catalogue result.
 - **Expect (negative):** Best tonight does not show an empty list while a Messier object has a usable window tonight, and no row with Img time 0 is listed.
 - **Trace:** Targets list · PLAN-TGT-FR-09 · D-W19 · Round 5 "Best tonight shows nothing"
 
+### S8b — Filter by Suitable filters on the selected night {#S8b}
+
+- **Do:** With no rig selected, open the Suitable filters toolbar filter and choose one band, then choose a second band. Move the night picker to the next night.
+- **Expect:** With one band chosen, every listed row is good or marginal for that band on the selected night. With two chosen, a row is listed when either band is good or marginal for it. The list is ordered by the longest clear time among the chosen bands, longest first. After the night moves, the filter keeps its bands and the rows and their order are those of the new night.
+- **Expect (negative):** The filter is not offered as "Good tonight for". Changing the night or the bands writes no Target, favourite, preset or plan record.
+- **Trace:** Targets list · PLAN-TGT-FR-15, PLAN-TGT-FR-16 · D-W88
+
 ### S9 — Save, restore, rename and delete a preset {#S9}
 
 - **Do:** With Browse catalogues, Messier, Galaxies dark sky and Img time descending in effect, save them as the preset "Autumn galaxies". Quit and relaunch PlateVault, open the Targets page, and apply "Autumn galaxies". Rename it to "Autumn galaxies M", then delete it. Try to rename and delete Galaxies dark sky.
@@ -186,3 +193,6 @@ data except Favourite and adding a Target from a catalogue result.
 - **Δ5** 2026-10-26 · P1, P2, S1, S2, S3, S4, S5, S5b, S6, S7 · behavior-change
   ★ becomes Favourite. The Favourite column shows a star and sorts, and the row menu offers **Add to favourites** and **Remove from favourites**. S4 also sets the Favourite filter, and Browse catalogues marks My targets members with a check.
   Evidence: HARNESS-V5-FEEDBACK-R1.md §Round 11 (OWNER, 2026-10-23) on ui-harness-v5 @ 5dc245244; D-W142, PLAN-TGT-FR-04, PLAN-TGT-FR-17 · by: SpecAmend (intent-gated)
+- **Δ6** 2026-12-10 · +S8b · behavior-change
+  S8b traces the Suitable filters toolbar filter and the night picker, which no step covered.
+  Evidence: PLAN-TGT-FR-15, PLAN-TGT-FR-16, D-W88, bead astro_plan-uk2be · by: SpecCoverageGaps (intent-gated)

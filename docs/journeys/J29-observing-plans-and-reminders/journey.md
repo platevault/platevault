@@ -49,7 +49,7 @@ Project or session data and starts no indexing.
 - **Do:** On the Targets page, with the date picker on tonight, choose **Add to plan** on the NGC 7000 row. Switch to the Planned view and choose Backyard in the site picker. Then open NGC 7000's Target detail and go back.
 - **Expect:** The site picker lists Backyard and `Remote site`. After Backyard is chosen, the Planned view lists NGC 7000 with its best window, Img time, Moon separation and altitude sparkline, and the page shows Backyard, its IANA time zone, tonight's darkness window and the Moon. Calculated windows show their site and time-zone basis. NGC 7000's row menu offers **Remove from plan** instead of **Add to plan**. The Target detail lists Project `NGC 7000 HOO` with its goal lines: Ha reads 0h 00m "in project" and 12h 35m "captured" against the 10h goal, and OIII reads 0h 00m "in project" and 10h 35m "captured" against the 12h goal. "captured" counts all seven suggested sessions on both rigs. The Planned view header offers **Enable notifications** and **Export calendar**, and notifications read off.
 - **Expect (negative):** No window claims clear weather, telescope availability, or processing readiness. The goal lines never show "in project" above "captured". Adding NGC 7000 to the plan changes no favourite, Project or session record.
-- **Trace:** flow K · PLAN-FR-02, PLAN-FR-05, PLAN-TGT-FR-14 · PRJ-FR-04, PRJ-FR-21 · root FR-023 · D07, D-W16, D-W36, D-W66 · HARNESS-V5-IA.md S10 (Target detail), S11 · Round 5 P-PLAN2 · Round 6 "Reminders and calendar export stay" (both in the Planned view header)
+- **Trace:** flow K · PLAN-FR-02, PLAN-FR-05, PLAN-TGT-FR-14, PLAN-TGT-FR-18 · PRJ-FR-04, PRJ-FR-21 · root FR-023 · D07, D-W16, D-W36, D-W66 · HARNESS-V5-IA.md S10 (Target detail), S11 · Round 5 P-PLAN2 · Round 6 "Reminders and calendar export stay" (both in the Planned view header)
 
 ### S2 — Grade filters with the per-filter Moon curve {#S2}
 
@@ -74,7 +74,7 @@ Project or session data and starts no indexing.
   - NGC 7000's best window, Img time, sparkline and Per filter grades are those of tomorrow's night at `Remote site`, with window times on that date.
   - Back on tonight, the Planned view lists exactly NGC 7000, and every value equals its S3 value.
 - **Expect (negative):** Changing the night alone writes nothing. It changes no plan, favourite, Project or session record, and starts no indexing.
-- **Trace:** HARNESS-V5-FEEDBACK-R1.md Round 5 P-PLAN2 (a date picker in the page header, default tonight, sets the night that suitability, altitude and windows use), Round 6 "Per-night plans" · messages plan_list_empty, targets_add_to_plan @ 4f470775
+- **Trace:** PLAN-TGT-FR-16, PLAN-TGT-FR-18 · HARNESS-V5-FEEDBACK-R1.md Round 5 P-PLAN2 (a date picker in the page header, default tonight, sets the night that suitability, altitude and windows use), Round 6 "Per-night plans" · messages plan_list_empty, targets_add_to_plan @ 4f470775
 
 ### S4 — Try to enable reminders without a default site {#S4}
 
