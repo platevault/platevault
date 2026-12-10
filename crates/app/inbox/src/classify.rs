@@ -103,6 +103,70 @@ struct FileWork {
     file_mtime: Option<String>,
 }
 
+/// Result of the blocking filesystem phase of [`classify`].
+struct FolderScan {
+    file_paths: Vec<PathBuf>,
+    content_signature: String,
+    file_work: Vec<FileWork>,
+}
+
+/// Synchronous filesystem half of [`classify`]: enumerate the FITS/XISF files,
+/// compute the folder signature, then extract + stat each file. Run it inside
+/// `spawn_blocking`; it touches no database.
+///
+/// Master items are one file, not a directory, so they are enumerated as the
+/// file itself (otherwise masters stay "Loading classification" forever).
+fn scan_folder_blocking(
+    folder_abs: &Path,
+    root_absolute_path: &Path,
+    is_master_item: bool,
+) -> Result<FolderScan, ContractError> {
+    let file_paths = if is_master_item {
+        if folder_abs.is_file() {
+            vec![folder_abs.to_path_buf()]
+        } else {
+            Vec::new()
+        }
+    } else {
+        enumerate_fits_files(folder_abs)
+    };
+    if file_paths.is_empty() {
+        return Err(ContractError::new(
+            ErrorCode::MetadataUnreadable,
+            format!("No FITS/XISF files found for item: {}", folder_abs.display()),
+            ErrorSeverity::Blocking,
+            false,
+        ));
+    }
+
+    let sig_refs: Vec<&Path> = file_paths.iter().map(PathBuf::as_path).collect();
+    let content_signature = super::signature::compute_content_signature(&sig_refs);
+
+    let norm_table = v1_normalization_table();
+    let mut file_work: Vec<FileWork> = Vec::with_capacity(file_paths.len());
+    for abs_path in &file_paths {
+        let fc = classify_one_file(abs_path, root_absolute_path, &norm_table);
+        // #549/#1286: skip extracted masters when classifying the parent folder.
+        if fc.is_master && !is_master_item {
+            continue;
+        }
+        // File identity for metadata staleness (spec 041 R-4).
+        let (file_size_bytes, file_mtime) = match std::fs::metadata(abs_path) {
+            Ok(md) => {
+                let size = i64::try_from(md.len()).ok();
+                let mtime = md
+                    .modified()
+                    .ok()
+                    .and_then(|t| time::OffsetDateTime::from(t).format(&Rfc3339).ok());
+                (size, mtime)
+            }
+            Err(_) => (None, None),
+        };
+        file_work.push(FileWork { fc, file_size_bytes, file_mtime });
+    }
+    Ok(FolderScan { file_paths, content_signature, file_work })
+}
+
 /// Run or retrieve a classification for an inbox item.
 ///
 /// # Errors
@@ -117,13 +181,14 @@ pub async fn classify(
     req: ClassifyRequest,
 ) -> Result<ClassifyResponse, ContractError> {
     // 1. Fetch the inbox item
-    let item = repo::get_inbox_item(pool, &req.inbox_item_id).await.map_err(|_| {
-        ContractError::new(
+    let item = repo::get_inbox_item(pool, &req.inbox_item_id).await.map_err(|e| match e {
+        persistence_core::DbError::NotFound(_) => ContractError::new(
             ErrorCode::InboxItemNotFound,
             format!("InboxItem not found: {}", req.inbox_item_id),
             ErrorSeverity::Blocking,
             false,
-        )
+        ),
+        other => db_internal_ctx(other, "classify: read inbox item"),
     })?;
 
     // 2. Check cache unless force_rescan
@@ -146,34 +211,24 @@ pub async fn classify(
     //    detected calibration master (spec 040) is a single file.
     let folder_abs = req.root_absolute_path.join(&item.relative_path);
 
-    // 4. Enumerate the FITS/XISF files to classify.  Master items are one file,
-    //    not a directory, so reading them as a folder finds nothing — enumerate
-    //    the file itself instead (this is why masters were stuck "Loading
-    //    classification" forever).
-    let file_paths = if item.is_master_item != 0 {
-        if folder_abs.is_file() {
-            vec![folder_abs.clone()]
-        } else {
-            Vec::new()
-        }
-    } else {
-        enumerate_fits_files(&folder_abs)
-    };
-    if file_paths.is_empty() {
-        return Err(ContractError::new(
-            ErrorCode::MetadataUnreadable,
-            format!("No FITS/XISF files found for item: {}", folder_abs.display()),
+    // 4-6. All synchronous filesystem work for the folder (enumerate, content
+    //    signature, per-file extract + stat) runs as ONE blocking batch off the
+    //    runtime thread, outside any DB transaction (constitution §II).
+    let is_master_item = item.is_master_item != 0;
+    let root_abs = req.root_absolute_path.clone();
+    let scan = tokio::task::spawn_blocking(move || {
+        scan_folder_blocking(&folder_abs, &root_abs, is_master_item)
+    })
+    .await
+    .map_err(|e| {
+        ContractError::new(
+            ErrorCode::InternalError,
+            format!("classify scan task failed: {e}"),
             ErrorSeverity::Blocking,
-            false,
-        ));
-    }
-
-    // 5. Compute folder content signature
-    let sig_refs: Vec<&Path> = file_paths.iter().map(PathBuf::as_path).collect();
-    let content_signature = super::signature::compute_content_signature(&sig_refs);
-
-    // 6. Run metadata extraction + classification
-    let norm_table = v1_normalization_table();
+            true,
+        )
+    })??;
+    let FolderScan { file_paths, content_signature, file_work } = scan;
 
     // spec 041 R-4 / T025: before wiping evidence, snapshot per-path override
     // values and detect which files have changed identity (size/mtime). After
@@ -182,35 +237,6 @@ pub async fn classify(
     // identity changed is additionally marked override_stale = 1.
     let current = current_files(&file_paths, &req.root_absolute_path);
     let override_snapshot = snapshot_overrides(pool, &req.inbox_item_id, &current).await;
-
-    // ── Collect all file-level data before opening any transaction ──────────
-    //
-    // Stat calls (inside `classify_one_file` via `cached_extract`, and the
-    // explicit `fs::metadata` for file identity below) run here, outside the
-    // write transaction, so the transaction never blocks on slow filesystem I/O
-    // (constitution §II: "transaction must not span fs I/O unnecessarily long").
-
-    let mut file_work: Vec<FileWork> = Vec::with_capacity(file_paths.len());
-    for abs_path in &file_paths {
-        let fc = classify_one_file(abs_path, &req.root_absolute_path, &norm_table);
-        // #549/#1286: skip extracted masters when classifying the parent folder.
-        if fc.is_master && item.is_master_item == 0 {
-            continue;
-        }
-        // Collect file identity for metadata staleness (spec 041 R-4).
-        let (file_size_bytes, file_mtime) = match std::fs::metadata(abs_path) {
-            Ok(md) => {
-                let size = i64::try_from(md.len()).ok();
-                let mtime = md
-                    .modified()
-                    .ok()
-                    .and_then(|t| time::OffsetDateTime::from(t).format(&Rfc3339).ok());
-                (size, mtime)
-            }
-            Err(_) => (None, None),
-        };
-        file_work.push(FileWork { fc, file_size_bytes, file_mtime });
-    }
 
     // ── Build batch payloads (owned strings) ─────────────────────────────────
     //
@@ -1924,6 +1950,50 @@ mod tests {
         data[80..83].copy_from_slice(b"END");
         let mut f = std::fs::File::create(path).unwrap();
         f.write_all(&data).unwrap();
+    }
+
+    #[tokio::test]
+    async fn classify_missing_item_is_not_found() {
+        let db = test_db().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let req = ClassifyRequest {
+            inbox_item_id: "no-such-item".to_owned(),
+            root_absolute_path: tmp.path().to_owned(),
+            force_rescan: false,
+        };
+        let err = classify(db.pool(), req).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::InboxItemNotFound);
+    }
+
+    #[tokio::test]
+    async fn classify_db_read_failure_is_not_reported_as_not_found() {
+        let db = test_db().await;
+        let tmp = tempfile::tempdir().unwrap();
+        db.pool().close().await;
+        let req = ClassifyRequest {
+            inbox_item_id: "item-x".to_owned(),
+            root_absolute_path: tmp.path().to_owned(),
+            force_rescan: false,
+        };
+        let err = classify(db.pool(), req).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::InternalDatabase);
+    }
+
+    #[test]
+    fn scan_folder_blocking_multi_file_and_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fits_with_imagetyp(tmp.path(), "a.fits", "Light Frame");
+        write_fits_with_imagetyp(tmp.path(), "b.fits", "Light Frame");
+        std::fs::write(tmp.path().join("note.txt"), b"x").unwrap();
+        let scan = scan_folder_blocking(tmp.path(), tmp.path(), false).unwrap();
+        assert_eq!(scan.file_paths.len(), 2);
+        assert_eq!(scan.file_work.len(), 2);
+        assert!(scan.file_work.iter().all(|w| w.file_size_bytes == Some(2880)));
+        assert_ne!(scan.content_signature, "");
+
+        let empty = tempfile::tempdir().unwrap();
+        let err = scan_folder_blocking(empty.path(), empty.path(), false).err().unwrap();
+        assert_eq!(err.code, ErrorCode::MetadataUnreadable);
     }
 
     #[tokio::test]
