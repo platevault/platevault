@@ -65,11 +65,12 @@ use crate::library::{blocking, Library};
 use crate::patched_copy::{self, HeaderPatch};
 use crate::{
     require_subjects_and_rigs, ApplyBlocker, ApplyFailure, ApplyJournal, ApplyOutcome, ApplyPhase,
-    ApplyPreview, ApplyProgress, ApplyReport, ApplyRequest, ApplyStatus, ApplyStop, EntryEvidence,
-    EntryPlacement, ErrorResponse, ExpectedTree, FileIdentity, ForeignFile, ForeignItem,
-    ForeignItemFailure, ForeignItemState, InputKind, ItemReason, LibraryError, ManifestEntry,
-    NativePath, PinHealth, PreviousItem, PreviousItemReview, Profile, ReasonCode, Revision,
-    SymlinkCapability, ViewFootprint, ViewManifest, ViewMode, ViewPlanEntry,
+    ApplyPreview, ApplyProgress, ApplyReport, ApplyRequest, ApplyStatus, ApplyStop, CorrectedField,
+    CorrectedValue, EntryEvidence, EntryPlacement, EntrySource, ErrorResponse, ExpectedTree,
+    FileIdentity, ForeignFile, ForeignItem, ForeignItemFailure, ForeignItemState, InputKind,
+    ItemReason, LibraryError, ManifestEntry, NativePath, PinHealth, PreviousItem,
+    PreviousItemReview, Profile, ReasonCode, Revision, SymlinkCapability, ViewFootprint,
+    ViewManifest, ViewMode, ViewPlanEntry,
 };
 
 /// What Apply asks while it runs (PREP-FR-09, PREP-FR-18).
@@ -802,6 +803,14 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
         changed_copies,
         leftovers: inputs.leftovers.clone(),
         dark_keys: plan::dark_keys(&inputs.metadata),
+        corrected: corrected_values(
+            &inputs.basis,
+            checked
+                .plan
+                .iter()
+                .flat_map(|plan| &plan.entries)
+                .filter_map(|entry| Some((entry.source, entry.patch.as_ref()?.changes.as_slice()))),
+        ),
         blockers: checked.blockers,
     }
 }
@@ -1370,42 +1379,27 @@ fn recover_folders(
 /// What an installed View delivers: its isolated patched copies
 /// (PREP-FR-03), "N corrected values written to patched copies", and its
 /// footprint as the build placed it (PREP-FR-04).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Delivered {
     /// One per held session and corrected field.
     corrected_values: u64,
+    corrected: Vec<CorrectedValue>,
     patched_copies: u64,
     footprint: ViewFootprint,
 }
 
 impl Delivered {
     fn of(manifest: &ViewManifest) -> Self {
-        let session_of: BTreeMap<Uuid, Uuid> = manifest
-            .basis
-            .groups
-            .iter()
-            .flat_map(|group| &group.sessions)
-            .flat_map(|session| {
-                session.captures.iter().map(|capture| (capture.capture_key, session.session_id))
-            })
-            .collect();
         let patched: Vec<&ManifestEntry> =
             manifest.entries.iter().filter(|entry| !entry.header_patch.is_empty()).collect();
-        let values: BTreeSet<(Option<Uuid>, &str)> = patched
-            .iter()
-            .flat_map(|entry| {
-                let session = match entry.source {
-                    crate::EntrySource::Light { capture_key, .. } => {
-                        session_of.get(&capture_key).copied()
-                    }
-                    _ => None,
-                };
-                entry.header_patch.iter().map(move |change| (session, change.field.as_str()))
-            })
-            .collect();
+        let corrected = corrected_values(
+            &manifest.basis,
+            patched.iter().map(|entry| (entry.source, entry.header_patch.as_slice())),
+        );
         let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
         Self {
-            corrected_values: count(values.len()),
+            corrected_values: count(corrected.len()),
+            corrected,
             patched_copies: count(patched.len()),
             footprint: ViewFootprint::of(
                 manifest
@@ -1415,6 +1409,49 @@ impl Delivered {
             ),
         }
     }
+}
+
+/// Each corrected value the patched copies of `entries` carry (PREP-FR-03,
+/// J23 S10), one per held session and field, in night, session and field
+/// order. The sheet lists them from the plan before Apply and the report
+/// from the installed manifest, both through here, so the two never
+/// disagree. The header value is the session's first patched frame's.
+fn corrected_values<'a>(
+    basis: &crate::ProjectBasis,
+    entries: impl IntoIterator<Item = (EntrySource, &'a [CorrectedField])>,
+) -> Vec<CorrectedValue> {
+    let session_of: BTreeMap<Uuid, (Uuid, Option<time::Date>)> = basis
+        .groups
+        .iter()
+        .flat_map(|group| &group.sessions)
+        .flat_map(|session| {
+            session
+                .captures
+                .iter()
+                .map(|capture| (capture.capture_key, (session.session_id, session.night)))
+        })
+        .collect();
+    let mut values: BTreeMap<(Option<time::Date>, Option<Uuid>, &str), CorrectedValue> =
+        BTreeMap::new();
+    for (source, changes) in entries {
+        let session = match source {
+            EntrySource::Light { capture_key, .. } => session_of.get(&capture_key).copied(),
+            _ => None,
+        };
+        let (session_id, night) = (session.map(|s| s.0), session.and_then(|s| s.1));
+        for change in changes {
+            values.entry((night, session_id, change.field.as_str())).or_insert_with(|| {
+                CorrectedValue {
+                    session_id,
+                    night,
+                    field: change.field.clone(),
+                    header: change.header.clone(),
+                    corrected: change.catalog.clone(),
+                }
+            });
+        }
+    }
+    values.into_values().collect()
 }
 
 /// An Apply whose reservation committed, claimed by this process, with
@@ -1535,6 +1572,7 @@ impl Run<'_> {
             leftovers,
             kept_missing: self.kept_missing.clone(),
             corrected_values: delivered.corrected_values,
+            corrected: delivered.corrected,
             patched_copies: delivered.patched_copies,
             footprint: delivered.footprint,
             stop: self.journal.stop,

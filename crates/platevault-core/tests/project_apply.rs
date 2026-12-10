@@ -1284,6 +1284,40 @@ async fn corrected_frames_reach_a_copies_view_as_isolated_patched_copies() {
     assert_eq!(patched.len(), 2, "only the corrected frames are patched: {patched:#?}");
 }
 
+/// J23 S10 (PREP-FR-03): before Apply the sheet lists each corrected value
+/// the new View's patched copies will carry, with its session, field,
+/// header value and corrected value; Apply then reports exactly that list.
+#[tokio::test]
+async fn the_sheet_lists_the_corrected_values_apply_then_reports() {
+    let world = corrected(ViewMode::Copies).await;
+    let sheet = world.preview().await;
+    let fields: Vec<(&str, Option<&str>, Option<&str>)> = sheet
+        .corrected
+        .iter()
+        .map(|value| (value.field.as_str(), value.header.as_deref(), value.corrected.as_deref()))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("object", None, Some("NGC 7000")),
+            ("camera", None, Some("ZWO ASI2600MM Pro")),
+            ("focalLengthMm", None, Some("250.0")),
+            ("telescope", None, Some("RedCat 51")),
+        ],
+        "each value \"–\" at ingestion (J19 S10), its corrected value beside it: {sheet:#?}"
+    );
+    assert!(sheet
+        .corrected
+        .iter()
+        .all(|value| value.session_id.is_some() && value.night.is_some()));
+    assert_ne!(sheet.corrected[0].session_id, sheet.corrected[1].session_id, "two sessions");
+
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+    assert_eq!(report.corrected, sheet.corrected, "the sheet and the report never disagree");
+    assert_eq!(report.corrected_values, 4);
+}
+
 /// PREP-FR-03 with PREP-FR-06: a further correction on a held session reaches
 /// the View at the next Apply, whose fresh patched copy replaces the old one;
 /// the sheet doesn't list the untouched old copy as changed, it leaves
