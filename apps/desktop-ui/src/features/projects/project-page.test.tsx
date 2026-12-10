@@ -937,3 +937,41 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     ])
   })
 })
+
+describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
+  type Inclusion = ProjectInputs_Serialize["desired"]["captures"][number]["inclusion"]
+  const capture = (n: number, inclusion: Inclusion) => ({ captureKey: `c${n}`, sessionId: S1, copies: [], inclusion, qualityWhenAdded: "usable" as const })
+  const included: Inclusion = { state: "included", basis: "usable" }
+  const unusable: Inclusion = { state: "excluded", basis: "unusable" }
+  const user: Inclusion = { state: "excluded", basis: "user" }
+  const run = async (captures: ReturnType<typeof capture>[]) => {
+    host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, captures } }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+  }
+  const many = (n: number, inclusion: Inclusion, from: number) => Array.from({ length: n }, (_, i) => capture(from + i, inclusion))
+
+  it("shows the Unusable-excluded lights as their own count", async () => {
+    await run([...many(3, included, 0), ...many(2, unusable, 10)])
+    expect(await screen.findByText("3 / 5")).toBeInTheDocument()
+    expect(screen.getByText(m.project_unusable_excluded({ count: "2" }))).toBeInTheDocument()
+  })
+
+  it("shows no Unusable count when none are Unusable", async () => {
+    await run(many(3, included, 0))
+    expect(await screen.findByText("3 / 3")).toBeInTheDocument()
+    expect(screen.queryByText(/Unusable excluded/)).toBeNull()
+  })
+
+  it("does not count the user's own exclusions as Unusable", async () => {
+    await run([...many(3, included, 0), ...many(2, user, 10)])
+    expect(await screen.findByText("3 / 5")).toBeInTheDocument()
+    expect(screen.queryByText(/Unusable excluded/)).toBeNull()
+  })
+
+  it("counts only the Unusable lights when both kinds are excluded", async () => {
+    await run([...many(3, included, 0), ...many(2, unusable, 10), ...many(4, user, 20)])
+    expect(await screen.findByText("3 / 9")).toBeInTheDocument()
+    expect(screen.getByText(m.project_unusable_excluded({ count: "2" }))).toBeInTheDocument()
+  })
+})

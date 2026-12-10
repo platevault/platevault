@@ -213,12 +213,14 @@ interface HeldRow {
   label: string
   captures: ProjectCapture_Serialize[]
   included: number
+  /** Lights the library excluded as Unusable; the user's own exclusions are not counted. */
+  unusable: number
 }
 
 function heldRows(ctx: SectionContext): HeldRow[] {
   return ctx.desired.sessions.map((member) => {
     const captures = ctx.desired.captures.filter((c) => c.sessionId === member.sessionId)
-    return { member, label: ctx.sessionName(member.sessionId), captures, included: captures.filter((c) => c.inclusion.state === "included").length }
+    return { member, label: ctx.sessionName(member.sessionId), captures, included: captures.filter((c) => c.inclusion.state === "included").length, unusable: captures.filter((c) => c.inclusion.state === "excluded" && c.inclusion.basis === "unusable").length }
   })
 }
 
@@ -241,7 +243,20 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
     { id: "session", header: m.project_col_session(), cell: (r) => r.label, sortValue: (r) => r.label, rowHeader: true, truncate: true },
     { id: "group", header: m.project_col_group(), cell: (r) => ctx.groupName(r.member.groupId), sortValue: (r) => ctx.groupName(r.member.groupId), truncate: true },
     { id: "placement", header: m.project_col_framing(), cell: (r) => placementText(m, r.member), sortValue: (r) => r.member.placement },
-    { id: "frames", header: m.goal_frames(), cell: (r) => `${formatCount(r.included)} / ${formatCount(r.captures.length)}`, sortValue: (r) => r.included, align: "right" },
+    { id: "frames", header: m.goal_frames(), cell: (r) => (
+        <>
+          <span>{`${formatCount(r.included)} / ${formatCount(r.captures.length)}`}</span>
+          {r.unusable > 0 ? (
+            <>
+              <br />
+              <small>{m.project_unusable_excluded({ count: formatCount(r.unusable) })}</small>
+            </>
+          ) : null}
+        </>
+      ),
+      sortValue: (r) => r.included,
+      align: "right",
+    },
     { id: "added", header: m.project_pending_added(), cell: (r) => formatDateTime(r.member.addedAt), sortValue: (r) => r.member.addedAt },
   ]
   const remove = (ids: string[]): Action => ({

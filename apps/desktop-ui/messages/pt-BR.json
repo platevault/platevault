@@ -8255,6 +8255,7 @@
   "newproject_subjects_hint": "Pesquise seus Alvos, os catálogos ou online",
   "output_name_preview": "Output/{name}",
   "project_leave_out_frames": "Deixar quadros de fora",
+  "project_unusable_excluded": "{count} Inutilizáveis excluídos",
   "project_use_unusable": "Usar quadros Inutilizáveis",
   "view_open_unavailable": "O PlateVault ainda não abre a View em um aplicativo",
   "wrapup_closing_state": "Encerrando: o arquivamento termina ou é retomado na próxima abertura do PlateVault",
