@@ -18,9 +18,6 @@ use crate::{
     Revision,
 };
 
-/// The identity a Conflict on the library criteria names.
-pub const LIBRARY_CRITERIA_ID: Uuid = Uuid::from_u128(0x7a3c_51e0_0175_5000_8000_0000_0000_0001);
-
 /// Every band, in [`Band`] order.
 const BANDS: [Band; 7] = [Band::L, Band::R, Band::G, Band::B, Band::Ha, Band::Sii, Band::Oiii];
 
@@ -299,8 +296,10 @@ pub struct EffectivePlanCriteria {
     pub sources: CriteriaSources,
     /// The library row's revision the values were merged from.
     pub library_revision: Revision,
-    /// The Project override's revision; absent when no Project override was
-    /// ever saved (revision 0).
+    /// The Project the values were merged for; absent for a library-only read.
+    pub project_id: Option<Uuid>,
+    /// That Project's override revision (0 before its first save); absent
+    /// when `project_id` is.
     pub override_revision: Option<Revision>,
 }
 
@@ -312,21 +311,24 @@ impl EffectivePlanCriteria {
             values: library.criteria,
             sources: CriteriaSources::all(CriteriaSource::Library),
             library_revision: library.revision,
+            project_id: None,
             override_revision: None,
         }
     }
 
-    /// Merge a Project override at `override_revision` over the library: a
-    /// set field wins, an unset one inherits; the Moon merges per band, each
-    /// band's curve whole.
+    /// Merge `project_id`'s override at `override_revision` (0 before its
+    /// first save) over the library: a set field wins, an unset one
+    /// inherits; the Moon merges per band, each band's curve whole.
     #[must_use]
     pub fn merge(
         library: &LibraryPlanCriteria,
+        project_id: Uuid,
         project: &PlanCriteriaOverride,
         override_revision: Revision,
     ) -> Self {
         let mut merged = Self::library(library);
-        merged.override_revision = (override_revision > 0).then_some(override_revision);
+        merged.project_id = Some(project_id);
+        merged.override_revision = Some(override_revision);
         if let Some(altitude) = project.min_altitude_deg {
             merged.values.min_altitude_deg = altitude;
             merged.sources.min_altitude_deg = CriteriaSource::Project;
@@ -392,6 +394,8 @@ pub struct ProjectPlanCriteria {
 mod tests {
     use super::*;
 
+    const PROJECT: Uuid = Uuid::from_u128(7);
+
     const fn library() -> LibraryPlanCriteria {
         LibraryPlanCriteria { criteria: PlanCriteriaValues::SEED, revision: 4 }
     }
@@ -408,13 +412,17 @@ mod tests {
 
     #[test]
     fn no_override_reads_the_library_alone() {
-        let merged = EffectivePlanCriteria::merge(&library(), &PlanCriteriaOverride::default(), 0);
+        let merged =
+            EffectivePlanCriteria::merge(&library(), PROJECT, &PlanCriteriaOverride::default(), 0);
         assert_eq!(merged.values, PlanCriteriaValues::SEED);
         assert_eq!(merged.sources, CriteriaSources::all(CriteriaSource::Library));
         assert_eq!(merged.library_revision, 4);
-        assert_eq!(merged.override_revision, None);
+        assert_eq!((merged.project_id, merged.override_revision), (Some(PROJECT), Some(0)));
+        let alone = EffectivePlanCriteria::library(&library());
+        assert_eq!((alone.project_id, alone.override_revision), (None, None));
         // A cleared override keeps its revision but reads the library's values.
-        let cleared = EffectivePlanCriteria::merge(&library(), &PlanCriteriaOverride::default(), 3);
+        let cleared =
+            EffectivePlanCriteria::merge(&library(), PROJECT, &PlanCriteriaOverride::default(), 3);
         assert_eq!(cleared.values, PlanCriteriaValues::SEED);
         assert_eq!(cleared.override_revision, Some(3));
     }
@@ -433,7 +441,7 @@ mod tests {
             min_duration_minutes: Some(90),
         };
         project.validate().unwrap();
-        let merged = EffectivePlanCriteria::merge(&library(), &project, 2);
+        let merged = EffectivePlanCriteria::merge(&library(), PROJECT, &project, 2);
         assert!((merged.values.min_altitude_deg - 45.0).abs() < f64::EPSILON);
         assert_eq!(merged.values.darkness, Darkness::Nautical);
         assert_eq!(merged.values.min_duration_minutes, 90);
@@ -449,7 +457,7 @@ mod tests {
         let oiii = MoonAvoidanceCurve { distance_deg: 70.0, width_days: 3.0 };
         let mut project = PlanCriteriaOverride::default();
         project.moon.set(Band::Oiii, Some(oiii));
-        let merged = EffectivePlanCriteria::merge(&library(), &project, 1);
+        let merged = EffectivePlanCriteria::merge(&library(), PROJECT, &project, 1);
         let seed = MoonAvoidance::default();
         for band in BANDS {
             if band == Band::Oiii {

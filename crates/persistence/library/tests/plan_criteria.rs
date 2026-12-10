@@ -11,10 +11,10 @@ mod support;
 
 use std::path::Path;
 
-use persistence_library::Catalog;
+use persistence_library::{Catalog, LIBRARY_CRITERIA_ID};
 use platevault_model::{
     Band, CriteriaSource, Darkness, LibraryError, MoonAvoidance, MoonAvoidanceCurve,
-    PlanCriteriaOverride, PlanCriteriaValues, LIBRARY_CRITERIA_ID,
+    PlanCriteriaOverride, PlanCriteriaValues,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
@@ -121,6 +121,155 @@ async fn an_invalid_home_field_takes_the_seed_and_keeps_the_valid_ones() {
     assert_eq!(library.moon, MoonAvoidance::default());
 }
 
+/// A fresh catalog set back to the version before the plan criteria tables:
+/// the library row removed and version 29 recorded, with `home_criteria` and
+/// the workflow settings as given. The new tables stay, empty: their DDL is
+/// `IF NOT EXISTS`, so the upgrade reads the same either way.
+async fn version_29_catalog(db: &Path, home: Option<&str>, moon: Option<serde_json::Value>) {
+    Catalog::open(db).await.unwrap().close().await.unwrap();
+    let mut conn = raw(db).await;
+    sqlx::query("DELETE FROM library_plan_criteria").execute(&mut conn).await.unwrap();
+    sqlx::query("UPDATE catalog_meta SET value = 29 WHERE key = 'schema_version'")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    if let Some(home) = home {
+        sqlx::query(
+            "INSERT INTO home_criteria (id, criteria, revision, updated_at) VALUES (1, ?1, 3, 'x')",
+        )
+        .bind(home)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    if let Some(moon) = moon {
+        let mut settings =
+            serde_json::to_value(platevault_model::WorkflowSettings::default()).unwrap();
+        settings["moonAvoidance"] = moon;
+        sqlx::query(
+            "INSERT INTO workflow_settings (id, settings, revision, updated_at) \
+             VALUES (1, ?1, 1, 'x')",
+        )
+        .bind(settings.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    conn.close().await.unwrap();
+}
+
+fn seed_moon_with(changes: &[(&str, serde_json::Value)]) -> serde_json::Value {
+    let mut moon = serde_json::to_value(MoonAvoidance::default()).unwrap();
+    for (band, curve) in changes {
+        moon[*band] = curve.clone();
+    }
+    moon
+}
+
+#[tokio::test]
+async fn an_upgrade_keeps_valid_home_fields_and_retires_homes_row() {
+    let fx = Fixture::new();
+    let home = r#"{"minAltitudeDeg":25.0,"darkness":"nautical","moon":{"kind":"min_separation","minSeparationDeg":400.0},"minDurationMinutes":45}"#;
+    version_29_catalog(&fx.db, Some(home), None).await;
+
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let library = catalog.library_plan_criteria().await.unwrap();
+    assert_eq!(library.revision, 1);
+    assert!((library.criteria.min_altitude_deg - 25.0).abs() < f64::EPSILON);
+    assert_eq!(library.criteria.darkness, Darkness::Nautical);
+    assert_eq!(library.criteria.min_duration_minutes, 45);
+    assert_eq!(library.criteria.moon, MoonAvoidance::default());
+    catalog.close().await.unwrap();
+
+    let mut conn = raw(&fx.db).await;
+    let retired: String =
+        sqlx::query_scalar("SELECT criteria FROM home_criteria_retired WHERE id = 1")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(retired, home);
+    let version: i64 =
+        sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(version, persistence_library::SCHEMA_VERSION);
+    conn.close().await.unwrap();
+    // A second open is a plain current-version open.
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    assert_eq!(catalog.library_plan_criteria().await.unwrap(), library);
+}
+
+#[tokio::test]
+async fn an_upgrade_takes_the_seed_for_each_invalid_home_field() {
+    let fx = Fixture::new();
+    let home = r#"{"minAltitudeDeg":95.0,"darkness":"civil","moon":{"kind":"none"},"minDurationMinutes":90}"#;
+    version_29_catalog(&fx.db, Some(home), None).await;
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let library = catalog.library_plan_criteria().await.unwrap().criteria;
+    assert!((library.min_altitude_deg - 30.0).abs() < f64::EPSILON);
+    assert_eq!(library.darkness, Darkness::Civil);
+    assert_eq!(library.min_duration_minutes, 90);
+}
+
+#[tokio::test]
+async fn an_upgrade_takes_the_catalogs_moon_curves_band_by_band() {
+    let fx = Fixture::new();
+    let moon = seed_moon_with(&[
+        ("OIII", serde_json::json!({ "distanceDeg": 80.0, "widthDays": 5.0 })),
+        ("Ha", serde_json::json!({ "distanceDeg": 60.0, "widthDays": 0.0 })),
+        ("SII", serde_json::json!({ "distanceDeg": 70.0, "widthDays": 8.0 })),
+    ]);
+    version_29_catalog(&fx.db, None, Some(moon)).await;
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let library = catalog.library_plan_criteria().await.unwrap().criteria;
+    let seed = MoonAvoidance::default();
+    assert_eq!(
+        library.moon.curve(Band::Oiii),
+        MoonAvoidanceCurve { distance_deg: 80.0, width_days: 5.0 }
+    );
+    assert_eq!(library.moon.curve(Band::Ha), seed.curve(Band::Ha));
+    assert_eq!(
+        library.moon.curve(Band::Sii),
+        MoonAvoidanceCurve { distance_deg: 70.0, width_days: 8.0 }
+    );
+    assert_eq!(library.moon.curve(Band::L), seed.curve(Band::L));
+    assert_eq!(library.min_duration_minutes, 60);
+}
+
+#[tokio::test]
+async fn an_upgrade_leaves_the_stored_workflow_settings_as_they_are() {
+    let fx = Fixture::new();
+    version_29_catalog(&fx.db, None, Some(seed_moon_with(&[]))).await;
+    let mut conn = raw(&fx.db).await;
+    let before: String = sqlx::query_scalar("SELECT settings FROM workflow_settings WHERE id = 1")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
+    let mut conn = raw(&fx.db).await;
+    let after: String = sqlx::query_scalar("SELECT settings FROM workflow_settings WHERE id = 1")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn a_catalog_at_another_older_version_is_still_refused() {
+    let fx = Fixture::new();
+    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
+    let mut conn = raw(&fx.db).await;
+    sqlx::query("UPDATE catalog_meta SET value = 28 WHERE key = 'schema_version'")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    let error = Catalog::open(&fx.db).await.err().expect("refused");
+    assert_eq!(error.to_string(), "invalid input: unsupported catalog schema version 28");
+}
+
 #[tokio::test]
 async fn library_saves_check_the_revision_and_store_nothing_on_failure() {
     let fx = Fixture::new();
@@ -158,7 +307,8 @@ async fn a_project_override_round_trips_with_nulls_and_only_its_bands() {
     assert_eq!(none.revision, 0);
     assert_eq!(none.r#override, PlanCriteriaOverride::default());
     assert_eq!(none.effective.values, PlanCriteriaValues::SEED);
-    assert_eq!(none.effective.override_revision, None);
+    assert_eq!(none.effective.project_id, Some(project));
+    assert_eq!(none.effective.override_revision, Some(0));
 
     let oiii = MoonAvoidanceCurve { distance_deg: 80.0, width_days: 6.0 };
     let mut set = PlanCriteriaOverride { darkness: Some(Darkness::Nautical), ..Default::default() };

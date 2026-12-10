@@ -11,16 +11,34 @@
 //! save clears every field, so its revision never resets.
 
 use platevault_model::{
-    Darkness, EffectivePlanCriteria, LibraryError, LibraryPlanCriteria, MoonAvoidance,
+    Band, Darkness, EffectivePlanCriteria, LibraryError, LibraryPlanCriteria, MoonAvoidanceCurve,
     MoonAvoidanceOverride, PlanCriteriaOverride, PlanCriteriaValues, ProjectPlanCriteria, Revision,
-    LIBRARY_CRITERIA_ID,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
 use uuid::Uuid;
 
 use super::{conflict, db_revision, from_json, from_text, now, revision, to_json, to_text};
-use super::{Catalog, Result};
+use super::{Catalog, Result, SCHEMA_VERSION};
+
+/// The identity a Conflict on the library criteria names (contract v2).
+pub const LIBRARY_CRITERIA_ID: Uuid = Uuid::from_u128(0x7a3c_51e0_0072_5000_8000_0000_0000_0004);
+
+/// The one older schema version a catalog is upgraded from (D-W175): main's
+/// version before the plan criteria tables. Every other version is refused.
+/// Whichever schema PR lands last renumbers this and [`SCHEMA_VERSION`].
+pub const UPGRADE_FROM: i64 = 29;
+
+/// Every band, in `Band` order, with its `MoonAvoidance` key.
+const BANDS: [(Band, &str); 7] = [
+    (Band::L, "L"),
+    (Band::R, "R"),
+    (Band::G, "G"),
+    (Band::B, "B"),
+    (Band::Ha, "Ha"),
+    (Band::Sii, "SII"),
+    (Band::Oiii, "OIII"),
+];
 
 impl Catalog {
     /// The library's planning criteria at their revision.
@@ -109,7 +127,7 @@ impl Catalog {
             if current != expected {
                 return Err(conflict(project, current));
             }
-            let moon = if criteria.moon.is_empty() { None } else { Some(to_json(&criteria.moon)?) };
+            let moon = to_json(&criteria.moon)?;
             let darkness = criteria.darkness.map(|darkness| to_text(&darkness)).transpose()?;
             sqlx::query(
                 "INSERT INTO project_plan_criteria_override (project_id, min_altitude_deg, \
@@ -134,10 +152,30 @@ impl Catalog {
     }
 }
 
+/// Upgrade an [`UPGRADE_FROM`] catalog in the schema transaction, after the
+/// current DDL created the new tables: seed the library row from Home's
+/// criteria, keep Home's row as `home_criteria_retired` (read by nothing),
+/// and record [`SCHEMA_VERSION`]. Reminder subscriptions are not touched.
+///
+/// # Errors
+/// `PersistenceFailure` for an unreadable catalog.
+pub async fn upgrade(conn: &mut SqliteConnection) -> Result<()> {
+    seed_library(conn).await?;
+    sqlx::query("ALTER TABLE home_criteria RENAME TO home_criteria_retired")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("UPDATE catalog_meta SET value = ?1 WHERE key = 'schema_version'")
+        .bind(SCHEMA_VERSION)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 /// Seed the library row when the catalog has none, in the schema
-/// transaction. Home's recorded criteria give each scalar field that is
-/// valid on its own, and the workflow settings give the Moon curves when
-/// they are valid; every other field takes the seed.
+/// transaction, field by field: Home's recorded criteria give each scalar
+/// field that is valid on its own, and the workflow settings'
+/// `moonAvoidance` gives each band whose curve is valid; every other field
+/// and band takes the seed. The per-user `plannerMoonAvoidance` is not read.
 ///
 /// # Errors
 /// `PersistenceFailure` for an unreadable catalog.
@@ -157,10 +195,16 @@ pub async fn seed_library(conn: &mut SqliteConnection) -> Result<()> {
     if let Some(moon) = stored_json(conn, "SELECT settings FROM workflow_settings WHERE id = 1")
         .await?
         .and_then(|settings| settings.get("moonAvoidance").cloned())
-        .and_then(|moon| serde_json::from_value::<MoonAvoidance>(moon).ok())
-        .filter(|moon| moon.validate().is_ok())
     {
-        seed.moon = moon;
+        for (band, key) in BANDS {
+            let curve = moon
+                .get(key)
+                .and_then(|curve| serde_json::from_value::<MoonAvoidanceCurve>(curve.clone()).ok())
+                .filter(|curve| curve.validate_band(key).is_ok());
+            if let Some(curve) = curve {
+                seed.moon.set(band, curve);
+            }
+        }
     }
     write_library(conn, &seed, 1).await?;
     Ok(())
@@ -293,21 +337,17 @@ pub async fn read_project(
         project_id: project,
         r#override: stored,
         revision: override_revision,
-        effective: EffectivePlanCriteria::merge(&library, &stored, override_revision),
+        effective: EffectivePlanCriteria::merge(&library, project, &stored, override_revision),
     })
 }
 
 fn override_row(row: &SqliteRow) -> Result<(PlanCriteriaOverride, Revision)> {
     let darkness: Option<String> = row.try_get("darkness")?;
-    let moon: Option<String> = row.try_get("moon")?;
+    let moon: String = row.try_get("moon")?;
     let stored = PlanCriteriaOverride {
         min_altitude_deg: row.try_get("min_altitude_deg")?,
         darkness: darkness.as_deref().map(from_text).transpose()?,
-        moon: moon
-            .as_deref()
-            .map(from_json::<MoonAvoidanceOverride>)
-            .transpose()?
-            .unwrap_or_default(),
+        moon: from_json::<MoonAvoidanceOverride>(&moon)?,
         min_duration_minutes: row
             .try_get::<Option<i64>, _>("min_duration_minutes")?
             .map(minutes)
