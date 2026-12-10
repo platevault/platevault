@@ -100,6 +100,8 @@ export interface Catalog {
   profiles: Profile[]
   /** What the next `library_pick_folder` / `library_pick_file` answers: a path, or `null` for Cancel. */
   picked: NativePathWire | null
+  /** What the read-only Developer Mode status answers: null is unknown (not Windows or unreadable). */
+  developerMode: boolean | null
   /** What the next `library_review_remap` blocks; the reviews it made, by id. */
   remapBlocked: RemapBlock[]
   reviews: RemapReview_Serialize[]
@@ -127,6 +129,7 @@ export function catalog(over: Partial<Catalog> = {}): Catalog {
     templates: TEMPLATES,
     profiles: [PROFILE],
     picked: null,
+    developerMode: null,
     remapBlocked: [],
     reviews: [],
     setup: "finished",
@@ -171,6 +174,8 @@ export function settingsHost(state: Catalog = catalog()) {
         return nativePath("/PlateVault/Data")
       case "library_open_developer_settings":
         return null
+      case "library_developer_mode":
+        return state.developerMode
       case "library_check_symlinks":
         return "developer_mode_off"
       case "library_pick_folder":

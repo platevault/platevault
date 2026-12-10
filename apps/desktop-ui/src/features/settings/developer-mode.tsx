@@ -6,11 +6,10 @@
  * Applications show the same row, on Windows only. Copies always work, so
  * nothing waits for it. When Off, Open Windows settings starts the OS settings page.
  *
- * J18 S7a: "the check creates, links or moves no file". The only check the
- * host offers writes a test file and a link into the folder, so the row never
- * runs it by itself: it reads Not checked until the user chooses Check now,
- * and the row names the folder the check writes to.
- * shortcut: probe on request only; switch to a read-only status read once the host has one.
+ * J18 S7a: "the check creates, links or moves no file". On open the row reads
+ * the setting through `library_developer_mode`, which touches no folder. The
+ * folder probe writes a test file and a link, so it never runs by itself: it
+ * runs only when the user chooses Check now, and the row names the folder.
  */
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { data, type LocationState, library, type NativePathWire } from "@/api/ipc"
@@ -30,6 +29,8 @@ export function DeveloperModeCheck({ rows }: { rows: { state: LocationState }[] 
   const target = rows.find((r) => r.state.location.role === "results") ?? rows.find((r) => r.state.location.role === "captures")
   const path = target?.state.location.path ?? null
   const name = target?.state.location.name ?? ""
+  // The read-only status: no folder involved, so it runs on open and may refetch freely.
+  const status = useQuery({ queryKey: ["library", "developer-mode"], queryFn: () => data(library.libraryDeveloperMode()) })
   // A mutation, not a query: the probe writes, so a library refetch (a saved profile invalidates every library query) must never run it.
   const checked = useMutation({ mutationFn: (folder: NativePathWire) => data(library.libraryCheckSymlinks(folder)) })
   // The result belongs to the folder that was probed: a different target reads Not checked until asked again.
@@ -46,21 +47,31 @@ export function DeveloperModeCheck({ rows }: { rows: { state: LocationState }[] 
     run: () => library.libraryOpenDeveloperSettings(),
   }
   const result = asked ? checked.data : undefined
+  const read = status.data
+  const off = result === "developer_mode_off" || (!asked && read === false)
   const value =
-    path === null
-      ? m.setup_no_locations()
-      : !asked
-        ? m.status_not_checked()
-        : result === "available"
-          ? <StatusBadge kind="developerMode" value="on" />
-          : result === "developer_mode_off"
-            ? <StatusBadge kind="developerMode" value="off" />
-            : result === "unsupported"
-              ? m.location_links_none()
-              : checked.isError
-                ? readError(m, checked.error)
-                : m.common_loading()
-  const actions = path === null ? [] : result === "developer_mode_off" ? [check, openSettings] : [check]
+    !asked
+      ? status.isError
+        ? readError(m, status.error)
+        : status.isPending
+          ? m.common_loading()
+          : read === true
+            ? <StatusBadge kind="developerMode" value="on" />
+            : read === false
+              ? <StatusBadge kind="developerMode" value="off" />
+              : path === null
+                ? m.setup_no_locations()
+                : m.status_not_checked()
+      : result === "available"
+        ? <StatusBadge kind="developerMode" value="on" />
+        : result === "developer_mode_off"
+          ? <StatusBadge kind="developerMode" value="off" />
+          : result === "unsupported"
+            ? m.location_links_none()
+            : checked.isError
+              ? readError(m, checked.error)
+              : m.common_loading()
+  const actions = path === null ? (off ? [openSettings] : []) : off ? [check, openSettings] : [check]
   return (
     <Section id="setup-developer-mode" title={m.settings_developer_mode()} actions={actions.length > 0 ? <ActionBar actions={actions} /> : undefined}>
       <KeyValueList items={[{ label: target ? m.settings_symlinks_in({ name }) : m.location_link_symlinks(), value }]} />

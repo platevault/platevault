@@ -903,6 +903,46 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
+    "reads the Developer Mode status on open without any folder check, and Check now stays a separate probe (J18 S7a)",
+    async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
+      const results = location("loc-2", "Results", "results")
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), results] }))
+      host.state.developerMode = true
+      const { user } = renderAt("/settings/applications")
+      const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(row).findByText(m.status_on())).toBeInTheDocument()
+      expect(within(row).queryByText(m.status_not_checked())).toBeNull()
+      expect(host.sent("library_developer_mode")).toHaveLength(1)
+      expect(host.sent("library_check_symlinks")).toEqual([])
+      await user.click(within(row).getByRole("button", { name: m.settings_developer_mode_check() }))
+      await waitFor(() => expect(host.sent("library_check_symlinks")).toEqual([{ folder: results.location.path }]))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers Open Windows settings when the status read says Off, and reads Not checked when it is unknown (J18 S7a)",
+    async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
+      host.state.developerMode = false
+      renderAt("/settings/applications")
+      const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
+      expect(within(row).getByRole("button", { name: m.settings_open_windows_settings() })).toBeInTheDocument()
+      expect(host.sent("library_check_symlinks")).toEqual([])
+      cleanup()
+      const unknown = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
+      renderAt("/settings/applications")
+      const blank = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(blank).findByText(m.status_not_checked())).toBeInTheDocument()
+      await waitFor(() => expect(unknown.sent("library_developer_mode")).toHaveLength(1))
+    },
+    TEST_MS,
+  )
+
+  it(
     "opening Settings on Windows runs no symlink check, which writes a test file (J18 S7a)",
     async () => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")

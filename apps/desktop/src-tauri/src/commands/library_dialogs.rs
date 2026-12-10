@@ -58,6 +58,54 @@ fn developer_settings_target() -> Result<&'static str, LibraryError> {
     }
 }
 
+/// Whether Windows Developer Mode is on, read from the registry without
+/// touching any folder (J18 S7a: the check creates, links or moves no file).
+/// `None` when the host is not Windows or the setting can't be read. The
+/// folder probe `library_check_symlinks` stays a separate, explicit action.
+///
+/// # Errors
+/// This read has no runtime failure; an unreadable setting is `None`.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_developer_mode() -> Result<Option<bool>, ErrorResponse> {
+    Ok(tauri::async_runtime::spawn_blocking(read_developer_mode).await.ok().flatten())
+}
+
+/// `AllowDevelopmentWithoutDevLicense` as Windows stores it: a missing value
+/// or `0` is Off, any other number is On.
+fn developer_mode_from_value(value: Option<u32>) -> bool {
+    value.is_some_and(|v| v != 0)
+}
+
+#[cfg(windows)]
+fn read_developer_mode() -> Option<bool> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    use winreg::RegKey;
+
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock",
+            KEY_READ,
+        )
+        .ok();
+    let Some(key) = key else {
+        // No AppModelUnlock key: Windows never had the switch turned on.
+        return Some(developer_mode_from_value(None));
+    };
+    match key.get_value::<u32, _>("AllowDevelopmentWithoutDevLicense") {
+        Ok(value) => Some(developer_mode_from_value(Some(value))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Some(developer_mode_from_value(None))
+        }
+        Err(_) => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn read_developer_mode() -> Option<bool> {
+    None
+}
+
 /// The canonical catalog data directory managed by the library shell.
 pub struct DataDirectory(NativePath);
 
@@ -74,6 +122,26 @@ mod settings_tests {
     use platevault_core::LibraryErrorCode;
 
     use super::*;
+
+    #[test]
+    fn developer_mode_is_on_only_for_a_nonzero_value() {
+        assert!(!developer_mode_from_value(None));
+        assert!(!developer_mode_from_value(Some(0)));
+        assert!(developer_mode_from_value(Some(1)));
+    }
+
+    #[test]
+    fn reading_developer_mode_touches_no_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let before = std::fs::read_dir(folder.path()).unwrap().count();
+        let cwd = std::env::current_dir().unwrap();
+        let cwd_before = std::fs::read_dir(&cwd).unwrap().count();
+        let read = read_developer_mode();
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), before);
+        assert_eq!(std::fs::read_dir(&cwd).unwrap().count(), cwd_before);
+        // Off Windows there is no setting to read.
+        assert_eq!(read.is_none(), !cfg!(windows));
+    }
 
     #[test]
     fn the_developer_settings_target_exists_only_on_windows() {
