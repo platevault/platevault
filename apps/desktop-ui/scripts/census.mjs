@@ -36,6 +36,8 @@ const routes = process.env.PV_CENSUS_ROUTES?.split(",").filter(Boolean) ?? PRODU
 const fixtureOnly = process.env.PV_CENSUS_FIXTURE_ONLY === "1"
 const appOrigin = process.env.PV_CENSUS_URL ?? "http://127.0.0.1:5180"
 const viewports = baseline.viewports
+/** Home measured again over other data: with one pending session its tables must end with their rows. */
+const HOME_VARIANTS = [{ name: "one pending session", value: "one-pending" }]
 
 /** The census clock: evening of the census host's night, so every run measures the same day. */
 const CENSUS_NOW = new Date("2026-10-29T20:00:00Z")
@@ -61,35 +63,56 @@ export function checkBudget(result, rules, errors = []) {
 }
 
 /** Every command a page sends must have a census-host answer, or the page measures a guessed empty state. */
-// Home at 1280 px must show its two columns side by side and ending on one line. Required, not
-// skipped: a Home that stacks, or one whose alignment is off (so its grid is exempt from rowMisalign), fails.
-export function checkHomeRow(route, viewport, result) {
-  if (route !== "/" || viewport !== "1280px") return []
-  const row = (result?.rows ?? []).map((text) => text.split(" | ")).find((columns) => columns.length > 1 && columns.some((c) => c.includes("home-pending")) && columns.some((c) => c.includes("home-calendar")))
-  if (!row) return [`home: no side-by-side row with home-pending and home-calendar at 1280px (rows=${JSON.stringify(result?.rows ?? [])})`]
-  const bottoms = row.map((column) => Number(column.split("@").at(-1)))
-  const gap = Math.max(...bottoms) - Math.min(...bottoms)
-  return gap > 1 || bottoms.some(Number.isNaN) ? [`home: row bottoms differ by ${gap}px (${row.join(" | ")})`] : []
+/** Home's grid rows at two-column widths: each pair shares a row; the cards after them span both columns. */
+export const HOME_ROWS = [
+  ["home-ingestions", "home-status"],
+  ["home-pending", "home-tonight"],
+]
+const HOME_TWO_COLUMNS = ["1280px", "1440px"]
+
+const pairsOf = (result) => {
+  const cards = result?.cards ?? []
+  return HOME_ROWS.map((ids) => ({ ids, cards: ids.map((id) => cards.find((card) => card.id === id)) }))
 }
 
-// Home's cards at 1280 px, in the census host's empty data: each card is one surface to its bottom edge,
-// each empty state sits in the middle of the room under its headers, every header is one height and
-// cards that start on one line have their titles on one line.
+// Home at two-column widths: each pair of HOME_ROWS sits side by side and ends on one line. Required,
+// not skipped: a missing card, a stacked pair or a pair whose bottoms differ fails.
+export function checkHomeRow(route, viewport, result) {
+  if (route !== "/" || !HOME_TWO_COLUMNS.includes(viewport)) return []
+  const violations = []
+  for (const { ids, cards } of pairsOf(result)) {
+    if (cards.some((card) => !card)) {
+      violations.push(`home: row ${ids.join(" | ")} is missing a card`)
+      continue
+    }
+    const [left, right] = cards
+    if (right.left - left.left < 1) violations.push(`home: ${ids.join(" | ")} are not side by side`)
+    const gap = Math.abs(left.bottom - right.bottom)
+    if (gap > 1) violations.push(`home: row ${ids.join(" | ")} bottoms differ by ${gap}px`)
+  }
+  return violations
+}
+
+// Home's cards at two-column widths: an empty card is one surface to its bottom edge with its empty
+// state in the middle of the room under its headers; a table's wrapper ends with the table, so a
+// populated card paints its own spare height; every header is one height and each row's titles share a line.
 export function checkHomeCards(route, viewport, result) {
-  if (route !== "/" || viewport !== "1280px") return []
+  if (route !== "/" || !HOME_TWO_COLUMNS.includes(viewport)) return []
   const cards = result?.cards ?? []
-  if (cards.length === 0) return ["home: no cards measured at 1280px"]
+  if (cards.length === 0) return [`home: no cards measured at ${viewport}`]
   const violations = []
   for (const card of cards) {
-    if (card.surfaceGap > 1) violations.push(`home: ${card.id} ends ${card.surfaceGap}px of bare card under its last full-width surface`)
+    if (card.emptyOffsets.length > 0 && card.surfaceGap > 1) violations.push(`home: ${card.id} ends ${card.surfaceGap}px of bare card under its last full-width surface`)
     for (const offset of card.emptyOffsets) if (offset > 2) violations.push(`home: ${card.id} empty state sits ${offset}px off centre`)
+    for (const gap of card.tableGaps ?? []) if (gap > 1) violations.push(`home: ${card.id} table background runs ${gap}px past its rows`)
   }
   const headers = [...new Set(cards.map((card) => card.header))]
   if (Math.max(...headers) - Math.min(...headers) > 0.5) violations.push(`home: header heights differ (${cards.map((card) => `${card.id}=${card.header}`).join(", ")})`)
-  for (const card of cards) {
-    const row = cards.filter((other) => Math.abs(other.top - card.top) <= 1)
-    const tops = row.map((other) => other.titleTop)
-    if (row.length > 1 && Math.max(...tops) - Math.min(...tops) > 1 && row[0] === card) violations.push(`home: titles of ${row.map((other) => other.id).join(", ")} differ by ${Math.max(...tops) - Math.min(...tops)}px`)
+  for (const { ids, cards: pair } of pairsOf(result)) {
+    if (pair.some((card) => !card)) continue
+    const tops = pair.map((card) => card.titleTop)
+    const gap = Math.max(...tops) - Math.min(...tops)
+    if (gap > 1) violations.push(`home: titles of ${ids.join(", ")} differ by ${gap}px`)
   }
   return violations
 }
@@ -192,7 +215,7 @@ function injectCensus(page) {
   }, snippet)
 }
 
-async function measure(page, route, label, rules) {
+async function measure(page, route, label, rules, variant) {
   const errors = []
   page.on("pageerror", (error) => errors.push(error.message))
   page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()) })
@@ -202,6 +225,7 @@ async function measure(page, route, label, rules) {
   if (route !== "/fixture") {
     // The host's records are for the night of 2026-10-29 at Backyard; a fixed clock keeps "tonight" on it.
     await page.clock.setFixedTime(CENSUS_NOW)
+    if (variant) await page.addInitScript((value) => { window.__PV_CENSUS_HOME__ = value }, variant.value)
     await page.addInitScript(installMockHost)
   }
   const url = route === "/fixture" ? `${appOrigin}/scripts/census-fixture.html` : `${appOrigin}/#${route}`
@@ -219,7 +243,7 @@ async function measure(page, route, label, rules) {
     ...checkHomeRow(route, label, result),
     ...checkHomeCards(route, label, result),
   ]
-  console.log(JSON.stringify({ viewport: label, route, result, errors, misses, violations }))
+  console.log(JSON.stringify({ viewport: label, route, variant: variant?.name, result, errors, misses, violations }))
   return { result, violations }
 }
 
@@ -252,8 +276,10 @@ async function runCensus() {
   const failures = []
   try {
     const selectedRoutes = fixtureOnly ? ["/fixture"] : routes
-    for (const route of selectedRoutes) {
+    const cases = selectedRoutes.flatMap((route) => [{ route }, ...(route === "/" ? HOME_VARIANTS.map((variant) => ({ route, variant })) : [])])
+    for (const { route, variant } of cases) {
       const rules = ruleForRoute(route)
+      const name = variant ? `${route} (${variant.name})` : route
       if (!rules) {
         failures.push(`${route}: no route-pattern census rules`)
         continue
@@ -267,9 +293,9 @@ async function runCensus() {
         })
         try {
           const page = await context.newPage()
-          const { result, violations } = await measure(page, route, viewport.name, rules)
+          const { result, violations } = await measure(page, route, viewport.name, rules, variant)
           const fixtureMiscounts = route === "/fixture" ? checkFixture(result, baseline.fixture.expected) : []
-          failures.push(...[...violations, ...fixtureMiscounts].map((failure) => `${route} at ${viewport.name}: ${failure}`))
+          failures.push(...[...violations, ...fixtureMiscounts].map((failure) => `${name} at ${viewport.name}: ${failure}`))
         } finally {
           await context.close()
         }

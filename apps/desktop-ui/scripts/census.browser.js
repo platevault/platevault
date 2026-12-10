@@ -18,7 +18,8 @@
  *   menus          menu triggers (aria-haspopup=menu)
  *   overflowX      px the document scrolls sideways
  *   rowMisalign    side-by-side columns of a two-column page (data-detail-columns, unless marked data-columns-free) whose last boxes end more than 1 px apart
- *   cards          Home only: each Box's header height and title top, how far its lowest full-width background ends above its inner bottom (surfaceGap), and how far each empty state sits from the centre of the room under its headers (emptyOffsets) * DataTable marks non-data headers with data-column-kind="selection", "action", or "static".
+ *   cards          Home only: each Box's header height and title top, how far its lowest full-width background ends above its inner bottom (surfaceGap), and how far each empty state sits from the centre of the room under its headers (emptyOffsets), and how far each table's opaque wrapper ends below the table (tableGaps)
+ * DataTable marks non-data headers with data-column-kind="selection", "action", or "static".
  * Missing data-column-kind and data-column-kind="data" mark columns as data and count for sort.
  */
 window.__censusResult = (() => {
@@ -79,7 +80,8 @@ window.__censusResult = (() => {
   const rows = []
   for (const grid of main.querySelectorAll("[data-detail-columns]:not([data-columns-free])")) {
     const columns = [...grid.children].filter(visible).map((column) => {
-      const boxes = [...column.querySelectorAll(":scope > [data-slot=box]")].filter(visible)
+      // A grid whose cells are the boxes themselves (Home) makes each box its own column.
+      const boxes = column.matches("[data-slot=box]") ? [column] : [...column.querySelectorAll(":scope > [data-slot=box]")].filter(visible)
       const r = column.getBoundingClientRect()
       return { top: r.top, left: r.left, bottom: boxes.at(-1)?.getBoundingClientRect().bottom ?? r.bottom, ids: boxes.map((b) => b.getAttribute("aria-labelledby")?.replace(/-title$/, "") ?? "box") }
     })
@@ -122,9 +124,19 @@ window.__censusResult = (() => {
             const bottom = Math.min(inner.bottom, ...after.map((el) => el.getBoundingClientRect().top))
             return px(Math.abs((e.top + e.bottom) / 2 - (top + bottom) / 2))
           })
+          // How far each table's opaque wrapper (inside the card) runs past the table's own bottom.
+          const tableGaps = [...body.querySelectorAll("table")].filter(visible).map((table) => {
+            const t = table.getBoundingClientRect()
+            let wrapper = 0
+            for (let el = table.parentElement; el && el !== box; el = el.parentElement) if (opaque(el)) wrapper = Math.max(wrapper, el.getBoundingClientRect().bottom)
+            return wrapper === 0 ? 0 : px(wrapper - t.bottom)
+          })
           return {
             id: box.getAttribute("aria-labelledby")?.replace(/-title$/, "") ?? "box",
             top: px(r.top),
+            left: px(r.left),
+            bottom: px(r.bottom),
+            tableGaps,
             titleTop: px(box.querySelector("h2, h3, h4")?.getBoundingClientRect().top ?? r.top),
             header: px(header?.getBoundingClientRect().height ?? 0),
             surfaceGap: lowest === -Infinity ? 0 : px(inner.bottom - lowest),

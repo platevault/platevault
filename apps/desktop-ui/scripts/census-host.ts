@@ -105,6 +105,16 @@ const DASHBOARD: HomeDashboard_Serialize = {
   runningWork: [],
 }
 
+/** Home with one session waiting for a target: the census's populated Home ("/" measured with the one-pending variant). */
+const ONE_PENDING: HomeDashboard_Serialize = {
+  ...DASHBOARD,
+  topLine: { ...DASHBOARD.topLine, needsTarget: 1 },
+  newSessions: { ...DASHBOARD.newSessions, needsTarget: [{ session: LIBRARY_SESSION.detail.summary, actions: [] }] },
+}
+
+/** The Home data the census runner asked for in this page (census.mjs HOME_VARIANTS). */
+const homeDashboard = () => ((globalThis as { __PV_CENSUS_HOME__?: string }).__PV_CENSUS_HOME__ === "one-pending" ? ONE_PENDING : DASHBOARD)
+
 const CALENDAR: PlanningCalendar_Serialize = {
   site: SITE,
   timeZone: "Europe/Amsterdam",
@@ -151,7 +161,7 @@ const RIGS = catalog().rigs
 /** Answers this host gives itself, before the area fixtures. */
 const ANSWERS: LibraryAnswers = {
   library_preferences: () => PREFERENCES,
-  home_dashboard: () => DASHBOARD,
+  home_dashboard: homeDashboard,
   import_list: () => [],
   library_new_captures: () => ({ locations: [] }),
   library_list_sessions: () => [LIBRARY_SESSION.detail.summary],
