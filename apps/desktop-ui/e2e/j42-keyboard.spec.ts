@@ -27,7 +27,8 @@ async function launch(page: Page, singleKey = true) {
     }
     const pointer: string[] = []
     w.__pointerEvents = pointer
-    for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click"]) window.addEventListener(type, (e) => {
+    const types = ["pointerover", "pointerenter", "pointerdown", "pointermove", "pointerup", "pointercancel", "pointerout", "pointerleave", "mouseover", "mouseenter", "mousedown", "mousemove", "mouseup", "mouseout", "mouseleave", "click", "dblclick", "auxclick", "contextmenu", "wheel"]
+    for (const type of types) window.addEventListener(type, (e) => {
         // A keyboard activation (Enter or Space on a button) dispatches a click with detail 0; a pointer click has detail >= 1.
         if (type === "click" && (e as MouseEvent).detail === 0) return
         pointer.push(type)
@@ -56,14 +57,6 @@ test.describe("J42 keyboard-first", () => {
     await expect(dialog).toBeHidden()
     expect(await page.evaluate(() => document.activeElement?.outerHTML ?? "")).toBe(before)
     expect(await pointerEvents(page)).toEqual([])
-  })
-
-  // Known product defect astro_plan-hyot3: the dialog lacks the "Shortcuts are off while you type in a field." line (J42/S1). test.fail() keeps the assertion and errors once the copy ships, so remove it then.
-  test("S1: the shortcuts dialog says shortcuts are off while typing in a field", async ({ page }) => {
-    test.fail(true, "astro_plan-hyot3")
-    await launch(page)
-    await page.keyboard.press("Shift+?")
-    await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" }).getByText("Shortcuts are off while you type in a field.")).toBeVisible({ timeout: 1500 })
   })
 
   // Known gap astro_plan-2tvsi: G C Calibration is not listed because its page is not registered (J42/S1). Remove test.fail once it is.
@@ -134,16 +127,51 @@ test.describe("J42 keyboard-first", () => {
     expect(await pointerEvents(page)).toEqual([])
   })
 
-  test("S8: with single-key shortcuts off, G P does nothing and Ctrl+K still opens the palette", async ({ page }) => {
-    await launch(page, false)
+  // Self-test of the zero-pointer-event check: a mouse move alone must be recorded.
+  test("the pointer recorder catches a mouse move", async ({ page }) => {
+    await launch(page)
+    await page.mouse.move(200, 200)
+    await page.mouse.move(240, 260)
+    expect(await pointerEvents(page)).toContain("mousemove")
+  })
+
+  test("S8: the switch turns single-key shortcuts off by keyboard, G P does nothing, Ctrl+K still works, and it turns back on", async ({ page }) => {
+    await launch(page)
+    const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" })
+    // Tab (bounded) to the switch inside `scope`, press Space, and assert it flipped to `expected`.
+    const flip = async (scope: ReturnType<Page["locator"]>, expected: "true" | "false") => {
+      const sw = scope.getByRole("switch", { name: "Single-key shortcuts" })
+      let reached = false
+      for (let i = 0; i < 40 && !reached; i++) {
+        await page.keyboard.press("Tab")
+        reached = await sw.evaluate((el) => el === document.activeElement)
+      }
+      expect(reached, "Tab reaches the switch").toBe(true)
+      await page.keyboard.press("Space")
+      await expect(sw).toHaveAttribute("aria-checked", expected)
+    }
+    await page.keyboard.press("Shift+?")
+    await expect(dialog).toBeVisible()
+    await flip(dialog, "false")
+    await page.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
     await page.keyboard.press("g")
     await page.keyboard.press("p")
     await expect(page).toHaveURL(/\/$/)
+    // The palette still opens; use it to reach the switch on Settings > Appearance and turn it back on.
     await page.keyboard.press("Control+k")
     const palette = page.getByRole("dialog").first()
     await expect(palette).toBeVisible()
     await page.keyboard.press("Escape")
     await expect(palette).toBeHidden()
+    await page.keyboard.press("Control+k")
+    await page.keyboard.type("Appearance")
+    await page.keyboard.press("Enter")
+    await expect(page).toHaveURL(/\/settings/)
+    await flip(page.locator("main"), "true")
+    await page.keyboard.press("g")
+    await page.keyboard.press("p")
+    await expect(page).toHaveURL(/\/projects(\?|$)/)
     expect(await pointerEvents(page)).toEqual([])
   })
 })

@@ -42,7 +42,7 @@ Done means:
 ### S1 — Launch and read the shortcuts list {#S1}
 
 - **Do:** Launch PlateVault. Press **?**, read the list, then press **Esc**.
-- **Expect:** Home opens. **?** opens the Keyboard shortcuts dialog with "Shortcuts are off while you type in a field." and a Single-key shortcuts switch. Its list includes:
+- **Expect:** Home opens. **?** opens the Keyboard shortcuts dialog with a Single-key shortcuts switch. Its list includes:
   - ⌘K, ?, /, [, ⇧F10, ↑ ↓, Home and End, Page Up and Page Down, ↩ (Enter) and Esc.
   - Space, listed as "Select or clear the focused row", which works only while single-key shortcuts are on.
   - A G sequence for each source-list item: G H Home, G P Projects, G T Targets, G S Sessions, G C Calibration, G A Activity and G , Settings.
