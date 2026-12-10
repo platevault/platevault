@@ -22,7 +22,7 @@ use super::{
 };
 use crate::channels::{Feed as _, Latest};
 use crate::locale::{self, ShippedLocale};
-use crate::update::{LaunchCheck, UpdatePort};
+use crate::update::{LaunchCheck, StampedStatus, UpdatePort};
 
 /// A status for `version` in `phase`.
 fn status_of(phase: UpdatePhase, version: &str) -> UpdateStatus {
@@ -48,6 +48,11 @@ async fn until(what: &str, condition: impl Fn() -> bool) {
 #[derive(Clone)]
 struct FakePort {
     status: Arc<watch::Sender<UpdateStatus>>,
+    /// [`Self::status`] stamped as the updater stamps it.
+    stamped: Arc<watch::Sender<StampedStatus>>,
+    /// The id of the latest check, and whether a press reserved it before
+    /// its first status: that status, Checking or not, is then the check's.
+    check: Arc<Mutex<(u64, bool)>>,
     calls: Arc<Mutex<Vec<&'static str>>>,
     /// The release each button's install was for.
     releases: Arc<Mutex<Vec<String>>>,
@@ -61,8 +66,11 @@ struct FakePort {
 impl FakePort {
     fn new() -> Self {
         let (status, _) = watch::channel(UpdateStatus::idle());
+        let (stamped, _) = watch::channel(StampedStatus::idle());
         Self {
             status: Arc::new(status),
+            stamped: Arc::new(stamped),
+            check: Arc::default(),
             calls: Arc::default(),
             releases: Arc::default(),
             launch_checks: Arc::default(),
@@ -82,6 +90,7 @@ impl FakePort {
     /// when the updater ended first.
     fn finish_launch_check(&self, result: Option<UpdateStatus>) {
         let (_, bound) = self.launch_checked.lock().unwrap().take().expect("a launch check runs");
+        self.check.lock().unwrap().1 = false;
         // `None` drops every handle unanswered, as an updater that ended.
         if let Some(status) = result {
             for press in bound {
@@ -90,13 +99,23 @@ impl FakePort {
         }
     }
 
+    /// Publish `version` in `phase`: Checking starts a new check, unless a
+    /// press reserved it.
     fn publish(&self, phase: UpdatePhase, version: &str) {
-        self.status.send_replace(UpdateStatus {
-            phase,
-            version: Some(version.to_owned()),
-            body: None,
-            error: None,
-        });
+        let status = status_of(phase, version);
+        let mut check = self.check.lock().unwrap();
+        if phase == UpdatePhase::Checking && !check.1 {
+            check.0 += 1;
+        }
+        check.1 = false;
+        let generation = self.stamped.borrow().generation + 1;
+        self.status.send_replace(status.clone());
+        self.stamped.send_replace(StampedStatus { check: check.0, generation, status });
+    }
+
+    /// The id of the latest check.
+    fn check_id(&self) -> u64 {
+        self.check.lock().unwrap().0
     }
 
     fn record(&self, call: &'static str) {
@@ -117,6 +136,10 @@ impl FakePort {
 impl UpdatePort for FakePort {
     fn status(&self) -> Latest<UpdateStatus> {
         Latest::new(self.status.subscribe())
+    }
+
+    fn stamped_status(&self) -> Latest<StampedStatus> {
+        Latest::new(self.stamped.subscribe())
     }
 
     fn check(&self, _include_candidates: bool) -> impl Future<Output = ()> + Send {
@@ -156,13 +179,16 @@ impl UpdatePort for FakePort {
         if under_way.is_none() && !matches!(now.phase, UpdatePhase::Idle | UpdatePhase::Checking) {
             // A check already settled: the press is judged against it.
             send.send(now).ok();
-            let settled = u64::try_from(*self.launch_checks.lock().unwrap()).unwrap();
-            return LaunchCheck::new(settled, checked);
+            return LaunchCheck::new(self.check_id(), checked);
         }
         let (check, bound) = under_way.get_or_insert_with(|| {
-            let mut started = self.launch_checks.lock().unwrap();
-            *started += 1;
-            (u64::try_from(*started).unwrap(), Vec::new())
+            *self.launch_checks.lock().unwrap() += 1;
+            let mut latest = self.check.lock().unwrap();
+            // The check under way, else the next, reserved for the press.
+            if now.phase != UpdatePhase::Checking {
+                *latest = (latest.0 + 1, true);
+            }
+            (latest.0, Vec::new())
         });
         bound.push(send);
         let check = *check;
@@ -851,6 +877,66 @@ async fn an_older_checks_result_leaves_a_newer_checks_alert_alone() {
     assert_eq!(system.posts(), 1, "W was posted again");
     assert_eq!(system.withdrawn(), 0, "V's result withdrew W");
     assert_eq!(offers.current(), offer("0.7.1", OfferChannel::InApp));
+    assert_eq!(port.calls(), NO_CALLS);
+}
+
+/// Let every task under test run until it waits.
+async fn settle() {
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn an_older_checks_result_leaves_a_newer_checks_alert_for_the_same_release_alone() {
+    let (port, system, offers) = started(Answer::Now(Ok(Delivery::Persistent)));
+    system.answer_from_earlier_run("0.7.0", OfferAction::InstallNow.identifier());
+    until("the launch check", || port.launch_checks() == 1).await;
+    // Check A finds V, which waits for the press; A's result is held.
+    port.publish(UpdatePhase::Available, "0.7.0");
+    settle().await;
+    assert_eq!(system.posts(), 0, "A's alert did not wait for the press");
+    // Check B finds V too: its alert is B's, not the press's.
+    port.publish(UpdatePhase::Checking, "0.7.0");
+    port.publish(UpdatePhase::Available, "0.7.0");
+    published(&offers, &offer("0.7.0", OfferChannel::System)).await;
+    assert_eq!(system.posts(), 1);
+    // A's held result arrives: the press acts on it, and B's alert stays.
+    port.finish_launch_check(Some(status_of(UpdatePhase::Available, "0.7.0")));
+    until("the press settled", || offers.launches_settled() == 1).await;
+    settle().await;
+    assert_eq!(system.withdrawn(), 0, "A's result withdrew B's alert");
+    assert_eq!(system.posts(), 1);
+    assert_eq!(offers.current(), offer("0.7.0", OfferChannel::System), "B's alert was answered");
+    assert_eq!(port.calls(), ["install_now"]);
+}
+
+#[tokio::test]
+async fn statuses_queued_behind_a_release_already_rendered_leave_its_alert_posted() {
+    let (port, system, offers) = started(Answer::OnDemand);
+    system.answer_from_earlier_run("0.7.1", OfferAction::InstallNow.identifier());
+    until("the launch check", || port.launch_checks() == 1).await;
+    // Check A finds U, not the press's release: U is posted and the OS
+    // holds the offer task in that post.
+    port.publish(UpdatePhase::Available, "0.7.0");
+    until("U posted", || system.posts() == 1).await;
+    // Queued in turn: A's result, then B's Checking, then B's W.
+    port.finish_launch_check(Some(status_of(UpdatePhase::Available, "0.7.0")));
+    settle().await;
+    port.publish(UpdatePhase::Checking, "0.7.0");
+    settle().await;
+    port.publish(UpdatePhase::Available, "0.7.2");
+    settle().await;
+    system.decide(Ok(Delivery::Persistent));
+    // A's result drops the press and renders W, the status now.
+    until("W posted", || system.posts() == 2).await;
+    system.decide(Ok(Delivery::Persistent));
+    published(&offers, &offer("0.7.2", OfferChannel::System)).await;
+    settle().await;
+    assert_eq!(system.posted()[1].body, OfferText::new(base(), "0.7.2").unwrap().body);
+    assert_eq!(system.posts(), 2, "W was posted again");
+    assert_eq!(system.withdrawn(), 1, "W was withdrawn; only U's alert should be");
+    assert_eq!(offers.current(), offer("0.7.2", OfferChannel::System));
     assert_eq!(port.calls(), NO_CALLS);
 }
 

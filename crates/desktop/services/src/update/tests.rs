@@ -680,6 +680,25 @@ async fn a_launch_check_is_bound_when_asked_not_when_awaited() {
 }
 
 #[tokio::test]
+async fn each_status_is_stamped_with_its_check_and_a_rising_generation() {
+    let signer = Signer::new();
+    let source = FakeSource::release(&signer, b"new AppImage");
+    let rig = Rig::new(&signer, &source, Box::new(FakeInstaller::answering(vec![])));
+    rig.updater.check_on_startup(false, false).await;
+    let before = rig.updater.stamped_status().current();
+    assert!(rig.updater.begin_check());
+    let bound = rig.updater.check_for_launch();
+    let checking = rig.updater.stamped_status().current();
+    rig.updater.finish_check(false).await;
+    let found = rig.updater.stamped_status().current();
+
+    assert_eq!(checking.status.phase, UpdatePhase::Checking);
+    assert_eq!(found.status.phase, UpdatePhase::Available);
+    assert_eq!((checking.check, found.check), (bound.check, bound.check), "another check's id");
+    assert!(before.generation < checking.generation && checking.generation < found.generation);
+}
+
+#[tokio::test]
 async fn a_press_after_a_check_settled_is_bound_to_the_check_then_under_way() {
     let signer = Signer::new();
     let source = FakeSource::release(&signer, b"new AppImage");

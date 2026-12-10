@@ -202,6 +202,10 @@ pub trait UpdatePort: Send + Sync {
     /// The current status first, then each change.
     fn status(&self) -> Latest<UpdateStatus>;
 
+    /// [`Self::status`], each stamped with the check it belongs to and its
+    /// place in the order the statuses were published ([`StampedStatus`]).
+    fn stamped_status(&self) -> Latest<StampedStatus>;
+
     /// Ask the endpoint whether a newer release exists. Never downloads. A
     /// no-op while a download or install the user chose is under way.
     fn check(&self, include_candidates: bool) -> impl Future<Output = ()> + Send;
@@ -239,6 +243,26 @@ pub trait UpdatePort: Send + Sync {
     /// runs where the handle is awaited, so it may be called from a native
     /// thread without a runtime.
     fn check_for_launch(&self) -> LaunchCheck;
+}
+
+/// An update status, with the check it belongs to and when it was
+/// published. Both are read under the state lock that publishes it.
+#[derive(Clone, Debug)]
+pub struct StampedStatus {
+    /// The latest check to have entered Checking when this was published:
+    /// the id a [`LaunchCheck`] of that check carries. 0 before any check.
+    pub check: u64,
+    /// Rises with each status published: a lower one is an older status.
+    pub generation: u64,
+    pub status: UpdateStatus,
+}
+
+impl StampedStatus {
+    /// The status before anything was published.
+    #[must_use]
+    pub fn idle() -> Self {
+        Self { check: 0, generation: 0, status: UpdateStatus::idle() }
+    }
 }
 
 /// The one check a press from an earlier run's notification is bound to
@@ -422,6 +446,10 @@ struct Inner {
     quit_install_ceiling: Duration,
     state: Mutex<State>,
     status: watch::Sender<UpdateStatus>,
+    /// [`Self::status`] with its check and generation.
+    stamped: watch::Sender<StampedStatus>,
+    /// How many statuses were published: the generation of the latest.
+    generations: AtomicU64,
     startup_checked: AtomicBool,
     /// The release-candidate preference the startup check was given, once
     /// it was ([`UpdatePort::check_for_launch`]). Read and written under the
@@ -613,6 +641,7 @@ impl Updater {
 
     fn assemble(parts: Parts) -> Self {
         let (status, _) = watch::channel(UpdateStatus::idle());
+        let (stamped, _) = watch::channel(StampedStatus::idle());
         Self {
             inner: Arc::new(Inner {
                 current_version: parts.current_version,
@@ -625,6 +654,8 @@ impl Updater {
                 quit_install_ceiling: parts.quit_install_ceiling,
                 state: Mutex::new(State::Idle),
                 status,
+                stamped,
+                generations: AtomicU64::new(0),
                 startup_checked: AtomicBool::new(false),
                 startup_preferences: Mutex::new(None),
                 check_waiters: Mutex::default(),
@@ -773,6 +804,13 @@ impl Updater {
         let status = state.status();
         if let Some(status) = &status {
             self.inner.status.send_replace(status.clone());
+            let generation = self.inner.generations.fetch_add(1, Ordering::SeqCst) + 1;
+            let check = self.inner.checks.load(Ordering::SeqCst);
+            self.inner.stamped.send_replace(StampedStatus {
+                check,
+                generation,
+                status: status.clone(),
+            });
         }
         if was_checking && !matches!(*state, State::Checking) {
             for waiter in std::mem::take(&mut *self.check_waiters()) {
@@ -1079,6 +1117,10 @@ impl Updater {
 impl UpdatePort for Updater {
     fn status(&self) -> Latest<UpdateStatus> {
         Latest::new(self.inner.status.subscribe())
+    }
+
+    fn stamped_status(&self) -> Latest<StampedStatus> {
+        Latest::new(self.inner.stamped.subscribe())
     }
 
     async fn check(&self, include_candidates: bool) {

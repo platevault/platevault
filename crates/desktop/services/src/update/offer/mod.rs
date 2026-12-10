@@ -59,6 +59,12 @@
 //! answered release is not offered again, and a choice on any alert for the
 //! release this run posts withdraws the one still posted.
 //!
+//! Each status carries the check it belongs to and its place in the order
+//! the updater published it ([`StampedStatus`]). Statuses render in that
+//! order: one older than the last rendered is dropped. An alert is keyed by
+//! the check that found its release, and a press, its check's result or a
+//! response suppresses, withdraws or answers an alert only of its own check.
+//!
 //! [`SystemOffer`] is the seam to the OS ([`platform`]): macOS posts through
 //! `UNUserNotificationCenter` in a category carrying both actions, Windows
 //! shows a toast under the `AppUserModelID` the installer registers, and
@@ -91,7 +97,7 @@ use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use super::{LaunchCheck, UpdatePort};
+use super::{LaunchCheck, StampedStatus, UpdatePort};
 use crate::channels::{Feed as _, Latest};
 use crate::locale::{self, ShippedLocale};
 use crate::AppIdentity;
@@ -249,14 +255,14 @@ pub enum Refusal {
 
 /// What the offer task handles, in order.
 enum Event {
-    Status(UpdateStatus),
+    Status(StampedStatus),
     Response {
-        version: String,
+        alert: Alert,
         response: Response,
     },
-    /// The notification for `version` shows as a heads-up.
+    /// The notification `alert` shows as a heads-up.
     HeadsUp {
-        version: String,
+        alert: Alert,
     },
     /// A button on the notification for `version` that an earlier run of the
     /// app posted, bound on receipt to the check that judges it.
@@ -275,18 +281,26 @@ enum Event {
     Ended,
 }
 
+/// Which alert: the release it offers and the check that found it. A press,
+/// a result or a response acts on an alert only when both match.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Alert {
+    version: String,
+    check: u64,
+}
+
 /// Reports what becomes of the notification for one release, from any
 /// thread.
 #[derive(Clone, Debug)]
 pub struct Responder {
-    version: String,
+    alert: Alert,
     events: mpsc::UnboundedSender<Event>,
 }
 
 impl Responder {
     /// The user responded with `response`.
     pub fn respond(&self, response: Response) {
-        self.send(Event::Response { version: self.version.clone(), response });
+        self.send(Event::Response { alert: self.alert.clone(), response });
     }
 
     /// The notification reported `identifier` ([`Response::from_identifier`]).
@@ -299,7 +313,7 @@ impl Responder {
     /// offer of its release turns in-app. A notification for an older
     /// release, or one already answered or withdrawn, changes nothing.
     pub fn heads_up(&self) {
-        self.send(Event::HeadsUp { version: self.version.clone() });
+        self.send(Event::HeadsUp { alert: self.alert.clone() });
     }
 
     fn send(&self, event: Event) {
@@ -442,7 +456,7 @@ impl Offers {
         let launches_settled = Arc::default();
         let published = Arc::new(published);
         let (events, received) = mpsc::unbounded_channel();
-        let statuses = forward_statuses(port.status(), events.clone());
+        let statuses = forward_statuses(port.stamped_status(), events.clone());
         // The buttons' words; the version is not part of them.
         match OfferText::new(locale(), "") {
             Ok(text) => {
@@ -455,13 +469,14 @@ impl Offers {
             }
         }
         let offer = Offer {
-            status: port.status(),
+            status: port.stamped_status(),
             port,
             system,
             locale,
             events,
             published: Arc::clone(&published),
             offered: None,
+            rendered: None,
             outstanding: None,
             launched: BTreeMap::new(),
             #[cfg(test)]
@@ -499,7 +514,7 @@ impl Offers {
     }
 }
 
-async fn forward_statuses(mut status: Latest<UpdateStatus>, events: mpsc::UnboundedSender<Event>) {
+async fn forward_statuses(mut status: Latest<StampedStatus>, events: mpsc::UnboundedSender<Event>) {
     while let Some(status) = status.next().await {
         if events.send(Event::Status(status)).is_err() {
             return;
@@ -517,9 +532,13 @@ struct Offer<P, S, L> {
     published: Arc<watch::Sender<UpdateOffer>>,
     /// The port's status as it is now, which a click is judged against: the
     /// queue may not have reached the latest change yet.
-    status: Latest<UpdateStatus>,
-    /// The release last posted.
-    offered: Option<String>,
+    status: Latest<StampedStatus>,
+    /// The alert last posted: its release and the check that found it.
+    offered: Option<Alert>,
+    /// The generation of the status last rendered. Statuses render in the
+    /// order the updater published them: an older one that is still queued
+    /// when a newer one rendered is dropped.
+    rendered: Option<u64>,
     /// The notification for `offered`, while it is posted and unanswered.
     outstanding: Option<Outstanding>,
     /// The button pressed on each release's notification an earlier run
@@ -552,11 +571,11 @@ where
                 // is already waiting decides the offer, not the timeout.
                 biased;
                 event = received.recv() => match event {
-                    Some(Event::Status(status)) => self.on_status(status).await,
-                    Some(Event::Response { version, response }) => {
-                        self.on_response(&version, response);
+                    Some(Event::Status(status)) => self.on_status(status, false).await,
+                    Some(Event::Response { alert, response }) => {
+                        self.on_response(&alert, response);
                     }
-                    Some(Event::HeadsUp { version }) => self.on_heads_up(&version),
+                    Some(Event::HeadsUp { alert }) => self.on_heads_up(&alert),
                     Some(Event::Launch { version, action, bound }) => {
                         self.on_launch(version, action, bound);
                     }
@@ -570,14 +589,32 @@ where
         }
     }
 
-    async fn on_status(&mut self, status: UpdateStatus) {
-        let available = status.version.clone().filter(|_| status.phase == UpdatePhase::Available);
+    /// Render `stamped`: offer its release, or withdraw the alert. A status
+    /// older than the one last rendered is dropped; the one last rendered is
+    /// rendered `again` only once a press's check settled, since that lifts
+    /// the wait the press put on its own check's alert.
+    async fn on_status(&mut self, stamped: StampedStatus, again: bool) {
+        if let Some(rendered) = self.rendered {
+            if stamped.generation < rendered || (stamped.generation == rendered && !again) {
+                return;
+            }
+        }
+        self.rendered = Some(stamped.generation);
+        let StampedStatus { check, status, .. } = stamped;
+        let available = status.version.filter(|_| status.phase == UpdatePhase::Available);
         match available {
-            // A press from an earlier run waits for its own check to say
-            // whether it answered this release: no alert meanwhile.
+            // A press from an earlier run for this release, bound to this
+            // very check, waits for the check's result to say whether it
+            // answered the release: no alert meanwhile. Another check's
+            // alert for the release is posted as usual.
             Some(version)
-                if self.launched.values().any(|presses| presses.contains_key(&version)) => {}
-            Some(version) if self.offered.as_ref() == Some(&version) => {
+                if self
+                    .launched
+                    .get(&check)
+                    .is_some_and(|presses| presses.contains_key(&version)) => {}
+            Some(version)
+                if self.offered.as_ref().is_some_and(|alert| alert.version == version) =>
+            {
                 // Still posted, or answered, closed or withdrawn earlier.
                 if self.carried_until().is_none() {
                     self.publish(&version, OfferChannel::InApp);
@@ -585,8 +622,9 @@ where
             }
             Some(version) => {
                 self.withdraw();
-                self.offered = Some(version.clone());
-                let channel = match self.post(&version).await {
+                let alert = Alert { version, check };
+                self.offered = Some(alert.clone());
+                let channel = match self.post(&alert).await {
                     Ok(Delivery::Persistent) => {
                         let until = Instant::now() + PERSISTENT_OFFER_TIMEOUT;
                         self.outstanding = Some(Outstanding::Carrying { until });
@@ -597,21 +635,25 @@ where
                         OfferChannel::InApp
                     }
                     Err(refusal) => {
-                        tracing::info!(?refusal, version, "the in-app notice offers the update");
+                        tracing::info!(
+                            ?refusal,
+                            version = alert.version,
+                            "the in-app notice offers the update"
+                        );
                         OfferChannel::InApp
                     }
                 };
-                self.publish(&version, channel);
+                self.publish(&alert.version, channel);
             }
             None => self.withdraw(),
         }
     }
 
-    /// Post the offer of `version`. A notification the OS does not accept in
-    /// time is withdrawn, where the OS allows it, should it appear later.
-    async fn post(&self, version: &str) -> Result<Delivery, Refusal> {
-        let text = OfferText::new((self.locale)(), version).map_err(Refusal::Failed)?;
-        let responder = Responder { version: version.to_owned(), events: self.events.clone() };
+    /// Post `alert`. A notification the OS does not accept in time is
+    /// withdrawn, where the OS allows it, should it appear later.
+    async fn post(&self, alert: &Alert) -> Result<Delivery, Refusal> {
+        let text = OfferText::new((self.locale)(), &alert.version).map_err(Refusal::Failed)?;
+        let responder = Responder { alert: alert.clone(), events: self.events.clone() };
         let posted = tokio::time::timeout(OFFER_DEADLINE, self.system.post(&text, responder)).await;
         posted.unwrap_or_else(|_| {
             self.system.withdraw();
@@ -625,13 +667,14 @@ where
             return;
         }
         self.system.withdraw();
-        if let Some(version) = self.offered.clone() {
-            self.publish(&version, OfferChannel::InApp);
+        if let Some(alert) = self.offered.clone() {
+            self.publish(&alert.version, OfferChannel::InApp);
         }
     }
 
-    fn on_response(&mut self, version: &str, response: Response) {
-        if self.offered.as_deref() == Some(version) && self.outstanding.take().is_some() {
+    /// The user answered `alert`, which this run posted.
+    fn on_response(&mut self, alert: &Alert, response: Response) {
+        if self.offered.as_ref() == Some(alert) && self.outstanding.take().is_some() {
             if matches!(response, Response::Chose(_)) {
                 // The user answered an alert for this release, maybe one an
                 // earlier post or run left under the same request: take the
@@ -639,10 +682,16 @@ where
                 // buttons for a release already answered.
                 self.system.withdraw();
             }
-            self.publish(version, OfferChannel::InApp);
+            self.publish(&alert.version, OfferChannel::InApp);
         }
-        let Response::Chose(action) = response else { return };
-        let now = self.status.current();
+        if let Response::Chose(action) = response {
+            self.act(&alert.version, action);
+        }
+    }
+
+    /// Run `action` for `version`, when the in-app notice offers it now.
+    fn act(&self, version: &str, action: OfferAction) {
+        let now = self.status.current().status;
         if !allows(&now, version, action) {
             tracing::info!(?action, version, phase = ?now.phase, "a stale offer button was ignored");
             return;
@@ -678,44 +727,56 @@ where
     /// Check `check` settled on `result`: each press bound to it acts or is
     /// dropped against that result alone, never against another check, and
     /// is then forgotten. Presses bound to another check keep waiting.
-    /// Whatever the status shows now is offered as usual.
+    /// Whatever the status shows now is offered as usual, in its order.
     async fn on_launch_checked(&mut self, check: u64, result: Option<UpdateStatus>) {
         let Some(presses) = self.launched.remove(&check) else { return };
         let result = result.unwrap_or_else(UpdateStatus::idle);
         for (version, action) in presses {
-            self.settle_launched(&version, action, &result);
+            self.settle_launched(check, &version, action, &result);
         }
         let now = self.status.current();
-        self.on_status(now).await;
+        self.on_status(now, true).await;
     }
 
     /// Run the button pressed on an earlier run's notification for
-    /// `version` when `result` offers it, else drop it. A result a newer
-    /// check has since replaced touches neither the release offered nor its
-    /// alert.
-    fn settle_launched(&mut self, version: &str, action: OfferAction, result: &UpdateStatus) {
+    /// `version`, bound to check `check`, when `result` offers it, else drop
+    /// it. Only an alert of that same check is the press's to withdraw or
+    /// answer: another check's alert, for the same release or not, stays.
+    fn settle_launched(
+        &mut self,
+        check: u64,
+        version: &str,
+        action: OfferAction,
+        result: &UpdateStatus,
+    ) {
         if judge_launched(result, version, action) != Launched::Act {
             tracing::info!(?action, version, phase = ?result.phase, "a stale offer button from an earlier run was ignored");
             self.settled_one();
             return;
         }
-        let now = self.status.current();
+        let now = self.status.current().status;
         if !allows(&now, version, action) {
             tracing::info!(?action, version, phase = ?now.phase, "a newer check replaced the release an earlier run's button was for");
             self.settled_one();
             return;
         }
-        if self.offered.as_deref() == Some(version) {
-            // This run's own alert for the release is still on screen: the
-            // user answered the earlier one.
-            self.withdraw();
-        } else if result.phase == UpdatePhase::Available {
-            // Answered already: offered in-app, not posted.
-            self.withdraw();
-            self.offered = Some(version.to_owned());
-            self.publish(version, OfferChannel::InApp);
+        let own = Alert { version: version.to_owned(), check };
+        match &self.offered {
+            // This run's alert from the press's own check is still on
+            // screen: the user answered the earlier one.
+            Some(alert) if *alert == own => self.withdraw(),
+            // Another check's alert for the release: not this press's.
+            Some(alert) if alert.version == version => {}
+            // Answered already: offered in-app, not posted. An alert for
+            // another release goes, as a newer release replaces it.
+            _ if result.phase == UpdatePhase::Available => {
+                self.withdraw();
+                self.offered = Some(own);
+                self.publish(version, OfferChannel::InApp);
+            }
+            _ => {}
         }
-        self.on_response(version, Response::Chose(action));
+        self.act(version, action);
         self.settled_one();
     }
 
@@ -725,8 +786,8 @@ where
         self.launches_settled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
-    fn on_heads_up(&mut self, version: &str) {
-        if self.offered.as_deref() == Some(version) {
+    fn on_heads_up(&mut self, alert: &Alert) {
+        if self.offered.as_ref() == Some(alert) {
             self.stop_carrying();
         }
     }
@@ -749,8 +810,8 @@ where
         // Still on screen, or in Notification Center, and its buttons
         // still work.
         self.outstanding = Some(Outstanding::HeadsUp);
-        if let Some(version) = self.offered.clone() {
-            self.publish(&version, OfferChannel::InApp);
+        if let Some(alert) = self.offered.clone() {
+            self.publish(&alert.version, OfferChannel::InApp);
         }
     }
 

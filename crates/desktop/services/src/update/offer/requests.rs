@@ -25,7 +25,7 @@ pub(super) struct Responders {
 impl Responders {
     /// Keep `responder` and return its request identifier.
     pub(super) fn add(&mut self, responder: Responder) -> String {
-        let request = request_for(&responder.version);
+        let request = request_for(&responder.alert.version);
         self.by_request.insert(request.clone(), responder);
         self.last = Some(request.clone());
         request
@@ -58,16 +58,20 @@ mod tests {
     use tokio::sync::{mpsc, oneshot};
 
     use super::super::{
-        allows, request_for, Event, LaunchResponder, OfferAction, Responder, Response,
+        allows, request_for, Alert, Event, LaunchResponder, OfferAction, Responder, Response,
     };
     use super::Responders;
     use crate::update::LaunchCheck;
 
+    /// An alert for `version` from the first check.
+    fn alert(version: &str) -> Alert {
+        Alert { version: version.to_owned(), check: 1 }
+    }
+
     #[test]
     fn a_response_to_an_older_alert_answers_for_its_own_release_and_is_dropped() {
         let (events, mut received) = mpsc::unbounded_channel();
-        let responder =
-            |version: &str| Responder { version: version.to_owned(), events: events.clone() };
+        let responder = |version: &str| Responder { alert: alert(version), events: events.clone() };
         let mut responders = Responders::default();
         let older = responders.add(responder("0.7.0"));
         // A newer release is posted, re-registering the category's handler,
@@ -75,7 +79,8 @@ mod tests {
         responders.add(responder("0.7.1"));
         responders.respond(&older, OfferAction::InstallNow.identifier());
 
-        let Ok(Event::Response { version, response }) = received.try_recv() else {
+        let Ok(Event::Response { alert: Alert { version, .. }, response }) = received.try_recv()
+        else {
             panic!("the response did not reach a responder");
         };
         assert_eq!(version, "0.7.0");
@@ -92,8 +97,7 @@ mod tests {
     #[test]
     fn a_frontmost_presentation_of_an_older_alert_reports_its_own_release() {
         let (events, mut received) = mpsc::unbounded_channel();
-        let responder =
-            |version: &str| Responder { version: version.to_owned(), events: events.clone() };
+        let responder = |version: &str| Responder { alert: alert(version), events: events.clone() };
         let mut responders = Responders::default();
         let older = responders.add(responder("0.7.0"));
         let newer = responders.add(responder("0.7.1"));
@@ -101,7 +105,7 @@ mod tests {
         responders.present(&newer);
         let reported: Vec<_> = std::iter::from_fn(|| received.try_recv().ok())
             .map(|event| match event {
-                Event::HeadsUp { version } => version,
+                Event::HeadsUp { alert } => alert.version,
                 _ => panic!("a presentation was reported as something else"),
             })
             .collect();
@@ -112,7 +116,7 @@ mod tests {
     fn a_response_or_presentation_of_an_unknown_request_reaches_no_responder() {
         let (events, mut received) = mpsc::unbounded_channel();
         let mut responders = Responders::default();
-        responders.add(Responder { version: "0.7.0".to_owned(), events });
+        responders.add(Responder { alert: alert("0.7.0"), events });
         responders.respond("update-offer", OfferAction::InstallNow.identifier());
         responders.respond("update-offer-0.6.9", OfferAction::InstallNow.identifier());
         responders.present("update-offer");
