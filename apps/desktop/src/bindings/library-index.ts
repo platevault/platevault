@@ -4843,7 +4843,7 @@ export type GoalGrade_Serialize = {
 /**
  *  A goal to set, naming its subject by Target and, for a mosaic panel, the
  *  Project's panel group by id (PRJ-FR-03/29): groups, not names, scope panel
- *  goals. A quality bar without a group applies to every panel.
+ *  goals.
  */
 export type GoalInput = {
 	targetId: string,
@@ -4874,8 +4874,8 @@ export type GoalProgress = {
 	captured: GoalTally,
 	met: boolean,
 	/**
-	 *  The quality bars of the goal's subject or panel; a frame counts in
-	 *  project only when every one admits it.
+	 *  The goal's own quality bars; a frame counts in project only when
+	 *  every one admits it.
 	 */
 	qualityBars: QualityCriterion[],
 	/**
@@ -4892,11 +4892,11 @@ export type GoalShortfall = { kind: "integration"; seconds: number | null } | { 
  *  One goal's kind and value. A channel is the frames' effective FILTER text;
  *  `None` is the channel of frames that record no FILTER, as one-shot-colour
  *  frames usually do. Goals are whole seconds or whole light frames. There is
- *  no exposure-preference, equipment, Moon or spread goal (D-W29).
+ *  no exposure-preference, equipment, Moon or spread goal (D-W29). Each goal
+ *  carries its own quality bars, at most one per criterion; a frame counts
+ *  toward the goal only when every one of them admits it (PRJ-FR-03, D-W90).
  */
-export type GoalSpec = { kind: "integration"; channel: string | null; goalSeconds: number } | { kind: "frame_count"; channel: string | null; goalFrames: number } | 
-/**  Applies to every goal of its subject, or of its panel. */
-{ kind: "quality_bar"; criterion: QualityCriterion };
+export type GoalSpec = { kind: "integration"; channel: string | null; goalSeconds: number; qualityBars?: QualityCriterion[] } | { kind: "frame_count"; channel: string | null; goalFrames: number; qualityBars?: QualityCriterion[] };
 
 /**
  *  The frames of one goal's subject, panel and channel, each content-identical
@@ -7587,7 +7587,7 @@ export type ProjectGaps = {
 
 /**
  *  A stored goal; its id stays across edits while its subject, panel group,
- *  kind and channel (or criterion) stay. A removed subject's goals are hidden
+ *  kind and channel stay. A removed subject's goals are hidden
  *  and return with their ids when its Target is added back (D-W128).
  */
 export type ProjectGoal = {

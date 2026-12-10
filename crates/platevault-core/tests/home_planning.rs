@@ -148,6 +148,7 @@ async fn project(library: &Library, target: Uuid, rig: Uuid, channels: &[Option<
             goal: GoalSpec::Integration {
                 channel: channel.map(str::to_owned),
                 goal_seconds: 36_000,
+                quality_bars: Vec::new(),
             },
         })
         .collect();

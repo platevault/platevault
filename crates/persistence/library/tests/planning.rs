@@ -522,10 +522,10 @@ async fn a_catalog_recorded_at_an_older_schema_version_is_refused_before_any_ddl
     let ngc = catalog.save_target(&target("NGC 7000", "ngc 7000"), None).await.unwrap();
     catalog.close().await.unwrap();
     // The previous version's shape: every library and Project table, no
-    // planning table of this version, and version 28's per-Target Planned
+    // planning table of this version, and version 29's per-Target Planned
     // mark (`target_plans`), which names no night.
     let older = persistence_library::SCHEMA_VERSION - 1;
-    assert_eq!(older, 28);
+    assert_eq!(older, 29);
     let mark = ngc.candidate.id.to_string();
     let mut conn = raw(&fx.db).await;
     let drops = PLANNING_TABLES.map(|table| format!("DROP TABLE {table};")).join(" ");

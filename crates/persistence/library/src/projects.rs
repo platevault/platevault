@@ -128,7 +128,7 @@ impl Catalog {
     }
 
     /// Replace the goal list. A goal keeps its id while its subject, panel
-    /// group, kind and channel (or criterion) stay.
+    /// group, kind and channel stay.
     ///
     /// # Errors
     /// `Conflict` for a stale revision; `NotFound` for an unknown Project, a
@@ -656,9 +656,9 @@ async fn write_subjects(
 async fn hide_goals(conn: &mut SqliteConnection, subject: Uuid, target: Uuid) -> Result<()> {
     sqlx::query(
         "INSERT INTO project_hidden_goals (id, project_id, target_id, group_id, kind, channel, \
-         goal_seconds, goal_frames, criterion, position) \
+         goal_seconds, goal_frames, quality_bars, position) \
          SELECT id, project_id, ?2, group_id, kind, channel, goal_seconds, goal_frames, \
-         criterion, position FROM project_goals WHERE subject_id = ?1",
+         quality_bars, position FROM project_goals WHERE subject_id = ?1",
     )
     .bind(subject.to_string())
     .bind(target.to_string())
@@ -688,9 +688,9 @@ pub async fn restore_hidden_goals(
     .await?;
     sqlx::query(
         "INSERT INTO project_goals (id, project_id, subject_id, group_id, kind, channel, \
-         goal_seconds, goal_frames, criterion, position) \
+         goal_seconds, goal_frames, quality_bars, position) \
          SELECT h.id, h.project_id, s.id, h.group_id, h.kind, h.channel, h.goal_seconds, \
-         h.goal_frames, h.criterion, ?3 + h.position FROM project_hidden_goals h \
+         h.goal_frames, h.quality_bars, ?3 + h.position FROM project_hidden_goals h \
          JOIN project_subjects s ON s.project_id = h.project_id AND s.target_id = h.target_id \
          WHERE h.project_id = ?1 AND h.target_id = ?2 AND (h.group_id IS NULL OR EXISTS \
          (SELECT 1 FROM project_groups g WHERE g.project_id = h.project_id \
@@ -800,16 +800,14 @@ async fn write_goals(
         .execute(&mut *conn)
         .await?;
     for (position, goal) in (0_i64..).zip(&resolved) {
-        let (seconds, frames, criterion) = match &goal.goal {
-            GoalSpec::Integration { goal_seconds, .. } => {
-                (Some(db_count(*goal_seconds)?), None, None)
-            }
-            GoalSpec::FrameCount { goal_frames, .. } => (None, Some(db_count(*goal_frames)?), None),
-            GoalSpec::QualityBar { criterion } => (None, None, Some(to_json(criterion)?)),
+        let (seconds, frames) = match &goal.goal {
+            GoalSpec::Integration { goal_seconds, .. } => (Some(db_count(*goal_seconds)?), None),
+            GoalSpec::FrameCount { goal_frames, .. } => (None, Some(db_count(*goal_frames)?)),
         };
+        let quality_bars = to_json(goal.goal.quality_bars())?;
         sqlx::query(
             "INSERT INTO project_goals (id, project_id, subject_id, group_id, kind, channel, \
-             goal_seconds, goal_frames, criterion, position) \
+             goal_seconds, goal_frames, quality_bars, position) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )
         .bind(goal.id.to_string())
@@ -820,7 +818,7 @@ async fn write_goals(
         .bind(goal.goal.channel())
         .bind(seconds)
         .bind(frames)
-        .bind(criterion)
+        .bind(quality_bars)
         .bind(position)
         .execute(&mut *conn)
         .await?;
@@ -949,7 +947,7 @@ struct GoalRow {
 async fn goal_rows(conn: &mut SqliteConnection, project: Uuid) -> Result<Vec<GoalRow>> {
     let rows = sqlx::query(
         "SELECT g.id, g.subject_id, g.group_id, g.kind, g.channel, g.goal_seconds, \
-         g.goal_frames, g.criterion, s.target_id FROM project_goals g \
+         g.goal_frames, g.quality_bars, s.target_id FROM project_goals g \
          JOIN project_subjects s ON s.id = g.subject_id \
          WHERE g.project_id = ?1 ORDER BY g.position",
     )
@@ -966,15 +964,17 @@ async fn goal_rows(conn: &mut SqliteConnection, project: Uuid) -> Result<Vec<Goa
                 })
             };
             let kind: String = row.try_get("kind")?;
+            let quality_bars = from_json(&row.try_get::<String, _>("quality_bars")?)?;
             let goal = match kind.as_str() {
-                "integration" => {
-                    GoalSpec::Integration { channel, goal_seconds: stored_count("goal_seconds")? }
-                }
-                "frame_count" => {
-                    GoalSpec::FrameCount { channel, goal_frames: stored_count("goal_frames")? }
-                }
-                "quality_bar" => GoalSpec::QualityBar {
-                    criterion: from_json(&row.try_get::<String, _>("criterion")?)?,
+                "integration" => GoalSpec::Integration {
+                    channel,
+                    goal_seconds: stored_count("goal_seconds")?,
+                    quality_bars,
+                },
+                "frame_count" => GoalSpec::FrameCount {
+                    channel,
+                    goal_frames: stored_count("goal_frames")?,
+                    quality_bars,
                 },
                 other => {
                     return Err(LibraryError::PersistenceFailure(format!(
@@ -1171,12 +1171,7 @@ pub async fn progress_basis(
             frames[index].candidate_of.insert(candidate.subject_id);
         }
     }
-    let goals = project
-        .goals
-        .iter()
-        .filter(|goal| goal.goal.counts_frames())
-        .map(|goal| goal_progress(&project.goals, goal, &frames))
-        .collect();
+    let goals = project.goals.iter().map(|goal| goal_progress(goal, &frames)).collect();
     let suggestions = suggested.iter().map(project_inputs::suggestion_of).collect();
     Ok(ProgressBasis { project_id: project.id, revision: project.revision, goals, suggestions })
 }
@@ -1323,18 +1318,12 @@ fn pixel_scale_arcsec(frame: &CaptureMetadata) -> Option<f64> {
 /// captured when the Project holds it in a session on the goal's subject (in
 /// the goal's panel group, for a panel goal), whether it is placed or not,
 /// or when a suggestion on the subject holds it; it is in project when the
-/// Project holds it there, its next View places it and every bar admits it.
-/// Panel goals take held frames only: a suggestion is in no group.
-fn goal_progress(goals: &[ProjectGoal], goal: &ProjectGoal, frames: &[Frame]) -> GoalProgress {
+/// Project holds it there, its next View places it and every one of the goal's
+/// own bars admits it (PRJ-FR-03, D-W90). Panel goals take held frames only:
+/// a suggestion is in no group.
+fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgress {
     let scoped = |scope: Option<Uuid>, of: Option<Uuid>| scope.is_none() || scope == of;
-    let quality_bars: Vec<QualityCriterion> = goals
-        .iter()
-        .filter(|bar| bar.subject_id == goal.subject_id && scoped(bar.group_id, goal.group_id))
-        .filter_map(|bar| match &bar.goal {
-            GoalSpec::QualityBar { criterion } => Some(criterion.clone()),
-            _ => None,
-        })
-        .collect();
+    let quality_bars = goal.goal.quality_bars().to_vec();
     let mut progress = GoalProgress {
         goal: goal.clone(),
         in_project: GoalTally::default(),
