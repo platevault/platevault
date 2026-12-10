@@ -19,7 +19,7 @@ import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useNavigate } from "@tanstack/react-router"
 import { CopyCheck, FolderOpen, Pencil, Trash2, Undo2, X } from "lucide-react"
 import { useState } from "react"
-import { type ApplyReport_Serialize, type Capability, type InputBehavior, type Profile, library, type LibraryFailure, type NativePathWire, type PendingChange_Serialize, type PreviousItem_Serialize, type ProjectDesired_Serialize, type ProjectViewSettings_Serialize, type ViewMode } from "@/api/ipc"
+import { type ApplyReport_Serialize, library, type LibraryFailure, type NativePathWire, type PendingChange_Serialize, type PreviousItem_Serialize, type ProjectDesired_Serialize, type ProjectViewSettings_Serialize, type ViewMode } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
@@ -31,12 +31,12 @@ import { SegmentedField, SelectField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { BoxTable } from "@/components/app/box"
 import { Refusal } from "@/components/app/refusal"
-import { StatusBadge } from "@/components/app/status"
 import { failureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { formatBytes, formatCount, formatDateTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { ApplySheet } from "./apply-sheet"
+import { applicationSections, ViewSettingsSummary } from "./view-settings"
 import { type ApplyRun, cancelApply, dismissApply, useApplyRun } from "./apply-run"
 import { changeSession, changeSource, changeText, pendingGroupName, sourceText, stopText } from "./apply-words"
 import type { ProjectTabProps } from "./project-page"
@@ -58,7 +58,8 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
   const sessions = useSessionSummaries(pending.flatMap((c) => changeSession(c) ?? []))
   const groupName = pendingGroupName(m, desired?.groups ?? [], pending)
   const profiles = useQuery(libraryQuery("prepareProfiles"))
-  const appName = desired?.settings.profileId ? (profiles.data?.find((p) => p.id === desired.settings.profileId)?.name ?? null) : null
+  const profile = desired?.settings.profileId ? profiles.data?.find((p) => p.id === desired.settings.profileId) : undefined
+  const appName = profile?.name ?? null
   const sheetOpen = search.apply === "open" && !locked
   const setSheet = (open: boolean) =>
     void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: open ? { stage: "view", apply: "open" } : { stage: "view" }, replace: true })
@@ -78,6 +79,7 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
         </>
       ),
     })
+  if (desired) sections.push(...applicationSections(m, profile))
   sections.push({
     id: "pending",
     title: m.project_pending_changes(),
@@ -241,48 +243,6 @@ function openRefusal(m: Messages, failure: LibraryFailure, projectId: string, pr
   if (code === "source_unavailable" && identity !== null && identity === profileId) return m.view_open_launch_fails({ name })
   if (code === "identity_conflict" && identity === projectId) return m.view_open_not_confirmed({ name })
   return null
-}
-
-/** The capabilities J23 S8 lists, each with the words of its row. */
-const EVIDENCE: readonly { capability: Capability; label: (m: Messages) => string }[] = [
-  { capability: "input", label: (m) => m.view_evidence_input() },
-  { capability: "layout", label: (m) => m.view_evidence_layout() },
-  { capability: "configuration", label: (m) => m.view_evidence_configuration() },
-]
-
-/**
- * The application's recorded evidence per capability (PREP-FR-01, J23 S8):
- * each proof's own text, Unverified where none is recorded, and Not
- * supported for a generic application's configuration, which has no profile
- * to configure (PREP-FR-02). Nothing is claimed without a proof.
- */
-function evidenceRows(m: Messages, profile: Profile): { label: string; value: string }[] {
-  const proofs = profile.capabilityEvidence.proofs ?? []
-  return EVIDENCE.map(({ capability, label }) => {
-    const proof = proofs.filter((p) => p.capability === capability).map((p) => p.evidence)
-    const value = proof.length > 0 ? proof.join(" · ") : capability === "configuration" && profile.kind === "generic" ? m.location_links_none() : m.status_unverified()
-    return { label: label(m), value }
-  })
-}
-
-const WRITE_STATUS: Record<InputBehavior, "read-only" | "write-prone" | "unknown"> = { read_only: "read-only", write_prone: "write-prone", unknown: "unknown" }
-
-function ViewSettingsSummary({ settings }: { settings: ProjectViewSettings_Serialize }) {
-  const m = useMessages()
-  const profiles = useQuery(libraryQuery("prepareProfiles"))
-  const profile = settings.profileId ? profiles.data?.find((p) => p.id === settings.profileId) : undefined
-  return (
-    <KeyValueList
-      items={[
-        { label: m.apps_col_application(), value: profile?.name ?? m.project_view_no_application() },
-        // An application with no evidence reads as unknown, never as read-only (PREP-FR-02, PREP-AC-11).
-        ...(profile ? [{ label: m.view_input_writes(), value: <StatusBadge kind="write" value={WRITE_STATUS[profile.capabilityEvidence.inputBehavior ?? "unknown"]} /> }] : []),
-        ...(profile ? evidenceRows(m, profile) : []),
-        { label: m.project_view_mode(), value: modeText(m, settings.mode) },
-        { label: m.project_view_location(), value: settings.parent ? pathText(settings.parent) : m.apply_refused_no_folder(), mono: settings.parent !== null },
-      ]}
-    />
-  )
 }
 
 /** Edit View settings…: the application, Symlinks or Copies, and the processing location; each reaches the View on the next Apply. */
