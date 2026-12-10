@@ -7063,7 +7063,6 @@
   "calibration_choices_set_no_action": "Sem calibração",
   "calibration_choices_empty": "Nenhuma sessão para calibrar",
   "calibration_diagram_lights": "Lights",
-  "calibration_diagram_in_night": "Na pasta da noite",
   "calibration_diagram_mixed_darks": "Versões de darks misturadas",
   "calibration_diagram_mixed_bias": "Versões de bias misturadas",
   "calibration_diagram_offline": [
@@ -7433,8 +7432,6 @@
   "view_tree_of": "Nova View de {name}",
   "view_your_tool": "sua ferramenta",
   "view_edit_settings": "Editar as configurações da View",
-  "calibrate_layout_title": "Nomes das pastas",
-  "calibrate_mixed_parts": "Configurações mistas nos nomes das pastas",
   "apply_refused_no_symlinks": "{name} não aceita links simbólicos: escolha outro local de processamento",
   "project_pending_with_source": "{change} ({source})",
   "project_pending_added": "Adicionada",

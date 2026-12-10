@@ -5,7 +5,7 @@
  * light set with the flat, dark and bias it gets: the source's name and
  * version date, the evidence it was matched on, No flats/No darks/No bias, a
  * pin whose file changed or went missing, and the darks and bias that sit in
- * a night folder because the Project mixes versions with the same settings.
+ * a night folder because their versions mix.
  *
  * It holds no control: no assignment, no policy switch, no better-match
  * action and no gate. Its links go where each thing is fixed: a light set to
@@ -16,6 +16,7 @@
  * so the night folders and the per-night darks are the ones Apply places. A
  * Closed Project reads its frozen calibration.
  */
+import { TriangleAlert } from "lucide-react"
 import { type ReactNode, useId } from "react"
 import { useMessages } from "@/app/preferences"
 import { Box } from "@/components/app/box"
@@ -43,7 +44,7 @@ export interface DiagramCalibration {
   master: { record: MasterSummary; version: MasterVersionSummary; age: MessageRef | null; usedBy: number } | null
   evidence: MatchEvidence | null
   health: PinHealth
-  /** Darks or bias in this night's folder: the Project mixes versions with the same settings, so none of them stays shared. */
+  /** Darks or bias in this night's folder because their versions mix. */
   mixed: boolean
 }
 
@@ -98,7 +99,6 @@ function CalibrationCell({ entry }: { entry: DiagramCalibration }) {
       <dd className="flex min-w-0 flex-col items-start gap-1">
         <span className="flex flex-wrap items-center gap-1.5">
           <CalibrationChoiceBadge kind={entry.kind} choice={entry.choice} health={entry.health} />
-          {entry.mixed ? <Pill tone="info">{m.calibration_diagram_in_night()}</Pill> : null}
         </span>
         {name && entry.master && entry.link ? (
           <MasterPreview label={name} link={entry.link} master={entry.master.record} version={entry.master.version} age={entry.master.age ? say(m, entry.master.age) : null} usedBy={entry.master.usedBy} />
@@ -164,7 +164,7 @@ function GroupBox({ group, level }: { group: DiagramGroup; level: 3 | 4 }) {
       actions={
         <>
           {group.mixed.map((kind) => (
-            <Pill key={kind} tone="info">
+            <Pill key={kind} tone="warning" icon={TriangleAlert}>
               {say(m, MIXED_NAME[kind])}
             </Pill>
           ))}

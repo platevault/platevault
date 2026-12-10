@@ -27,6 +27,7 @@ import { failureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { formatCount } from "@/lib/format"
 import { type Messages, verbatim } from "@/lib/i18n"
+import { MixedDarksNotice } from "@/components/domain/mixed-darks-notice"
 import { applyBlocker } from "./apply-words"
 import type { ProjectTabProps } from "./project-page"
 import { applyPreviewQuery, closedSnapshotQuery, inputsQuery, isLocked } from "./queries"
@@ -129,7 +130,7 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
       }, unreadable)
     : []
   const darks = inputs.data ? mixedDarkVersions(inputs.data.desired.captures, new Map([...admissions].map(([id, a]) => [id, a.calibration.dark])), preview.data.darkKeys) : null
-  const mixed = [...(darks?.mixed ? (["dark"] as const) : []), ...(diagram.some((g) => g.mixed.includes("bias")) ? (["bias"] as const) : [])]
+  const mixedBias = diagram.some((g) => g.mixed.includes("bias"))
   if (problems.length > 0)
     sections.push({
       id: "calibration-problems",
@@ -166,9 +167,8 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
     flush: true,
     content: (
       <>
-        {mixed.map((kind) => (
-          <Notice key={kind} tone="warning" className="m-2" title={kind === "dark" ? m.calibration_diagram_mixed_darks() : m.calibration_diagram_mixed_bias()} />
-        ))}
+        {darks?.mixed ? <MixedDarksNotice versions={darks.versions} sessionName={sessionName} /> : null}
+        {mixedBias ? <Notice tone="warning" className="m-2" title={m.calibration_diagram_mixed_bias()} /> : null}
         <BoxTable
           label={m.calibrate_check_title()}
           rows={sources}

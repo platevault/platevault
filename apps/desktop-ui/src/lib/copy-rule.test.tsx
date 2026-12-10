@@ -20,6 +20,9 @@ const REMOVED = [
   "No file was deleted, moved or modified",
   "so Activity lists operations only",
   "The preset sorts by",
+  "In the night folder",
+  "Na pasta da noite",
+  "mixes versions with the same settings",
 ]
 
 const MESSAGES = path.resolve(__dirname, "../../messages")

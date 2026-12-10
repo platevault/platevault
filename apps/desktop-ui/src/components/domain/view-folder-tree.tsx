@@ -6,7 +6,7 @@
  * groups, `NIGHT_YYYY-MM-DD/` (and `-2` for a second flat set that night)
  * with `Lights/<filter>/` and the `Flats/<filter>/` assigned to those lights,
  * and `Darks/` and `Bias/` at the top, in each group, or in a night when the
- * Project mixes versions with the same settings.
+ * Project's versions mix.
  *
  * Each folder counts the entries directly inside it: links with Symlinks;
  * with Copies an independent copy per folder, made from the original and
