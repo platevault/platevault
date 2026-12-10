@@ -34,7 +34,11 @@ import { fetchFirstSessionId } from '@/features/sessions/store';
 import { m } from '@/lib/i18n';
 import { OnboardingJoyride, type OnboardingStep } from './joyrideAdapter';
 import { prefersReducedMotion } from './choreography';
-import { pickVerticalSide, type VerticalSide } from './placementSide';
+import {
+  pickVerticalSide,
+  settleIntoView,
+  type VerticalSide,
+} from './placementSide';
 import {
   ONBOARDING_PAGE_PATHS,
   itemLabel,
@@ -259,16 +263,20 @@ function SpotlightFor({
     }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let cancelSettle: (() => void) | null = null;
     const startedAt = Date.now();
     const navigationDeadline = startedAt + NAVIGATION_GRACE_MS;
     const tick = () => {
       if (cancelled) return;
       const anchor = document.querySelector(selector);
       if (anchor) {
-        setSide(
-          pickVerticalSide(anchor.getBoundingClientRect(), window.innerHeight),
-        );
-        setStatus('found');
+        // Joyride's own scroll repositions the floater after it has mounted at
+        // the pre-scroll spot; scroll first and open only on a settled rect.
+        cancelSettle = settleIntoView(anchor, (rect) => {
+          if (cancelled) return;
+          setSide(pickVerticalSide(rect, window.innerHeight));
+          setStatus('found');
+        });
         return;
       }
       // Before arrival the navigation grace applies; arrival restarts the clock
@@ -289,6 +297,7 @@ function SpotlightFor({
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
+      cancelSettle?.();
     };
   }, [selector]);
 

@@ -22,3 +22,31 @@ export function pickVerticalSide(
   if (above >= need) return 'top';
   return below >= above ? 'bottom' : 'top';
 }
+
+/**
+ * Bring `el` into view, then call `done` with its rect once two consecutive
+ * animation frames report the same rect. Returns a cancel function.
+ */
+export function settleIntoView(
+  el: Element,
+  done: (rect: DOMRect) => void,
+): () => void {
+  el.scrollIntoView({ block: 'center', inline: 'nearest' });
+  let prev: DOMRect | null = null;
+  let frame = requestAnimationFrame(function check() {
+    const rect = el.getBoundingClientRect();
+    if (
+      prev &&
+      prev.top === rect.top &&
+      prev.left === rect.left &&
+      prev.width === rect.width &&
+      prev.height === rect.height
+    ) {
+      done(rect);
+      return;
+    }
+    prev = rect;
+    frame = requestAnimationFrame(check);
+  });
+  return () => cancelAnimationFrame(frame);
+}

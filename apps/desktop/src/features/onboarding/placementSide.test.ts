@@ -1,8 +1,8 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { describe, it, expect } from 'vitest';
-import { pickVerticalSide } from './placementSide';
+import { describe, it, expect, vi } from 'vitest';
+import { pickVerticalSide, settleIntoView } from './placementSide';
 
 describe('pickVerticalSide', () => {
   const cases: [string, { top: number; bottom: number }, number, string][] = [
@@ -15,5 +15,35 @@ describe('pickVerticalSide', () => {
   ];
   it.each(cases)('%s', (_n, rect, vh, side) => {
     expect(pickVerticalSide(rect, vh)).toBe(side);
+  });
+});
+
+describe('settleIntoView', () => {
+  it('waits for two equal frames after scrolling the target into view', () => {
+    const queue: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      queue.push(cb);
+      return queue.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    // A late-mounting, scrolling target: below the fold, then moving up.
+    const tops = [900, 600, 300, 120, 120];
+    let frame = 0;
+    const el = document.createElement('div');
+    const scroll = vi.fn();
+    el.scrollIntoView = scroll;
+    el.getBoundingClientRect = () =>
+      ({ top: tops[frame], left: 40, width: 100, height: 30 }) as DOMRect;
+    const seen: number[] = [];
+    settleIntoView(el, (r) => seen.push(r.top));
+    expect(scroll).toHaveBeenCalledOnce();
+    while (queue.length) {
+      const cb = queue.shift() as FrameRequestCallback;
+      cb(frame * 16);
+      frame++;
+    }
+    expect(seen).toEqual([120]);
+    expect(frame).toBe(tops.length);
+    vi.unstubAllGlobals();
   });
 });
