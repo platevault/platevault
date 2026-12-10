@@ -23,7 +23,7 @@ and a usable sample is also at or above `minHorizonAltDeg`. The live model is:
 | `project_plan_criteria_override` (one row per Project, optional) | the same four fields; the three scalar columns are `NULL` = inherit; `moon` is non-null JSON (`'{}'` by default) holding only the overridden bands, a band left out inheriting | Its own revision; no row = no override at revision 0. |
 
 Merge: field by field; the Moon per band, each band's curve as a whole. Full shape, SQL and IPC:
-[`plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v3).
+[`plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v4).
 
 ## 1. Persisted — settings extension (spec 018 store)
 

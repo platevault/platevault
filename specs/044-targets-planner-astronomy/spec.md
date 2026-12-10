@@ -21,7 +21,7 @@ altitude bounds only usable imaging windows (Img time, usable time, observing wi
 usable sample never sits below the site floor. Raising a Project's minimum altitude to 45°
 therefore shortens its usable windows and moves no rise or set time. Planning reads carry the
 effective criteria; the Targets list takes optional criteria from the caller as a filter for
-that read. IPC: [`specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v3). FR, US and AC text
+that read. IPC: [`specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v4). FR, US and AC text
 below that names a per-site twilight or an altitude threshold without a default is superseded
 where it conflicts; it stays as history.
 

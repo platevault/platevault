@@ -1,14 +1,28 @@
-# Plan criteria IPC contract: FROZEN v3
+# Plan criteria IPC contract: FROZEN v4
 
-Status: **FROZEN v3** (2026-12-10), clarified by D-W177 without a wire change. w1 builds the UI
-against this file; w2 implements it.
-A wire change after freeze is a v4 with a new decision entry, never an edit in place. A
+Status: **FROZEN v4** (2026-12-10, D-W178). v4 makes a site save's obstruction floor optional;
+the rest is v3 as clarified by D-W177. w1 builds the UI against this file; w2 implements it.
+A wire change after freeze is the next version (v5) with a new decision entry, never an edit in place. A
 clarification that changes no wire shape is listed under
 [Clarifications of v3](#clarifications-of-v3) with its own decision entry.
 Canonical copy: `specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md` in the repo;
 the hand-off copy is `/local/home/sjors/fleet/shared/beads-run/platevault/w2r3-plan-criteria-ipc.md`.
-Decisions: D-W175 (the ruling), D-W176 (v3) and D-W177 (v3 clarifications) in
+Decisions: D-W175 (the ruling), D-W176 (v3), D-W177 (v3 clarifications) and D-W178 (v4) in
 `specs/063-clean-rebuild-contract/workflow-decisions.md`.
+
+## Changes from v3
+
+v3 was frozen and replaced the same day (GPT review of PR #2073 at `771ede2a`; conductor
+decisions of 2026-12-10, D-W178). v3 saved 0° whenever a site save left out the floor, so a
+client that renamed a 10° site cleared its floor.
+
+1. **`SiteInput.obstructionFloorDeg` is optional.** The Rust input is `Option<f64>` with serde
+   default `None`, as PR #2082 ships it at `47838788` (`crates/platevault-model/src/planning.rs`
+   lines 67-73). PR #2083 at `004229b4` still has `f64` with serde default 0 and moves to the
+   `Option` input. The generated TypeScript reads `obstructionFloorDeg?: number | null` in both,
+   but a missing or `null` floor now keeps the stored one on an edit
+   ([Site obstruction floor](#site-obstruction-floor)).
+2. `ObservingSite`, `SiteBasis` and `observing_sites` are unchanged: they always hold a number.
 
 ## Clarifications of v3
 
@@ -298,6 +312,14 @@ library's 30°, the same night has a window, and its start and end are where the
 30°. The rise and set times are where it crosses 10° in both cases. With the floor saved back to
 0, both reads are unchanged except rise and set.
 
+Acceptance case for an edit without the floor (w2 tests it through `planning_save_site` and
+`planning_list_sites`): save a site with `obstructionFloorDeg: 10`. Rename it by a save at its
+revision whose request leaves the floor out. The reply and a fresh `planning_list_sites` read
+the new name, 10° and the revision one higher. Save it again with `obstructionFloorDeg: 0`: it
+reads 0° at the next revision. A create that leaves the floor out reads 0°. A save sending 90
+or -1 answers `InvalidInput` with field `obstructionFloorDeg`, and the site reads back with its
+floor and revision unchanged.
+
 The night is pinned so only the altitude can bind: its darkness window lasts at least 120
 minutes, the Target is above 30° for at least 60 of them, and the Moon is below the horizon for
 the whole darkness window, so no band's curve removes any of it. Saving the floor raises the site
@@ -310,15 +332,25 @@ The library site is the rebuilt planner's only site store. It gains the floor:
 
 | Item | Change |
 | --- | --- |
-| `SiteInput` (`planning.rs`) | `obstructionFloorDeg: number`, serde default `0`; validated finite and in [0, 90), else `InvalidInput` with field `obstructionFloorDeg` |
+| `SiteInput` (`planning.rs`) | `obstructionFloorDeg?: number \| null` (`Option<f64>`, serde default `None`); when present, validated finite and in [0, 90), else `InvalidInput` with field `obstructionFloorDeg` |
 | `ObservingSite` | `obstructionFloorDeg: number`, as stored |
 | `SiteBasis` | `obstructionFloorDeg: number`, so every basis names the floor it was computed under |
 | `observing_sites` | column `obstruction_floor_deg REAL NOT NULL DEFAULT 0 CHECK (obstruction_floor_deg >= 0 AND obstruction_floor_deg < 90)` |
 
 - **Save:** `planning_save_site` writes it with the other fields over the site revision, which
   rises by one. A save that changes only the floor is a site change like any other: it moves the
-  site's reminder subscriptions to `needs_reconfirmation` (`SiteSaved.needsReconfirmation`). A
-  request without the field saves 0.
+  site's reminder subscriptions to `needs_reconfirmation` (`SiteSaved.needsReconfirmation`).
+  The floor in a save request has four cases:
+
+  | Request | Create (no site id) | Edit (existing site) |
+  | --- | --- | --- |
+  | field left out, or `null` | saves 0° | keeps the stored floor |
+  | a number in [0, 90) | saves it | saves it |
+  | `0` | saves 0° | clears it to 0° |
+  | not finite, below 0, or 90 and above | `InvalidInput` naming `obstructionFloorDeg`; nothing is written | `InvalidInput` naming `obstructionFloorDeg`; the stored site and its revision stay |
+
+  A client that edits other fields and does not show the floor leaves it out. The sites dialog
+  sends it only when the user changes it.
 - **Read:** `planning_list_sites` and every `SiteBasis` return the stored value.
 - **Compute:** rise, set, `visible` and Moon-up use it, and a usable sample is at or above
   `max(obstructionFloorDeg, minAltitudeDeg)`.
@@ -492,7 +524,7 @@ under and each field's source.
 | `planning_compute_windows` (`observing_plans.rs:155`) | `WindowQuery.criteria: PlanCriteriaValues \| null` (was required `PlanCriteria`); new `WindowQuery.projectId: Uuid \| null`, serde default null; absent criteria = the effective criteria of `projectId` when set, else the library's | `WindowSet.basis.criteria: EffectivePlanCriteria` (was `PlanCriteria`); `WindowSet` gains `moonLimits: NightMoonLimit[]`, one per planned night; `NightPlan` gains `visible` |
 | `planning_review_calendar_export`, `planning_export_calendar`, `planning_review_plan_calendar_export`, `planning_export_plan_calendar` | see [Calendar export](#calendar-export) | see there |
 | reminder commands | see [Reminders](#reminders) | see there |
-| `planning_save_site`, `planning_list_sites` | `SiteInput.obstructionFloorDeg` | `ObservingSite` and `SiteBasis` gain `obstructionFloorDeg`; see [Site obstruction floor](#site-obstruction-floor) |
+| `planning_save_site`, `planning_list_sites` | `SiteInput.obstructionFloorDeg?: number \| null` (left out keeps the stored floor on an edit) | `ObservingSite` and `SiteBasis` gain `obstructionFloorDeg`; see [Site obstruction floor](#site-obstruction-floor) |
 
 The legacy `projects_get` (`commands/projects.rs:75`) is **out of scope**: it reads the spec-013
 project store through `AppState` and returns `ProjectDetailDto` (`crates/contracts/core/src/projects_v2.rs:172`)
@@ -744,3 +776,6 @@ Acceptance cases (w2 tests them):
 - v3 clarified (2026-12-10, D-W177): no wire shape changes; the flat export review, the export
   check order, no band in context, complete override requests, the legacy reminder calculator and
   the migration's landing order; see [Clarifications of v3](#clarifications-of-v3).
+- v4 (2026-12-10, D-W178): frozen, replacing v3. `SiteInput.obstructionFloorDeg` is optional: left
+  out saves 0° on a create and keeps the stored floor on an edit, as PR #2082 ships it; PR #2083
+  moves to it. See [Changes from v3](#changes-from-v3).

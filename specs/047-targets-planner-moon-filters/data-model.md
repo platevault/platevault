@@ -13,7 +13,7 @@ UI-derived decorations and MUST NOT be persisted or audited.
 > or the defaults below; the per-user `plannerMoonAvoidance` key is not read. A Project's
 > `project_plan_criteria_override.moon` holds only the bands it overrides, each a whole
 > `{distanceDeg, widthDays}` curve; a band left out inherits the library's curve. The key below
-> is history. Shape and IPC: [`plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v3).
+> is history. Shape and IPC: [`plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v4).
 
 ### Settings key: `plannerMoonAvoidance` (spec-018 settings store) — superseded by D-W175
 
