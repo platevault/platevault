@@ -11,10 +11,16 @@
 //! 2. Retire the location, then try to reselect it.
 //! 3. Register the same folder again and scan it.
 //!
-//! The new sessions hold only Unreviewed frames and no confirmed association,
-//! and add nothing to captured or usable integration. Pointing-based
-//! association is not walked: the fixture frames carry no footprint.
+//! The archive holds S13's 158 lights: 46 on each of 18, 26 and 30 Sep, pointed
+//! inside NGC 7000's footprint, and 20 on 24 Sep with no pointing. The new
+//! sessions hold only Unreviewed frames and no confirmed association. The
+//! three pointed ones read NGC 7000 from their pointing and add exactly
+//! 11h 30m captured and no usable time; 24 Sep reads no Target. The retired
+//! sessions stay out, a Project keeps holding what it held, and the archived
+//! files keep their SHA-256 digests.
 
+#[path = "../../../../crates/platevault-core/tests/support/membership.rs"]
+mod membership_support;
 #[path = "../../../../crates/platevault-core/tests/support/scan.rs"]
 mod scan_support;
 mod support;
@@ -25,12 +31,14 @@ use std::sync::Arc;
 
 use fits_fixtures::FitsFixture;
 use platevault_core::library::Library;
-use platevault_core::{NativePath, ScanState};
+use platevault_core::{LibraryErrorCode, NativePath, ProjectInput, ScanState, SubjectInput};
 use scan_support::{ScanWatch, PATIENCE};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use support::Ipc;
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use uuid::Uuid;
 
 struct Shell {
     webview: WebviewWindow<MockRuntime>,
@@ -117,13 +125,18 @@ fn native(path: &Path) -> Value {
     serde_json::to_value(NativePath::from_path(path)).expect("path JSON")
 }
 
-/// One Ha light from the rig, with pointing when `pointed`.
-fn light(path: &Path, start: &str, pointed: bool) {
+/// One 300 s Ha light from the rig. A pointed one carries the pointing and
+/// the optics that give it a footprint; `object` is the label some carry.
+fn light(path: &Path, start: &str, pointed: bool, object: Option<&str>) {
     std::fs::create_dir_all(path.parent().expect("folder")).expect("create folder");
-    let fixture = FitsFixture::new()
+    let mut fixture = FitsFixture::new()
         .card("SIMPLE  =                    T")
         .card("BITPIX  =                   16")
-        .card("NAXIS   =                    0")
+        .card("NAXIS   =                    2")
+        .card("NAXIS1  =                 6248")
+        .card("NAXIS2  =                 4176")
+        .card("FOCALLEN=                  250")
+        .card("XPIXSZ  =                 3.76")
         .imagetyp("LIGHT")
         .filter("Ha")
         .exptime(300.0)
@@ -131,10 +144,14 @@ fn light(path: &Path, start: &str, pointed: bool) {
         .instrume("ASI2600MM")
         .telescop("RedCat 51")
         .date_obs(start);
+    if let Some(label) = object {
+        fixture = fixture.object(label);
+    }
     if pointed { fixture.ra(314.75).dec(44.33) } else { fixture }.write(path);
 }
 
-fn tree(root: &Path) -> BTreeSet<(String, u64)> {
+/// Every file under `root` with its SHA-256, the manifest the archive must keep.
+fn tree(root: &Path) -> BTreeSet<(String, String)> {
     let mut found = BTreeSet::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -143,8 +160,8 @@ fn tree(root: &Path) -> BTreeSet<(String, u64)> {
             if path.is_dir() {
                 stack.push(path);
             } else {
-                let size = std::fs::metadata(&path).expect("metadata").len();
-                found.insert((path.strip_prefix(root).unwrap().display().to_string(), size));
+                let digest = hex::encode(Sha256::digest(std::fs::read(&path).expect("read file")));
+                found.insert((path.strip_prefix(root).unwrap().display().to_string(), digest));
             }
         }
     }
@@ -165,15 +182,20 @@ fn seconds(coverage: &Value, field: &str) -> f64 {
 fn a_re_registered_archive_folder_inherits_nothing_retired() {
     let root = tempfile::tempdir().unwrap();
     let archive = root.path().join("Archive/NGC7000");
-    for (day, pointed, start) in
-        [("2026-09-18", true, "22:00:00"), ("2026-09-24", false, "22:00:00")]
-    {
-        for n in 0..2 {
-            let at = format!("{day}T{start}").replace("00:00", &format!("0{n}:00"));
-            light(&archive.join(day).join(format!("Light_00{n}.fits")), &at, pointed);
+    // 46 + 46 + 46 pointed lights (11h 30m) and 20 without pointing: 158.
+    for (day, count, pointed, object) in [
+        ("2026-09-18", 46, true, None),
+        ("2026-09-24", 20, false, None),
+        ("2026-09-26", 46, true, Some("Cygnus field")),
+        ("2026-09-30", 46, true, None),
+    ] {
+        for n in 0..count {
+            let at = format!("{day}T{:02}:{:02}:00", 18 + n * 5 / 60, n * 5 % 60);
+            light(&archive.join(day).join(format!("Light_{n:03}.fits")), &at, pointed, object);
         }
     }
     let before = tree(&archive);
+    assert_eq!(before.len(), 158);
     let shell = Shell::open(&root.path().join("library"));
 
     // Before: one registered folder, one Target, one confirmed rig, usable frames.
@@ -184,7 +206,7 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
         .clone();
     shell.scan(&first);
     let old = shell.sessions(&first);
-    assert_eq!(old.len(), 2, "{old:#?}");
+    assert_eq!(old.len(), 4, "{old:#?}");
     let target = shell.call(
         "library_save_target",
         &json!({
@@ -241,8 +263,30 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
         shell.call("library_set_quality", &json!({ "expected": assets, "state": "usable" }));
     }
     let coverage = shell.call("library_target_coverage", &json!({ "targetId": target }));
-    assert_eq!(seconds(&coverage, "capturedSeconds"), 1200.0, "{coverage:#}");
-    assert_eq!(seconds(&coverage, "usableSeconds"), 1200.0, "{coverage:#}");
+    assert_eq!(seconds(&coverage, "capturedSeconds"), 47_400.0, "{coverage:#}");
+    assert_eq!(seconds(&coverage, "usableSeconds"), 47_400.0, "{coverage:#}");
+    // A Project holds the first session, with its rig confirmed.
+    let held_session: Uuid =
+        serde_json::from_value(old[0]["session"]["id"].clone()).expect("session id");
+    let library = shell.webview.state::<Arc<Library>>();
+    let project = tauri::async_runtime::block_on(async {
+        let input = ProjectInput {
+            name: "NGC 7000".into(),
+            notes: None,
+            subjects: vec![SubjectInput {
+                target_id: serde_json::from_value(target.clone()).expect("target id"),
+                name: None,
+            }],
+            rig_ids: vec![serde_json::from_value(rig.clone()).expect("rig id")],
+            goals: Vec::new(),
+        };
+        let project = library.catalog().create_project(&input).await.expect("project");
+        membership_support::hold(&library, project.id, held_session).await;
+        project.id
+    });
+    let held = tauri::async_runtime::block_on(library.catalog().project_desired(project))
+        .expect("project holds sessions")
+        .sessions;
     let old_ids: BTreeSet<String> =
         old.iter().map(|s| s["session"]["id"].as_str().unwrap().to_string()).collect();
 
@@ -265,7 +309,17 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
             "expectedDecisionRevision": retired["decisionRevision"],
         }),
     );
-    assert!(reselect.is_err(), "a retired location is not reselected: {reselect:?}");
+    let refused = reselect.expect_err("a retired location is not reselected");
+    assert_eq!(refused["code"], json!(LibraryErrorCode::InvalidInput), "{refused}");
+    // Retiring dropped every old copy from the totals; the Project still holds its session.
+    let coverage = shell.call("library_target_coverage", &json!({ "targetId": target }));
+    assert_eq!(seconds(&coverage, "capturedSeconds"), 0.0, "{coverage:#}");
+    assert_eq!(
+        tauri::async_runtime::block_on(library.catalog().project_desired(project))
+            .expect("project")
+            .sessions,
+        held
+    );
 
     // Register the same folder again, as a new location.
     let second = shell.call(
@@ -276,13 +330,15 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
     assert_ne!(second, first);
     shell.scan(&second);
     let renewed = shell.sessions(&second);
-    assert_eq!(renewed.len(), 2, "{renewed:#?}");
+    assert_eq!(renewed.len(), 4, "{renewed:#?}");
+    let target_id: Uuid = serde_json::from_value(target.clone()).expect("target id");
+    let mut needing_target = Vec::new();
     for summary in &renewed {
         let id = summary["session"]["id"].as_str().unwrap();
         assert!(!old_ids.contains(id), "a retired session absorbs nothing: {summary:#}");
         let detail = shell.detail(&summary["session"]["id"]);
         let assets = detail["assets"].as_array().unwrap();
-        assert_eq!(assets.len(), 2, "{detail:#}");
+        assert!(assets.len() == 46 || assets.len() == 20, "{detail:#}");
         assert!(
             assets.iter().all(|a| a["quality"] == "unreviewed"),
             "no retired quality decision transfers: {detail:#}"
@@ -292,21 +348,52 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
             associations.iter().all(|a| a["state"] != "confirmed"),
             "no retired confirmation transfers: {detail:#}"
         );
+        let target_association =
+            associations.iter().find(|a| a["kind"] == "target").expect("a Target association");
+        if assets.len() == 46 {
+            assert_eq!(target_association["state"], "suggested", "{detail:#}");
+            assert_eq!(target_association["subjectId"], json!(target_id), "{detail:#}");
+        } else {
+            assert_eq!(target_association["state"], "unresolved", "{detail:#}");
+            assert!(target_association["subjectId"].is_null(), "{detail:#}");
+            needing_target.push(id.to_string());
+        }
+        // OBJECT is a label, never Target evidence.
+        assert!(
+            !target_association["evidence"].to_string().contains("Cygnus"),
+            "OBJECT is no Target evidence: {detail:#}"
+        );
+        // No equipment confirmation transfers either.
+        assert!(
+            associations
+                .iter()
+                .filter(|a| a["kind"] == "equipment")
+                .all(|a| a["state"] != "confirmed"),
+            "{detail:#}"
+        );
     }
+    assert_eq!(needing_target.len(), 1, "only 24 Sep needs a Target: {renewed:#?}");
 
-    // The new sessions add nothing to usable integration, and the unpointed one
-    // counts toward no Target total.
+    // The three pointed sessions add exactly 11h 30m captured, no usable time,
+    // and nothing from the retired copies.
     let coverage = shell.call("library_target_coverage", &json!({ "targetId": target }));
+    assert_eq!(seconds(&coverage, "capturedSeconds"), 41_400.0, "{coverage:#}");
     assert_eq!(seconds(&coverage, "usableSeconds"), 0.0, "{coverage:#}");
     assert!(
         coverage["contributions"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|c| !old_ids.contains(c["sessionId"].as_str().unwrap())),
-        "retired sessions count toward nothing: {coverage:#}"
+            .all(|c| !old_ids.contains(c["sessionId"].as_str().unwrap())
+                && !needing_target.contains(&c["sessionId"].as_str().unwrap().to_string())),
+        "retired and unpointed sessions count toward nothing: {coverage:#}"
     );
-    // Neither new session carries a confirmed Target, so nothing is counted twice.
-    assert_eq!(seconds(&coverage, "capturedSeconds"), 0.0, "{coverage:#}");
-    assert_eq!(tree(&archive), before, "originals unchanged");
+    // The Project keeps holding what it held, and none of the new sessions.
+    assert_eq!(
+        tauri::async_runtime::block_on(library.catalog().project_desired(project))
+            .expect("project")
+            .sessions,
+        held
+    );
+    assert_eq!(tree(&archive), before, "archived files keep their SHA-256 digests");
 }
