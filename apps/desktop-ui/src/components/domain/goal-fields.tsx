@@ -228,7 +228,7 @@ export function GoalValuesEditor({
             const channel = !twin ? named : unitOf(value) === "frames" ? m.goal_channel_frames({ channel: named }) : m.goal_channel_hours({ channel: named })
             return (
               <FieldGroup
-                key={`${channel}-${index}`}
+                key={`${value.channel ?? ""}-${index}`}
                 label={m.goal_channel_goal({ channel })}
                 action={<IconButton label={m.goal_remove_goal({ channel })} icon={X} onClick={() => onChange(values.filter((_, i) => i !== index))} />}
               >
