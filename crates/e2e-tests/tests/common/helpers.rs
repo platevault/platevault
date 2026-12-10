@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 
-use super::boot::InstanceEnv;
+use super::boot::{BridgeRun, InstanceEnv};
 
 // ---------------------------------------------------------------------------
 // Private helpers
@@ -229,6 +229,7 @@ pub(super) fn drain_into<R: std::io::Read + Send + 'static>(
 /// launched) actually did — see [`ProcLog`]'s docs.
 pub(super) fn spawn_tauri_webdriver(
     env: &InstanceEnv,
+    bridge: &BridgeRun,
     proxy_port: u16,
     native_port: u16,
 ) -> Result<(Child, ProcLog)> {
@@ -267,7 +268,7 @@ pub(super) fn spawn_tauri_webdriver(
         .env("PV_E2E_OS_TRASH_FAKE", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for (key, value) in &env.vars {
+    for (key, value) in env.vars.iter().cloned().chain(bridge.vars()) {
         cmd.env(key, value);
     }
     let mut child = cmd.spawn().map_err(|e| {

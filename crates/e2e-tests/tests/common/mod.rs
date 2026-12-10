@@ -69,7 +69,7 @@ mod helpers;
 
 pub use app::E2eApp;
 pub use boot::{
-    app_url, DEFAULT_FIND_TIMEOUT, DRAIN_BACKED_TIMEOUT, LAUNCH_TIMEOUT, SCRIPT_TIMEOUT,
+    app_url, BridgeRun, DEFAULT_FIND_TIMEOUT, DRAIN_BACKED_TIMEOUT, LAUNCH_TIMEOUT, SCRIPT_TIMEOUT,
     SCRIPT_TIMEOUT_PAGE_LOAD,
 };
 pub use fixtures::{

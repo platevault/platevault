@@ -169,17 +169,14 @@ impl InstanceEnv {
         // macOS, which `PV_DATA_DIR` does not cover.
         let mut vars: Vec<(&'static str, String)> =
             vec![("PV_DATA_DIR", appdata.display().to_string())];
-        // Astro-plan-02vf: the library catalog and the dev MCP bridge are per
-        // run too. A shared catalog would refuse the second app (one owner per
-        // catalog); a shared bridge port would let a driver reach another
-        // run's app. With `PV_MCP_BRIDGE_ENABLE=1` the app proves which port it
-        // serves and writes it, with this token, to the hand-off file; a driver
-        // connects only when the token matches (docs/development/mcp-bridge.md).
+        // Astro-plan-02vf: the library catalog is per run too; a shared one
+        // would refuse the second app (one owner per catalog). The dev MCP
+        // bridge scans from a free port per run. Its token and hand-off file
+        // are NOT here: they are fresh for every spawn ([`BridgeRun`]), so a
+        // relaunch can never read an earlier launch's file as its own.
         vars.extend([
             ("PV_LIBRARY_DATA_DIR", root.path().join("library").display().to_string()),
             ("PV_MCP_BRIDGE_PORT", "auto".to_owned()),
-            ("PV_MCP_BRIDGE_TOKEN", uuid::Uuid::new_v4().to_string()),
-            ("PV_MCP_BRIDGE_HANDOFF", root.path().join("mcp-bridge.json").display().to_string()),
         ]);
         vars.extend(if cfg!(target_os = "windows") {
             vec![
@@ -220,6 +217,39 @@ impl InstanceEnv {
             ]
         });
         Ok(Self { _root: root, vars, db_path })
+    }
+}
+
+/// One spawn's dev MCP bridge identity: a fresh token and a hand-off path no
+/// earlier spawn used. With `PV_MCP_BRIDGE_ENABLE=1` the app proves which port
+/// it serves and writes it, with this token, to this file; a driver connects
+/// only when the token matches and the serving app confirms it on the same
+/// connection (`desktop_shell::mcp_bridge_endpoint::connect`,
+/// docs/development/mcp-bridge.md).
+#[derive(Clone, Debug)]
+pub struct BridgeRun {
+    /// `PV_MCP_BRIDGE_TOKEN` for this spawn.
+    pub token: String,
+    /// `PV_MCP_BRIDGE_HANDOFF` for this spawn.
+    pub handoff: PathBuf,
+}
+
+impl BridgeRun {
+    /// A new identity for the next spawn, in a directory of its own under the
+    /// instance root (never the app's data directory), so no earlier spawn's
+    /// file can sit at its path.
+    pub(super) fn new(env: &InstanceEnv) -> Result<Self> {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let dir = env._root.path().join("mcp-bridge").join(&id);
+        std::fs::create_dir_all(&dir).context("failed to create a hand-off dir for this spawn")?;
+        Ok(Self { token: uuid::Uuid::new_v4().to_string(), handoff: dir.join("mcp-bridge.json") })
+    }
+
+    pub(super) fn vars(&self) -> [(&'static str, String); 2] {
+        [
+            ("PV_MCP_BRIDGE_TOKEN", self.token.clone()),
+            ("PV_MCP_BRIDGE_HANDOFF", self.handoff.display().to_string()),
+        ]
     }
 }
 

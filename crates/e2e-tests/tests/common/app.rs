@@ -20,7 +20,8 @@ use thirtyfour::prelude::*;
 
 use super::boot::{app_url, DEFAULT_FIND_TIMEOUT};
 use super::boot::{
-    instance_env, pick_port_pair, LAUNCH_TIMEOUT, SCRIPT_TIMEOUT, SCRIPT_TIMEOUT_PAGE_LOAD,
+    instance_env, pick_port_pair, BridgeRun, LAUNCH_TIMEOUT, SCRIPT_TIMEOUT,
+    SCRIPT_TIMEOUT_PAGE_LOAD,
 };
 use super::helpers::{
     app_binary_path, blocking_session_delete, clean_shutdown_marker, drain_into, kill_driver_proc,
@@ -87,6 +88,8 @@ pub struct E2eApp {
     /// owns that listener, so [`Self::graceful_shutdown`] reads "nothing
     /// accepts here any more" as "the app process is gone".
     native_port: u16,
+    /// This spawn's dev MCP bridge token and hand-off path ([`BridgeRun`]).
+    bridge: BridgeRun,
 }
 
 /// Label of the app's main window: the `WebDriver` handle the session binds to
@@ -133,6 +136,13 @@ impl ResetScope {
 }
 
 impl E2eApp {
+    /// This spawn's dev MCP bridge token and hand-off path. Fresh on every
+    /// launch and relaunch; a driver waits for a hand-off with this token.
+    #[must_use]
+    pub fn bridge(&self) -> &BridgeRun {
+        &self.bridge
+    }
+
     /// Launch a full E2E session: preflight → reset DB → spawn the
     /// `tauri-webdriver` CLI proxy → create the WebDriver session with a
     /// deadline-bounded retry loop.
@@ -253,13 +263,18 @@ impl E2eApp {
             })?;
             let webdriver_url = format!("http://127.0.0.1:{proxy_port}");
 
-            let (mut driver_proc, proc_log) = spawn_tauri_webdriver(env, proxy_port, native_port)
-                .with_context(|| {
-                format!(
-                    "failed to spawn the tauri-webdriver CLI on port {proxy_port} \
+            // A fresh bridge token and hand-off path for every spawn: an
+            // earlier attempt's or launch's file is never this one's.
+            let bridge = BridgeRun::new(env)?;
+            let (mut driver_proc, proc_log) =
+                spawn_tauri_webdriver(env, &bridge, proxy_port, native_port).with_context(
+                    || {
+                        format!(
+                            "failed to spawn the tauri-webdriver CLI on port {proxy_port} \
                          (attempt {attempt})"
-                )
-            })?;
+                        )
+                    },
+                )?;
 
             let deadline = Instant::now() + LAUNCH_TIMEOUT;
             let mut launched = false;
@@ -408,6 +423,7 @@ impl E2eApp {
                 proxy_port,
                 proc_log,
                 native_port,
+                bridge,
             });
         }
 

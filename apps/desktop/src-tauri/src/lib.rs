@@ -97,15 +97,17 @@ fn build_mcp_bridge_plugin() -> Result<Option<[tauri::plugin::TauriPlugin<tauri:
         );
         return Ok(None);
     };
-    // The port is proved by connecting to it, so an unspecified bind is probed
-    // on loopback. The plugin binds `"{bind}:{port}"`, so only IPv4 works.
-    let probe = match bind.parse::<std::net::Ipv4Addr>() {
-        Ok(addr) if addr.is_unspecified() => std::net::Ipv4Addr::LOCALHOST,
-        Ok(addr) => addr,
-        Err(_) => return Err(format!("PV_MCP_BRIDGE_BIND={bind:?} is not an IPv4 address")),
+    // The plugin listens on `bind`; the port is proved, and published, at the
+    // connect addresses: loopback for an unspecified bind, plus the configured
+    // publish host for a driver on another machine. The plugin binds
+    // `"{bind}:{port}"`, so only IPv4 works.
+    let Ok(listen) = bind.parse::<std::net::Ipv4Addr>() else {
+        return Err(format!("PV_MCP_BRIDGE_BIND={bind:?} is not an IPv4 address"));
     };
+    let publish_host = std::env::var(mcp_bridge_endpoint::PUBLISH_HOST_ENV).ok();
+    let addrs = mcp_bridge_endpoint::addresses(listen, publish_host.as_deref())?;
     let port_var = std::env::var(mcp_bridge_endpoint::PORT_ENV).ok();
-    let port = mcp_bridge_endpoint::requested_port(port_var.as_deref(), probe)?;
+    let port = mcp_bridge_endpoint::requested_port(port_var.as_deref(), addrs.local)?;
     if bind == "127.0.0.1" {
         tracing::info!(bind = %bind, "MCP bridge starting (PV_MCP_BRIDGE_ENABLE=1)");
     } else {
@@ -119,7 +121,7 @@ fn build_mcp_bridge_plugin() -> Result<Option<[tauri::plugin::TauriPlugin<tauri:
     config.base_port = port.base();
     Ok(Some([
         tauri_plugin_mcp_bridge::init_with_config(config),
-        mcp_bridge_endpoint::plugin(probe, bind.to_owned(), port),
+        mcp_bridge_endpoint::plugin(addrs, port),
     ]))
 }
 

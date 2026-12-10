@@ -934,7 +934,10 @@ fn dev_bridge(
     tracing::info!(%bind, ?port, "MCP bridge starting (library shell, loopback only)");
     Ok([
         tauri_plugin_mcp_bridge::init_with_config(config),
-        crate::mcp_bridge_endpoint::plugin(bind, bind.to_string(), port),
+        crate::mcp_bridge_endpoint::plugin(
+            crate::mcp_bridge_endpoint::Addresses { local: bind, remote: None },
+            port,
+        ),
     ])
 }
 
