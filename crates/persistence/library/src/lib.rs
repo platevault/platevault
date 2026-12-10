@@ -1359,7 +1359,7 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn list_session_ids(&self, query: &SessionQuery) -> Result<Vec<Uuid>> {
         let mut conn = self.reader().await?;
-        session_page(&mut conn, query).await
+        read_session_ids(&mut conn, query, || async {}).await
     }
 
     /// One session over its live frames: a Trashed frame is in none of its
@@ -1468,11 +1468,22 @@ async fn listed_sessions(
     Ok(listed)
 }
 
-/// The page of listed session ids `query` selects, in list order.
-async fn session_page(conn: &mut SqliteConnection, query: &SessionQuery) -> Result<Vec<Uuid>> {
+/// The page of listed session ids `query` selects, in list order. The caller
+/// holds one read transaction across the listing and the filter reads.
+/// `between` runs after the listing; production passes a no-op.
+async fn session_page<F, Fut>(
+    conn: &mut SqliteConnection,
+    query: &SessionQuery,
+    between: F,
+) -> Result<Vec<Uuid>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let members = Members::of(query.filter);
     let listed =
         listed_sessions(conn, query.include_superseded, query.location_id, members).await?;
+    between().await;
     let listed = session_filters::retain(conn, query.filter, listed).await?;
     let limit = if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) };
     Ok(listed
@@ -2054,80 +2065,97 @@ impl Catalog {
     /// `NotFound` for an unknown target.
     pub async fn target_coverage(&self, target_id: Uuid) -> Result<TargetCoverage> {
         let mut conn = self.reader().await?;
-        load_target(&mut conn, target_id).await?;
-        let rows = sqlx::query(
-            "SELECT s.id, s.date_basis, a.state, a.evidence FROM associations a \
-             JOIN sessions s ON s.id = a.session_id WHERE a.kind = 'target' \
-             AND a.target_id = ?1 AND s.superseded_by IS NULL ORDER BY s.date_basis, s.id",
-        )
-        .bind(target_id.to_string())
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut counted = Vec::new();
-        let mut sessions = Vec::new();
-        for row in &rows {
-            let state: AssociationState = from_text(&row.try_get::<String, _>("state")?)?;
-            let evidence: Vec<EvidenceItem> = from_json(&row.try_get::<String, _>("evidence")?)?;
-            if !counts_as_confirmed(&state, &evidence) {
-                continue;
-            }
-            let session_id = parse_uuid(&row.try_get::<String, _>("id")?)?;
-            let date_basis: Option<String> = row.try_get("date_basis")?;
-            sessions.push(session_id);
-            // Retired copies stay as history and count toward no total.
-            for asset in current_member_assets(&mut conn, session_id).await? {
-                if asset.availability != Availability::Retired {
-                    counted.push((date_basis.clone(), session_id, asset));
-                }
-            }
-        }
-        let placement: HashMap<Uuid, (Option<String>, Uuid)> = counted
-            .iter()
-            .map(|(date, session, asset)| (asset.id, (date.clone(), *session)))
-            .collect();
-        let assets: Vec<Asset> = counted.into_iter().map(|(_, _, asset)| asset).collect();
-        let view = CaptureView::read(&mut conn, &sessions, &assets).await?;
-        let mut locations = BTreeSet::new();
-        let mut by_session: BTreeMap<(Option<String>, Uuid), Vec<CountedCapture>> = BTreeMap::new();
-        for (key, present) in view.group(&assets) {
-            locations.extend(present.iter().map(|asset| asset.location_id));
-            // Each logical capture counts once, on an available copy when there is one.
-            let Some(primary) = present.iter().min_by_key(|asset| {
-                (asset.availability != Availability::Available, asset.location_id, asset.id)
-            }) else {
-                continue;
-            };
-            let place = placement[&primary.id].clone();
-            let quality = view.quality(&key);
-            let verified_at =
-                if quality == ApplicableQuality::Usable { view.verified_at(&key) } else { None };
-            by_session.entry(place).or_default().push(CountedCapture {
-                asset: (*primary).clone(),
-                quality,
-                verified_at,
-            });
-        }
-        let mut contributions = Vec::new();
-        for ((date_basis, session_id), entries) in &by_session {
-            contributions.extend(contributions_for(
-                *session_id,
-                date_basis.as_ref(),
-                entries,
-                &view.candidates,
-            ));
-        }
-        let provisional = locations.iter().any(|id| view.location_provisional(*id))
-            || assets.iter().any(|asset| view.candidates.contains(&asset.id));
-        let last_verified_at =
-            oldest(contributions.iter().filter_map(|c| c.last_verified_at.as_ref()));
-        Ok(TargetCoverage {
-            target_id,
-            covered_location_ids: locations.into_iter().collect(),
-            provisional,
-            last_verified_at,
-            contributions,
-        })
+        read_target_coverage(&mut conn, target_id, || async {}).await
     }
+}
+
+// A target's coverage from one snapshot: the target, its sessions, their
+// members and quality evidence are read in one transaction, which ends before
+// the totals are computed, so a session that switches Target or a decision made
+// mid-read cannot count toward a total that never existed. `between` runs after
+// the sessions are selected; production passes a no-op.
+async fn read_target_coverage<F, Fut>(
+    conn: &mut SqliteConnection,
+    target_id: Uuid,
+    between: F,
+) -> Result<TargetCoverage>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    load_target(&mut tx, target_id).await?;
+    let rows = sqlx::query(
+        "SELECT s.id, s.date_basis, a.state, a.evidence FROM associations a \
+         JOIN sessions s ON s.id = a.session_id WHERE a.kind = 'target' \
+         AND a.target_id = ?1 AND s.superseded_by IS NULL ORDER BY s.date_basis, s.id",
+    )
+    .bind(target_id.to_string())
+    .fetch_all(&mut *tx)
+    .await?;
+    between().await;
+    let mut counted = Vec::new();
+    let mut sessions = Vec::new();
+    for row in &rows {
+        let state: AssociationState = from_text(&row.try_get::<String, _>("state")?)?;
+        let evidence: Vec<EvidenceItem> = from_json(&row.try_get::<String, _>("evidence")?)?;
+        if !counts_as_confirmed(&state, &evidence) {
+            continue;
+        }
+        let session_id = parse_uuid(&row.try_get::<String, _>("id")?)?;
+        let date_basis: Option<String> = row.try_get("date_basis")?;
+        sessions.push(session_id);
+        // Retired copies stay as history and count toward no total.
+        for asset in current_member_assets(&mut tx, session_id).await? {
+            if asset.availability != Availability::Retired {
+                counted.push((date_basis.clone(), session_id, asset));
+            }
+        }
+    }
+    let placement: HashMap<Uuid, (Option<String>, Uuid)> =
+        counted.iter().map(|(date, session, asset)| (asset.id, (date.clone(), *session))).collect();
+    let assets: Vec<Asset> = counted.into_iter().map(|(_, _, asset)| asset).collect();
+    let view = CaptureView::read(&mut tx, &sessions, &assets).await?;
+    tx.commit().await?;
+    let mut locations = BTreeSet::new();
+    let mut by_session: BTreeMap<(Option<String>, Uuid), Vec<CountedCapture>> = BTreeMap::new();
+    for (key, present) in view.group(&assets) {
+        locations.extend(present.iter().map(|asset| asset.location_id));
+        // Each logical capture counts once, on an available copy when there is one.
+        let Some(primary) = present.iter().min_by_key(|asset| {
+            (asset.availability != Availability::Available, asset.location_id, asset.id)
+        }) else {
+            continue;
+        };
+        let place = placement[&primary.id].clone();
+        let quality = view.quality(&key);
+        let verified_at =
+            if quality == ApplicableQuality::Usable { view.verified_at(&key) } else { None };
+        by_session.entry(place).or_default().push(CountedCapture {
+            asset: (*primary).clone(),
+            quality,
+            verified_at,
+        });
+    }
+    let mut contributions = Vec::new();
+    for ((date_basis, session_id), entries) in &by_session {
+        contributions.extend(contributions_for(
+            *session_id,
+            date_basis.as_ref(),
+            entries,
+            &view.candidates,
+        ));
+    }
+    let provisional = locations.iter().any(|id| view.location_provisional(*id))
+        || assets.iter().any(|asset| view.candidates.contains(&asset.id));
+    let last_verified_at = oldest(contributions.iter().filter_map(|c| c.last_verified_at.as_ref()));
+    Ok(TargetCoverage {
+        target_id,
+        covered_location_ids: locations.into_iter().collect(),
+        provisional,
+        last_verified_at,
+        contributions,
+    })
 }
 
 impl Catalog {
@@ -4609,7 +4637,7 @@ where
     Fut: std::future::Future<Output = ()>,
 {
     let mut tx = conn.begin().await?;
-    let ids = session_page(&mut tx, query).await?;
+    let ids = session_page(&mut tx, query, || async {}).await?;
     between().await;
     let mut rows = Vec::with_capacity(ids.len());
     for id in ids {
@@ -4618,6 +4646,24 @@ where
     let summaries = summarize_rows(&mut tx, rows, Members::of(query.filter)).await?;
     tx.commit().await?;
     Ok(summaries)
+}
+
+// One page of Sessions ids from one snapshot, so a filter (a confirmed Target,
+// a Project, calibration) is judged on the same commit as the listing. `between`
+// runs after the listing; production passes a no-op.
+async fn read_session_ids<F, Fut>(
+    conn: &mut SqliteConnection,
+    query: &SessionQuery,
+    between: F,
+) -> Result<Vec<Uuid>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let ids = session_page(&mut tx, query, between).await?;
+    tx.commit().await?;
+    Ok(ids)
 }
 
 // One session's row, members and associations from one snapshot (see
@@ -8518,11 +8564,127 @@ mod tests {
         drop(conn);
         assert_eq!(detail.summary.session.decision_revision, current.decision_revision);
         assert_eq!(
-            detail.associations.len(),
-            1,
-            "the detail carries an association committed after its row: {:?}",
-            detail.associations
+            detail.associations.iter().map(|a| a.subject_id).collect::<Vec<_>>(),
+            vec![Some(target.candidate.id)],
+            "the detail carries an association committed after its row"
         );
+        let fresh = catalog.session(before.id).await.unwrap();
+        assert_ne!(
+            fresh.associations[0].subject_id,
+            Some(target.candidate.id),
+            "a fresh read sees the replacement"
+        );
+        catalog.close().await.unwrap();
+    }
+
+    /// A filtered Sessions id page judges each listed session on the commit
+    /// its listing read: a Target confirmed, or calibration declined, after the
+    /// listing must not drop the session from its "Needs a Target" or "Needs
+    /// calibration" page.
+    #[tokio::test]
+    async fn filtered_session_ids_take_one_snapshot_across_a_concurrent_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 1).await;
+        let target = catalog.save_target(&snapshot_target("NGC 7000"), None).await.unwrap();
+        let session =
+            catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.clone();
+        let needs_target =
+            SessionQuery { filter: Some(SessionFilter::NeedsTarget), ..SessionQuery::default() };
+        assert_eq!(catalog.list_session_ids(&needs_target).await.unwrap(), vec![session.id]);
+
+        let mut conn = catalog.reader().await.unwrap();
+        let ids = read_session_ids(&mut conn, &needs_target, || async {
+            let expected = ExpectedSession {
+                session_id: session.id,
+                grouping_revision: session.grouping_revision,
+                decision_revision: session.decision_revision,
+            };
+            catalog.associate_target(&[expected], target.candidate.id).await.unwrap();
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(ids, vec![session.id], "the filter read a Target confirmed after the listing");
+        assert_eq!(catalog.list_session_ids(&needs_target).await.unwrap(), Vec::<Uuid>::new());
+
+        let needs_calibration = SessionQuery {
+            filter: Some(SessionFilter::NeedsCalibration),
+            ..SessionQuery::default()
+        };
+        assert_eq!(catalog.list_session_ids(&needs_calibration).await.unwrap(), vec![session.id]);
+        let mut conn = catalog.reader().await.unwrap();
+        let ids = read_session_ids(&mut conn, &needs_calibration, || async {
+            for kind in [
+                platevault_model::InputKind::Bias,
+                platevault_model::InputKind::Dark,
+                platevault_model::InputKind::Flat,
+            ] {
+                let generation =
+                    catalog.session_calibration(session.id).await.unwrap().calibration.generation;
+                catalog.decline_calibration(&[(session.id, generation)], kind).await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(ids, vec![session.id], "the filter read calibration declined after the listing");
+        assert_eq!(catalog.list_session_ids(&needs_calibration).await.unwrap(), Vec::<Uuid>::new());
+        catalog.close().await.unwrap();
+    }
+
+    /// Coverage read across a session switching Target and a quality change
+    /// totals the target as it stood when the read began.
+    #[tokio::test]
+    async fn target_coverage_reads_one_snapshot_across_a_target_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 1).await;
+        let target = catalog.save_target(&snapshot_target("NGC 7000"), None).await.unwrap();
+        let other = catalog.save_target(&snapshot_target("M 31"), None).await.unwrap();
+        let session =
+            catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.clone();
+        let expected = ExpectedSession {
+            session_id: session.id,
+            grouping_revision: session.grouping_revision,
+            decision_revision: session.decision_revision,
+        };
+        catalog.associate_target(&[expected], target.candidate.id).await.unwrap();
+        let before = catalog.target_coverage(target.candidate.id).await.unwrap();
+        assert!(!before.contributions.is_empty(), "the session counts toward the target");
+        let as_json = |coverage: &TargetCoverage| serde_json::to_value(coverage).unwrap();
+
+        let mut conn = catalog.reader().await.unwrap();
+        let during = read_target_coverage(&mut conn, target.candidate.id, || async {
+            let current = catalog.session(session.id).await.unwrap().summary.session;
+            let again = ExpectedSession {
+                session_id: current.id,
+                grouping_revision: current.grouping_revision,
+                decision_revision: current.decision_revision,
+            };
+            catalog.associate_target(&[again], other.candidate.id).await.unwrap();
+            let mut writer = catalog.writer.lock().await;
+            sqlx::query("UPDATE assets SET quality = ?1")
+                .bind(to_text(&Quality::Unusable).unwrap())
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            drop(writer);
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(as_json(&during), as_json(&before), "coverage mixed commits");
+        let switched = catalog.target_coverage(other.candidate.id).await.unwrap();
+        assert_ne!(
+            as_json(&switched)["contributions"],
+            as_json(&before)["contributions"],
+            "the writer moved the session and changed its quality"
+        );
+        assert!(catalog
+            .target_coverage(target.candidate.id)
+            .await
+            .unwrap()
+            .contributions
+            .is_empty());
         catalog.close().await.unwrap();
     }
 
