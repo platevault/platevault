@@ -1,31 +1,30 @@
 /**
- * Wrap up (065 PRJ-FR-14/15/25/32, 071 STO-FR-01 to 08, 13 to 17; D-W174,
- * owner 2026-12-10): one Wrap up ▾ menu in the Project header with Close,
- * Clean up, Move to Trash and Archive; there is no Wrap up stage. Each item
- * opens its own dialog holding only the settings that action needs and one
- * confirm button. Each dialog opens on the
+ * Wrap up (065 PRJ-FR-14/15/25/32, 071 STO-FR-01 to 08, 13 to 17; D-W175):
+ * one Wrap up… item in the Project menu opens one guided dialog
+ * (`wrap-up-flow.tsx`): Clean up, Move to Trash, then Finish; there is no
+ * Wrap up stage. Each step holds only the settings it needs and one Proceed.
+ * Each step opens on the
  * library's review of its action and its confirm echoes that review (its
  * revision, generation or digest), so a review that moved is refused with
  * `conflict` and re-read, never carried out blind.
  *
- * - Close (`wrap-up-close.tsx`): closes the Project with no archive; every
- *   file stays where it is.
  * - Clean up: which intermediates go: the entries still in the installed
  *   View (Copies ticked, Symlinks unticked) and the files `View (previous)/`
  *   holds (unticked). A link is deleted, a copy or leftover goes to the OS
  *   Trash once it re-verifies; anything else stays, named with why.
  * - Move to Trash: which groups go (rejected frames, Processing files,
  *   duplicate copies), each moved whole or not at all.
- * - Archive: the destination (the library's Default preselected) and what
- *   happens to the originals (the library retires them to the OS Trash once
- *   each copy verifies). Confirming closes the Project for good.
+ * - Finish: Archive, with the destination (the library's Default
+ *   preselected) and what happens to the originals (the library retires
+ *   them to the OS Trash once each copy verifies), read Archive and close;
+ *   or Close without archive, read Close project, which leaves every file
+ *   where it is. Either closes the Project for good.
  *
- * The library runs them in order (Clean up, Trash, Archive), and closes only on
- * Archive's turn: an item whose turn has not come, or that is recorded, is
- * unavailable and says so.
- * Confirming with nothing ticked records the action Skipped. A pending
- * change or a running operation holds every item (WrapUpBlocker). A
- * Closing, Closed or Archived Project has no Wrap up menu; a running
+ * The library runs them in order and records each; the dialog opens at its
+ * first unrecorded step, and Back reopens the one before.
+ * Confirming with nothing ticked records the step Skipped. A pending
+ * change or a running operation holds every step (WrapUpBlocker). A
+ * Closing, Closed or Archived Project has no Wrap up item; a running
  * archive shows above the tabs with Stop, and the next start resumes it.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
@@ -58,22 +57,14 @@ import { ActionError, Notice, TableSkeleton, toast } from "@/components/app/feed
 import { FileReview } from "@/components/app/confirm-dialog"
 import type { Action, Blocker, Column, FileRow, StepLink } from "@/components/app/contracts"
 import { SelectField } from "@/components/app/fields"
-import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
-import type { ObjectMenu } from "@/components/templates/parts"
 import { startClose, stopClose, useCloseRun } from "./close-run"
-import { closeUnavailable, WrapUpCloseDialog } from "./wrap-up-close"
-import { formatBytes, formatCount, formatDateTime } from "@/lib/format"
+import { useFinishChoice, WrapUpFlowDialog, wrapUpFlowStep } from "./wrap-up-flow"
+import { formatBytes, formatCount } from "@/lib/format"
 import { operationText } from "./apply-words"
 import type { Messages } from "@/lib/i18n"
 import { closeStatusQuery, invalidateProjectReads, isLocked, type ProjectHeader, projectWrite, wrapUpStatusQuery } from "./queries"
 import { pathText, reasonText } from "./words"
-
-export const WRAP_UP_STEPS: readonly WrapUpStep[] = ["clean_up", "trash", "archive"]
-
-function stepLabel(m: Messages, step: WrapUpStep): string {
-  return step === "clean_up" ? m.wrapup_clean_up() : step === "trash" ? m.common_move_to_trash() : m.wrapup_archive_title()
-}
 
 /** Why no menu item can run now, with where it is resolved; null while Wrap up opens. */
 function wrapUpGate(m: Messages, status: WrapUpStatus, viewLink: StepLink): { reason: string; blockers: Blocker[] } | null {
@@ -83,57 +74,43 @@ function wrapUpGate(m: Messages, status: WrapUpStatus, viewLink: StepLink): { re
   return { reason: m.apply_blocker_operation_running({ operation: operationText(m, blocker.kind) }), blockers: [] }
 }
 
-/** Why `step` can't open now: held by a gate, recorded, or its turn not come; undefined when it can. */
-export function wrapUpItemUnavailable(m: Messages, status: WrapUpStatus, step: WrapUpStep, gate: ReturnType<typeof wrapUpGate>): Action["unavailable"] {
-  const action = m.actions_blocked({ action: stepLabel(m, step) })
-  const record = status.records.find((r) => r.step === step)
-  if (record) return { action, reason: record.outcome === "skipped" ? m.stepflow_skip() : m.stepflow_finished_on({ date: formatDateTime(record.recordedAt) }), blockers: [] }
-  if (gate) return { action, ...gate }
-  if (step !== status.current) {
-    const before = status.current ?? WRAP_UP_STEPS[WRAP_UP_STEPS.indexOf(step) - 1]!
-    return { action, reason: m.wrapup_after({ step: stepLabel(m, before) }), blockers: [] }
-  }
-  return undefined
-}
-
-/** Wrap up in the Project header: its menu (none once the Project is locked), what its actions leave on the page, and its dialogs. */
+/** Wrap up in the Project header: its one menu item (none once the Project is locked), what its steps leave on the page, and its dialog. */
 export interface WrapUpChrome {
-  menu: ObjectMenu | null
+  item: Action | null
   lead: ReactNode
   dialogs: ReactNode
 }
 
-/** Close first, then the library's own order. */
-type WrapUpItem = "close" | WrapUpStep
-const WRAP_UP_ITEMS: readonly WrapUpItem[] = ["close", ...WRAP_UP_STEPS]
-
 export function useWrapUp(header: ProjectHeader): WrapUpChrome {
   const m = useMessages()
   const read = useQuery(wrapUpStatusQuery(header.id))
-  // Until the status arrives every item is shown, held with why.
   const status: WrapUpStatus = read.data ?? { projectId: header.id, lifecycle: header.lifecycle, desiredRevision: header.revision, blocker: null, records: [], current: null }
   const locked = isLocked(status.lifecycle)
   const viewLink: StepLink = { to: "/projects/$projectId", params: { projectId: header.id }, search: { stage: "view" } }
-  const [open, setOpen] = useState<WrapUpItem | null>(null)
+  const [open, setOpen] = useState(false)
+  const [finish, setFinish] = useFinishChoice(open)
   const gate = wrapUpGate(m, status, viewLink)
+  const current = wrapUpFlowStep(status)
+  const showing = (step: WrapUpStep) => !locked && open && current === step
   const views: Record<WrapUpStep, WrapUpActionView> = {
-    clean_up: useCleanUpAction(header, !locked && open === "clean_up"),
-    trash: useTrashAction(header, !locked && open === "trash"),
-    archive: useArchiveAction(header, status, !locked && open === "archive"),
+    clean_up: useCleanUpAction(header, showing("clean_up")),
+    trash: useTrashAction(header, showing("trash")),
+    archive: useArchiveAction(header, status, showing("archive") && finish === "archive"),
   }
-  const label = (item: WrapUpItem) => (item === "close" ? m.wrapup_close_title() : stepLabel(m, item))
   const readFailure = read.error ? failureOf(read.error) : null
   const readError = read.error ? (readFailure ? failureMessage(m, readFailure) : m.action_failure_unreachable()) : null
-  const unavailable = (item: WrapUpItem): Action["unavailable"] => {
-    if (!read.data) return { action: m.actions_blocked({ action: label(item) }), reason: readError ?? m.common_loading(), blockers: [] }
-    // The library closes only on Archive's turn, so Close is held as Archive is.
-    return item === "close" ? closeUnavailable(m, wrapUpItemUnavailable(m, status, "archive", gate)) : wrapUpItemUnavailable(m, status, item, gate)
+  const label = m.wrapup_action()
+  const item: Action = {
+    id: "wrap-up",
+    label,
+    opensDialog: true,
+    // Until the status reads the item is held with why; a failed read offers Retry on the page.
+    unavailable: read.data ? undefined : { action: m.actions_blocked({ action: label }), reason: readError ?? m.common_loading(), blockers: [] },
+    run: () => setOpen(true),
   }
-  const items: Action[] = WRAP_UP_ITEMS.map((item) => ({ id: `wrap-up-${item}`, label: label(item), opensDialog: true, unavailable: unavailable(item), run: () => setOpen(item) }))
   const closing = views.archive.closing
   const lead =
     readError && !read.data ? (
-      // Every item stays held until the status reads; Retry reads it again.
       <ActionError message={readError} onRetry={() => void read.refetch()} />
     ) : closing !== null && closing !== undefined ? (
       views.archive.closingView
@@ -145,17 +122,10 @@ export function useWrapUp(header: ProjectHeader): WrapUpChrome {
         {views.trash.result}
       </>
     )
-  const dialogs = locked ? null : (
-    <>
-      <WrapUpCloseDialog header={header} status={status} open={open === "close"} onOpenChange={(next) => setOpen(next ? "close" : null)} />
-      {WRAP_UP_STEPS.map((step) => (
-        <FormDialog key={step} open={open === step} onOpenChange={(next) => setOpen(next ? step : null)} title={stepLabel(m, step)} size="lg" confirm={views[step].confirm}>
-          {open === step ? views[step].fields : null}
-        </FormDialog>
-      ))}
-    </>
+  const dialogs = locked || !read.data ? null : (
+    <WrapUpFlowDialog header={header} status={status} open={open} onOpenChange={setOpen} gate={gate} steps={views} finish={finish} onFinishChange={setFinish} />
   )
-  return { menu: locked ? null : { label: m.wrapup_action(), items }, lead, dialogs }
+  return { item: locked ? null : item, lead, dialogs }
 }
 
 /** One action's dialog: its confirm and its settings. */
@@ -497,7 +467,8 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
   const offered = review?.sessions.filter(movable).map((s) => s.sessionId) ?? []
   const picked = ticked === null ? offered : offered.filter((id) => ticked.includes(id))
 
-  const label = m.wrapup_archive_title()
+  // Archive is Wrap up's Finish step, and its confirm reads Archive and close (D-W175).
+  const label = m.projects_wrap_up_archive_and_close()
   const blocked = (reason: string, blockers: Blocker[] = []): Action["unavailable"] => ({ action: m.actions_blocked({ action: label }), reason, blockers })
   const target = destinations.find((l) => l.location.id === chosen)?.location
   // A destination the archive can't write to: told by the location itself (offline), or by the review's own

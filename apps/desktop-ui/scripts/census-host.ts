@@ -9,7 +9,7 @@
  * and Projects tests seed. Every answer is fixed, so a run measures the same
  * records on every machine.
  */
-import type { Profile, HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize, WrapUpStatus, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
+import type { CleanUpReview, Profile, HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize, WrapUpStatus, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
 import { reviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
 import { catalog, refusal, settingsHost } from "@/features/settings/__fixtures__/settings-host"
 import { candidate, CRITERIA, DARKNESS, NIGHT, row, SITE, targetDetail, targetsPage, host as targetsHost } from "@/features/targets/__fixtures__/targets-host"
@@ -173,8 +173,16 @@ const ANSWERS: LibraryAnswers = {
   project_rows: () => [{ ...PROJECT, work: null }],
   project_inputs: () => INPUTS,
   project_progress: () => ({ projectId: PROJECT_ID, revision: 4, goals: [], warnings: [] }),
-  // The Project header's Wrap up ▾ (D-W174): an open Project at its first item.
+  // Wrap up… in the Project menu (D-W175): an open Project at its first step.
   project_wrap_up_status: () => ({ projectId: PROJECT_ID, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up" }) satisfies WrapUpStatus,
+  // Its first step's review: one copy in the View, ticked.
+  project_clean_up_review: () =>
+    ({
+      projectId: PROJECT_ID,
+      desiredRevision: 4,
+      generation: 1,
+      entries: [{ path: path("/Astro/Projects/Cygnus HOO/View/L_001.fit"), kind: { kind: "placed", seq: 1, placement: { kind: "copy" } }, sizeBytes: 48_000_000, preselected: true, otherProjects: [], retainedOriginal: { evidence: "missing" } }],
+    }) satisfies CleanUpReview,
   project_previous_items: () => [],
   archive_destinations: () => [],
   prepare_profiles: () => [PROFILE],

@@ -121,8 +121,6 @@ const URL_ = `/projects/${P}`
 async function openCleanUp() {
   const user = userEvent.setup()
   await openWrapUp(user)
-  await user.click(await screen.findByRole("menuitem", { name: `${m.wrapup_clean_up()}…` }))
-  await screen.findByRole("dialog", { name: m.wrapup_clean_up() })
 }
 const rowOf = (text: string) => screen.getByText(text).closest("tr")!
 
