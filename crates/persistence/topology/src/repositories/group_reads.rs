@@ -8,6 +8,14 @@
 //!
 //! These joins resolve every row ID to the public IDs the contract DTOs carry,
 //! so the application layer maps rows to DTOs without further lookups.
+//!
+//! Every read takes the page's read watermark `w` (a `repository_change`
+//! sequence) and rebuilds each mutable field as it stood at `w`: the accepted
+//! head from `*_head_history.accepted_sequence`, retirement and lineage counts
+//! from `*_lineage.created_sequence` (retirement and its lineage edge commit
+//! together), and edge invalidations and object evidence from their
+//! `created_sequence`. Rows created after `w` are invisible. Callers run all
+//! reads of one request inside one read transaction.
 
 use sqlx::SqliteConnection;
 
@@ -62,14 +70,19 @@ pub struct PanelRevisionView {
     pub successor_group_count: i64,
 }
 
-/// Fetch a panel revision view by revision public ID, scoped to its group.
+/// Fetch a panel revision view by revision public ID, scoped to its group, as
+/// it stood at `watermark`.
 ///
-/// `revision_public_id = None` returns the group's current accepted head.
+/// `revision_public_id = None` returns the group's accepted head at `watermark`.
+/// `retired` is true once a lineage edge naming the group as predecessor exists
+/// at `watermark`; a retired group with no lineage edge at all has no recorded
+/// retirement sequence and reads as retired at every watermark.
 /// Returns `DbError::NotFound` when the group or the revision is unknown.
 pub async fn fetch_panel_revision_view(
     conn: &mut SqliteConnection,
     group_public_id: &str,
     revision_public_id: Option<&str>,
+    watermark: i64,
 ) -> DbResult<PanelRevisionView> {
     let row: Option<(
         String,
@@ -89,16 +102,28 @@ pub async fn fetch_panel_revision_view(
         i64,
         i64,
     )> = sqlx::query_as(
-        "SELECT pg.public_id, pgr.public_id, pgr.revision_number, parent.public_id,
-                pg.head_revision_row_id IS pgr.row_id, pg.status,
+        "WITH head AS (
+             SELECT h.head_revision_row_id AS row_id FROM panel_group_head_history h
+             JOIN panel_group g ON g.row_id = h.panel_group_row_id
+             WHERE g.public_id = ?1 AND h.accepted_sequence <= ?3
+             ORDER BY h.generation DESC LIMIT 1)
+         SELECT pg.public_id, pgr.public_id, pgr.revision_number, parent.public_id,
+                pgr.row_id IS (SELECT row_id FROM head),
+                CASE WHEN EXISTS (SELECT 1 FROM panel_group_lineage l
+                                  WHERE l.predecessor_group_row_id = pg.row_id
+                                    AND l.created_sequence <= ?3)
+                       OR (pg.status = 'retired' AND NOT EXISTS (
+                           SELECT 1 FROM panel_group_lineage l
+                           WHERE l.predecessor_group_row_id = pg.row_id))
+                     THEN 'retired' ELSE 'active' END,
                 t.public_id, cta.public_id,
                 (SELECT COUNT(*) FROM panel_revision_session prs
                   WHERE prs.panel_revision_row_id = pgr.row_id),
                 s.public_id, cr.revision_number, pgr.created_at, a.public_id, pgr.reason_code,
                 (SELECT COUNT(*) FROM panel_group_lineage l
-                  WHERE l.successor_group_row_id = pg.row_id),
+                  WHERE l.successor_group_row_id = pg.row_id AND l.created_sequence <= ?3),
                 (SELECT COUNT(*) FROM panel_group_lineage l
-                  WHERE l.predecessor_group_row_id = pg.row_id)
+                  WHERE l.predecessor_group_row_id = pg.row_id AND l.created_sequence <= ?3)
          FROM panel_group pg
          JOIN panel_group_revision pgr ON pgr.panel_group_row_id = pg.row_id
          LEFT JOIN panel_group_revision parent ON parent.row_id = pgr.parent_revision_row_id
@@ -107,11 +132,13 @@ pub async fn fetch_panel_revision_view(
          JOIN session s ON s.row_id = pgr.representative_session_row_id
          JOIN spec062_config_revision cr ON cr.row_id = pgr.config_revision_row_id
          JOIN spec062_actor a ON a.row_id = pgr.actor_row_id
-         WHERE pg.public_id = ?1
-           AND ((?2 IS NULL AND pgr.row_id = pg.head_revision_row_id) OR pgr.public_id = ?2)",
+         WHERE pg.public_id = ?1 AND pg.created_sequence <= ?3
+           AND pgr.created_sequence <= ?3
+           AND ((?2 IS NULL AND pgr.row_id = (SELECT row_id FROM head)) OR pgr.public_id = ?2)",
     )
     .bind(group_public_id)
     .bind(revision_public_id)
+    .bind(watermark)
     .fetch_optional(&mut *conn)
     .await?;
 
@@ -140,12 +167,18 @@ pub async fn fetch_panel_revision_view(
     })
 }
 
-/// Whether a panel group with this public ID exists.
-pub async fn panel_group_exists(conn: &mut SqliteConnection, public_id: &str) -> DbResult<bool> {
-    let row: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM panel_group WHERE public_id = ?")
-        .bind(public_id)
-        .fetch_optional(&mut *conn)
-        .await?;
+/// Whether a panel group with this public ID exists at `watermark`.
+pub async fn panel_group_exists(
+    conn: &mut SqliteConnection,
+    public_id: &str,
+    watermark: i64,
+) -> DbResult<bool> {
+    let row: Option<(i64,)> =
+        sqlx::query_as("SELECT 1 FROM panel_group WHERE public_id = ? AND created_sequence <= ?")
+            .bind(public_id)
+            .bind(watermark)
+            .fetch_optional(&mut *conn)
+            .await?;
     Ok(row.is_some())
 }
 
@@ -163,8 +196,8 @@ pub struct PanelHeadFilter {
 ///
 /// The head at a watermark is the head-history row with the highest
 /// generation accepted at or before it. `after` is the exclusive keyset cursor
-/// `(acceptedAt, panelGroupId)`. `active_only` reads the group's current
-/// status: `panel_group` keeps no retirement sequence.
+/// `(acceptedAt, panelGroupId)`. `active_only` keeps groups not retired at
+/// `watermark` (see [`fetch_panel_revision_view`] for the retirement rule).
 pub async fn list_panel_group_heads_at(
     conn: &mut SqliteConnection,
     watermark: i64,
@@ -187,7 +220,13 @@ pub async fn list_panel_group_heads_at(
            AND (?3 IS NULL OR EXISTS (
                SELECT 1 FROM panel_revision_session prs
                WHERE prs.panel_revision_row_id = pgr.row_id AND prs.session_row_id = ?3))
-           AND (?4 = 0 OR pg.status = 'active')
+           AND (?4 = 0 OR NOT (
+               EXISTS (SELECT 1 FROM panel_group_lineage l
+                       WHERE l.predecessor_group_row_id = pg.row_id
+                         AND l.created_sequence <= ?1)
+               OR (pg.status = 'retired' AND NOT EXISTS (
+                   SELECT 1 FROM panel_group_lineage l
+                   WHERE l.predecessor_group_row_id = pg.row_id))))
            AND (?5 IS NULL OR pgr.created_at < ?5
                 OR (pgr.created_at = ?5 AND pg.public_id > ?6))
          ORDER BY pgr.created_at DESC, pg.public_id ASC
@@ -251,11 +290,14 @@ pub struct MosaicRevisionView {
     pub successor_mosaic_count: i64,
 }
 
-/// Fetch a mosaic revision view; `revision_public_id = None` reads the head.
+/// Fetch a mosaic revision view as it stood at `watermark`;
+/// `revision_public_id = None` reads the head at `watermark`. Retirement
+/// follows the rule of [`fetch_panel_revision_view`].
 pub async fn fetch_mosaic_revision_view(
     conn: &mut SqliteConnection,
     mosaic_public_id: &str,
     revision_public_id: Option<&str>,
+    watermark: i64,
 ) -> DbResult<MosaicRevisionView> {
     let row: Option<(
         String,
@@ -275,16 +317,30 @@ pub async fn fetch_mosaic_revision_view(
         i64,
         i64,
     )> = sqlx::query_as(
-        "SELECT m.public_id, mr.public_id, mr.revision_number, parent.public_id,
-                m.head_revision_row_id IS mr.row_id, m.status,
+        "WITH head AS (
+             SELECT h.head_revision_row_id AS row_id FROM mosaic_head_history h
+             JOIN mosaic g ON g.row_id = h.mosaic_row_id
+             WHERE g.public_id = ?1 AND h.accepted_sequence <= ?3
+             ORDER BY h.generation DESC LIMIT 1)
+         SELECT m.public_id, mr.public_id, mr.revision_number, parent.public_id,
+                mr.row_id IS (SELECT row_id FROM head),
+                CASE WHEN EXISTS (SELECT 1 FROM mosaic_lineage l
+                                  WHERE l.predecessor_mosaic_row_id = m.row_id
+                                    AND l.created_sequence <= ?3)
+                       OR (m.status = 'retired' AND NOT EXISTS (
+                           SELECT 1 FROM mosaic_lineage l
+                           WHERE l.predecessor_mosaic_row_id = m.row_id))
+                     THEN 'retired' ELSE 'active' END,
                 t.public_id, cta.public_id,
                 (SELECT COUNT(*) FROM mosaic_revision_panel p
                   WHERE p.mosaic_revision_row_id = mr.row_id),
                 (SELECT COUNT(*) FROM mosaic_revision_edge e
                   WHERE e.mosaic_revision_row_id = mr.row_id),
                 cr.revision_number, mr.created_at, a.public_id, mr.reason_code,
-                (SELECT COUNT(*) FROM mosaic_lineage l WHERE l.successor_mosaic_row_id = m.row_id),
-                (SELECT COUNT(*) FROM mosaic_lineage l WHERE l.predecessor_mosaic_row_id = m.row_id)
+                (SELECT COUNT(*) FROM mosaic_lineage l
+                  WHERE l.successor_mosaic_row_id = m.row_id AND l.created_sequence <= ?3),
+                (SELECT COUNT(*) FROM mosaic_lineage l
+                  WHERE l.predecessor_mosaic_row_id = m.row_id AND l.created_sequence <= ?3)
          FROM mosaic m
          JOIN mosaic_revision mr ON mr.mosaic_row_id = m.row_id
          LEFT JOIN mosaic_revision parent ON parent.row_id = mr.parent_revision_row_id
@@ -292,11 +348,13 @@ pub async fn fetch_mosaic_revision_view(
          LEFT JOIN cross_target_association cta ON cta.row_id = m.cross_target_association_row_id
          JOIN spec062_config_revision cr ON cr.row_id = mr.config_revision_row_id
          JOIN spec062_actor a ON a.row_id = mr.actor_row_id
-         WHERE m.public_id = ?1
-           AND ((?2 IS NULL AND mr.row_id = m.head_revision_row_id) OR mr.public_id = ?2)",
+         WHERE m.public_id = ?1 AND m.created_sequence <= ?3
+           AND mr.created_sequence <= ?3
+           AND ((?2 IS NULL AND mr.row_id = (SELECT row_id FROM head)) OR mr.public_id = ?2)",
     )
     .bind(mosaic_public_id)
     .bind(revision_public_id)
+    .bind(watermark)
     .fetch_optional(&mut *conn)
     .await?;
 
@@ -325,27 +383,35 @@ pub async fn fetch_mosaic_revision_view(
     })
 }
 
-/// Whether a mosaic with this public ID exists.
-pub async fn mosaic_exists(conn: &mut SqliteConnection, public_id: &str) -> DbResult<bool> {
-    let row: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM mosaic WHERE public_id = ?")
-        .bind(public_id)
-        .fetch_optional(&mut *conn)
-        .await?;
+/// Whether a mosaic with this public ID exists at `watermark`.
+pub async fn mosaic_exists(
+    conn: &mut SqliteConnection,
+    public_id: &str,
+    watermark: i64,
+) -> DbResult<bool> {
+    let row: Option<(i64,)> =
+        sqlx::query_as("SELECT 1 FROM mosaic WHERE public_id = ? AND created_sequence <= ?")
+            .bind(public_id)
+            .bind(watermark)
+            .fetch_optional(&mut *conn)
+            .await?;
     Ok(row.is_some())
 }
 
-/// Row ID of a mosaic revision, scoped to its mosaic.
+/// Row ID of a mosaic revision, scoped to its mosaic and visible at `watermark`.
 pub async fn mosaic_revision_row_id(
     conn: &mut SqliteConnection,
     mosaic_public_id: &str,
     revision_public_id: &str,
+    watermark: i64,
 ) -> DbResult<i64> {
     let row: Option<(i64,)> = sqlx::query_as(
         "SELECT mr.row_id FROM mosaic_revision mr JOIN mosaic m ON m.row_id = mr.mosaic_row_id
-         WHERE m.public_id = ? AND mr.public_id = ?",
+         WHERE m.public_id = ? AND mr.public_id = ? AND mr.created_sequence <= ?",
     )
     .bind(mosaic_public_id)
     .bind(revision_public_id)
+    .bind(watermark)
     .fetch_optional(&mut *conn)
     .await?;
     row.map(|r| r.0).ok_or_else(|| {
@@ -396,13 +462,16 @@ pub struct MosaicEdgeView {
 
 /// List the edges of a mosaic revision after the exclusive `after_ordinal`.
 ///
-/// An edge is stale when any `mosaic_edge_invalidation` row names it; the
-/// latest invalidation supplies the reason and the applied plan revision.
+/// An edge is stale at `watermark` when a `mosaic_edge_invalidation` row
+/// created at or before it names the edge. The newest such row (highest
+/// `created_sequence`, then the declared key `applied_plan_revision_row_id`)
+/// supplies the reason and the applied plan revision.
 pub async fn list_mosaic_edges(
     conn: &mut SqliteConnection,
     mosaic_revision_row_id: i64,
     after_ordinal: Option<i64>,
     limit: u32,
+    watermark: i64,
 ) -> DbResult<Vec<MosaicEdgeView>> {
     let rows: Vec<(String, String, String, i64, i64, bool, Option<String>, Option<String>, i64)> =
         sqlx::query_as(
@@ -413,9 +482,16 @@ pub async fn list_mosaic_edges(
              JOIN mosaic_edge_evidence mee ON mee.row_id = mre.edge_evidence_row_id
              JOIN panel_group_revision l ON l.row_id = mee.left_panel_revision_row_id
              JOIN panel_group_revision r ON r.row_id = mee.right_panel_revision_row_id
-             LEFT JOIN mosaic_edge_invalidation inv ON inv.row_id = (
-                 SELECT MAX(i2.row_id) FROM mosaic_edge_invalidation i2
-                 WHERE i2.edge_evidence_row_id = mee.row_id)
+             LEFT JOIN mosaic_edge_invalidation inv
+                    ON inv.edge_evidence_row_id = mee.row_id
+                   AND inv.applied_plan_revision_row_id = (
+                       SELECT i2.applied_plan_revision_row_id
+                       FROM mosaic_edge_invalidation i2
+                       WHERE i2.edge_evidence_row_id = mee.row_id
+                         AND i2.created_sequence <= ?4
+                       ORDER BY i2.created_sequence DESC,
+                                i2.applied_plan_revision_row_id DESC
+                       LIMIT 1)
              LEFT JOIN reclassification_plan_revision rpr
                     ON rpr.row_id = inv.applied_plan_revision_row_id
              WHERE mre.mosaic_revision_row_id = ?1 AND (?2 IS NULL OR mre.ordinal > ?2)
@@ -425,6 +501,7 @@ pub async fn list_mosaic_edges(
         .bind(mosaic_revision_row_id)
         .bind(after_ordinal)
         .bind(i64::from(limit))
+        .bind(watermark)
         .fetch_all(&mut *conn)
         .await?;
     Ok(rows
@@ -455,7 +532,8 @@ pub struct MosaicObjectView {
 }
 
 /// List object evidence of a mosaic revision ordered by canonical object ID,
-/// after the exclusive `after_object_id`.
+/// after the exclusive `after_object_id`, keeping evidence created at or
+/// before `watermark`.
 ///
 /// Only objects recorded as intersecting the captured union are stored, so
 /// point objects in gaps and zero-intersection extended objects never appear.
@@ -464,18 +542,21 @@ pub async fn list_mosaic_objects(
     mosaic_revision_row_id: i64,
     after_object_id: Option<&str>,
     limit: u32,
+    watermark: i64,
 ) -> DbResult<Vec<MosaicObjectView>> {
     let rows: Vec<(i64, String, String)> = sqlx::query_as(
         "SELECT o.row_id, o.public_id, moe.intersection_state
          FROM mosaic_object_evidence moe
          JOIN spec062_canonical_object o ON o.row_id = moe.canonical_object_row_id
          WHERE moe.mosaic_revision_row_id = ?1 AND (?2 IS NULL OR o.public_id > ?2)
+           AND moe.created_sequence <= ?4
          ORDER BY o.public_id ASC
          LIMIT ?3",
     )
     .bind(mosaic_revision_row_id)
     .bind(after_object_id)
     .bind(i64::from(limit))
+    .bind(watermark)
     .fetch_all(&mut *conn)
     .await?;
 

@@ -133,7 +133,12 @@ pub struct PanelGroupRevision {
     /// ingestion-created singleton panel group.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub representative_evidence_id: Option<CanonicalId>,
-    pub matching_settings_revision: u64,
+    /// Absent while the revision stores no `matching_settings_revision` link:
+    /// migration 0001 keeps only the configuration version, which is a
+    /// different number (data-model.md, "Settings revision against
+    /// configuration version") and never stands in for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matching_settings_revision: Option<u64>,
     pub accepted_at: Rfc3339Timestamp,
     pub accepted_by: CanonicalId,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -161,7 +166,10 @@ pub struct MosaicRevision {
     /// Absent on a revision written without an evidence envelope.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub captured_union_evidence_id: Option<CanonicalId>,
-    pub matching_settings_revision: u64,
+    /// Absent while the revision stores no `matching_settings_revision` link;
+    /// see `PanelGroupRevision::matching_settings_revision`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matching_settings_revision: Option<u64>,
     pub accepted_at: Rfc3339Timestamp,
     pub accepted_by: CanonicalId,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -178,10 +186,17 @@ pub struct MosaicEdge {
     pub right_panel_revision_id: CanonicalId,
     pub overlap_percent: FiniteDecimal,
     pub residual_sky_rotation_deg: FiniteDecimal,
-    pub allowed_residual_rotation_ranges_deg: BoundedList<ContractRange<FiniteDecimal>, 16>,
+    /// Absent while `mosaic_edge_evidence` stores no allowed interval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_residual_rotation_ranges_deg: Option<BoundedList<ContractRange<FiniteDecimal>, 16>>,
     pub parity_match: bool,
-    pub acquisition_geometry_compatible: bool,
-    pub evidence_id: CanonicalId,
+    /// Absent while `mosaic_edge_evidence` stores no acquisition-geometry
+    /// result; absence is unknown, never compatible.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acquisition_geometry_compatible: Option<bool>,
+    /// Absent while no `relation_evidence` envelope is stored for the edge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence_id: Option<CanonicalId>,
     pub stale: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invalidation_reason_code: Option<SafeText>,

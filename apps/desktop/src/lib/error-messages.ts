@@ -200,6 +200,7 @@ export const ERROR_MESSAGES: Record<ErrorCode, () => string> = {
   'mosaic.not_found': m.err_mosaic_not_found,
   'mosaic.revision_not_found': m.err_mosaic_revision_not_found,
   'pagination.cursor_invalid': m.err_pagination_cursor_invalid,
+  'validation.payload_too_large': m.err_validation_payload_too_large,
   // The generic wrap code maps to the shared generic fallback message (no
   // duplicated catalog values; spec 046 FR-013).
   'internal.error': m.err_generic_fallback,

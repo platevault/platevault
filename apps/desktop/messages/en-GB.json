@@ -409,6 +409,7 @@
   "err_mosaic_not_found": "That mosaic no longer exists.",
   "err_mosaic_revision_not_found": "That version of the mosaic could not be found.",
   "err_pagination_cursor_invalid": "The list changed while you were browsing it. Reload it to continue.",
+  "err_validation_payload_too_large": "One entry in this list is too large to show.",
   "err_onboarding_item_unknown": "That getting-started item is no longer available.",
   "err_operation_handler_duplicate": "This action is already registered.",
   "err_operation_not_found": "That action isn't available.",

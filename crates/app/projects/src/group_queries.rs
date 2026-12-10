@@ -4,12 +4,21 @@
 //! Spec 062 US2 group queries: `panel_group.*` and `mosaic.*` reads
 //! (`specs/062-session-heterogeneity/contracts/sessions-groups-proposals.md`).
 //!
-//! Every first page fixes the read watermark (`MAX(repository_change.sequence)`).
-//! A cursor is hex-encoded JSON binding the query name, a digest of the
-//! normalized filters, the watermark, and the last unique sort key; a cursor
-//! from another query or filter set fails with `pagination.cursor_invalid`.
-//! Ordinal and object lists read immutable revision children, so their
-//! watermark records the read point without changing the rows.
+//! Each request runs in one read transaction. A first page fixes the read
+//! watermark (`MAX(repository_change.sequence)` inside that transaction) and
+//! later pages reuse it; every mutable field is rebuilt as it stood at that
+//! watermark (`persistence_topology::repositories::group_reads`). A cursor is
+//! hex-encoded JSON binding the query name, a digest of the normalized filters,
+//! the watermark, and the last unique sort key, checked against the typed sort
+//! tuple; a cursor from another query or filter set, a malformed key, or a
+//! watermark this repository never reached fails with
+//! `pagination.cursor_invalid`. A page also stops before the 4 MiB response
+//! budget and resumes after its last item.
+//!
+//! shortcut: no principal or authorization scope exists in the desktop core
+//! yet, so the cursor binds no principal and reads apply no resource
+//! predicate (contracts/README.md "trusted call boundary"); add both when the
+//! adapter passes a trusted principal.
 
 use contracts_core::error_code::ErrorCode;
 use contracts_core::sessions::heterogeneity::relations::{
@@ -18,7 +27,7 @@ use contracts_core::sessions::heterogeneity::relations::{
     PanelGroupQueryRequest, PanelGroupQueryResponse, PanelGroupRevision,
     PanelGroupRevisionPageRequest, PanelListRequest, PanelMembershipItem,
 };
-use contracts_core::sessions::heterogeneity::shared::EntityRef;
+use contracts_core::sessions::heterogeneity::shared::{EntityRef, MAX_RESPONSE_BYTES};
 use contracts_core::sessions::heterogeneity::{
     BoundedList, CanonicalId, Cursor, FiniteDecimal, Page, PageBasis, PageRequest,
     Rfc3339Timestamp, SafeText,
@@ -26,17 +35,30 @@ use contracts_core::sessions::heterogeneity::{
 use contracts_core::{ContractError, ErrorSeverity};
 use persistence_core::DbError;
 use persistence_topology::repositories::group_reads as reads;
+use serde::Serialize;
 use sha2::{Digest as _, Sha256};
-use sqlx::SqlitePool;
+use sqlx::{Sqlite, SqlitePool, Transaction};
+
+/// Bytes kept free of items for the page envelope (watermark, cursor, keys).
+const ENVELOPE_RESERVE_BYTES: usize = 16 * 1024;
 
 fn blocking(code: ErrorCode, msg: impl Into<String>) -> ContractError {
     ContractError::new(code, msg, ErrorSeverity::Blocking, false)
 }
 
+/// Storage failures reach IPC as a bounded `internal.database` error; the raw
+/// database text stays in the log, never in the response.
+fn storage(e: DbError) -> ContractError {
+    tracing::warn!(error = %e, "spec 062 group read failed");
+    let mut err = app_core_errors::db_err(e);
+    "storage read failed".clone_into(&mut err.message);
+    err
+}
+
 fn not_found(code: ErrorCode) -> impl Fn(DbError) -> ContractError {
     move |e| match e {
-        DbError::NotFound(msg) => blocking(code, msg),
-        other => app_core_errors::db_err(other),
+        DbError::NotFound(_) => blocking(code, "not found"),
+        other => storage(other),
     }
 }
 
@@ -48,8 +70,30 @@ fn bad_value(field: &str) -> ContractError {
     ContractError::internal(format!("stored value out of contract range: {field}"))
 }
 
+async fn begin_read(pool: &SqlitePool) -> Result<Transaction<'static, Sqlite>, ContractError> {
+    pool.begin().await.map_err(|e| storage(e.into()))
+}
+
 fn filters_digest(filters: &str) -> String {
     hex::encode(Sha256::digest(filters.as_bytes()))
+}
+
+/// One component of a cursor's sort key.
+#[derive(Clone, Copy)]
+enum KeyPart {
+    Timestamp,
+    Id,
+    Ordinal,
+}
+
+impl KeyPart {
+    fn valid(self, value: &str) -> bool {
+        match self {
+            Self::Timestamp => Rfc3339Timestamp::try_new(value.to_owned()).is_ok(),
+            Self::Id => CanonicalId::try_new(value.to_owned()).is_ok(),
+            Self::Ordinal => value.parse::<u32>().is_ok(),
+        }
+    }
 }
 
 fn encode_cursor(
@@ -65,16 +109,18 @@ fn encode_cursor(
 }
 
 /// Decode `page.cursor` for `query`/`filters`: `(watermark, last key)`.
+///
+/// The key must match `parts` in length and type.
 fn decode_cursor(
     page: &PageRequest,
     query: &str,
     filters: &str,
-    key_len: usize,
+    parts: &[KeyPart],
 ) -> Result<Option<(i64, Vec<String>)>, ContractError> {
     let Some(cursor) = &page.cursor else { return Ok(None) };
     let bytes = hex::decode(cursor.as_str()).map_err(|_| cursor_invalid())?;
     let wire: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| cursor_invalid())?;
-    let watermark = wire["w"].as_i64().ok_or_else(cursor_invalid)?;
+    let watermark = wire["w"].as_i64().filter(|w| *w >= 0).ok_or_else(cursor_invalid)?;
     let key: Vec<String> = wire["k"]
         .as_array()
         .ok_or_else(cursor_invalid)?
@@ -84,11 +130,71 @@ fn decode_cursor(
     let digest = filters_digest(filters);
     if wire["q"].as_str() != Some(query)
         || wire["f"].as_str() != Some(digest.as_str())
-        || key.len() != key_len
+        || key.len() != parts.len()
+        || !key.iter().zip(parts).all(|(k, p)| p.valid(k))
     {
         return Err(cursor_invalid());
     }
     Ok(Some((watermark, key)))
+}
+
+/// The request's read watermark: the cursor's, or the current one for a first
+/// page. A cursor watermark beyond the current one names a snapshot this
+/// repository never committed and is rejected.
+async fn read_watermark(
+    conn: &mut sqlx::SqliteConnection,
+    cursor_watermark: Option<i64>,
+) -> Result<i64, ContractError> {
+    let current = reads::current_watermark(conn).await.map_err(storage)?;
+    match cursor_watermark {
+        None => Ok(current),
+        Some(w) if w <= current => Ok(w),
+        Some(_) => Err(cursor_invalid()),
+    }
+}
+
+/// Assemble a page from `limit + 1` candidate `(item, key)` rows: keep items in
+/// order until `limit` or the response budget is reached, then point the next
+/// cursor after the last kept item.
+///
+/// # Errors
+///
+/// `validation.payload_too_large` when the first item alone cannot fit.
+fn build_page<T: Serialize>(
+    rows: Vec<(T, Vec<String>)>,
+    limit: u32,
+    query: &str,
+    filters: &str,
+    watermark: i64,
+) -> Result<Page<T>, ContractError> {
+    let budget = usize::try_from(MAX_RESPONSE_BYTES).unwrap_or(usize::MAX) - ENVELOPE_RESERVE_BYTES;
+    let limit = limit as usize;
+    let total = rows.len();
+    let mut used = 0usize;
+    let mut items = Vec::with_capacity(total.min(limit));
+    let mut last_key = None;
+    for (item, key) in rows.into_iter().take(limit) {
+        let size =
+            serde_json::to_vec(&item).map_err(|e| ContractError::internal(e.to_string()))?.len()
+                + 1;
+        if used + size > budget {
+            if items.is_empty() {
+                return Err(blocking(
+                    ErrorCode::ValidationPayloadTooLarge,
+                    "a single item exceeds the response budget",
+                ));
+            }
+            break;
+        }
+        used += size;
+        items.push(item);
+        last_key = Some(key);
+    }
+    let next = match last_key {
+        Some(key) if items.len() < total => Some(encode_cursor(query, filters, watermark, &key)?),
+        _ => None,
+    };
+    make_page(items, watermark, next)
 }
 
 fn make_page<T>(
@@ -147,7 +253,10 @@ fn panel_dto(v: reads::PanelRevisionView) -> Result<PanelGroupRevision, Contract
         session_count: u32_of(v.session_count, "sessionCount")?,
         representative_session_id: id(v.representative_session_id, "representativeSessionId")?,
         representative_evidence_id: None,
-        matching_settings_revision: u64_of(v.config_revision_number, "matchingSettingsRevision")?,
+        // `panel_group_revision` stores the configuration version only, which
+        // is not the matching-settings revision (data-model.md), so the field
+        // stays absent rather than carrying a neighbouring value.
+        matching_settings_revision: None,
         accepted_at: timestamp(v.accepted_at)?,
         accepted_by: id(v.accepted_by, "acceptedBy")?,
         decision_reason: Some(safe_text(v.reason_code, "decisionReason")?),
@@ -172,7 +281,8 @@ fn mosaic_dto(v: reads::MosaicRevisionView) -> Result<MosaicRevision, ContractEr
         panel_count: u32_of(v.panel_count, "panelCount")?,
         edge_count: u32_of(v.edge_count, "edgeCount")?,
         captured_union_evidence_id: None,
-        matching_settings_revision: u64_of(v.config_revision_number, "matchingSettingsRevision")?,
+        // See `panel_dto`: no matching-settings link is stored.
+        matching_settings_revision: None,
         accepted_at: timestamp(v.accepted_at)?,
         accepted_by: id(v.accepted_by, "acceptedBy")?,
         decision_reason: Some(safe_text(v.reason_code, "decisionReason")?),
@@ -181,21 +291,14 @@ fn mosaic_dto(v: reads::MosaicRevisionView) -> Result<MosaicRevision, ContractEr
     })
 }
 
-/// Split a fetched `limit + 1` page into items and the next-page flag.
-fn take_page<T>(mut rows: Vec<T>, limit: u32) -> (Vec<T>, bool) {
-    let limit = limit as usize;
-    let more = rows.len() > limit;
-    rows.truncate(limit);
-    (rows, more)
-}
-
 fn parse_ordinal(key: &[String]) -> Result<i64, ContractError> {
     key[0].parse().map_err(|_| cursor_invalid())
 }
 
 // ── panel_group ──────────────────────────────────────────────────────────────
 
-/// `panel_group.query`.
+/// `panel_group.query`: the accepted head and an optional requested revision,
+/// both read at one watermark in one transaction.
 ///
 /// # Errors
 ///
@@ -205,15 +308,16 @@ pub async fn panel_group_query(
     pool: &SqlitePool,
     request: &PanelGroupQueryRequest,
 ) -> Result<PanelGroupQueryResponse, ContractError> {
-    let mut conn = pool.acquire().await.map_err(|e| app_core_errors::db_err(e.into()))?;
+    let mut tx = begin_read(pool).await?;
+    let watermark = read_watermark(&mut tx, None).await?;
     let group = request.panel_group_id.as_str();
-    let head = reads::fetch_panel_revision_view(&mut conn, group, None)
+    let head = reads::fetch_panel_revision_view(&mut tx, group, None, watermark)
         .await
         .map_err(not_found(ErrorCode::PanelGroupNotFound))?;
     let requested = match &request.revision_id {
         None => None,
         Some(rev) => Some(panel_dto(
-            reads::fetch_panel_revision_view(&mut conn, group, Some(rev.as_str()))
+            reads::fetch_panel_revision_view(&mut tx, group, Some(rev.as_str()), watermark)
                 .await
                 .map_err(not_found(ErrorCode::PanelGroupRevisionNotFound))?,
         )?),
@@ -227,7 +331,8 @@ pub async fn panel_group_query(
 /// # Errors
 ///
 /// `target.not_found` / `session.not_found` for unknown filter IDs,
-/// `pagination.cursor_invalid` for a foreign cursor, `internal.*` otherwise.
+/// `pagination.cursor_invalid` for a foreign cursor,
+/// `validation.payload_too_large`, `internal.*` otherwise.
 pub async fn panel_group_list(
     pool: &SqlitePool,
     request: &PanelListRequest,
@@ -239,16 +344,13 @@ pub async fn panel_group_list(
         request.session_id.as_deref(),
         request.active_only
     );
-    let mut conn = pool.acquire().await.map_err(|e| app_core_errors::db_err(e.into()))?;
-    let after = decode_cursor(&request.page, QUERY, &filters, 2)?;
-    let watermark = match &after {
-        Some((w, _)) => *w,
-        None => reads::current_watermark(&mut conn).await.map_err(app_core_errors::db_err)?,
-    };
+    let after = decode_cursor(&request.page, QUERY, &filters, &[KeyPart::Timestamp, KeyPart::Id])?;
+    let mut tx = begin_read(pool).await?;
+    let watermark = read_watermark(&mut tx, after.as_ref().map(|(w, _)| *w)).await?;
     let filter = reads::PanelHeadFilter {
         canonical_target_row_id: match &request.target_id {
             Some(t) => Some(
-                reads::target_row_id(&mut conn, t)
+                reads::target_row_id(&mut tx, t)
                     .await
                     .map_err(not_found(ErrorCode::CanonicalTargetNotFound))?,
             ),
@@ -256,7 +358,7 @@ pub async fn panel_group_list(
         },
         session_row_id: match &request.session_id {
             Some(s) => Some(
-                reads::session_row_id(&mut conn, s)
+                reads::session_row_id(&mut tx, s)
                     .await
                     .map_err(not_found(ErrorCode::SessionNotFound))?,
             ),
@@ -266,25 +368,17 @@ pub async fn panel_group_list(
     };
     let limit = request.page.limit;
     let after_key = after.as_ref().map(|(_, k)| (k[0].as_str(), k[1].as_str()));
-    let rows =
-        reads::list_panel_group_heads_at(&mut conn, watermark, &filter, after_key, limit + 1)
+    let heads = reads::list_panel_group_heads_at(&mut tx, watermark, &filter, after_key, limit + 1)
+        .await
+        .map_err(storage)?;
+    let mut rows = Vec::with_capacity(heads.len());
+    for (group, revision, at) in heads {
+        let view = reads::fetch_panel_revision_view(&mut tx, &group, Some(&revision), watermark)
             .await
-            .map_err(app_core_errors::db_err)?;
-    let (rows, more) = take_page(rows, limit);
-    let next = match rows.last() {
-        Some((group, _, at)) if more => {
-            Some(encode_cursor(QUERY, &filters, watermark, &[at.clone(), group.clone()])?)
-        }
-        _ => None,
-    };
-    let mut items = Vec::with_capacity(rows.len());
-    for (group, revision, _) in rows {
-        let view = reads::fetch_panel_revision_view(&mut conn, &group, Some(&revision))
-            .await
-            .map_err(app_core_errors::db_err)?;
-        items.push(panel_dto(view)?);
+            .map_err(storage)?;
+        rows.push((panel_dto(view)?, vec![at, group]));
     }
-    make_page(items, watermark, next)
+    build_page(rows, limit, QUERY, &filters, watermark)
 }
 
 /// `panel_group.membership.list`, ordered `ordinal ASC, sessionId ASC`.
@@ -292,57 +386,48 @@ pub async fn panel_group_list(
 /// # Errors
 ///
 /// `panel_group.not_found`, `panel_group.revision_not_found`,
-/// `pagination.cursor_invalid`, `internal.*`.
+/// `pagination.cursor_invalid`, `validation.payload_too_large`, `internal.*`.
 pub async fn panel_group_membership_list(
     pool: &SqlitePool,
     request: &PanelGroupRevisionPageRequest,
 ) -> Result<Page<PanelMembershipItem>, ContractError> {
     const QUERY: &str = "panel_group.membership.list";
     let filters = format!("{}|{}", request.panel_group_id.as_str(), request.revision_id.as_str());
-    let mut conn = pool.acquire().await.map_err(|e| app_core_errors::db_err(e.into()))?;
+    let after = decode_cursor(&request.page, QUERY, &filters, &[KeyPart::Ordinal])?;
+    let mut tx = begin_read(pool).await?;
+    let watermark = read_watermark(&mut tx, after.as_ref().map(|(w, _)| *w)).await?;
     let group = request.panel_group_id.as_str();
-    if !reads::panel_group_exists(&mut conn, group).await.map_err(app_core_errors::db_err)? {
-        return Err(blocking(ErrorCode::PanelGroupNotFound, format!("panel_group {group}")));
+    if !reads::panel_group_exists(&mut tx, group, watermark).await.map_err(storage)? {
+        return Err(blocking(ErrorCode::PanelGroupNotFound, "not found"));
     }
-    reads::fetch_panel_revision_view(&mut conn, group, Some(request.revision_id.as_str()))
+    reads::fetch_panel_revision_view(&mut tx, group, Some(request.revision_id.as_str()), watermark)
         .await
         .map_err(not_found(ErrorCode::PanelGroupRevisionNotFound))?;
-    let after = decode_cursor(&request.page, QUERY, &filters, 1)?;
-    let (watermark, after_ordinal) = match &after {
-        Some((w, k)) => (*w, Some(parse_ordinal(k)?)),
-        None => (reads::current_watermark(&mut conn).await.map_err(app_core_errors::db_err)?, None),
-    };
+    let after_ordinal = after.as_ref().map(|(_, k)| parse_ordinal(k)).transpose()?;
     let limit = request.page.limit;
-    let rows = reads::list_panel_members(
-        &mut conn,
-        request.revision_id.as_str(),
-        after_ordinal,
-        limit + 1,
-    )
-    .await
-    .map_err(app_core_errors::db_err)?;
-    let (rows, more) = take_page(rows, limit);
-    let next = match rows.last() {
-        Some((_, ordinal)) if more => {
-            Some(encode_cursor(QUERY, &filters, watermark, &[ordinal.to_string()])?)
-        }
-        _ => None,
-    };
-    let items = rows
+    let members =
+        reads::list_panel_members(&mut tx, request.revision_id.as_str(), after_ordinal, limit + 1)
+            .await
+            .map_err(storage)?;
+    let rows = members
         .into_iter()
         .map(|(session, ordinal)| {
-            Ok(PanelMembershipItem {
-                session_id: id(session, "sessionId")?,
-                ordinal: u32_of(ordinal, "ordinal")?,
-            })
+            Ok((
+                PanelMembershipItem {
+                    session_id: id(session, "sessionId")?,
+                    ordinal: u32_of(ordinal, "ordinal")?,
+                },
+                vec![ordinal.to_string()],
+            ))
         })
         .collect::<Result<Vec<_>, ContractError>>()?;
-    make_page(items, watermark, next)
+    build_page(rows, limit, QUERY, &filters, watermark)
 }
 
 // ── mosaic ───────────────────────────────────────────────────────────────────
 
-/// `mosaic.query`.
+/// `mosaic.query`: the accepted head and an optional requested revision, both
+/// read at one watermark in one transaction.
 ///
 /// # Errors
 ///
@@ -351,15 +436,16 @@ pub async fn mosaic_query(
     pool: &SqlitePool,
     request: &MosaicQueryRequest,
 ) -> Result<MosaicQueryResponse, ContractError> {
-    let mut conn = pool.acquire().await.map_err(|e| app_core_errors::db_err(e.into()))?;
+    let mut tx = begin_read(pool).await?;
+    let watermark = read_watermark(&mut tx, None).await?;
     let mosaic = request.mosaic_id.as_str();
-    let head = reads::fetch_mosaic_revision_view(&mut conn, mosaic, None)
+    let head = reads::fetch_mosaic_revision_view(&mut tx, mosaic, None, watermark)
         .await
         .map_err(not_found(ErrorCode::MosaicNotFound))?;
     let requested = match &request.revision_id {
         None => None,
         Some(rev) => Some(mosaic_dto(
-            reads::fetch_mosaic_revision_view(&mut conn, mosaic, Some(rev.as_str()))
+            reads::fetch_mosaic_revision_view(&mut tx, mosaic, Some(rev.as_str()), watermark)
                 .await
                 .map_err(not_found(ErrorCode::MosaicRevisionNotFound))?,
         )?),
@@ -367,28 +453,25 @@ pub async fn mosaic_query(
     Ok(MosaicQueryResponse { accepted_head: mosaic_dto(head)?, requested_revision: requested })
 }
 
-/// Resolve a mosaic revision for a child list: `(watermark, revision row ID, last key)`.
+/// Open a mosaic child list inside `tx`: `(watermark, revision row ID, last key)`.
 async fn open_mosaic_list(
-    conn: &mut sqlx::SqliteConnection,
+    tx: &mut Transaction<'static, Sqlite>,
     request: &MosaicRevisionPageRequest,
     query: &str,
     filters: &str,
+    key: &[KeyPart],
 ) -> Result<(i64, i64, Option<Vec<String>>), ContractError> {
+    let after = decode_cursor(&request.page, query, filters, key)?;
+    let watermark = read_watermark(tx, after.as_ref().map(|(w, _)| *w)).await?;
     let mosaic = request.mosaic_id.as_str();
-    if !reads::mosaic_exists(conn, mosaic).await.map_err(app_core_errors::db_err)? {
-        return Err(blocking(ErrorCode::MosaicNotFound, format!("mosaic {mosaic}")));
+    if !reads::mosaic_exists(tx, mosaic, watermark).await.map_err(storage)? {
+        return Err(blocking(ErrorCode::MosaicNotFound, "not found"));
     }
-    let revision_row = reads::mosaic_revision_row_id(conn, mosaic, request.revision_id.as_str())
-        .await
-        .map_err(not_found(ErrorCode::MosaicRevisionNotFound))?;
-    match decode_cursor(&request.page, query, filters, 1)? {
-        Some((w, k)) => Ok((w, revision_row, Some(k))),
-        None => Ok((
-            reads::current_watermark(conn).await.map_err(app_core_errors::db_err)?,
-            revision_row,
-            None,
-        )),
-    }
+    let revision_row =
+        reads::mosaic_revision_row_id(tx, mosaic, request.revision_id.as_str(), watermark)
+            .await
+            .map_err(not_found(ErrorCode::MosaicRevisionNotFound))?;
+    Ok((watermark, revision_row, after.map(|(_, k)| k)))
 }
 
 fn revision_filters(request: &MosaicRevisionPageRequest) -> String {
@@ -399,47 +482,41 @@ fn revision_filters(request: &MosaicRevisionPageRequest) -> String {
 ///
 /// # Errors
 ///
-/// `mosaic.not_found`, `mosaic.revision_not_found`, `pagination.cursor_invalid`, `internal.*`.
+/// `mosaic.not_found`, `mosaic.revision_not_found`, `pagination.cursor_invalid`,
+/// `validation.payload_too_large`, `internal.*`.
 pub async fn mosaic_panel_list(
     pool: &SqlitePool,
     request: &MosaicRevisionPageRequest,
 ) -> Result<Page<MosaicPanelItem>, ContractError> {
     const QUERY: &str = "mosaic.panel.list";
     let filters = revision_filters(request);
-    let mut conn = pool.acquire().await.map_err(|e| app_core_errors::db_err(e.into()))?;
+    let mut tx = begin_read(pool).await?;
     let (watermark, revision_row, key) =
-        open_mosaic_list(&mut conn, request, QUERY, &filters).await?;
+        open_mosaic_list(&mut tx, request, QUERY, &filters, &[KeyPart::Ordinal]).await?;
     let after = key.map(|k| parse_ordinal(&k)).transpose()?;
     let limit = request.page.limit;
-    let rows = reads::list_mosaic_panels(&mut conn, revision_row, after, limit + 1)
+    let panels = reads::list_mosaic_panels(&mut tx, revision_row, after, limit + 1)
         .await
-        .map_err(app_core_errors::db_err)?;
-    let (rows, more) = take_page(rows, limit);
-    let next = match rows.last() {
-        Some((_, _, ordinal)) if more => {
-            Some(encode_cursor(QUERY, &filters, watermark, &[ordinal.to_string()])?)
-        }
-        _ => None,
-    };
-    let items = rows
+        .map_err(storage)?;
+    let rows = panels
         .into_iter()
         .map(|(group, revision, ordinal)| {
-            Ok(MosaicPanelItem {
-                panel_group_id: id(group, "panelGroupId")?,
-                panel_revision_id: id(revision, "panelRevisionId")?,
-                ordinal: u32_of(ordinal, "ordinal")?,
-            })
+            Ok((
+                MosaicPanelItem {
+                    panel_group_id: id(group, "panelGroupId")?,
+                    panel_revision_id: id(revision, "panelRevisionId")?,
+                    ordinal: u32_of(ordinal, "ordinal")?,
+                },
+                vec![ordinal.to_string()],
+            ))
         })
         .collect::<Result<Vec<_>, ContractError>>()?;
-    make_page(items, watermark, next)
+    build_page(rows, limit, QUERY, &filters, watermark)
 }
 
 #[allow(clippy::cast_precision_loss)]
 fn edge_dto(v: reads::MosaicEdgeView) -> Result<MosaicEdgeItem, ContractError> {
     let stale = v.invalidation_reason_code.is_some();
-    // No `relation_evidence` envelope is stored yet (data-model.md), so the
-    // edge's own `mosaic_edge_evidence` ID is its evidence identity.
-    let evidence_id = id(v.edge_id.clone(), "evidenceId")?;
     let edge = MosaicEdge {
         edge_id: id(v.edge_id, "edgeId")?,
         left_panel_revision_id: id(v.left_panel_revision_id, "leftPanelRevisionId")?,
@@ -449,10 +526,13 @@ fn edge_dto(v: reads::MosaicEdgeView) -> Result<MosaicEdgeItem, ContractError> {
             v.residual_orientation_udeg as f64 / 1_000_000.0,
             "residualSkyRotationDeg",
         )?,
-        allowed_residual_rotation_ranges_deg: BoundedList::default(),
+        // `mosaic_edge_evidence` stores no allowed interval, no
+        // acquisition-geometry result and no `relation_evidence` link; each
+        // stays absent rather than carrying an invented or neighbouring value.
+        allowed_residual_rotation_ranges_deg: None,
         parity_match: v.parity_match,
-        acquisition_geometry_compatible: true,
-        evidence_id,
+        acquisition_geometry_compatible: None,
+        evidence_id: None,
         stale,
         invalidation_reason_code: v
             .invalidation_reason_code
@@ -466,34 +546,35 @@ fn edge_dto(v: reads::MosaicEdgeView) -> Result<MosaicEdgeItem, ContractError> {
     Ok(MosaicEdgeItem { edge, ordinal: u32_of(v.ordinal, "ordinal")? })
 }
 
-/// `mosaic.edge.list`, ordered `ordinal ASC, edgeId ASC`.
+/// `mosaic.edge.list`, ordered `ordinal ASC, edgeId ASC`. Staleness is read at
+/// the page watermark.
 ///
 /// # Errors
 ///
-/// `mosaic.not_found`, `mosaic.revision_not_found`, `pagination.cursor_invalid`, `internal.*`.
+/// `mosaic.not_found`, `mosaic.revision_not_found`, `pagination.cursor_invalid`,
+/// `validation.payload_too_large`, `internal.*`.
 pub async fn mosaic_edge_list(
     pool: &SqlitePool,
     request: &MosaicRevisionPageRequest,
 ) -> Result<Page<MosaicEdgeItem>, ContractError> {
     const QUERY: &str = "mosaic.edge.list";
     let filters = revision_filters(request);
-    let mut conn = pool.acquire().await.map_err(|e| app_core_errors::db_err(e.into()))?;
+    let mut tx = begin_read(pool).await?;
     let (watermark, revision_row, key) =
-        open_mosaic_list(&mut conn, request, QUERY, &filters).await?;
+        open_mosaic_list(&mut tx, request, QUERY, &filters, &[KeyPart::Ordinal]).await?;
     let after = key.map(|k| parse_ordinal(&k)).transpose()?;
     let limit = request.page.limit;
-    let rows = reads::list_mosaic_edges(&mut conn, revision_row, after, limit + 1)
+    let edges = reads::list_mosaic_edges(&mut tx, revision_row, after, limit + 1, watermark)
         .await
-        .map_err(app_core_errors::db_err)?;
-    let (rows, more) = take_page(rows, limit);
-    let next = match rows.last() {
-        Some(last) if more => {
-            Some(encode_cursor(QUERY, &filters, watermark, &[last.ordinal.to_string()])?)
-        }
-        _ => None,
-    };
-    let items = rows.into_iter().map(edge_dto).collect::<Result<Vec<_>, _>>()?;
-    make_page(items, watermark, next)
+        .map_err(storage)?;
+    let rows = edges
+        .into_iter()
+        .map(|e| {
+            let key = vec![e.ordinal.to_string()];
+            Ok((edge_dto(e)?, key))
+        })
+        .collect::<Result<Vec<_>, ContractError>>()?;
+    build_page(rows, limit, QUERY, &filters, watermark)
 }
 
 fn entity_refs(
@@ -512,45 +593,44 @@ fn entity_refs(
 ///
 /// # Errors
 ///
-/// `mosaic.not_found`, `mosaic.revision_not_found`, `pagination.cursor_invalid`, `internal.*`.
+/// `mosaic.not_found`, `mosaic.revision_not_found`, `pagination.cursor_invalid`,
+/// `validation.payload_too_large`, `internal.*`.
 pub async fn mosaic_object_evidence_list(
     pool: &SqlitePool,
     request: &MosaicRevisionPageRequest,
 ) -> Result<Page<MosaicObjectEvidenceItem>, ContractError> {
     const QUERY: &str = "mosaic.object_evidence.list";
     let filters = revision_filters(request);
-    let mut conn = pool.acquire().await.map_err(|e| app_core_errors::db_err(e.into()))?;
+    let mut tx = begin_read(pool).await?;
     let (watermark, revision_row, key) =
-        open_mosaic_list(&mut conn, request, QUERY, &filters).await?;
+        open_mosaic_list(&mut tx, request, QUERY, &filters, &[KeyPart::Id]).await?;
     let after = key.map(|mut k| k.remove(0));
     let limit = request.page.limit;
-    let rows = reads::list_mosaic_objects(&mut conn, revision_row, after.as_deref(), limit + 1)
-        .await
-        .map_err(app_core_errors::db_err)?;
-    let (rows, more) = take_page(rows, limit);
-    let next = match rows.last() {
-        Some(last) if more => Some(encode_cursor(
-            QUERY,
-            &filters,
-            watermark,
-            std::slice::from_ref(&last.canonical_object_id),
-        )?),
-        _ => None,
-    };
-    let items = rows
+    let objects =
+        reads::list_mosaic_objects(&mut tx, revision_row, after.as_deref(), limit + 1, watermark)
+            .await
+            .map_err(storage)?;
+    let rows = objects
         .into_iter()
         .map(|o| {
-            Ok(MosaicObjectEvidenceItem {
-                canonical_object_id: id(o.canonical_object_id, "canonicalObjectId")?,
-                panel_containment_refs: entity_refs(o.panel_revision_ids, "panel_group_revision")?,
-                session_containment_refs: entity_refs(o.session_ids, "session")?,
-                coverage_state: if o.intersection_state == "full" {
-                    CoverageState::Full
-                } else {
-                    CoverageState::Partial
+            let key = vec![o.canonical_object_id.clone()];
+            Ok((
+                MosaicObjectEvidenceItem {
+                    canonical_object_id: id(o.canonical_object_id, "canonicalObjectId")?,
+                    panel_containment_refs: entity_refs(
+                        o.panel_revision_ids,
+                        "panel_group_revision",
+                    )?,
+                    session_containment_refs: entity_refs(o.session_ids, "session")?,
+                    coverage_state: if o.intersection_state == "full" {
+                        CoverageState::Full
+                    } else {
+                        CoverageState::Partial
+                    },
                 },
-            })
+                key,
+            ))
         })
         .collect::<Result<Vec<_>, ContractError>>()?;
-    make_page(items, watermark, next)
+    build_page(rows, limit, QUERY, &filters, watermark)
 }

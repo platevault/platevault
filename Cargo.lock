@@ -277,6 +277,7 @@ dependencies = [
  "persistence_targets",
  "persistence_topology",
  "project_structure",
+ "serde",
  "serde_json",
  "sessions",
  "sha2 0.10.9",

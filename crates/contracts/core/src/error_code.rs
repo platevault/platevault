@@ -532,6 +532,10 @@ pub enum ErrorCode {
     /// (062 contracts/README.md `pagination.cursor_invalid`).
     #[serde(rename = "pagination.cursor_invalid")]
     PaginationCursorInvalid,
+    /// A single list item cannot fit the 4 MiB response budget
+    /// (062 contracts/README.md `validation.payload_too_large`).
+    #[serde(rename = "validation.payload_too_large")]
+    ValidationPayloadTooLarge,
 
     // ── Generic fallback ─────────────────────────────────────────────────────
     /// Used when a legacy `String` error is wrapped into `ContractError`.
@@ -571,6 +575,7 @@ mod tests {
         assert_eq!(wire(ErrorCode::MosaicNotFound), r#""mosaic.not_found""#);
         assert_eq!(wire(ErrorCode::MosaicRevisionNotFound), r#""mosaic.revision_not_found""#);
         assert_eq!(wire(ErrorCode::PaginationCursorInvalid), r#""pagination.cursor_invalid""#);
+        assert_eq!(wire(ErrorCode::ValidationPayloadTooLarge), r#""validation.payload_too_large""#);
         assert_eq!(wire(ErrorCode::LaunchFailed), r#""launch.failed""#);
         assert_eq!(wire(ErrorCode::ProjectNotFound), r#""project.not_found""#);
         assert_eq!(wire(ErrorCode::ViewNotFound), r#""view.not_found""#);

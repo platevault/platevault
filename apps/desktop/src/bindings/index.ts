@@ -4133,6 +4133,11 @@ export type ErrorCode = "validation.request_envelope_invalid" | "dev_mode.disabl
  *  (062 contracts/README.md `pagination.cursor_invalid`).
  */
 "pagination.cursor_invalid" | 
+/**
+ *  A single list item cannot fit the 4 MiB response budget
+ *  (062 contracts/README.md `validation.payload_too_large`).
+ */
+"validation.payload_too_large" | 
 /**  Used when a legacy `String` error is wrapped into `ContractError`. */
 "internal.error";
 
