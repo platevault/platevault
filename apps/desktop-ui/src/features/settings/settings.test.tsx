@@ -632,7 +632,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       const dialog = await screen.findByRole("dialog", { name: m.settings_edit_title({ name: m.naming_type_lights() }) })
       expect(await within(dialog).findByText("M31")).toBeInTheDocument()
       // The preview names the token it left out beside the path.
-      expect(dialog).toHaveTextContent(`${m.naming_left_out()}filter`)
+      expect(dialog).toHaveTextContent(`${m.import_phase_excluded()}filter`)
     },
     TEST_MS,
   )

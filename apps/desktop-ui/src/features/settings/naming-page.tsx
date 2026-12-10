@@ -133,7 +133,7 @@ function TemplateDialog({ template, open, onOpenChange }: { template: NamingTemp
       <KeyValueList
         items={[
           { label: m.fields_template_preview(), value: preview.data ? <PathText path={preview.data.relativePath} /> : "–" },
-          { label: m.naming_left_out(), value: preview.data?.omitted.length ? preview.data.omitted.join(", ") : "–" },
+          { label: m.import_phase_excluded(), value: preview.data?.omitted.length ? preview.data.omitted.join(", ") : "–" },
           { label: m.settings_default(), value: <PathText path={template.defaultTemplate} /> },
         ]}
       />
