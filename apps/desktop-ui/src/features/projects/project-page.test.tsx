@@ -969,6 +969,47 @@ describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
     expect(screen.queryByText(/Unusable excluded/)).toBeNull()
   })
 
+  it("counts a light the Library rejected after the session joined", async () => {
+    const held = [{ ...capture(0, included), copies: [{ assetId: "a0" }] }, { ...capture(1, included), copies: [{ assetId: "a1" }] }] as ReturnType<typeof capture>[]
+    host({
+      project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, captures: held } }),
+      library_session: () => ({ detail: { summary: { session: { id: S1, key: "capture-v1|type=light|night=2026-09-12@x|filter=Ha|exposure_s=300" } }, assets: [{ id: "a0", quality: "usable", availability: "available" }, { id: "a1", quality: "unusable", availability: "available" }] } }),
+    })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    expect(await screen.findByText(m.project_unusable_excluded({ count: "1" }))).toBeInTheDocument()
+  })
+
+  it("keeps an explicitly included light out of the Unusable count", async () => {
+    const held = [{ ...capture(0, { state: "included", basis: "explicit" }), copies: [{ assetId: "a0" }] }] as ReturnType<typeof capture>[]
+    host({
+      project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, captures: held } }),
+      library_session: () => ({ detail: { summary: { session: { id: S1, key: "capture-v1|type=light|night=2026-09-12@x|filter=Ha|exposure_s=300" } }, assets: [{ id: "a0", quality: "unusable", availability: "available" }] } }),
+    })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    expect(await screen.findByText("1 / 1")).toBeInTheDocument()
+    expect(screen.queryByText(/Unusable excluded/)).toBeNull()
+  })
+
+  it("drops the Unusable count when the Library restores the light", async () => {
+    const held = [{ ...capture(0, unusable), copies: [{ assetId: "a0" }] }] as ReturnType<typeof capture>[]
+    host({
+      project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, captures: held } }),
+      library_session: () => ({ detail: { summary: { session: { id: S1, key: "capture-v1|type=light|night=2026-09-12@x|filter=Ha|exposure_s=300" } }, assets: [{ id: "a0", quality: "usable", availability: "available" }] } }),
+    })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    await screen.findByText("0 / 1")
+    expect(screen.queryByText(/Unusable excluded/)).toBeNull()
+  })
+
+  it("says one Unusable light in the singular in every locale", () => {
+    expect(m.project_unusable_excluded({ count: "1" }, { locale: "pt-BR" })).toBe("1 Inutilizável excluído")
+    expect(m.project_unusable_excluded({ count: "2" }, { locale: "pt-BR" })).toBe("2 Inutilizáveis excluídos")
+    expect(m.project_unusable_excluded({ count: "1" }, { locale: "en-GB" })).toBe("1 Unusable excluded")
+  })
+
   it("counts only the Unusable lights when both kinds are excluded", async () => {
     await run([...many(3, included, 0), ...many(2, unusable, 10), ...many(4, user, 20)])
     expect(await screen.findByText("3 / 9")).toBeInTheDocument()

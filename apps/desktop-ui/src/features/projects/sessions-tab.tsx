@@ -22,6 +22,7 @@ import { useNavigate } from "@tanstack/react-router"
 import { Eye, FolderPlus, LayoutGrid, Pencil, Plus, Scissors, Trash2 } from "lucide-react"
 import { useState } from "react"
 import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion } from "@/api/ipc"
+import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { BoxTable } from "@/components/app/box"
@@ -80,7 +81,16 @@ function SessionsBody({ header, chrome, inputs }: { header: ProjectHeader; chrom
   }
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const writes = useWrites(header.id, desired.revision)
-  const ctx: SectionContext = { m, header, desired, locked, record, rigName, sessionName, groupName, writes, open: setDialog }
+  const details = useQueries({ queries: desired.sessions.map((s) => libraryQuery("librarySession", s.sessionId)) })
+  const assets = new Map<string, { quality: string; live: boolean }>()
+  for (const read of details) for (const a of read.data?.detail.assets ?? []) assets.set(a.id, { quality: a.quality, live: a.availability !== "trashed" && a.availability !== "retired" })
+  const liveQuality: SectionContext["liveQuality"] = (capture) => {
+    if (assets.size === 0) return undefined
+    const live = capture.copies.map((c) => assets.get(c.assetId)).filter((a) => a?.live)
+    const has = (q: string) => live.some((a) => a?.quality === q)
+    return has("usable") ? (has("unusable") ? "other" : "usable") : has("unusable") ? "unusable" : "other"
+  }
+  const ctx: SectionContext = { m, header, desired, locked, record, rigName, sessionName, groupName, writes, open: setDialog, liveQuality }
 
   const sections: DetailSection[] = [
     groupsSection(ctx, inputs),
@@ -150,6 +160,8 @@ interface SectionContext {
   groupName: (groupId: string) => string
   writes: Writes
   open: (dialog: Dialog) => void
+  /** The Library's current quality for a held light, or undefined while unread. */
+  liveQuality: (capture: ProjectCapture_Serialize) => "usable" | "unusable" | "other" | undefined
 }
 
 function lockedReason(ctx: SectionContext, label: string): Action["unavailable"] {
@@ -217,10 +229,19 @@ interface HeldRow {
   unusable: number
 }
 
+/** Whether the Library excludes this light as Unusable now. The Project's own choice wins: a user exclusion is not Unusable, an explicit inclusion stays in. Without a live read, the stored basis stands. */
+function isUnusableNow(ctx: SectionContext, c: ProjectCapture_Serialize): boolean {
+  if (c.inclusion.state === "excluded" && c.inclusion.basis === "user") return false
+  if (c.inclusion.state === "included" && c.inclusion.basis === "explicit") return false
+  const live = ctx.liveQuality(c)
+  if (live === undefined) return c.inclusion.state === "excluded" && c.inclusion.basis === "unusable"
+  return live === "unusable"
+}
+
 function heldRows(ctx: SectionContext): HeldRow[] {
   return ctx.desired.sessions.map((member) => {
     const captures = ctx.desired.captures.filter((c) => c.sessionId === member.sessionId)
-    return { member, label: ctx.sessionName(member.sessionId), captures, included: captures.filter((c) => c.inclusion.state === "included").length, unusable: captures.filter((c) => c.inclusion.state === "excluded" && c.inclusion.basis === "unusable").length }
+    return { member, label: ctx.sessionName(member.sessionId), captures, included: captures.filter((c) => c.inclusion.state === "included").length, unusable: captures.filter((c) => isUnusableNow(ctx, c)).length }
   })
 }
 
@@ -305,7 +326,7 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
     ]
   }
   const rowActions = (r: HeldRow): MenuItem[] => {
-    const unusable = r.captures.filter((c) => c.inclusion.state === "excluded" && c.inclusion.basis === "unusable").map((c) => c.captureKey)
+    const unusable = r.captures.filter((c) => isUnusableNow(ctx, c) && c.inclusion.state === "excluded").map((c) => c.captureKey)
     const userExcluded = r.captures.filter((c) => c.inclusion.state === "excluded" && c.inclusion.basis === "user").map((c) => c.captureKey)
     const all = r.captures.map((c) => c.captureKey)
     return [
