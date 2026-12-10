@@ -411,6 +411,37 @@ describe("Targets list", () => {
   )
 
   it(
+    "shows notifications on for the site in the Planned header after Retry succeeds",
+    async () => {
+      const user = userEvent.setup()
+      const review = planReview([{ targetId: "t-m31", designation: "M 31" }], [snapshot("t-m31", "M 31", [planWindow("t-m31", NIGHT, "2026-10-29T19:40:00Z", "2026-10-30T00:30:00Z")])])
+      let subs: Array<ReturnType<typeof blockedSubscription>> = []
+      let calls = 0
+      host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        planning_review_plan_calendar_export: () => review,
+        planning_review_reminders: (args) => ({ ...reminderReview((args.reminder as { targetId: string }).targetId), permission: { state: "not_determined" } }),
+        planning_reminder_status: () => ({ schedulerRunning: true, permission: { state: "denied" }, appClosedDelivery: { available: false, reason: "no_installed_scheduler" }, subscriptions: subs, upcoming: [], deliveries: [] }),
+        planning_enable_reminders: () => {
+          calls += 1
+          subs = [calls === 1 ? blockedSubscription() : { ...blockedSubscription(), state: "enabled", blockReason: null as never, actions: [] as never }]
+          return subs[0]
+        },
+      })
+      renderAt("/targets?view=planned")
+      await user.click(await screen.findByRole("button", { name: `${m.targets_enable_notifications()}…` }))
+      const dialog = await screen.findByRole("dialog", { name: m.targets_plan_notifications_title() })
+      const confirm = within(dialog).getByRole("button", { name: m.targets_enable_notifications() })
+      await waitFor(() => expect(confirm).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(confirm)
+      await user.click(await screen.findByRole("button", { name: m.verb_retry() }))
+      expect(await screen.findByText(m.targets_notifications_on({ summary: `${SITE.name} · ${m.plan_lead_hours({ count: 12 })}` }))).toBeInTheDocument()
+      expect(screen.queryByText(/Notifications blocked/)).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
     "shows no blocked notice in the Planned header when notifications are enabled",
     async () => {
       const user = userEvent.setup()

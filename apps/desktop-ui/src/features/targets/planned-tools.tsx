@@ -297,7 +297,10 @@ export function usePlanNotificationsNotice(targetIds: string[], enabled: boolean
   const [settingsRefused, setSettingsRefused] = useState(false)
   const blocked = enabled ? (status.data?.subscriptions.filter((s) => s.state === "blocked" && targetIds.includes(s.targetId)) ?? []) : []
   const first = blocked[0]
-  if (!first) return null
+  if (!first) {
+    const on = enabled ? status.data?.subscriptions.find((s) => s.state === "enabled" && targetIds.includes(s.targetId)) : undefined
+    return on ? { tone: "info", title: m.targets_notifications_on({ summary: `${on.siteName} · ${leadText(m, on.leadMinutes)}` }) } : null
+  }
   const retry: Action = { id: "retry-notifications", label: m.verb_retry(), icon: RotateCw, run: () => targetsWrite(client, async () => {
     let result: Awaited<ReturnType<typeof retryEnable>> | undefined
     for (const sub of blocked) {
