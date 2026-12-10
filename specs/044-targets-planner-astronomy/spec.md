@@ -13,12 +13,15 @@ library planning criteria. The library value is seeded at 30° and astronomical 
 changes it, and a Project can override each field; an unset Project field inherits. The
 per-site `twilight` and the global `usableAltitudeDeg` below are superseded by those fields.
 The per-site `minHorizonAltDeg` (FR-018) **stays**: it is the site's obstruction floor, and
-rise and set, visibility (`visibleTonight`) and Moon-up still respect it. The effective minimum
+rise and set, visibility (`visibleTonight`) and Moon-up still respect it. **Visible** is physical
+(D-W176): the target is above the site's obstruction floor during the night's darkness window. The
+usable window is the separate, criteria-based part, and it can be empty while the target is
+visible. The effective minimum
 altitude bounds only usable imaging windows (Img time, usable time, observing windows), and a
 usable sample never sits below the site floor. Raising a Project's minimum altitude to 45°
 therefore shortens its usable windows and moves no rise or set time. Planning reads carry the
 effective criteria; the Targets list takes optional criteria from the caller as a filter for
-that read. IPC: [`specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v2). FR, US and AC text
+that read. IPC: [`specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v3). FR, US and AC text
 below that names a per-site twilight or an altitude threshold without a default is superseded
 where it conflicts; it stays as history.
 
@@ -62,7 +65,7 @@ The rule of thumb: anything that needs the Moon *above the user's horizon* or a 
 
 ### Instant threshold updates
 
-Observability has a part that depends only on *where a target is and when* (altitude samples, transit, rise, set, Moon geometry) and a part that depends on *thresholds*. Changing the **usable-altitude threshold** MUST update the total-imaging-time and visible-tonight columns immediately, and changing Track A's **per-band Moon-avoidance parameters** MUST update the per-filter moon-free times immediately — both derived from the already-computed positions without recomputing where anything is in the sky. (How and where the derivation runs is a plan concern.)
+Observability has a part that depends only on *where a target is and when* (altitude samples, transit, rise, set, Moon geometry) and a part that depends on *thresholds*. Changing the **usable-altitude threshold** MUST update the total-imaging-time column immediately and MUST NOT change visible-tonight, which depends on the site's obstruction floor only (D-W176), and changing Track A's **per-band Moon-avoidance parameters** MUST update the per-filter moon-free times immediately — both derived from the already-computed positions without recomputing where anything is in the sky. (How and where the derivation runs is a plan concern.)
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -77,8 +80,9 @@ An astrophotographer opens the Targets planner for their default observing site 
 **Acceptance Scenarios**:
 
 1. **Given** a default observing site and a target with known coordinates, **When** the planner loads for tonight, **Then** the target's maximum altitude, transit time, and altitude sparkline match an independent ephemeris to planning-grade accuracy.
-2. **Given** the planner is showing tonight's observability, **When** the user changes the usable-altitude threshold, **Then** the total-imaging-time and visible-tonight values recompute immediately from the existing positions with no position recomputation.
-3. **Given** a target that never rises above the usable altitude tonight from the active site, **When** the planner loads, **Then** the target is marked not visible tonight with zero imaging time, without error.
+2. **Given** the planner is showing tonight's observability, **When** the user changes the usable-altitude threshold, **Then** the total-imaging-time value recomputes immediately from the existing positions with no position recomputation, and visible-tonight does not change (it uses the site floor, D-W176).
+3. **Given** a target that never rises above the site's obstruction floor during tonight's darkness window from the active site, **When** the planner loads, **Then** the target is marked not visible tonight with zero imaging time, without error. *(Amended 2026-12-10, D-W176: was "the usable altitude".)*
+4. **Given** a site with a 10° obstruction floor, a Project whose minimum altitude is 45° and a target that peaks at 35° during tonight's darkness window, **When** the planner loads in that Project, **Then** the target is visible tonight and has no usable window (zero imaging time), without error. *(Added 2026-12-10, D-W176.)*
 
 ---
 
@@ -168,7 +172,7 @@ On first run the setup wizard captures a default observing site (name, latitude,
 
 - **No astronomical dark (high-latitude summer)**: When the sun never reaches the chosen twilight depression, the night window is empty. The engine MUST report that there is no dark window for that site/date rather than fabricating one; total imaging time and every band's moon-free time MUST be zero.
 - **Circumpolar targets**: A target that never sets has no rise/set time; the engine MUST represent transit and altitude samples normally and mark rise/set as not applicable rather than erroring.
-- **Never-rises / never-usable targets**: A target that never clears the horizon (or the usable altitude / minimum horizon) MUST be marked not visible with zero imaging time, with no rise/set/transit failure.
+- **Never-rises / never-usable targets**: A target that never clears the site's obstruction floor (`minHorizonAltDeg`) during the darkness window MUST be marked not visible with zero imaging time, with no rise/set/transit failure. A target that clears the floor but never reaches the usable altitude MUST be marked visible with zero imaging time and no usable window. *(Amended 2026-12-10, D-W176: the usable altitude no longer decides visibility.)*
 - **No active/default site**: With no sites configured, the planner MUST degrade to a clear "add an observing site" state (US6) rather than showing wrong or blank numbers.
 - **DST / timezone boundaries on arbitrary dates**: When a planned night crosses a daylight-saving transition (or the site's timezone rules differ from the app host's), rise/set/transit and the night window MUST be reported in the site's local time correctly across the transition.
 - **Moon up but far from target**: The Moon-up windows and separation series MUST be reported as raw geometry; whether that proximity costs a given band is the per-band rule's integration, and a band with a small `distance` may be unaffected while a sensitive band is not.
@@ -186,8 +190,8 @@ On first run the setup wizard captures a default observing site (name, latitude,
 - **FR-002**: The system MUST compute each target's transit time (moment of maximum altitude) for the site and date.
 - **FR-003**: The system MUST compute each target's rise and set times where they exist (respecting the site's minimum horizon altitude and standard atmospheric refraction), and MUST represent their absence for circumpolar and never-rising targets without error.
 - **FR-004**: The system MUST expose a configurable **usable-altitude threshold** (lowest altitude at which imaging is worthwhile), a **global** user setting defaulting to 30°, replacing the current hardcoded constant.
-- **FR-005** *(amended, iteration 2026-07-15 — D1)*: The system MUST derive, for each target, the band-free **total imaging time** above the usable-altitude threshold during the night's dark window, and a **visible-tonight** indication, from the computed altitude samples and the night window. The planner MUST distinguish, per target/site/date, three physically distinct quantities: (a) the **astronomical darkness window** (a function of site+date only — the night's dark window per FR-015/FR-017); (b) the **target uptime window** (a function of target+site+date — above horizon plus the usable-altitude threshold); and (c) **imaging time** = (a) ∩ (b) ∩ per-band moon-viability. The target detail panel MUST expose (a) and (b) as distinguishable facts, not only their intersection. No new math — these are already-computed intermediates. *(Amended 2026-12-10, D-W175: the usable-altitude threshold is the effective minimum altitude of the planning criteria and bounds (b) and (c) only; visible-tonight and rise/set use the site's `minHorizonAltDeg` floor, FR-018.)*
-- **FR-006**: The usable-altitude-dependent values (total imaging time, visible-tonight) MUST derive from already-computed positions so that changing the usable-altitude threshold updates them immediately, without recomputing target or Moon positions.
+- **FR-005** *(amended, iteration 2026-07-15 — D1)*: The system MUST derive, for each target, the band-free **total imaging time** above the usable-altitude threshold during the night's dark window, and a **visible-tonight** indication, from the computed altitude samples and the night window. The planner MUST distinguish, per target/site/date, three physically distinct quantities: (a) the **astronomical darkness window** (a function of site+date only — the night's dark window per FR-015/FR-017); (b) the **target uptime window** (a function of target+site+date — above horizon plus the usable-altitude threshold); and (c) **imaging time** = (a) ∩ (b) ∩ per-band moon-viability. The target detail panel MUST expose (a) and (b) as distinguishable facts, not only their intersection. No new math — these are already-computed intermediates. *(Amended 2026-12-10, D-W175: the usable-altitude threshold is the effective minimum altitude of the planning criteria and bounds (b) and (c) only; visible-tonight and rise/set use the site's `minHorizonAltDeg` floor, FR-018. Amended again by D-W176: visible-tonight is "above the floor during the dark window", and (b) and (c) can be empty while it is true.)*
+- **FR-006**: The usable-altitude-dependent value (total imaging time) MUST derive from already-computed positions so that changing the usable-altitude threshold updates it immediately, without recomputing target or Moon positions. Visible-tonight depends on the site's obstruction floor, not on the usable-altitude threshold, and a threshold change MUST NOT change it. *(Amended 2026-12-10, D-W176.)*
 - **FR-007** *(amended, iteration 2026-07-15 — D4/D6, resolved Q2/Q3)*: The altitude samples and derived observability MUST be presented in the planner table and the target detail altitude graph, replacing placeholder values. The planner table carries **no per-row altitude sparkline column** (hard removal — the detail panel's full altitude graph is the canonical altitude view) and **no dedicated visible-tonight column** (folded into the imaging-time glyph, FR-030/FR-031); the surviving columns are Designation, Type, Max alt, Opposition, Lunar dist, Filters, and Imaging time. The detail altitude graph MUST overlay the twilight/darkness bands, the usable-altitude threshold line, and the Moon-excluded spans for the displayed band (default unchanged: the band with the most moon-free time; the global band picker stays deferred).
 
 **Arbitrary-date planning (US2)**
@@ -259,7 +263,7 @@ On first run the setup wizard captures a default observing site (name, latitude,
 
 - **SC-001**: For a configured site and date, each in-scope target's maximum altitude and transit time match an independent reference ephemeris to within planning-grade accuracy (≈1 arcmin altitude, ≈±1 min transit) in 100% of sampled cases, with J2000→date correction applied.
 - **SC-002**: Rise and set times for targets that have them match an independent reference to within ≈±1 minute (accounting for the site's minimum horizon and refraction); circumpolar and never-rising targets are correctly reported as having none, with zero errors.
-- **SC-003**: Changing the usable-altitude threshold updates the total-imaging-time and visible-tonight columns for all targets without any recomputation of positions and without perceptible delay.
+- **SC-003**: Changing the usable-altitude threshold updates the total-imaging-time column for all targets without any recomputation of positions and without perceptible delay, and leaves every visible-tonight value unchanged (D-W176).
 - **SC-004**: Selecting a different planning date changes every target's observability to that date's values (distinct from tonight's) in 100% of cases, matching the reference ephemeris for the chosen date.
 - **SC-005**: Switching the active observing site recomputes all planner observability for the new site's coordinates in 100% of cases; numbers differ appropriately between two sites with materially different latitude/longitude, and the active site is remembered after relaunch.
 - **SC-006**: A user can create, edit, delete, set-default, and activate observing sites entirely offline (manual coordinates + IANA-timezone pick), and the default/active selection remains valid after any such change in 100% of operations.
@@ -290,7 +294,7 @@ On first run the setup wizard captures a default observing site (name, latitude,
 ## Assumptions
 
 - **Observing site is a new persisted entity**: The existing settings store gains a named-site collection (name, lat, lon, elevation, timezone, twilight definition, minimum horizon) with a default and an active selection; the existing per-session `ObserverLocation` (tz, lat, lon) remains the acquisition-time record and MAY seed a site.
-- **Instant threshold updates**: Positions/times are computed once per (site, date); total imaging time and visible-tonight derive against the current usable-altitude threshold, and per-band moon-free time derives against Track A's per-band parameters — all without recomputing positions. Where the derivation executes is a plan concern.
+- **Instant threshold updates**: Positions/times are computed once per (site, date); total imaging time derives against the current usable-altitude threshold, visible-tonight against the site's obstruction floor (D-W176), and per-band moon-free time derives against Track A's per-band parameters — all without recomputing positions. Where the derivation executes is a plan concern.
 - **Shared Moon-avoidance rule**: Track A (047) exposes the per-band Lorentzian rule and parameters as a shared module/settings; Track B integrates it. The default per-band parameters and the single-knob retirement are Track A's to set.
 - **Planning-grade, not pointing-grade**: ≈1 arcmin altitude and ≈±1 min times suffice; the engine applies the J2000→date correction required for that grade and omits pointing-grade corrections (constitution III — the PixInsight boundary).
 - **Local-first**: All computation and site entry are offline; no network dependency (constitution I).

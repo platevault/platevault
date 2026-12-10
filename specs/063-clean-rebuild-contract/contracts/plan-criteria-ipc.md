@@ -1,10 +1,37 @@
-# Plan criteria IPC contract: FROZEN v2
+# Plan criteria IPC contract: FROZEN v3
 
-Status: **FROZEN v2** (2026-12-10). w1 builds the UI against this file; w2 implements it.
-A change after freeze is a v3 with a new decision entry, never an edit in place.
+Status: **FROZEN v3** (2026-12-10). w1 builds the UI against this file; w2 implements it.
+A change after freeze is a v4 with a new decision entry, never an edit in place.
 Canonical copy: `specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md` in the repo;
 the hand-off copy is `/local/home/sjors/fleet/shared/beads-run/platevault/w2r3-plan-criteria-ipc.md`.
-Decision: D-W175 in `specs/063-clean-rebuild-contract/workflow-decisions.md`.
+Decisions: D-W175 (the ruling) and D-W176 (v3) in `specs/063-clean-rebuild-contract/workflow-decisions.md`.
+
+## Changes from v2
+
+v2 was frozen and replaced the same day, before any client built against it (GPT review of PR
+#2073 at `a8a9becc`; conductor decisions of 2026-12-10, D-W176).
+
+1. **Visible is physical.** A Target is visible on a night when it is above the site's obstruction
+   floor during that night's darkness window. The usable window is the separate, criteria-based
+   part and can be empty while the Target is visible. `NightPlan` and `TargetRow` gain `visible`,
+   and `NoWindowReason` gains `below_minimum_altitude`
+   ([Altitude](#altitude-site-floor-and-criteria)).
+2. **Library sites carry the floor.** `SiteInput`, `ObservingSite`, `SiteBasis` and the
+   `observing_sites` table gain `obstructionFloorDeg` (default 0 for existing sites), shipped in
+   the criteria migration ([Site obstruction floor](#site-obstruction-floor)).
+3. **One criteria location per Targets reply.** `TargetsBasis.criteria` (the flat Moon rule) is
+   removed; `TargetsPage.criteria` and `TargetDetail.criteria` are the effective criteria with
+   sources. Computed nightly Moon limits have one named location in every reply: Targets,
+   Tonight, the calendar, Project planning, windows and exports
+   ([Where Moon limits are reported](#where-moon-limits-are-reported)).
+4. **Reminders keep their sources.** A new activation stores the reviewed
+   `EffectivePlanCriteria` (values, sources and revisions); enable checks the reviewed criteria
+   revisions. A legacy fixed-Moon row carries no sources and reads back as `fixed_moon`
+   ([Reminders](#reminders)).
+5. **Both calendar exports are covered.** The Planned view's batch export
+   (`PlanCalendarQuery`, `PlanCalendarReview`) takes optional criteria and reports them even with
+   no snapshots. The digests cover the criteria and Moon limits; the export outcome is unchanged
+   and carries none ([Calendar export](#calendar-export)).
 
 ## Changes from v1
 
@@ -17,7 +44,7 @@ v1 was frozen and replaced the same day, before any client built against it (GPT
    basis included. Tonight, the calendar and `WindowBasis` change type. Computed per-night Moon
    limits are reported apart from the input curves ([Moon](#moon-input-curves-and-nightly-limits)).
 3. Reminders have an old and a new stored shape with defined evaluation and read-back
-   ([Reminders](#reminders-and-calendar-export)).
+   ([Reminders](#reminders)).
 4. The legacy `projects_get` is out of scope; only `project_get` carries the criteria.
 5. Migration keeps each valid old field, keeps the original rows, and takes the Moon from the
    catalog's workflow settings. `workflow_settings_save` loses `moonAvoidance`
@@ -192,11 +219,61 @@ Two altitude limits exist and stay separate (spec 044 FR-018):
 
 | Limit | Where it lives | What it bounds |
 | --- | --- | --- |
-| Site obstruction floor (`minHorizonAltDeg`, per site, default 0°) | the site (spec 044) | rise and set, visibility ("visible tonight"), Moon-up; refraction applies at the true horizon |
-| Effective `minAltitudeDeg` | `EffectivePlanCriteria.values` | usable imaging windows only: a window sample counts when the target is at or above the effective minimum altitude, and never below the site floor |
+| Site obstruction floor (`obstructionFloorDeg`, per library site, default 0°; see [Site obstruction floor](#site-obstruction-floor)) | the site | rise and set, **visibility**, Moon-up; refraction applies at the true horizon |
+| Effective `minAltitudeDeg` | `EffectivePlanCriteria.values` | usable imaging windows only: a window sample counts when the target is at or above `max(obstructionFloorDeg, minAltitudeDeg)` |
+
+**Visible** is physical: a Target is visible on a night when any altitude sample inside that
+night's darkness window (at the effective `darkness` level) is at or above the site's obstruction
+floor. It does not read `minAltitudeDeg`. The **usable window** is the separate, criteria-based
+part: the darkness window, the effective minimum altitude, the Moon rule and the minimum duration.
+A visible Target can have no usable window.
+
+| Field | Meaning |
+| --- | --- |
+| `NightPlan.visible: bool` (new) | visible on that night, as above |
+| `TargetRow.visible: bool \| null` (new) | visible on the page's night; `null` exactly when `unknownReason` is set |
+| `NoWindowReason::TargetNeverAbove` (`target_never_above`) | never above the site floor in the darkness window: `visible` is false |
+| `NoWindowReason::BelowMinimumAltitude` (`below_minimum_altitude`, new) | visible, but never at or above the effective minimum altitude in the darkness window |
+
+The other reasons (`never_dark`, `moon_excluded`, `shorter_than_minimum`, `no_overlap`) keep their
+meaning and imply nothing about `visible`, except that `never_dark` means `visible` is false.
 
 Raising a Project's minimum altitude to 45° shortens its usable windows and changes no rise or
-set time and no visibility flag. A site with no floor uses 0°.
+set time and no `visible` flag.
+
+Acceptance case (w2 tests it through the site API, not only the window calculator): save a
+library site with `obstructionFloorDeg: 10` through `planning_save_site`; `planning_list_sites`
+reads 10 back. A Target whose peak altitude in the darkness window is 35°, planned for a Project
+whose minimum altitude is 45°: `planning_compute_windows` answers that night with
+`visible: true`, `windows: []` and `noWindowReason: "below_minimum_altitude"`, and
+`planning_target_rows` for the Project answers `visible: true` and `imgTimeMinutes: 0`. With the
+library's 30°, the same night has a window, and its start and end are where the Target crosses
+30°. The rise and set times are where it crosses 10° in both cases. With the floor saved back to
+0, both reads are unchanged except rise and set.
+
+### Site obstruction floor
+
+The library site is the rebuilt planner's only site store. It gains the floor:
+
+| Item | Change |
+| --- | --- |
+| `SiteInput` (`planning.rs`) | `obstructionFloorDeg: number`, serde default `0`; validated finite and in [0, 90), else `InvalidInput` with field `obstructionFloorDeg` |
+| `ObservingSite` | `obstructionFloorDeg: number`, as stored |
+| `SiteBasis` | `obstructionFloorDeg: number`, so every basis names the floor it was computed under |
+| `observing_sites` | column `obstruction_floor_deg REAL NOT NULL DEFAULT 0 CHECK (obstruction_floor_deg >= 0 AND obstruction_floor_deg < 90)` |
+
+- **Save:** `planning_save_site` writes it with the other fields over the site revision, which
+  rises by one. A save that changes only the floor is a site change like any other: it moves the
+  site's reminder subscriptions to `needs_reconfirmation` (`SiteSaved.needsReconfirmation`). A
+  request without the field saves 0.
+- **Read:** `planning_list_sites` and every `SiteBasis` return the stored value.
+- **Compute:** rise, set, `visible` and Moon-up use it, and a usable sample is at or above
+  `max(obstructionFloorDeg, minAltitudeDeg)`.
+- **Old sites:** the criteria migration adds the column with `DEFAULT 0`, so every existing site
+  reads 0 and plans as before.
+- **No mapping to the legacy store:** the spec-018 settings site list (`minHorizonAltDeg` in
+  `crates/app/settings`) is not read or written by the rebuilt planner, and nothing copies
+  between the two stores.
 
 ### Moon: input curves and nightly limits
 
@@ -210,6 +287,31 @@ most window time, as the Targets list with no rig does today, `targets_list.rs` 
 `RigSelection::None` → `BANDS`). No read takes a flat Moon criterion any more. `MoonCriterion`
 and the flat `PlanCriteria` stay as internal compute types, and as the stored shape of legacy
 reminders.
+
+### Where Moon limits are reported
+
+A band's limit on a night depends only on the band's input curve and that night's Moon age, so
+every limit is one `NightMoonLimit` naming its `night` and `band`. Each reply has exactly one
+location for them, and no reply folds a limit into `criteria`:
+
+| Reply | Location | Entries |
+| --- | --- | --- |
+| `TargetsPage` (`planning_target_rows`) | `TargetsPage.moonLimits` (new) | one per band in `TargetsPage.bands`, for `basis.night`; empty when `basis` is absent |
+| `TargetDetail` (`targets_get`) | `TargetDetail.moonLimits` (new) | as the page under the same context |
+| `Tonight` (`planning_tonight`) | `Tonight.moonLimits` (new) | one per band, all seven, for `night`; empty when `night` is absent. A `GoalGrade` names its `band`; its limit is that band's entry |
+| `PlanningCalendar` (`planning_calendar`) | `CalendarNight.moonLimits` (new) | one per band, all seven, for that `CalendarNight.night` |
+| `ProjectPlanning` (`planning_project_windows`) | `ProjectPlanning.moonLimits` (new) | one per planned night and band of the Project's goals; empty without a site |
+| `WindowSet` (`planning_compute_windows`) | `WindowSet.moonLimits` (new) | one per planned night: the band in context that left the most window time that night |
+| `CalendarSnapshot` (both exports) | `CalendarSnapshot.moonLimits` (kept) | as `WindowSet`, per snapshot |
+| `ReminderReview` | `ReminderReview.moonLimits` (new) | as `WindowSet`, for the nights `upcoming` covers |
+
+Acceptance case (w2 tests it): the library holds Ha `{distanceDeg: 60, widthDays: 7}` and OIII
+`{distanceDeg: 110, widthDays: 10}` (the seed), and a night has a 10-day-old Moon. With no rig,
+`planning_target_rows` for that night answers two different entries for Ha and OIII in
+`moonLimits`, each with its own band and the page's night. `targets_get` for a row of that page
+answers the same two entries. `planning_tonight` and the calendar's night for the same date
+answer the same Ha and OIII limits. A Ha goal and an OIII goal in Tonight's `goals` are each
+graded under their own band's entry.
 
 ## Commands
 
@@ -295,14 +397,15 @@ under and each field's source.
 | Command | Request change | Response change |
 | --- | --- | --- |
 | `project_get` (`commands/project_goals.rs:33`) | none | `Project` gains `planCriteria: EffectivePlanCriteria` |
-| `planning_project_windows` (`observing_plans.rs:385`) | `ProjectPlanningQuery.criteria: PlanCriteriaValues \| null` (was required `PlanCriteria`); absent = the Project's effective criteria | `ProjectPlanning` gains `criteria: EffectivePlanCriteria` |
-| `planning_target_rows` (`commands/targets_list.rs`) | `TargetsQuery.criteria: PlanCriteriaValues \| null`, new, serde default null; absent = the effective criteria of `projectId` when set, else the library's | `TargetsPage` gains `criteria: EffectivePlanCriteria` |
-| `targets_get` (`commands/targets_list.rs:35`) | via `context: TargetsQuery`, same rule | `TargetDetail` gains `criteria: EffectivePlanCriteria` |
-| `planning_tonight` (`observing_plans.rs:351`) | none (Home uses the library value) | `Tonight.criteria: EffectivePlanCriteria` (was `Option<PlanCriteria>`), every source `library` |
-| `planning_calendar` (`observing_plans.rs:369`) | none (library value) | `PlanningCalendar.criteria: EffectivePlanCriteria` (was `Option<PlanCriteria>`), every source `library` |
-| `planning_compute_windows` (`observing_plans.rs:155`) | `WindowQuery.criteria: PlanCriteriaValues \| null` (was required `PlanCriteria`); new `WindowQuery.projectId: Uuid \| null`, serde default null; absent criteria = the effective criteria of `projectId` when set, else the library's | `WindowSet.basis.criteria: EffectivePlanCriteria` (was `PlanCriteria`); `WindowSet` gains `moonLimits: NightMoonLimit[]`, one per planned night |
-| `planning_review_calendar_export`, `planning_export_calendar` | `ExportSelection.query` is the `WindowQuery` above | `CalendarSnapshot.criteria: EffectivePlanCriteria` (was `PlanCriteria`); `moonLimits` stays, one per planned night |
-| reminder commands | see [Reminders](#reminders-and-calendar-export) | see there |
+| `planning_project_windows` (`observing_plans.rs:385`) | `ProjectPlanningQuery.criteria: PlanCriteriaValues \| null` (was required `PlanCriteria`); absent = the Project's effective criteria | `ProjectPlanning` gains `criteria: EffectivePlanCriteria` and `moonLimits` |
+| `planning_target_rows` (`commands/targets_list.rs`) | `TargetsQuery.criteria: PlanCriteriaValues \| null`, new, serde default null; absent = the effective criteria of `projectId` when set, else the library's | `TargetsPage` gains `criteria: EffectivePlanCriteria` (always present, with or without a site) and `moonLimits`; `TargetsBasis.criteria` (flat `PlanCriteria`) is **removed**; `TargetRow` gains `visible` |
+| `targets_get` (`commands/targets_list.rs:35`) | via `context: TargetsQuery`, same rule | `TargetDetail` gains `criteria: EffectivePlanCriteria` and `moonLimits`, as the page; its `basis` loses `criteria` as above |
+| `planning_tonight` (`observing_plans.rs:351`) | none (Home uses the library value) | `Tonight.criteria: EffectivePlanCriteria` (was `Option<PlanCriteria>`), every source `library`; `Tonight` gains `moonLimits` |
+| `planning_calendar` (`observing_plans.rs:369`) | none (library value) | `PlanningCalendar.criteria: EffectivePlanCriteria` (was `Option<PlanCriteria>`), every source `library`; each `CalendarNight` gains `moonLimits` |
+| `planning_compute_windows` (`observing_plans.rs:155`) | `WindowQuery.criteria: PlanCriteriaValues \| null` (was required `PlanCriteria`); new `WindowQuery.projectId: Uuid \| null`, serde default null; absent criteria = the effective criteria of `projectId` when set, else the library's | `WindowSet.basis.criteria: EffectivePlanCriteria` (was `PlanCriteria`); `WindowSet` gains `moonLimits: NightMoonLimit[]`, one per planned night; `NightPlan` gains `visible` |
+| `planning_review_calendar_export`, `planning_export_calendar`, `planning_review_plan_calendar_export`, `planning_export_plan_calendar` | see [Calendar export](#calendar-export) | see there |
+| reminder commands | see [Reminders](#reminders) | see there |
+| `planning_save_site`, `planning_list_sites` | `SiteInput.obstructionFloorDeg` | `ObservingSite` and `SiteBasis` gain `obstructionFloorDeg`; see [Site obstruction floor](#site-obstruction-floor) |
 
 The legacy `projects_get` (`commands/projects.rs:75`) is **out of scope**: it reads the spec-013
 project store through `AppState` and returns `ProjectDetailDto` (`crates/contracts/core/src/projects_v2.rs:172`)
@@ -310,15 +413,15 @@ with `ContractError`. Those projects are not Library Projects and have no overri
 `ProjectDetailDto` gains no criteria field, and the Projects page reads criteria with
 `project_get` or `project_plan_criteria`.
 
-## Reminders and calendar export
+## Reminders
 
-A reminder subscription keeps the criteria the user confirmed at activation (PLAN-FR-06). Two
-stored shapes exist in `reminder_subscriptions.criteria`:
+A reminder subscription keeps the criteria the user confirmed at activation, with their sources
+(PLAN-FR-06). Two stored shapes exist in `reminder_subscriptions.criteria`:
 
 | Shape | Stored JSON | Written by | Evaluated as |
 | --- | --- | --- | --- |
 | legacy, fixed Moon | `PlanCriteria` (`{minAltitudeDeg, darkness, moon: MoonCriterion, minDurationMinutes}`) | activations before this change | every night under its fixed `moon` criterion (`WindowQuery` with `moonCurves` none, as `reminders.rs` `schedule_query` does today) |
-| curves | `{ "kind": "moon_curves", "criteria": PlanCriteriaValues }` | every activation after this change | each night under the stored curves of all seven bands, keeping the band that leaves the most window time |
+| curves | `{ "kind": "moon_curves", "criteria": EffectivePlanCriteria }` | every activation after this change | each night under the stored `criteria.values` curves of all seven bands, keeping the band that leaves the most window time |
 
 A stored value is the curves shape when it is an object with `kind: "moon_curves"`; any other
 object is read as the legacy shape. Neither is ever rewritten into the other: no migration
@@ -328,39 +431,104 @@ touches `reminder_subscriptions`.
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ReminderCriteria {
     /// A subscription activated before D-W175: one Moon separation every night.
+    /// Its sources were never recorded, so it carries none.
     FixedMoon { criteria: PlanCriteria },
-    /// A subscription activated under D-W175: one curve per band.
-    MoonCurves { criteria: PlanCriteriaValues },
+    /// A subscription activated under D-W175: one curve per band, with the sources
+    /// and revisions the user reviewed.
+    MoonCurves { criteria: EffectivePlanCriteria },
 }
 ```
 
 ```ts
 export type ReminderCriteria =
   | { kind: "fixed_moon"; criteria: PlanCriteria }
-  | { kind: "moon_curves"; criteria: PlanCriteriaValues }
+  | { kind: "moon_curves"; criteria: EffectivePlanCriteria }
 ```
+
+**Legacy rows have no provenance.** `fixed_moon` has no `sources`, `libraryRevision`,
+`projectId` or `overrideRevision`, and no reply invents them: no default source, no current
+library revision, no conversion to curves. A client shows a `fixed_moon` subscription as "set
+before criteria sources were recorded" with its own fixed separation.
+
+**What activation records.** The sources and revisions are those of the review:
+
+1. `ReminderInput` gains `projectId: Uuid | null` (serde default null) and its `criteria` becomes
+   `PlanCriteriaValues` (was `PlanCriteria`). Review merges the base exactly as a planning read
+   does (the Project's effective criteria when `projectId` is set, else the library's) and labels
+   each field by the [merge rule](#merge-rule): equal to the base keeps the base's `library` or
+   `project` source; a differing field is `request`.
+2. `planning_review_reminders` returns `ReminderReview.criteria: ReminderCriteria`, always
+   `moon_curves` with that `EffectivePlanCriteria`.
+3. `EnableReminders` gains `libraryRevision: Revision` and `overrideRevision: Revision | null`,
+   copied from the review's `criteria`. Enable merges again and commits only when both still
+   match; otherwise it answers `Conflict` and stores nothing. The conflict's `identity` is
+   `LIBRARY_CRITERIA_ID` with the library revision, or the `projectId` with the override revision,
+   the library checked first.
+4. Enable stores `{kind: "moon_curves", criteria}` with exactly the reviewed values, sources,
+   `libraryRevision`, `projectId` and `overrideRevision`.
 
 | Command | Change |
 | --- | --- |
-| `planning_review_reminders` | `ReminderInput.criteria: PlanCriteriaValues` (was `PlanCriteria`). `ReminderReview.criteria: ReminderCriteria` is `moon_curves` echoing the input; `ReminderReview` gains `moonLimits: NightMoonLimit[]` for the nights its `upcoming` covers |
-| `planning_enable_reminders` | `EnableReminders.reminder` is the reviewed `ReminderInput`. Enable stores `moon_curves` with exactly those values. Enable over a legacy subscription means the user confirmed new values. It replaces the legacy value at the next revision |
+| `planning_review_reminders` | as above; `ReminderReview` gains `moonLimits: NightMoonLimit[]` for the nights its `upcoming` covers |
+| `planning_enable_reminders` | as above. Enable over a legacy subscription means the user confirmed new values; it replaces the legacy value at the next revision |
 | `planning_disable_reminders` and every state change other than enable | keep the stored criteria byte for byte, either shape |
-| `planning_reminder_status` | `ReminderSubscription.criteria: ReminderCriteria` (was `PlanCriteria`), as stored. A legacy subscription reads back `fixed_moon` with its own separation. A new one reads back `moon_curves` with its own curves. Status computes its upcoming reminders under that shape |
-| `planning_review_calendar_export` / `planning_export_calendar` | the snapshot holds the query's `EffectivePlanCriteria` and the per-night `moonLimits`; the digest covers both, so export writes the values the review showed or answers `Conflict` |
+| `planning_reminder_status` | `ReminderSubscription.criteria: ReminderCriteria` (was `PlanCriteria`), as stored: a legacy row reads back `fixed_moon` with its own separation and no sources; a new one reads back `moon_curves` with its own values, sources and revisions. Status computes upcoming reminders under that shape |
 
-No reminder read substitutes the library's or a Project's current criteria for the stored ones.
-A later library or Project change affects only activations made after it.
+No reminder read substitutes the library's or a Project's current criteria, sources or revisions
+for the stored ones. A later library or Project change affects only activations made after it.
 
 Acceptance cases (w2 tests both):
 
 - Legacy: a subscription stored with `moon: {kind: "min_separation", minSeparationDeg: 40}`.
   `planning_reminder_status` returns `{kind: "fixed_moon", criteria: {…, moon: {kind:
-  "min_separation", minSeparationDeg: 40}}}`. Its windows use a fixed 40° limit every night,
-  whatever the library curves are.
-- New: an activation with OIII `{distanceDeg: 30, widthDays: 3}` and Ha
-  `{distanceDeg: 90, widthDays: 12}`, other bands at the seed. Status returns `moon_curves` with
-  exactly those curves at three points: after enable, after disable and re-enable with the same
-  reviewed input, and after a library criteria save.
+  "min_separation", minSeparationDeg: 40}}}` with no `sources` key. Its windows use a fixed 40°
+  limit every night, whatever the library curves are. After a library save it reads the same.
+- New: the library at revision 1 at the seed; Project P overrides OIII to
+  `{distanceDeg: 30, widthDays: 3}` (override revision 1). An activation for P sends Ha
+  `{distanceDeg: 90, widthDays: 12}` and every other field at P's effective value. Status returns
+  `moon_curves` with those values, sources OIII `project`, Ha `request`, every other field
+  `library`, `libraryRevision: 1`, `projectId: P`, `overrideRevision: 1`. It returns exactly the
+  same values **and sources** at three points: after enable, after disable and re-enable with the
+  same review, and after a library save that changes L to 100°/12 d (library revision 2).
+- Stale review: review as above, then a library save, then enable with `libraryRevision: 1`:
+  `Conflict`, `identity` `LIBRARY_CRITERIA_ID`, `currentRevision: 2`; nothing stored.
+
+## Calendar export
+
+Both exports are read-only reviews followed by an export that repeats the request with the
+review's digest. The digest binds what the user reviewed: the criteria with their sources and
+revisions, the Moon limits and the windows.
+
+| Path | Request | Review reply | Export reply |
+| --- | --- | --- | --- |
+| one Target (`planning_review_calendar_export`, `planning_export_calendar`) | `ExportSelection { query: WindowQuery, windowKeys }`; `query` is the v3 `WindowQuery` (optional `criteria`, optional `projectId`) | `CalendarExportReview { snapshot, snapshotDigest, suggestedFileName }`; `snapshot.criteria: EffectivePlanCriteria` (was `PlanCriteria`), `snapshot.moonLimits` one per planned night | `CalendarExportOutcome`, **unchanged**: `{saved: false}` or `{saved: true, path, byteCount, sha256, windowCount}` |
+| Planned view, every Planned Target (`planning_review_plan_calendar_export`, `planning_export_plan_calendar`) | `PlanCalendarQuery.criteria: PlanCriteriaValues \| null` (was required `PlanCriteria`), serde default null; absent = the library's (the Planned view has no Project). `for_target` copies it into each `WindowQuery.criteria` with `projectId` null | `PlanCalendarReview` gains `criteria: EffectivePlanCriteria`, present with or without snapshots; each snapshot carries the same `criteria` and its own Target's `moonLimits` | `CalendarExportOutcome`, unchanged |
+
+- **Digest.** The single digest is SHA-256 over the canonical JSON of the whole `snapshot`,
+  `criteria` and `moonLimits` included. The batch digest is SHA-256 over the canonical JSON of
+  `{criteria, snapshots}` (today it covers `snapshots` only), so a review with no snapshots still
+  binds its criteria.
+- **Export.** Both exports recompute the review from the request before the save dialog opens. A
+  digest that differs answers `Conflict` as today (the Target's identity and revision; for the
+  batch, the first snapshot's) and writes nothing. A library or Project criteria save between
+  review and export changes the recomputed `criteria` revisions, so it always answers `Conflict`,
+  even when the request carried every value. A batch with no snapshots still answers
+  `InvalidInput` with field `query`, as today.
+- **Outcome.** `CalendarExportOutcome` carries no criteria and no limits. The reviewed snapshot
+  is the record of what was exported: export writes only when the recomputed snapshot has the
+  reviewed digest, and the `.ics` holds exactly that snapshot's windows. A canceled dialog writes
+  nothing and answers `{saved: false}`.
+
+Acceptance cases (w2 tests them on both paths):
+
+- Review, then export with the digest and no change: the file holds the reviewed windows and
+  `windowCount` equals the review's.
+- Review, then a library save that changes OIII, then export with the old digest: `Conflict`,
+  nothing written.
+- Review with explicit `criteria` whose OIII differs from the library: the snapshot's OIII source
+  is `request` and its `moonLimits` use that curve; export with that digest writes.
+- Batch review with no Planned Target in the nights: `snapshots: []`, `criteria` present (every
+  source `library`); export answers `InvalidInput` with field `query`.
 
 ## Storage (for w2; w1 sees none of it)
 
@@ -388,6 +556,10 @@ CREATE TABLE IF NOT EXISTS project_plan_criteria_override (
     revision INTEGER NOT NULL CHECK (revision > 0),
     updated_at TEXT NOT NULL
 ) STRICT;
+
+-- The site obstruction floor (D-W176): existing sites read 0.
+ALTER TABLE observing_sites ADD COLUMN obstruction_floor_deg REAL NOT NULL DEFAULT 0
+    CHECK (obstruction_floor_deg >= 0 AND obstruction_floor_deg < 90);
 ```
 
 ## Migration
@@ -395,7 +567,8 @@ CREATE TABLE IF NOT EXISTS project_plan_criteria_override (
 At the next free `SCHEMA_VERSION` (after #2043 and #2007, both of which claim 30), in one
 transaction:
 
-1. Create both tables.
+1. Create both tables, and add `observing_sites.obstruction_floor_deg` with `DEFAULT 0` (bead
+   `astro_plan-64mn5` ships it in this migration; see [Site obstruction floor](#site-obstruction-floor)).
 2. Seed `library_plan_criteria` at revision 1, **field by field**:
    - `min_altitude_deg`, `darkness` and `min_duration_minutes` each come from the old
      `home_criteria.criteria` JSON when that field parses and validates on its own. Otherwise
@@ -409,7 +582,7 @@ transaction:
 3. Keep the originals: rename `home_criteria` to `home_criteria_retired` (read by nothing), and
    leave the stored `workflow_settings` JSON as it is. A `workflow_settings` read ignores its
    `moonAvoidance` key; the next `workflow_settings_save` writes the document without it.
-4. Do not touch `reminder_subscriptions` (see [Reminders](#reminders-and-calendar-export)).
+4. Do not touch `reminder_subscriptions` (see [Reminders](#reminders)).
 
 Writers after the migration:
 
@@ -436,3 +609,5 @@ Acceptance cases (w2 tests them):
 - v1 (2026-12-10): frozen.
 - v2 (2026-12-10): frozen, replacing v1 before any client built against it; see
   [Changes from v1](#changes-from-v1).
+- v3 (2026-12-10): frozen, replacing v2 before any client built against it (D-W176); see
+  [Changes from v2](#changes-from-v2).
