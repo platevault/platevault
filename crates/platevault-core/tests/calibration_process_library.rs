@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use persistence_library::SourceProbe;
 use platevault_core::calibration_process::ProcessHost;
 use platevault_core::custody::trash::OsTrash;
 use platevault_core::handoff::{ViewLaunch, ViewLauncher};
@@ -80,6 +81,10 @@ struct Fixture {
 
 async fn fixture() -> Fixture {
     let world = apply_support::world(ViewMode::Symlinks).await;
+    // The fixture's masters are 4×4; the raws' catalog evidence says so too.
+    world
+        .sql("UPDATE assets SET effective = json_set(effective, '$.width', 4, '$.height', 4)", &[])
+        .await;
     world.library.match_pending_calibration().await.unwrap();
     let bin = world.temp.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
@@ -118,6 +123,24 @@ async fn fixture() -> Fixture {
     Fixture { world, launcher, trash, host, profile, output }
 }
 
+/// A master dark that records the dark set's camera, gain and exposure.
+const DARK_MASTER: [(&str, &str); 6] = [
+    ("IMAGETYP", "'Master Dark'"),
+    ("NCOMBINE", "20"),
+    ("EXPTIME", "300"),
+    ("INSTRUME", "'ASI2600MM'"),
+    ("GAIN", "100"),
+    ("OFFSET", "50"),
+];
+
+const HA_FLAT_MASTER: [(&str, &str); 5] = [
+    ("IMAGETYP", "'Master Flat'"),
+    ("NCOMBINE", "2"),
+    ("FILTER", "'Ha      '"),
+    ("INSTRUME", "'ASI2600MM'"),
+    ("GAIN", "100"),
+];
+
 fn settled_fits(path: &Path, keywords: &[(&str, &str)]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     support::fits(path, keywords).unwrap();
@@ -149,7 +172,7 @@ impl Fixture {
     /// folder, written long enough ago to read settled.
     async fn write_master(&self) {
         let folder = self.dark_process().await.output_folder.unwrap().to_path_buf().unwrap();
-        let keywords = [("IMAGETYP", "'Master Dark'"), ("NCOMBINE", "20"), ("EXPTIME", "300")];
+        let keywords = DARK_MASTER;
         settled_fits(&folder.join("master_dark_300s.fits"), &keywords);
     }
 
@@ -167,6 +190,12 @@ impl Fixture {
     fn raw_darks(&self) -> Vec<PathBuf> {
         let root = self.world.calibration.path.to_path_buf().unwrap();
         apply_support::DARKS.iter().map(|path| root.join(path)).collect()
+    }
+
+    /// The frozen raw the Raws step moves first.
+    async fn trash_target(&self) -> Uuid {
+        let process = self.dark_process().await;
+        process.raws_frozen[0].asset_id
     }
 
     async fn keep_raws(&self) {
@@ -224,7 +253,13 @@ async fn the_watch_registers_the_master_before_the_raws_go_to_the_trash() {
     assert_eq!(
         root.join(provenance.source.relative_path.to_path_buf().unwrap()),
         stored,
-        "it links to its source file and records no raw inputs (D-W93)"
+        "it links to its stored file and records no raw inputs (D-W93)"
+    );
+    let output = provenance.tool_output.expect("J36 S11: the application output is recorded");
+    assert_eq!(
+        output.path.to_path_buf().unwrap(),
+        done.output_folder.clone().unwrap().to_path_buf().unwrap().join("master_dark_300s.fits"),
+        "the source is the application output, apart from the stored copy"
     );
     let mut moved = fx.trash.moved.lock().unwrap().clone();
     moved.sort();
@@ -346,7 +381,7 @@ async fn two_simultaneous_stacks_launch_once() {
 #[tokio::test]
 async fn a_master_written_before_stack_is_not_detected() {
     let fx = fixture().await;
-    let keywords = [("IMAGETYP", "'Master Dark'"), ("NCOMBINE", "20"), ("EXPTIME", "300")];
+    let keywords = DARK_MASTER;
     settled_fits(&fx.output.join("old_master_dark.fits"), &keywords);
     fx.stack().await;
     fx.library().calibration_watch(&fx.host, false).await.unwrap();
@@ -366,7 +401,7 @@ async fn two_flat_sets_on_one_folder_each_take_only_their_own_master() {
     let ha = ha.unwrap();
     fx.library().calibration_stack(oiii.id, fx.profile, output, &fx.host).await.unwrap();
     let folder = ha.output_folder.clone().unwrap().to_path_buf().unwrap();
-    let keywords = [("IMAGETYP", "'Master Flat'"), ("NCOMBINE", "2"), ("FILTER", "'Ha      '")];
+    let keywords = HA_FLAT_MASTER;
     settled_fits(&folder.join("master_flat_ha.fits"), &keywords);
     let (x, y) = tokio::join!(
         fx.library().calibration_watch(&fx.host, false),
@@ -396,6 +431,10 @@ async fn a_relaunch_between_steps_runs_the_next_step() {
         serde_json::from_value(serde_json::json!({
             "path": NativePath::from_path(&master),
             "stackCount": 20,
+            "fingerprint": ObservationFingerprint {
+                content_sha256: None,
+                ..InventoryProbe::default().fingerprint(&master).unwrap()
+            },
         }))
         .unwrap(),
     );
@@ -516,7 +555,7 @@ async fn one_flat_in_two_folders_registers_for_its_own_set_only() {
     let ha = fx.library().calibration_stack(ha.id, fx.profile, output.clone(), &fx.host).await;
     let oiii = fx.library().calibration_stack(oiii.id, fx.profile, output, &fx.host).await;
     let (ha, oiii) = (ha.unwrap(), oiii.unwrap());
-    let keywords = [("IMAGETYP", "'Master Flat'"), ("NCOMBINE", "2"), ("FILTER", "'Ha      '")];
+    let keywords = HA_FLAT_MASTER;
     for process in [&ha, &oiii] {
         let folder = process.output_folder.clone().unwrap().to_path_buf().unwrap();
         settled_fits(&folder.join("master_flat_ha.fits"), &keywords);
@@ -653,7 +692,10 @@ async fn an_uncertain_move_waits_for_its_confirmation() {
     assert_eq!(fx.trash.moved.lock().unwrap().len(), 1, "nothing else moved");
 
     let uncertain = kept.raws_journal[0].asset_id;
-    reopened.calibration_confirm_trashed(id, uncertain).await.unwrap();
+    let pending = reopened.calibration_pending_frames(id).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(!pending[0].present && !pending[0].replaced, "the frame left its path");
+    reopened.calibration_reconcile_frame(id, uncertain, FrameReconcile::Trashed).await.unwrap();
     let done = reopened.calibration_retry(id, &fx.host).await.unwrap();
     assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.steps);
     assert_eq!(fx.trash.moved.lock().unwrap().len(), 1, "Keep leaves the other raw");
@@ -699,4 +741,227 @@ async fn a_relaunch_pass_leaves_a_live_stack_claim_alone() {
     assert!(stack.await.unwrap().is_err());
     let after = fx.library().catalog().calibration_process(process.id).await.unwrap();
     assert_eq!(after.status(), ProcessStatus::AwaitingStack, "{:?}", after.steps);
+}
+
+// ── Review probes (w2r2-review-2038-4) ───────────────────────────────────────
+
+/// Review 4, blocker 1: a master of another camera or exposure, or one that
+/// records no exposure, is not the set's master; the raws stay.
+#[tokio::test]
+async fn a_master_of_another_camera_or_exposure_is_not_the_sets() {
+    for keywords in [
+        &[
+            ("IMAGETYP", "'Master Dark'"),
+            ("NCOMBINE", "20"),
+            ("EXPTIME", "5"),
+            ("INSTRUME", "'ASI294MM'"),
+            ("GAIN", "100"),
+        ][..],
+        &[("IMAGETYP", "'Master Dark'"), ("NCOMBINE", "20"), ("INSTRUME", "'ASI2600MM'")][..],
+    ] {
+        let fx = fixture().await;
+        let id = fx.stack().await.id;
+        let folder = fx.dark_process().await.output_folder.unwrap().to_path_buf().unwrap();
+        settled_fits(&folder.join("master_dark.fits"), keywords);
+        fx.library().calibration_watch(&fx.host, false).await.unwrap();
+        let _ = fx.library().calibration_detect_now(id, &fx.host).await;
+        let process = fx.library().catalog().calibration_process(id).await.unwrap();
+        assert!(process.master_id.is_none(), "{keywords:?}: {:?}", process.steps);
+        assert!(fx.trash.moved.lock().unwrap().is_empty(), "no raw moved");
+    }
+}
+
+/// Review 4, blocker 2: an application not proven read-only gets working
+/// copies, never the original raws.
+#[tokio::test]
+async fn a_write_prone_application_gets_working_copies() {
+    let fx = fixture().await;
+    let program = fx.world.temp.path().join("other");
+    fs::write(&program, b"").unwrap();
+    let profile = fx
+        .world
+        .catalog()
+        .create_profile(&ProfileInput {
+            name: "Other".into(),
+            kind: ProfileKind::Siril,
+            executable: Some(NativePath::from_path(&program)),
+            args: vec!["{view}".into()],
+            capability_evidence: CapabilityEvidence::default(),
+        })
+        .await
+        .unwrap()
+        .id;
+    let process = fx.dark_process().await;
+    let output = NativePath::from_path(&fx.output);
+    fx.library().calibration_stack(process.id, profile, output, &fx.host).await.unwrap();
+    let launch = fx.launcher.0.lock().unwrap()[0].clone();
+    let originals = fx.raw_darks();
+    let handed: Vec<&String> = launch
+        .args
+        .iter()
+        .filter(|arg| Path::new(arg).extension().is_some_and(|ext| ext == "fits"))
+        .collect();
+    assert_eq!(handed.len(), originals.len(), "{:?}", launch.args);
+    for arg in handed {
+        let path = PathBuf::from(arg);
+        assert!(!originals.contains(&path), "an original was handed over: {arg}");
+        assert!(path.starts_with(&launch.view), "the copy is in the output folder");
+        assert!(path.is_file());
+    }
+}
+
+/// Stops the first move at its support check until released.
+struct Paused {
+    entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+    inner: Arc<Bin>,
+}
+
+impl OsTrash for Paused {
+    fn support(&self, path: &Path, size: u64) -> TrashSupport {
+        if let Some(entered) = self.entered.lock().unwrap().take() {
+            entered.send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+        }
+        self.inner.support(path, size)
+    }
+
+    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+        self.inner.move_to_trash(entry)
+    }
+}
+
+/// Review 4, blocker 3: a quality decision never lands between the final
+/// check and the move: a raw marked Unusable is never also trashed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_quality_decision_and_the_move_never_overlap() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let paused = Arc::new(Paused {
+        entered: Mutex::new(Some(entered_tx)),
+        release: Mutex::new(release_rx),
+        inner: Arc::clone(&fx.trash),
+    });
+    let host =
+        ProcessHost { launcher: Arc::clone(&fx.host.launcher), trash: paused as Arc<dyn OsTrash> };
+    // Read before the move holds the catalog writer.
+    let first = fx.trash_target().await;
+    let asset = fx.world.catalog().asset(first).await.unwrap();
+    let library = Arc::clone(fx.library());
+    let watch = tokio::spawn(async move { library.calibration_watch(&host, false).await });
+    let entered = tokio::task::spawn_blocking(move || {
+        entered_rx.recv_timeout(Duration::from_secs(60)).is_ok()
+    });
+    assert!(entered.await.unwrap(), "the move started");
+    let expected = ExpectedAsset {
+        asset_id: first,
+        decision_revision: asset.decision_revision,
+        fingerprint: asset.fingerprint,
+    };
+    let library = Arc::clone(fx.library());
+    let decide = tokio::spawn(async move {
+        library
+            .catalog()
+            .set_quality(&[expected], Quality::Unusable, InventoryProbe::default())
+            .await
+            .map(|_| ())
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let overlapped = decide.is_finished();
+    release_tx.send(()).unwrap();
+    watch.await.unwrap().unwrap();
+    let decided = decide.await.unwrap();
+    assert!(!overlapped, "the decision committed while the move was under way");
+    let after = fx.world.catalog().asset(first).await.unwrap();
+    assert!(
+        !(decided.is_ok()
+            && after.availability == Availability::Trashed
+            && after.quality == Quality::Unusable),
+        "a raw marked Unusable was trashed"
+    );
+    let process = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_ne!(process.steps.raws.state, StepState::Running);
+}
+
+/// Review 4, blocker 4: Import resumed after its file reached the
+/// Calibration location recognizes its own install.
+#[tokio::test]
+async fn a_resumed_import_recognizes_its_own_install() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    fx.trash.refuse.store(true, Ordering::SeqCst);
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let catalog = fx.library().catalog();
+    let mut process = catalog.calibration_process(id).await.unwrap();
+    assert!(process.stored.as_ref().unwrap().to_path_buf().unwrap().is_file());
+    // The stop between the install and Import's Done.
+    process.steps.import = StepRecord { state: StepState::Running, ..StepRecord::todo() };
+    process.steps.register = StepRecord::todo();
+    process.steps.raws = StepRecord::todo();
+    process.stored = None;
+    process.master_id = None;
+    catalog.save_calibration_process(&mut process).await.unwrap();
+    fx.trash.refuse.store(false, Ordering::SeqCst);
+    let reopened = Library::open(&fx.world.db, None).await.unwrap();
+    reopened.calibration_watch(&fx.host, true).await.unwrap();
+    let done = reopened.catalog().calibration_process(id).await.unwrap();
+    assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.steps);
+}
+
+/// Review 4, blocker 6: a frame a stop left at Intent is settled as still
+/// present, with Keep on, without a false claim.
+#[tokio::test]
+async fn an_intent_frame_still_in_place_is_settled_and_kept() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    fx.trash.refuse.store(true, Ordering::SeqCst);
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let catalog = fx.library().catalog();
+    let mut process = catalog.calibration_process(id).await.unwrap();
+    let frame = process.raws_frozen[0].asset_id;
+    process.raws_operation.get_or_insert_with(Uuid::new_v4);
+    process.raws_journal = vec![RawMove { asset_id: frame, state: RawMoveState::Intent }];
+    process.steps.raws = StepRecord { state: StepState::Running, ..StepRecord::todo() };
+    catalog.save_calibration_process(&mut process).await.unwrap();
+    let reopened = Library::open(&fx.world.db, None).await.unwrap();
+    reopened.calibration_watch(&fx.host, true).await.unwrap();
+    fx.keep_raws().await;
+    let pending = reopened.calibration_pending_frames(id).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].present, "the frame is still in place");
+    assert!(reopened
+        .calibration_reconcile_frame(id, frame, FrameReconcile::Trashed)
+        .await
+        .is_err());
+    reopened.calibration_reconcile_frame(id, frame, FrameReconcile::StillPresent).await.unwrap();
+    let done = reopened.calibration_retry(id, &fx.host).await.unwrap();
+    assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.steps);
+    assert_eq!(done.raws, Some(RawsOutcome::Kept));
+    assert!(fx.raw_darks().iter().all(|path| path.is_file()));
+}
+
+/// Review 4, blocker 7: Keep after every frozen raw moved reports Trashed.
+#[tokio::test]
+async fn keep_after_every_raw_moved_reports_trashed() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let catalog = fx.library().catalog();
+    let mut process = catalog.calibration_process(id).await.unwrap();
+    assert_eq!(process.raws, Some(RawsOutcome::Trashed));
+    process.steps.raws = StepRecord { state: StepState::Running, ..StepRecord::todo() };
+    process.raws = None;
+    catalog.save_calibration_process(&mut process).await.unwrap();
+    fx.keep_raws().await;
+    let reopened = Library::open(&fx.world.db, None).await.unwrap();
+    reopened.calibration_watch(&fx.host, true).await.unwrap();
+    let done = reopened.catalog().calibration_process(id).await.unwrap();
+    assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.steps);
+    assert_eq!(done.raws, Some(RawsOutcome::Trashed), "no raw was kept");
 }

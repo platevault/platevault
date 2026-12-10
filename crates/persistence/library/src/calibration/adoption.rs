@@ -279,6 +279,7 @@ impl Catalog {
                 source: review.source.clone(),
                 origin: review.origin.clone(),
                 adopted_at,
+                tool_output: None,
             },
             asset_id: None,
             hidden: false,

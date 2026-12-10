@@ -12,7 +12,7 @@
 
 use std::collections::BTreeSet;
 
-use platevault_model::{Asset, Availability, LibraryError};
+use platevault_model::{ApplicableQuality, Asset, Availability, LibraryError, Revision};
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Connection, Row, SqliteConnection};
@@ -106,6 +106,69 @@ impl Catalog {
             recorded
         });
         Ok(recorded)
+    }
+
+    /// Move one frame and record it with the catalog writer held, so no
+    /// quality decision or other write lands between the check and the
+    /// record (review 4, blocker 3). The frame must still be Available, not
+    /// Unusable, hold `frame.sha256` and, when `decision_revision` is given,
+    /// carry that decision revision; otherwise nothing moves and the reason
+    /// is returned. `mover` runs on a blocking thread and reports whether the
+    /// frame left its path; a moved frame is recorded in the same
+    /// transaction.
+    ///
+    /// # Errors
+    /// A persistence failure, or the record's refusal (the move is then
+    /// unrecorded and the caller treats it as uncertain).
+    pub async fn trash_guarded<T, F>(
+        &self,
+        storage_operation_id: Uuid,
+        frame: &TrashedFrame,
+        decision_revision: Option<Revision>,
+        mover: F,
+    ) -> Result<std::result::Result<T, String>>
+    where
+        F: FnOnce() -> (T, bool) + Send + 'static,
+        T: Send + 'static,
+    {
+        if !valid_sha256(&frame.sha256) {
+            return Err(LibraryError::InvalidInput("a trashed frame needs a SHA-256".into()));
+        }
+        let outcome = write_txn!(self, |conn| {
+            let asset = load_asset(conn, frame.asset_id).await?;
+            let refusal = if asset.availability != Availability::Available {
+                Some("is not available in the catalog")
+            } else if asset.applicable_quality() == ApplicableQuality::Unusable {
+                Some("is marked Unusable")
+            } else if asset
+                .fingerprint
+                .content_sha256
+                .as_ref()
+                .is_some_and(|sha| *sha != frame.sha256)
+            {
+                Some("holds bytes other than its indexed digest")
+            } else if decision_revision.is_some_and(|revision| revision != asset.decision_revision)
+            {
+                Some("had a quality decision while Raws was moving it")
+            } else {
+                None
+            };
+            if let Some(why) = refusal {
+                Err(format!("{} {why}; it stays in place", asset.relative_path.display()))
+            } else {
+                let (value, left_path) =
+                    tokio::task::spawn_blocking(mover).await.map_err(|error| {
+                        LibraryError::PersistenceFailure(format!(
+                            "the move did not finish: {error}"
+                        ))
+                    })?;
+                if left_path {
+                    record_one(conn, storage_operation_id, frame, &now()?).await?;
+                }
+                Ok(value)
+            }
+        });
+        Ok(outcome)
     }
 
     /// The Sessions "Trashed" filter's frames: each Trashed frame of a session the

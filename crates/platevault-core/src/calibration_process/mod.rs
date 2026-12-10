@@ -123,6 +123,7 @@ pub fn begin_stack(
     process.stored = None;
     process.stored_sha256 = None;
     process.stored_fingerprint = None;
+    process.import_target = None;
     process.raws = None;
     process.raws_operation = None;
     process.raws_journal.clear();
@@ -209,7 +210,11 @@ pub fn recover(process: &mut CalibrationProcess) -> bool {
 
 /// Frames whose move to the OS Trash started and was never recorded.
 fn unsettled(process: &CalibrationProcess) -> usize {
-    process.raws_journal.iter().filter(|entry| entry.state != RawMoveState::Moved).count()
+    process
+        .raws_journal
+        .iter()
+        .filter(|entry| matches!(entry.state, RawMoveState::Intent | RawMoveState::Uncertain))
+        .count()
 }
 
 /// Look for the master. While the watch runs and nothing is there, Detect
@@ -247,8 +252,9 @@ pub async fn detect<E: ProcessEffects, S: ProcessStore>(
     }
 }
 
-/// Keep raw frames: never once a frame's move is unsettled; frames an
-/// earlier attempt moved make the outcome Partial.
+/// Keep raw frames: never once a frame's move is unsettled. The outcome
+/// counts the frozen frames an earlier attempt moved: none is Kept, all is
+/// Trashed, some is Partial (review 4, blocker 7).
 fn kept(process: &mut CalibrationProcess) -> Result<(), StepError> {
     let pending = unsettled(process);
     if pending > 0 {
@@ -260,7 +266,22 @@ fn kept(process: &mut CalibrationProcess) -> Result<(), StepError> {
             ),
         ));
     }
-    process.raws = Some(if process.raws_journal.is_empty() {
+    let count = |state: RawMoveState| {
+        process
+            .raws_frozen
+            .iter()
+            .filter(|raw| {
+                process
+                    .raws_journal
+                    .iter()
+                    .any(|entry| entry.asset_id == raw.asset_id && entry.state == state)
+            })
+            .count()
+    };
+    let (moved, elsewhere) = (count(RawMoveState::Moved), count(RawMoveState::Elsewhere));
+    process.raws = Some(if moved > 0 && moved == process.raws_frozen.len() {
+        RawsOutcome::Trashed
+    } else if moved + elsewhere == 0 {
         RawsOutcome::Kept
     } else {
         RawsOutcome::Partial
@@ -333,11 +354,13 @@ pub async fn stack<E: ProcessEffects, S: ProcessStore>(
     profile_id: Uuid,
     output_folder: NativePath,
     raws_frozen: Vec<crate::FrozenRaw>,
+    set_evidence: std::collections::BTreeMap<String, String>,
     now: &str,
 ) -> Result<(), LibraryError> {
     let mut next = process.clone();
     begin_stack(&mut next, profile_id, output_folder)?;
     next.raws_frozen = raws_frozen;
+    next.set_evidence = set_evidence;
     store.save(&mut next).await?;
     if let Err(refusal) = effects.launch(&next).await {
         let mut back = process.clone();

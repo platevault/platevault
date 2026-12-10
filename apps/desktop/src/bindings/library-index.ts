@@ -1308,6 +1308,22 @@ export const commands = {
 	 */
 	calibrationRetry: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_retry", { processId })),
 	/**
+	 *  Settle one raw frame whose move to the OS Trash did not report its
+	 *  outcome: still at its path (verified), in the OS Trash, or neither.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` when the frame's move is settled; `IdentityConflict`
+	 *  when the frame's path contradicts the answer.
+	 */
+	calibrationReconcileFrame: (processId: string, assetId: string, answer: FrameReconcile) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_reconcile_frame", { processId, assetId, answer })),
+	/**
+	 *  The raw frames whose move to the OS Trash did not report its outcome.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown process.
+	 */
+	calibrationPendingFrames: (processId: string) => typedError<PendingFrame[], ErrorResponse>(__TAURI_INVOKE("calibration_pending_frames", { processId })),
+	/**
 	 *  Every handoff profile by name.
 	 * 
 	 *  # Errors
@@ -4694,6 +4710,21 @@ export type FramePreview_Serialize = {
 };
 
 /**  The stars of a frame's valid record, or its state when none exists. */
+/**
+ *  The user's answer for one frame whose move did not report its outcome
+ *  (review 4, blocker 6).
+ */
+export type FrameReconcile = 
+/**
+ *  The frame is still at its path with the bytes Stack froze; the app
+ *  verifies that before it settles the frame as not moved.
+ */
+"still_present" | 
+/**  The frame is in the OS Trash. */
+"trashed" | 
+/**  The frame is neither at its path nor in the OS Trash. */
+"not_trashed";
+
 export type FrameStars = FrameStars_Serialize | FrameStars_Deserialize;
 
 /**  The stars of a frame's valid record, or its state when none exists. */
@@ -6231,6 +6262,11 @@ export type MasterProvenance_Deserialize = {
 	source: ReviewedSource_Deserialize,
 	origin: MasterOrigin,
 	adoptedAt: string,
+	/**
+	 *  A calibration process's master: the stacking application's output
+	 *  file it was copied from (J36 S11), apart from the installed copy.
+	 */
+	toolOutput?: ToolOutput_Deserialize | null,
 };
 
 export type MasterProvenance_Serialize = {
@@ -6238,6 +6274,11 @@ export type MasterProvenance_Serialize = {
 	source: ReviewedSource_Serialize,
 	origin: MasterOrigin,
 	adoptedAt: string,
+	/**
+	 *  A calibration process's master: the stacking application's output
+	 *  file it was copied from (J36 S11), apart from the installed copy.
+	 */
+	toolOutput?: ToolOutput_Serialize | null,
 };
 
 /**  Why an offered input is not pinned automatically. */
@@ -7020,6 +7061,20 @@ export type PendingChange_Serialize = ({ change: "session_added"; sessionId: str
  *  OS notification permission as the notification adapter reports it. Only
  *  `granted` lets a reminder be submitted.
  */
+/**
+ *  One raw frame whose move to the OS Trash did not report its outcome,
+ *  with what the user needs to answer for it.
+ */
+export type PendingFrame = {
+	assetId: string,
+	/**  Absolute path the frame had at Stack. */
+	path: NativePathWire,
+	/**  The path still holds the bytes Stack handed over. */
+	present: boolean,
+	/**  Something else is at the path. */
+	replaced: boolean,
+};
+
 export type PermissionState = { state: "granted" } | { state: "denied" } | { state: "not_determined" } | { state: "unavailable"; reason: UnavailableReason };
 
 /**
@@ -10168,6 +10223,34 @@ export type Tonight_Serialize = {
 	darkness: DarknessWindow_Serialize | null,
 	method: string,
 	unavailableReason: HomePlanningUnavailable | null,
+};
+
+/**
+ *  The stacking application's output a process master was copied from,
+ *  as Detect read it and Register re-read it.
+ */
+export type ToolOutput = ToolOutput_Serialize | ToolOutput_Deserialize;
+
+/**
+ *  The stacking application's output a process master was copied from,
+ *  as Detect read it and Register re-read it.
+ */
+export type ToolOutput_Deserialize = {
+	/**  Absolute path of the application's output file. */
+	path: NativePathWire,
+	fingerprint: ObservationFingerprint_Deserialize,
+	sha256: string,
+};
+
+/**
+ *  The stacking application's output a process master was copied from,
+ *  as Detect read it and Register re-read it.
+ */
+export type ToolOutput_Serialize = {
+	/**  Absolute path of the application's output file. */
+	path: NativePathWire,
+	fingerprint: ObservationFingerprint_Serialize,
+	sha256: string,
 };
 
 /**  One item a Trash row moves under its approval. */

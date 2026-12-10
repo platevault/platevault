@@ -145,6 +145,11 @@ pub struct DetectedMaster {
     #[serde(default)]
     #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
     pub sha256: Option<String>,
+    /// The output file's identity when Detect read it; Register re-reads the
+    /// application's output against it and records it as the source.
+    #[serde(default)]
+    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
+    pub fingerprint: Option<ObservationFingerprint>,
 }
 
 /// One raw frame Stack handed over, with the bytes it had then: Raws moves
@@ -172,6 +177,39 @@ pub enum RawMoveState {
     Uncertain,
     /// Moved and recorded in the catalog.
     Moved,
+    /// The user reported the frame is neither at its path nor in the OS
+    /// Trash: it is settled, never moved by this process and not kept.
+    Elsewhere,
+}
+
+/// One raw frame whose move to the OS Trash did not report its outcome,
+/// with what the user needs to answer for it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PendingFrame {
+    pub asset_id: Uuid,
+    /// Absolute path the frame had at Stack.
+    pub path: NativePath,
+    /// The path still holds the bytes Stack handed over.
+    pub present: bool,
+    /// Something else is at the path.
+    pub replaced: bool,
+}
+
+/// The user's answer for one frame whose move did not report its outcome
+/// (review 4, blocker 6).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum FrameReconcile {
+    /// The frame is still at its path with the bytes Stack froze; the app
+    /// verifies that before it settles the frame as not moved.
+    StillPresent,
+    /// The frame is in the OS Trash.
+    Trashed,
+    /// The frame is neither at its path nor in the OS Trash.
+    NotTrashed,
 }
 
 /// One frame's entry in the Raws journal.
@@ -235,6 +273,16 @@ pub struct CalibrationProcess {
     #[serde(default)]
     #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
     pub raws_journal: Vec<RawMove>,
+    /// The set's catalog evidence Stack froze (canonical field name to
+    /// value): Detect takes only a master that records every one of them.
+    #[serde(default)]
+    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
+    pub set_evidence: std::collections::BTreeMap<String, String>,
+    /// Where this attempt's Import installs the master, journaled before the
+    /// file is written, so a resumed Import recognizes its own file.
+    #[serde(default)]
+    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
+    pub import_target: Option<NativePath>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -305,6 +353,8 @@ impl CalibrationProcess {
             raws_frozen: Vec::new(),
             raws_operation: None,
             raws_journal: Vec::new(),
+            set_evidence: std::collections::BTreeMap::new(),
+            import_target: None,
             created_at: now.to_owned(),
             updated_at: now.to_owned(),
         }

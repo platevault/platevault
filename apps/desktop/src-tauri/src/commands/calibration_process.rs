@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use platevault_core::calibration_process::ProcessHost;
 use platevault_core::library::Library;
-use platevault_core::{CalibrationProcess, NativePath, OpenCalibrationProcess};
+use platevault_core::{
+    CalibrationProcess, FrameReconcile, NativePath, OpenCalibrationProcess, PendingFrame,
+};
 use tauri::State;
 use uuid::Uuid;
 
@@ -130,4 +132,37 @@ pub async fn calibration_retry(
     process_id: Uuid,
 ) -> Reply<CalibrationProcess> {
     library.calibration_retry(process_id, &host(&trash)).await.map_err(fail(Some(process_id)))
+}
+
+/// Settle one raw frame whose move to the OS Trash did not report its
+/// outcome: still at its path (verified), in the OS Trash, or neither.
+///
+/// # Errors
+/// `InvalidInput` when the frame's move is settled; `IdentityConflict`
+/// when the frame's path contradicts the answer.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_reconcile_frame(
+    library: State<'_, Arc<Library>>,
+    process_id: Uuid,
+    asset_id: Uuid,
+    answer: FrameReconcile,
+) -> Reply<CalibrationProcess> {
+    library
+        .calibration_reconcile_frame(process_id, asset_id, answer)
+        .await
+        .map_err(fail(Some(process_id)))
+}
+
+/// The raw frames whose move to the OS Trash did not report its outcome.
+///
+/// # Errors
+/// `NotFound` for an unknown process.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_pending_frames(
+    library: State<'_, Arc<Library>>,
+    process_id: Uuid,
+) -> Reply<Vec<PendingFrame>> {
+    library.calibration_pending_frames(process_id).await.map_err(fail(Some(process_id)))
 }

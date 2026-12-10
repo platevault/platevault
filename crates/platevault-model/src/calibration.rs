@@ -727,6 +727,22 @@ pub struct MasterProvenance {
     pub source: ReviewedSource,
     pub origin: MasterOrigin,
     pub adopted_at: String,
+    /// A calibration process's master: the stacking application's output
+    /// file it was copied from (J36 S11), apart from the installed copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_output: Option<ToolOutput>,
+}
+
+/// The stacking application's output a process master was copied from,
+/// as Detect read it and Register re-read it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ToolOutput {
+    /// Absolute path of the application's output file.
+    pub path: NativePath,
+    pub fingerprint: ObservationFingerprint,
+    pub sha256: String,
 }
 
 /// A master adopted into a Calibration location. Library corrections of the

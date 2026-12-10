@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use platevault_model::{
     AdoptedMaster, AdoptionDestination, AdoptionReview, CalibrationProcess, CaptureMetadata,
     Classification, InputKind, LibraryError, MasterOrigin, MasterProvenance, NativePath,
-    ObservationFingerprint, ReviewState, ReviewedSource,
+    ObservationFingerprint, ReviewState, ReviewedSource, ToolOutput,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -29,6 +29,8 @@ pub struct StoredMaster {
     pub fingerprint: ObservationFingerprint,
     pub classification: Classification,
     pub observed: CaptureMetadata,
+    /// The application output the master was copied from (J36 S11).
+    pub tool_output: ToolOutput,
 }
 
 impl Catalog {
@@ -229,6 +231,7 @@ impl Catalog {
                         source,
                         origin,
                         adopted_at: at.clone(),
+                        tool_output: Some(stored.tool_output.clone()),
                     },
                     asset_id: None,
                     hidden: false,

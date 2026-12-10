@@ -277,6 +277,8 @@ macro_rules! library_commands {
             crate::commands::calibration_process::calibration_detect_now,
             crate::commands::calibration_process::calibration_cancel_stack,
             crate::commands::calibration_process::calibration_retry,
+            crate::commands::calibration_process::calibration_reconcile_frame,
+            crate::commands::calibration_process::calibration_pending_frames,
             // profiles
             crate::commands::profiles::prepare_profiles,
             crate::commands::profiles::prepare_profile_create,

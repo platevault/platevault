@@ -8,7 +8,7 @@
 //! Register records it (D-W93: no raw inputs), and Raws moves the session's
 //! frames to the OS Trash through the custody checks.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -31,9 +31,9 @@ use crate::{
 };
 use crate::{
     CalibrationProcess, CalibrationRules, CandidateRef, DetectedMaster, EntryEvidence, EntryKind,
-    FrozenRaw, InputForm, InputKind, KeptCopy, LibraryError, LocationLifecycle, LocationRole,
-    NamingFrameType, NativePath, OpenCalibrationProcess, ProcessReason, RawMove, RawMoveState,
-    StepState,
+    FrameReconcile, FrozenRaw, InputForm, InputKind, KeptCopy, LibraryError, LocationLifecycle,
+    LocationRole, NamingFrameType, NativePath, OpenCalibrationProcess, PendingFrame, ProcessReason,
+    RawMove, RawMoveState, StepState, ToolOutput,
 };
 
 /// A master's last write must be this old before Detect takes it as done.
@@ -179,12 +179,20 @@ impl Library {
         let folder = output_folder.to_path_buf()?.join(format!("PlateVault {}", Uuid::new_v4()));
         // The candidate manifest; the saved process keeps the earlier one
         // until the claim saves, and gets it back on a refusal.
-        let frozen = self.freeze_raws(&process).await?;
+        let (frozen, evidence) = self.freeze_raws(&process).await?;
         let effects = Effects { library: self, host };
         let attempt = NativePath::from_path(&folder);
-        let stacked =
-            super::stack(&mut process, &effects, &Store(self), profile_id, attempt, frozen, &now())
-                .await;
+        let stacked = super::stack(
+            &mut process,
+            &effects,
+            &Store(self),
+            profile_id,
+            attempt,
+            frozen,
+            evidence,
+            &now(),
+        )
+        .await;
         if let Err(refusal) = stacked {
             // Only an empty folder goes: whatever the refused attempt left stays.
             let _ = fs::remove_dir(&folder);
@@ -206,24 +214,63 @@ impl Library {
         self.detect_one(id, host, true).await
     }
 
-    /// The user confirms one frame whose move to the OS Trash did not report
-    /// its outcome is in the OS Trash: it is recorded as trashed under the
-    /// process's operation. Only an Uncertain frame can be confirmed.
+    /// The frames of a process whose move to the OS Trash did not report
+    /// its outcome, each with what is at its path now.
     ///
     /// # Errors
-    /// `InvalidInput` when the frame's move is not uncertain.
-    pub async fn calibration_confirm_trashed(
+    /// `NotFound` for an unknown process.
+    pub async fn calibration_pending_frames(
+        &self,
+        id: Uuid,
+    ) -> Result<Vec<PendingFrame>, LibraryError> {
+        let process = self.catalog().calibration_process(id).await?;
+        let mut frames = Vec::new();
+        for raw in &process.raws_frozen {
+            if !matches!(
+                journal_state(&process, raw.asset_id),
+                Some(RawMoveState::Intent | RawMoveState::Uncertain)
+            ) {
+                continue;
+            }
+            let path = raw.root.to_path_buf()?.join(raw.relative_path.to_path_buf()?);
+            let (probe, expected) = (path.clone(), raw.sha256.clone());
+            let present = blocking(move || Ok(holds(&probe, &expected))).await?;
+            frames.push(PendingFrame {
+                asset_id: raw.asset_id,
+                path: NativePath::from_path(&path),
+                present: present == Some(true),
+                replaced: present == Some(false),
+            });
+        }
+        Ok(frames)
+    }
+
+    /// The user settles one frame whose move to the OS Trash did not report
+    /// its outcome (an Intent a stop interrupted, or an Uncertain move;
+    /// review 4, blocker 6): still at its path (verified against the bytes
+    /// Stack froze, and not moved), in the OS Trash (recorded as trashed
+    /// under the process's operation) or elsewhere (settled, never moved by
+    /// this process). The frame's path must be empty for the last two.
+    ///
+    /// # Errors
+    /// `InvalidInput` when the frame's move is settled or Raws is moving;
+    /// `IdentityConflict` when the evidence contradicts the answer.
+    pub async fn calibration_reconcile_frame(
         &self,
         id: Uuid,
         asset_id: Uuid,
+        answer: FrameReconcile,
     ) -> Result<CalibrationProcess, LibraryError> {
         let _claim = Claim::require(id)?;
         let mut process = self.catalog().calibration_process(id).await?;
         if process.steps.raws.state == StepState::Running {
             return Err(LibraryError::InvalidInput("the raws are moving".into()));
         }
-        if journal_state(&process, asset_id) != Some(RawMoveState::Uncertain) {
-            return Err(LibraryError::InvalidInput("the frame's move is not uncertain".into()));
+        if !matches!(
+            journal_state(&process, asset_id),
+            Some(RawMoveState::Intent | RawMoveState::Uncertain)
+        ) {
+            return Err(LibraryError::InvalidInput("the frame's move is settled".into()));
         }
         let (Some(operation), Some(raw)) = (
             process.raws_operation,
@@ -231,9 +278,34 @@ impl Library {
         ) else {
             return Err(LibraryError::InvalidInput("the frame is not one Stack froze".into()));
         };
-        let frame = TrashedFrame { asset_id, sha256: raw.sha256 };
-        self.record_trashed(operation, &[frame]).await?;
-        set_journal(&mut process, asset_id, RawMoveState::Moved);
+        let path = raw.root.to_path_buf()?.join(raw.relative_path.to_path_buf()?);
+        let (probe, expected) = (path.clone(), raw.sha256.clone());
+        let present = blocking(move || Ok(holds(&probe, &expected))).await?;
+        match (answer, present) {
+            (FrameReconcile::StillPresent, Some(true)) => {
+                process.raws_journal.retain(|entry| entry.asset_id != asset_id);
+            }
+            (FrameReconcile::StillPresent, _) => {
+                return Err(LibraryError::IdentityConflict(format!(
+                    "{} does not hold the frame Stack handed over",
+                    path.display()
+                )));
+            }
+            (_, Some(_)) => {
+                return Err(LibraryError::IdentityConflict(format!(
+                    "{} is still at its path",
+                    path.display()
+                )));
+            }
+            (FrameReconcile::Trashed, None) => {
+                let frame = TrashedFrame { asset_id, sha256: raw.sha256 };
+                self.record_trashed(operation, &[frame]).await?;
+                set_journal(&mut process, asset_id, RawMoveState::Moved);
+            }
+            (FrameReconcile::NotTrashed, None) => {
+                set_journal(&mut process, asset_id, RawMoveState::Elsewhere);
+            }
+        }
         self.catalog().save_calibration_process(&mut process).await?;
         Ok(process)
     }
@@ -373,11 +445,13 @@ impl Library {
     /// logical member (the inventory leaves Unusable members out), for Stack
     /// to hand over and Raws to move only while they still hold these bytes.
     /// A copy whose bytes differ from its indexed digest, or no member left,
-    /// refuses Stack.
+    /// refuses Stack. Also returns the set's effective catalog evidence that
+    /// identifies its master (review 4, blocker 1): members that disagree, or
+    /// a set without its camera and its kind's key value, refuse Stack.
     async fn freeze_raws(
         &self,
         process: &CalibrationProcess,
-    ) -> Result<Vec<FrozenRaw>, LibraryError> {
+    ) -> Result<(Vec<FrozenRaw>, BTreeMap<String, String>), LibraryError> {
         let input = self
             .raw_sets()
             .await?
@@ -387,6 +461,7 @@ impl Library {
             .input;
         let detail = self.calibration_input(&input).await?;
         let mut frames = Vec::new();
+        let mut evidence: Option<BTreeMap<String, String>> = None;
         for member in &detail.members {
             let copy = member
                 .copies
@@ -403,7 +478,26 @@ impl Library {
                     "a frame of the raw set is not in an active location".into(),
                 ));
             }
+            let asset = self.catalog().asset(copy.asset_id).await?;
+            let identity = identity(process.kind, &asset.effective);
+            if evidence.as_ref().is_some_and(|set| *set != identity) {
+                return Err(LibraryError::InvalidInput(
+                    "the raw set's frames disagree on their camera, exposure, filter, size, \
+                     gain or temperature"
+                        .into(),
+                ));
+            }
+            evidence = Some(identity);
             frames.push((copy.clone(), location.path.to_path_buf()?));
+        }
+        let evidence = evidence.unwrap_or_default();
+        if let Some(field) =
+            required_fields(process.kind).iter().find(|field| !evidence.contains_key(&key(**field)))
+        {
+            return Err(LibraryError::InvalidInput(format!(
+                "the raw set's catalog evidence has no {}; correct it before Stack",
+                key(*field)
+            )));
         }
         if frames.is_empty() {
             return Err(LibraryError::InvalidInput(
@@ -453,7 +547,7 @@ impl Library {
                     sha256,
                 });
             }
-            Ok(frozen)
+            Ok((frozen, evidence))
         })
         .await
     }
@@ -514,16 +608,28 @@ impl ProcessEffects for Effects<'_> {
             .to_path_buf()?;
         let folder = process.output_folder.as_ref().map(NativePath::to_path_buf).transpose()?;
         let folder = folder.unwrap_or_default();
-        let mut inputs = Vec::with_capacity(process.raws_frozen.len());
+        // Only an application proven to leave its inputs unchanged reads the
+        // originals; any other gets working copies (review 4, blocker 2).
+        let copies =
+            (!profile.capability_evidence.inputs_read_only()).then(|| folder.join(WORKING_COPIES));
+        let mut originals = Vec::with_capacity(process.raws_frozen.len());
         for raw in &process.raws_frozen {
             let path = raw.root.to_path_buf()?.join(raw.relative_path.to_path_buf()?);
+            let handed = match &copies {
+                Some(copies) => copies.join(working_name(raw)?),
+                None => path.clone(),
+            };
             // shortcut: arguments carry UTF-8 paths only; a non-UTF-8 raw path
             // refuses Stack until profiles take a file list.
-            let path = path.to_str().map(ToOwned::to_owned).ok_or_else(|| {
-                LibraryError::invalid_field("raws", "a raw frame's path is not UTF-8")
-            })?;
-            inputs.push(path);
+            if handed.to_str().is_none() {
+                return Err(LibraryError::invalid_field("raws", "a raw frame's path is not UTF-8"));
+            }
+            originals.push((path, handed, raw.sha256.clone()));
         }
+        let inputs: Vec<String> = originals
+            .iter()
+            .filter_map(|(_, handed, _)| handed.to_str().map(ToOwned::to_owned))
+            .collect();
         let output = folder.to_str().map(ToOwned::to_owned).ok_or_else(|| {
             LibraryError::invalid_field("outputFolder", "the output folder is not UTF-8")
         })?;
@@ -533,7 +639,20 @@ impl ProcessEffects for Effects<'_> {
                 fs::create_dir_all(parent).map_err(io("output folder"))?;
             }
             // A new, empty folder per attempt: an existing one is refused.
-            fs::create_dir(&created).map_err(io("output folder"))
+            fs::create_dir(&created).map_err(io("output folder"))?;
+            if let Some(copies) = copies {
+                fs::create_dir(&copies).map_err(io("working copies"))?;
+                for (original, copy, sha256) in originals {
+                    fs::copy(&original, &copy).map_err(io("working copy"))?;
+                    if sha256_of(&copy).as_deref() != Some(sha256.as_str()) {
+                        return Err(LibraryError::IdentityConflict(format!(
+                            "{} changed while PlateVault copied it for the application",
+                            original.display()
+                        )));
+                    }
+                }
+            }
+            Ok(())
         })
         .await?;
         let mut args = profile.launch_args(&output);
@@ -552,17 +671,8 @@ impl ProcessEffects for Effects<'_> {
         let Some(folder) = process.output_folder.as_ref() else { return Ok(None) };
         let folder = folder.to_path_buf()?;
         let kind = process.kind;
-        let raw = match process.raws_frozen.first() {
-            Some(raw) => Some(raw.root.to_path_buf()?.join(raw.relative_path.to_path_buf()?)),
-            None => None,
-        };
-        blocking(move || {
-            let set = raw
-                .map(|raw| read_header(&raw).map_err(LibraryError::MetadataUnreadable))
-                .transpose()?;
-            settled_master(&folder, kind, set.as_ref())
-        })
-        .await
+        let set = process.set_evidence.clone();
+        blocking(move || settled_master(&folder, kind, &set)).await
     }
 
     async fn import(&self, process: &mut CalibrationProcess) -> Result<NativePath, StepError> {
@@ -595,6 +705,30 @@ impl ProcessEffects for Effects<'_> {
         target.push(name);
         let stored = target.clone();
         let expected = detected.sha256.clone();
+        // Journal the target before writing it, so a resumed Import knows
+        // its own (possibly partial) file from an unrelated one (review 4,
+        // blocker 4). A file already there that no journal names stays.
+        let planned = NativePath::from_path(&target);
+        if process.import_target.as_ref() != Some(&planned) {
+            let (probe, contained_root) = (target.clone(), root.clone());
+            let taken = blocking(move || {
+                if fs::symlink_metadata(&probe).is_err() {
+                    return Ok(None);
+                }
+                require_contained(&contained_root, &probe)?;
+                Ok(Some(probe))
+            })
+            .await
+            .map_err(step(ProcessReason::ImportFailed))?;
+            if let Some(taken) = taken {
+                return Err(StepError::new(
+                    ProcessReason::NameTaken,
+                    format!("{} holds a file this process did not install", taken.display()),
+                ));
+            }
+            process.import_target = Some(planned);
+            Store(self.library).save(process).await.map_err(step(ProcessReason::ImportFailed))?;
+        }
         let (sha256, fingerprint) = blocking(move || {
             Ok(store_copy(&root, &source, &target, expected.as_deref()).and_then(|sha256| {
                 let fingerprint = InventoryProbe::default()
@@ -637,18 +771,23 @@ impl ProcessEffects for Effects<'_> {
                 StepError::new(ProcessReason::RegisterFailed, "the master left its location")
             })?
             .to_path_buf();
-        let source = process
-            .detected
-            .as_ref()
-            .ok_or_else(|| StepError::new(ProcessReason::RegisterFailed, "Detect found no master"))?
-            .path
-            .to_path_buf()
-            .map_err(&failed)?;
+        let detected = process.detected.clone().ok_or_else(|| {
+            StepError::new(ProcessReason::RegisterFailed, "Detect found no master")
+        })?;
+        let output_identity = detected.fingerprint.clone().ok_or_else(|| {
+            StepError::new(ProcessReason::RegisterFailed, "Detect recorded no output identity")
+        })?;
+        let source = detected.path.to_path_buf().map_err(&failed)?;
         let read = stored.clone();
         let installed = expected.clone();
+        let output = output_identity.clone();
         let (fingerprint, header, sha256) = blocking(move || {
-            // The application's output is still the master Import copied.
-            if sha256_of(&source).as_deref() != Some(installed.as_str()) {
+            // The application's output is still the file Detect read and
+            // Import copied: its path, identity and bytes (CAL-FR-07).
+            let now = InventoryProbe::default().fingerprint(&source)?;
+            let now = crate::ObservationFingerprint { content_sha256: None, ..now };
+            if !now.equivalent(&output) || sha256_of(&source).as_deref() != Some(installed.as_str())
+            {
                 return Err(LibraryError::IdentityConflict(format!(
                     "{} is not the master Import copied",
                     source.display()
@@ -690,6 +829,11 @@ impl ProcessEffects for Effects<'_> {
             },
             classification,
             observed: header,
+            tool_output: ToolOutput {
+                path: detected.path,
+                fingerprint: output_identity,
+                sha256: expected,
+            },
         };
         let id = self
             .library
@@ -717,7 +861,7 @@ impl ProcessEffects for Effects<'_> {
                 .and_then(|root| Ok(root.join(raw.relative_path.to_path_buf()?)))
                 .map_err(&failed)?;
             let journaled = journal_state(process, raw.asset_id);
-            if journaled == Some(RawMoveState::Moved) {
+            if matches!(journaled, Some(RawMoveState::Moved | RawMoveState::Elsewhere)) {
                 continue;
             }
             let gone = matches!(
@@ -725,9 +869,9 @@ impl ProcessEffects for Effects<'_> {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound
             );
             match journaled {
-                // An uncertain move waits for the user's per-frame
-                // confirmation (calibration_confirm_trashed); neither a
-                // Retry nor a missing path confirms it.
+                // An uncertain move waits for the user's per-frame answer
+                // (calibration_reconcile_frame); neither a Retry nor a
+                // missing path settles it.
                 Some(RawMoveState::Uncertain) => return Err(unconfirmed(&path)),
                 Some(RawMoveState::Intent) if gone => {
                     return Err(self.uncertain(process, &raw, &path).await);
@@ -740,36 +884,73 @@ impl ProcessEffects for Effects<'_> {
                 }
                 _ => {}
             }
-            // The catalog can still record this move: the frame is indexed
-            // with these bytes, not trashed or retired, and not Unusable.
-            self.recordable(&raw).await?;
-            set_journal(process, raw.asset_id, RawMoveState::Intent);
-            store.save(process).await.map_err(&failed)?;
-            let source = EntryEvidence {
-                path: NativePath::from_path(&path),
-                root: Some(raw.root.clone()),
-                kind: EntryKind::File,
-                fingerprint: raw.fingerprint.clone(),
-                sha256: Some(raw.sha256.clone()),
-            };
-            let (trash, kept) = (Arc::clone(&self.host.trash), kept.clone());
-            let retirement =
-                blocking(move || Ok(trash::retire(trash.as_ref(), &source, &[kept], || Ok(()))))
-                    .await
-                    .map_err(&failed)?;
-            match retirement {
-                Retirement::Moved => self.record_moved(process, operation, &raw).await?,
-                Retirement::Uncertain(_) => {
-                    return Err(self.uncertain(process, &raw, &path).await);
-                }
-                Retirement::Unsupported(reason) | Retirement::Blocked(reason) => {
-                    process.raws_journal.retain(|entry| entry.asset_id != raw.asset_id);
-                    store.save(process).await.map_err(&failed)?;
-                    return Err(StepError::new(ProcessReason::TrashFailed, reason.detail));
-                }
-            }
+            self.move_one(process, &raw, &path, operation, &kept).await?;
         }
         Ok(())
+    }
+}
+
+impl Effects<'_> {
+    async fn paths_changed(&self, asset_id: Uuid) {
+        if let Ok(asset) = self.library.catalog().asset(asset_id).await {
+            self.library.recorded_paths_changed(asset.location_id);
+        }
+    }
+
+    /// Move one frozen frame to the OS Trash under the catalog guard.
+    async fn move_one(
+        &self,
+        process: &mut CalibrationProcess,
+        raw: &FrozenRaw,
+        path: &Path,
+        operation: Uuid,
+        kept: &KeptCopy,
+    ) -> Result<(), StepError> {
+        let failed = step(ProcessReason::TrashFailed);
+        // An early refusal; the guarded move re-checks it, and any
+        // quality decision after this read aborts the move.
+        let decided = self.recordable(raw).await?;
+        set_journal(process, raw.asset_id, RawMoveState::Intent);
+        Store(self.library).save(process).await.map_err(&failed)?;
+        let source = EntryEvidence {
+            path: NativePath::from_path(path),
+            root: Some(raw.root.clone()),
+            kind: EntryKind::File,
+            fingerprint: raw.fingerprint.clone(),
+            sha256: Some(raw.sha256.clone()),
+        };
+        let (trash, kept) = (Arc::clone(&self.host.trash), kept.clone());
+        let frame = TrashedFrame { asset_id: raw.asset_id, sha256: raw.sha256.clone() };
+        // The catalog writer is held from the final check through the
+        // move and its record, so a quality decision either commits
+        // first and aborts the move, or waits until it is recorded
+        // (review 4, blocker 3).
+        let guarded = self
+            .library
+            .catalog()
+            .trash_guarded(operation, &frame, Some(decided), move || {
+                let retirement = trash::retire(trash.as_ref(), &source, &[kept], || Ok(()));
+                let moved = matches!(retirement, Retirement::Moved);
+                (retirement, moved)
+            })
+            .await;
+        match guarded {
+            Ok(Ok(Retirement::Moved)) => {
+                self.paths_changed(raw.asset_id).await;
+                set_journal(process, raw.asset_id, RawMoveState::Moved);
+                Store(self.library).save(process).await.map_err(&failed)
+            }
+            Ok(Ok(Retirement::Uncertain(_))) => Err(self.uncertain(process, raw, path).await),
+            Ok(Ok(Retirement::Unsupported(reason) | Retirement::Blocked(reason))) => {
+                Err(self.not_moved(process, raw, reason.detail).await)
+            }
+            Ok(Err(refusal)) => Err(self.not_moved(process, raw, refusal).await),
+            Err(error) if path_gone(path) => {
+                tracing::warn!(%error, "a moved raw frame was not recorded");
+                Err(self.uncertain(process, raw, path).await)
+            }
+            Err(error) => Err(self.not_moved(process, raw, error.to_string()).await),
+        }
     }
 }
 
@@ -812,7 +993,8 @@ impl Effects<'_> {
     }
 
     /// The catalog would record this frame's move: refuse before it moves.
-    async fn recordable(&self, raw: &FrozenRaw) -> Result<(), StepError> {
+    /// Returns the asset's decision revision as read.
+    async fn recordable(&self, raw: &FrozenRaw) -> Result<crate::Revision, StepError> {
         let asset = self
             .library
             .catalog()
@@ -834,21 +1016,37 @@ impl Effects<'_> {
         if asset.fingerprint.content_sha256.as_ref().is_some_and(|sha| *sha != raw.sha256) {
             return refuse("holds bytes other than its indexed digest");
         }
-        Ok(())
+        Ok(asset.decision_revision)
     }
 
-    async fn record_moved(
+    /// The frame did not move: drop its intent and fail with `detail`.
+    async fn not_moved(
         &self,
         process: &mut CalibrationProcess,
-        operation: Uuid,
         raw: &FrozenRaw,
-    ) -> Result<(), StepError> {
-        let failed = step(ProcessReason::TrashFailed);
-        let frame = TrashedFrame { asset_id: raw.asset_id, sha256: raw.sha256.clone() };
-        self.library.record_trashed(operation, &[frame]).await.map_err(&failed)?;
-        set_journal(process, raw.asset_id, RawMoveState::Moved);
-        Store(self.library).save(process).await.map_err(&failed)
+        detail: String,
+    ) -> StepError {
+        process.raws_journal.retain(|entry| entry.asset_id != raw.asset_id);
+        match Store(self.library).save(process).await {
+            Ok(()) => StepError::new(ProcessReason::TrashFailed, detail),
+            Err(save) => StepError::new(ProcessReason::TrashFailed, save.to_string()),
+        }
     }
+}
+
+/// None when nothing is at `path`, else whether it holds `sha256`.
+fn holds(path: &Path, sha256: &str) -> Option<bool> {
+    if path_gone(path) {
+        return None;
+    }
+    Some(sha256_of(path).as_deref() == Some(sha256))
+}
+
+fn path_gone(path: &Path) -> bool {
+    matches!(
+        fs::symlink_metadata(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 fn journal_state(process: &CalibrationProcess, asset_id: Uuid) -> Option<RawMoveState> {
@@ -894,14 +1092,63 @@ fn io(what: &'static str) -> impl Fn(std::io::Error) -> LibraryError {
     move |error| LibraryError::SourceUnavailable(format!("{what}: {error}"))
 }
 
+/// The folder in an attempt's output folder that holds the working copies
+/// an application not proven read-only receives.
+const WORKING_COPIES: &str = "PlateVault inputs";
+
+/// A working copy's file name: unique per frame, keeping the extension.
+fn working_name(raw: &FrozenRaw) -> Result<String, LibraryError> {
+    let path = raw.relative_path.to_path_buf()?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| LibraryError::invalid_field("raws", "a raw frame's name is not UTF-8"))?;
+    Ok(format!("{} {name}", raw.asset_id.simple()))
+}
+
+/// The evidence that identifies a master of `kind` for a set.
+fn identity_fields(kind: InputKind) -> &'static [EvidenceField] {
+    use EvidenceField::{Camera, Exposure, Filter, Gain, Height, SetTemperature, Width};
+    match kind {
+        InputKind::Bias => &[Camera, Width, Height, Gain],
+        InputKind::Dark => &[Camera, Width, Height, Gain, Exposure, SetTemperature],
+        InputKind::Flat => &[Camera, Width, Height, Gain, Filter],
+    }
+}
+
+/// The evidence a set must carry before Stack.
+fn required_fields(kind: InputKind) -> &'static [EvidenceField] {
+    match kind {
+        InputKind::Bias => &[EvidenceField::Camera],
+        InputKind::Dark => &[EvidenceField::Camera, EvidenceField::Exposure],
+        InputKind::Flat => &[EvidenceField::Camera, EvidenceField::Filter],
+    }
+}
+
+fn key(field: EvidenceField) -> String {
+    format!("{field:?}")
+}
+
+/// The canonical identity values `metadata` records for `kind`.
+fn identity(kind: InputKind, metadata: &CaptureMetadata) -> BTreeMap<String, String> {
+    let evidence = CaptureEvidence::from_metadata(metadata, &BTreeSet::new(), None, None);
+    identity_fields(kind)
+        .iter()
+        .filter_map(|field| evidence.get(*field).map(|value| (key(*field), value.value.clone())))
+        .collect()
+}
+
 /// The one finished master of `kind` directly in `folder`: settled, its
-/// image complete (every pixel byte its header declares is there), and its
-/// filter (flats) or exposure (darks) that of the set's `raw` header. None
-/// while no file qualifies; two that qualify are ambiguous and refused.
+/// image complete (every pixel byte its header declares is there), and
+/// recording every value of the set's frozen `set` evidence (a value it
+/// lacks is a mismatch; review 4, blocker 1). Each candidate is read once
+/// into a private snapshot whose digest is the one Import installs, and its
+/// header and pixels are read from that snapshot. None while no file
+/// qualifies; two that qualify are ambiguous and refused.
 fn settled_master(
     folder: &Path,
     kind: InputKind,
-    raw: Option<&CaptureMetadata>,
+    set: &BTreeMap<String, String>,
 ) -> Result<Option<DetectedMaster>, LibraryError> {
     let Ok(entries) = fs::read_dir(folder) else { return Ok(None) };
     let now = SystemTime::now();
@@ -913,18 +1160,29 @@ fn settled_master(
         if !metadata.is_file() || now.duration_since(modified).unwrap_or_default() < SETTLED {
             continue;
         }
-        let Ok(header) = read_header(&path) else { continue };
+        let Some(container) = container_of(&path) else { continue };
+        let Ok(before) = InventoryProbe::default().fingerprint(&path) else { continue };
+        let Some((snapshot, sha256)) = snapshot(&path) else { continue };
+        let Ok(after) = InventoryProbe::default().fingerprint(&path) else { continue };
+        if !after.equivalent(&before) {
+            continue;
+        }
+        let Ok(header) = read_header(snapshot.path()) else { continue };
         let relative = NativePath::from_path(Path::new(entry.file_name().as_os_str()));
         let Some(class) = Rules.classify(&header, &relative) else { continue };
         let Some(master) = class.master.filter(|_| class.kind == kind) else { continue };
-        if !complete_image(&path) || !matches_set(kind, &header, raw) {
+        if set.is_empty() || !complete_image(snapshot.path(), container) {
             continue;
         }
-        let Some(sha256) = sha256_of(&path) else { continue };
+        let master_identity = identity(kind, &header);
+        if set.iter().any(|(field, value)| master_identity.get(field) != Some(value)) {
+            continue;
+        }
         found.push(DetectedMaster {
             path: NativePath::from_path(&path),
             stack_count: master.stack_count,
             sha256: Some(sha256),
+            fingerprint: Some(crate::ObservationFingerprint { content_sha256: None, ..after }),
         });
     }
     if found.len() > 1 {
@@ -937,37 +1195,41 @@ fn settled_master(
     Ok(found.pop())
 }
 
-/// The file decodes as one whole FITS or XISF image.
-fn complete_image(path: &Path) -> bool {
+/// Copy `path` once into a private temporary file, hashing the bytes read.
+fn snapshot(path: &Path) -> Option<(tempfile::NamedTempFile, String)> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    let extension = path.extension()?.to_str()?;
+    let mut copy = tempfile::Builder::new().suffix(&format!(".{extension}")).tempfile().ok()?;
+    let mut source = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 1 << 20];
+    loop {
+        let read = source.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        copy.write_all(&buffer[..read]).ok()?;
+    }
+    copy.flush().ok()?;
+    Some((copy, hex::encode(hasher.finalize())))
+}
+
+fn container_of(path: &Path) -> Option<platevault_pixels::Container> {
     let extension = path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
-    let container = match extension.as_deref() {
-        Some("fits" | "fit" | "fts") => platevault_pixels::Container::Fits,
-        Some("xisf") => platevault_pixels::Container::Xisf,
-        _ => return false,
-    };
+    match extension.as_deref() {
+        Some("fits" | "fit" | "fts") => Some(platevault_pixels::Container::Fits),
+        Some("xisf") => Some(platevault_pixels::Container::Xisf),
+        _ => None,
+    }
+}
+
+/// The file decodes as one whole FITS or XISF image.
+fn complete_image(path: &Path, container: platevault_pixels::Container) -> bool {
     let Ok(file) = fs::File::open(path) else { return false };
     let mut reader = std::io::BufReader::new(file);
     platevault_pixels::decode::decode(container, &mut reader, &AtomicBool::new(false)).is_ok()
-}
-
-/// The master records the set's filter (flats) or exposure (darks); a master
-/// without it, or with another value, is not this set's.
-fn matches_set(kind: InputKind, master: &CaptureMetadata, raw: Option<&CaptureMetadata>) -> bool {
-    let Some(raw) = raw else { return false };
-    let field = match kind {
-        InputKind::Flat => EvidenceField::Filter,
-        InputKind::Dark => EvidenceField::Exposure,
-        InputKind::Bias => return true,
-    };
-    let evidence = |meta: &CaptureMetadata| {
-        CaptureEvidence::from_metadata(meta, &std::collections::BTreeSet::new(), None, None)
-            .get(field)
-            .map(|value| value.value.clone())
-    };
-    match evidence(raw) {
-        Some(set) => evidence(master).is_some_and(|value| value == set),
-        None => true,
-    }
 }
 
 /// `path` is a regular file whose real path lies below `root`'s.
@@ -986,9 +1248,13 @@ fn require_contained(root: &Path, path: &Path) -> Result<(), LibraryError> {
     Ok(())
 }
 
-/// Copy `source` to `target` below `root` without replacing a file, only
-/// while `source` holds the `expected` bytes; returns the stored SHA-256.
-/// Any file already there is Name taken.
+/// Install `source` at `target` below `root`, only while `source` holds the
+/// `expected` bytes; returns the stored SHA-256. The caller journaled
+/// `target` as this process's: a file there with the master's bytes is this
+/// process's finished install, and any other is its own interrupted write,
+/// replaced. The file is created new (never replacing one that appears
+/// meanwhile), synced, and its folder synced, with no hard link, so a volume
+/// without links (exFAT) takes it.
 fn store_copy(
     root: &Path,
     source: &Path,
@@ -1009,14 +1275,12 @@ fn store_copy(
             "the master changed after Detect read it",
         ));
     }
-    // Equal bytes already there are not this process's install: a file the
-    // copy did not create is never claimed (review 3, blocker 5).
     if fs::symlink_metadata(target).is_ok() {
         contained(target)?;
-        return Err(StepError::new(
-            ProcessReason::NameTaken,
-            format!("{} holds a file this process did not install", target.display()),
-        ));
+        if sha256_of(target).as_deref() == Some(sha256.as_str()) {
+            return Ok(sha256);
+        }
+        fs::remove_file(target).map_err(failed)?;
     }
     let parent =
         target.parent().ok_or_else(|| StepError::new(ProcessReason::ImportFailed, "no folder"))?;
@@ -1030,20 +1294,31 @@ fn store_copy(
             format!("{} leads outside the Calibration location", parent.display()),
         ));
     }
-    let temporary = parent.join(format!(".platevault-{}.part", Uuid::new_v4()));
-    fs::copy(source, &temporary).map_err(failed)?;
-    let installed = fs::hard_link(&temporary, target);
-    let _ = fs::remove_file(&temporary);
-    match installed {
-        Ok(()) if sha256_of(target).as_deref() == Some(sha256.as_str()) => Ok(sha256),
-        Ok(()) => Err(StepError::new(
+    let mut file = match fs::File::options().write(true).create_new(true).open(target) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(StepError::new(
+                ProcessReason::NameTaken,
+                format!("{} holds another file", target.display()),
+            ));
+        }
+        Err(error) => return Err(failed(error)),
+    };
+    let mut reader = fs::File::open(source).map_err(failed)?;
+    std::io::copy(&mut reader, &mut file).map_err(failed)?;
+    file.sync_all().map_err(failed)?;
+    drop(file);
+    // shortcut: a folder cannot be opened for syncing on Windows; NTFS
+    // journals the entry, so the sync is skipped there.
+    if let Ok(folder) = fs::File::open(parent) {
+        let _ = folder.sync_all();
+    }
+    if sha256_of(target).as_deref() == Some(sha256.as_str()) {
+        Ok(sha256)
+    } else {
+        Err(StepError::new(
             ProcessReason::ImportFailed,
             format!("{} does not hold the master's bytes", target.display()),
-        )),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(StepError::new(
-            ProcessReason::NameTaken,
-            format!("{} holds another file", target.display()),
-        )),
-        Err(error) => Err(failed(error)),
+        ))
     }
 }
