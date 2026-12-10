@@ -307,6 +307,32 @@ describe("Targets list", () => {
   )
 
   it(
+    "keeps the seven nights on the calendar when no Planned Target has a window",
+    async () => {
+      host({
+        planning_target_rows: () => targetsPage([row(M31), row(M33)]),
+        planning_review_plan_calendar_export: () =>
+          planReview(
+            [
+              { targetId: "t-m31", designation: "M 31" },
+              { targetId: "t-m33", designation: "M 33" },
+            ],
+            [snapshot("t-m31", "M 31", []), snapshot("t-m33", "M 33", [])],
+          ),
+      })
+      renderAt("/targets?view=planned")
+      const calendar = await screen.findByRole("table", { name: m.targets_planned_windows() })
+      const cells = [...calendar.querySelectorAll<HTMLElement>("[data-week-cell]")]
+      expect(cells).toHaveLength(7)
+      // An empty night is an empty cell: no line, and no empty-state copy anywhere.
+      expect(cells.map((cell) => cell.textContent)).toEqual(["", "", "", "", "", "", ""])
+      expect(screen.queryByText(m.plan_nothing_upcoming())).toBeNull()
+      for (const name of [`${m.plan_export_calendar()}…`, `${m.targets_enable_notifications()}…`]) expect(screen.getByRole("button", { name })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
     "lists every planned window of every Planned Target by night and exports them all in one calendar, by keyboard",
     async () => {
       const user = userEvent.setup()
@@ -334,7 +360,7 @@ describe("Targets list", () => {
       const names = (night: HTMLElement) => [...night.querySelectorAll("[data-week-name]")].map((n) => n.textContent)
       expect(nights.map(names)).toEqual([["M 31", "M 33"], ["M 31"], [], [], [], [], []])
       expect(within(nights[0]!).getByText(siteTimeRange(m33[0]!.startUtc, m33[0]!.endUtc, "Europe/Amsterdam"))).toBeInTheDocument()
-      expect(calendar.querySelector("table, [role=row]")).toBeNull()
+      expect(calendar.querySelector("table")).toBeNull()
       const exportButton = screen.getByRole("button", { name: `${m.plan_export_calendar()}…` })
       exportButton.focus()
       await user.keyboard("{Enter}")

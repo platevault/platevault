@@ -94,6 +94,25 @@ describe("PlannedCalendar", () => {
     expect(darkPlacement({ startUtc: "2026-10-29T17:00:00Z", endUtc: "2026-10-30T05:00:00Z" }, dark("2026-10-29"))).toEqual({ left: 0, width: 100 })
   })
 
+  it("keeps a line's name, band and time on one line, the name truncating first", () => {
+    renderCalendar()
+    const line = lines("2026-10-29")[0]!
+    const name = line.querySelector<HTMLElement>("[data-week-name]")!
+    const row = name.parentElement!
+    const time = siteTimeRange(M31[0]!.startUtc, M31[0]!.endUtc, TZ)
+    expect([...row.children].map((c) => c.textContent)).toEqual(["", "M 31", "Ha", time])
+    // Only the name may shrink: everything beside it keeps its width.
+    expect(name).toHaveClass("min-w-0", "truncate")
+    for (const other of [...row.children].filter((c) => c !== name)) expect(other).toHaveClass("shrink-0")
+  })
+
+  it("draws its nights in the calendar grid Home uses", () => {
+    renderCalendar()
+    const table = screen.getByRole("table", { name: "Planned windows" })
+    expect(within(table).getAllByRole("columnheader")).toHaveLength(7)
+    expect(within(table).getAllByRole("cell")).toHaveLength(7)
+  })
+
   it("marks no line as selected or active until the user acts", () => {
     renderCalendar()
     for (const line of document.querySelectorAll<HTMLElement>("[data-week-line], [data-week-cell] > li")) {
@@ -125,9 +144,11 @@ describe("PlannedCalendar", () => {
     const region = renderCalendar()
     expect(region).toHaveClass("overflow-auto")
     expect(region).toHaveAttribute("tabindex", "0")
-    const grid = within(region).getAllByRole("heading")[0]!.parentElement!.parentElement!
-    expect(grid.className).toMatch(/grid-cols-\[repeat\(var\(--week-nights\),minmax\(8rem,1fr\)\)\]/)
-    expect(grid.style.getPropertyValue("--week-nights")).toBe("7")
-    expect(grid).toHaveClass("min-w-max")
+    const table = within(region).getByRole("table", { name: "Planned windows" })
+    const row = within(table).getAllByRole("row")[0]!
+    expect(row.className).toMatch(/grid-cols-\[repeat\(var\(--week-nights\),minmax\(0,1fr\)\)\]/)
+    // Every night keeps at least 12rem: past that the week scrolls instead of folding.
+    expect(table.parentElement!.style.getPropertyValue("--week-nights")).toBe("7")
+    expect(table.parentElement!.className).toContain("min-w-[calc(var(--week-nights)*12rem")
   })
 })

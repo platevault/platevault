@@ -332,8 +332,8 @@ export function TargetsPage() {
     const nights = plan.data ? plannedNights(plan.data) : null
     const plannedBody = planError ? (
       <ActionError message={readFailure(m, planError)} onRetry={() => void (plan.error ? plan.refetch() : page.refetch())} />
-    ) : !nights ? null : nights.every((n) => n.lines.length === 0) ? (
-      <EmptyState icon={CalendarClock} title={plan.data && plan.data.planned.length > 0 ? m.plan_nothing_upcoming() : m.targets_planned_empty()} action={null} />
+    ) : !plan.data || !nights ? null : plan.data.planned.length === 0 || nights.length === 0 ? (
+      <EmptyState icon={CalendarClock} title={plan.data.planned.length > 0 ? m.plan_nothing_upcoming() : m.targets_planned_empty()} action={null} />
     ) : (
       <PlannedCalendar label={m.targets_planned_windows()} nights={nights} onOpenTarget={openTarget} />
     )

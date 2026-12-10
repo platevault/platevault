@@ -101,6 +101,28 @@ const PAIRS = [
   ["z4ibg", "checked checkbox on a hovered selected row (card)", "primary", row("card", "hover"), 3],
 ]
 
+/** The Planned calendar's window colours (astro_plan-wht8p), read from the component, on its cell and its bar's track. */
+test("NightWeek's window colours reach 3:1 on the cell and the track in the light and dark themes", () => {
+  const source = read("src/components/domain/night-calendar.tsx")
+  const list = source.match(/export const WEEK_COLOURS = \[([^\]]*)\]/)
+  assert.ok(list, "WEEK_COLOURS is in night-calendar.tsx")
+  const colours = [...list[1].matchAll(/"bg-([\w-]+)"/g)].map((m) => m[1])
+  assert.ok(colours.length > 0, "WEEK_COLOURS lists at least one colour")
+  assert.match(source, /data-week-track="" className="[^"]*\bbg-muted\b/, "the bar's track is --muted")
+  const all = themes()
+  const misses = []
+  for (const id of ["platevault-light", "platevault-dark"]) {
+    const { vars } = all.get(id)
+    for (const colour of colours) {
+      for (const on of ["background", "card", "muted"]) {
+        const value = pair(vars, colour, on)
+        if (value < 3) misses.push(`${id}: --${colour} on --${on} = ${value.toFixed(2)} < 3`)
+      }
+    }
+  }
+  assert.deepEqual(misses, [])
+})
+
 test("every shipped theme is in themes.css", () => {
   const ids = read("src/app/themes.ts").matchAll(/\{ id: "([^"]+)"/g)
   const have = themes()
