@@ -346,7 +346,9 @@ describe("first-run routing", () => {
     expect(host.calls).not.toContain("home_dashboard")
     act(() => answer("not_started"))
     await waitFor(() => expect(history.location.pathname).toBe("/setup"))
-    expect(await screen.findByRole("button", { name: m.setup_set_up_later() })).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: m.setup_start_scan() })).toBeInTheDocument()
+    // Setup has no defer exit: finishing is the only way out (owner ruling 2026-12-10).
+    expect(screen.queryByRole("button", { name: /set up later|configurar mais tarde/i })).toBeNull()
     expect(host.calls).not.toContain("home_dashboard")
   })
 
@@ -377,31 +379,6 @@ describe("first-run routing", () => {
     const { history } = renderShell(["/"], "/")
     expect(await screen.findByRole("heading", { level: 1, name: "page /" })).toBeInTheDocument()
     expect(history.location.pathname).toBe("/")
-  })
-
-  it("records Set up later, then lands on Home and is not sent back to Setup", async () => {
-    let state = "not_started"
-    const exits: unknown[] = []
-    const host = libraryHost({
-      library_setup_state: () => state,
-      library_leave_setup: (args) => {
-        exits.push(args.exit)
-        state = "deferred"
-        return { state, firstExit: true }
-      },
-    })
-    const history = createMemoryHistory({ initialEntries: ["/"] })
-    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
-    const later = await screen.findByRole("button", { name: m.setup_set_up_later() })
-    await userEvent.setup().click(later)
-    await waitFor(() => expect(host.calls).toContain("home_dashboard"))
-    expect(exits).toEqual(["defer"])
-    // The walk moves on from Home; close it to test the guard alone.
-    act(endWalk)
-    history.push("/design-system")
-    expect(await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
-    await quiet(() => history.location.pathname)
-    expect(history.location.pathname).toBe("/design-system")
   })
 
   it("waits for a fresh read before acting on a cached not-started state", async () => {
