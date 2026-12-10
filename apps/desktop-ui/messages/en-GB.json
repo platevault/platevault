@@ -5575,6 +5575,8 @@
   "catalogue_fields_notes_error": "Notes over 500 characters",
   "catalogue_fields_group_caption": "Example: 2 goals. Each group has a named Remove action. An hours-or-frames error appears with the control disabled.",
   "goal_channel_goal": "{channel} goal",
+  "goal_channel_hours": "{channel} hours",
+  "goal_channel_frames": "{channel} frames",
   "goal_hours_or_frames": "Enter hours or frames",
   "catalogue_fields_cell_kind": "Kind",
   "catalogue_fields_cell_kind_of": "Kind of {name}",

@@ -113,10 +113,14 @@ const SCHEMA: &str = schema_modules![
 /// which version 25 has neither of.
 /// Version 28 adds `adopted_masters.hidden_at` (Hide and Restore of a master);
 /// a version 27 catalog lacks the column and is refused.
+/// Version 29 gives each goal its own quality bars
+/// (`project_goals.quality_bars`, `project_hidden_goals.quality_bars`) and
+/// drops the per-subject `quality_bar` goal kind (PRJ-FR-03, D-W90); a version
+/// 28 catalog is refused, not upgraded (D-W115).
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 29;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`

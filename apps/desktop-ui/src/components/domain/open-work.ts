@@ -83,10 +83,9 @@ export interface GoalAmount {
   met: boolean
 }
 
-/** A quality bar has no amount of its own, so it has none here. */
-export function goalAmount(g: GoalProgress): GoalAmount | null {
+/** A goal's amount: its target, what is in project and what waits. */
+export function goalAmount(g: GoalProgress): GoalAmount {
   const goal = g.goal
-  if (goal.kind === "quality_bar") return null
   const time = goal.kind === "integration"
   const inProject = time ? (g.inProject.seconds ?? 0) : g.inProject.frames
   const captured = time ? (g.captured.seconds ?? 0) : g.captured.frames
@@ -103,7 +102,7 @@ export interface GoalsSummary {
 }
 
 export function summariseGoals(progress: GoalProgress[]): GoalsSummary {
-  const goals = progress.flatMap((g) => goalAmount(g) ?? [])
+  const goals = progress.map(goalAmount)
   const least = goals.reduce<GoalAmount | null>((low, g) => (low === null || reached(g) < reached(low) ? g : low), null)
   return { goals, least, met: goals.filter((g) => g.met).length }
 }
