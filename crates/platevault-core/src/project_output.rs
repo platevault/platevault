@@ -1043,6 +1043,21 @@ mod single_read_tests {
         }
     }
 
+    /// A reader that, right before the real read, rewrites the file in place
+    /// with `other` (same size) and puts its modification time back, so the
+    /// fingerprint still matches and only a read after the first look differs.
+    fn swapping_before_read(
+        other: &[u8],
+    ) -> impl Fn(&Path, &Path) -> Result<(crate::EntryEvidence, Vec<u8>), crate::LibraryError> + '_
+    {
+        move |root, path| {
+            let modified = fs::metadata(path).unwrap().modified().unwrap();
+            fs::write(path, other).unwrap();
+            fs::File::options().write(true).open(path).unwrap().set_modified(modified).unwrap();
+            read_hashed(root, path)
+        }
+    }
+
     fn day(text: &str) -> time::Date {
         time::Date::parse(text, DATE).unwrap()
     }
@@ -1079,11 +1094,12 @@ mod single_read_tests {
             MasterCandidate { path: file, relative: "master_dark.fits".into(), fingerprint };
 
         let second = dark("2025-01-01");
-        let read = swapping_after_read(&second);
+        let read = swapping_before_read(&second);
         let classified = classify_with(&read, processing, vec![candidate]);
         let (_, sha256, captured) =
             classified[0].master.as_ref().expect("the hashed bytes are a master dark");
-        assert_eq!(*sha256, hex::encode(Sha256::digest(&first)));
-        assert_eq!(captured.as_deref(), Some("2026-09-01"));
+        // Dating from a read before the hash would pair B's digest with A's date.
+        assert_eq!(*sha256, hex::encode(Sha256::digest(&second)));
+        assert_eq!(captured.as_deref(), Some("2025-01-01"));
     }
 }

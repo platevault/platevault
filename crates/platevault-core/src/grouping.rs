@@ -492,7 +492,8 @@ fn parse_header_time(raw: &str) -> Option<HeaderTime> {
                 zone = &zone[1..];
             }
             let minutes = i8::try_from(take_two(&mut zone)?).ok()?;
-            if !zone.is_empty() {
+            // `time` accepts offset hours through 25; a real zone stops at 23.
+            if !zone.is_empty() || hours > 23 {
                 return None;
             }
             let sign = if *sign == b'-' { -1 } else { 1 };
@@ -522,4 +523,34 @@ fn expect(rest: &mut &[u8], byte: u8) -> Option<()> {
     }
     *rest = tail;
     Some(())
+}
+
+#[cfg(test)]
+mod offset_tests {
+    use super::capture_instant;
+    use crate::CaptureMetadata;
+    use time::macros::datetime;
+
+    fn instant(date_obs: &str) -> Option<time::PrimitiveDateTime> {
+        let meta = CaptureMetadata {
+            date_obs: Some(date_obs.into()),
+            date_local: Some("2026-09-01T20:00:00".into()),
+            ..CaptureMetadata::default()
+        };
+        capture_instant(&meta)
+    }
+
+    #[test]
+    fn an_offset_past_23_hours_falls_back_to_date_loc() {
+        let local = Some(datetime!(2026-09-01 20:00:00));
+        assert_eq!(instant("2026-09-01T12:00:00+25:00"), local);
+        assert_eq!(instant("2026-09-01T12:00:00-24:00"), local);
+        assert_eq!(instant("2026-09-01T12:00:00+2400"), local);
+    }
+
+    #[test]
+    fn a_23_59_offset_is_a_real_zone() {
+        assert_eq!(instant("2026-09-01T12:00:00+23:59"), Some(datetime!(2026-08-31 12:01:00)));
+        assert_eq!(instant("2026-09-01T12:00:00-2359"), Some(datetime!(2026-09-02 11:59:00)));
+    }
 }
