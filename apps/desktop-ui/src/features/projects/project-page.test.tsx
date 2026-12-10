@@ -1013,6 +1013,20 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     expect(addAll).toHaveAccessibleDescription(expect.stringContaining(reason))
   })
 
+  it("shows the row Add reason only on hover or focus, not before", async () => {
+    host({ ...withInputs(), project_list: () => [{ ...summary(), subjects: [] }] })
+    renderAt(`/projects/${P}`)
+    const user = userEvent.setup()
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    // The suggestion table is the second with row menus; its row menu is the last one.
+    await user.click((await screen.findAllByRole("button", { name: m.actions_for({ name: "–" }) })).at(-1)!)
+    const add = await screen.findByRole("menuitem", { name: m.verb_add() })
+    expect(add).toHaveAccessibleDescription(m.project_subject_required())
+    expect(screen.queryByText(m.project_subject_required(), { selector: ":not(.sr-only)" })).toBeNull()
+    await user.hover(add)
+    expect((await screen.findAllByText(m.project_subject_required())).some((e) => !e.classList.contains("sr-only"))).toBe(true)
+  })
+
   it("enables Apply and Add suggested with one subject and one rig", async () => {
     host(withInputs())
     renderAt(`/projects/${P}`)
