@@ -813,6 +813,21 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "HOO" }))
   }
 
+  it("says unsaved edits are lost only when the list has unsaved edits", async () => {
+    const user = userEvent.setup()
+    host(answers())
+    const { subject } = await openGoals(user)
+    await pickHoo(subject, user)
+    const clean = await screen.findByRole("alertdialog", { name: m.project_goals_replace_title({ scope: "NGC 7000", template: "HOO" }) })
+    expect(within(clean).queryByText(m.project_goals_unsaved_lost())).toBeNull()
+    await user.click(within(clean).getByRole("button", { name: m.verb_cancel() }))
+    await user.click(within(subject).getByRole("button", { name: m.goal_add() }))
+    await user.click(await screen.findByRole("menuitem", { name: "OIII" }))
+    await pickHoo(subject, user)
+    const dirty = await screen.findByRole("alertdialog", { name: m.project_goals_replace_title({ scope: "NGC 7000", template: "HOO" }) })
+    expect(within(dirty).getByText(m.project_goals_unsaved_lost())).toBeInTheDocument()
+  })
+
   it("keeps a panel's saved goals and quality bar when the panel list is older than the goals", async () => {
     const user = userEvent.setup()
     const panelGoals: Project["goals"] = [
@@ -871,15 +886,6 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     await waitFor(() => expect(sent("project_apply_goal_template")).toHaveLength(2))
   })
 
-  it("names the saved goals a template leaves as they are", async () => {
-    const user = userEvent.setup()
-    host(answers({ project_get: () => ({ ...record, goals: [...record.goals, { id: "g2", subjectId: "s1", kind: "integration", channel: "SII", goalSeconds: 18_000 }] }) }))
-    const { subject } = await openGoals(user)
-    await pickHoo(subject, user)
-    const ask = await screen.findByRole("alertdialog", { name: m.project_goals_replace_title({ scope: "NGC 7000", template: "HOO" }) })
-    expect(within(ask).getByText(m.project_goals_template_keeps({ goals: m.project_goals_keep_hours({ channel: "SII" }) }), { exact: false })).toBeInTheDocument()
-  })
-
   it("asks before a retry discards a row added after the template failed", async () => {
     const user = userEvent.setup()
     const { sent } = host(
@@ -898,27 +904,6 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
     await screen.findByRole("alertdialog", { name: m.project_goals_replace_title({ scope: "NGC 7000", template: "HOO" }) })
     expect(sent("project_apply_goal_template")).toHaveLength(1)
-  })
-
-  it("names the frames goal and the quality bar a template leaves as they are", async () => {
-    const user = userEvent.setup()
-    host(
-      answers({
-        project_get: () => ({
-          ...record,
-          goals: [
-            ...record.goals,
-            { id: "g2", subjectId: "s1", kind: "frame_count", channel: "Ha", goalFrames: 100 },
-            { id: "g3", subjectId: "s1", kind: "quality_bar", criterion: { criterion: "usable_only" } },
-          ],
-        }),
-      }),
-    )
-    const { subject } = await openGoals(user)
-    await pickHoo(subject, user)
-    const ask = await screen.findByRole("alertdialog", { name: m.project_goals_replace_title({ scope: "NGC 7000", template: "HOO" }) })
-    const keeps = [m.project_goals_keep_frames({ channel: "Ha" }), m.project_goals_keep_bar({ criterion: m.goal_usable_frames() })].join(", ")
-    expect(within(ask).getByText(m.project_goals_template_keeps({ goals: keeps }), { exact: false })).toBeInTheDocument()
   })
 
   it("edits one of two goals on the same channel and keeps the other", async () => {

@@ -242,7 +242,6 @@ function FailureDetail({ row }: { row: LocationRow }) {
                       </li>
                     ))}
                   </ul>
-                  {m.location_unread_folders_hint()}
                 </>
               ),
             },
@@ -267,14 +266,14 @@ function ScanProgress({ name, scan }: { name: string; scan: ScanOperation }) {
   )
 }
 
-export function roleTitle(m: Messages, role: LocationRole): { title: string; description: string; add: string; list: string } {
+export function roleTitle(m: Messages, role: LocationRole): { title: string; add: string; list: string } {
   switch (role) {
     case "captures":
-      return { title: m.status_role_captures(), description: m.location_role_captures_description(), add: m.location_role_captures_add(), list: m.location_role_captures_list() }
+      return { title: m.status_role_captures(), add: m.location_role_captures_add(), list: m.location_role_captures_list() }
     case "calibration":
-      return { title: m.status_role_calibration(), description: m.location_role_calibration_description(), add: m.location_role_calibration_add(), list: m.location_role_calibration_list() }
+      return { title: m.status_role_calibration(), add: m.location_role_calibration_add(), list: m.location_role_calibration_list() }
     case "results":
-      return { title: m.status_role_results(), description: m.location_role_results_description(), add: m.location_role_results_add(), list: m.location_role_results_list() }
+      return { title: m.status_role_results(), add: m.location_role_results_add(), list: m.location_role_results_list() }
   }
 }
 
@@ -464,7 +463,7 @@ export function AddLocationDialog({ role, open, onOpenChange }: { role: Location
         },
       }}
     >
-      {role ? null : <SelectField<LocationRole> label={m.location_role()} description={roleTitle(m, values.role).description} value={values.role} options={ROLES.map((value) => ({ value, label: roleTitle(m, value).title }))} onChange={(next) => set({ role: next })} />}
+      {role ? null : <SelectField<LocationRole> label={m.location_role()} value={values.role} options={ROLES.map((value) => ({ value, label: roleTitle(m, value).title }))} onChange={(next) => set({ role: next })} />}
       <FieldGroup label={m.location_folder()} action={<ActionButton action={choose} />}>
         {values.path ? <PathText path={values.path.display} /> : m.status_not_set()}
       </FieldGroup>

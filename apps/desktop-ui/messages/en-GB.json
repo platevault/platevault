@@ -99,7 +99,6 @@
   "history_back": "Back",
   "history_forward": "Forward",
   "palette_title": "Command palette",
-  "palette_description": "Type to search surfaces, records and actions. Use arrow keys to move and Enter to open.",
   "palette_search_label": "Search surfaces, records and actions",
   "palette_empty": "Nothing matches",
   "palette_group_go_to": "Go to",
@@ -113,7 +112,6 @@
   "shortcuts_title": "Keyboard shortcuts",
   "shortcuts_show": "Show keyboard shortcuts",
   "shortcuts_single_key": "Single-key shortcuts",
-  "shortcuts_single_key_hint": "Turning off single-key shortcuts disables ?, / and [. It also disables G sequences and Space on a table row. {mod}K and {escape} stay on.",
   "shortcuts_search": "Search or jump to anything",
   "shortcuts_focus_search": "Focus the page search or filter",
   "shortcuts_toggle_sidebar": "Collapse or expand the sidebar",
@@ -694,7 +692,7 @@
   "home_all_jobs": "All {count} jobs ›",
   "home_calendar": "Calendar",
   "home_calendar_label": "5 weeks at {site}",
-  "home_no_site_yet": "Add a site to see tonight's darkness and Moon.",
+  "home_no_site_yet": "No site yet",
   "home_import_paused": "Import paused · {percent}%",
   "home_importing": [
     {
@@ -738,9 +736,8 @@
   "home_column_state": "State",
   "home_scan": "Scan",
   "home_everything_imported": "Everything is imported.",
-  "home_add_captures_location": "Add a Captures location to find new captures.",
   "home_ready_for": "Ready to add to {name}",
-  "home_import_to_start": "Import captures to start sorting them.",
+  "home_import_to_start": "No captures imported yet",
   "home_nothing_to_sort": "Nothing to sort or review.",
   "home_column_name": "Name",
   "home_column_progress": "Progress",
@@ -889,7 +886,6 @@
   "session_in_os_trash": "In the OS Trash",
   "session_edit": "Edit",
   "session_edit_name": "Name",
-  "session_edit_name_help": "Leave empty to use {name}.",
   "session_notes": "Notes",
   "session_rig_evidence": "Rig evidence for {name}",
   "session_needs_target_first": "Needs a Target first",
@@ -951,7 +947,6 @@
   "import_name_placeholder": "Name",
   "import_save_source": "Save source",
   "import_choose_folder_title": "Choose folder",
-  "import_choose_folder_description": "Device, folder or mounted share",
   "import_from_verb": "Import from",
   "import_column_folder": "Folder",
   "import_fallback": "Fallback",
@@ -1351,6 +1346,7 @@
   "project_planner": "Planner",
   "project_no_windows": "No windows",
   "project_no_site": "no observing site",
+  "project_reason_no_site": "No site",
   "project_no_groups": "No groups yet",
   "project_no_pending_changes": "No pending changes",
   "project_no_sessions": "No sessions yet · pick from Suggestions",
@@ -1360,7 +1356,7 @@
   "project_none_tonight": "None tonight",
   "project_planning": "Planning",
   "project_planning_of": "Planning for {name}",
-  "project_planning_pick_site": "Choose a planning site to see tonight's windows.",
+  "project_planning_pick_site": "No planning site chosen",
   "project_planning_criteria_failed": "Couldn't read Home's criteria",
   "project_next_window": "Next window",
   "project_next_window_line": "{night}, {range}",
@@ -1371,7 +1367,6 @@
   "project_col_archive_path": "Archive path",
   "project_remove_named": "Remove {name}",
   "project_remove_session": "Remove from Project",
-  "project_remove_session_summary": "Removed from the View on next Apply. Files stay in place.",
   "newproject_new_target": "New Target",
   "newproject_field_name": "Name",
   "newproject_nothing_prefilled": "No confirmed Target to prefill.",
@@ -1546,19 +1541,19 @@
   "tonight_zero_moon": "Moon",
   "tonight_zero_short": "Too short",
   "targets_preset_best": "Best tonight",
-  "targets_preset_best_definition": "Img time is above 0 and a broadband filter is ok tonight. The preset sorts by Img time, longest first.",
+  "targets_preset_best_definition": "Img time > 0 · Broadband available",
   "targets_preset_narrowband": "Narrowband (Moon up)",
-  "targets_preset_narrowband_definition": "With the Moon up, Img time is above 0 and at least one of Ha, SII or OIII is ok tonight.",
+  "targets_preset_narrowband_definition": "Moon up · Img time > 0 · Ha, SII or OIII available",
   "targets_preset_emission": "Emission nebulae Ha",
-  "targets_preset_emission_definition": "Emission nebulae with Ha ok tonight.",
+  "targets_preset_emission_definition": "Emission nebulae · Ha available",
   "targets_preset_galaxies": "Galaxies dark sky",
-  "targets_preset_galaxies_definition": "Galaxies, Img time above zero, Moon down.",
+  "targets_preset_galaxies_definition": "Galaxies · Img time > 0 · Moon down",
   "targets_preset_planetary": "Planetary nebulae OIII",
-  "targets_preset_planetary_definition": "Planetary nebulae with OIII ok tonight.",
+  "targets_preset_planetary_definition": "Planetary nebulae · OIII available",
   "targets_preset_mosaic": "Mosaic candidates",
-  "targets_preset_mosaic_definition": "Targets needing 2 or more panels on a selected rig.",
+  "targets_preset_mosaic_definition": "Panels ≥ 2 · Rig selected",
   "targets_preset_fits": "Fits nicely",
-  "targets_preset_fits_definition": "Targets that cover 25% to 90% of a selected rig's field.",
+  "targets_preset_fits_definition": "Field coverage 25%–90% · Rig selected",
   "targets_preset_needs_rig": "No rig chosen",
   "targets_preset_needs_narrowband": "Rig has no Ha, SII or OIII",
   "targets_result_gone": "Result gone",
@@ -1976,19 +1971,15 @@
   "run_entry_offline": "Offline: {name} is not connected",
   "run_cleanup_volume_offline": "{name} is offline",
   "rungroup_panels_label": "Panels of {name}",
-  "location_role_captures_description": "Light frames",
   "location_role_captures_add": "Add capture location",
   "location_role_captures_picker": "Choose a capture folder",
   "location_role_captures_list": "Capture locations",
-  "location_role_calibration_description": "Darks, flats and bias. Masters too.",
   "location_role_calibration_add": "Add calibration location",
   "location_role_calibration_picker": "Choose a calibration folder",
   "location_role_calibration_list": "Calibration locations",
-  "location_role_results_description": "Finished images and products",
   "location_role_results_add": "Add results location",
   "location_role_results_picker": "Choose a results folder",
   "location_role_results_list": "Results locations",
-  "location_role_archive_description": "Verified archive transfers",
   "location_role_archive_add": "Add archive location",
   "location_role_archive_picker": "Choose an archive folder",
   "location_role_archive_list": "Archive locations",
@@ -2196,7 +2187,6 @@
   "location_choose_folder_again": "Choose folder again",
   "location_remap": "Remap",
   "location_default_archive": "Default archive",
-  "location_default_archive_help": "Archive steps offer this location first. Changing it moves no files.",
   "location_default_archive_none": "No default set",
   "sessions_archive_title_count": [
     {
@@ -2408,7 +2398,6 @@
   "location_unreadable_folders": "Unreadable folders at the last scan",
   "location_scope_retry": "Scan {path} again",
   "location_unread_folders_since": "Folders no scan has read since they failed",
-  "location_unread_folders_hint": "Each stays here until a scan of it or of a folder above it finishes. A finished whole-location scan (Rescan) replaces this list; a cancelled or failed scan changes nothing.",
   "location_scan_history_capped": "Older scan results not checked: only the newest {n} scans were read, so a folder that failed earlier may be missing here. A finished Rescan checks every folder.",
   "location_scan_status_running": "Scanning {name}: {found} found, {read} read",
   "location_scan_status_completed": "{name}: scan complete",
@@ -2488,7 +2477,6 @@
   "site_twilight_nautical": "Nautical",
   "site_sun_below": "Sun −{degrees}°",
   "site_min_altitude_field": "Min. altitude (°)",
-  "site_default_help": "Reminders move to the default site.",
   "site_save_changes_button": "Save changes",
   "site_no_default": "No default site",
   "site_none": "No sites",
@@ -2506,13 +2494,12 @@
   "settings_lookup_simbad_only": "SIMBAD only",
   "settings_lookup_resolved": "Resolved by {provider}",
   "settings_lookup_not_found": "Couldn't find an object named {query} online.",
-  "settings_lookup_failed": "The online lookup didn't answer. Nothing changed.",
+  "settings_lookup_failed": "The online lookup didn't answer.",
   "settings_lookup_ambiguous": "No single object is named {query}. Try a more specific name.",
   "settings_lookup_invalid_name": "{query} has no letters or digits to look up. Enter a Target name, for example NGC 7000.",
   "settings_lookup_off": "Online lookup is off · nothing sent",
   "settings_lookup_query_empty": "Enter a Target name or alias to look up, for example NGC 7000.",
   "settings_lookup_online": "Look up Targets online",
-  "settings_lookup_online_help": "Sends Target names to the provider. Scanning continues when a lookup fails.",
   "settings_lookup_provider": "Provider",
   "settings_lookup_test": "Test",
   "settings_lookup_query": "Name to look up",
@@ -2604,7 +2591,6 @@
   "apps_fail_next_launch": "Fail next launch",
   "settings_raw_frames": "Raw frames",
   "settings_keep_raws": "Keep raw calibration frames",
-  "settings_keep_raws_help": "When off, PlateVault moves raw calibration frames to the OS Trash after the matching master registers.",
   "settings_name_required": "Name required",
   "settings_name_taken": "Name in use",
   "template_add_channel": "Add a channel",
@@ -2634,7 +2620,6 @@
   "equipment_add_filter": "Add filter",
   "equipment_matches_filter": "Matches FILTER",
   "equipment_matches_instrume": "Matches INSTRUME",
-  "equipment_comma_separated": "Comma-separated",
   "equipment_bands": "Bands",
   "equipment_error_whole_pixels": "Whole pixels > 0",
   "equipment_error_microns": "µm > 0",
@@ -2643,7 +2628,6 @@
   "equipment_camera_alias": "Camera alias",
   "equipment_alias_twice": "Alias used twice",
   "equipment_twin_alias": "Alias of the other {name}",
-  "equipment_twin_alias_help": "On {rigs}",
   "equipment_twin_alias_help_no_rig": "On no rig",
   "equipment_mono": "Mono",
   "equipment_osc": "OSC",
@@ -3616,7 +3600,7 @@
   "domain_naming_unmatched_brace": "A brace has no partner: write each token in braces",
   "op_trash_other_copy_refused": "PlateVault refused to trash another copy: {reason}",
   "op_trash_moved": "Moved to the OS Trash",
-  "op_trash_summary": "Moved {trashed} to the OS Trash ({bytes}). Left {refused} in place with a reason. This operation permanently deleted nothing.",
+  "op_trash_summary": "Moved {trashed} to the OS Trash ({bytes}). Left {refused} in place with a reason.",
   "op_trash_frames_kept": [
     {
       "declarations": [
@@ -3709,7 +3693,7 @@
       }
     }
   ],
-  "store_catalog_only_detail": "{name}. Catalogue only. Source headers are unchanged.",
+  "store_catalog_only_detail": "{name}. Catalogue only.",
   "store_label_add_to_my_targets": "Add {name} to favourites",
   "store_label_remove_from_my_targets": "Remove {name} from favourites",
   "store_target_from_resolver": "Coordinates, size and type from {resolver}.",
@@ -3746,7 +3730,6 @@
   "store_label_goal_template": "Goal template {name}",
   "store_saved_goal_template": "Goal template saved: {name}",
   "store_saved_goal_template_deleted": "Goal template deleted: {name}",
-  "store_goal_template_deleted_detail": "Projects keep the values copied from it.",
   "store_label_naming_template": "Naming template for {type}",
   "store_saved_naming_default": "Naming default restored: {type}",
   "store_saved_naming_template": "Naming template saved: {type}",
@@ -3759,11 +3742,11 @@
   "store_reason_still_being_written": "Write in progress",
   "store_saved_added_to_library": "Added {name} to the calibration library",
   "store_label_clean_up_named": "Clean up {name}",
-  "op_prep_denied": "Can't read {path}. Nothing was written.",
-  "op_prep_not_reachable": "No readable item at {path}. Nothing was written.",
+  "op_prep_denied": "Can't read {path}.",
+  "op_prep_not_reachable": "No readable item at {path}.",
   "op_prep_source_changed": "The source bytes differ from the catalogue fingerprint. Before preparing, rescan and review the source.",
   "op_prep_destination_exists": "Destination already exists at {path}. PlateVault did not overwrite it. Choose another destination.",
-  "op_prep_write_removed": "Can't write to {folder}. Nothing was written.",
+  "op_prep_write_removed": "Can't write to {folder}.",
   "op_prep_destination_offline": "Destination volume for {folder} is not mounted.",
   "op_prep_reread_failed": "Couldn't verify the written file at {path} against its expected digest.",
   "op_prep_written_verified": "Written and re-read against its snapshot.",
@@ -3880,7 +3863,7 @@
   "store_location_repoint_detail": "No scanned frame referenced the previous folder.",
   "store_label_removal_of": "Removal of {name}",
   "store_saved_removed": "Removed {name}",
-  "store_location_removed_detail": "Registration only. {path} and its files are unchanged.",
+  "store_location_removed_detail": "{path}",
   "store_label_retirement_of": "Retirement of {name}",
   "store_saved_retired": "Retired {name}",
   "store_location_retired_detail": [
@@ -3895,8 +3878,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{n} copy at {path} is marked Retired and doesn't count towards integration totals. No file was deleted, moved or modified.",
-        "countPlural=*": "{n} copies at {path} are marked Retired and don't count towards integration totals. No files were deleted, moved or modified."
+        "countPlural=one": "{n} copy at {path} is marked Retired and doesn't count towards integration totals.",
+        "countPlural=*": "{n} copies at {path} are marked Retired and don't count towards integration totals."
       }
     }
   ],
@@ -3943,14 +3926,13 @@
   "store_site_default_detail": "{name} is the default site.",
   "store_label_default_site": "Default site {name}",
   "store_saved_default_site": "{name} is the default site",
-  "store_site_reminders_moved": "Reminders now use {name}. No site's fields changed.",
-  "store_site_pointer_moved": "The default site changed. No site fields changed.",
+  "store_site_reminders_moved": "Reminders now use {name}.",
+  "store_site_pointer_moved": "The default site changed.",
   "store_label_removal_of_site": "Removal of site {name}",
   "store_saved_site_removed": "Removed observing site {name}",
   "store_label_target_lookup": "Target lookup setting",
   "store_saved_lookup_on": "Online Target lookup on ({provider})",
   "store_saved_lookup_off": "Online Target lookup off",
-  "store_lookup_off_detail": "Local Target search keeps working offline.",
   "store_saved_measurements_imported": "Measurements imported",
   "store_measurements_detail": [
     {
@@ -3965,8 +3947,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{n} row from {path} attached as imported, unverified values. {rows} rows matched no frame. Frame inclusion and quality are unchanged.",
-        "countPlural=*": "{n} rows from {path} attached as imported, unverified values. {rows} rows matched no frame. Frame inclusion and quality are unchanged."
+        "countPlural=one": "{n} row from {path} attached as imported, unverified values. {rows} rows matched no frame.",
+        "countPlural=*": "{n} rows from {path} attached as imported, unverified values. {rows} rows matched no frame."
       }
     }
   ],
@@ -3984,8 +3966,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{n} row from {path} attached as imported, unverified values. {rows} rows matched no frame ({changed} had bytes that differed from PlateVault's record or were unreadable). Frame inclusion and quality are unchanged.",
-        "countPlural=*": "{n} rows from {path} attached as imported, unverified values. {rows} rows matched no frame ({changed} had bytes that differed from PlateVault's record or were unreadable). Frame inclusion and quality are unchanged."
+        "countPlural=one": "{n} row from {path} attached as imported, unverified values. {rows} rows matched no frame ({changed} had bytes that differed from PlateVault's record or were unreadable).",
+        "countPlural=*": "{n} rows from {path} attached as imported, unverified values. {rows} rows matched no frame ({changed} had bytes that differed from PlateVault's record or were unreadable)."
       }
     }
   ],
@@ -4593,7 +4575,6 @@
   "plan_download_ics": "Download .ics",
   "plan_reminder_badge": "Reminder",
   "plan_reason_lead_out_of_range": "the lead time must be over 30 minutes and at most 7 days",
-  "plan_lead_out_of_range": "Over 30 min, up to 7 days",
   "plan_reminders_while_open": "Reminders run only while PlateVault is open",
   "plan_reminder_notice_hours": "{name} window in {hours} h",
   "plan_reminder_missed_closed": "Missed while PlateVault was closed: {name}",
@@ -5466,7 +5447,6 @@
   "calibration_settings_saved": "Calibration settings saved",
   "calibration_unit_days": "days",
   "calibration_replace_file": "Master file",
-  "calibration_replace_file_help": "FITS or XISF · same kind",
   "calibration_import_none_imported": "No master imported",
   "calibration_import_partly": "{imported} imported · {refused} not imported",
   "calibration_import_select_files": "Select at least one file",
@@ -5609,7 +5589,6 @@
   "project_apply": "Apply",
   "project_apply_first": "First Apply: builds the View",
   "project_apply_in_project_ellipsis": "Apply in {name}…",
-  "project_apply_readd_view": "The folder layout changes: re-add View in your tool after Apply.",
   "project_apply_space": "Space needed",
   "project_apply_space_two_views": "{size} · room for two full Views while it runs",
   "project_apply_unplaced": "Files PlateVault didn't place",
@@ -5684,7 +5663,6 @@
   ],
   "project_duplicate": "Duplicate",
   "project_duplicate_name": "{name} (copy)",
-  "project_duplicate_no_files": "No files copied",
   "project_duplicate_part_goals": "Goals",
   "project_duplicate_part_groups": "Groups and their names",
   "project_duplicate_part_notes": "Notes",
@@ -6002,7 +5980,6 @@
   "import_split_limits": "Session split",
   "import_split_centre": "Centre limit",
   "import_split_rotation": "Rotation limit",
-  "import_split_help": "A frame starts another session if it exceeds either limit from the session's first frame. These limits apply only to this import.",
   "import_split_settings": "Settings: {value}",
   "import_split_use_settings": "Use Settings limits",
   "import_split_settings_in_use": "Using Settings limits",
@@ -6300,8 +6277,6 @@
   "naming_folder_templates": "Folder templates",
   "naming_no_changes": "No changes",
   "naming_keyword_group": "Group",
-  "naming_keyword_group_help": "WBPP groups frames by this folder prefix, as in {keyword}_<group name>",
-  "naming_keyword_panel_help": "WBPP groups mosaic panels by this folder prefix, as in {keyword}_<panel name>",
   "store_label_naming_omit": "Omitted naming tokens",
   "store_saved_naming_omit": "Omitted tokens saved",
   "template_balance_range": "{min}-{max} %",
@@ -6618,7 +6593,6 @@
   "calibration_diagram_in_night": "In the night folder",
   "calibration_diagram_mixed_darks": "Mixed dark versions",
   "calibration_diagram_mixed_bias": "Mixed bias versions",
-  "calibration_diagram_mixed_note": "{kinds}: the Project mixes versions with the same settings. Each night folder uses the version its lights pin, so no version stays shared.",
   "calibration_diagram_offline": [
     {
       "declarations": [
@@ -6637,9 +6611,9 @@
   ],
   "calibration_diagram_group_empty": "No sessions in this group",
   "calibration_diagram_loading": "Loading the calibration diagram",
-  "calibration_diagram_empty": "No sessions yet. The diagram fills in as the Project adds them.",
+  "calibration_diagram_empty": "No sessions yet.",
   "view_tree_loading": "Loading the View plan",
-  "view_tree_empty": "Nothing to place yet. Add sessions to plan the View.",
+  "view_tree_empty": "Nothing to place yet.",
   "view_tree_links": [
     {
       "declarations": [
@@ -6652,39 +6626,6 @@
       "match": {
         "countPlural=one": "{count} link",
         "countPlural=*": "{count} links"
-      }
-    }
-  ],
-  "view_tree_links_note": [
-    {
-      "declarations": [
-        "input count",
-        "input n",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "The {n} link points to its original.",
-        "countPlural=*": "The {n} links point to their originals."
-      }
-    }
-  ],
-  "view_tree_copies_note": [
-    {
-      "declarations": [
-        "input count",
-        "input n",
-        "input size",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "{n} independent copy uses {size} in total. Each folder gets its own copy of each file, cloned where supported.",
-        "countPlural=*": "{n} independent copies use {size} in total. Each folder gets its own copy of each file, cloned where supported."
       }
     }
   ],
@@ -6780,9 +6721,7 @@
     }
   ],
   "calibration_import_files_label": "Master files",
-  "calibration_import_files_help": "FITS or XISF",
   "calibration_import_preview_label": "Chosen master files",
-  "calibration_old_after_help": "Age checks apply to darks and bias, not flats",
   "store_cal_camera_needed": "The rigs hold {cameras} {model} cameras. Choose which camera this master came from.",
   "calibration_raw_sets": "Raw sets",
   "calibration_raw_set": "Raw set",
@@ -6829,7 +6768,7 @@
   "calibration_open_output": "Open {project} Output",
   "calibration_newest_version": "Newest version",
   "calibrate_check_title": "Calibration check",
-  "calibrate_diagram_title": "What each light set gets",
+  "calibrate_diagram_title": "Light sets",
   "calibrate_problems_of": "Sessions to fix in {name}",
   "calibrate_problems_title": "Sessions to fix before Apply",
   "output_choose_file_first": "Choose a file in Processing first",
@@ -6935,24 +6874,6 @@
   "view_new_view": "The new View",
   "view_no_applications": "None located · Settings › Applications",
   "view_note_add_view": "Add View/ in {name}",
-  "view_note_saspro_two_passes": "The Project mixes dark versions with the same settings: process it in two passes in SASpro, one per version.",
-  "view_note_siril_links": "The sets are symlinks in either input mode.",
-  "view_note_siril_sets": [
-    {
-      "declarations": [
-        "input count",
-        "input n",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "Processing/Siril/ holds {n} set. Its lights/, flats/, darks/ and biases/ folders link to View.",
-        "countPlural=*": "Processing/Siril/ holds {n} sets. Each set's lights/, flats/, darks/ and biases/ folders link to View."
-      }
-    }
-  ],
   "view_note_wbpp_group": "Use {keyword} as a Pre and Post keyword",
   "view_note_wbpp_output": "Set the output directory to {path}",
   "view_note_wbpp_pre": "Use {keyword} as a Pre keyword",
@@ -6986,13 +6907,6 @@
   "view_evidence_source": "Source",
   "view_evidence_verified": "Verified",
   "view_evidence_no_proof": "No proof recorded",
-  "view_layout_note_of": "Layout in {name}",
-  "view_layout_note_provisional": "Provisional",
-  "view_layout_note_siril": "Processing/Siril/<set>/ holds lights/, flats/, darks/ and biases/ as symlinks into View/, one set per group and filter. When a group and filter span nights with separate flats, each night gets its own set, merged with Sirilic.",
-  "view_layout_note_siril_unsupported": "Not supported: Copies alone. Siril's sets are symlinks in either mode, so a location that can't hold symlinks can't apply.",
-  "view_layout_note_wbpp": "Add View/ to WBPP. Keywords: NIGHT for Pre only, GROUP or PANEL for Pre and Post. Registration reference: auto by GROUP. Output directory: Processing/WBPP/.",
-  "view_layout_note_seti": "Load from View/, with a session tag per night taken from file names. Stacking folder: Processing/SASpro/.",
-  "view_layout_note_generic": "No tool layout. The application gets View/ as it is.",
   "view_input_writes": "Input writes",
   "view_open_entries_changed_unnamed": "Some View entries differ from their Apply snapshot: apply again",
   "view_open_not_located": "{name} isn't located: locate it in Settings › Applications",
@@ -7115,7 +7029,6 @@
   "project_add_none": "No Ready sessions to add",
   "project_add_no_match": "No sessions match the filters",
   "project_duplicate_part_count": "{part} ({count})",
-  "project_duplicate_current_pins": "Current calibration, not the Close snapshot",
   "project_sessions_need_calibration": [
     {
       "declarations": [
@@ -7144,7 +7057,7 @@
   "action_failure_unsupported_format": "PlateVault doesn't support this file format.",
   "action_failure_metadata_unreadable": "The file's metadata can't be read.",
   "action_failure_provider_unavailable": "The lookup service is unavailable. Retry later.",
-  "action_failure_persistence_failure": "PlateVault couldn't save the change. Nothing was written.",
+  "action_failure_persistence_failure": "PlateVault couldn't save the change.",
   "action_failure_no_byte_proof": "PlateVault couldn't prove the copy matches the original byte for byte.",
   "action_failure_symlinks_unavailable": "Symlinks aren't available here. Use copies.",
   "action_failure_links_unsupported": "This volume doesn't support links.",
@@ -7221,7 +7134,6 @@
   "history_label": "History",
   "shell_error_doc_title": "Page not shown",
   "shell_error_title": "PlateVault couldn't show this page",
-  "shell_error_body": "Your library and its files are unchanged.",
   "shell_error_reload": "Reload",
   "status_bar_issues_failed": "Couldn't read issues",
   "status_bar_locations_failed": "Couldn't read locations",
@@ -7305,6 +7217,9 @@
   "home_goal_waiting": "+{amount} waiting",
   "home_goal_met_of": "{met}/{total} met",
   "home_goal_line": "{channel}: {text}",
+  "home_goal_tip_channel": "Channel",
+  "home_goal_tip_target": "Target",
+  "home_goal_tip_done": "Done",
   "home_wait_calibration": "Calibration needed",
   "home_wait_apply": "Apply not finished",
   "home_wait_view": "Old View to check",
@@ -7372,11 +7287,10 @@
   "session_field_number": "Enter a number, or leave it blank to clear the value.",
   "session_apply_correction": "Apply correction",
   "session_correction_value": "Value",
-  "session_correction_blank_clears": "Blank clears the value. Source files stay unchanged.",
   "session_correction_cleared": "Cleared",
   "session_correction_sessions_after": "Sessions after",
   "session_correction_replaced": "Sessions replaced",
-  "session_correction_targets_pending": "Correction applied. Target suggestions will refresh at the next scan.",
+  "session_correction_targets_pending": "Correction applied.",
   "session_edit_value": "Edit value",
   "session_correct_metadata_of": "Correct metadata of {name}",
   "import_reason_trash_unsupported": "The volume has no OS Trash; the source was kept",
@@ -7389,7 +7303,7 @@
   "import_reason_destination_changed": "The destination folder changed during the import",
   "import_reason_write_failed": "The destination couldn't be written",
   "import_reason_interrupted": "Interrupted before its outcome was recorded",
-  "import_reason_protected": "Protected: PlateVault never touches it",
+  "import_reason_protected": "Protected",
   "import_duplicate_same_import": "Same as {path} in this import",
   "import_duplicate_at_destination": "The destination already holds these bytes",
   "import_device_reads_as": "Reads as",
@@ -7399,10 +7313,7 @@
   "import_saved_sources": "Saved sources",
   "import_no_saved_sources": "No saved sources",
   "import_name_needed": "Name the source first",
-  "import_copy_effect": "Copy: every source stays where it is; each copy is checked by SHA-256.",
-  "import_move_effect": "Move: each source goes to the OS Trash once its copy and the source check out by SHA-256. A source on a volume without a Trash is kept.",
   "import_source_offline": "The source isn't connected",
-  "import_source_offline_detail": "Connect it again to preview or import; nothing on it was changed.",
   "import_use_location": "Use location",
   "import_target_recommended": "Unclassified · nearest {name}",
   "import_use_named_target": "File under {name}",
@@ -7411,13 +7322,12 @@
   "import_take_back": "Take back in",
   "import_leave_out": "Leave out",
   "import_interrupted": "Import interrupted",
-  "import_interrupted_detail": "Verified files keep their state and the rest wait. Retry resumes once the source is back, without copying verified files again.",
   "import_failed_verification": "Failed verification",
   "import_sources_trashed": "Sources in the OS Trash",
   "import_sources_kept": "Sources kept",
   "import_missing": "This import is not in the catalogue",
   "home_import_ellipsis": "Import…",
-  "home_no_criteria_yet": "Set the criteria to see tonight's goals and windows.",
+  "home_no_criteria_yet": "No criteria set",
   "home_set_criteria": "Set criteria",
   "home_edit_criteria": "Edit criteria",
   "home_save_criteria": "Save criteria",
@@ -7428,7 +7338,6 @@
   "criteria_darkness_nautical": "Nautical (Sun below −12°)",
   "criteria_darkness_astronomical": "Astronomical (Sun below −18°)",
   "criteria_moon": "Moon",
-  "criteria_moon_note": "Target windows use this limit. Goal grades use each filter's Moon curve from Settings.",
   "criteria_moon_none": "No limit",
   "criteria_moon_below_horizon": "Below the horizon",
   "criteria_moon_min_separation": "At least a separation",
@@ -7450,7 +7359,7 @@
   "reason_destination_mismatch": "The destination copy doesn't match the source",
   "reason_destination_changed": "The destination changed",
   "reason_interrupted": "Interrupted: what happened can't be proven",
-  "reason_protected": "Protected: PlateVault never moves it",
+  "reason_protected": "Protected",
   "project_record_unavailable": "The Project's details can't be read yet",
   "projects_read_failed": "Couldn't read Projects",
   "wrapup_step_trash": "Trash",
@@ -7644,7 +7553,6 @@
       }
     }
   ],
-  "apply_sheet_foreign_hint": "Ticked files move into the new View; the rest stay in View (previous)/.",
   "wrapup_recorded_at": "Recorded",
   "wrapup_archive_resumes": "The archive stopped before it finished: PlateVault resumes it at the next start",
   "wrapup_kept_in_place": [
@@ -7724,7 +7632,6 @@
   "calibrate_source": "Source",
   "calibrate_none_placed": "No calibration files in the next View",
   "calibrate_frozen_title": "Calibration used at Close",
-  "newproject_subjects_hint": "Search your Targets, the catalogues or online",
   "output_name_preview": "Output/{name}",
   "project_leave_out_frames": "Leave out frames",
   "project_unusable_excluded": "{count} Unusable excluded",
@@ -7749,7 +7656,7 @@
   "targets_add_failed": "{name} wasn't added to My targets",
   "targets_preset_failed": "The preset change wasn't saved",
   "targets_lookup_not_searched": "The online lookup didn't run; results come from My targets, the library and the bundled catalogues",
-  "targets_needs_criteria": "Set planning criteria on Home to see tonight's values for your targets",
+  "targets_needs_criteria": "No planning criteria set",
   "targets_reason_no_criteria": "No planning criteria",
   "targets_max_alt": "Max alt",
   "tonight_spark_peak": "Max {altitude}° at {time}",
@@ -7795,13 +7702,11 @@
   "settings_app_kind_siril": "Siril",
   "settings_app_kind_wbpp": "PixInsight WBPP",
   "settings_gap_location_footprint": "The library doesn't report frame counts or footprint per location yet.",
-  "settings_gap_refusals": "The library keeps no history of refusals or failed saves yet, so Activity lists operations only.",
-  "settings_gap_refusals_paged": "The library keeps no history of refusals or failed saves yet, so Activity lists operations only: the newest {n} of each kind.",
+  "settings_gap_refusals_paged": "Newest {n} of each kind",
   "settings_gap_target_lookup": "The library has no command to read or change the online lookup setting yet. Target search still asks the provider.",
   "settings_joined": "{first} · {second}",
   "settings_locale_status": "{name}: {status}",
   "settings_location_footprint_title": "Frames and footprint",
-  "settings_low_space_help": "A location shows Low space when its volume's free space is under this share of the volume's capacity.",
   "settings_low_space_below": "Low space below",
   "settings_low_space_range": "Enter a whole percentage from 1 to 50",
   "settings_locations_one": "Showing {name}",
@@ -7810,9 +7715,7 @@
   "settings_restore_naming_title": "Restore the default folder templates?",
   "settings_retire_files": "Files on disk",
   "settings_symlinks_in": "Symlinks in {name}",
-  "settings_symlinks_note": "Symlinks Views need Developer Mode on Windows. Copies always work, so setup never waits for it.",
   "settings_developer_mode_check": "Check now",
-  "settings_developer_mode_check_note": "Checking writes and removes a test file in {name}.",
   "settings_template_required": "Enter a template",
   "settings_unit_arcmin": "′",
   "settings_unit_percent": "%",
@@ -7856,7 +7759,6 @@
   "settings_volume_network": "Network share",
   "settings_volume_removable": "Removable disk",
   "setup_criteria_needed": "Set the planning criteria",
-  "setup_criteria_note": "Home's Tonight and calendar use these values. PlateVault fills in none of them.",
   "walk_stop_activity": "Activity lists the scans, measurements and adoptions PlateVault ran.",
   "walk_stop_calibration": "Calibration keeps your darks, flats, bias and masters.",
   "walk_stop_home": "Home shows what needs you, tonight's plan and what came in.",
@@ -7873,18 +7775,12 @@
   "wrapup_link_updates": "View references to repoint",
   "wrapup_link_current": "Current target",
   "wrapup_link_proposed": "Proposed target",
-  "goal_fwhm_shared": "One limit for every goal: a subject keeps one quality bar.",
   "newproject_templates_failed": "Goal templates could not be read: {reason}",
   "project_goals_edit": "Edit goals",
   "project_goals_scope_panel": "{subject} · {panel}",
   "project_goals_replace_title": "Apply {template} to {scope}?",
-  "project_goals_replace_summary": "Saved goals the template also sets take its values now, and its other goals are added. Unsaved edits to this list are discarded; other lists keep theirs.",
-  "project_goals_template_keeps": "These saved goals stay as they are: {goals}.",
   "project_goals_template_failed": "The template could not be applied: {reason}",
   "project_goals_duplicate": "{channel} has two goals that count the same way. Change or remove one.",
-  "project_goals_keep_hours": "{channel} hours",
-  "project_goals_keep_frames": "{channel} frames",
-  "project_goals_keep_bar": "Quality bar ({criterion})",
   "location_retire_projects_count": [
     {
       "declarations": [
@@ -7967,5 +7863,9 @@
   "frame_star_warning_masked_samples_excluded": "Masked samples excluded",
   "frame_star_warning_blended": "Blended with a neighbour",
   "frame_star_warning_saturation_unknown": "Saturation level unknown",
-  "frame_cutouts": "Cutouts"
+  "frame_cutouts": "Cutouts",
+  "project_apply_readd_view": "Re-add View in your tool",
+  "import_move_trashes_sources": "Source files to Trash: {count}",
+  "project_goals_unsaved_lost": "Unsaved edits will be lost",
+  "equipment_matches_example": "Ha, SII"
 }

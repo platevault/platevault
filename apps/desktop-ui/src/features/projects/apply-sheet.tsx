@@ -323,7 +323,7 @@ function SheetBody({
         </Section>
       ) : null}
       {preview.foreign.length > 0 ? (
-        <Section title={m.project_apply_unplaced()} description={m.apply_sheet_foreign_hint()}>
+        <Section title={m.project_apply_unplaced()}>
           <BoxTable
             label={m.project_apply_unplaced()}
             rows={preview.foreign}
@@ -376,7 +376,8 @@ function ChangesSection({ review, first, plan, onRefresh }: { review: ChangeRevi
   ]
   const relayout = !first && changesFolderLayout(ready.desired.groups, ready.pending)
   return (
-    <Section title={m.dialog_changes()} description={relayout ? m.project_apply_readd_view() : undefined}>
+    <Section title={m.dialog_changes()}>
+      {relayout ? <Notice tone="warning" title={m.project_apply_readd_view()} /> : null}
       <BoxTable label={m.dialog_changes()} rows={shown} columns={columns} getRowId={(r) => r.id} rowLabel={(r) => r.change} />
     </Section>
   )

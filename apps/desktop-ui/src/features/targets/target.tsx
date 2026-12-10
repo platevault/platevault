@@ -260,8 +260,8 @@ function tonightItems(
     { label: m.tonight_lunar(), value: row.lunarSeparationDeg === null ? unknown : formatDegrees(row.lunarSeparationDeg, 0) },
   ]
   const moonLine = moon ? moonTonight(moon) : null
-  if (basis) items.push({ label: m.plan_dark(), value: <DarkLine darkness={darknessTonight(darkness)} timeZone={basis.timeZone} /> })
-  if (moonLine && basis) items.push({ label: m.tonight_moon(), value: <MoonLine moon={moonLine} timeZone={basis.timeZone} /> })
+  if (basis) items.push({ label: m.plan_dark(), value: <DarkLine darkness={darknessTonight(darkness)} timeZone={basis.timeZone} bare /> })
+  if (moonLine && basis) items.push({ label: m.tonight_moon(), value: <MoonLine moon={moonLine} timeZone={basis.timeZone} bare /> })
   if (grades && grades.length > 0) {
     const badges: GradeBadge[] = grades.flatMap((g) => (g.band && g.grade ? [{ band: g.band, grade: g.grade }] : []))
     items.push({ label: m.targets_goal_grades(), value: <GradeBadges grades={badges.length > 0 ? badges : null} wrap /> })

@@ -1,7 +1,11 @@
-import { renderHook } from "@testing-library/react"
+import { render, renderHook, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { describe, expect, it } from "vitest"
+import type { HomeProject } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
-import { waitsText } from "./open-work-cells"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { m } from "@/lib/i18n"
+import { GoalsCell, StageCell, waitsText } from "./open-work-cells"
 
 describe("waitsText", () => {
   it("names a calibration wait generically: the payload has a session id, not which master is missing", () => {
@@ -17,5 +21,72 @@ describe("waitsText", () => {
     expect(waitsText(result.current, [])).toBe("–")
     const cal = { kind: "suggestion_needs_calibration", sessionId: "a" } as const
     expect(waitsText(result.current, [cal, { ...cal, sessionId: "b" }])).toBe("Calibration needed")
+  })
+})
+
+const tally = (frames: number, seconds: number | null) => ({ frames, seconds, unknownExposureFrames: 0, unknownImageTypeFrames: 0 })
+const HA = { goal: { id: "g1", subjectId: "s1", kind: "frame_count", channel: "Ha", goalFrames: 120 }, inProject: tally(80, null), captured: tally(95, null), met: false, qualityBars: [], unknownForBar: 0 }
+const OIII = { goal: { id: "g2", subjectId: "s1", kind: "integration", channel: "OIII", goalSeconds: 36_000 }, inProject: tally(10, 7200), captured: tally(10, 7200), met: false, qualityBars: [], unknownForBar: 0 }
+const project = (goals: unknown[]) => ({ project: { id: "p", name: "Cygnus", lifecycle: "open", revision: 1, subjects: ["NGC 7000"], rigCount: 1, goalCount: goals.length }, goals, pendingChanges: 0, next: { kind: "open_view" } }) as unknown as HomeProject
+
+/** The tooltip's label/value pairs, read as text rows. */
+async function tipText(): Promise<string> {
+  const content = await screen.findByText(m.home_goal_tip_channel(), { selector: "[data-slot=tooltip-content] *" }, { timeout: 2000 })
+  return (content.closest("[data-slot=tooltip-content]") as HTMLElement).textContent ?? ""
+}
+
+describe("goal hover (owner B1)", () => {
+  it("shows one goal's channel, target and current amount as labels and values when the bar is hovered", async () => {
+    const user = userEvent.setup()
+    render(
+      <TooltipProvider>
+        <GoalsCell project={project([HA])} />
+      </TooltipProvider>,
+    )
+    await user.hover(document.querySelector("[data-goal-bar]") as HTMLElement)
+    const text = await tipText()
+    for (const part of [m.home_goal_tip_channel(), "Ha", m.home_goal_tip_target(), "120 frames", m.home_goal_tip_done(), "80 frames"]) expect(text).toContain(part)
+  })
+
+  it("shows every goal when the bar is keyboard-focused", async () => {
+    const user = userEvent.setup()
+    render(
+      <TooltipProvider>
+        <GoalsCell project={project([HA, OIII])} />
+      </TooltipProvider>,
+    )
+    await user.tab()
+    const text = await tipText()
+    for (const part of ["Ha", "120 frames", "80 frames", "OIII", "10h", "2h"]) expect(text).toContain(part)
+  })
+
+  it("shows the same goals when the stage pips are hovered or focused", async () => {
+    const user = userEvent.setup()
+    render(
+      <TooltipProvider>
+        <StageCell project={project([HA])} />
+      </TooltipProvider>,
+    )
+    await user.tab()
+    expect(document.activeElement?.querySelector("[data-pip]")).not.toBeNull()
+    const text = await tipText()
+    for (const part of ["Ha", "120 frames", "80 frames"]) expect(text).toContain(part)
+  })
+
+  it("describes the focused stage pips with each goal's channel, target and amount (accessibility tree)", async () => {
+    const user = userEvent.setup()
+    render(
+      <TooltipProvider>
+        <StageCell project={project([HA, OIII])} />
+      </TooltipProvider>,
+    )
+    await user.tab()
+    const trigger = document.activeElement as HTMLElement
+    // jsdom gives a role-less div no name, so check what Chromium builds the name from: the trigger's content.
+    // Stage only; the goals live in a sibling that aria-describedby points at.
+    expect(trigger.textContent).toBe("Stage 5 of 5: ProcessProcess")
+    expect(trigger).not.toContainElement(document.getElementById(trigger.getAttribute("aria-describedby") ?? ""))
+    expect(trigger).toHaveAccessibleDescription(expect.stringContaining("Ha"))
+    for (const part of ["120 frames", "80 frames", "OIII", "10h", "2h"]) expect(trigger).toHaveAccessibleDescription(expect.stringContaining(part))
   })
 })

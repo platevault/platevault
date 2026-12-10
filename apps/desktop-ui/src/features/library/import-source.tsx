@@ -116,7 +116,7 @@ export function SourceStep({ chosen, onChoose, editable }: { chosen: ChosenSourc
           empty={m.import_no_saved_sources()}
         />
       </Section>
-      <Section title={m.import_choose_folder_title()} description={m.import_choose_folder_description()}>
+      <Section title={m.import_choose_folder_title()}>
         <ChooseFolder chosen={chosen} onChoose={onChoose} editable={editable} />
       </Section>
     </>

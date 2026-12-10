@@ -74,7 +74,6 @@ export function SubjectsField({ subjects, onChange }: { subjects: Subject[]; onC
         groups={groups}
         onPick={(option) => void pick(option.id)}
         error={pickError ?? undefined}
-        description={m.newproject_subjects_hint()}
       />
       {subjects.length > 0 ? (
         <BoxTable

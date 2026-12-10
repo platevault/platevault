@@ -61,9 +61,8 @@ export function DeveloperModeCheck({ rows }: { rows: { state: LocationState }[] 
                 ? readError(m, checked.error)
                 : m.common_loading()
   const actions = path === null ? [] : result === "developer_mode_off" ? [check, openSettings] : [check]
-  const description = path === null ? m.settings_symlinks_note() : <>{m.settings_symlinks_note()} {m.settings_developer_mode_check_note({ name })}</>
   return (
-    <Section id="setup-developer-mode" title={m.settings_developer_mode()} description={description} actions={actions.length > 0 ? <ActionBar actions={actions} /> : undefined}>
+    <Section id="setup-developer-mode" title={m.settings_developer_mode()} actions={actions.length > 0 ? <ActionBar actions={actions} /> : undefined}>
       <KeyValueList items={[{ label: target ? m.settings_symlinks_in({ name }) : m.location_link_symlinks(), value }]} />
     </Section>
   )
@@ -84,7 +83,6 @@ export function DeveloperModeSection() {
     <Section
       id="setup-developer-mode"
       title={m.settings_developer_mode()}
-      description={m.settings_symlinks_note()}
       actions={locations.isError ? <ActionBar actions={[again]} /> : undefined}
     >
       <KeyValueList items={[{ label: m.location_link_symlinks(), value: locations.isError ? readError(m, locations.error) : m.common_loading() }]} />

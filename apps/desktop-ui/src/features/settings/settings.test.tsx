@@ -232,6 +232,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       await first.user.click(within(dialog).getByRole("button", { name: m.equipment_add_filter() }))
       const added = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "2" }) })
       await first.user.type(within(added).getByRole("textbox", { name: m.equipment_name() }), "OIII 3nm")
+      expect(within(added).getByRole("textbox", { name: m.equipment_matches_filter() })).toHaveAttribute("placeholder", m.equipment_matches_example())
       await first.user.type(within(added).getByRole("textbox", { name: m.equipment_matches_filter() }), "OIII, O3")
       // Save stays unavailable until the new filter passes a band.
       expect(within(dialog).getByRole("button", { name: m.settings_save() })).toHaveAttribute("aria-disabled", "true")
@@ -907,7 +908,6 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       renderAt("/settings/applications")
       const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
       expect(await within(row).findByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
-      expect(within(row).getByText(m.settings_developer_mode_check_note({ name: "Results" }), { exact: false })).toBeInTheDocument()
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(host.sent("library_check_symlinks")).toEqual([])
     },

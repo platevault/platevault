@@ -154,7 +154,6 @@ export function RemindersDialog({ targetId, criteria, open, onOpenChange, onMana
         step={1}
         value={values.amount}
         onChange={(amount) => set({ amount })}
-        description={m.plan_lead_out_of_range()}
         error={stored.isSuccess && lead === null ? m.plan_reason_lead_out_of_range() : undefined}
       />
       <SelectField

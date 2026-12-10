@@ -21,7 +21,7 @@ import { ChevronRight, Folder, FolderOpen } from "lucide-react"
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { ActionError, TableSkeleton } from "@/components/app/feedback"
-import { formatBytes, formatCount } from "@/lib/format"
+import { formatBytes } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
 /** One folder of a View, as the next Apply builds it. */
@@ -171,11 +171,6 @@ export function ViewFolderTree({ tree, mode, label, loading = false, error, empt
           )
         })}
       </ul>
-      <p className="text-xs text-muted-foreground">
-        {mode === "copy"
-          ? m.view_tree_copies_note({ count: sum.entries, n: formatCount(sum.entries), size: formatBytes(sum.bytes) })
-          : m.view_tree_links_note({ count: sum.entries, n: formatCount(sum.entries) })}
-      </p>
     </div>
   )
 }
