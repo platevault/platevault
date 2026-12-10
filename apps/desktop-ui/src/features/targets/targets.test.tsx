@@ -40,7 +40,8 @@ function snapshot(targetId: string, designation: string, windows: ReturnType<typ
   return { targetId, targetRevision: 1, designation, site: SITE, timeZone: "Europe/Amsterdam", firstNight: NIGHT, lastNight: "2026-11-04", criteria: CRITERIA, windows, moonLimits: [] }
 }
 function planReview(planned: { targetId: string; designation: string }[], snapshots: ReturnType<typeof snapshot>[]) {
-  return { planned, snapshots, snapshotDigest: "plan-digest", suggestedFileName: "Plan-Backyard-2026-10-29-to-2026-11-04.ics" }
+  const nights = Array.from({ length: 7 }, (_, i) => ({ night: new Date(Date.parse(`${NIGHT}T00:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10), darkness: null }))
+  return { planned, snapshots, snapshotDigest: "plan-digest", suggestedFileName: "Plan-Backyard-2026-10-29-to-2026-11-04.ics", nights, moonSeparations: [] }
 }
 function reminderReview(targetId: string) {
   return {
@@ -306,6 +307,32 @@ describe("Targets list", () => {
   )
 
   it(
+    "keeps the seven nights on the calendar when no Planned Target has a window",
+    async () => {
+      host({
+        planning_target_rows: () => targetsPage([row(M31), row(M33)]),
+        planning_review_plan_calendar_export: () =>
+          planReview(
+            [
+              { targetId: "t-m31", designation: "M 31" },
+              { targetId: "t-m33", designation: "M 33" },
+            ],
+            [snapshot("t-m31", "M 31", []), snapshot("t-m33", "M 33", [])],
+          ),
+      })
+      renderAt("/targets?view=planned")
+      const calendar = await screen.findByRole("table", { name: m.targets_planned_windows() })
+      const cells = [...calendar.querySelectorAll<HTMLElement>("[data-week-cell]")]
+      expect(cells).toHaveLength(7)
+      // An empty night is an empty cell: no line, and no empty-state copy anywhere.
+      expect(cells.map((cell) => cell.textContent)).toEqual(["", "", "", "", "", "", ""])
+      expect(screen.queryByText(m.plan_nothing_upcoming())).toBeNull()
+      for (const name of [`${m.plan_export_calendar()}…`, `${m.targets_enable_notifications()}…`]) expect(screen.getByRole("button", { name })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
     "lists every planned window of every Planned Target by night and exports them all in one calendar, by keyboard",
     async () => {
       const user = userEvent.setup()
@@ -324,11 +351,16 @@ describe("Targets list", () => {
         planning_export_plan_calendar: () => ({ saved: true, path: { encoding: "unix-bytes", payload: [], display: "/Users/me/Plan.ics" }, byteCount: 900, sha256: "ab", windowCount: 3 }),
       })
       renderAt("/targets?view=planned")
-      const table = await screen.findByRole("table", { name: m.targets_planned_windows() })
-      // Grouped by night, each night's windows in time order, every Target's windows listed.
-      const groups = within(table).getAllByRole("rowheader").map((cell) => cell.textContent)
-      expect(groups).toEqual([formatNight("2026-10-29", true), "M 31", "M 33", formatNight("2026-10-30", true), "M 31"])
-      expect(within(table).getByText(siteTimeRange(m33[0]!.startUtc, m33[0]!.endUtc, "Europe/Amsterdam"), { exact: false })).toBeInTheDocument()
+      await screen.findByText("M 33")
+      const calendar = document.querySelector<HTMLElement>("[data-night-week]")!
+      expect(calendar).toHaveAccessibleName(m.targets_planned_windows())
+      // One column per night of the plan, each night's windows in time order, every Target's windows listed.
+      const nights = [...calendar.querySelectorAll<HTMLElement>("[data-week-night]")]
+      expect(nights).toHaveLength(7)
+      const names = (night: HTMLElement) => [...night.querySelectorAll("[data-week-name]")].map((n) => n.textContent)
+      expect(nights.map(names)).toEqual([["M 31", "M 33"], ["M 31"], [], [], [], [], []])
+      expect(within(nights[0]!).getByText(siteTimeRange(m33[0]!.startUtc, m33[0]!.endUtc, "Europe/Amsterdam"))).toBeInTheDocument()
+      expect(calendar.querySelector("table")).toBeNull()
       const exportButton = screen.getByRole("button", { name: `${m.plan_export_calendar()}…` })
       exportButton.focus()
       await user.keyboard("{Enter}")

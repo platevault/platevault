@@ -1704,6 +1704,7 @@
   "plan_unknown_target": "Alvo desconhecido",
   "tonight_no_coordinates": "Sem coordenadas catalogadas",
   "plan_site": "Local de planejamento",
+  "plan_calendar_band": "Banda",
   "tonight_best": "Melhor",
   "tonight_zero_hours": "0h",
   "plan_moon_away": "Lua a {separation}°",

@@ -20,7 +20,7 @@ import { MosaicField, type MosaicFieldPanel, type MosaicPointing } from "@/compo
 import { Plate, type PlateImage, type PlateView, STRETCH_LABEL, STRETCHES, type Stretch, type ViewWindow, ZOOM_LABEL, ZOOMS, type Zoom } from "@/components/domain/plate"
 import { type PlotSeries, SessionPlots } from "@/components/domain/session-plots"
 import { AltitudeSpark, DarkLine, MoonLine } from "@/components/domain/sky-lines"
-import { NightCalendar } from "@/components/domain/night-calendar"
+import { type CalendarNight, NightCalendar, NightWeek, type WeekNight } from "@/components/domain/night-calendar"
 import { StarCutouts } from "@/components/domain/star-cutouts"
 import { StatusBadge } from "@/components/app/status"
 import { Spinner } from "@/components/ui/spinner"
@@ -244,13 +244,34 @@ function sampleNights(site: SampleSite, today: string, count: number) {
   ))
 }
 
+/** The filled calendar's first week as a plan: two Targets on most nights, none on the second. */
+function sampleWeek(nights: CalendarNight[]): WeekNight[] {
+  const designations = ["M 31", "NGC 7000"]
+  return nights.slice(0, 7).map((n, i) => ({
+    night: n.night,
+    lines:
+      i === 1
+        ? []
+        : designations.map((name, colour) => ({
+            id: `${name}-${n.night}`,
+            name,
+            detail: colour === 1 ? "Ha" : null,
+            time: colour === 0 ? "20:10-23:40 CEST" : "22:30-04:05 CEST",
+            colour,
+            bar: colour === 0 ? { left: 8, width: 35 } : { left: 42, width: 55 },
+            card: n.card,
+            onOpen: () => {},
+          })),
+  }))
+}
+
 function NightCalendars() {
   const m = useMessages()
   const autumn = "2026-10-14"
   const midsummer = "2026-06-21"
   const nights = useMemo(() => ({ here: sampleNights(UTRECHT, autumn, 30), north: sampleNights(TROMSO, midsummer, 12) }), [])
   return (
-    <ComponentSection components={["NightCalendar", "MoonPhase"]} description={m.catalogue_domain_calendar_desc()} level={3}>
+    <ComponentSection components={["NightCalendar", "NightWeek", "MoonPhase"]} description={m.catalogue_domain_calendar_desc()} level={3}>
       <div className="space-y-3">
         <Specimen caption={m.catalogue_domain_calendar_filled()}>
           <div className="w-full max-w-xl">
@@ -260,6 +281,11 @@ function NightCalendars() {
         <Specimen caption={m.catalogue_domain_night_no_dark()}>
           <div className="w-full max-w-xl">
             <NightCalendar label={m.catalogue_domain_night_no_dark()} today={midsummer} nights={nights.north} />
+          </div>
+        </Specimen>
+        <Specimen caption={m.targets_planned_windows()}>
+          <div className="h-48 w-full max-w-xl">
+            <NightWeek label={m.targets_planned_windows()} nights={sampleWeek(nights.here)} />
           </div>
         </Specimen>
       </div>
