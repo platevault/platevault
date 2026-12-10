@@ -45,6 +45,8 @@ pub mod rig;
 pub use rig::*;
 mod planning;
 pub use planning::*;
+mod plan_criteria;
+pub use plan_criteria::*;
 mod calibration;
 pub use calibration::*;
 mod project;

@@ -292,7 +292,11 @@ impl MoonAvoidanceCurve {
         self.distance_deg / ratio.mul_add(ratio, 1.0)
     }
 
-    fn validate(&self, band: &str) -> Result<(), LibraryError> {
+    /// Check this curve as `band`'s.
+    ///
+    /// # Errors
+    /// `InvalidInput` naming `<band>.distanceDeg` or `<band>.widthDays`.
+    pub fn validate_band(&self, band: &str) -> Result<(), LibraryError> {
         let Self { distance_deg, width_days } = *self;
         if !(0.0..=180.0).contains(&distance_deg) {
             return Err(LibraryError::invalid_field(
@@ -337,6 +341,13 @@ pub struct MoonAvoidance {
 
 impl Default for MoonAvoidance {
     fn default() -> Self {
+        Self::SPEC_047
+    }
+}
+
+impl MoonAvoidance {
+    /// Spec 047 D4's curves: LRGB 120°/14 d, Ha and SII 60°/7 d, OIII 110°/10 d.
+    pub const SPEC_047: Self = {
         let broadband = MoonAvoidanceCurve { distance_deg: 120.0, width_days: 14.0 };
         let narrow = MoonAvoidanceCurve { distance_deg: 60.0, width_days: 7.0 };
         Self {
@@ -348,10 +359,8 @@ impl Default for MoonAvoidance {
             sii: narrow,
             oiii: MoonAvoidanceCurve { distance_deg: 110.0, width_days: 10.0 },
         }
-    }
-}
+    };
 
-impl MoonAvoidance {
     /// The curve `band` is graded under.
     #[must_use]
     pub const fn curve(&self, band: Band) -> MoonAvoidanceCurve {
@@ -382,13 +391,13 @@ impl MoonAvoidance {
     /// # Errors
     /// `InvalidInput` naming the first band whose curve is out of range.
     pub fn validate(&self) -> Result<(), LibraryError> {
-        self.l.validate("L")?;
-        self.r.validate("R")?;
-        self.g.validate("G")?;
-        self.b.validate("B")?;
-        self.ha.validate("Ha")?;
-        self.sii.validate("SII")?;
-        self.oiii.validate("OIII")
+        self.l.validate_band("L")?;
+        self.r.validate_band("R")?;
+        self.g.validate_band("G")?;
+        self.b.validate_band("B")?;
+        self.ha.validate_band("Ha")?;
+        self.sii.validate_band("SII")?;
+        self.oiii.validate_band("OIII")
     }
 }
 

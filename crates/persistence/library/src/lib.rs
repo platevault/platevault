@@ -77,6 +77,7 @@ const SCHEMA: &str = schema_modules![
     "targets_list.sql",
     "profiles.sql",
     "workflow_settings.sql",
+    "plan_criteria.sql",
     "lookup_provider.sql",
     "setup.sql",
     "project_inputs.sql",
@@ -117,10 +118,13 @@ const SCHEMA: &str = schema_modules![
 /// (`project_goals.quality_bars`, `project_hidden_goals.quality_bars`) and
 /// drops the per-subject `quality_bar` goal kind (PRJ-FR-03, D-W90); a version
 /// 28 catalog is refused, not upgraded (D-W115).
+/// Version 31 adds the library and Project override planning criteria
+/// (`library_plan_criteria`, `project_plan_criteria_override`, D-W175); the
+/// library row is seeded on open (`plan_criteria::seed_library`).
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 29;
+pub const SCHEMA_VERSION: i64 = 31;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -267,6 +271,7 @@ pub use project_inputs::{NewGroup, SessionAdd};
 // The F4 workflow settings: read by intake and matching, saved by Settings.
 mod lookup_provider;
 pub use lookup_provider::LOOKUP_PROVIDER_ID;
+mod plan_criteria;
 mod workflow_settings;
 pub use workflow_settings::WORKFLOW_SETTINGS_ID;
 // First-run setup: not started, finished or deferred (setup.sql).
@@ -2717,6 +2722,7 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
         }
     }
     sqlx::raw_sql(SCHEMA).execute(&mut *txn).await?;
+    plan_criteria::seed_library(&mut txn).await?;
     let version: i64 =
         sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
             .fetch_one(&mut *txn)
