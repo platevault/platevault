@@ -1807,6 +1807,20 @@ export const commands = {
 	 *  Show mode (PLAN-FR-10).
 	 */
 	projectId?: string | null,
+	/**
+	 *  The filter bar's search (owner 2026-12-10): only rows whose
+	 *  designation, common name, alias or catalogue designation contains it,
+	 *  ignoring case, spaces and punctuation, before paging. Absent or blank:
+	 *  every row.
+	 */
+	text?: string | null,
+	/**
+	 *  Criteria the filter bar edited, never saved: the rows plan under them
+	 *  instead of the stored ones, and only rows with at least their minimum
+	 *  time (or unknown planning values) stay, before paging. Absent: the
+	 *  stored criteria and no time filter.
+	 */
+	criteria?: PlanCriteria | null,
 } | null) => typedError<TargetDetail_Serialize, ErrorResponse>(__TAURI_INVOKE("targets_get", { targetId, context })),
 	/**
 	 *  One Targets list page: My targets or Browse catalogues with tonight's
