@@ -46,7 +46,7 @@ export const LOAD_FAILURES = [messages.action_failure_unreachable, messages.home
 export function checkBudget(result, rules, errors = []) {
   if (!result) return ["missing census result"]
   const violations = []
-  for (const metric of ["raw", "pill", "handRolled", "overflowX"]) {
+  for (const metric of ["raw", "pill", "handRolled", "overflowX", "rowMisalign"]) {
     if (result[metric] !== rules[metric]) violations.push(`${metric}=${result[metric]} expected ${rules[metric]}`)
   }
   if (result.ttl !== result.ttlTruncation) violations.push(`ttl=${result.ttl} does not equal ttlTruncation=${result.ttlTruncation}`)

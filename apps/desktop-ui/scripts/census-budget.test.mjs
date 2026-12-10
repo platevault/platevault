@@ -2,13 +2,14 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { checkBudget, checkFixture, checkHost, checkRoute, LOAD_FAILURES } from "./census.mjs"
 describe("census route budgets", () => {
-  const rules = { raw: 0, pill: 0, handRolled: 0, overflowX: 0, tipMaximum: 1, tipApprovals: [], combosMaximum: 4, pageErrors: 0 }
-  const passing = () => ({ route: "/", raw: 0, pill: 0, handRolled: 0, overflowX: 0, ttl: 1, ttlTruncation: 1, tip: 0, combos: 4, sort: 2, headers: 3, dataHeaders: 2 })
+  const rules = { raw: 0, pill: 0, handRolled: 0, overflowX: 0, rowMisalign: 0, tipMaximum: 1, tipApprovals: [], combosMaximum: 4, pageErrors: 0 }
+  const passing = () => ({ route: "/", raw: 0, pill: 0, handRolled: 0, overflowX: 0, rowMisalign: 0, ttl: 1, ttlTruncation: 1, tip: 0, combos: 4, sort: 2, headers: 3, dataHeaders: 2 })
 
   it("fails when a census measurement violates the per-route policy", () => {
     assert.deepEqual(checkBudget(passing(), rules), [])
     assert.deepEqual(checkBudget({ ...passing(), combos: 5 }, rules), ["combos=5 exceeds 4"])
     assert.deepEqual(checkBudget({ ...passing(), ttl: 0 }, rules), ["ttl=0 does not equal ttlTruncation=1"])
+    assert.deepEqual(checkBudget({ ...passing(), rowMisalign: 1 }, rules), ["rowMisalign=1 expected 0"])
   })
 
   it("requires every data column to sort, and only data columns", () => {
