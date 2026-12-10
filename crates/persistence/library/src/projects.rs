@@ -825,6 +825,29 @@ where
     Ok(summaries)
 }
 
+/// Every Project id in name, then id order, unpaged: open ones only unless
+/// `include_closed`, and only those with `target_id` as a subject when given.
+/// For internal readers that must see every Project, not one page.
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be read.
+pub async fn project_ids_in(
+    conn: &mut SqliteConnection,
+    target_id: Option<Uuid>,
+    include_closed: bool,
+) -> Result<Vec<Uuid>> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT p.id FROM projects p WHERE (?1 IS NULL OR EXISTS (SELECT 1 FROM \
+         project_subjects s WHERE s.project_id = p.id AND s.target_id = ?1)) \
+         AND (?2 OR p.lifecycle = 'open') ORDER BY p.name, p.id",
+    )
+    .bind(target_id.map(|id| id.to_string()))
+    .bind(include_closed)
+    .fetch_all(&mut *conn)
+    .await?;
+    ids.iter().map(|id| parse_uuid(id)).collect()
+}
+
 pub async fn load_project(conn: &mut SqliteConnection, id: Uuid) -> Result<Project> {
     let row = sqlx::query(
         "SELECT name, notes, lifecycle, closed_at, revision, created_at, updated_at FROM projects \

@@ -546,3 +546,74 @@ async fn calendar_lists_an_after_midnight_plan_on_the_evening_before() {
         .collect();
     assert_eq!(planned, [(FULL, vec![ngc]), (FULL + Duration::days(1), vec![])]);
 }
+
+/// Tonight, the calendar and a Target's Project gaps read every open
+/// Project, not one page: with 1,000 open Projects named before it, Late's
+/// suited goal is still graded and its gaps still listed.
+#[tokio::test]
+async fn a_suited_goal_past_the_first_thousand_projects_still_counts() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    home_site(&library).await;
+    curves(&library).await;
+    let target = ngc7000(&library).await;
+    let rig = mono(&library).await;
+    let input = |name: String| ProjectInput {
+        name,
+        notes: None,
+        subjects: vec![SubjectInput { target_id: target, name: None }],
+        rig_ids: vec![rig],
+        goals: vec![GoalInput {
+            target_id: target,
+            group_id: None,
+            goal: GoalSpec::Integration {
+                channel: Some("Ha".into()),
+                goal_seconds: 36_000,
+                quality_bars: Vec::new(),
+            },
+        }],
+    };
+    for index in 0..1_000 {
+        library.catalog().create_project(&input(format!("Early {index:04}"))).await.unwrap();
+    }
+    let late = library.catalog().create_project(&input("Late".into())).await.unwrap();
+    let graded = |grades: &[GoalGrade]| grades.iter().filter(|g| g.project_id == late.id).count();
+
+    let tonight = tonight(&library, FULL).await;
+    assert_eq!(tonight.goals.len(), 1_001, "every open Project's goal");
+    assert_eq!(graded(&tonight.goals), 1, "Late's goal is graded");
+    let night = calendar(&library, FULL, 1).await.nights.remove(0);
+    assert_eq!(graded(&night.suited_goals), 1, "Late's goal suits the full Moon in Ha");
+    let gaps = library.target_project_gaps(target).await.unwrap();
+    assert_eq!(gaps.len(), 1_001, "every open Project with the Target");
+    assert!(gaps.iter().any(|gap| gap.project_id == late.id), "Late's gaps are listed");
+}
+
+/// Tonight checks the site before Home's criteria: without a default site,
+/// a malformed criteria row is never read and Tonight names `NoSite`; with a
+/// site the malformed row is still an error.
+#[tokio::test]
+async fn tonight_without_a_site_ignores_malformed_criteria() {
+    use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::{Connection, SqliteConnection};
+
+    let temp = tempfile::tempdir().unwrap();
+    let database = temp.path().join("library.sqlite");
+    let library = open(&database).await;
+    library.save_home_criteria(0, &criteria()).await.unwrap();
+    let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&database))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE home_criteria SET criteria = 'not json' WHERE id = 1")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+
+    let none = library.tonight(&TonightQuery { night: Some(FULL) }).await.unwrap();
+    assert_eq!(none.unavailable_reason, Some(HomePlanningUnavailable::NoSite));
+
+    default_site(&library).await;
+    let error = library.tonight(&TonightQuery { night: Some(FULL) }).await.unwrap_err();
+    assert_eq!(error.code().as_str(), "persistence_failure", "{error}");
+}

@@ -28,8 +28,8 @@ use crate::targets_list::strip_curves_in;
 use crate::{
     Band, FramingEvidence, GoalProgress, GoalSpec, GoalTally, GroupName, LibraryError,
     MeasurementMethod, Microseconds, MoonAvoidanceCurve, ObservingSite, PlanCriteria,
-    PlanningUnknownReason, Project, ProjectDesired, ProjectGoal, ProjectQuery, ProjectSubject,
-    Revision, RigSelection, SiteBasis, TargetRecord, WindowQuery, WindowSet,
+    PlanningUnknownReason, Project, ProjectDesired, ProjectGoal, ProjectSubject, Revision,
+    RigSelection, SiteBasis, TargetRecord, WindowQuery, WindowSet,
 };
 
 time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
@@ -319,11 +319,9 @@ async fn target_gaps_in(
     target_id: Uuid,
 ) -> Result<Vec<(Project, Vec<SubjectGaps>)>, LibraryError> {
     snapshot.target(target_id).await?;
-    let query =
-        ProjectQuery { target_id: Some(target_id), include_closed: false, offset: 0, limit: 0 };
     let mut found = Vec::new();
-    for summary in snapshot.list_projects(&query).await? {
-        found.push(project_gaps(snapshot, summary.id).await?);
+    for id in snapshot.open_project_ids(Some(target_id)).await? {
+        found.push(project_gaps(snapshot, id).await?);
     }
     Ok(found)
 }

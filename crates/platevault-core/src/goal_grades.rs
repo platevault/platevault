@@ -41,7 +41,7 @@ use crate::rig::{rig_bands, rig_in};
 use crate::tonight::better;
 use crate::{
     Band, BandGrade, GoalProgress, GoalShortfall, LibraryError, MoonAvoidance, MoonCriterion,
-    ObservingSite, ObservingWindow, PlanCriteria, Project, ProjectQuery, Rig, TargetRecord,
+    ObservingSite, ObservingWindow, PlanCriteria, Project, Rig, TargetRecord,
     WindowUnavailableReason,
 };
 
@@ -188,9 +188,11 @@ pub(crate) async fn open_project_goals(
 ) -> Result<Vec<(Project, Vec<GoalProgress>)>, LibraryError> {
     let method = progress_method();
     let mut projects = Vec::new();
-    for summary in snapshot.list_projects(&ProjectQuery::default()).await? {
-        let project = snapshot.project(summary.id).await?;
-        let goals = snapshot.project_progress_basis(summary.id, &method).await?.goals;
+    // Every open Project, not one page: a goal past the first page still
+    // counts.
+    for id in snapshot.open_project_ids(None).await? {
+        let project = snapshot.project(id).await?;
+        let goals = snapshot.project_progress_basis(id, &method).await?.goals;
         projects.push((project, goals));
     }
     Ok(projects)

@@ -20,7 +20,9 @@ use crate::planning::{
     calendar_inputs_in, load_default_site, load_home_criteria, load_site, CalendarInputs,
 };
 use crate::project_inputs::read_desired;
-use crate::projects::{list_projects_in, load_project, progress_basis, ProgressBasis};
+use crate::projects::{
+    list_projects_in, load_project, progress_basis, project_ids_in, ProgressBasis,
+};
 use crate::rigs::load_rig_filters;
 use crate::targets_list::my_target_marks_in;
 use crate::workflow_settings::read_workflow_settings;
@@ -85,6 +87,23 @@ impl ReadSnapshot {
     /// As [`Catalog::site`].
     pub async fn site(&mut self, id: Uuid) -> Result<ObservingSite> {
         load_site(&mut self.tx, id).await
+    }
+
+    /// Home's stored criteria, as [`Catalog::home_basis`] reads them.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the recorded criteria cannot be read.
+    pub async fn home_criteria(&mut self) -> Result<HomeCriteria> {
+        load_home_criteria(&mut self.tx).await
+    }
+
+    /// Every open Project's id in name order, with `target_id` as a subject
+    /// when given; unpaged, unlike [`Self::list_projects`].
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn open_project_ids(&mut self, target_id: Option<Uuid>) -> Result<Vec<Uuid>> {
+        project_ids_in(&mut self.tx, target_id, false).await
     }
 
     /// As [`Catalog::list_projects`].

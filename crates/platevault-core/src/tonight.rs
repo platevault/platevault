@@ -122,30 +122,7 @@ impl Library {
     pub async fn tonight(&self, query: &TonightQuery) -> Result<Tonight, LibraryError> {
         // The Projects and every other stored input from one snapshot.
         let mut snapshot = self.catalog().read_snapshot().await?;
-        let projects = match open_project_goals(&mut snapshot).await {
-            Ok(projects) => projects,
-            Err(error) => {
-                snapshot.release().await?;
-                return Err(error);
-            }
-        };
-        let projects: Vec<(&Project, &[GoalProgress])> =
-            projects.iter().map(|(project, goals)| (project, goals.as_slice())).collect();
-        let inputs = tonight_inputs(&mut snapshot, &projects).await;
-        snapshot.release().await?;
-        tonight_from(query, inputs?).await
-    }
-
-    /// [`Self::tonight`] for `projects`, every open Project with its goal
-    /// progress, which Home has already read; every other stored input comes
-    /// from one snapshot.
-    pub(crate) async fn tonight_of(
-        &self,
-        query: &TonightQuery,
-        projects: &[(&Project, &[GoalProgress])],
-    ) -> Result<Tonight, LibraryError> {
-        let mut snapshot = self.catalog().read_snapshot().await?;
-        let inputs = tonight_inputs(&mut snapshot, projects).await;
+        let inputs = tonight_inputs(&mut snapshot).await;
         snapshot.release().await?;
         tonight_from(query, inputs?).await
     }
@@ -167,10 +144,9 @@ struct ReadyInputs {
     curves: Vec<(Band, MoonAvoidanceCurve)>,
 }
 
-async fn tonight_inputs(
-    snapshot: &mut ReadSnapshot,
-    projects: &[(&Project, &[GoalProgress])],
-) -> Result<TonightInputs, LibraryError> {
+async fn tonight_inputs(snapshot: &mut ReadSnapshot) -> Result<TonightInputs, LibraryError> {
+    // The site and criteria first: without them nothing else is read, so an
+    // unreadable Project or Target cannot mask NoSite or NoCriteria.
     let (site, criteria) = match home_planning(snapshot).await? {
         HomePlanning::Ready(site, criteria) => (site, criteria),
         HomePlanning::Unavailable(reason, site) => {
@@ -182,7 +158,10 @@ async fn tonight_inputs(
     for id in marks.ids() {
         records.push(snapshot.target(id).await?);
     }
-    let goals = unfinished_goals(snapshot, projects).await?;
+    let projects = open_project_goals(snapshot).await?;
+    let projects: Vec<(&Project, &[GoalProgress])> =
+        projects.iter().map(|(project, goals)| (project, goals.as_slice())).collect();
+    let goals = unfinished_goals(snapshot, &projects).await?;
     let avoidance = snapshot.workflow_settings().await?.0.moon_avoidance;
     let curves = strip_curves_in(snapshot, RigSelection::None).await?;
     Ok(TonightInputs::Ready(Box::new(ReadyInputs {
@@ -329,11 +308,12 @@ type WindowTargetInputs =
 /// The default site and Home's stored criteria Tonight is computed under,
 /// or what is missing, the site first.
 async fn home_planning(snapshot: &mut ReadSnapshot) -> Result<HomePlanning, LibraryError> {
-    let (site, criteria) = snapshot.home_basis().await?;
-    let Some(site) = site else {
+    // The site before the criteria: with no site, unreadable criteria are
+    // never decoded, so NoSite wins.
+    let Some(site) = snapshot.default_site().await? else {
         return Ok(HomePlanning::Unavailable(HomePlanningUnavailable::NoSite, None));
     };
-    Ok(match criteria.criteria {
+    Ok(match snapshot.home_criteria().await?.criteria {
         Some(criteria) => HomePlanning::Ready(site, criteria),
         None => HomePlanning::Unavailable(HomePlanningUnavailable::NoCriteria, Some(site)),
     })
