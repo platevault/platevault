@@ -22,7 +22,7 @@ import { createAppRouter } from "@/routes"
 import { CRITERIA, WORKFLOW, catalog, location, nativePath, scan, settingsHost } from "./__fixtures__/settings-host"
 import { argsText, parseArgs } from "./applications-page"
 import { roleTitle } from "./locations"
-import { endWalk, walkIsOpen, walkStops } from "./walk"
+import { endWalk, openWalk, walkIsOpen, walkStops } from "./walk"
 
 const TEST_MS = 30_000
 
@@ -54,6 +54,7 @@ afterAll(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   act(endWalk)
+  localStorage.clear()
   cleanup()
   clearMocks()
   act(() => setLocale(DEFAULT_LOCALE))
@@ -1188,6 +1189,68 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       expect(history.location.pathname).toBe("/setup")
       expect(host.state.setup).toBe("not_started")
       expect(walkIsOpen()).toBe(false)
+    },
+    TEST_MS,
+  )
+
+  /** Give the shell's nav rows and toolbar a box, so the walk finds its anchors in jsdom. */
+  function layOutAnchors() {
+    const real = Element.prototype.getBoundingClientRect
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.matches("[data-nav-item], [data-action]") ? new DOMRect(10, 10, 80, 20) : real.call(this)
+    })
+  }
+
+  it(
+    "starts the walk after the first setup exit, with Skip and Close on its first stop (owner ruling 2026-12-10)",
+    async () => {
+      layOutAnchors()
+      serve(finishable())
+      const { user } = renderAt("/setup")
+      await user.click(await screen.findByRole("button", { name: m.setup_open_library() }))
+      const card = await screen.findByRole("dialog", { name: walkStops(m, () => true, () => {})[0]?.title }, { timeout: 5000 })
+      expect(within(card).getByRole("button", { name: m.walk_skip() })).toBeEnabled()
+      expect(within(card).getByRole("button", { name: m.verb_close() })).toBeEnabled()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "ends the walk for good on Skip: a remount and the next library's first exit do not reopen it",
+    async () => {
+      layOutAnchors()
+      serve(finishable())
+      const { user } = renderAt("/setup")
+      await user.click(await screen.findByRole("button", { name: m.setup_open_library() }))
+      const card = await screen.findByRole("dialog", {}, { timeout: 5000 })
+      await user.click(within(card).getByRole("button", { name: m.walk_skip() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(walkIsOpen()).toBe(false)
+
+      // A remount (a reload) with another library still at its first setup exit.
+      cleanup()
+      clearMocks()
+      serve(finishable())
+      const again = renderAt("/setup")
+      await again.user.click(await screen.findByRole("button", { name: m.setup_open_library() }))
+      await waitFor(() => expect(again.history.location.pathname).toBe("/"))
+      expect(walkIsOpen()).toBe(false)
+      expect(screen.queryByRole("dialog")).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "still replays the walk from Settings › Help after it was skipped",
+    async () => {
+      layOutAnchors()
+      serve(finishable())
+      const { user } = renderAt("/setup")
+      await user.click(await screen.findByRole("button", { name: m.setup_open_library() }))
+      await user.click(within(await screen.findByRole("dialog", {}, { timeout: 5000 })).getByRole("button", { name: m.walk_skip() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      act(openWalk)
+      expect(await screen.findByRole("dialog", {}, { timeout: 5000 })).toBeInTheDocument()
     },
     TEST_MS,
   )
