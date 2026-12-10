@@ -130,6 +130,17 @@ async fn copies_place_every_entry_as_its_own_file_and_never_hard_link() {
 }
 
 #[tokio::test]
+async fn an_unresolved_flat_still_keys_the_lights_dark_settings() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let first = world.hold(HA[0]).await;
+    let second = world.hold(OIII[0]).await;
+    world.pin(second, "flat", &PinState::Unresolved).await;
+    let preview = world.preview().await;
+    assert!(preview.dark_keys.contains_key(&first), "{preview:#?}");
+    assert!(preview.dark_keys.contains_key(&second), "{preview:#?}");
+}
+
+#[tokio::test]
 async fn an_entry_keeps_its_name_and_a_newcomer_takes_a_suffix() {
     let world = catalogued(ViewMode::Symlinks).await;
     world.hold(HA[0]).await;

@@ -184,6 +184,7 @@ describe("mixedDarkVersions", () => {
     { name: "a refused layout", lights: [capture(HA), capture(OIII)], pins: [[HA, master(3)], [OIII, master(4)]], mixed: true, versions: 2 },
     { name: "different settings with different versions", lights: [capture(HA), capture(HA2)], pins: [[HA, master(3)], [HA2, master(4)]], keys: { [HA2]: "cam|Some(\"600\")|None|None|None" }, mixed: false, versions: 0 },
     { name: "same settings with two versions on different filters", lights: [capture(HA), capture(HA2), capture(OIII)], pins: [[HA, master(3)], [HA2, master(5)], [OIII, master(4)]], keys: { [HA2]: "cam|Some(\"600\")|None|None|None" }, mixed: true, versions: 2 },
+    { name: "a light whose flat is unresolved still counts its dark pin", lights: [capture(HA), capture(HA2)], pins: [[HA, master(3)], [HA2, master(4)]], keys: { [HA2]: SAME }, mixed: true, versions: 2 },
   ] as const)("$name", ({ lights, pins, mixed, versions, ...row }) => {
     const keys: Record<string, string> = { [HA]: SAME, [HA2]: SAME, [OIII]: SAME, ...("keys" in row ? row.keys : {}) }
     const result = mixedDarkVersions(lights, new Map(pins as unknown as [string, PinState_Serialize][]), keys)
