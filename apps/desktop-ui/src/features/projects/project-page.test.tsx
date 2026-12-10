@@ -50,7 +50,7 @@ const INPUTS: ProjectInputs_Serialize = {
 }
 
 function preview(over: Partial<ApplyPreview_Serialize> = {}): ApplyPreview_Serialize {
-  return { projectId: P, desiredRevision: 4, appliedGeneration: null, basisDigest: "digest-a", projectFolder: path("/p/Cygnus HOO"), mode: "symlinks", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], blockers: [], ...over }
+  return { projectId: P, desiredRevision: 4, appliedGeneration: null, basisDigest: "digest-a", projectFolder: path("/p/Cygnus HOO"), mode: "symlinks", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [], ...over }
 }
 
 function report(over: Partial<ApplyReport_Serialize> = {}): ApplyReport_Serialize {
