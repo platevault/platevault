@@ -4,6 +4,18 @@
 
 **Created**: 2026-07-04
 
+**Amended 2026-12-10 (D-W175, owner's ruling, quoted in full there)**:
+
+> Settings holds a LIBRARY DEFAULT. It is seeded with fixed values so first run sets nothing: 30 degrees altitude, astronomical darkness, the current per-band Moon rules, 60 min minimum. The owner can change them in Settings. [...] A PROJECT can override any field. An unset field inherits the library value.
+
+The per-band Moon-avoidance curves of FR-009 and FR-010, with their shipped defaults, are now the
+`moon` field of the library planning criteria, edited with the other criteria in Settings. A
+Project can override any band's curve; an unset band inherits the library's curve. The merge is
+per band, each band's curve as a whole: `distance` and `width` make one Lorentzian, so a Project's
+distance is never paired with the library's width. A read with no band in context grades all
+seven bands and keeps the best. The `plannerMoonAvoidance` settings key is retired. IPC:
+[`specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v1).
+
 **Status**: Implemented (post-hoc record, verified 2026-08-24 — surfaces for all
 four user stories located on `origin/main` a52c637f2; per-FR verification was not
 performed, so treat individual FRs as unconfirmed rather than closed). Track A,

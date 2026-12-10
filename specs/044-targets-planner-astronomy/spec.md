@@ -4,6 +4,19 @@
 
 **Created**: 2026-07-04
 
+**Amended 2026-12-10 (D-W175, owner's ruling, quoted in full there)**:
+
+> Settings holds a LIBRARY DEFAULT. It is seeded with fixed values so first run sets nothing: 30 degrees altitude, astronomical darkness, the current per-band Moon rules, 60 min minimum. The owner can change them in Settings. [...] A PROJECT can override any field. An unset field inherits the library value.
+
+The usable altitude and the night's darkness this spec describes are now two fields of the
+library planning criteria. The library value is seeded at 30° and astronomical darkness, Settings
+changes it, and a Project can override each field; an unset Project field inherits. The
+per-site `twilight` and `minHorizonAltDeg` and the global `usableAltitudeDeg` below are superseded
+by those fields. Planning reads carry the effective criteria; the Targets list takes optional
+criteria from the caller as a filter for that read. IPC: [`specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v1). FR, US and AC text
+below that names a per-site twilight, a site horizon floor or an altitude without a default is
+superseded where it conflicts; it stays as history.
+
 **Status**: Implemented (post-hoc record, verified 2026-08-24 — surfaces for all
 six user stories located on `origin/main` a52c637f2; per-FR verification was not
 performed, so treat individual FRs as unconfirmed rather than closed). US1 engine

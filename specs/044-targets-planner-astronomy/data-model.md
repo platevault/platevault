@@ -8,6 +8,20 @@ engine's per-night result shapes and the shared planning context (read-only proj
 
 ---
 
+## 0. Amended 2026-12-10 — library criteria and Project override (D-W175)
+
+Superseded for altitude and darkness by the library planning criteria (owner's ruling of
+2026-12-10, quoted in D-W175). The `usableAltitudeDeg` key and the per-site `twilight` and
+`minHorizonAltDeg` fields below are history; the live model is:
+
+| Store | Fields | Notes |
+| --- | --- | --- |
+| `library_plan_criteria` (one row, `id = 1`) | `min_altitude_deg`, `darkness`, `moon`, `min_duration_minutes`, `revision` | Seeded at revision 1: 30°, `astronomical`, spec 047's curves, 60 minutes. Settings saves it over its revision. |
+| `project_plan_criteria_override` (one row per Project, optional) | the same four fields, each `NULL` = inherit; `moon` holds only the overridden bands | Its own revision; no row = no override at revision 0. |
+
+Merge: field by field; the Moon per band, each band's curve as a whole. Full shape, SQL and IPC:
+[`plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v1).
+
 ## 1. Persisted — settings extension (spec 018 store)
 
 Added to `SettingsState` in `crates/domain/core/src/settings.rs`, persisted in the SQLite `settings`

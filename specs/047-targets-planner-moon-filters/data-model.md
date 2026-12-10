@@ -8,7 +8,13 @@ UI-derived decorations and MUST NOT be persisted or audited.
 
 ## Persisted state
 
-### Settings key: `plannerMoonAvoidance` (spec-018 settings store)
+> **Amended 2026-12-10 (D-W175)**: this value moves to the `moon` column of
+> `library_plan_criteria`, seeded from the stored setting or the defaults below. A Project's
+> `project_plan_criteria_override.moon` holds only the bands it overrides, each a whole
+> `{distanceDeg, widthDays}` curve; a band left out inherits the library's curve. The key below
+> is history. Shape and IPC: [`plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v1).
+
+### Settings key: `plannerMoonAvoidance` (spec-018 settings store) — superseded by D-W175
 
 One structured JSON value (precedent: the `PatternsByType` structured key).
 
