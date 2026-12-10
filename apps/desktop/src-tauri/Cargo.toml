@@ -57,6 +57,9 @@ specta-typescript = { workspace = true }
 sqlx = { workspace = true }
 tauri = { workspace = true, features = ["tray-icon"] }
 tauri-plugin-dialog = { workspace = true }
+# Pre-event-loop refusal box for a second instance (same rfd the dialog plugin uses).
+rfd = { version = "0.16", default-features = false, features = ["gtk3"] }
+dirs = "7"
 tauri-plugin-opener = { workspace = true }
 # Agent-driven UI automation surface — ONLY compiled when `dev-tools` is
 # enabled. Release binaries MUST omit that feature so the WebSocket control

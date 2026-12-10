@@ -421,6 +421,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let provider = provider_config()?;
     #[cfg_attr(not(feature = "e2e"), allow(unused_mut))]
     let mut context = context();
+    // One app per catalog, claimed before any window, webview or SQLite
+    // handle exists: a second instance shows the refusal and stops here,
+    // before Wrap up recovery, Open or Clean up can touch the library.
+    // The lock lives until the process exits.
+    let (data_dir, owner) = claim_startup(&context.config().identifier, native_refusal)?;
     #[cfg(feature = "e2e")]
     let test_window = test_host::configure(&mut context, std::env::var_os(FRONTEND_URL_ENV))?;
     let builder = shell_builder()?;
@@ -428,16 +433,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // Windows are created when the event loop starts, so the catalog is open
     // and managed before any webview can invoke a command.
     let app = builder.build(context)?;
-    let data_dir = data_dir(&app)?;
     // Appearance (D-W166): PlateVault's per-user settings store, outside every
     // library. It is managed before any window opens, and each window's first
     // frame paints with it (`FirstFrame`).
     app.manage(Arc::new(PreferenceStore::open(preferences_path(&app)?)));
     app.manage(managed_data_directory(&data_dir));
-    // One app per catalog: a second instance on this data directory stops
-    // here, before Wrap up recovery, Open or Clean up can touch the library.
     // Managed state holds the lock until the app exits.
-    app.manage(CatalogOwner::claim(&data_dir)?);
+    app.manage(owner);
     let catalog = data_dir.join(CATALOG_FILE);
     let library = tauri::async_runtime::block_on(Library::open(&catalog, provider.as_ref()))
         .map_err(|error| format!("cannot open library catalog {}: {error}", catalog.display()))?;
@@ -622,11 +624,47 @@ fn context() -> tauri::Context {
     tauri::generate_context!("library/tauri.conf.json", test = true)
 }
 
-/// [`DATA_DIR_ENV`] verbatim, else `<app data>/library-rebuild`, created if absent.
-fn data_dir(app: &tauri::App) -> Result<PathBuf, Box<dyn Error>> {
+/// Resolve the data directory and claim its catalog, before any GUI exists.
+/// `refuse` shows the refusal to the user (a native dialog in the app; a
+/// recorder in tests) and runs only when another app already owns the catalog.
+///
+/// # Errors
+/// The data directory cannot be resolved or created, another app owns the
+/// catalog (the message `refuse` was given), or the lock cannot be taken.
+pub fn claim_startup(
+    identifier: &str,
+    refuse: impl FnOnce(&str),
+) -> Result<(PathBuf, CatalogOwner), Box<dyn Error>> {
+    let dir = data_dir(identifier)?;
+    match CatalogOwner::claim(&dir) {
+        Ok(owner) => Ok((dir, owner)),
+        Err(message) => {
+            refuse(&message);
+            Err(message.into())
+        }
+    }
+}
+
+/// The user-facing refusal: a native message box, which needs no event loop
+/// and works where the Windows release hides the console.
+fn native_refusal(message: &str) {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("PlateVault")
+        .set_description(message)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+}
+
+/// [`DATA_DIR_ENV`] verbatim, else `<user data>/<identifier>/library-rebuild`
+/// (where Tauri's `app_data_dir` points), created if absent.
+fn data_dir(identifier: &str) -> Result<PathBuf, Box<dyn Error>> {
     let dir = match data_dir_override(std::env::var_os(DATA_DIR_ENV))? {
         Some(dir) => dir,
-        None => app.path().app_data_dir()?.join(DATA_SUBDIR),
+        None => dirs::data_dir()
+            .ok_or("cannot find the user data directory")?
+            .join(identifier)
+            .join(DATA_SUBDIR),
     };
     std::fs::create_dir_all(&dir).map_err(|error| {
         format!("cannot create library data directory {}: {error}", dir.display())
