@@ -5,7 +5,7 @@
  */
 import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, cleanup, render, screen, within } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { ApplyPreview_Serialize, NativePathWire, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
@@ -19,6 +19,7 @@ import { ProjectPage } from "./project-page"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
+const S2 = "44444444-4444-4444-4444-444444444444"
 const G1 = "33333333-3333-3333-3333-333333333333"
 const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
 const TEST_MS = 30_000
@@ -211,6 +212,41 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     renderView()
     const check = (await screen.findByRole("heading", { name: new RegExp(`^${m.calibrate_check_title()}`) })).closest("section")!
     expect(await within(check).findByText(m.calibration_diagram_mixed_darks())).toBeInTheDocument()
+  })
+
+  describe("a refused layout", () => {
+    const twoSessions = () => {
+      const i = withCapture()
+      i.desired.sessions = [i.desired.sessions[0]!, { ...i.desired.sessions[0]!, sessionId: S2 }]
+      return i
+    }
+    const keyed = (id: string) => ({ detail: { summary: { session: { id, key: `capture-v1|type=light|night=${id === S1 ? "2026-09-18" : "2026-09-19"}|filter=Ha|exposure_s=300` } } } })
+    const darkAt = (revision: number): SessionAdmission_Serialize => {
+      const base = admission()
+      return { ...base, calibration: { ...base.calibration, dark: { state: "pinned", origin: "automatic", target: { ...target, input: { form: "master", masterId: "mst", revision } } } } as unknown as SessionAdmission_Serialize["calibration"] }
+    }
+    const answers = (revisionOf: (id: string) => number) => ({
+      project_apply_preview: () => ({ ...planned, entries: [] }),
+      project_inputs: () => twoSessions(),
+      library_session: (a: Record<string, unknown>) => keyed(String(a.sessionId)),
+      pix_session_intake: (a: Record<string, unknown>) => darkAt(revisionOf(String(a.sessionId))),
+    })
+
+    it("still warns about dark versions when same-settings sessions pin different ones", async () => {
+      host(answers((id) => (id === S1 ? 3 : 4)))
+      renderView()
+      const check = (await screen.findByRole("heading", { name: new RegExp(`^${m.calibrate_check_title()}`) })).closest("section")!
+      expect(await within(check).findByText(m.calibration_diagram_mixed_darks())).toBeInTheDocument()
+    })
+
+    it("has no warning when same-settings sessions pin the same dark version", async () => {
+      const { sent } = host(answers(() => 3))
+      renderView()
+      const check = (await screen.findByRole("heading", { name: new RegExp(`^${m.calibrate_check_title()}`) })).closest("section")!
+      await within(check).findByRole("table")
+      await waitFor(() => expect(sent("pix_session_intake")).toHaveLength(2))
+      expect(within(check).queryByText(m.calibration_diagram_mixed_darks())).not.toBeInTheDocument()
+    })
   })
 
   it("has no mixed-dark warning in the check when darks sit outside night folders", async () => {

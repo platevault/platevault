@@ -163,6 +163,17 @@ describe("View step", { timeout: TEST_MS }, () => {
     expect(rows).toEqual([...entries, ...(more > 0 ? [m.view_open_changed_more({ n: String(more) })] : [])])
   })
 
+  it("labels the folder in the Edit View settings dialog as Folder, and offers Not chosen as a selected application", async () => {
+    const user = userEvent.setup()
+    host({ prepare_profiles: () => [profile("read_only")] })
+    renderView()
+    await user.click(await screen.findByRole("button", { name: new RegExp(m.view_edit_settings()) }))
+    const dialog = await screen.findByRole("dialog")
+    expect(within(dialog).getByText(m.project_view_folder())).toBeInTheDocument()
+    expect(within(dialog).queryByText(m.project_view_location())).toBeNull()
+    expect(within(dialog).getByRole("combobox", { name: m.apps_col_application() })).toHaveTextContent(m.project_view_no_application())
+  })
+
   // The library's refusals carry no typed reason: one code covers several causes, so the words claim none.
   it.each([
     ["an unlocated executable", "source_unavailable", PROFILE],

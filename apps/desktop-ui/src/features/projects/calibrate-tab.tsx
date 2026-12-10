@@ -15,7 +15,7 @@ import { useQueries, useQuery } from "@tanstack/react-query"
 import { failureOf, type InputRef, type SessionAdmission_Serialize, type SettledPin_Serialize, type ViewPlanEntry } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { CalibrationDiagram } from "@/components/domain/calibration-diagram"
-import { diagramGroups } from "@/components/domain/calibration-from-library"
+import { diagramGroups, mixedDarkPins } from "@/components/domain/calibration-from-library"
 import { keyParts } from "@/components/domain/session-label"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
@@ -129,7 +129,13 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
       }, unreadable)
     : []
   // The View puts dark or bias versions into night folders only when lights with the same settings mix them (PREP-FR-16).
-  const mixed = [...new Set(diagram.flatMap((g) => g.mixed))]
+  const pinned = inputs.data
+    ? mixedDarkPins(inputs.data, admissions, (id) => {
+        const summary = sessions.get(id)
+        return summary ? summary.session.key.split("|").filter((p) => !p.startsWith("night=")).join("|") : null
+      })
+    : false
+  const mixed = [...new Set([...diagram.flatMap((g) => g.mixed), ...(pinned ? (["dark"] as const) : [])])]
   if (problems.length > 0)
     sections.push({
       id: "calibration-problems",

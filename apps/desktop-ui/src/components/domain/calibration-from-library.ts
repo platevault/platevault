@@ -103,6 +103,25 @@ function cell(kind: PinKind, admission: SessionAdmission_Serialize | undefined, 
 }
 
 /**
+ * Whether sessions of one group with the same settings pin different dark
+ * versions: the check's mixed-dark finding, read from the pins, so a refused
+ * layout cannot hide it. `settingsOf` names a session's settings (its capture key without the night), or null while unread.
+ */
+export function mixedDarkPins(inputs: ProjectInputs_Serialize, admissions: ReadonlyMap<string, SessionAdmission_Serialize>, settingsOf: (sessionId: string) => string | null): boolean {
+  const pins = new Map<string, Set<string>>()
+  for (const member of inputs.desired.sessions) {
+    const pin = admissions.get(member.sessionId)?.calibration.dark
+    const settings = settingsOf(member.sessionId)
+    if (!pin || settings === null || pin.state === "unresolved" || pin.state === "declined") continue
+    const input = pin.target.input
+    const version = input.form === "master" ? `master:${input.masterId}:${input.revision}` : `set:${input.sessionId}`
+    const at = `${member.groupId}|${settings}`
+    pins.set(at, (pins.get(at) ?? new Set<string>()).add(version))
+  }
+  return [...pins.values()].some((versions) => versions.size > 1)
+}
+
+/**
  * One diagram group per Project group, in order. A session's night folder is
  * where the View places its lights; one the View doesn't place is left out.
  * Darks or bias placed inside a night folder mark that night, and the group,
