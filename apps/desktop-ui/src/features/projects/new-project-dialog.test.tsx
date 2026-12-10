@@ -236,21 +236,20 @@ describe("New Project", () => {
     expect(await createdGoals(created)).toEqual([{ targetId: "t-ngc7000", kind: "integration", channel: null, goalSeconds: 43_200 }])
   })
 
-  it("takes one FWHM limit for all the goals, as a subject keeps one quality bar, and creates that bar", async () => {
+  it("takes a FWHM limit per goal, as each goal keeps its own quality bar, and creates it on that goal only", async () => {
     const created = host()
     const { user } = renderDialog()
     await readySheet(user)
     await applyTemplate(user, "HOO")
     await screen.findByRole("group", { name: m.goal_channel_goal({ channel: "Ha" }) })
     const limits = screen.getAllByRole("spinbutton", { name: m.goal_fwhm_max() })
-    expect(limits).toHaveLength(1)
+    expect(limits).toHaveLength(2)
     expect(limits[0]).not.toHaveAccessibleDescription()
     await user.type(limits[0]!, "2.5")
     await user.click(createButton())
     expect(await createdGoals(created)).toEqual([
-      { targetId: "t-ngc7000", kind: "integration", channel: "Ha", goalSeconds: 36_000 },
+      { targetId: "t-ngc7000", kind: "integration", channel: "Ha", goalSeconds: 36_000, qualityBars: [{ criterion: "max_fwhm_median", maxArcsec: 2.5 }] },
       { targetId: "t-ngc7000", kind: "integration", channel: "OIII", goalSeconds: 36_000 },
-      { targetId: "t-ngc7000", kind: "quality_bar", criterion: { criterion: "max_fwhm_median", maxArcsec: 2.5 } },
     ])
   })
 

@@ -309,15 +309,13 @@ function amountText(gap: GoalGap, which: "inProject" | "captured"): string {
   const goal = gap.goal
   const tally = gap[which].tally
   if (goal.kind === "integration") return tally.seconds === null ? "–" : formatHours(tally.seconds)
-  if (goal.kind === "frame_count") return formatCount(tally.frames)
-  return "–"
+  return formatCount(tally.frames)
 }
 
 function goalText(m: Messages, gap: GoalGap): string {
   const goal = gap.goal
   if (goal.kind === "integration") return formatHours(goal.goalSeconds)
-  if (goal.kind === "frame_count") return m.target_goal_frames({ count: formatCount(goal.goalFrames) })
-  return goal.criterion.criterion === "usable_only" ? m.goal_usable_frames() : m.domain_quality_max_fwhm({ arcsec: goal.criterion.maxArcsec === null ? "–" : numberText(goal.criterion.maxArcsec) })
+  return m.target_goal_frames({ count: formatCount(goal.goalFrames) })
 }
 
 function remainingText(m: Messages, gap: GoalGap): string {

@@ -17,6 +17,7 @@ import { ActionMenu, IconButton } from "@/components/app/actions"
 import { Box } from "@/components/app/box"
 import type { MenuItem } from "@/components/app/contracts"
 import { FieldGroup, NumberField, SegmentedField } from "@/components/app/fields"
+import type { GoalSpec, QualityCriterion } from "@/api/ipc"
 import { formatCount, formatHours, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 
@@ -47,9 +48,53 @@ export function qualityBarFor(maxArcsec: number | null): QualityBar {
   return maxArcsec === null ? { kind: "usable-only" } : { kind: "usable-max-fwhm", maxArcsec }
 }
 
+/** `bar` with its FWHM limit set to `maxArcsec`, keeping whether it counts Usable frames only. */
+export function barWithFwhm(bar: QualityBar | null, maxArcsec: number | null): QualityBar | null {
+  const usable = bar === null ? false : bar.kind !== "max-fwhm"
+  if (maxArcsec === null) return usable ? { kind: "usable-only" } : null
+  return usable ? { kind: "usable-max-fwhm", maxArcsec } : { kind: "max-fwhm", maxArcsec }
+}
+
+/** A goal's own quality criteria as its row's bar (PRJ-FR-03, D-W90). */
+export function barOfCriteria(criteria: readonly QualityCriterion[]): QualityBar | null {
+  const usable = criteria.some((c) => c.criterion === "usable_only")
+  const fwhm = criteria.find((c) => c.criterion === "max_fwhm_median")
+  const maxArcsec = fwhm?.criterion === "max_fwhm_median" ? fwhm.maxArcsec : null
+  if (maxArcsec === null) return usable ? { kind: "usable-only" } : null
+  return usable ? { kind: "usable-max-fwhm", maxArcsec } : { kind: "max-fwhm", maxArcsec }
+}
+
+/** A row's bar as the goal's own quality criteria, Usable-only first. */
+export function criteriaOfBar(bar: QualityBar | null): QualityCriterion[] {
+  if (bar === null) return []
+  const fwhm: QualityCriterion[] = bar.kind === "usable-only" ? [] : [{ criterion: "max_fwhm_median", maxArcsec: bar.maxArcsec }]
+  return bar.kind === "max-fwhm" ? fwhm : [{ criterion: "usable_only" }, ...fwhm]
+}
+
+/** `criteria` as a goal's `qualityBars` field: none is left out, as the library reads it. */
+export const barsField = (criteria: readonly QualityCriterion[]): { qualityBars?: QualityCriterion[] } => (criteria.length > 0 ? { qualityBars: [...criteria] } : {})
+
+/** A row's values as the goal a write sends, its own quality bar included. */
+export function specOfValue(value: GoalTemplateValue): GoalSpec {
+  const bars = barsField(criteriaOfBar(value.qualityBar))
+  return value.integrationS !== null
+    ? { kind: "integration", channel: value.channel, goalSeconds: value.integrationS, ...bars }
+    : { kind: "frame_count", channel: value.channel, goalFrames: value.frameCount ?? 0, ...bars }
+}
+
+/** A goal as a row on `channel`, with the goal's own quality bar. */
+export function valueOfSpec(spec: GoalSpec, channel: GoalChannel | null): GoalTemplateValue {
+  return {
+    channel,
+    integrationS: spec.kind === "integration" ? spec.goalSeconds : null,
+    frameCount: spec.kind === "frame_count" ? spec.goalFrames : null,
+    qualityBar: barOfCriteria(spec.qualityBars ?? []),
+  }
+}
+
 export type GoalKinds = Pick<GoalTemplateValue, "integrationS" | "frameCount" | "qualityBar">
 
-export const DEFAULT_GOAL: GoalKinds = { integrationS: 10 * 3600, frameCount: null, qualityBar: qualityBarFor(null) }
+export const DEFAULT_GOAL: GoalKinds = { integrationS: 10 * 3600, frameCount: null, qualityBar: null }
 
 type Unit = "time" | "frames"
 
@@ -103,7 +148,7 @@ export function GoalKindsFields({ value, onChange, withFwhm = true }: { value: G
       ) : (
         <NumberField label={m.goal_usable_frames()} min={0} step={1} value={value.frameCount} onChange={(frames) => onChange({ frameCount: frames === null ? null : Math.round(frames) })} error={goalKindsError(m, value)} />
       )}
-      {withFwhm ? <NumberField label={m.goal_fwhm_max()} min={0.5} step={0.1} value={fwhmBar(value.qualityBar)} onChange={(limit) => onChange({ qualityBar: qualityBarFor(limit) })} /> : null}
+      {withFwhm ? <NumberField label={m.goal_fwhm_max()} min={0.5} step={0.1} value={fwhmBar(value.qualityBar)} onChange={(limit) => onChange({ qualityBar: barWithFwhm(value.qualityBar, limit) })} /> : null}
     </>
   )
 }
@@ -117,21 +162,19 @@ export interface GoalTemplateChoice {
  * Template values: one FieldGroup per channel with its goal kinds and a
  * Remove. "Add goal ▾" offers the channels the rigs capture (every channel
  * without rigs) and, with `templates`, "From template ▸", whose values
- * replace the rows. With `bar`, the rows share one FWHM limit, shown once
- * under them, for a write that keeps one quality bar for all the goals.
+ * replace the rows. Each row carries its own FWHM limit: the quality bar
+ * belongs to the goal (PRJ-FR-03, D-W90).
  */
 export function GoalValuesEditor({
   values,
   channels,
   onChange,
   templates,
-  bar,
 }: {
   values: GoalTemplateValue[]
   channels: GoalChannel[]
   onChange: (next: GoalTemplateValue[]) => void
   templates?: { items: GoalTemplateChoice[]; apply: (id: string) => void }
-  bar?: { maxArcsec: number | null; onChange: (maxArcsec: number | null) => void }
 }) {
   const m = useMessages()
   const offered = (channels.length > 0 ? channels : GOAL_CHANNELS).filter((c) => !values.some((v) => v.channel === c))
@@ -155,11 +198,10 @@ export function GoalValuesEditor({
                 label={m.goal_channel_goal({ channel })}
                 action={<IconButton label={m.goal_remove_goal({ channel })} icon={X} onClick={() => onChange(values.filter((_, i) => i !== index))} />}
               >
-                <GoalKindsFields value={value} onChange={(patch) => edit(index, patch)} withFwhm={!bar} />
+                <GoalKindsFields value={value} onChange={(patch) => edit(index, patch)} />
               </FieldGroup>
             )
           })}
-      {bar && values.length > 0 ? <NumberField label={m.goal_fwhm_max()} min={0.5} step={0.1} value={bar.maxArcsec} onChange={bar.onChange} /> : null}
     </Box>
   )
 }

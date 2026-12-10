@@ -264,6 +264,16 @@ fn hoo(world: &World) -> ProjectInput {
     }
 }
 
+/// `input` with `bars` as its own quality bars.
+fn barred(mut input: GoalInput, bars: &[QualityCriterion]) -> GoalInput {
+    match &mut input.goal {
+        GoalSpec::Integration { quality_bars, .. } | GoalSpec::FrameCount { quality_bars, .. } => {
+            *quality_bars = bars.to_vec();
+        }
+    }
+    input
+}
+
 fn integration(
     target: &TargetRecord,
     group: Option<Uuid>,
@@ -273,7 +283,11 @@ fn integration(
     GoalInput {
         target_id: target.candidate.id,
         group_id: group,
-        goal: GoalSpec::Integration { channel: Some(channel.into()), goal_seconds: seconds },
+        goal: GoalSpec::Integration {
+            channel: Some(channel.into()),
+            goal_seconds: seconds,
+            quality_bars: Vec::new(),
+        },
     }
 }
 
@@ -297,10 +311,10 @@ fn integration_goals(project: &Project) -> Vec<(Option<String>, u64)> {
         .goals
         .iter()
         .filter_map(|goal| match &goal.goal {
-            GoalSpec::Integration { channel, goal_seconds } => {
+            GoalSpec::Integration { channel, goal_seconds, .. } => {
                 Some((channel.clone(), *goal_seconds))
             }
-            _ => None,
+            GoalSpec::FrameCount { .. } => None,
         })
         .collect()
 }
@@ -580,10 +594,12 @@ fn assert_builtin_values(templates: &[GoalTemplate]) {
                 .goals
                 .iter()
                 .map(|goal| match goal {
-                    GoalSpec::Integration { channel, goal_seconds } => {
+                    GoalSpec::Integration { channel, goal_seconds, .. } => {
                         (channel.clone(), *goal_seconds)
                     }
-                    other => panic!("built-in templates hold integration goals: {other:?}"),
+                    other @ GoalSpec::FrameCount { .. } => {
+                        panic!("built-in templates hold integration goals: {other:?}")
+                    }
                 })
                 .collect();
             (template.name.clone(), goals)
@@ -651,7 +667,11 @@ async fn hoo_template_copies_goals_editable_and_rig_independent() {
     let mine = GoalTemplateInput {
         id: None,
         name: "My Ha".into(),
-        goals: vec![GoalSpec::Integration { channel: Some("Ha".into()), goal_seconds: 18_000 }],
+        goals: vec![GoalSpec::Integration {
+            channel: Some("Ha".into()),
+            goal_seconds: 18_000,
+            quality_bars: Vec::new(),
+        }],
     };
     let saved = catalog.save_goal_template(&mine, None).await.unwrap();
     assert_eq!((saved.revision, saved.builtin), (1, false));
@@ -661,7 +681,11 @@ async fn hoo_template_copies_goals_editable_and_rig_independent() {
     let other = catalog.apply_goal_template(other.id, 1, saved.id, ngc, None).await.unwrap();
     let changed = GoalTemplateInput {
         id: Some(saved.id),
-        goals: vec![GoalSpec::Integration { channel: Some("Ha".into()), goal_seconds: 28_800 }],
+        goals: vec![GoalSpec::Integration {
+            channel: Some("Ha".into()),
+            goal_seconds: 28_800,
+            quality_bars: Vec::new(),
+        }],
         ..mine.clone()
     };
     conflict_at(&catalog.save_goal_template(&changed, Some(2)).await.unwrap_err(), saved.id, 1);
@@ -718,6 +742,22 @@ async fn assert_goal_scope_refusals(world: &World, project: Uuid, panel: Uuid, p
             "invalid_input",
             "the same goal twice",
         ),
+        (
+            vec![barred(
+                integration(ngc, Some(panel), "Ha", 3600),
+                &[QualityCriterion::UsableOnly, QualityCriterion::UsableOnly],
+            )],
+            "invalid_input",
+            "one bar twice on a goal",
+        ),
+        (
+            vec![barred(
+                integration(ngc, Some(panel), "Ha", 3600),
+                &[QualityCriterion::MaxFwhmMedian { max_arcsec: 0.0 }],
+            )],
+            "invalid_input",
+            "a zero FWHM bar",
+        ),
     ] {
         let error = world.catalog.set_project_goals(project, revision, &goals).await.unwrap_err();
         assert_eq!(kind(&error), expected, "{why}: {error}");
@@ -761,12 +801,20 @@ async fn panel_groups_take_their_own_goals() {
         GoalInput {
             target_id: ngc.candidate.id,
             group_id: None,
-            goal: GoalSpec::QualityBar {
-                criterion: QualityCriterion::MaxFwhmMedian { max_arcsec: 3.5 },
+            goal: GoalSpec::FrameCount {
+                channel: Some("OIII".into()),
+                goal_frames: 60,
+                quality_bars: vec![QualityCriterion::MaxFwhmMedian { max_arcsec: 3.5 }],
             },
         },
     ];
     let project = catalog.set_project_goals(project.id, desired.revision, &goals).await.unwrap();
+    assert_eq!(
+        project.goals[1].goal.quality_bars(),
+        [QualityCriterion::MaxFwhmMedian { max_arcsec: 3.5 }],
+        "a goal stores and reads back its own bar"
+    );
+    assert!(project.goals[0].goal.quality_bars().is_empty(), "the panel goal keeps none");
     let subject = project.subjects[0].id;
     let scopes: Vec<_> =
         project.goals.iter().map(|goal| (goal.subject_id, goal.group_id)).collect();
@@ -964,12 +1012,11 @@ async fn project_write_changes_no_file_quality_or_membership() {
         GoalInput {
             target_id: world.m81.candidate.id,
             group_id: None,
-            goal: GoalSpec::FrameCount { channel: Some("L".into()), goal_frames: 120 },
-        },
-        GoalInput {
-            target_id: world.m81.candidate.id,
-            group_id: None,
-            goal: GoalSpec::QualityBar { criterion: QualityCriterion::UsableOnly },
+            goal: GoalSpec::FrameCount {
+                channel: Some("L".into()),
+                goal_frames: 120,
+                quality_bars: vec![QualityCriterion::UsableOnly],
+            },
         },
     ];
     let project = catalog.set_project_goals(project.id, 4, &goals).await.unwrap();
@@ -981,7 +1028,11 @@ async fn project_write_changes_no_file_quality_or_membership() {
     let template = GoalTemplateInput {
         id: None,
         name: "Mine".into(),
-        goals: vec![GoalSpec::QualityBar { criterion: QualityCriterion::UsableOnly }],
+        goals: vec![GoalSpec::FrameCount {
+            channel: None,
+            goal_frames: 10,
+            quality_bars: vec![QualityCriterion::UsableOnly],
+        }],
     };
     let saved = catalog.save_goal_template(&template, None).await.unwrap();
     catalog.delete_goal_template(saved.id, 1).await.unwrap();
@@ -1025,7 +1076,7 @@ async fn project_write_changes_no_file_quality_or_membership() {
             listed[0].rig_count,
             listed[0].goal_count
         ),
-        (project.id, 6, vec!["NGC 7000".to_owned(), "M 81".to_owned()], 2, 4)
+        (project.id, 6, vec!["NGC 7000".to_owned(), "M 81".to_owned()], 2, 3)
     );
     let m81_only =
         ProjectQuery { target_id: Some(world.m81.candidate.id), ..ProjectQuery::default() };

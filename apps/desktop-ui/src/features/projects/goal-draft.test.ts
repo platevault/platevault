@@ -1,31 +1,36 @@
 import { describe, expect, it } from "vitest"
-import type { GoalSpec, GoalTemplate } from "@/api/ipc"
+import type { GoalSpec, GoalTemplate, QualityCriterion } from "@/api/ipc"
 import { draftOf, specsOf } from "./goal-draft"
 
-const usable: GoalSpec = { kind: "quality_bar", criterion: { criterion: "usable_only" } }
-const fwhm = (maxArcsec: number): GoalSpec => ({ kind: "quality_bar", criterion: { criterion: "max_fwhm_median", maxArcsec } })
-const integration: GoalSpec = { kind: "integration", channel: null, goalSeconds: 3600 }
+const usable: QualityCriterion = { criterion: "usable_only" }
+const fwhm = (maxArcsec: number): QualityCriterion => ({ criterion: "max_fwhm_median", maxArcsec })
+const hours = (channel: string, qualityBars: QualityCriterion[]): GoalSpec => ({ kind: "integration", channel, goalSeconds: 3600, qualityBars })
 const template = (goals: GoalSpec[]): GoalTemplate => ({ id: "t", name: "t", builtin: true, revision: 1, goals })
-const bars = (specs: GoalSpec[]) => specs.filter((g) => g.kind === "quality_bar")
 
-describe("goal draft quality bars", () => {
+describe("goal draft quality bars (PRJ-FR-03, D-W90)", () => {
   it.each([
-    ["usable first", [integration, usable, fwhm(2)]],
-    ["FWHM first", [integration, fwhm(2), usable]],
-  ])("keeps both bars (%s)", (_name, goals) => {
-    const draft = draftOf(template(goals))
-    expect(draft.maxArcsec).toBe(2)
-    expect(bars(specsOf(draft))).toEqual(expect.arrayContaining([usable, fwhm(2)]))
-    expect(bars(specsOf(draft))).toHaveLength(2)
+    ["usable first", [usable, fwhm(2)]],
+    ["FWHM first", [fwhm(2), usable]],
+  ])("keeps both of a goal's bars (%s)", (_name, criteria) => {
+    const [goal] = specsOf(draftOf(template([hours("Ha", criteria)])))
+    expect(goal?.qualityBars).toEqual([usable, fwhm(2)])
   })
 
-  it("an edited FWHM value replaces only the FWHM bar", () => {
-    const draft = draftOf(template([integration, usable, fwhm(2)]))
-    expect(bars(specsOf({ ...draft, maxArcsec: 3.5 }))).toEqual([usable, fwhm(3.5)])
+  it("each goal keeps its own bar", () => {
+    const draft = draftOf(template([hours("Ha", [fwhm(2)]), hours("OIII", [usable, fwhm(3.5)]), hours("SII", [])]))
+    expect(specsOf(draft).map((g) => g.qualityBars)).toEqual([[fwhm(2)], [usable, fwhm(3.5)], undefined])
   })
 
-  it("a cleared FWHM limit drops only the FWHM bar", () => {
-    const draft = draftOf(template([integration, usable, fwhm(2)]))
-    expect(bars(specsOf({ ...draft, maxArcsec: null }))).toEqual([usable])
+  it("an edited FWHM value changes only that goal's bar", () => {
+    const draft = draftOf(template([hours("Ha", [usable, fwhm(2)]), hours("OIII", [fwhm(2)])]))
+    const [ha, oiii] = draft.values
+    const edited = { ...draft, values: [{ ...ha!, qualityBar: { kind: "usable-max-fwhm" as const, maxArcsec: 3.5 } }, oiii!] }
+    expect(specsOf(edited).map((g) => g.qualityBars)).toEqual([[usable, fwhm(3.5)], [fwhm(2)]])
+  })
+
+  it("a cleared FWHM limit keeps the goal's Usable-only bar", () => {
+    const draft = draftOf(template([hours("Ha", [usable, fwhm(2)])]))
+    const [ha] = draft.values
+    expect(specsOf({ ...draft, values: [{ ...ha!, qualityBar: { kind: "usable-only" } }] })[0]?.qualityBars).toEqual([usable])
   })
 })

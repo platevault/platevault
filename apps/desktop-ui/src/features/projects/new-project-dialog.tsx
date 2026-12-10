@@ -94,7 +94,6 @@ function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject
         channels={[]}
         onChange={(values) => setGoals((was) => ({ ...was, values }))}
         templates={{ items: (templates.data ?? []).map((t) => ({ id: t.id, label: t.builtin ? t.name : m.newproject_template_yours({ name: t.name }) })), apply: applyTemplate }}
-        bar={{ maxArcsec: goals.maxArcsec, onChange: (maxArcsec) => setGoals((was) => ({ ...was, maxArcsec })) }}
       />
       {templates.error ? (
         <ActionError

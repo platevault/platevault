@@ -289,12 +289,20 @@ async fn gap_names_in_project_and_captured() {
                 GoalInput {
                     target_id: ngc7000.id,
                     group_id: None,
-                    goal: GoalSpec::Integration { channel: Some("Ha".into()), goal_seconds: 3600 },
+                    goal: GoalSpec::Integration {
+                        channel: Some("Ha".into()),
+                        goal_seconds: 3600,
+                        quality_bars: Vec::new(),
+                    },
                 },
                 GoalInput {
                     target_id: ngc7000.id,
                     group_id: None,
-                    goal: GoalSpec::FrameCount { channel: Some("OIII".into()), goal_frames: 10 },
+                    goal: GoalSpec::FrameCount {
+                        channel: Some("OIII".into()),
+                        goal_frames: 10,
+                        quality_bars: Vec::new(),
+                    },
                 },
             ],
         })
@@ -326,7 +334,11 @@ async fn gap_names_in_project_and_captured() {
     let goal = GoalInput {
         target_id: ngc7000.id,
         group_id: None,
-        goal: GoalSpec::Integration { channel: Some("Ha".into()), goal_seconds: 3600 },
+        goal: GoalSpec::Integration {
+            channel: Some("Ha".into()),
+            goal_seconds: 3600,
+            quality_bars: Vec::new(),
+        },
     };
     catalog.set_project_goals(project.id, panel.revision, &[goal]).await.unwrap();
     let planning = library.project_planning(&planning_query(project.id, None)).await.unwrap();
