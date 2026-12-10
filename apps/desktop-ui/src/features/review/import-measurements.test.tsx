@@ -6,7 +6,8 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, beforeAll, afterAll, describe, expect, it, vi } from "vitest"
 import { createQueryClient } from "@/api/query"
 import { m } from "@/lib/i18n"
-import { commandsSent, type ReviewHost, refusalOf, reviewHost, SESSION_ID } from "./__fixtures__/review-host"
+import { commandsSent, importReview, type ReviewHost, refusalOf, reviewHost, SESSION_ID } from "./__fixtures__/review-host"
+import { importedFwhm } from "./columns"
 import { type ReviewCommands, useReviewCommands } from "./commands"
 import { SessionReview } from "./review-workspace"
 
@@ -106,8 +107,12 @@ describe("Review Import measurements (PIX-FR-06/07, J22 S14, S15)", () => {
     const ambiguous = rowOf(dialog, 10)
     await user.click(within(ambiguous).getByRole("combobox", { name: m.importdlg_attach_to() }))
     const options = await screen.findAllByRole("option")
-    expect(options.map((o) => o.textContent)).toEqual([m.importdlg_unattached(), "M42_Ha_300s_0003.fits", "M42_Ha_300s_0004.fits"])
-    await user.click(screen.getByRole("option", { name: "M42_Ha_300s_0004.fits" }))
+    expect(options.map((o) => o.textContent)).toEqual([
+      m.importdlg_unattached(),
+      `M42_Ha_300s_0003.fits · ${host.frames[2]!.display.path.display} · 21:15 · 300 s`,
+      `M42_Ha_300s_0004.fits · ${host.frames[3]!.display.path.display} · 21:20 · 300 s`,
+    ])
+    await user.click(screen.getByRole("option", { name: new RegExp("^M42_Ha_300s_0004.fits") }))
     await user.click(within(dialog).getByRole("button", { name: m.importdlg_import_rows({ count: 3 }) }))
     await waitFor(() => expect(commandsSent(host, "pix_confirm_import")).toHaveLength(1))
     expect(commandsSent(host, "pix_confirm_import")[0]!.args).toMatchObject({ resolutions: [{ index: 3, assetId: "asset-4" }] })
@@ -132,10 +137,100 @@ describe("Review Import measurements (PIX-FR-06/07, J22 S14, S15)", () => {
     mockIPC(host.handle)
     const dialog = await reviewMapping(user)
     expect(rowOf(dialog, 9).textContent).toContain(m.importdlg_badge_changed())
-    const confirm = within(dialog).getByRole("button", { name: m.importdlg_import_rows({ count: 1 }) })
+    // The held row is named with its reason, and the good row still imports.
+    expect(within(dialog).getByRole("list", { name: m.importdlg_held_title() }).textContent).toContain(`${m.importdlg_row_n({ n: "9" })}: ${m.importdlg_row_not_attached_indexed()}`)
+    expect(dialog.textContent).toContain(m.importdlg_attach_none({ count: 3 }))
+    await user.click(within(dialog).getByRole("button", { name: m.importdlg_import_rows({ count: 1 }) }))
+    await waitFor(() => expect(commandsSent(host, "pix_confirm_import")).toHaveLength(1))
+    expect(commandsSent(host, "pix_confirm_import")[0]!.args).toMatchObject({ resolutions: [] })
+    await waitFor(() => expect(toasts).toHaveBeenCalledWith({ message: m.importdlg_attached_summary({ count: 1 }) }))
+    expect(host.frames[1]!.state.imported).toEqual([])
+    expect(host.frames[0]!.state.imported.length).toBeGreaterThan(0)
+  })
+
+  it("shows a frame the library refuses as changed since review as changed, and imports nothing until the export is reviewed again", async () => {
+    const { host, user } = await open((h) => {
+      h.refuse.pix_confirm_import = refusalOf("conflict", "review", h.frames[0]!.asset.id)
+    })
+    const dialog = await reviewMapping(user)
+    expect(rowOf(dialog, 8).textContent).not.toContain(m.importdlg_badge_changed())
+    await user.click(within(dialog).getByRole("button", { name: m.importdlg_import_rows({ count: 2 }) }))
+    await waitFor(() => expect(rowOf(dialog, 8).textContent).toContain(m.importdlg_badge_changed()))
+    expect(within(dialog).getByRole("list", { name: m.importdlg_held_title() }).textContent).toContain(m.importdlg_changed_since_review())
+    const confirm = within(dialog).getByRole("button", { name: m.verb_retry() })
     expect(confirm.getAttribute("aria-disabled") ?? (confirm as HTMLButtonElement).disabled.toString()).toMatch(/true/)
-    await user.click(confirm)
-    expect(commandsSent(host, "pix_confirm_import")).toEqual([])
+    expect(host.frames.every((f) => f.state.imported.length === 0)).toBe(true)
+  })
+
+  it("tells look-alike ambiguous choices apart by path, time and exposure", async () => {
+    const { host, user } = await open((h) => {
+      h.frames[3] = { ...h.frames[3]!, display: { ...h.frames[3]!.display, name: h.frames[2]!.display.name } }
+    })
+    const dialog = await reviewMapping(user)
+    await user.click(within(rowOf(dialog, 10)).getByRole("combobox", { name: m.importdlg_attach_to() }))
+    const labels = (await screen.findAllByRole("option")).slice(1).map((o) => o.textContent ?? "")
+    expect(new Set(labels).size).toBe(2)
+    labels.forEach((label, i) => expect(label).toContain(host.frames[2 + i]!.display.path.display))
+  })
+
+  it("gives an unmapped column the parser's reason", async () => {
+    const { user } = await open((h) => {
+      const review = importReview(h.frames)
+      review.columns = review.columns.map((c) => (c.header === "Eccentricity" ? { ...c, class: "unavailable", units: null, reason: "circular_psf" } : c))
+      h.importReview = review
+    })
+    const dialog = await reviewMapping(user)
+    const columns = within(dialog).getByRole("table", { name: m.importdlg_column_mapping() })
+    const row = within(columns).getByRole("rowheader", { name: "Eccentricity" }).closest("tr")!
+    expect(row.textContent).toContain(m.review_import_reason_circular_psf())
+    expect(row.textContent).not.toContain(m.review_import_reason_unknown())
+  })
+
+  it("ignores a read that answers after its dialog closed", async () => {
+    let release = () => {}
+    const { host, user } = await open((h) => {
+      h.importHold = new Promise((resolve) => (release = resolve))
+    })
+    await user.click(screen.getByRole("button", { name: m.review_import_measurements_ellipsis() }))
+    let dialog = await screen.findByRole("dialog", { name: m.importdlg_title() })
+    await user.click(within(dialog).getByRole("button", { name: m.importdlg_choose_export() }))
+    await waitFor(() => expect(commandsSent(host, "pix_review_import")).toHaveLength(1))
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: m.importdlg_title() })).toBeNull())
+    await user.click(screen.getByRole("button", { name: m.review_import_measurements_ellipsis() }))
+    dialog = await screen.findByRole("dialog", { name: m.importdlg_title() })
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(within(dialog).queryByRole("table", { name: m.importdlg_rows() })).toBeNull()
+    expect(dialog.textContent).toContain(m.importdlg_blocked_choose())
+  })
+
+  it("counts the rows left unattached from the same mapping as the import button", async () => {
+    const { user } = await open()
+    const dialog = await reviewMapping(user)
+    expect(dialog.textContent).toContain(m.importdlg_attach_none({ count: 2 }))
+    await user.click(within(rowOf(dialog, 10)).getByRole("combobox", { name: m.importdlg_attach_to() }))
+    await user.click((await screen.findAllByRole("option"))[2]!)
+    within(dialog).getByRole("button", { name: m.importdlg_import_rows({ count: 3 }) })
+    expect(dialog.textContent).toContain(m.importdlg_attach_none({ count: 1 }))
+  })
+
+  it("reads imported values as imported with their import date, lists every mapped value and shows earlier bytes as history", async () => {
+    const { host, user } = await open()
+    const dialog = await reviewMapping(user)
+    await user.click(within(dialog).getByRole("button", { name: m.importdlg_import_rows({ count: 2 }) }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: m.importdlg_title() })).toBeNull())
+    const table = screen.getByRole("table", { name: m.review_frames_in_review() })
+    const row = () => within(table).getByRole("rowheader", { name: "M42_Ha_300s_0001.fits" }).closest("tr")!
+    await waitFor(() => expect(row().textContent).toContain(m.review_value_px({ value: "2.81" })))
+    const marker = within(row()).getByRole("button", { name: m.tips_note_named({ number: 1, label: m.review_col_fwhm_imported() }) })
+    expect(marker).toHaveAccessibleDescription(new RegExp(`${m.importdlg_imported_at()}: `))
+    expect(marker).not.toHaveAccessibleDescription(new RegExp(`${m.review_note_measured()}: `))
+    expect(marker).toHaveAccessibleDescription(/Eccentricity: 0\.42/)
+
+    // The frame's bytes changed after import: the old FWHM is history, not current.
+    const differs = { ...host.frames[0]!, state: { ...host.frames[0]!.state, imported: host.frames[0]!.state.imported.map((v) => ({ ...v, drift: "differs" as const })) } }
+    expect(importedFwhm(differs)).toBeNull()
   })
 
   it("cancels the picker and the mapping review without importing anything", async () => {

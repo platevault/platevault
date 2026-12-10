@@ -219,12 +219,22 @@ export function frameColumns(m: Messages): Column<Frame>[] {
   ]
 }
 
-/** The frame's newest imported FWHM, if any (PIX-FR-06): never read as built-in FWHM. */
+/** The frame's newest imported FWHM whose basis still matches the frame (PIX-FR-06): never read as built-in FWHM. */
 export function importedFwhm(frame: Frame): ImportedValue | null {
-  return frame.state.imported.find((v) => v.column === "FWHM" && v.value !== null) ?? null
+  return frame.state.imported.find((v) => v.column === "FWHM" && v.value !== null && v.drift !== "differs") ?? null
 }
 
-/** FWHM imported, beside the built-in FWHM: "–" for a frame without one; every value reads Imported, unverified (J22 S14). */
+/** One imported value in words, with its unit when it has one. */
+function importedText(m: Messages, value: ImportedValue): string {
+  if (value.value === null) return value.raw
+  return value.units === null ? formatDecimal(value.value, 2) : formatMetric(m, value.value, value.units)
+}
+
+/**
+ * FWHM imported, beside the built-in FWHM: "–" for a frame without a current one. Its note reads every imported
+ * value of the frame (eccentricity, stars), each Imported, unverified with the date it was imported; a value whose
+ * frame bytes changed since import reads as earlier bytes, never as current (J22 S14, PIX-AC-04, PIX-FR-06).
+ */
 function importedFwhmColumn(m: Messages): Column<Frame> {
   return {
     id: "fwhm-imported",
@@ -232,18 +242,21 @@ function importedFwhmColumn(m: Messages): Column<Frame> {
     align: "right",
     sortValue: (f) => importedFwhm(f)?.value ?? null,
     cell: (f) => {
-      const value = importedFwhm(f)
-      if (!value) return "–"
-      const source = value.source.kind === "imported" ? [value.source.moduleVersion, value.source.psfType].filter(Boolean).join(" · ") : ""
+      const newest = f.state.imported[0]
+      if (!newest) return "–"
+      const current = importedFwhm(f)
+      const latest = f.state.imported.filter((v) => v.importId === newest.importId)
+      const source = newest.source.kind === "imported" ? [newest.source.moduleVersion, newest.source.psfType].filter(Boolean).join(" · ") : ""
       const rows = [
         { label: m.review_note_source(), value: m.review_note_source_imported() },
         { label: m.review_col_measurement(), value: m.review_import_imported_unverified() },
         ...(source ? [{ label: m.review_note_method(), value: source }] : []),
-        { label: m.review_note_measured(), value: formatDateTime(value.importedAt) },
+        { label: m.importdlg_imported_at(), value: formatDateTime(newest.importedAt) },
+        ...latest.map((v) => ({ label: v.column, value: v.drift === "differs" ? m.frame_value_history({ value: importedText(m, v) }) : importedText(m, v) })),
       ]
       return (
         <>
-          {value.units ? formatMetric(m, value.value!, value.units) : formatDecimal(value.value!, 2)}
+          {current ? importedText(m, current) : "–"}
           <NoteMarker label={m.review_col_fwhm_imported()} rows={rows} />
         </>
       )

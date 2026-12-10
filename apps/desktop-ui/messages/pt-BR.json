@@ -4693,6 +4693,10 @@
   "review_import_imported_unverified": "Importado, não verificado",
   "review_import_reason_units": "sem unidades",
   "review_import_reason_unknown": "sem equivalente no PlateVault",
+  "review_import_reason_circular_psf": "a exportação ajustou uma PSF circular, então a excentricidade não foi medida",
+  "review_import_reason_not_supported": "o PlateVault não importa esta coluna",
+  "importdlg_changed_since_review": "Nada foi importado: o conteúdo de um quadro mudou depois desta revisão. Escolha a exportação de novo para revisá-la.",
+  "importdlg_held_title": "Linhas retidas para revisão",
   "review_imported_measurements_ellipsis": [
     {
       "declarations": [

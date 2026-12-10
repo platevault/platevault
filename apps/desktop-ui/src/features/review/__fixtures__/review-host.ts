@@ -141,8 +141,8 @@ function refusal(code: LibraryErrorCode, retry: ErrorResponse["retry"], currentR
 }
 
 /** A refusal the library sends, for a test's `refuse` map. */
-export function refusalOf(code: LibraryErrorCode, retry: ErrorResponse["retry"] = "none"): ErrorResponse {
-  return refusal(code, retry)
+export function refusalOf(code: LibraryErrorCode, retry: ErrorResponse["retry"] = "none", identity: string | null = null): ErrorResponse {
+  return { ...refusal(code, retry), identity }
 }
 
 const wirePath = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
@@ -407,8 +407,11 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
           return { ...row, match: "resolved", assetId: chosen.assetId, basis: { fingerprint: f.asset.fingerprint, sha256: f.asset.fingerprint.contentSha256 } }
         })
         const mapped = reviewed.columns.filter((c) => c.class === "mapped")
+        // As the library: a row whose basis has no digest, or whose hashed bytes differ from the recorded digest, is held.
+        const held = (row: ImportRow_Serialize) => row.basis !== null && (row.basis.sha256 === null || (row.basis.fingerprint.contentSha256 !== null && row.basis.fingerprint.contentSha256 !== row.basis.sha256))
+        const attaches = (row: ImportRow_Serialize) => row.assetId !== null && !held(row)
         const values = rows.flatMap((row) =>
-          row.assetId === null
+          !attaches(row)
             ? []
             : mapped.map((column): ImportedValue => {
                 const cell = row.values.find((c) => c.position === column.position)!
@@ -436,8 +439,8 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         host.frames = host.frames.map((f) => ({ ...f, state: { ...f.state, imported: values.filter((v) => v.assetId === f.asset.id) } }))
         const confirmed: ConfirmedImport_Serialize = {
           review: structuredClone(host.importReview),
-          attached: rows.filter((r) => r.assetId !== null),
-          unattached: rows.filter((r) => r.assetId === null),
+          attached: rows.filter(attaches),
+          unattached: rows.filter((r) => !attaches(r)),
           values,
         }
         return confirmed
