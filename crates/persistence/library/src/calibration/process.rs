@@ -1,0 +1,258 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Durable calibration processes (J36 P-CAL3, astro-plan-1dhpb): one row per
+//! raw calibration session, saved after every step outcome with a revision
+//! check, so a relaunch reads each process at the step where it stopped.
+//! The transitions are `platevault_core::calibration_process`.
+
+use std::collections::BTreeMap;
+
+use platevault_model::{
+    AdoptedMaster, AdoptionDestination, AdoptionReview, CalibrationProcess, CaptureMetadata,
+    Classification, InputKind, LibraryError, MasterOrigin, MasterProvenance, NativePath,
+    ObservationFingerprint, ReviewState, ReviewedSource,
+};
+use sqlx::sqlite::SqliteConnection;
+use sqlx::{Connection, Row};
+use uuid::Uuid;
+
+use super::adoption::register_stored;
+use crate::{from_json, load_location, now, parse_uuid, path_key, to_json, Catalog, Result};
+
+/// The master a process stored, as Register records it.
+#[derive(Clone, Debug)]
+pub struct StoredMaster {
+    pub location_id: Uuid,
+    pub relative_path: NativePath,
+    /// The stored file's fingerprint, its content digest set.
+    pub fingerprint: ObservationFingerprint,
+    pub classification: Classification,
+    pub observed: CaptureMetadata,
+}
+
+impl Catalog {
+    /// Give each raw session without a process one awaiting Stack; an
+    /// existing process is never touched. Returns the processes created.
+    ///
+    /// # Errors
+    /// A persistence failure.
+    pub async fn ensure_calibration_processes(
+        &self,
+        sessions: &[(Uuid, InputKind)],
+    ) -> Result<Vec<CalibrationProcess>> {
+        if sessions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let at = now()?;
+        let created = write_txn!(self, |conn| {
+            let mut created = Vec::new();
+            for (session_id, kind) in sessions {
+                let process = CalibrationProcess::awaiting_stack(*session_id, *kind, &at);
+                let inserted = sqlx::query(
+                    "INSERT INTO calibration_processes (id, revision, session_id, process, \
+                     updated_at) VALUES (?1, 1, ?2, ?3, ?4) ON CONFLICT (session_id) DO NOTHING",
+                )
+                .bind(process.id.to_string())
+                .bind(session_id.to_string())
+                .bind(to_json(&process)?)
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?
+                .rows_affected();
+                if inserted == 1 {
+                    created.push(process);
+                }
+            }
+            created
+        });
+        Ok(created)
+    }
+
+    /// Every calibration process, oldest first.
+    ///
+    /// # Errors
+    /// A persistence failure or a corrupt row.
+    pub async fn calibration_processes(&self) -> Result<Vec<CalibrationProcess>> {
+        let mut conn = self.reader().await?;
+        let rows =
+            sqlx::query("SELECT revision, process FROM calibration_processes ORDER BY rowid")
+                .fetch_all(&mut *conn)
+                .await?;
+        rows.iter().map(|row| decode(row.get(0), row.get::<&str, _>(1))).collect()
+    }
+
+    /// One process.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown id.
+    pub async fn calibration_process(&self, id: Uuid) -> Result<CalibrationProcess> {
+        let mut conn = self.reader().await?;
+        let row = sqlx::query("SELECT revision, process FROM calibration_processes WHERE id = ?1")
+            .bind(id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or_else(|| LibraryError::NotFound(format!("calibration process {id}")))?;
+        decode(row.get(0), row.get::<&str, _>(1))
+    }
+
+    /// Save a process at the revision it was read at; bumps the revision
+    /// and the update time in `process`.
+    ///
+    /// # Errors
+    /// `Conflict` when another write saved it first; `NotFound` for an
+    /// unknown process.
+    pub async fn save_calibration_process(&self, process: &mut CalibrationProcess) -> Result<()> {
+        let expected = process.revision;
+        let mut next = process.clone();
+        next.revision = expected + 1;
+        next.updated_at = now()?;
+        let json = to_json(&next)?;
+        let id = process.id;
+        write_txn!(self, |conn| {
+            let updated = sqlx::query(
+                "UPDATE calibration_processes SET revision = ?3, process = ?4, updated_at = ?5 \
+                 WHERE id = ?1 AND revision = ?2",
+            )
+            .bind(id.to_string())
+            .bind(i64::try_from(expected).map_err(|_| revision_range())?)
+            .bind(i64::try_from(next.revision).map_err(|_| revision_range())?)
+            .bind(&json)
+            .bind(&next.updated_at)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+            if updated == 0 {
+                let current: Option<i64> =
+                    sqlx::query_scalar("SELECT revision FROM calibration_processes WHERE id = ?1")
+                        .bind(id.to_string())
+                        .fetch_optional(&mut *conn)
+                        .await?;
+                return Err(match current {
+                    None => LibraryError::NotFound(format!("calibration process {id}")),
+                    Some(current) => LibraryError::Conflict {
+                        id,
+                        current: u64::try_from(current).unwrap_or_default(),
+                        successors: Vec::new(),
+                    },
+                });
+            }
+        });
+        *process = next;
+        Ok(())
+    }
+
+    /// Register a master a calibration process stored (J36 Register,
+    /// D-W93): it links to the file it came from and records no raw inputs.
+    /// A master already registered at that path with the same bytes is
+    /// returned, so a Register resumed after a relaunch registers once.
+    ///
+    /// # Errors
+    /// `InvalidInput` without a content digest or outside a Calibration
+    /// location; `IdentityConflict` for another master at the path.
+    pub async fn register_process_master(&self, stored: &StoredMaster) -> Result<Uuid> {
+        let sha256 = stored.fingerprint.content_sha256.clone().ok_or_else(|| {
+            LibraryError::InvalidInput("the stored master has no content digest".into())
+        })?;
+        let at = now()?;
+        let id = write_txn!(self, |conn| {
+            let existing: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM adopted_masters WHERE location_id = ?1 AND path_key = ?2 \
+                 AND content_sha256 = ?3",
+            )
+            .bind(stored.location_id.to_string())
+            .bind(path_key(&stored.relative_path))
+            .bind(&sha256)
+            .fetch_optional(&mut *conn)
+            .await?;
+            if let Some(existing) = existing {
+                parse_uuid(&existing)?
+            } else {
+                let location = load_location(conn, stored.location_id).await?;
+                let origin = MasterOrigin::Location {
+                    location_id: location.id,
+                    location_name: location.name.clone(),
+                    relative_path: stored.relative_path.clone(),
+                };
+                let source = ReviewedSource {
+                    asset_id: None,
+                    location_id: stored.location_id,
+                    relative_path: stored.relative_path.clone(),
+                    fingerprint: stored.fingerprint.clone(),
+                    sha256: sha256.clone(),
+                };
+                let review = AdoptionReview {
+                    id: Uuid::new_v4(),
+                    revision: 1,
+                    state: ReviewState::Adopted,
+                    source: source.clone(),
+                    classification: stored.classification.clone(),
+                    observed: stored.observed.clone(),
+                    origin: origin.clone(),
+                    destination: AdoptionDestination {
+                        location_id: stored.location_id,
+                        relative_path: stored.relative_path.clone(),
+                    },
+                    created_at: at.clone(),
+                };
+                let master = AdoptedMaster {
+                    id: Uuid::new_v4(),
+                    revision: 1,
+                    kind: stored.classification.kind,
+                    location_id: stored.location_id,
+                    relative_path: stored.relative_path.clone(),
+                    fingerprint: stored.fingerprint.clone(),
+                    classification: stored.classification.clone(),
+                    observed: stored.observed.clone(),
+                    provenance: MasterProvenance {
+                        review_id: review.id,
+                        source,
+                        origin,
+                        adopted_at: at.clone(),
+                    },
+                    asset_id: None,
+                    hidden: false,
+                };
+                register_stored(conn, &review, &master).await?;
+                master.id
+            }
+        });
+        Ok(id)
+    }
+
+    /// The Projects holding a light session pinned to each raw session: the
+    /// Projects Home's Open work names for a process (PRJ-FR-17 §3).
+    ///
+    /// # Errors
+    /// A persistence failure.
+    pub async fn calibration_process_projects(&self) -> Result<BTreeMap<Uuid, Vec<Uuid>>> {
+        let mut conn = self.reader().await?;
+        let rows = sqlx::query(
+            "SELECT DISTINCT k.input_session_id, ps.project_id \
+             FROM session_calibration_kinds k \
+             JOIN project_sessions ps ON ps.session_id = k.session_id \
+             JOIN calibration_processes cp ON cp.session_id = k.input_session_id \
+             WHERE k.input_session_id IS NOT NULL \
+             ORDER BY k.input_session_id, ps.project_id",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut out: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
+        for row in rows {
+            let session: String = row.get(0);
+            let project: String = row.get(1);
+            out.entry(parse_uuid(&session)?).or_default().push(parse_uuid(&project)?);
+        }
+        Ok(out)
+    }
+}
+
+fn revision_range() -> LibraryError {
+    LibraryError::PersistenceFailure("calibration process revision out of range".into())
+}
+
+fn decode(revision: i64, json: &str) -> Result<CalibrationProcess> {
+    let mut process: CalibrationProcess = from_json(json)?;
+    process.revision = u64::try_from(revision).map_err(|_| revision_range())?;
+    Ok(process)
+}

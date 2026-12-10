@@ -1,0 +1,251 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The calibration process state machine (spec 068 CAL-FR-01, CAL-FR-07;
+//! J36 S2 to S8; astro-plan-1dhpb): step progression, Detect now, Cancel,
+//! Retry, relaunch recovery and raw retention until Register, against fake
+//! effects that record what was asked of them.
+
+use std::cell::{Cell, RefCell};
+
+use platevault_core::calibration_process::{
+    advance, cancel, detect, recover, retry, stack, ProcessEffects, ProcessStore, StepError,
+};
+use platevault_core::{
+    CalibrationProcess, DetectedMaster, InputKind, LibraryError, NativePath, ProcessReason,
+    ProcessStatus, ProcessStep, RawsOutcome, StepState,
+};
+use uuid::Uuid;
+
+#[derive(Default)]
+struct Fake {
+    /// The master is in the output folder.
+    written: Cell<bool>,
+    /// Import finds its storage path taken.
+    name_taken: Cell<bool>,
+    refuse_launch: Cell<bool>,
+    launches: Cell<u32>,
+    /// Every effect call in order, with whether Register had read Done.
+    calls: RefCell<Vec<String>>,
+}
+
+#[allow(clippy::unused_async_trait_impl)] // the fakes answer at once
+impl ProcessEffects for Fake {
+    async fn launch(&self, _: &CalibrationProcess) -> Result<(), LibraryError> {
+        if self.refuse_launch.get() {
+            return Err(LibraryError::SourceUnavailable("Siril not set up".into()));
+        }
+        self.launches.set(self.launches.get() + 1);
+        self.calls.borrow_mut().push("launch".into());
+        Ok(())
+    }
+    async fn find_master(
+        &self,
+        _: &CalibrationProcess,
+    ) -> Result<Option<DetectedMaster>, LibraryError> {
+        Ok(self.written.get().then(|| DetectedMaster {
+            path: NativePath::from_path("/out/masterDark.xisf".as_ref()),
+            stack_count: Some(20),
+        }))
+    }
+    async fn import(&self, _: &CalibrationProcess) -> Result<NativePath, StepError> {
+        self.calls.borrow_mut().push("import".into());
+        if self.name_taken.get() {
+            return Err(StepError::new(ProcessReason::NameTaken, "taken"));
+        }
+        Ok(NativePath::from_path("/cal/MasterDark_2026-09-20.xisf".as_ref()))
+    }
+    async fn register(&self, _: &CalibrationProcess) -> Result<Uuid, StepError> {
+        self.calls.borrow_mut().push("register".into());
+        Ok(Uuid::nil())
+    }
+    async fn trash_raws(&self, process: &CalibrationProcess) -> Result<(), StepError> {
+        let registered = process.steps.register.state == StepState::Done;
+        self.calls.borrow_mut().push(format!("trash registered={registered}"));
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Store {
+    saves: Cell<u32>,
+}
+
+#[allow(clippy::unused_async_trait_impl)]
+impl ProcessStore for Store {
+    async fn save(&self, process: &mut CalibrationProcess) -> Result<(), LibraryError> {
+        process.revision += 1;
+        self.saves.set(self.saves.get() + 1);
+        Ok(())
+    }
+}
+
+const T1: &str = "2026-09-21T10:00:00Z";
+const T2: &str = "2026-09-21T11:00:00Z";
+
+fn process() -> CalibrationProcess {
+    CalibrationProcess::awaiting_stack(Uuid::new_v4(), InputKind::Dark, T1)
+}
+
+fn out() -> NativePath {
+    NativePath::from_path("/cal/Stacking/Dark 300 s 20 Sep".as_ref())
+}
+
+fn states(process: &CalibrationProcess) -> Vec<StepState> {
+    ProcessStep::ALL.into_iter().map(|step| process.steps.get(step).state).collect()
+}
+
+#[tokio::test]
+async fn a_new_process_awaits_stack_with_every_step_to_do() {
+    let p = process();
+    assert_eq!(p.status(), ProcessStatus::AwaitingStack);
+    assert_eq!(p.current(), Some(ProcessStep::Stack));
+    assert_eq!(states(&p), vec![StepState::Todo; 5]);
+    assert_eq!(p.open_work(vec![]).expect("open").steps_done, 0);
+}
+
+#[tokio::test]
+async fn a_refused_launch_starts_nothing() {
+    let (fx, store, mut p) = (Fake::default(), Store::default(), process());
+    fx.refuse_launch.set(true);
+    let before = p.clone();
+    assert!(stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.is_err());
+    assert_eq!(p, before, "J36 S2: the row still reads To stack");
+    assert_eq!(store.saves.get(), 0);
+}
+
+#[tokio::test]
+async fn the_watch_runs_through_a_relaunch_then_registers_before_trashing_raws() {
+    let (fx, store, mut p) = (Fake::default(), Store::default(), process());
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    assert_eq!(p.status(), ProcessStatus::Stacking);
+    assert_eq!(p.steps.detect.state, StepState::Running);
+
+    detect(&mut p, &fx, &store, false, false, T1).await.expect("tick");
+    assert_eq!(p.steps.detect.state, StepState::Running, "nothing written: the watch waits");
+
+    assert!(!recover(&mut p), "J36 S3: a relaunch keeps the watch and raises nothing");
+    assert_eq!(p.steps.detect.state, StepState::Running);
+    assert!(p.failure().is_none());
+
+    fx.written.set(true);
+    detect(&mut p, &fx, &store, false, false, T2).await.expect("tick");
+    assert_eq!(states(&p), vec![StepState::Done; 5]);
+    assert_eq!(p.status(), ProcessStatus::Done);
+    assert_eq!(p.raws, Some(RawsOutcome::Trashed));
+    assert_eq!(p.detected.as_ref().and_then(|d| d.stack_count), Some(20));
+    assert_eq!(
+        *fx.calls.borrow(),
+        vec!["launch", "import", "register", "trash registered=true"],
+        "J36 S5: no raw reaches the Trash before Register reads Done"
+    );
+    assert!(p.open_work(vec![]).is_none(), "a Done process is not open work");
+}
+
+#[tokio::test]
+async fn name_taken_fails_import_and_retry_resumes_without_restacking() {
+    let (fx, store, mut p) = (Fake::default(), Store::default(), process());
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    fx.written.set(true);
+    fx.name_taken.set(true);
+    detect(&mut p, &fx, &store, false, false, T1).await.expect("tick");
+    assert_eq!(p.status(), ProcessStatus::Failed);
+    let failure = p.failure().expect("failure");
+    assert_eq!(
+        (failure.step, failure.reason),
+        (ProcessStep::Import, Some(ProcessReason::NameTaken))
+    );
+    assert_eq!(p.steps.register.state, StepState::Todo);
+    assert_eq!(p.steps.raws.state, StepState::Todo);
+    assert!(!fx.calls.borrow().iter().any(|c| c.starts_with("trash")), "J36 S4: raws stay");
+
+    fx.name_taken.set(false);
+    retry(&mut p).expect("retry");
+    advance(&mut p, &fx, &store, false, T2).await.expect("advance");
+    assert_eq!(p.status(), ProcessStatus::Done);
+    assert_eq!(fx.launches.get(), 1, "Retry does not hand the raws to the tool again");
+    assert_eq!(p.steps.stack.at.as_deref(), Some(T1), "Stack keeps its first Done time");
+}
+
+#[tokio::test]
+async fn detect_now_before_output_fails_and_retry_watches_again() {
+    let (fx, store, mut p) = (Fake::default(), Store::default(), process());
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    detect(&mut p, &fx, &store, false, true, T1).await.expect("detect now");
+    let failure = p.failure().expect("failure");
+    assert_eq!(
+        (failure.step, failure.reason),
+        (ProcessStep::Detect, Some(ProcessReason::ToolOutputNotFound))
+    );
+    assert_eq!(p.steps.import.state, StepState::Todo);
+
+    retry(&mut p).expect("retry");
+    assert_eq!(p.steps.detect.state, StepState::Running);
+    fx.written.set(true);
+    detect(&mut p, &fx, &store, false, false, T2).await.expect("tick");
+    assert_eq!(p.status(), ProcessStatus::Done);
+    assert_eq!(fx.launches.get(), 1, "J36 S6: Retry does not re-hand the raws");
+    assert_eq!(p.steps.stack.at.as_deref(), Some(T1));
+}
+
+#[tokio::test]
+async fn cancel_puts_stack_back_to_do_and_moves_nothing() {
+    let (fx, store, mut p) = (Fake::default(), Store::default(), process());
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    cancel(&mut p).expect("cancel");
+    assert_eq!(p.status(), ProcessStatus::AwaitingStack);
+    assert_eq!(p.steps.stack.reason, Some(ProcessReason::Canceled));
+    assert_eq!(p.steps.detect.state, StepState::Todo);
+    assert!(detect(&mut p, &fx, &store, false, false, T1).await.is_err(), "the watch stopped");
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T2).await.expect("stack again");
+    assert_eq!(p.steps.stack.reason, None);
+    assert_eq!(fx.launches.get(), 2);
+}
+
+#[tokio::test]
+async fn keep_raw_frames_registers_and_keeps_the_raws() {
+    let (fx, store, mut p) = (Fake::default(), Store::default(), process());
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    fx.written.set(true);
+    detect(&mut p, &fx, &store, true, false, T1).await.expect("tick");
+    assert_eq!(p.status(), ProcessStatus::Done);
+    assert_eq!(p.raws, Some(RawsOutcome::Kept), "J36 S8");
+    assert!(!fx.calls.borrow().iter().any(|c| c.starts_with("trash")));
+}
+
+#[tokio::test]
+async fn a_relaunch_mid_import_resumes_import() {
+    let (fx, store, mut p) = (Fake::default(), Store::default(), process());
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    p.steps.detect.state = StepState::Done;
+    p.steps.import.state = StepState::Running;
+    assert!(recover(&mut p));
+    assert_eq!(p.steps.import.state, StepState::Todo);
+    advance(&mut p, &fx, &store, false, T2).await.expect("advance");
+    assert_eq!(p.status(), ProcessStatus::Done);
+}
+
+#[tokio::test]
+async fn stack_is_refused_while_stacking_and_once_registered() {
+    let (fx, store, mut p) = (Fake::default(), Store::default(), process());
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    assert!(stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.is_err());
+    fx.written.set(true);
+    detect(&mut p, &fx, &store, false, false, T1).await.expect("tick");
+    assert!(stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T2).await.is_err());
+    assert_eq!(fx.launches.get(), 1);
+}
+
+#[tokio::test]
+async fn open_work_counts_steps_and_names_the_failure() {
+    let (fx, store, mut p) = (Fake::default(), Store::default(), process());
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    detect(&mut p, &fx, &store, false, true, T1).await.expect("detect now");
+    let project = Uuid::new_v4();
+    let row = p.open_work(vec![project]).expect("open");
+    assert_eq!(row.status, ProcessStatus::Failed);
+    assert_eq!(row.steps_done, 1);
+    assert_eq!(row.steps_total, 5);
+    assert_eq!(row.project_ids, vec![project]);
+    assert_eq!(row.failure.map(|f| f.step), Some(ProcessStep::Detect));
+}

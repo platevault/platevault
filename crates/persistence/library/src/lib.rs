@@ -186,7 +186,7 @@ use calibration::pinned_calibration_kinds;
 
 pub use calibration::{
     CalibrationInputDetail, CalibrationInputSummary, HeldLight, InputCopy, InputGroup, InputMember,
-    InputQuery, ProjectDarkBasis,
+    InputQuery, ProjectDarkBasis, StoredMaster,
 };
 mod trash;
 pub use trash::{TrashEpisode, TrashedAsset, TrashedFrame, TrashedQuery};

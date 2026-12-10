@@ -1262,6 +1262,52 @@ export const commands = {
 	 */
 	calibrationRestoreMaster: (masterId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("calibration_restore_master", { masterId })),
 	/**
+	 *  Every raw set's calibration process; one without a process gets one
+	 *  awaiting Stack.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` for an unreadable catalog.
+	 */
+	calibrationProcesses: () => typedError<CalibrationProcess[], ErrorResponse>(__TAURI_INVOKE("calibration_processes")),
+	/**
+	 *  Home's Open work: every running, waiting or failed process with its
+	 *  progress and the Projects using its session.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` for an unreadable catalog.
+	 */
+	calibrationOpenWork: () => typedError<OpenCalibrationProcess[], ErrorResponse>(__TAURI_INVOKE("calibration_open_work")),
+	/**
+	 *  Stack: hand the raws to the profile's application with `output_folder`
+	 *  and watch it.
+	 * 
+	 *  # Errors
+	 *  `NotFound`, `InvalidInput` while stacking or once registered, or
+	 *  `SourceUnavailable` when the application does not start.
+	 */
+	calibrationStack: (processId: string, profileId: string, outputFolder: NativePathWire) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_stack", { processId, profileId, outputFolder })),
+	/**
+	 *  Detect now: look for the master once; nothing there fails Detect.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` when the process is not stacking.
+	 */
+	calibrationDetectNow: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_detect_now", { processId })),
+	/**
+	 *  Cancel a running stack; nothing moves.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` when the process is not stacking.
+	 */
+	calibrationCancelStack: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_cancel_stack", { processId })),
+	/**
+	 *  Retry the failed step; the raws are never handed over again.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` when no step failed.
+	 */
+	calibrationRetry: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_retry", { processId })),
+	/**
 	 *  Every handoff profile by name.
 	 * 
 	 *  # Errors
@@ -3393,6 +3439,26 @@ export type CalibrationNeed =
 /**  The pin stays, but its file changed or went missing. */
 { need: "pin_drift"; kind: InputKind; health: PinHealth };
 
+/**  One raw calibration session's process. */
+export type CalibrationProcess = {
+	id: string,
+	revision: number,
+	sessionId: string,
+	kind: InputKind,
+	/**  The stacking application Stack handed the raws to. */
+	profileId: string | null,
+	/**  The absolute folder the application writes the master into. */
+	outputFolder: NativePathWire | null,
+	detected: DetectedMaster | null,
+	/**  Where Import stored the master, absolute. */
+	stored: NativePathWire | null,
+	masterId: string | null,
+	raws: RawsOutcome | null,
+	steps: ProcessSteps,
+	createdAt: string,
+	updatedAt: string,
+};
+
 /**  The Settings › Calibration values that are not matching thresholds. */
 export type CalibrationSettings = {
 	/**
@@ -4076,6 +4142,14 @@ export type DetectedApplication = {
 	name: string,
 	kind: ProfileKind,
 	executable: NativePathWire,
+};
+
+/**  The master Detect found in the output folder. */
+export type DetectedMaster = {
+	/**  Absolute path of the master file. */
+	path: NativePathWire,
+	/**  NCOMBINE: the number of frames the tool stacked. */
+	stackCount: number | null,
 };
 
 export type DigestEvidence = DigestEvidence_Serialize | DigestEvidence_Deserialize;
@@ -6686,6 +6760,24 @@ export type ObservingWindow_Serialize = {
 	peakAltitudeDeg: number | null,
 };
 
+/**
+ *  One running, waiting or failed process for Home's Open work (PRJ-FR-17
+ *  §3), with the Projects whose sessions are pinned to its raw session.
+ */
+export type OpenCalibrationProcess = {
+	processId: string,
+	sessionId: string,
+	kind: InputKind,
+	status: ProcessStatus,
+	/**  The first step that is neither Done nor Skipped. */
+	current: ProcessStep | null,
+	failure: ProcessFailure | null,
+	/**  Steps Done or Skipped, of 5. */
+	stepsDone: number,
+	stepsTotal: number,
+	projectIds: string[],
+};
+
 export type OperationStatus = "running" | "paused" | "succeeded" | "partial" | "failed" | "canceled" | "interrupted";
 
 /**
@@ -7268,6 +7360,50 @@ export type PreviousItem_Serialize = {
 	reason: PreviousItemReason,
 	evidence: EntryEvidence_Serialize,
 	review: PreviousItemReview,
+};
+
+/**  A step that failed and why. */
+export type ProcessFailure = {
+	step: ProcessStep,
+	reason: ProcessReason | null,
+};
+
+/**  Why a step is To do again or Failed. A code, worded by the client. */
+export type ProcessReason = 
+/**  Stack: the user canceled the stack (J36 S7). */
+"canceled" | 
+/**  Detect: Detect now found no master in the output folder (J36 S6). */
+"tool_output_not_found" | 
+/**  Import: the master's storage path holds another file (J36 S4). */
+"name_taken" | 
+/**  Import: the copy into storage failed; `detail` names why. */
+"import_failed" | 
+/**  Register: the master could not be registered; `detail` names why. */
+"register_failed" | 
+/**  Raws: a raw frame could not be moved to the OS Trash. */
+"trash_failed";
+
+/**  A process as the list and Home's Open work read it. */
+export type ProcessStatus = 
+/**  Stack is the current step: waiting for the user. */
+"awaiting_stack" | 
+/**  Detect is watching the output folder. */
+"stacking" | 
+/**  Import or Register is the current step. */
+"importing" | 
+/**  Raws is the current step. */
+"trashing_raws" | "failed" | "done";
+
+/**  The five steps, in order. */
+export type ProcessStep = "stack" | "detect" | "import" | "register" | "raws";
+
+/**  The five step records of a process. */
+export type ProcessSteps = {
+	stack: StepRecord,
+	detect: StepRecord,
+	import: StepRecord,
+	register: StepRecord,
+	raws: StepRecord,
 };
 
 /**
@@ -7876,6 +8012,13 @@ export type QuitWork = {
 	/**  The name of each Project whose Apply runs. */
 	applies: string[],
 };
+
+/**  What the Raws step did with the raw frames. */
+export type RawsOutcome = 
+/**  Moved to the OS Trash after Register read Done. */
+"trashed" | 
+/**  Left in place: Keep raw calibration frames was on (J36 S8). */
+"kept";
 
 /**
  *  A session an open Project suggests and doesn't hold (PRJ-FR-09,
@@ -9214,6 +9357,22 @@ export type StarState = "fitted" | "failed" | "not_fitted";
 
 /**  Fit warnings (R8). */
 export type StarWarning = "saturated" | "masked_samples_excluded" | "near_edge" | "blended" | "saturation_unknown";
+
+/**  One step's state, when it last read Done, and why it is not Done. */
+export type StepRecord = {
+	state: StepState,
+	at: string | null,
+	reason: ProcessReason | null,
+	/**  An English diagnostic for a failure, never product copy. */
+	detail?: string | null,
+};
+
+export type StepState = "todo" | 
+/**
+ *  Detect: the watch on the output folder; any other step: work in
+ *  flight when the app stopped, resumed on relaunch.
+ */
+"running" | "done" | "failed" | "skipped";
 
 /**  What one storage operation does with each of its items. */
 export type StorageOperationKind = 

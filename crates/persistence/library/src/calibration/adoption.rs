@@ -811,6 +811,45 @@ async fn register(
     load_operation(conn, id).await
 }
 
+/// Register the master a calibration process stored (J36 Register; D-W93):
+/// one adopted review and one adopted master in one transaction, its
+/// provenance naming the stored file and no raw inputs. Processing offers of
+/// these bytes read adopted and sessions still waiting match again.
+///
+/// # Errors
+/// `InvalidInput` for a destination that is not a Calibration location or
+/// already holds a registered master; a persistence failure.
+pub async fn register_stored(
+    conn: &mut SqliteConnection,
+    review: &AdoptionReview,
+    master: &AdoptedMaster,
+) -> Result<()> {
+    require_destination(&load_location(conn, review.destination.location_id).await?)?;
+    require_unregistered(conn, &review.destination).await?;
+    insert_review(conn, review).await?;
+    sqlx::query(
+        "INSERT INTO adopted_masters (id, revision, kind, location_id, path_key, fingerprint, \
+         content_sha256, classification, observed, review_id, source_asset_id, provenance, \
+         adopted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?12)",
+    )
+    .bind(master.id.to_string())
+    .bind(db_revision(master.revision)?)
+    .bind(master.kind.as_str())
+    .bind(master.location_id.to_string())
+    .bind(path_key(&master.relative_path))
+    .bind(to_json(&master.fingerprint)?)
+    .bind(&review.source.sha256)
+    .bind(to_json(&master.classification)?)
+    .bind(to_json(&master.observed)?)
+    .bind(review.id.to_string())
+    .bind(to_json(&master.provenance)?)
+    .bind(&master.provenance.adopted_at)
+    .execute(&mut *conn)
+    .await?;
+    super::master_adopted(conn, &review.source.sha256).await?;
+    Ok(())
+}
+
 /// Opening the catalog turns every Running adoption Interrupted.
 pub async fn recover_adoptions(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::query(
