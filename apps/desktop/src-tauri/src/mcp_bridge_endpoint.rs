@@ -295,14 +295,21 @@ mod tests {
     #[test]
     fn a_port_this_process_does_not_serve_never_verifies() {
         let (_tx, rx) = std::sync::mpsc::channel();
+        let token = test_token();
+        let nonce = format!("{token}:1");
         let held = TcpListener::bind((LO, 0)).unwrap();
         let port = held.local_addr().unwrap().port();
-        assert_eq!(probe(SocketAddrV4::new(LO, port), "t:1", &rx), Probe::Other);
-        let err = verify(LO, Port::Exact(port), "t", &rx, Duration::from_secs(5)).unwrap_err();
+        assert_eq!(probe(SocketAddrV4::new(LO, port), &nonce, &rx), Probe::Other);
+        let err = verify(LO, Port::Exact(port), &token, &rx, Duration::from_secs(5)).unwrap_err();
         assert!(err.contains("served by another process"), "{err}");
         drop(held);
-        assert_eq!(probe(SocketAddrV4::new(LO, port), "t:1", &rx), Probe::Closed);
-        assert!(verify(LO, Port::Exact(port), "t", &rx, Duration::ZERO).is_err());
+        assert_eq!(probe(SocketAddrV4::new(LO, port), &nonce, &rx), Probe::Closed);
+        assert!(verify(LO, Port::Exact(port), &token, &rx, Duration::ZERO).is_err());
+    }
+
+    /// A fresh run token, as `plugin` makes one when none is set.
+    fn test_token() -> String {
+        uuid::Uuid::new_v4().to_string()
     }
 
     /// A stand-in bridge on `listener`: each `emit_event` payload it receives
@@ -336,8 +343,9 @@ mod tests {
         let base = other.local_addr().unwrap().port();
         fake_bridge(ours, tx);
         let timeout = Duration::from_secs(10);
-        assert_eq!(verify(LO, Port::Scan(base), "run", &rx, timeout), Ok(base + 1));
-        assert_eq!(verify(LO, Port::Exact(base + 1), "run", &rx, timeout), Ok(base + 1));
+        let token = test_token();
+        assert_eq!(verify(LO, Port::Scan(base), &token, &rx, timeout), Ok(base + 1));
+        assert_eq!(verify(LO, Port::Exact(base + 1), &token, &rx, timeout), Ok(base + 1));
         drop(other);
     }
 }
