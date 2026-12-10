@@ -85,38 +85,96 @@ async fn all_top_level_screens_load() -> anyhow::Result<()> {
 /// uses, so nothing but this test writes it.
 const STORAGE_PROBE_KEY: &str = "pv-e2e-storage-probe";
 
-/// In every error that only a shared webview profile explains, so the
-/// negative control can tell one from an unrelated failure.
-const SHARED_STORAGE: &str = "storage is shared between the two apps";
-
 /// `ERROR_INVALID_STATE` as an HRESULT: WebView2's refusal to start a second
 /// environment on a user-data folder already in use. wry passes it up when it
 /// cannot create the webview, and the launch error carries the app's log.
 const WEBVIEW2_PROFILE_IN_USE: &str = "0x8007139f";
 
-/// Whether a shared-profile pair failed because of the shared profile: a
-/// cross-read, or on Windows WebView2's profile-in-use refusal. A port, setup
-/// or other launch error is not, so it fails the control.
-fn shared_profile_caught(message: &str, windows: bool) -> bool {
-    message.contains(SHARED_STORAGE)
-        || (windows && message.to_ascii_lowercase().contains(WEBVIEW2_PROFILE_IN_USE))
+/// A pair failure that only a shared webview profile explains. The negative
+/// control passes only on this error, so it is raised at the step that saw
+/// the sharing, never inferred from the pair's whole error chain.
+#[derive(Debug)]
+struct SharedProfileCaught(String);
+
+impl std::fmt::Display for SharedProfileCaught {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "storage is shared between the two apps: {}", self.0)
+    }
+}
+
+impl std::error::Error for SharedProfileCaught {}
+
+/// One step of the pair that can fail.
+enum PairStep<'a> {
+    /// A launch failed with `error`. `shared` marks the second launch of the
+    /// control, the one that reuses the first app's webview profile.
+    Launch { shared: bool, error: &'a str },
+    /// An app read `read` from the probe key; `other` is the other app's
+    /// sentinel.
+    Read { read: Option<&'a str>, other: &'a str },
+}
+
+/// Whether a failed step shows a shared profile: an app read the other app's
+/// exact sentinel, or on Windows the shared launch itself got WebView2's
+/// profile-in-use refusal. A missing or unknown value, the first launch, or
+/// any other launch error is not, so it fails the control.
+fn shared_profile_caught(step: &PairStep<'_>, windows: bool) -> bool {
+    match step {
+        PairStep::Launch { shared, error } => {
+            *shared && windows && error.to_ascii_lowercase().contains(WEBVIEW2_PROFILE_IN_USE)
+        }
+        PairStep::Read { read, other } => *read == Some(*other),
+    }
+}
+
+/// Fail a probe that read `read` where `expected` was due, as
+/// [`SharedProfileCaught`] when that read is the other app's sentinel.
+fn check_read(
+    read: Option<&str>,
+    expected: Option<&str>,
+    other: &str,
+    what: &str,
+) -> anyhow::Result<()> {
+    if read == expected {
+        return Ok(());
+    }
+    let message = format!("{what} read {read:?}, expected {expected:?}");
+    if shared_profile_caught(&PairStep::Read { read, other }, cfg!(target_os = "windows")) {
+        return Err(SharedProfileCaught(message).into());
+    }
+    anyhow::bail!(message)
 }
 
 #[test]
 fn only_a_shared_profile_failure_passes_the_control() {
-    let launch = "the second app did not launch (shared profile: true)";
-    for unrelated in [
-        format!("{launch}: failed to pick ephemeral port pair on attempt 1"),
-        format!("{launch}: WEBVIEW2_USER_DATA_FOLDER is not set for the other instance"),
-        format!("{launch}: launch failed after 3 port-rebind attempts"),
-    ] {
-        assert!(!shared_profile_caught(&unrelated, true), "passed: {unrelated}");
+    let refused = "failed to create webview: WebView2 error: (0x8007139F)";
+    for windows in [false, true] {
+        for unrelated in [
+            "failed to pick ephemeral port pair on attempt 1",
+            "WEBVIEW2_USER_DATA_FOLDER is not set for the other instance",
+            "launch failed after 3 port-rebind attempts",
+        ] {
+            let step = PairStep::Launch { shared: true, error: unrelated };
+            assert!(!shared_profile_caught(&step, windows), "passed: {unrelated}");
+        }
+        // The refusal counts only at the shared (second) launch, on Windows.
+        let first = PairStep::Launch { shared: false, error: refused };
+        assert!(!shared_profile_caught(&first, windows), "first launch passed");
+        let second = PairStep::Launch { shared: true, error: refused };
+        assert_eq!(shared_profile_caught(&second, windows), windows);
+        // Only the other app's exact sentinel is a cross-read.
+        for (read, caught) in [(Some("second"), true), (None, false), (Some("third"), false)] {
+            let step = PairStep::Read { read, other: "second" };
+            assert_eq!(shared_profile_caught(&step, windows), caught, "read {read:?}");
+        }
     }
-    let refused = format!("{launch}: failed to create webview: WebView2 error: (0x8007139F)");
-    assert!(shared_profile_caught(&refused, true));
-    assert!(!shared_profile_caught(&refused, false));
-    let cross_read = format!("{SHARED_STORAGE}: the second app read Some(\"first\")");
-    assert!(shared_profile_caught(&cross_read, false));
+    let caught =
+        |r: anyhow::Result<()>| r.unwrap_err().downcast_ref::<SharedProfileCaught>().is_some();
+    assert!(check_read(Some("first"), Some("first"), "second", "first").is_ok());
+    assert!(caught(check_read(Some("second"), Some("first"), "second", "first")));
+    assert!(!caught(check_read(None, Some("first"), "second", "first")));
+    assert!(!caught(check_read(Some("third"), Some("first"), "second", "first")));
+    assert!(caught(check_read(Some("first"), None, "first", "second before writing")));
 }
 
 /// Write `value` under [`STORAGE_PROBE_KEY`] when given, then read the key
@@ -168,7 +226,7 @@ async fn verify_sessions(apps: [&E2eApp; 2]) -> anyhow::Result<[tempfile::TempDi
 /// not see it, and writes `second` under the same key. With both writes
 /// done, each verified session reads its own value, before and after a page
 /// reload. `shared_profile` gives the second app the first's webview profile:
-/// the negative control, which must fail with [`SHARED_STORAGE`].
+/// the negative control, which must fail with [`SharedProfileCaught`].
 async fn pair_keeps_local_storage_apart(shared_profile: bool) -> anyhow::Result<()> {
     let first = E2eApp::launch_alongside(None).await?;
     first.wait_bridge_ready(Duration::from_secs(60)).await?;
@@ -177,29 +235,34 @@ async fn pair_keeps_local_storage_apart(shared_profile: bool) -> anyhow::Result<
     // within about a second of a write; wait so that a profile shared with
     // the second app would already hand it the first's value.
     tokio::time::sleep(Duration::from_secs(5)).await;
-    let second =
-        E2eApp::launch_alongside(shared_profile.then_some(&first)).await.with_context(|| {
-            format!("the second app did not launch (shared profile: {shared_profile})")
-        })?;
+    let second = match E2eApp::launch_alongside(shared_profile.then_some(&first)).await {
+        Ok(second) => second,
+        Err(err) => {
+            let message = format!(
+                "the second app did not launch (shared profile: {shared_profile}): {err:#}"
+            );
+            let error = format!("{err:#}");
+            let step = PairStep::Launch { shared: shared_profile, error: &error };
+            if shared_profile_caught(&step, cfg!(target_os = "windows")) {
+                return Err(SharedProfileCaught(message).into());
+            }
+            anyhow::bail!(message);
+        }
+    };
     second.wait_bridge_ready(Duration::from_secs(60)).await?;
     let _dirs = verify_sessions([&first, &second]).await?;
 
     let before = probe_storage(&second, None).await?;
-    anyhow::ensure!(
-        before.is_none(),
-        "{SHARED_STORAGE}: the second app read {before:?} before it wrote anything"
-    );
+    check_read(before.as_deref(), None, "first", "the second app, before it wrote anything,")?;
     probe_storage(&second, Some("second")).await?;
     for reload in [false, true] {
-        for (app, own) in [(&first, "first"), (&second, "second")] {
+        for (app, own, other) in [(&first, "first", "second"), (&second, "second", "first")] {
             if reload {
                 app.reload_page(Duration::from_secs(60)).await.context("reload failed")?;
             }
             let read = probe_storage(app, None).await?;
-            anyhow::ensure!(
-                read.as_deref() == Some(own),
-                "{SHARED_STORAGE}: the {own} app read {read:?} (after reload: {reload})"
-            );
+            let what = format!("the {own} app (after reload: {reload})");
+            check_read(read.as_deref(), Some(own), other, &what)?;
         }
     }
     first.shutdown().await?;
@@ -232,9 +295,9 @@ async fn a_shared_webview_profile_fails_the_storage_check() -> anyhow::Result<()
     let message = format!("{err:#}");
     // WebView2 refuses a second process on one user-data folder with other
     // options, so there the second app may never launch; WebKitGTK shares
-    // the store.
+    // the store. Either way the step that saw it raised SharedProfileCaught.
     anyhow::ensure!(
-        shared_profile_caught(&message, cfg!(target_os = "windows")),
+        err.downcast_ref::<SharedProfileCaught>().is_some(),
         "the check failed for another reason: {message}"
     );
     eprintln!("shared profile caught: {message}");
