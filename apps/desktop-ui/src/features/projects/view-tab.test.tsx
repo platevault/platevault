@@ -247,6 +247,39 @@ describe("View step", { timeout: TEST_MS }, () => {
     expect(within(table).queryByText(m.view_evidence_verified())).toBeNull()
   })
 
+  it("reads a generic application's configuration as Not supported even when a proof is recorded", async () => {
+    const generic: Profile = { ...profile("unknown"), name: "Tool", kind: "generic", capabilityEvidence: { proofs: [{ capability: "configuration", evidence: "observed launch args" }] } }
+    host({ prepare_profiles: () => [generic], project_inputs: () => inputs(PROFILE) })
+    renderView()
+    const table = await screen.findByRole("table", { name: m.calibration_choices_evidence_of({ name: "Tool" }) })
+    const configuration = within(table).getByRole("rowheader", { name: m.view_evidence_configuration() }).closest("tr")!
+    expect(within(configuration).getByText(m.location_links_none())).toBeInTheDocument()
+    expect(within(configuration).queryByText(m.view_evidence_verified())).toBeNull()
+    expect(within(table).queryByText("observed launch args")).toBeNull()
+  })
+
+  it("shows the saved application as loading, not Not chosen, while profiles load", async () => {
+    host({ prepare_profiles: () => new Promise(() => {}), project_inputs: () => inputs(PROFILE) })
+    renderView()
+    expect(await screen.findByText(m.project_view_application_loading())).toBeInTheDocument()
+    expect(screen.queryByText(m.project_view_no_application())).toBeNull()
+  })
+
+  it("shows the saved application as unavailable, not Not chosen, when profiles fail to load", async () => {
+    host({ prepare_profiles: () => Promise.reject(new Error("boom")), project_inputs: () => inputs(PROFILE) })
+    renderView()
+    expect(await screen.findByText(m.project_view_application_unavailable(), undefined, { timeout: 10_000 })).toBeInTheDocument()
+    expect(screen.queryByText(m.project_view_no_application())).toBeNull()
+  }, TEST_MS)
+
+  it("says Siril needs one set per night when flats differ by night", async () => {
+    host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(PROFILE) })
+    renderView()
+    const note = await screen.findByRole("region", { name: m.view_layout_note_of({ name: "Siril" }) })
+    expect(note).toHaveTextContent(/each night gets its own set/)
+    expect(note).toHaveTextContent(/Sirilic/)
+  })
+
   it("shows the chosen application's layout note, naming what Siril does not support", async () => {
     host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(PROFILE) })
     renderView()
@@ -278,8 +311,12 @@ describe("View step", { timeout: TEST_MS }, () => {
     const sort = within(table).getAllByRole("button")[0]!
     sort.focus()
     expect(sort).toHaveFocus()
+    const covers = within(table).getByRole("columnheader", { name: new RegExp(m.view_evidence_covers()) })
+    expect(covers).toHaveAttribute("aria-sort", "none")
     await user.keyboard("{Enter}")
-    expect(within(table).getAllByRole("rowheader")).toHaveLength(3)
+    expect(covers).toHaveAttribute("aria-sort", "ascending")
+    const names = within(table).getAllByRole("rowheader").map((h) => h.textContent)
+    expect(names).toEqual([...names].sort((a, b) => a!.localeCompare(b!)))
   })
 
   it("shows no evidence or layout note while no application is chosen", async () => {

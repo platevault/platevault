@@ -32,16 +32,17 @@ interface EvidenceRow {
 /**
  * One row per recorded proof: what it covers, Verified, then its source.
  * A capability with no proof reads Not verified, never supported; a generic
- * application's configuration reads Not supported, as it has no profile to
- * configure (PREP-FR-02). Nothing is claimed without a proof (D04).
+ * application's configuration always reads Not supported, proof or not, as it
+ * has no profile to configure (PREP-FR-02). Nothing is claimed without a proof (D04).
  */
 export function evidenceRows(m: Messages, profile: Profile): EvidenceRow[] {
   const proofs = profile.capabilityEvidence.proofs ?? []
   return EVIDENCE.flatMap(({ capability, label }) => {
     const covers = label(m)
     const own = proofs.filter((p) => p.capability === capability)
-    if (own.length > 0) return own.map((p, i) => ({ id: `${capability}-${i}`, covers, status: m.view_evidence_verified(), source: p.evidence }))
+    // A generic application has no profile to configure, so no proof can cover its configuration.
     if (capability === "configuration" && profile.kind === "generic") return [{ id: capability, covers, status: m.location_links_none(), source: m.view_evidence_generic_configuration() }]
+    if (own.length > 0) return own.map((p, i) => ({ id: `${capability}-${i}`, covers, status: m.view_evidence_verified(), source: p.evidence }))
     return [{ id: capability, covers, status: m.run_profile_not_verified(), source: m.view_evidence_no_proof() }]
   })
 }
@@ -101,6 +102,13 @@ export function applicationSections(m: Messages, profile: Profile | undefined): 
 
 const WRITE_STATUS: Record<InputBehavior, "read-only" | "write-prone" | "unknown"> = { read_only: "read-only", write_prone: "write-prone", unknown: "unknown" }
 
+/** A saved application is never "Not chosen": while profiles load or fail it reads loading or unavailable. */
+function applicationText(m: Messages, profileId: string | null, name: string | undefined, loading: boolean): string {
+  if (name) return name
+  if (!profileId) return m.project_view_no_application()
+  return loading ? m.project_view_application_loading() : m.project_view_application_unavailable()
+}
+
 export function ViewSettingsSummary({ settings }: { settings: ProjectViewSettings_Serialize }) {
   const m = useMessages()
   const profiles = useQuery(libraryQuery("prepareProfiles"))
@@ -108,7 +116,7 @@ export function ViewSettingsSummary({ settings }: { settings: ProjectViewSetting
   return (
     <KeyValueList
         items={[
-          { label: m.apps_col_application(), value: profile?.name ?? m.project_view_no_application() },
+          { label: m.apps_col_application(), value: applicationText(m, settings.profileId, profile?.name, profiles.isPending) },
           // An application with no evidence reads as unknown, never as read-only (PREP-FR-02, PREP-AC-11).
           ...(profile ? [{ label: m.view_input_writes(), value: <StatusBadge kind="write" value={WRITE_STATUS[profile.capabilityEvidence.inputBehavior ?? "unknown"]} /> }] : []),
           { label: m.project_view_mode(), value: modeText(m, settings.mode) },
