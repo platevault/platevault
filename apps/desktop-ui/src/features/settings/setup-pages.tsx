@@ -58,7 +58,7 @@ import { LanguageField } from "./language-field"
 import { AddLocationDialog, failureDetail, isScanning, type LocationRow, locationColumns, ROLES, roleTitle, useLocationActions, useLocationRows } from "./locations"
 import { readError } from "./parts"
 import { settingsWrite } from "./queries"
-import { openWalk } from "./walk"
+import { startWalk } from "./walk"
 
 const activeRows = (rows: LocationRow[] | null) => (rows ?? []).filter((r) => r.state.location.lifecycle === "active")
 const hasCaptures = (active: LocationRow[]) => active.some((r) => r.state.location.role === "captures")
@@ -81,7 +81,7 @@ function useExitSetup(): (exit: SetupExit) => Promise<ActionResult<unknown> | un
     await client.cancelQueries({ queryKey: key })
     client.setQueryData(key, left.data.state)
     void navigate({ to: "/" })
-    if (left.data.firstExit) openWalk()
+    if (left.data.firstExit) startWalk()
     return undefined
   }
 }

@@ -1,8 +1,9 @@
 /**
  * CoachWalk (L2; plan §4b "Onboarding walk", spec 056 FR-001..005, C OB6):
  * a modal orientation walk. Each step dims the window except a cut-out
- * around its anchor and shows a card with the step's title, its words and
- * Back · Next · Skip. Only those three are active while the walk runs.
+ * around its anchor and shows a card with the step's title, its words, a
+ * Close button and Back · Next · Skip. Only those are active while the walk
+ * runs. Close and Skip end it on every step.
  *
  * - Modal: the scrim takes every pointer event, focus stays in the card
  *   (Tab and Shift+Tab cycle its buttons) and the card is an `aria-modal`
@@ -14,9 +15,10 @@
  *   source list, a narrow window) is skipped in the direction of travel.
  * - The card sits in the half of the window away from the anchor, so it
  *   never covers it.
- * - At the end (Done, Skip, or no anchor left) focus returns to the element
+ * - At the end (Done, Skip, Close, or no anchor left) focus returns to the element
  *   that had it when the walk started, else to `main`.
  */
+import { X } from "lucide-react"
 import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { Button } from "@/components/ui/button"
@@ -223,7 +225,10 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
             <h2 id={titleId} className="font-semibold">
               {step.title}
             </h2>
-            <span className="text-xs text-muted-foreground">{m.walk_step({ step: index + 1, total: steps.length })}</span>
+            <span className="ml-auto text-xs text-muted-foreground">{m.walk_step({ step: index + 1, total: steps.length })}</span>
+            <Button size="icon-sm" variant="ghost" className="self-center" aria-label={m.verb_close()} onClick={() => end("skipped")} data-coach-close="">
+              <X aria-hidden="true" />
+            </Button>
           </div>
           <p id={bodyId} className="text-muted-foreground">
             {step.body}
