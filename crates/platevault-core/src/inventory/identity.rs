@@ -889,10 +889,32 @@ fn linux_mount_seen(
     let mask = StatxFlags::BASIC_STATS
         | StatxFlags::MNT_ID
         | StatxFlags::from_bits_retain(STATX_MNT_ID_UNIQUE);
-    let seen = rustix::fs::statx(dir, path.as_ref(), flags, mask).ok()?;
+    let seen = linux_statx(dir, path.as_ref(), flags, mask).ok()?;
     let device = rustix::fs::makedev(seen.stx_dev_major, seen.stx_dev_minor);
     (device == meta.dev() && seen.stx_ino == meta.ino()).then_some(())?;
     MountSeen::from_statx(seen.stx_mask, seen.stx_mnt_id)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    /// Test seam: this thread's `statx` fails with `ENOSYS`, as on a kernel
+    /// before 4.11 or under a seccomp filter that refuses it.
+    static STATX_ENOSYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `statx`, which the test seam [`STATX_ENOSYS`] can make fail.
+#[cfg(target_os = "linux")]
+fn linux_statx(
+    dir: impl rustix::fd::AsFd,
+    path: &Path,
+    flags: rustix::fs::AtFlags,
+    mask: rustix::fs::StatxFlags,
+) -> rustix::io::Result<rustix::fs::Statx> {
+    #[cfg(test)]
+    if STATX_ENOSYS.with(std::cell::Cell::get) {
+        return Err(rustix::io::Errno::NOSYS);
+    }
+    rustix::fs::statx(dir, path, flags, mask)
 }
 
 /// The lookup handle for the entry whose mount `statx` reported as `seen`,
@@ -1933,19 +1955,56 @@ mod tests {
     /// This host's temp folder, whatever volume it is on: a local UUID, a
     /// volume with none (tmpfs), a network share (whose share address the
     /// native read never reports; `linux_mountinfo_names_network_shares…`
-    /// covers share ids) or a volume the probe refuses.
+    /// covers share ids) or a volume the probe refuses. A local volume gets a
+    /// handle naming its UUID only on a never-reused mount id; without one
+    /// (no `statx`, or a reusable id) it gets none and the cache probes it
+    /// afresh, keeping nothing.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_linux_handle_agrees_with_the_probe_on_this_hosts_temp_folder() {
+        handle_agrees_with_probe(None);
+    }
+
+    /// Review 5 of astro-plan-ocyuc.8: with `statx` failing `ENOSYS` (the
+    /// `STATX_ENOSYS` seam), a local UUID is still probed but has no handle.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_handle_agrees_with_the_probe_when_statx_is_missing() {
+        STATX_ENOSYS.with(|missing| missing.set(true));
+        handle_agrees_with_probe(Some(false));
+    }
+
+    /// `unique` is whether the folder must read a never-reused mount id;
+    /// `None` takes whatever this kernel reports.
+    #[cfg(target_os = "linux")]
+    fn handle_agrees_with_probe(unique: Option<bool>) {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path();
         let meta = fs::symlink_metadata(path).unwrap();
+        let seen_unique =
+            linux_mount_seen(rustix::fs::CWD, path, &meta).is_some_and(|seen| seen.unique);
+        if let Some(unique) = unique {
+            assert_eq!(seen_unique, unique, "the statx seam took effect");
+        }
         let handle = OsVolumes.handle_volume(path, &meta).map(|handle| handle.id);
         match OsVolumes.probe(path, &meta) {
             Ok(probed) if probed.kind == VolumeKind::Network => {
                 assert_eq!(handle, None, "a share has no native id: {probed:?}");
             }
-            Ok(probed) => assert_eq!(handle, probed.volume.stable_id, "{probed:?}"),
+            Ok(probed) if seen_unique => {
+                assert_eq!(handle, probed.volume.stable_id, "{probed:?}");
+            }
+            Ok(probed) => {
+                assert_eq!(handle, None, "no unique mount id, no handle: {probed:?}");
+                let cache = VolumeCache::default();
+                let uncached = cache.probe(path, &meta).unwrap();
+                assert_eq!(
+                    (&uncached.volume, uncached.kind),
+                    (&probed.volume, probed.kind),
+                    "the cache answers with a fresh probe"
+                );
+                assert_eq!(cache.roots.lock().unwrap().len(), 0, "and keeps nothing");
+            }
             Err(refused) => {
                 let cached = VolumeCache::default().probe(path, &meta);
                 assert!(cached.is_err(), "the cache refuses what the probe refuses: {refused}");
