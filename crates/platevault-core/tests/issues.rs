@@ -806,7 +806,7 @@ async fn offered_masters_are_info_on_their_project() {
             let sha256 = digit.repeat(64);
             world
                 .catalog()
-                .offer_processing_master(world.project, &path, &sha256, classification)
+                .offer_processing_master(world.project, &path, &sha256, classification, None)
                 .await
                 .unwrap()
                 .unwrap();

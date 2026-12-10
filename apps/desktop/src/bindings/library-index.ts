@@ -7323,6 +7323,13 @@ export type ProcessingMasterOffer = {
 	state: MasterOfferState,
 	offeredAt: string,
 	decidedAt: string | null,
+	/**
+	 *  The master's capture date (`YYYY-MM-DD`, UTC) read from the header of
+	 *  the bytes with `sha256` when they were offered (CAL-FR-15); `None`
+	 *  when that header named none, or for an offer recorded before dates
+	 *  were kept.
+	 */
+	capturedOn: string | null,
 };
 
 export type Profile = {

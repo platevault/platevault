@@ -308,16 +308,37 @@ pub(crate) fn header_metadata(path: &Path) -> Option<CaptureMetadata> {
     raw.ok().flatten().map(|raw| CaptureMetadata::from(&raw))
 }
 
-/// The capture date of the master at `path`: its header's DATE-OBS, else
-/// DATE-LOC; `None` when the header names none.
-fn captured_on(path: &Path) -> Option<time::Date> {
-    const DATE: &[time::format_description::BorrowedFormatItem<'static>] =
-        time::macros::format_description!("[year]-[month]-[day]");
-    let observed = header_metadata(path)?;
-    let date = [observed.date_obs.as_deref(), observed.date_local.as_deref()]
+const DATE: &[time::format_description::BorrowedFormatItem<'static>] =
+    time::macros::format_description!("[year]-[month]-[day]");
+
+/// The capture date a master's header names (CAL-FR-15): its DATE-OBS, else
+/// DATE-LOC, else `None`. A value that is not a whole date or timestamp is
+/// skipped for the next.
+pub(crate) fn captured_on(observed: &CaptureMetadata) -> Option<time::Date> {
+    [observed.date_obs.as_deref(), observed.date_local.as_deref()]
         .into_iter()
-        .find_map(|text| time::Date::parse(text?.get(..10)?, DATE).ok());
-    date
+        .find_map(|text| capture_date(text?))
+}
+
+/// The UTC calendar date of a FITS or XISF date value: `YYYY-MM-DD`, or that
+/// with `Thh:mm:ss` and optional fractional seconds. A timestamp with `Z` or
+/// a `+hh:mm`/`-hh:mm` offset is moved to UTC first; one without is read as
+/// written (FITS DATE-OBS is UTC). Anything else, including trailing text or
+/// an impossible time, is `None`.
+fn capture_date(text: &str) -> Option<time::Date> {
+    const LOCAL: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
+        "[year]-[month]-[day]T[hour]:[minute]:[second][optional [.[subsecond]]]"
+    );
+    let text = text.trim();
+    if let Ok(date) = time::Date::parse(text, DATE) {
+        return Some(date);
+    }
+    if let Ok(at) = time::PrimitiveDateTime::parse(text, LOCAL) {
+        return Some(at.date());
+    }
+    time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(|at| at.to_offset(time::UtcOffset::UTC).date())
 }
 
 /// A generated calibration master by CAL's classification of its header and
@@ -340,10 +361,10 @@ struct MasterCandidate {
 }
 
 /// What reading one candidate found: a master hashed at the fingerprint it
-/// settled with, or no master.
+/// settled with, with the capture date its header named, or no master.
 struct Classified {
     candidate: MasterCandidate,
-    master: Option<(Classification, String)>,
+    master: Option<(Classification, String, Option<String>)>,
 }
 
 /// Classify each candidate and hash each master (blocking). A file that
@@ -352,15 +373,18 @@ fn classify(candidates: Vec<MasterCandidate>) -> Vec<Classified> {
     candidates
         .into_iter()
         .filter_map(|candidate| {
-            let Some((classification, _)) =
+            let Some((classification, observed)) =
                 master_classification(&candidate.path, &candidate.relative)
             else {
                 return Some(Classified { candidate, master: None });
             };
+            // The header was read between the settled fingerprint and the
+            // hash that checks it, so the date is of the hashed bytes.
             let evidence = observe_entry(&candidate.path).ok()?;
             let sha256 =
                 evidence.sha256.filter(|_| evidence.fingerprint == candidate.fingerprint)?;
-            Some(Classified { candidate, master: Some((classification, sha256)) })
+            let captured = captured_on(&observed).and_then(|date| date.format(DATE).ok());
+            Some(Classified { candidate, master: Some((classification, sha256, captured)) })
         })
         .collect()
 }
@@ -463,6 +487,18 @@ pub(crate) fn holding(
     }
 }
 
+/// The capture date in the header of `source` while it holds the bytes with
+/// `sha256` (blocking): the file is hashed by [`holding`], its header read,
+/// and its fingerprint taken again, so the date is never another file's.
+/// `None` for a file that is gone, linked, rewritten or unreadable.
+fn verified_capture_date(processing: &Path, source: &Path, sha256: &str) -> Option<time::Date> {
+    let held = holding(processing, source, sha256).ok()??;
+    let observed = header_metadata(source)?;
+    let after = inventory::probe_fingerprint(source).ok()?;
+    let same = ObservationFingerprint { content_sha256: held.content_sha256.clone(), ..after };
+    held.equivalent(&same).then(|| captured_on(&observed)).flatten()
+}
+
 /// Whether `source` is known not to be a regular file reached from
 /// `processing` through folders alone: an entry on the way is gone, a link,
 /// or not a folder, or the entry itself is not a regular file.
@@ -521,9 +557,11 @@ impl Library {
 
     /// Every generated master the Project's `Processing/` offered, hidden ones
     /// included and listed as hidden (J26 S8-S9c, RES-FR-11, CAL-FR-06). A dark
-    /// or bias carries its age and Old flag from the capture DATE-OBS read from
-    /// the master's header (CAL-FR-15); a flat is exempt. A file that is gone
-    /// or unreadable has no age. Reads the catalog and the files' headers only.
+    /// or bias carries its age and Old flag from the capture date recorded
+    /// with its digest (CAL-FR-15); a flat is exempt. An offer recorded before
+    /// dates were kept is dated from its file only while that file, reached
+    /// from `Processing/` without a link, still holds the offered bytes. The
+    /// catalog inputs come from one snapshot, and today is read once.
     ///
     /// # Errors
     /// `NotFound` for an unknown Project; catalog errors.
@@ -531,20 +569,21 @@ impl Library {
         &self,
         project_id: Uuid,
     ) -> Result<Vec<ProcessingMasterListing>, LibraryError> {
-        let basis = self.catalog().output_basis(project_id).await?;
-        let offers = self.catalog().processing_master_offers(project_id).await?;
+        let (basis, offers, settings) = self.catalog().processing_master_basis(project_id).await?;
         let processing = Place::of(&basis)?.map(|place| place.processing());
-        let old_after_days =
-            self.catalog().workflow_settings().await?.0.calibration.old_master_after_days;
+        let old_after_days = settings.calibration.old_master_after_days;
         let today = time::OffsetDateTime::now_utc().date();
         let mut listed = Vec::with_capacity(offers.len());
         for offer in offers {
-            let captured = match (&processing, offer.classification.kind) {
-                (Some(processing), InputKind::Dark | InputKind::Bias) => {
+            let captured = match (&offer.captured_on, &processing, offer.classification.kind) {
+                (_, _, InputKind::Flat) | (None, None, _) => None,
+                (Some(date), _, _) => time::Date::parse(date, DATE).ok(),
+                (None, Some(processing), _) => {
+                    let root = processing.clone();
                     let file = processing.join(offer.path.relative_path()?);
-                    blocking(move || Ok(captured_on(&file))).await?
+                    let sha256 = offer.sha256.clone();
+                    blocking(move || Ok(verified_capture_date(&root, &file, &sha256))).await?
                 }
-                _ => None,
             };
             let age = captured
                 .map(|date| CalibrationMasterAge::from_capture_date(date, today, old_after_days));
@@ -717,7 +756,7 @@ impl Library {
         &self,
         project_id: Uuid,
     ) -> Result<OutputProtection, LibraryError> {
-        let basis = self.catalog().output_basis(project_id).await?;
+        let (basis, offers, _) = self.catalog().processing_master_basis(project_id).await?;
         let Some(place) = Place::of(&basis)? else {
             return Ok(OutputProtection {
                 output: None,
@@ -727,7 +766,6 @@ impl Library {
             });
         };
         let processing = place.processing();
-        let offers = self.catalog().processing_master_offers(project_id).await?;
         let masters = offers
             .iter()
             .filter(|offer| offer.state != MasterOfferState::Adopted)
@@ -787,5 +825,57 @@ impl OutputProtection {
             .iter()
             .find(|(source, _)| source == path)
             .map(|(_, digest)| digest.as_str())
+    }
+}
+
+#[cfg(test)]
+mod capture_date_tests {
+    use super::{capture_date, captured_on, CaptureMetadata};
+
+    fn day(text: &str) -> time::Date {
+        time::Date::parse(text, super::DATE).unwrap()
+    }
+
+    #[test]
+    fn whole_dates_and_timestamps_are_read() {
+        assert_eq!(capture_date("2026-09-01"), Some(day("2026-09-01")));
+        assert_eq!(capture_date(" 2026-09-01T22:00:00 "), Some(day("2026-09-01")));
+        assert_eq!(capture_date("2026-09-01T22:00:00.123456"), Some(day("2026-09-01")));
+        assert_eq!(capture_date("2026-09-01T22:00:00Z"), Some(day("2026-09-01")));
+    }
+
+    #[test]
+    fn an_offset_moves_the_timestamp_to_its_utc_day() {
+        assert_eq!(capture_date("2026-09-01T00:30:00+02:00"), Some(day("2026-08-31")));
+        assert_eq!(capture_date("2026-08-31T23:30:00-02:00"), Some(day("2026-09-01")));
+    }
+
+    #[test]
+    fn malformed_values_have_no_date() {
+        for text in [
+            "2026-09-01T99:99:99",
+            "2026-09-01garbage",
+            "2026-09-01T22:00",
+            "2026-09-01T22:00:00+25:00",
+            "2026-13-01",
+            "",
+            "yesterday",
+        ] {
+            assert_eq!(capture_date(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_date_obs_falls_back_to_date_loc_then_none() {
+        let both = CaptureMetadata {
+            date_obs: Some("2026-09-01T99:99:99".into()),
+            date_local: Some("2026-08-15T21:00:00".into()),
+            ..CaptureMetadata::default()
+        };
+        assert_eq!(captured_on(&both), Some(day("2026-08-15")));
+        let neither =
+            CaptureMetadata { date_obs: Some("2026-09-01x".into()), ..CaptureMetadata::default() };
+        assert_eq!(captured_on(&neither), None);
+        assert_eq!(captured_on(&CaptureMetadata::default()), None, "no date at all");
     }
 }

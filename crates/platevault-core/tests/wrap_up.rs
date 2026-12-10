@@ -623,6 +623,7 @@ async fn adopted_master() -> (World, std::path::PathBuf, ProcessingMasterOffer) 
                     detector: "test".into(),
                 }),
             },
+            None,
         )
         .await
         .unwrap()
@@ -790,6 +791,7 @@ async fn trash_keeps_every_copy_of_an_offered_master() {
                 &NativePath::from_path(Path::new(relative)),
                 &digest,
                 &classification,
+                None,
             )
             .await
             .unwrap();
