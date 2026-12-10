@@ -402,3 +402,35 @@ async fn a_library_save_moves_every_inheriting_project_field() {
     assert_eq!(read.effective.library_revision, 2);
     assert_eq!(read.revision, 1);
 }
+
+#[tokio::test]
+async fn sites_carry_an_obstruction_floor_of_zero_after_create_and_upgrade() {
+    for upgraded in [false, true] {
+        let fx = Fixture::new();
+        if upgraded {
+            version_29_catalog(&fx.db, None, None).await;
+        }
+        Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
+        let mut conn = raw(&fx.db).await;
+        sqlx::query(
+            "INSERT INTO observing_sites (id, name, latitude_deg, longitude_deg, time_zone, \
+             revision, created_at, updated_at) VALUES ('s', 'Home', 52, 5, 'UTC', 1, 'x', 'x')",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let floor: f64 =
+            sqlx::query_scalar("SELECT obstruction_floor_deg FROM observing_sites WHERE id = 's'")
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+        assert!(floor.abs() < f64::EPSILON, "upgraded={upgraded}");
+        let refused = sqlx::query("UPDATE observing_sites SET obstruction_floor_deg = 90")
+            .execute(&mut conn)
+            .await;
+        assert!(refused.is_err(), "the floor stays below 90");
+        conn.close().await.unwrap();
+        // A second open finds the column and changes nothing.
+        Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
+    }
+}

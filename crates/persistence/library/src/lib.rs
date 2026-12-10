@@ -2735,6 +2735,7 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
         sqlx::raw_sql(SCHEMA).execute(&mut *txn).await?;
     }
     plan_criteria::seed_library(&mut txn).await?;
+    plan_criteria::ensure_site_floor(&mut txn).await?;
     let version: i64 =
         sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
             .fetch_one(&mut *txn)

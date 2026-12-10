@@ -171,6 +171,31 @@ pub async fn upgrade(conn: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
+/// Give `observing_sites` its obstruction floor (contract v3): the degrees
+/// above the horizon a Target must clear to count as visible or rising, 0 by
+/// default and in `[0, 90)`. Added here rather than in `planning.sql`, which
+/// other open PRs change; idempotent, so it runs on every open in the schema
+/// transaction and an upgraded catalog gets it too.
+///
+/// # Errors
+/// `PersistenceFailure` for an unreadable catalog.
+pub async fn ensure_site_floor(conn: &mut SqliteConnection) -> Result<()> {
+    let present: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM pragma_table_info('observing_sites') WHERE name = 'obstruction_floor_deg'",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    if present.is_none() {
+        sqlx::query(
+            "ALTER TABLE observing_sites ADD COLUMN obstruction_floor_deg REAL NOT NULL DEFAULT 0 \
+             CHECK (obstruction_floor_deg >= 0 AND obstruction_floor_deg < 90)",
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
 /// Seed the library row when the catalog has none, in the schema
 /// transaction, field by field: Home's recorded criteria give each scalar
 /// field that is valid on its own, and the workflow settings'
