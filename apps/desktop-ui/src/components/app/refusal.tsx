@@ -23,6 +23,8 @@ export interface RefusalProps {
   /** "used by 6 runs". */
   reason: string
   blockers: Blocker[]
+  /** The accessible name of the blocker list. */
+  listLabel?: string
   className?: string
   /** A refusal shown as standing state (an action that is unavailable while it renders), not the outcome of a click: no alert role, so it is not announced on load. */
   standing?: boolean
@@ -30,7 +32,7 @@ export interface RefusalProps {
   actions?: ReactNode
 }
 
-export function Refusal({ action, reason, blockers, className, standing = false, actions }: RefusalProps) {
+export function Refusal({ action, reason, blockers, listLabel, className, standing = false, actions }: RefusalProps) {
   return (
     <div role={standing ? undefined : "alert"} className={cn("flex min-w-0 flex-wrap items-center gap-x-1.5 text-sm", className)} data-refusal>
       <OctagonX aria-hidden="true" className="size-3.5 shrink-0 text-destructive" />
@@ -38,7 +40,7 @@ export function Refusal({ action, reason, blockers, className, standing = false,
       <span aria-hidden="true" className="text-muted-foreground">
         ·
       </span>
-      <BlockersPreview action={action} reason={reason} blockers={blockers} actions={actions} />
+      <BlockersPreview action={action} reason={reason} blockers={blockers} listLabel={listLabel} actions={actions} />
     </div>
   )
 }

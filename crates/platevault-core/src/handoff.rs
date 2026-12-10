@@ -27,7 +27,7 @@ use crate::layout::{self, VIEW_FOLDER};
 use crate::library::{blocking, Library};
 use crate::{
     DetectedApplication, EntryKind, EntryPlacement, EntrySource, ExecutableStatus, FileIdentity,
-    LibraryError, NativePath, ProfileCheck, ProfileKind,
+    LibraryError, NativePath, ProfileCheck, ProfileKind, ViewDrift,
 };
 
 /// What an application is started with.
@@ -237,13 +237,17 @@ impl Library {
         let check_view = view.clone();
         let drift = blocking(move || Ok(drift(&check_view, &entries, &originals))).await?;
         if !drift.is_empty() {
-            let named = drift.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
+            let total = drift.len();
+            let named = drift.iter().take(NAMED).map(Drifted::describe).collect::<Vec<_>>();
             let more = drift.len().saturating_sub(NAMED);
             let tail = if more > 0 { format!(" and {more} more") } else { String::new() };
-            return Err(LibraryError::IdentityConflict(format!(
-                "{} entries changed since Apply: {named}{tail}",
-                drift.len()
-            ))
+            return Err(LibraryError::ViewDrift {
+                drift: Box::new(ViewDrift {
+                    entries: drift.into_iter().take(NAMED).map(|entry| entry.path).collect(),
+                    more: u32::try_from(more).unwrap_or(u32::MAX),
+                }),
+                detail: format!("{total} entries changed since Apply: {}{tail}", named.join(", ")),
+            }
             .concerning(project_id));
         }
         let args = view_args(&profile, &view).map_err(|error| error.concerning(project_id))?;
@@ -737,16 +741,33 @@ fn view_args(profile: &crate::Profile, view: &Path) -> Result<Vec<String>, Libra
     Ok(profile.launch_args(text))
 }
 
+/// A View entry that no longer matches its Apply snapshot.
+struct Drifted {
+    /// View-relative, or as recorded when it isn't a path inside the View.
+    path: NativePath,
+    inside: bool,
+}
+
+impl Drifted {
+    fn describe(&self) -> String {
+        if self.inside {
+            self.path.display()
+        } else {
+            format!("{} (not a path inside the View)", self.path.display())
+        }
+    }
+}
+
 /// The entries the application would read that no longer match their Apply
 /// snapshot, by View-relative path.
-fn drift(view: &Path, entries: &[crate::ManifestEntry], originals: &[Original]) -> Vec<String> {
+fn drift(view: &Path, entries: &[crate::ManifestEntry], originals: &[Original]) -> Vec<Drifted> {
     let mut changed = Vec::new();
     let mut proven: BTreeMap<(Uuid, String), bool> = BTreeMap::new();
     for entry in entries {
         // An entry that can't be read as a path inside the View can't be
         // checked, so the View isn't proven: refuse, don't skip it.
         let Ok(relative) = entry.path.relative_path() else {
-            changed.push(format!("{} (not a path inside the View)", entry.path.display()));
+            changed.push(Drifted { path: entry.path.clone(), inside: false });
             continue;
         };
         let path = view.join(&relative);
@@ -762,7 +783,7 @@ fn drift(view: &Path, entries: &[crate::ManifestEntry], originals: &[Original]) 
             EntryPlacement::Copy | EntryPlacement::Clone => files::holds_placed_copy(&path, entry),
         };
         if !holds {
-            changed.push(relative.display().to_string());
+            changed.push(Drifted { path: NativePath::from_path(&relative), inside: true });
         }
     }
     changed
