@@ -187,6 +187,12 @@ pub enum LibraryError {
     WindowConflict { key: WindowKey, site: String, current: Revision },
     #[error("filesystem identity conflict: {0}")]
     IdentityConflict(String),
+    /// An `identity_conflict` refusing Open: View entries the application
+    /// would read no longer match their Apply snapshot (PREP-FR-10). The
+    /// response names the first of them and counts the rest; `detail` is
+    /// the English diagnostic.
+    #[error("filesystem identity conflict: {detail}")]
+    ViewDrift { drift: Box<ViewDrift>, detail: String },
     #[error("access denied: {0}")]
     AccessDenied(String),
     #[error("source unavailable: {0}")]
@@ -372,6 +378,20 @@ pub struct ErrorResponse {
     /// The input field an `invalid_input` refusal names, when its validator
     /// knows which one failed; the client shows the refusal on that field.
     pub field: Option<FieldPath>,
+    /// The View entries an `identity_conflict` refusing Open found changed
+    /// since Apply; boxed so the response stays below the workspace's
+    /// `large-error-threshold`.
+    pub drift: Option<Box<ViewDrift>>,
+}
+
+/// The View entries that differ from their Apply snapshot: the first few by
+/// View-relative path, and how many more there are (PREP-FR-10).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ViewDrift {
+    pub entries: Vec<NativePath>,
+    pub more: u32,
 }
 
 /// The stable machine path of the input field a refusal names: the wire
@@ -499,7 +519,9 @@ impl LibraryError {
             Self::InvalidInput(_) | Self::InvalidField { .. } => LibraryErrorCode::InvalidInput,
             Self::NotFound(_) => LibraryErrorCode::NotFound,
             Self::Conflict { .. } | Self::WindowConflict { .. } => LibraryErrorCode::Conflict,
-            Self::IdentityConflict(_) => LibraryErrorCode::IdentityConflict,
+            Self::IdentityConflict(_) | Self::ViewDrift { .. } => {
+                LibraryErrorCode::IdentityConflict
+            }
             Self::AccessDenied(_) => LibraryErrorCode::AccessDenied,
             Self::SourceUnavailable(_) => LibraryErrorCode::SourceUnavailable,
             Self::UnsupportedFormat(_) => LibraryErrorCode::UnsupportedFormat,
@@ -537,6 +559,7 @@ impl LibraryError {
             window: None,
             correction: None,
             field: None,
+            drift: None,
         };
         match self {
             Self::Conflict { id, current, successors } => {
@@ -560,6 +583,7 @@ impl LibraryError {
                 }));
             }
             Self::InvalidField { field, .. } => response.field = Some(field.clone()),
+            Self::ViewDrift { drift, .. } => response.drift = Some(drift.clone()),
             _ => {}
         }
         response

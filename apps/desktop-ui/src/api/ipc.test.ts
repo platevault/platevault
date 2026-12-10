@@ -15,6 +15,7 @@ const conflict: ErrorResponse = {
   window: null,
   correction: null,
   field: null,
+  drift: null,
 }
 
 afterEach(() => {

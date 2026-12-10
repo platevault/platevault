@@ -180,6 +180,76 @@ async fn an_edited_copy_stops_open() {
     assert_eq!(launcher.count(), 0);
 }
 
+/// The frames a Copies View holds, by View-relative path, sorted.
+fn view_frames(world: &World) -> Vec<String> {
+    let mut frames: Vec<String> = World::tree(&world.view())
+        .into_iter()
+        .filter(|path| Path::new(path).extension().is_some_and(|ext| ext == "fits"))
+        .collect();
+    frames.sort();
+    frames
+}
+
+/// The changed entries an Open refusal names in its response.
+fn drifted(refused: &LibraryError) -> (Vec<String>, u32) {
+    let drift = refused.response(None, None).drift.expect("the refusal names the drift");
+    (drift.entries.iter().map(NativePath::display).collect(), drift.more)
+}
+
+/// J24 S10a, PREP-FR-10: the refusal itself names each changed entry, typed
+/// for the client, not only in its log detail.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_drift_refusal_names_each_changed_entry() {
+    let bin = tempfile::tempdir().unwrap();
+    let (world, _) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
+    let launcher = Recorder::default();
+    let frames = view_frames(&world);
+    for frame in &frames[..2] {
+        rewrite_in_place(&world.view().join(frame));
+    }
+
+    let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
+
+    assert_eq!(refused.code(), LibraryErrorCode::IdentityConflict, "{refused:?}");
+    assert_eq!(refused.response(None, None).identity, Some(world.project));
+    let (mut entries, more) = drifted(&refused);
+    entries.sort();
+    assert_eq!((entries, more), (frames[..2].to_vec(), 0));
+    assert_eq!(launcher.count(), 0);
+}
+
+/// Past the named few, the refusal counts the rest.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_drift_refusal_names_the_first_entries_and_counts_the_rest() {
+    let bin = tempfile::tempdir().unwrap();
+    let (world, _) = opened(ViewMode::Copies, Some(&executable(bin.path()))).await;
+    let launcher = Recorder::default();
+    let frames = view_frames(&world);
+    assert!(frames.len() > 5, "the View holds more frames than a refusal names: {frames:?}");
+    for frame in &frames {
+        rewrite_in_place(&world.view().join(frame));
+    }
+
+    let refused = world.library.open_view(world.project, &launcher).await.unwrap_err();
+
+    let (entries, more) = drifted(&refused);
+    assert_eq!(entries.len(), 5, "{entries:?}");
+    assert!(entries.iter().all(|entry| frames.contains(entry)), "{entries:?}");
+    assert_eq!(more as usize, frames.len() - 5);
+    assert_eq!(launcher.count(), 0);
+}
+
+/// A refusal that is not drift names none.
+#[tokio::test]
+async fn a_refusal_without_drift_names_no_entries() {
+    let (world, _) = opened(ViewMode::Symlinks, Some(&missing_program())).await;
+
+    let refused = world.library.open_view(world.project, &Recorder::default()).await.unwrap_err();
+
+    assert_eq!(refused.response(None, None).drift, None);
+}
 /// PREP-AC-10: a missing executable refuses Open, and Reveal View still works.
 #[tokio::test]
 async fn a_missing_executable_refuses_open_but_the_view_can_be_revealed() {
