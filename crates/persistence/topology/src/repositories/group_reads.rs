@@ -535,8 +535,14 @@ pub struct MosaicObjectView {
 /// after the exclusive `after_object_id`, keeping evidence created at or
 /// before `watermark`.
 ///
-/// Only objects recorded as intersecting the captured union are stored, so
-/// point objects in gaps and zero-intersection extended objects never appear.
+/// Only objects that intersect the captured union are returned: a row stored
+/// as `partial` with `covered_fraction_ppm = 0` (an extended object with zero
+/// intersection, or a point object outside the union) is excluded in SQL,
+/// before ordering and the limit, so it never shortens or ends a page.
+///
+/// shortcut: zero ppm is read as "no intersection"; a future writer of
+/// `mosaic_object_evidence` must round any positive coverage up to at least
+/// 1 ppm (none exists yet).
 pub async fn list_mosaic_objects(
     conn: &mut SqliteConnection,
     mosaic_revision_row_id: i64,
@@ -550,6 +556,7 @@ pub async fn list_mosaic_objects(
          JOIN spec062_canonical_object o ON o.row_id = moe.canonical_object_row_id
          WHERE moe.mosaic_revision_row_id = ?1 AND (?2 IS NULL OR o.public_id > ?2)
            AND moe.created_sequence <= ?4
+           AND NOT (moe.intersection_state = 'partial' AND moe.covered_fraction_ppm = 0)
          ORDER BY o.public_id ASC
          LIMIT ?3",
     )

@@ -233,14 +233,18 @@ fn validate_non_blank_safe_text(value: &str) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Canonical lowercase hyphenated UUID of any version.
+///
+/// The data model names `UUIDv7` for new public IDs, but the Inbox writer stores
+/// `UUIDv4` session, panel-group and revision IDs
+/// (`app_core_inbox::session_materialization::apply`), and existing rows keep
+/// them. Rejecting other versions made every read that meets such a row fail, so
+/// the contract accepts any version; aligning the writer is a separate change.
 fn validate_canonical_id(value: &str) -> Result<(), ValidationError> {
     let parsed =
         uuid::Uuid::parse_str(value).map_err(|_| ValidationError::new("id", "uuid_invalid"))?;
     if value.len() != 36 || parsed.hyphenated().to_string() != value {
         return Err(ValidationError::new("id", "uuid_not_canonical"));
-    }
-    if parsed.get_version_num() != 7 {
-        return Err(ValidationError::new("id", "uuid_version_invalid"));
     }
     Ok(())
 }

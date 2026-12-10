@@ -7,12 +7,12 @@
 use sqlx::Acquire;
 
 use app_core_projects::group_queries::{
-    mosaic_edge_list, mosaic_panel_list, mosaic_query, panel_group_list,
-    panel_group_membership_list, panel_group_query,
+    mosaic_edge_list, mosaic_object_evidence_list, mosaic_panel_list, mosaic_query,
+    panel_group_list, panel_group_membership_list, panel_group_query,
 };
 use contracts_core::error_code::ErrorCode;
 use contracts_core::sessions::heterogeneity::relations::{
-    MosaicQueryRequest, MosaicRevisionPageRequest, PanelGroupQueryRequest,
+    CoverageState, MosaicQueryRequest, MosaicRevisionPageRequest, PanelGroupQueryRequest,
     PanelGroupRevisionPageRequest, PanelListRequest,
 };
 use contracts_core::sessions::heterogeneity::{CanonicalId, Cursor, PageRequest};
@@ -621,4 +621,96 @@ async fn mosaic_panel_list_pages_panels_in_ordinal_order() {
     assert_eq!(second.items[0].ordinal, 1);
     assert_eq!(second.items[0].panel_group_id.as_str(), m.right.group_id);
     assert!(second.next_cursor.is_none());
+}
+
+/// Store one object-evidence row (with panel containment) on `m`'s revision.
+async fn insert_object(
+    db: &Database,
+    m: &MosaicSeed,
+    extent: &str,
+    state: &str,
+    ppm: Option<i64>,
+) -> String {
+    let pool = db.pool();
+    let seq = support::insert_sequence(pool).await;
+    let object_id = uid7();
+    let object_row: i64 = sqlx::query_scalar(
+        "INSERT INTO spec062_canonical_object (public_id, created_at) VALUES (?, ?) RETURNING row_id",
+    )
+    .bind(&object_id)
+    .bind(TS)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let revision_row: i64 =
+        sqlx::query_scalar("SELECT row_id FROM mosaic_revision WHERE public_id = ?")
+            .bind(&m.revision_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO mosaic_object_evidence (mosaic_revision_row_id, canonical_object_row_id,
+             extent_kind, intersection_state, covered_fraction_ppm, union_geometry_digest,
+             catalogue_version, created_sequence)
+         VALUES (?, ?, ?, ?, ?, 'union-digest', 'cat-1', ?)",
+    )
+    .bind(revision_row)
+    .bind(object_row)
+    .bind(extent)
+    .bind(state)
+    .bind(ppm)
+    .bind(seq)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO mosaic_object_panel_evidence (mosaic_revision_row_id, canonical_object_row_id,
+             panel_revision_row_id, session_row_id, containment_state, ordinal)
+         VALUES (?, ?, ?, ?, ?, 0)",
+    )
+    .bind(revision_row)
+    .bind(object_row)
+    .bind(m.left.revision_row)
+    .bind(m.left.session_row)
+    .bind(state)
+    .execute(pool)
+    .await
+    .unwrap();
+    object_id
+}
+
+#[tokio::test]
+async fn mosaic_object_evidence_list_excludes_zero_intersection_across_pages() {
+    let db = support::setup_db().await;
+    let m = seed_mosaic(&db, 0).await;
+    let zero = insert_object(&db, &m, "extended", "partial", Some(0)).await;
+    let positive = insert_object(&db, &m, "extended", "partial", Some(1)).await;
+    let full = insert_object(&db, &m, "extended", "full", None).await;
+    let outside = insert_object(&db, &m, "point", "partial", Some(0)).await;
+    let inside_point = insert_object(&db, &m, "point", "full", None).await;
+
+    // One item per page: an excluded row must neither appear nor cut a page short.
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    loop {
+        let p =
+            mosaic_object_evidence_list(db.pool(), &edge_req(&m, page(1, cursor))).await.unwrap();
+        assert_eq!(p.items.len(), 1, "every page is full until the last");
+        for item in &p.items {
+            assert_eq!(item.panel_containment_refs.len(), 1);
+            seen.push((item.canonical_object_id.as_str().to_owned(), item.coverage_state));
+        }
+        cursor = p.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let mut expected = vec![
+        (positive, CoverageState::Partial),
+        (full, CoverageState::Full),
+        (inside_point, CoverageState::Full),
+    ];
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(seen, expected);
+    assert!(!seen.iter().any(|(id, _)| id == &zero || id == &outside));
 }
