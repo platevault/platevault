@@ -1,10 +1,15 @@
 /**
  * Settings › Equipment › Edit filters… (PLAN-EQ-FR-01, PLAN-EQ-FR-02): a
  * rig's filter list, saved whole over the list's revision
- * (`rig_filters_save`). Each filter has a name, the FITS FILTER values it
- * matches (comma-separated, `\,` for a comma inside a value, `\n` and `\r` for
- * a line break, which the one-line field cannot hold) and the bands it
- * passes, at least one.
+ * (`rig_filters_save`). Each filter has a name (`\n` and `\r` for a line
+ * break, which the one-line field cannot hold, `\\` for a backslash), the
+ * FITS FILTER values it matches (comma-separated, escaped as the name, and
+ * `\,` for a comma inside a value) and the bands it passes, at least one.
+ * What is compared and sent is what the library saves: names and values
+ * trimmed as Rust trims, a value repeated in one filter (same trimmed,
+ * NFC-normalized, lowercased key) dropped after its first spelling, bands in
+ * `Band` order. `writer-text-rules.json`, written by the Rust model's tests,
+ * holds the trim set and comparison keys this is tested against.
  *
  * A filter is a record other rigs may select too. The list save selects
  * records by id and keeps their saved fields, so a listed filter's edit goes
@@ -38,6 +43,7 @@ import { Box } from "@/components/app/box"
 import { ChoiceListField, FieldGroup, TextField } from "@/components/app/fields"
 import { blockedByErrors, type FieldErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { isConflict, settingsWrite } from "./queries"
+import { formatName, formatValues, parseName, parseValues } from "./rig-filter-text"
 
 /** Every band, in `Band` order: the order the library keeps a filter's bands in. */
 const BANDS: readonly Band[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
@@ -50,6 +56,7 @@ interface FilterDraft {
   /** Stable while the dialog is open: the filter's id, or `new-{n}` for one added here. */
   key: string
   id: string | null
+  /** As typed, escaped by `formatName`. */
   name: string
   /** As typed: FILTER values joined by `formatValues`. */
   matchValues: string
@@ -74,54 +81,12 @@ interface FiltersDraft {
   listed: string[]
 }
 
-/**
- * FILTER values as one editable text: `, ` between values; `\` and `,` inside
- * a value escaped with `\`, and a line break as `\n` or `\r`, so the one-line
- * field, which drops line breaks, keeps every value as saved.
- */
-function formatValues(values: readonly string[]): string {
-  return values.map((value) => value.replace(/\\/g, "\\\\").replace(/,/g, "\\,").replace(/\n/g, "\\n").replace(/\r/g, "\\r")).join(", ")
-}
-
-const ESCAPED: Record<string, string> = { n: "\n", r: "\r" }
-
-/**
- * Trim as the writer does: Rust's `str::trim`, which strips Unicode `White_Space`.
- * JavaScript's `trim` differs: it also strips U+FEFF and keeps U+0085, so a
- * saved `"\uFEFFHa"` would read back as `"Ha"`.
- */
-const RUST_WHITESPACE = "\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000"
-const RUST_TRIM = new RegExp(`^[${RUST_WHITESPACE}]+|[${RUST_WHITESPACE}]+$`, "g")
-
-function rustTrim(text: string): string {
-  return text.replace(RUST_TRIM, "")
-}
-
-/** The inverse of `formatValues` for what the user typed: split on unescaped commas, trim, drop empties. */
-function parseValues(text: string): string[] {
-  const values: string[] = []
-  let current = ""
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charAt(i)
-    if (c === "\\" && i + 1 < text.length) {
-      i += 1
-      const next = text.charAt(i)
-      current += ESCAPED[next] ?? next
-    } else if (c === ",") {
-      values.push(current)
-      current = ""
-    } else current += c
-  }
-  values.push(current)
-  return values.map(rustTrim).filter(Boolean)
-}
-
 function fieldsOf(f: FilterFields): FilterFields {
   return { name: f.name, matchValues: [...f.matchValues], bands: [...f.bands] }
 }
 
 function filterDraftOf(f: RigFilter): FilterDraft {
-  return { key: f.id, id: f.id, name: f.name, matchValues: formatValues(f.matchValues), bands: [...f.bands], edited: true, touched: [], base: fieldsOf(f), retained: false }
+  return { key: f.id, id: f.id, name: formatName(f.name), matchValues: formatValues(f.matchValues), bands: [...f.bands], edited: true, touched: [], base: fieldsOf(f), retained: false }
 }
 
 function draftOf(rig: Rig): FiltersDraft {
@@ -134,9 +99,9 @@ function inputOf(draft: FilterDraft): RigFilterInput {
   const own = (field: FilterField) => base === null || draft.touched.includes(field)
   return {
     id: draft.id,
-    name: own("name") || base === null ? rustTrim(draft.name) : base.name,
+    name: own("name") || base === null ? parseName(draft.name) : base.name,
     matchValues: own("matchValues") || base === null ? parseValues(draft.matchValues) : base.matchValues,
-    bands: own("bands") || base === null ? draft.bands : base.bands,
+    bands: own("bands") || base === null ? BANDS.filter((band) => draft.bands.includes(band)) : base.bands,
   }
 }
 
@@ -213,7 +178,7 @@ async function rebased(equipmentId: string, draft: FiltersDraft): Promise<Filter
       ...f,
       touched,
       base: fieldsOf(record),
-      name: mine("name") ? f.name : record.name,
+      name: mine("name") ? f.name : formatName(record.name),
       matchValues: mine("matchValues") ? f.matchValues : formatValues(record.matchValues),
       bands: mine("bands") ? f.bands : [...record.bands],
     }
@@ -256,7 +221,7 @@ export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: 
   const { values, set } = useDialogForm<FiltersDraft>(open, () => draftOf(rig))
   const label = m.settings_save()
   const fieldErrors = (draft: FilterDraft) => ({
-    name: rustTrim(draft.name) ? undefined : m.settings_name_required(),
+    name: parseName(draft.name) ? undefined : m.settings_name_required(),
     bands: draft.bands.length > 0 ? undefined : m.equipment_pick_band(),
   })
   const errors: FieldErrors<string> = Object.fromEntries(values.filters.flatMap((draft) => Object.entries(fieldErrors(draft)).map(([field, message]) => [`${draft.key}-${field}`, message])))

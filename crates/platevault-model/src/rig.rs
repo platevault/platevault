@@ -168,3 +168,86 @@ pub fn normalize_rig_filters(filters: &[RigFilter]) -> Result<Vec<RigFilter>, Li
     }
     Ok(normalized)
 }
+
+/// The writer's text rules as the Edit filters dialog must apply them
+/// (`apps/desktop-ui/src/features/settings/rig-filter-text.ts`): every
+/// character `str::trim` strips, and the comparison key of a sample set of
+/// strings around case, composition and whitespace. The dialog's tests check
+/// its own trim and key against this file, so the two cannot drift apart.
+/// Run with `PLATEVAULT_WRITE_FIXTURES=1` to rewrite it after a rule change.
+#[cfg(test)]
+mod writer_text_rules {
+    use super::filter_key;
+
+    const FIXTURE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../apps/desktop-ui/src/features/settings/__fixtures__/writer-text-rules.json"
+    );
+
+    fn samples() -> Vec<String> {
+        let ranges = [
+            0x20..0x250,
+            0x370..0x530,
+            0x1E00..0x2000,
+            0x2100..0x2190,
+            0xFB00..0xFB07,
+            0xFF21..0xFF5B,
+            0x1_0400..0x1_0450,
+        ];
+        let mut samples: Vec<String> =
+            ranges.into_iter().flatten().filter_map(char::from_u32).map(String::from).collect();
+        samples.extend((0x300..0x370).filter_map(char::from_u32).map(|mark| format!("e{mark}")));
+        samples.extend(
+            [
+                " H\u{e9} ",
+                "He\u{301}",
+                "A\u{30A}",
+                "\u{212B}",
+                "\u{212A}",
+                "\u{2126}",
+                "\u{39F}\u{394}\u{39F}\u{3A3}",
+                "\u{3A3}\u{391}",
+                "\u{1100}\u{1161}\u{11A8}",
+                "\u{FEFF}Ha",
+                "\u{85}Ha\u{85}",
+                "\u{3000}Ha\u{2028}",
+                "\u{200B}Ha\u{200B}",
+                "Ha\r\n3nm",
+                "\u{130}",
+                "\u{1E9E}",
+            ]
+            .map(str::to_owned),
+        );
+        samples
+    }
+
+    fn rules() -> String {
+        let whitespace: Vec<u32> = (0..=0x10_FFFF)
+            .filter_map(char::from_u32)
+            .filter(|c| c.to_string().trim().is_empty())
+            .map(u32::from)
+            .collect();
+        let keys: Vec<[String; 2]> = samples()
+            .into_iter()
+            .map(|sample| {
+                let key = filter_key(&sample);
+                [sample, key]
+            })
+            .collect();
+        let json = serde_json::json!({ "whitespace": whitespace, "keys": keys });
+        format!("{}\n", serde_json::to_string(&json).expect("rules serialize"))
+    }
+
+    #[test]
+    fn the_dialog_fixture_matches_the_writer() {
+        let rules = rules();
+        if std::env::var_os("PLATEVAULT_WRITE_FIXTURES").is_some() {
+            std::fs::write(FIXTURE, &rules).expect("fixture written");
+        }
+        let saved = std::fs::read_to_string(FIXTURE).unwrap_or_default();
+        assert!(
+            saved == rules,
+            "{FIXTURE} is stale; rerun with PLATEVAULT_WRITE_FIXTURES=1 and update the dialog"
+        );
+    }
+}

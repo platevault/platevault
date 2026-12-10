@@ -6,6 +6,7 @@
  * refusal instead.
  */
 import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, ScanOperation, SetupState, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import { filterKey, normalizeValues } from "../rig-filter-text"
 
 export const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "below_horizon" }, minDurationMinutes: 60 }
 
@@ -153,6 +154,9 @@ export function settingsHost(state: Catalog = catalog()) {
   // Records no rig selects any more. As in the library, taking a filter off
   // its last rig keeps its record; only `library_delete_filter` deletes it.
   const unlisted = new Map<string, RigFilter>()
+  // As the library's writer (rules checked against Rust's in rig-filter-text.test.ts):
+  // a value repeated in one filter keeps its first spelling.
+  const writerValues = normalizeValues
   const filterRecords = () => new Map([...unlisted, ...state.rigs.flatMap((r) => r.filters.filters).map((f) => [f.id, f] as const)])
   const handler = (command: string, args?: unknown): unknown => {
     const a = (args ?? {}) as Record<string, unknown>
@@ -286,7 +290,7 @@ export function settingsHost(state: Catalog = catalog()) {
           if (!record) throw refusal("conflict", "review", 0)
           const current = revisions.get(edit.id) ?? 1
           if (edit.revision !== current) throw refusal("conflict", "review", current)
-          records.set(edit.id, { id: edit.id, name: edit.name ?? record.name, matchValues: edit.matchValues ?? record.matchValues, bands: edit.bands ?? record.bands })
+          records.set(edit.id, { id: edit.id, name: edit.name ?? record.name, matchValues: writerValues(edit.matchValues ?? record.matchValues), bands: edit.bands ?? record.bands })
           revisions.set(edit.id, current + 1)
         }
         // A listed filter keeps its record's fields; only a new one (no id) takes the input's. An id
@@ -304,7 +308,7 @@ export function settingsHost(state: Catalog = catalog()) {
             : { ...r, filters: { ...r.filters, filters: r.filters.filters.map((f) => records.get(f.id) ?? f) } },
         )
         for (const rig of rigs) {
-          const values = rig.filters.filters.flatMap((f) => f.matchValues.map((value) => value.toLowerCase()))
+          const values = rig.filters.filters.flatMap((f) => f.matchValues.map(filterKey))
           if (new Set(values).size !== values.length) throw refusal("invalid_input", "none")
         }
         filterRevisions.clear()
@@ -333,7 +337,7 @@ export function settingsHost(state: Catalog = catalog()) {
         const current = filterRevisions.get(input.id) ?? 1
         if (a.expectedRevision !== current) throw refusal("conflict", "review", current)
         filterRevisions.set(input.id, current + 1)
-        const saved = { id: input.id, name: input.name, matchValues: input.matchValues, bands: input.bands }
+        const saved = { id: input.id, name: input.name, matchValues: writerValues(input.matchValues), bands: input.bands }
         if (unlisted.has(input.id)) unlisted.set(input.id, saved)
         state.rigs = state.rigs.map((r) => ({ ...r, filters: { ...r.filters, filters: r.filters.filters.map((f) => (f.id === input.id ? saved : f)) } }))
         return { ...saved, revision: current + 1 }

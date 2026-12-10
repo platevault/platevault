@@ -12,7 +12,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
-import type { LocationState, Rig } from "@/api/ipc"
+import type { LocationState, Rig, RigFilter } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale, setSingleKeyShortcuts } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
@@ -569,6 +569,74 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
       expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([[{ id: "f-ha", revision: 1, name: "\uFEFFH-alpha", matchValues: null, bands: null }]])
+    },
+    TEST_MS,
+  )
+
+  /** Two rigs share f-ha, saved as `saved`; the dialog of rig-1 is open. */
+  async function sharedFilter(saved: Partial<RigFilter>) {
+    const host = serve()
+    const [rig] = host.state.rigs
+    if (!rig) throw new Error("fixture rig")
+    const ha: RigFilter = { id: "f-ha", name: "Ha", matchValues: ["Ha"], bands: ["Ha"], ...saved }
+    const other: Rig = { ...rig, equipment: { ...rig.equipment, id: "rig-2", name: "Askar 107" }, filters: { equipmentId: "rig-2", revision: 1, filters: [ha] } }
+    host.state.rigs = [{ ...rig, filters: { ...rig.filters, filters: [ha] } }, other]
+    const { user } = renderAt("/settings/equipment")
+    const dialog = await openRigFilters(user)
+    const group = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) }))
+    const save = () => user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+    const record = () => host.handler("library_list_filters", {}) as RigFilter[]
+    return { host, user, dialog, group, save, record }
+  }
+
+  it(
+    "a repeated spelling appended to a shared filter changes nothing, and Retry keeps a value added elsewhere",
+    async () => {
+      const { host, user, dialog, group, save, record } = await sharedFilter({ matchValues: ["Hé"] })
+      await user.type(group.getByRole("textbox", { name: m.equipment_matches_filter() }), ", He\u0301")
+      // Elsewhere: IR added to the record, and this rig's list saved again, so this Save conflicts.
+      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha", matchValues: ["Hé", "IR"], bands: ["Ha"] }, expectedRevision: 1 })
+      host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [{ id: "f-ha", name: "Ha", matchValues: ["Hé", "IR"], bands: ["Ha"] }], expectedRevision: 2, edits: [] })
+      await save()
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      await waitFor(() => expect(group.getByRole("textbox", { name: m.equipment_matches_filter() })).toHaveValue("Hé, IR"))
+      await save()
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").at(-1)?.edits).toEqual([])
+      expect(record().find((f) => f.id === "f-ha")?.matchValues).toEqual(["Hé", "IR"])
+      expect(host.state.rigs.map((r) => r.filters.filters.map((f) => f.matchValues))).toEqual([[["Hé", "IR"]], [["Hé", "IR"]]])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a repeated spelling appended to a filter another save took off this rig does not keep it on the list",
+    async () => {
+      const { host, user, dialog, group, save } = await sharedFilter({ matchValues: ["Hé"] })
+      await user.type(group.getByRole("textbox", { name: m.equipment_matches_filter() }), ", He\u0301")
+      host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [], expectedRevision: 2, edits: [] })
+      await save()
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      await waitFor(() => expect(within(dialog).queryByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).not.toBeInTheDocument())
+      await save()
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs.map((r) => r.filters.filters.map((f) => f.id))).toEqual([[], ["f-ha"]])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "appending to a saved name keeps its line breaks, shown escaped in the one-line field",
+    async () => {
+      const { host, user, group, record } = await sharedFilter({ name: "Ha\r\n3nm\\" })
+      const name = group.getByRole("textbox", { name: m.equipment_name() })
+      expect(name).toHaveValue("Ha\\r\\n3nm\\\\")
+      await user.type(name, " X")
+      await user.click(screen.getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([[{ id: "f-ha", revision: 1, name: "Ha\r\n3nm\\ X", matchValues: null, bands: null }]])
+      expect(record().find((f) => f.id === "f-ha")?.name).toBe("Ha\r\n3nm\\ X")
+      expect(host.state.rigs.map((r) => r.filters.filters[0]?.name)).toEqual(["Ha\r\n3nm\\ X", "Ha\r\n3nm\\ X"])
     },
     TEST_MS,
   )
