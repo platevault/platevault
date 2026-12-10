@@ -10198,6 +10198,12 @@ export type ToolOutput_Deserialize = {
 	path: NativePathWire,
 	fingerprint: ObservationFingerprint_Deserialize,
 	sha256: string,
+	/**
+	 *  The calibration process that registered this master (review 8,
+	 *  blocker 2). A resumed Register reuses a master only when it is this
+	 *  process's own receipt.
+	 */
+	processId?: string | null,
 };
 
 /**
@@ -10209,6 +10215,12 @@ export type ToolOutput_Serialize = {
 	path: NativePathWire,
 	fingerprint: ObservationFingerprint_Serialize,
 	sha256: string,
+	/**
+	 *  The calibration process that registered this master (review 8,
+	 *  blocker 2). A resumed Register reuses a master only when it is this
+	 *  process's own receipt.
+	 */
+	processId?: string | null,
 };
 
 /**  One item a Trash row moves under its approval. */

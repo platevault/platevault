@@ -743,6 +743,11 @@ pub struct ToolOutput {
     pub path: NativePath,
     pub fingerprint: ObservationFingerprint,
     pub sha256: String,
+    /// The calibration process that registered this master (review 8,
+    /// blocker 2). A resumed Register reuses a master only when it is this
+    /// process's own receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_id: Option<Uuid>,
 }
 
 /// A master adopted into a Calibration location. Library corrections of the

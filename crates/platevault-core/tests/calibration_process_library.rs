@@ -989,3 +989,107 @@ async fn import_installs_nothing_without_the_registered_calibration_folder() {
     let done = fx.library().calibration_retry(id, &fx.host).await.unwrap();
     assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.failure());
 }
+
+// ── Review 8 (w2r2-review-2038-8) ────────────────────────────────────────────
+
+/// Blocker 3: a restart after the install was published and before Import
+/// recorded Done, with the naming template changed meanwhile, resumes the
+/// journaled install. It never resolves the new template, never forgets
+/// the published master and never publishes a second one.
+#[tokio::test]
+async fn a_changed_template_after_publication_keeps_the_journaled_install() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let stored = import_stopped(&fx, id).await;
+    let before = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert!(before.import_installed.is_some(), "the install was published");
+    fx.library()
+        .save_naming_template(NamingFrameType::MasterDark, "masters/renamed/{exposure}/")
+        .await
+        .unwrap();
+    let reopened = Library::open(&fx.world.db, None).await.unwrap();
+    reopened.calibration_watch(&fx.host, true).await.unwrap();
+    let done = reopened.catalog().calibration_process(id).await.unwrap();
+    assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.steps);
+    assert_eq!(done.stored.unwrap().to_path_buf().unwrap(), stored, "the journaled target");
+    assert_eq!(done.import_target, before.import_target, "the journal kept its target");
+    let root = fx.world.calibration.path.to_path_buf().unwrap();
+    assert!(!root.join("masters/renamed").exists(), "no second master was published");
+}
+
+/// Blocker 4: a restart after the staging name was journaled and its file
+/// created, before the stage's identity was journaled: the partial is not
+/// provably this process's, so Import refuses. It makes no second copy and
+/// leaves the journal and the partial as they are.
+#[tokio::test]
+async fn a_restart_before_the_first_stage_receipt_makes_no_second_copy() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let stored = import_stopped(&fx, id).await;
+    let catalog = fx.library().catalog();
+    let mut process = catalog.calibration_process(id).await.unwrap();
+    let staging = process.import_staging.clone().unwrap().to_path_buf().unwrap();
+    // As if the copy stopped: the target never published, the partial there.
+    fs::rename(&stored, &staging).unwrap();
+    process.import_staged = None;
+    process.import_installed = None;
+    process.stored_sha256 = None;
+    process.stored_fingerprint = None;
+    catalog.save_calibration_process(&mut process).await.unwrap();
+    let folder = stored.parent().unwrap().to_path_buf();
+    let entries = || fs::read_dir(&folder).unwrap().count();
+    let reopened = Library::open(&fx.world.db, None).await.unwrap();
+    reopened.calibration_watch(&fx.host, true).await.unwrap();
+    let after = reopened.catalog().calibration_process(id).await.unwrap();
+    let failure = after.failure().expect("an unrecorded partial refuses");
+    assert_eq!(failure.step, ProcessStep::Import, "{:?}", after.steps);
+    assert_eq!(entries(), 1, "no second copy beside the partial");
+    assert!(staging.is_file() && !stored.exists());
+    assert_eq!(after.import_staging, process.import_staging, "the journal is unchanged");
+    assert!(after.import_staged.is_none() && after.master_id.is_none());
+    assert!(fx.raws_in_place(), "no raw moved");
+}
+
+/// Blocker 2: a resumed Register reuses only this process's own receipt; a
+/// master at the same path with the same bytes that this process did not
+/// register (adopted another way) is refused, never returned as its own.
+#[tokio::test]
+async fn register_reuses_only_its_own_receipt() {
+    for unrelated in [false, true] {
+        let fx = fixture().await;
+        let id = fx.stack().await.id;
+        fx.write_master().await;
+        fx.library().calibration_watch(&fx.host, false).await.unwrap();
+        let catalog = fx.library().catalog();
+        let mut process = catalog.calibration_process(id).await.unwrap();
+        let registered = process.master_id.expect("registered");
+        if unrelated {
+            fx.world
+                .sql(
+                    "UPDATE adopted_masters SET provenance = \
+                     json_remove(provenance, '$.toolOutput.processId')",
+                    &[],
+                )
+                .await;
+        }
+        // The stop after the catalog committed and before Register's Done.
+        process.steps.register = StepRecord { state: StepState::Running, ..StepRecord::todo() };
+        process.steps.raws = StepRecord::todo();
+        process.master_id = None;
+        catalog.save_calibration_process(&mut process).await.unwrap();
+        let reopened = Library::open(&fx.world.db, None).await.unwrap();
+        reopened.calibration_watch(&fx.host, true).await.unwrap();
+        let after = reopened.catalog().calibration_process(id).await.unwrap();
+        if unrelated {
+            let failure = after.failure().expect("an unrelated adoption is refused");
+            assert_eq!(failure.step, ProcessStep::Register, "{:?}", after.steps);
+            assert!(after.master_id.is_none());
+        } else {
+            assert_eq!(after.status(), ProcessStatus::Done, "{:?}", after.steps);
+            assert_eq!(after.master_id, Some(registered), "the replay returns its own master");
+        }
+        assert!(fx.raws_in_place(), "no raw moved");
+    }
+}

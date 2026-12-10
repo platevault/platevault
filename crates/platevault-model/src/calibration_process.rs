@@ -228,18 +228,21 @@ pub struct CalibrationProcess {
     #[serde(default)]
     pub import_target: Option<NativePath>,
     /// The process-owned staging file Import writes the master into before
-    /// its no-replace install at `import_target`, and that file's identity
-    /// and digest, journaled before the install (review 5, blocker 3). A
-    /// resumed Import touches the target or the staging file only while it
-    /// is this object.
+    /// its no-replace install at `import_target`. Its name is journaled
+    /// before the file is created (review 8, blocker 4); its identity and
+    /// digest (`import_staged`) are journaled once it is copied and synced,
+    /// before the install. A resumed Import touches the target or the staging
+    /// file only while it is this object; a file at a journaled name with no
+    /// journaled identity is refused, never copied over or beside. Once a
+    /// staging name is journaled, `import_target` is fixed: a resumed Import
+    /// never resolves the naming template again (review 8, blocker 3).
     #[serde(default)]
     pub import_staging: Option<NativePath>,
     #[serde(default)]
     pub import_staged: Option<ObservationFingerprint>,
-    /// The object the install put at `import_target` when the volume had no
-    /// no-replace rename and it was copied there with an identity of its own
-    /// (review 6, blocker 4), journaled in the transaction that ran the
-    /// install. A resumed Import takes that object as its own, never another
+    /// The object the install put at `import_target`, journaled in the
+    /// transaction that ran the rename: the staged identity, which the rename
+    /// keeps. A resumed Import takes that object as its own, never another
     /// one with the same bytes.
     #[serde(default)]
     pub import_installed: Option<ObservationFingerprint>,

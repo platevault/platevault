@@ -223,10 +223,11 @@ async fn save_process_on(
 impl Catalog {
     /// Register a master a calibration process stored (J36 Register,
     /// D-W93): it links to the file it came from and records no raw inputs.
-    /// A master already registered at that path with the same bytes is
-    /// returned, so a Register resumed after a relaunch registers once; one
-    /// another process already holds is refused, so two sets never share a
-    /// master.
+    /// A master this process already registered at that path with the same
+    /// bytes (its provenance names this process) is returned, so a Register
+    /// resumed after a relaunch registers once. Any other master there, one
+    /// adopted another way or by another process, is refused, so an old
+    /// catalog row never stands in for this install (review 8, blocker 2).
     ///
     /// # Errors
     /// `InvalidInput` without a content digest or outside a Calibration
@@ -242,16 +243,26 @@ impl Catalog {
         })?;
         let at = now()?;
         let id = write_txn!(self, |conn| {
-            let existing: Option<String> = sqlx::query_scalar(
-                "SELECT id FROM adopted_masters WHERE location_id = ?1 AND path_key = ?2 \
-                 AND content_sha256 = ?3",
+            let existing: Option<(String, Option<String>)> = sqlx::query_as(
+                "SELECT id, json_extract(provenance, '$.toolOutput.processId') FROM adopted_masters \
+                 WHERE location_id = ?1 AND path_key = ?2 AND content_sha256 = ?3",
             )
             .bind(stored.location_id.to_string())
             .bind(path_key(&stored.relative_path))
             .bind(&sha256)
             .fetch_optional(&mut *conn)
             .await?;
-            if let Some(existing) = existing {
+            if let Some((existing, registered_by)) = existing {
+                // Only this process's own receipt is a replay. A master
+                // adopted another way, or by another process, at the same
+                // path with the same bytes is not this install's (review 8,
+                // blocker 2): refused, and nothing is written.
+                if registered_by.as_deref() != Some(process_id.to_string().as_str()) {
+                    return Err(LibraryError::IdentityConflict(format!(
+                        "master {existing} at this path was not registered by this calibration \
+                         process"
+                    )));
+                }
                 let held: Option<String> = sqlx::query_scalar(
                     "SELECT id FROM calibration_processes WHERE id != ?1 \
                      AND json_extract(process, '$.masterId') = ?2",
@@ -308,7 +319,10 @@ impl Catalog {
                         source,
                         origin,
                         adopted_at: at.clone(),
-                        tool_output: Some(stored.tool_output.clone()),
+                        tool_output: Some(ToolOutput {
+                            process_id: Some(process_id),
+                            ..stored.tool_output.clone()
+                        }),
                     },
                     asset_id: None,
                     hidden: false,
