@@ -2825,6 +2825,26 @@ export type ArchiveDestination = {
 	isDefault: boolean,
 };
 
+/**
+ *  The archive destination's volume, free space and writability, read
+ *  without writing (STO-FR-06).
+ */
+export type ArchiveDestinationCheck = {
+	/**  The volume the location was registered on. */
+	volume: VolumeIdentity,
+	/**
+	 *  Whether the root is still the registered folder on that volume;
+	 *  `None` when offline or it could not be observed.
+	 */
+	identityMatches: boolean | null,
+	/**
+	 *  Free bytes on the destination volume; `None` when unknown or the
+	 *  identity does not match.
+	 */
+	freeBytes: number | null,
+	writability: Writability,
+};
+
 /**  One file an archive moves: from its path to the templated one. */
 export type ArchiveFile = {
 	assetId: string,
@@ -2878,6 +2898,14 @@ export type ArchiveReview = {
 	destination: string,
 	sessions: ArchiveSessionOffer[],
 	links: KeptViewLink[],
+	/**  The destination as the review checked it (STO-FR-06). */
+	destinationCheck: ArchiveDestinationCheck,
+	/**
+	 *  The destination's own refusal (offline, unwritable, or another volume
+	 *  or folder at its path); while set nothing moves. Session holds never
+	 *  carry it.
+	 */
+	destinationRefusal: ItemReason | null,
 	/**  SHA-256 of the review; archiving refuses one that no longer matches. */
 	digest: string,
 };
