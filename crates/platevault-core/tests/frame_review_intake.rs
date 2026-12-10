@@ -229,3 +229,37 @@ async fn session_review_finish_reopens_without_project_state() {
         SessionReadiness::Ready
     );
 }
+
+/// A token-based Review name resolves through the same naming resolver as the
+/// Settings preview and the Import/Archive destination: a missing value drops
+/// with its separator, never a fallback (STO-IMP-FR-07, ruling 2026-12-10).
+#[tokio::test]
+async fn token_review_name_matches_preview_and_destination() {
+    let world = World::new().await;
+    let template = "{filter}/{gain}_{frame_type}";
+    let list = world
+        .review()
+        .session_review_list(
+            world.session,
+            ReviewFilter::All,
+            &ReviewSort::default(),
+            &NameTemplate::Tokens { template: template.into() },
+        )
+        .await
+        .unwrap();
+    let display = &list.frames[0].display;
+    assert_eq!(display.name, "Ha/light");
+    assert!(display.fallbacks.is_empty(), "{:?}", display.fallbacks);
+
+    let sample = NamingMetadata {
+        filter: Some("Ha".into()),
+        frame_type: Some("light".into()),
+        ..NamingMetadata::default()
+    };
+    let preview =
+        Library::preview_naming(NamingFrameType::Light, template, Some(sample.clone())).unwrap();
+    world.library.save_naming_template(NamingFrameType::Light, template).await.unwrap();
+    let destination = world.library.resolve_naming(NamingFrameType::Light, &sample).await.unwrap();
+    assert_eq!(preview.relative_path, display.name);
+    assert_eq!(destination.relative_path, display.name);
+}
