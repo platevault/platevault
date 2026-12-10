@@ -102,16 +102,20 @@ function cell(kind: PinKind, admission: SessionAdmission_Serialize | undefined, 
   return { kind, choice, source: name, link: calibrationSourceLink(source), master: null, evidence: evidenceOf(pin.target, night), health, mixed }
 }
 
-/** The dark versions the Project's included lights pin, across every filter and raw-set revision; mixed when more than one. */
-export function mixedDarkVersions(lights: readonly Pick<ProjectCapture_Serialize, "sessionId" | "inclusion">[], pins: ReadonlyMap<string, PinState_Serialize>): { mixed: boolean; versions: InputRef[] } {
-  const versions = new Map<string, InputRef>()
+/** Per dark settings key (the Apply preview's `darkKeys`), the dark versions its included lights pin, across every filter and raw-set revision; mixed when one key has more than one. */
+export function mixedDarkVersions(lights: readonly Pick<ProjectCapture_Serialize, "sessionId" | "inclusion">[], pins: ReadonlyMap<string, PinState_Serialize>, darkKeys: Readonly<Record<string, string>>): { mixed: boolean; versions: InputRef[] } {
+  const groups = new Map<string, Map<string, InputRef>>()
   for (const sessionId of new Set(lights.filter((l) => l.inclusion.state === "included").map((l) => l.sessionId))) {
     const pin = pins.get(sessionId)
-    if (pin?.state !== "pinned") continue
+    const key = darkKeys[sessionId]
+    if (pin?.state !== "pinned" || key === undefined) continue
     const input = pin.target.input
+    const versions = groups.get(key) ?? new Map<string, InputRef>()
     versions.set(input.form === "master" ? `master:${input.masterId}:${input.revision}` : `raw_set:${input.sessionId}:${input.groupingRevision}`, input)
+    groups.set(key, versions)
   }
-  return { mixed: versions.size > 1, versions: [...versions.values()] }
+  const mixed = [...groups.values()].filter((versions) => versions.size > 1)
+  return { mixed: mixed.length > 0, versions: mixed.flatMap((versions) => [...versions.values()]) }
 }
 
 /**

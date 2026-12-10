@@ -46,7 +46,7 @@ const light = (captureKey: string, display: string): ViewPlanEntry => ({ path: p
 const dark = (display: string): ViewPlanEntry => ({ path: path(display), source: { source: "master", kind: "dark", masterId: "mst", revision: 2 }, placement: { kind: "symlink" }, sizeBytes: 10 }) as unknown as ViewPlanEntry
 
 function preview(entries: ViewPlanEntry[]): ApplyPreview_Serialize {
-  return { projectId: P, desiredRevision: 1, appliedGeneration: null, basisDigest: "d", projectFolder: path("/p/NGC 7000 HOO"), mode: "symlinks", entries, footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], blockers: [] }
+  return { projectId: P, desiredRevision: 1, appliedGeneration: null, basisDigest: "d", projectFolder: path("/p/NGC 7000 HOO"), mode: "symlinks", entries, footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [] }
 }
 
 const target = { captured: "2026-09-16T21:00:00Z", files: [], evaluation: { verdict: "unknown", criteria: [{ criterion: "optical_train", verdict: "unknown", lightValue: "RedCat", inputValue: null, lightSource: null, inputSource: null }], evidence: [] } }
@@ -174,6 +174,7 @@ describe("mixedDarkVersions", () => {
   const HA = "ha-night-1"
   const HA2 = "ha-night-2"
   const OIII = "oiii-night-1"
+  const SAME = 'cam|Some("300")|None|None|None'
   it.each([
     { name: "same version on all lights", lights: [capture(HA), capture(HA2), capture(OIII)], pins: [[HA, master(3)], [HA2, master(3)], [OIII, master(3)]], mixed: false, versions: 1 },
     { name: "two versions on the same filter", lights: [capture(HA), capture(HA2)], pins: [[HA, master(3)], [HA2, master(4)]], mixed: true, versions: 2 },
@@ -181,8 +182,11 @@ describe("mixedDarkVersions", () => {
     { name: "two versions across raw-set revisions", lights: [capture(HA), capture(HA2)], pins: [[HA, rawSet(3)], [HA2, rawSet(4)]], mixed: true, versions: 2 },
     { name: "the second light excluded", lights: [capture(HA), capture(HA2, false)], pins: [[HA, master(3)], [HA2, master(4)]], mixed: false, versions: 1 },
     { name: "a refused layout", lights: [capture(HA), capture(OIII)], pins: [[HA, master(3)], [OIII, master(4)]], mixed: true, versions: 2 },
-  ] as const)("$name", ({ lights, pins, mixed, versions }) => {
-    const result = mixedDarkVersions(lights, new Map(pins as unknown as [string, PinState_Serialize][]))
+    { name: "different settings with different versions", lights: [capture(HA), capture(HA2)], pins: [[HA, master(3)], [HA2, master(4)]], keys: { [HA2]: "cam|Some(\"600\")|None|None|None" }, mixed: false, versions: 0 },
+    { name: "same settings with two versions on different filters", lights: [capture(HA), capture(HA2), capture(OIII)], pins: [[HA, master(3)], [HA2, master(5)], [OIII, master(4)]], keys: { [HA2]: "cam|Some(\"600\")|None|None|None" }, mixed: true, versions: 2 },
+  ] as const)("$name", ({ lights, pins, mixed, versions, ...row }) => {
+    const keys: Record<string, string> = { [HA]: SAME, [HA2]: SAME, [OIII]: SAME, ...("keys" in row ? row.keys : {}) }
+    const result = mixedDarkVersions(lights, new Map(pins as unknown as [string, PinState_Serialize][]), keys)
     expect(result.mixed).toBe(mixed)
     expect(result.versions).toHaveLength(versions)
   })

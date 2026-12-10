@@ -128,7 +128,7 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
         },
       }, unreadable)
     : []
-  const darks = inputs.data ? mixedDarkVersions(inputs.data.desired.captures, new Map([...admissions].map(([id, a]) => [id, a.calibration.dark]))) : null
+  const darks = inputs.data ? mixedDarkVersions(inputs.data.desired.captures, new Map([...admissions].map(([id, a]) => [id, a.calibration.dark])), preview.data.darkKeys) : null
   const mixed = [...(darks?.mixed ? (["dark"] as const) : []), ...(diagram.some((g) => g.mixed.includes("bias")) ? (["bias"] as const) : [])]
   if (problems.length > 0)
     sections.push({

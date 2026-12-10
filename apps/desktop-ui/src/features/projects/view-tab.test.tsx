@@ -52,7 +52,7 @@ function profile(inputBehavior: "read_only" | "write_prone" | "unknown"): Profil
   return { id: PROFILE, name: "Siril", kind: "siril", executable: path("/usr/bin/siril"), args: [], capabilityEvidence: { inputBehavior }, revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" }
 }
 
-const preview: ApplyPreview_Serialize = { projectId: P, desiredRevision: 4, appliedGeneration: 1, basisDigest: "d", projectFolder: path("/p/Cygnus HOO"), mode: "copies", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], blockers: [] }
+const preview: ApplyPreview_Serialize = { projectId: P, desiredRevision: 4, appliedGeneration: 1, basisDigest: "d", projectFolder: path("/p/Cygnus HOO"), mode: "copies", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [] }
 
 type Answer = (args: Record<string, unknown>) => unknown
 
