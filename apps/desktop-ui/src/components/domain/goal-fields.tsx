@@ -225,7 +225,7 @@ export function GoalValuesEditor({
             const named = value.channel ?? m.palette_session_no_filter()
             // Two goals on one channel (hours and frames) are told apart by their unit.
             const twin = values.some((other, i) => i !== index && other.channel === value.channel)
-            const channel = !twin ? named : unitOf(value) === "frames" ? m.project_goals_keep_frames({ channel: named }) : m.project_goals_keep_hours({ channel: named })
+            const channel = !twin ? named : unitOf(value) === "frames" ? m.goal_channel_frames({ channel: named }) : m.goal_channel_hours({ channel: named })
             return (
               <FieldGroup
                 key={`${channel}-${index}`}

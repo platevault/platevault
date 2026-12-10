@@ -1296,12 +1296,12 @@ describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
     "names each of two goals on one channel by its unit, and says Usable only for a Usable bar",
     async () => {
       const dialog = await duplicate(TWO_HA)
-      const hours = within(dialog).getByRole("group", { name: m.goal_channel_goal({ channel: m.project_goals_keep_hours({ channel: "Ha" }) }) })
-      const frames = within(dialog).getByRole("group", { name: m.goal_channel_goal({ channel: m.project_goals_keep_frames({ channel: "Ha" }) }) })
+      const hours = within(dialog).getByRole("group", { name: m.goal_channel_goal({ channel: m.goal_channel_hours({ channel: "Ha" }) }) })
+      const frames = within(dialog).getByRole("group", { name: m.goal_channel_goal({ channel: m.goal_channel_frames({ channel: "Ha" }) }) })
       expect(within(hours).getByRole("spinbutton", { name: m.goal_usable_hours() })).toHaveValue(2)
       expect(within(frames).getByRole("spinbutton", { name: m.goal_frames() })).toHaveValue(40)
-      expect(within(hours).getByRole("button", { name: m.goal_remove_goal({ channel: m.project_goals_keep_hours({ channel: "Ha" }) }) })).toBeInTheDocument()
-      expect(within(frames).getByRole("button", { name: m.goal_remove_goal({ channel: m.project_goals_keep_frames({ channel: "Ha" }) }) })).toBeInTheDocument()
+      expect(within(hours).getByRole("button", { name: m.goal_remove_goal({ channel: m.goal_channel_hours({ channel: "Ha" }) }) })).toBeInTheDocument()
+      expect(within(frames).getByRole("button", { name: m.goal_remove_goal({ channel: m.goal_channel_frames({ channel: "Ha" }) }) })).toBeInTheDocument()
     },
     TEST_MS,
   )
