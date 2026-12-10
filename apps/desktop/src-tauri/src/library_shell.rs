@@ -202,6 +202,7 @@ macro_rules! library_commands {
             crate::commands::project_output::project_output_list,
             crate::commands::project_output::project_output_rescan,
             crate::commands::project_output::project_output_set_details,
+            crate::commands::project_output::project_processing_masters_list,
             crate::commands::project_output::project_dismiss_processing_master,
             crate::commands::project_output::project_restore_processing_master,
             // wrap up (065 PRJ-FR-14/25/30, 071)
@@ -1064,6 +1065,7 @@ mod registry {
         for exposed in [
             "library_reveal",
             "project_dismiss_processing_master",
+            "project_processing_masters_list",
             "project_restore_processing_master",
         ] {
             assert!(registered.contains(exposed), "the library client lacks {exposed}");

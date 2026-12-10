@@ -796,6 +796,53 @@ async fn a_generated_master_is_offered_once_per_digest() {
     watch.shutdown().await;
 }
 
+/// astro_plan-ixjo4 (J26 S8-S9c, RES-FR-11, CAL-FR-06, CAL-FR-15): the Output
+/// step lists every offer of the Project, a hidden one as hidden. A dark or
+/// bias carries its age from the header's DATE-OBS (not from when it was
+/// offered) and whether it is old; a flat is exempt.
+#[tokio::test]
+async fn processing_master_offers_list_age_from_capture_date_and_hidden() {
+    let world = World::new().await;
+    let today = time::OffsetDateTime::now_utc().date();
+    let stamp = |days: i64| format!("'{}T22:00:00'", today - time::Duration::days(days));
+    let write = |name: &str, kind: &str, days: i64| {
+        stack(
+            &world.processing().join("WBPP/master").join(name),
+            &[("IMAGETYP", kind), ("STACKCNT", "20"), ("DATE-OBS", &stamp(days))],
+        );
+    };
+    write("masterDark.fit", "'Dark'", 120);
+    write("masterBias.fit", "'Bias'", 10);
+    write("masterFlat.fit", "'Flat'", 400);
+    let watch = world.watch();
+    world.settled(&watch).await;
+
+    let listed = world.library.project_processing_master_offers(world.project).await.unwrap();
+    let by = |name: &str| {
+        listed.iter().find(|row| row.offer.path.display().ends_with(name)).unwrap().clone()
+    };
+    assert_eq!(listed.len(), 3, "{listed:#?}");
+    let dark = by("masterDark.fit");
+    assert_eq!((dark.age_days, dark.old, dark.hidden), (Some(120), true, false));
+    let bias = by("masterBias.fit");
+    assert_eq!((bias.age_days, bias.old), (Some(10), false));
+    let flat = by("masterFlat.fit");
+    assert_eq!((flat.age_days, flat.old), (None, false), "a flat is exempt from the Old badge");
+
+    world.library.dismiss_processing_master(dark.offer.id, &dark.offer.sha256).await.unwrap();
+    let dark = world
+        .library
+        .project_processing_master_offers(world.project)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.offer.id == dark.offer.id)
+        .unwrap();
+    assert!(dark.hidden, "a hidden offer is listed as hidden");
+    assert_eq!(dark.offer.state, MasterOfferState::Dismissed);
+    watch.shutdown().await;
+}
+
 /// wre19.5 review: a copy of an offered master leaves the offer on the file
 /// it named, so deleting the copy leaves Restore reading a file that exists.
 #[tokio::test]

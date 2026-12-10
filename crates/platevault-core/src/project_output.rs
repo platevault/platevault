@@ -46,10 +46,10 @@ use crate::inventory::{self, VolumeCache};
 use crate::layout::{self, OUTPUT_FOLDER, PROCESSING_FOLDER};
 use crate::library::{blocking, Library};
 use crate::{
-    CalibrationRules, CaptureMetadata, Classification, EntryKind, ItemOutcome, ItemReason,
-    LibraryError, LibraryErrorCode, MasterOfferState, NativePath, ObservationFingerprint,
-    OutputKind, OutputObservation, OutputOrigin, OutputState, ProcessingMasterOffer, ReasonCode,
-    TransferDestination, OUTPUT_PANELS,
+    CalibrationMasterAge, CalibrationRules, CaptureMetadata, Classification, EntryKind, InputKind,
+    ItemOutcome, ItemReason, LibraryError, LibraryErrorCode, MasterOfferState, NativePath,
+    ObservationFingerprint, OutputKind, OutputObservation, OutputOrigin, OutputState,
+    ProcessingMasterListing, ProcessingMasterOffer, ReasonCode, TransferDestination, OUTPUT_PANELS,
 };
 
 fn invalid(message: impl Into<String>) -> LibraryError {
@@ -308,6 +308,18 @@ pub(crate) fn header_metadata(path: &Path) -> Option<CaptureMetadata> {
     raw.ok().flatten().map(|raw| CaptureMetadata::from(&raw))
 }
 
+/// The capture date of the master at `path`: its header's DATE-OBS, else
+/// DATE-LOC; `None` when the header names none.
+fn captured_on(path: &Path) -> Option<time::Date> {
+    const DATE: &[time::format_description::BorrowedFormatItem<'static>] =
+        time::macros::format_description!("[year]-[month]-[day]");
+    let observed = header_metadata(path)?;
+    let date = [observed.date_obs.as_deref(), observed.date_local.as_deref()]
+        .into_iter()
+        .find_map(|text| time::Date::parse(text?.get(..10)?, DATE).ok());
+    date
+}
+
 /// A generated calibration master by CAL's classification of its header and
 /// name (CAL-FR-06), with the header it read: only a master, never a raw
 /// calibration frame.
@@ -505,6 +517,45 @@ impl Library {
         project_id: Uuid,
     ) -> Result<Vec<OutputObservation>, LibraryError> {
         self.catalog().project_outputs(project_id).await
+    }
+
+    /// Every generated master the Project's `Processing/` offered, hidden ones
+    /// included and listed as hidden (J26 S8-S9c, RES-FR-11, CAL-FR-06). A dark
+    /// or bias carries its age and Old flag from the capture DATE-OBS read from
+    /// the master's header (CAL-FR-15); a flat is exempt. A file that is gone
+    /// or unreadable has no age. Reads the catalog and the files' headers only.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown Project; catalog errors.
+    pub async fn project_processing_master_offers(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Vec<ProcessingMasterListing>, LibraryError> {
+        let basis = self.catalog().output_basis(project_id).await?;
+        let offers = self.catalog().processing_master_offers(project_id).await?;
+        let processing = Place::of(&basis)?.map(|place| place.processing());
+        let old_after_days =
+            self.catalog().workflow_settings().await?.0.calibration.old_master_after_days;
+        let today = time::OffsetDateTime::now_utc().date();
+        let mut listed = Vec::with_capacity(offers.len());
+        for offer in offers {
+            let captured = match (&processing, offer.classification.kind) {
+                (Some(processing), InputKind::Dark | InputKind::Bias) => {
+                    let file = processing.join(offer.path.relative_path()?);
+                    blocking(move || Ok(captured_on(&file))).await?
+                }
+                _ => None,
+            };
+            let age = captured
+                .map(|date| CalibrationMasterAge::from_capture_date(date, today, old_after_days));
+            listed.push(ProcessingMasterListing {
+                hidden: offer.state == MasterOfferState::Dismissed,
+                age_days: age.map(|age| age.days),
+                old: age.is_some_and(|age| age.old),
+                offer,
+            });
+        }
+        Ok(listed)
     }
 
     /// Set the Kind and Channel of the Result at `path`, relative to the

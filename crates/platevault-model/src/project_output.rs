@@ -176,6 +176,24 @@ pub struct ProcessingMasterOffer {
     pub decided_at: Option<String>,
 }
 
+/// One row of the Output step's generated-master list (J26 S8-S9c, RES-FR-11,
+/// CAL-FR-06, CAL-FR-15): an offer with the age of the master it names. The age
+/// comes from the master's capture DATE-OBS, never from when it was offered; a
+/// flat, or a master whose header names no capture date, has none.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ProcessingMasterListing {
+    pub offer: ProcessingMasterOffer,
+    /// The offer was declined with Hide; Restore offers it again.
+    pub hidden: bool,
+    /// Whole days from the capture date to today; `None` for a flat or an
+    /// unreadable or missing capture date.
+    pub age_days: Option<u32>,
+    /// `age_days` exceeds the Old threshold of Settings.
+    pub old: bool,
+}
+
 impl ProcessingMasterOffer {
     /// # Errors
     /// `InvalidInput` for a path outside `Processing/`, a file that is not a
