@@ -39,7 +39,7 @@ import { DuplicateProjectDialog } from "./duplicate-dialog"
 import { ProjectDetailsDialog } from "./details-dialog"
 import { OutputTab } from "./output-tab"
 import { PlanningLead } from "./planning-box"
-import { closedSnapshotQuery, inputsQuery, isLocked, type ProjectHeader, useProjectHeader, useProjectRecord } from "./queries"
+import { closedSnapshotQuery, inputsQuery, isLocked, missingInputs, type ProjectHeader, useProjectHeader, useProjectRecord } from "./queries"
 import { SessionsTab } from "./sessions-tab"
 import { ViewTab } from "./view-tab"
 import { WrapUpPage } from "./wrap-up"
@@ -181,12 +181,14 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, dialogs: { e
     run: dialogs.edit,
   }
   const duplicate: Action = { id: "duplicate", label: m.project_duplicate(), icon: Copy, opensDialog: true, run: dialogs.duplicate }
+  const missingApply = missingInputs(m, header)
   const apply: Action = {
     id: "apply",
     label: m.project_apply(),
     icon: RefreshCw,
     kind: "primary",
     opensDialog: true,
+    unavailable: missingApply ? { action: m.actions_blocked({ action: m.project_apply() }), reason: missingApply, blockers: [] } : undefined,
     run: () => void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: { stage: "view", apply: "open" } }),
   }
   // Open in Planner (PRJ-FR-07): Targets scoped to this Project, planning for its rigs at the picked planning site.

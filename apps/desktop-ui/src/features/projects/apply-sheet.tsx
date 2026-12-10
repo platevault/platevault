@@ -38,7 +38,7 @@ import type { Messages } from "@/lib/i18n"
 import { startApply } from "./apply-run"
 import { gateReducer, type Gate, openGate } from "./apply-gate"
 import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeText, pendingGroupName, sourceText } from "./apply-words"
-import { applyPreviewQuery, inputsQuery, type ProjectHeader, projectWrite } from "./queries"
+import { applyPreviewQuery, inputsQuery, missingInputs, type ProjectHeader, projectWrite } from "./queries"
 import { modeText, pathText } from "./words"
 
 /** The sheet's two reads differ in what Apply would do. */
@@ -119,11 +119,14 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   const label = m.project_apply()
   const blockers = useBlockers(header, shown)
   const blocked = (reason: string) => ({ action: m.actions_blocked({ action: label }), reason, blockers: [] })
+  const missing = missingInputs(m, header)
   const apply: Action = {
     id: "apply",
     label,
     kind: "primary",
-    unavailable: !reviewed
+    unavailable: missing
+      ? blocked(missing)
+      : !reviewed
       ? blocked(m.view_tree_loading())
       : stale
         ? blocked(m.view_sheet_stale())

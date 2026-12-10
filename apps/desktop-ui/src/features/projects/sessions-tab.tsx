@@ -38,7 +38,7 @@ import { failureOf } from "@/api/ipc"
 import { formatCount, formatDateTime, formatHours, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
-import { inputsQuery, isLocked, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
+import { inputsQuery, isLocked, missingInputs, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
 import { GoalsDialog } from "./goals-dialog"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
@@ -380,13 +380,14 @@ function admissionText(m: Messages, suggestion: ProjectSuggestion): string {
 
 function suggestionsSection(ctx: SectionContext, suggestions: ProjectSuggestion[], subjectName: (id: string) => string): DetailSection {
   const { m } = ctx
+  const missing = missingInputs(m, ctx.header)
   const ready = suggestions.filter((s) => s.blockers.length === 0)
   const addLabel = m.project_add_suggested({ count: ready.length })
   const add: Action = {
     id: "add-suggested",
     label: addLabel,
     icon: Plus,
-    unavailable: ctx.locked ? lockedReason(ctx, addLabel) : ready.length === 0 ? { action: m.actions_blocked({ action: addLabel }), reason: m.project_add_none(), blockers: [] } : undefined,
+    unavailable: ctx.locked ? lockedReason(ctx, addLabel) : missing ? { action: m.actions_blocked({ action: addLabel }), reason: missing, blockers: [] } : ready.length === 0 ? { action: m.actions_blocked({ action: addLabel }), reason: m.project_add_none(), blockers: [] } : undefined,
     run: () => ctx.writes.addSessions(ready),
   }
   const columns: Column<ProjectSuggestion>[] = [
@@ -402,7 +403,7 @@ function suggestionsSection(ctx: SectionContext, suggestions: ProjectSuggestion[
         id: "add",
         label,
         icon: Plus,
-        unavailable: ctx.locked ? lockedReason(ctx, label) : s.blockers.length > 0 ? { action: m.actions_blocked({ action: label }), reason: admissionText(m, s), blockers: [{ label: ctx.sessionName(s.sessionId), link: { to: "/sessions/$sessionId", params: { sessionId: s.sessionId } } }] } : undefined,
+        unavailable: ctx.locked ? lockedReason(ctx, label) : missing ? { action: m.actions_blocked({ action: label }), reason: missing, blockers: [] } : s.blockers.length > 0 ? { action: m.actions_blocked({ action: label }), reason: admissionText(m, s), blockers: [{ label: ctx.sessionName(s.sessionId), link: { to: "/sessions/$sessionId", params: { sessionId: s.sessionId } } }] } : undefined,
         run: () => ctx.writes.addSessions([s]),
       },
     ]

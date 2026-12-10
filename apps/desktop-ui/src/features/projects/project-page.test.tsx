@@ -599,17 +599,17 @@ describe("Subjects and rigs…", { timeout: TEST_MS }, () => {
     expect(sent("project_set_subjects")).toEqual([])
   })
 
-  it("keeps Save unavailable without a rig", async () => {
+  it("saves with no rig", async () => {
     const user = userEvent.setup()
-    const { sent } = host(answers())
+    const { sent } = host(answers({ project_set_rigs: () => ({ ...record, revision: 5, rigIds: [] }) }))
     const dialog = await openSubjects(user)
     await user.click(within(dialog).getByRole("checkbox", { name: "RedCat" }))
     await user.click(within(dialog).getByRole("checkbox", { name: "Esprit" }))
     const save = within(dialog).getByRole("button", { name: m.settings_save() })
-    expect(save).toHaveAttribute("aria-disabled", "true")
-    expect(save).toHaveAccessibleDescription(expect.stringContaining(m.project_rig_required()))
+    expect(save).not.toHaveAttribute("aria-disabled", "true")
     await user.click(save)
-    expect(sent("project_set_rigs")).toEqual([])
+    await waitFor(() => expect(sent("project_set_rigs")).toHaveLength(1))
+    expect(sent("project_set_rigs")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, rigIds: [] })
   })
 })
 
@@ -990,5 +990,34 @@ describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
     await run([...many(3, included, 0), ...many(2, unusable, 10), ...many(4, user, 20)])
     expect(await screen.findByText("3 / 9")).toBeInTheDocument()
     expect(screen.getByText(m.project_unusable_excluded({ count: "2" }))).toBeInTheDocument()
+  })
+})
+
+describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: TEST_MS }, () => {
+  const suggestion = { sessionId: S1, subjectId: "s1", rigId: "rig-redcat", basis: {}, blockers: [] }
+  const withInputs = () => ({ project_inputs: () => ({ ...INPUTS, suggestions: [suggestion] }) })
+  const cases: [string, ProjectSummary, string][] = [
+    ["no subject", { ...summary(), subjects: [] }, m.project_subject_required()],
+    ["no rig", { ...summary(), rigCount: 0 }, m.project_rig_required()],
+  ]
+
+  it.each(cases)("disables Apply and both suggestion buttons with %s, and the hover names it", async (_name, header, reason) => {
+    host({ ...withInputs(), project_list: () => [header] })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    const apply = await screen.findByRole("button", { name: `${m.project_apply()}…` })
+    expect(apply).toHaveAttribute("aria-disabled", "true")
+    expect(apply).toHaveAccessibleDescription(expect.stringContaining(reason))
+    const addAll = await screen.findByRole("button", { name: m.project_add_suggested({ count: 1 }) })
+    expect(addAll).toHaveAttribute("aria-disabled", "true")
+    expect(addAll).toHaveAccessibleDescription(expect.stringContaining(reason))
+  })
+
+  it("enables Apply and Add suggested with one subject and one rig", async () => {
+    host(withInputs())
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    await waitFor(() => expect(screen.getByRole("button", { name: `${m.project_apply()}…` })).not.toHaveAttribute("aria-disabled", "true"))
+    expect(await screen.findByRole("button", { name: m.project_add_suggested({ count: 1 }) })).not.toHaveAttribute("aria-disabled", "true")
   })
 })
