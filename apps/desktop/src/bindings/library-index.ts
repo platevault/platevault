@@ -8026,7 +8026,12 @@ export type RawsOutcome =
 /**  Moved to the OS Trash after Register read Done. */
 "trashed" | 
 /**  Left in place: Keep raw calibration frames was on (J36 S8). */
-"kept";
+"kept" | 
+/**
+ *  Some frames moved to the OS Trash before Keep raw calibration frames
+ *  was turned on; the rest were left in place.
+ */
+"partial";
 
 /**
  *  A session an open Project suggests and doesn't hold (PRJ-FR-09,

@@ -113,7 +113,7 @@ async fn a_refused_launch_starts_nothing() {
     let (fx, store, mut p) = (Fake::default(), Store::default(), process());
     fx.refuse_launch.set(true);
     let before = p.clone();
-    assert!(stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.is_err());
+    assert!(stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), T1).await.is_err());
     let mut back = before.clone();
     back.revision = p.revision;
     assert_eq!(p, back, "J36 S2: the row still reads To stack");
@@ -123,7 +123,7 @@ async fn a_refused_launch_starts_nothing() {
 #[tokio::test]
 async fn the_watch_runs_through_a_relaunch_then_registers_before_trashing_raws() {
     let (fx, store, mut p) = (Fake::default(), Store::default(), process());
-    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), T1).await.expect("stack");
     assert_eq!(p.status(), ProcessStatus::Stacking);
     assert_eq!(p.steps.detect.state, StepState::Running);
 
@@ -151,7 +151,7 @@ async fn the_watch_runs_through_a_relaunch_then_registers_before_trashing_raws()
 #[tokio::test]
 async fn name_taken_fails_import_and_retry_resumes_without_restacking() {
     let (fx, store, mut p) = (Fake::default(), Store::default(), process());
-    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), T1).await.expect("stack");
     fx.written.set(true);
     fx.name_taken.set(true);
     detect(&mut p, &fx, &store, false, false, T1).await.expect("tick");
@@ -176,7 +176,7 @@ async fn name_taken_fails_import_and_retry_resumes_without_restacking() {
 #[tokio::test]
 async fn detect_now_before_output_fails_and_retry_watches_again() {
     let (fx, store, mut p) = (Fake::default(), Store::default(), process());
-    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), T1).await.expect("stack");
     detect(&mut p, &fx, &store, false, true, T1).await.expect("detect now");
     let failure = p.failure().expect("failure");
     assert_eq!(
@@ -197,13 +197,13 @@ async fn detect_now_before_output_fails_and_retry_watches_again() {
 #[tokio::test]
 async fn cancel_puts_stack_back_to_do_and_moves_nothing() {
     let (fx, store, mut p) = (Fake::default(), Store::default(), process());
-    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), T1).await.expect("stack");
     cancel(&mut p).expect("cancel");
     assert_eq!(p.status(), ProcessStatus::AwaitingStack);
     assert_eq!(p.steps.stack.reason, Some(ProcessReason::Canceled));
     assert_eq!(p.steps.detect.state, StepState::Todo);
     assert!(detect(&mut p, &fx, &store, false, false, T1).await.is_err(), "the watch stopped");
-    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T2).await.expect("stack again");
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), T2).await.expect("stack again");
     assert_eq!(p.steps.stack.reason, None);
     assert_eq!(fx.launches.get(), 2);
 }
@@ -211,7 +211,7 @@ async fn cancel_puts_stack_back_to_do_and_moves_nothing() {
 #[tokio::test]
 async fn keep_raw_frames_registers_and_keeps_the_raws() {
     let (fx, store, mut p) = (Fake::default(), Store::default(), process());
-    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), T1).await.expect("stack");
     fx.written.set(true);
     detect(&mut p, &fx, &store, true, false, T1).await.expect("tick");
     assert_eq!(p.status(), ProcessStatus::Done);
@@ -222,7 +222,7 @@ async fn keep_raw_frames_registers_and_keeps_the_raws() {
 #[tokio::test]
 async fn a_relaunch_mid_import_resumes_import() {
     let (fx, store, mut p) = (Fake::default(), Store::default(), process());
-    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), T1).await.expect("stack");
     p.steps.detect.state = StepState::Done;
     p.steps.import.state = StepState::Running;
     assert!(recover(&mut p));
@@ -234,18 +234,18 @@ async fn a_relaunch_mid_import_resumes_import() {
 #[tokio::test]
 async fn stack_is_refused_while_stacking_and_once_registered() {
     let (fx, store, mut p) = (Fake::default(), Store::default(), process());
-    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
-    assert!(stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.is_err());
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), T1).await.expect("stack");
+    assert!(stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), T1).await.is_err());
     fx.written.set(true);
     detect(&mut p, &fx, &store, false, false, T1).await.expect("tick");
-    assert!(stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T2).await.is_err());
+    assert!(stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), T2).await.is_err());
     assert_eq!(fx.launches.get(), 1);
 }
 
 #[tokio::test]
 async fn open_work_counts_steps_and_names_the_failure() {
     let (fx, store, mut p) = (Fake::default(), Store::default(), process());
-    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), T1).await.expect("stack");
     detect(&mut p, &fx, &store, false, true, T1).await.expect("detect now");
     let project = Uuid::new_v4();
     let row = p.open_work(vec![project]).expect("open");
@@ -262,7 +262,7 @@ async fn open_work_counts_steps_and_names_the_failure() {
 async fn stack_saves_its_claim_before_the_launch() {
     let (fx, store, mut p) = (Fake::default(), Store::default(), process());
     let before = p.revision;
-    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), T1).await.expect("stack");
     assert_eq!(*fx.launched_at.borrow(), vec![before + 1], "the claim is saved first");
     assert_eq!(p.status(), ProcessStatus::Stacking);
 }
@@ -271,7 +271,7 @@ async fn stack_saves_its_claim_before_the_launch() {
 async fn a_refused_launch_saves_the_process_back_to_awaiting_stack() {
     let (fx, store, mut p) = (Fake::default(), Store::default(), process());
     fx.refuse_launch.set(true);
-    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect_err("refused");
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), T1).await.expect_err("refused");
     assert_eq!(p.status(), ProcessStatus::AwaitingStack);
     assert_eq!(p.steps.stack.state, StepState::Todo);
 }
@@ -294,6 +294,6 @@ async fn stack_is_refused_while_a_step_is_in_flight() {
     p.steps.stack.state = StepState::Done;
     p.steps.detect.state = StepState::Done;
     p.steps.import.state = StepState::Running;
-    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect_err("in flight");
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), T1).await.expect_err("in flight");
     assert_eq!(fx.launches.get(), 0);
 }

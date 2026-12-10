@@ -145,12 +145,19 @@ impl Catalog {
     /// Register a master a calibration process stored (J36 Register,
     /// D-W93): it links to the file it came from and records no raw inputs.
     /// A master already registered at that path with the same bytes is
-    /// returned, so a Register resumed after a relaunch registers once.
+    /// returned, so a Register resumed after a relaunch registers once; one
+    /// another process already holds is refused, so two sets never share a
+    /// master.
     ///
     /// # Errors
     /// `InvalidInput` without a content digest or outside a Calibration
-    /// location; `IdentityConflict` for another master at the path.
-    pub async fn register_process_master(&self, stored: &StoredMaster) -> Result<Uuid> {
+    /// location; `IdentityConflict` for another master at the path or one
+    /// another process registered.
+    pub async fn register_process_master(
+        &self,
+        process_id: Uuid,
+        stored: &StoredMaster,
+    ) -> Result<Uuid> {
         let sha256 = stored.fingerprint.content_sha256.clone().ok_or_else(|| {
             LibraryError::InvalidInput("the stored master has no content digest".into())
         })?;
@@ -166,6 +173,19 @@ impl Catalog {
             .fetch_optional(&mut *conn)
             .await?;
             if let Some(existing) = existing {
+                let held: Option<String> = sqlx::query_scalar(
+                    "SELECT id FROM calibration_processes WHERE id != ?1 \
+                     AND json_extract(process, '$.masterId') = ?2",
+                )
+                .bind(process_id.to_string())
+                .bind(&existing)
+                .fetch_optional(&mut *conn)
+                .await?;
+                if held.is_some() {
+                    return Err(LibraryError::IdentityConflict(format!(
+                        "master {existing} is registered for another calibration process"
+                    )));
+                }
                 parse_uuid(&existing)?
             } else {
                 let location = load_location(conn, stored.location_id).await?;

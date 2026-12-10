@@ -22,7 +22,7 @@ pub use library::ProcessHost;
 
 use crate::{
     CalibrationProcess, DetectedMaster, LibraryError, NativePath, ProcessReason, ProcessStep,
-    StepRecord, StepState,
+    RawMoveState, RawsOutcome, StepRecord, StepState,
 };
 
 /// A step's failure: the reason code and an English diagnostic.
@@ -183,14 +183,33 @@ pub fn recover(process: &mut CalibrationProcess) -> bool {
         launched(process, None);
         changed = true;
     }
-    for step in [ProcessStep::Import, ProcessStep::Register, ProcessStep::Raws] {
+    for step in [ProcessStep::Import, ProcessStep::Register] {
         let record = process.steps.get_mut(step);
         if record.state == StepState::Running {
             *record = StepRecord::todo();
             changed = true;
         }
     }
+    if process.steps.raws.state == StepState::Running {
+        // A move whose outcome no record holds waits for the user's
+        // per-frame confirmation; recovery never settles it.
+        process.steps.raws = if unsettled(process) > 0 {
+            failed(StepError::new(
+                ProcessReason::TrashFailed,
+                "a move to the OS Trash stopped before it reported its outcome; confirm \
+                 each uncertain frame",
+            ))
+        } else {
+            StepRecord::todo()
+        };
+        changed = true;
+    }
     changed
+}
+
+/// Frames whose move to the OS Trash started and was never recorded.
+fn unsettled(process: &CalibrationProcess) -> usize {
+    process.raws_journal.iter().filter(|entry| entry.state != RawMoveState::Moved).count()
 }
 
 /// Look for the master. While the watch runs and nothing is there, Detect
@@ -228,6 +247,27 @@ pub async fn detect<E: ProcessEffects, S: ProcessStore>(
     }
 }
 
+/// Keep raw frames: never once a frame's move is unsettled; frames an
+/// earlier attempt moved make the outcome Partial.
+fn kept(process: &mut CalibrationProcess) -> Result<(), StepError> {
+    let pending = unsettled(process);
+    if pending > 0 {
+        return Err(StepError::new(
+            ProcessReason::TrashFailed,
+            format!(
+                "{pending} frame moves to the OS Trash did not report their outcome; confirm \
+                 each before the rest are kept"
+            ),
+        ));
+    }
+    process.raws = Some(if process.raws_journal.is_empty() {
+        RawsOutcome::Kept
+    } else {
+        RawsOutcome::Partial
+    });
+    Ok(())
+}
+
 /// Run Import, Register and Raws in order from the first that is To do,
 /// saving each outcome before the next starts. Stops at a failure, and never
 /// starts while Detect is not Done.
@@ -261,10 +301,7 @@ pub async fn advance<E: ProcessEffects, S: ProcessStore>(
             ProcessStep::Register => effects.register(process).await.map(|master| {
                 process.master_id = Some(master);
             }),
-            _ if keep_raws => {
-                process.raws = Some(crate::RawsOutcome::Kept);
-                Ok(())
-            }
+            _ if keep_raws => kept(process),
             _ => {
                 let trashed = effects.trash_raws(process).await;
                 trashed.map(|()| process.raws = Some(crate::RawsOutcome::Trashed))
@@ -295,10 +332,12 @@ pub async fn stack<E: ProcessEffects, S: ProcessStore>(
     store: &S,
     profile_id: Uuid,
     output_folder: NativePath,
+    raws_frozen: Vec<crate::FrozenRaw>,
     now: &str,
 ) -> Result<(), LibraryError> {
     let mut next = process.clone();
     begin_stack(&mut next, profile_id, output_folder)?;
+    next.raws_frozen = raws_frozen;
     store.save(&mut next).await?;
     if let Err(refusal) = effects.launch(&next).await {
         let mut back = process.clone();

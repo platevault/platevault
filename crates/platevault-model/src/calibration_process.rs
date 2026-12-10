@@ -191,6 +191,9 @@ pub enum RawsOutcome {
     Trashed,
     /// Left in place: Keep raw calibration frames was on (J36 S8).
     Kept,
+    /// Some frames moved to the OS Trash before Keep raw calibration frames
+    /// was turned on; the rest were left in place.
+    Partial,
 }
 
 /// One raw calibration session's process.
