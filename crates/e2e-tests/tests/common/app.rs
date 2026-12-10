@@ -25,8 +25,8 @@ use super::boot::{
 };
 use super::helpers::{
     app_binary_path, blocking_session_delete, clean_shutdown_marker, drain_into, kill_driver_proc,
-    port_accepts, preflight, reset_database, reset_webview_storage, reset_window_state,
-    spawn_tauri_webdriver, window_state_path, ProcLog,
+    launched_app_exited, port_accepts, preflight, reset_database, reset_webview_storage,
+    reset_window_state, spawn_launcher, window_state_path, AppExited, ProcLog,
 };
 #[cfg(target_os = "windows")]
 use super::helpers::{describe_stores, local_storage_dirs, local_storage_on_disk_contains};
@@ -282,7 +282,26 @@ impl E2eApp {
         }
 
         let app_binary = app_binary_path()?;
+        Self::start_session(env, "tauri-webdriver".as_ref(), &app_binary).await
+    }
 
+    /// Launch `app_binary` through `launcher` (a stand-in for
+    /// `tauri-webdriver`) on an isolated instance of its own, with no
+    /// preflight or reset: the launcher's own tests drive the session loop
+    /// with it.
+    pub async fn launch_through(
+        launcher: &std::ffi::OsStr,
+        app_binary: &std::path::Path,
+    ) -> Result<Self> {
+        let env = EnvHandle::Owned(Box::new(InstanceEnv::new()?));
+        Self::start_session(env, launcher, app_binary).await
+    }
+
+    async fn start_session(
+        env: EnvHandle,
+        launcher: &std::ffi::OsStr,
+        app_binary: &std::path::Path,
+    ) -> Result<Self> {
         // Port-rebind retry: pick fresh ports on every attempt so a relaunch
         // never reuses a port that was freed by the preceding shutdown and
         // grabbed by another process in the TOCTOU window between
@@ -306,7 +325,7 @@ impl E2eApp {
             // earlier attempt's or launch's file is never this one's.
             let bridge = BridgeRun::new(&env)?;
             let (mut driver_proc, proc_log) =
-                spawn_tauri_webdriver(&env, &bridge, proxy_port, native_port).with_context(
+                spawn_launcher(launcher, &env, &bridge, proxy_port, native_port).with_context(
                     || {
                         format!(
                             "failed to spawn the tauri-webdriver CLI on port {proxy_port} \
@@ -370,6 +389,19 @@ impl E2eApp {
                         if !matches!(e.as_inner(), WebDriverErrorInner::RequestFailed(_)) {
                             launched = true;
                         }
+                        // The driver answers but its app is gone: the app
+                        // refused to start. Waiting out the deadline or
+                        // retrying on fresh ports cannot change that.
+                        if launched && launched_app_exited(driver_proc.id()) == Some(true) {
+                            // Let the drain threads take the app's last lines.
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                            break Err(AppExited {
+                                attempt,
+                                session_error: format!("{e}"),
+                                log: proc_log.dump(),
+                            }
+                            .into());
+                        }
                         if Instant::now() >= deadline {
                             // Ask the CLI to kill the app it launched (any
                             // DELETE /session/{id} triggers that), then kill
@@ -400,6 +432,9 @@ impl E2eApp {
                     // Kill any still-running CLI before re-picking ports.
                     blocking_session_delete(proxy_port);
                     kill_driver_proc(&mut driver_proc);
+                    if e.is::<AppExited>() {
+                        return Err(e);
+                    }
                     last_err = Some(e);
                     if attempt < PORT_REBIND_ATTEMPTS {
                         // Brief pause so the OS reclaims the port before the

@@ -236,6 +236,112 @@ pub(super) fn spawn_tauri_webdriver(
     spawn_logged(webdriver_command(env, bridge, proxy_port, native_port))
 }
 
+/// [`spawn_tauri_webdriver`] with `launcher` in place of `tauri-webdriver`.
+pub(super) fn spawn_launcher(
+    launcher: &std::ffi::OsStr,
+    env: &InstanceEnv,
+    bridge: &BridgeRun,
+    proxy_port: u16,
+    native_port: u16,
+) -> Result<(Child, ProcLog)> {
+    spawn_logged(launcher_command(launcher, env, bridge, proxy_port, native_port))
+}
+
+/// A launch whose app exited while `tauri-webdriver` kept running: the app
+/// refused to start (a WebView2 profile already in use, a fatal start-up
+/// error). The launcher returns it at once, with no port retry, because
+/// fresh ports cannot change the app's own refusal.
+#[derive(Debug)]
+pub struct AppExited {
+    /// The launch attempt that saw the exit.
+    pub attempt: u32,
+    /// The session error `tauri-webdriver` answered with.
+    pub session_error: String,
+    /// The launcher's and the app's captured output, the app's refusal included.
+    pub log: String,
+}
+
+impl std::fmt::Display for AppExited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the app exited while tauri-webdriver kept running (attempt {}, not retried): {}\n{}",
+            self.attempt, self.session_error, self.log
+        )
+    }
+}
+
+impl std::error::Error for AppExited {}
+
+/// Whether the app `tauri-webdriver` (process `driver`) launched has exited:
+/// the driver is alive but has no live child. `None` when the process table
+/// cannot be read, so the caller keeps waiting as before.
+///
+/// The driver keeps its child's handle and never reaps it, so an exited app
+/// stays a zombie on Unix; zombies count as exited.
+pub(super) fn launched_app_exited(driver: u32) -> Option<bool> {
+    live_children(driver).map(|children| children.is_empty())
+}
+
+#[cfg(unix)]
+fn live_children(parent: u32) -> Option<Vec<u32>> {
+    let out = Command::new("ps")
+        .args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "stat="])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(parse_ps(&String::from_utf8_lossy(&out.stdout), parent))
+}
+
+/// The live children of `parent` in `ps -o pid=,ppid=,stat=` output.
+fn parse_ps(table: &str, parent: u32) -> Vec<u32> {
+    table
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse().ok()?;
+            let ppid: u32 = fields.next()?.parse().ok()?;
+            let stat = fields.next()?;
+            (ppid == parent && !stat.starts_with('Z')).then_some(pid)
+        })
+        .collect()
+}
+
+/// shortcut: one PowerShell start per check (about a second), fine for a
+/// once-per-retry check; use the Toolhelp API if it is ever needed in a loop.
+#[cfg(windows)]
+fn live_children(parent: u32) -> Option<Vec<u32>> {
+    let query = format!(
+        "Get-CimInstance Win32_Process -Filter 'ParentProcessId={parent}' | \
+         ForEach-Object {{ $_.ProcessId }}"
+    );
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &query])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect(),
+    )
+}
+
+/// The launcher stand-in binary (`src/bin/e2e_launcher_standin.rs`): from
+/// nextest's runtime variable, which points at the binary where an extracted
+/// archive put it, else Cargo's build-time path (`cargo test`, where the
+/// build tree is still there).
+pub fn standin_path() -> std::ffi::OsString {
+    std::env::var_os("NEXTEST_BIN_EXE_e2e_launcher_standin")
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_e2e_launcher_standin").into())
+}
+
 /// The `tauri-webdriver` launcher for one spawn: this instance's isolated
 /// environment plus this spawn's own bridge token and hand-off path.
 pub(super) fn webdriver_command(
@@ -688,7 +794,17 @@ mod launcher_tests {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::process::Stdio;
 
-    use super::{launcher_command, webdriver_command, BridgeRun, InstanceEnv};
+    use super::{
+        launcher_command, parse_ps, standin_path, webdriver_command, BridgeRun, InstanceEnv,
+    };
+
+    /// Only the parent's children count, and a zombie is not alive.
+    #[test]
+    fn only_live_children_of_the_driver_count() {
+        let table = "  10   1 Ss\n  11  10 Sl\n  12  10 Z\n  13  11 S+\n 14 10 R\n";
+        assert_eq!(parse_ps(table, 10), vec![11, 14]);
+        assert_eq!(parse_ps("  12  10 Z+\n", 10), Vec::<u32>::new());
+    }
 
     fn env_of(cmd: &std::process::Command, key: &str) -> Option<String> {
         cmd.get_envs()
@@ -741,15 +857,6 @@ mod launcher_tests {
             assert!(self.child.wait().expect("wait").success(), "stand-in failed");
             report
         }
-    }
-
-    /// The stand-in binary: from nextest's runtime variable, which points at
-    /// the binary where an extracted archive put it, else Cargo's build-time
-    /// path (`cargo test`, where the build tree is still there).
-    fn standin_path() -> std::ffi::OsString {
-        std::env::var_os("NEXTEST_BIN_EXE_e2e_launcher_standin")
-            .filter(|path| !path.is_empty())
-            .unwrap_or_else(|| env!("CARGO_BIN_EXE_e2e_launcher_standin").into())
     }
 
     /// Two journeys, each in its own process with its own instance, are

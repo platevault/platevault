@@ -18,7 +18,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use common::{has_display, E2eApp};
+use common::{has_display, standin_path, AppExited, E2eApp};
 use serde_json::json;
 
 /// Real top-level routes (`apps/desktop/src/app/router.tsx`). `/setup` and
@@ -107,24 +107,42 @@ impl std::error::Error for SharedProfileCaught {}
 /// One step of the pair that can fail.
 enum PairStep<'a> {
     /// A launch failed with `error`. `shared` marks the second launch of the
-    /// control, the one that reuses the first app's webview profile.
-    Launch { shared: bool, error: &'a str },
+    /// control, the one that reuses the first app's webview profile;
+    /// `app_exited` that the app itself exited ([`AppExited`]).
+    Launch { shared: bool, app_exited: bool, error: &'a str },
     /// An app read `read` from the probe key; `other` is the other app's
     /// sentinel.
     Read { read: Option<&'a str>, other: &'a str },
 }
 
 /// Whether a failed step shows a shared profile: an app read the other app's
-/// exact sentinel, or on Windows the shared launch itself got WebView2's
-/// profile-in-use refusal. A missing or unknown value, the first launch, or
-/// any other launch error is not, so it fails the control.
+/// exact sentinel, or on Windows the shared launch's app exited with
+/// WebView2's profile-in-use refusal. A missing or unknown value, the first
+/// launch, or any other launch error is not, so it fails the control.
 fn shared_profile_caught(step: &PairStep<'_>, windows: bool) -> bool {
     match step {
-        PairStep::Launch { shared, error } => {
-            *shared && windows && error.to_ascii_lowercase().contains(WEBVIEW2_PROFILE_IN_USE)
+        PairStep::Launch { shared, app_exited, error } => {
+            *shared
+                && *app_exited
+                && windows
+                && error.to_ascii_lowercase().contains(WEBVIEW2_PROFILE_IN_USE)
         }
         PairStep::Read { read, other } => *read == Some(*other),
     }
+}
+
+/// The error for the second app's failed launch: [`SharedProfileCaught`]
+/// when [`shared_profile_caught`] says so, else a plain error.
+fn second_launch_failed(shared_profile: bool, err: &anyhow::Error, windows: bool) -> anyhow::Error {
+    let error = format!("{err:#}");
+    let message =
+        format!("the second app did not launch (shared profile: {shared_profile}): {error}");
+    let app_exited = err.downcast_ref::<AppExited>().is_some();
+    let step = PairStep::Launch { shared: shared_profile, app_exited, error: &error };
+    if shared_profile_caught(&step, windows) {
+        return SharedProfileCaught(message).into();
+    }
+    anyhow::anyhow!(message)
 }
 
 /// Fail a probe that read `read` where `expected` was due, as
@@ -154,13 +172,16 @@ fn only_a_shared_profile_failure_passes_the_control() {
             "WEBVIEW2_USER_DATA_FOLDER is not set for the other instance",
             "launch failed after 3 port-rebind attempts",
         ] {
-            let step = PairStep::Launch { shared: true, error: unrelated };
+            let step = PairStep::Launch { shared: true, app_exited: true, error: unrelated };
             assert!(!shared_profile_caught(&step, windows), "passed: {unrelated}");
         }
-        // The refusal counts only at the shared (second) launch, on Windows.
-        let first = PairStep::Launch { shared: false, error: refused };
+        // The refusal counts only at the shared (second) launch, on Windows,
+        // and only when that launch's app exited.
+        let first = PairStep::Launch { shared: false, app_exited: true, error: refused };
         assert!(!shared_profile_caught(&first, windows), "first launch passed");
-        let second = PairStep::Launch { shared: true, error: refused };
+        let alive = PairStep::Launch { shared: true, app_exited: false, error: refused };
+        assert!(!shared_profile_caught(&alive, windows), "a timeout with the app alive passed");
+        let second = PairStep::Launch { shared: true, app_exited: true, error: refused };
         assert_eq!(shared_profile_caught(&second, windows), windows);
         // Only the other app's exact sentinel is a cross-read.
         for (read, caught) in [(Some("second"), true), (None, false), (Some("third"), false)] {
@@ -175,6 +196,34 @@ fn only_a_shared_profile_failure_passes_the_control() {
     assert!(!caught(check_read(None, Some("first"), "second", "first")));
     assert!(!caught(check_read(Some("third"), Some("first"), "second", "first")));
     assert!(caught(check_read(Some("first"), None, "first", "second before writing")));
+}
+
+/// An app that refuses to start while its driver stays up ends the launch at
+/// once, on its first attempt, as [`AppExited`] carrying the app's refusal.
+/// At the second, shared launch that is the control's typed catch; at the
+/// first launch it fails. Driven through the real session loop with the
+/// stand-in driver and app (`src/bin/e2e_launcher_standin.rs`).
+#[tokio::test]
+async fn a_refusing_app_ends_its_launch_at_once() {
+    let standin = standin_path();
+    for (shared, windows) in [(false, true), (true, true), (true, false)] {
+        let started = std::time::Instant::now();
+        let launch = E2eApp::launch_through(&standin, Path::new(&standin));
+        // Far inside nextest's 300 s limit; the old loop waited 240 s per attempt.
+        let err = match tokio::time::timeout(Duration::from_secs(60), launch).await {
+            Ok(Ok(_)) => panic!("the refusing app launched"),
+            Ok(Err(err)) => err,
+            Err(_) => panic!("the launch outlived its refused app by 60 s"),
+        };
+        let exited = err.downcast_ref::<AppExited>().unwrap_or_else(|| panic!("{err:#}"));
+        assert_eq!(exited.attempt, 1, "retried on fresh ports: {err:#}");
+        assert!(format!("{err:#}").contains("0x8007139F"), "no refusal: {err:#}");
+        let caught = second_launch_failed(shared, &err, windows)
+            .downcast_ref::<SharedProfileCaught>()
+            .is_some();
+        assert_eq!(caught, shared && windows, "shared {shared}, windows {windows}: {err:#}");
+        eprintln!("refused in {:?}", started.elapsed());
+    }
 }
 
 /// Write `value` under [`STORAGE_PROBE_KEY`] when given, then read the key
@@ -238,15 +287,7 @@ async fn pair_keeps_local_storage_apart(shared_profile: bool) -> anyhow::Result<
     let second = match E2eApp::launch_alongside(shared_profile.then_some(&first)).await {
         Ok(second) => second,
         Err(err) => {
-            let message = format!(
-                "the second app did not launch (shared profile: {shared_profile}): {err:#}"
-            );
-            let error = format!("{err:#}");
-            let step = PairStep::Launch { shared: shared_profile, error: &error };
-            if shared_profile_caught(&step, cfg!(target_os = "windows")) {
-                return Err(SharedProfileCaught(message).into());
-            }
-            anyhow::bail!(message);
+            return Err(second_launch_failed(shared_profile, &err, cfg!(target_os = "windows")))
         }
     };
     second.wait_bridge_ready(Duration::from_secs(60)).await?;
