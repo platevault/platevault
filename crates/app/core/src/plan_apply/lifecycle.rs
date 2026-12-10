@@ -1,11 +1,11 @@
 use super::{
     active_runs, append_plan_transition, apply_repo, audit_item_cancelled, bus_err,
     check_overlap_and_register, compute_plan_path_set, db_err, item_row_to_executor_item,
-    plans_repo, resolve_root_path, spawn_executor_run, try_resolve_root_path, ActiveRun,
-    CancellationToken, CasSnapshot, ContractError, ErrorCode, ErrorSeverity, EventBus,
-    ExecutorItem, HashMap, PlanApplyStatus, PlanApplyingResumed, PlanCancelResponse,
-    PlanItemRetryResponse, PlanItemSkipResponse, PlanResumeResponse, RetryQueue, SkipSet, Source,
-    SpawnExecutorParams, SqlitePool, Timestamp, Utf8Path, Utf8PathBuf, TOPIC_PLAN_APPLYING_RESUMED,
+    plans_repo, spawn_executor_run, try_build_root_map, try_resolve_root_path, ActiveRun,
+    CancellationToken, CasSnapshot, ContractError, DbError, ErrorCode, ErrorSeverity, EventBus,
+    ExecutorItem, PlanApplyStatus, PlanApplyingResumed, PlanCancelResponse, PlanItemRetryResponse,
+    PlanItemSkipResponse, PlanResumeResponse, RetryQueue, SkipSet, Source, SpawnExecutorParams,
+    SqlitePool, Timestamp, Utf8Path, Utf8PathBuf, TOPIC_PLAN_APPLYING_RESUMED,
 };
 
 // ── startup sweep ────────────────────────────────────────────────────────────
@@ -199,26 +199,29 @@ pub(super) async fn resolve_item_probe_path(
     pool: &SqlitePool,
     item: &plans_repo::PlanItemRow,
     prefer_source: bool,
-) -> Option<Utf8PathBuf> {
+) -> Result<Option<Utf8PathBuf>, DbError> {
     let (first, second) = if prefer_source {
         (item.from_root_id.as_deref(), item.to_root_id.as_deref())
     } else {
         (item.to_root_id.as_deref(), item.from_root_id.as_deref())
     };
 
+    // astro-plan-2k9bh: only a genuine miss moves on to the next candidate. A
+    // lookup error is returned, so resume never skips the check or probes the
+    // wrong disk because the database hiccuped.
     for root_id in [first, second].into_iter().flatten() {
-        if let Some(root) = resolve_root_path(pool, root_id).await {
-            return Some(Utf8PathBuf::from(root));
+        if let Some(root) = try_resolve_root_path(pool, root_id).await? {
+            return Ok(Some(Utf8PathBuf::from(root)));
         }
     }
 
     if let Some(archive) = item.archive_path.as_deref().filter(|a| !a.is_empty()) {
         let p = Utf8PathBuf::from(archive);
         if p.is_absolute() {
-            return Some(nearest_existing_ancestor(&p));
+            return Ok(Some(nearest_existing_ancestor(&p)));
         }
     }
-    None
+    Ok(None)
 }
 
 /// Walk up from `path` to the nearest ancestor that exists on disk.
@@ -297,7 +300,9 @@ pub(super) async fn revalidate_pause_condition(
             else {
                 return Ok(());
             };
-            let Some(probe_path) = resolve_item_probe_path(pool, &item, true).await else {
+            let Some(probe_path) =
+                resolve_item_probe_path(pool, &item, true).await.map_err(db_err)?
+            else {
                 return Ok(());
             };
             fs_executor::ops::recheck_volume_available(&probe_path).map_err(|failure| {
@@ -317,7 +322,9 @@ pub(super) async fn revalidate_pause_condition(
             else {
                 return Ok(());
             };
-            let Some(probe_path) = resolve_item_probe_path(pool, &item, false).await else {
+            let Some(probe_path) =
+                resolve_item_probe_path(pool, &item, false).await.map_err(db_err)?
+            else {
                 return Ok(());
             };
             let required_bytes = u64::try_from(item.approved_size_bytes.unwrap_or(0)).unwrap_or(0);
@@ -405,17 +412,16 @@ pub async fn resume_plan(
     // root map (mirrors apply_plan's item preparation, T023a).
     let item_rows = plans_repo::list_plan_items(pool, plan_id).await.map_err(db_err)?;
 
-    let mut root_map: HashMap<String, Utf8PathBuf> = HashMap::new();
-    for row in &item_rows {
-        for rid in [row.from_root_id.as_ref(), row.to_root_id.as_ref()].into_iter().flatten() {
-            if root_map.contains_key(rid) {
-                continue;
-            }
-            if let Some(path) = resolve_root_path(pool, rid).await {
-                root_map.insert(rid.clone(), Utf8PathBuf::from(path));
-            }
-        }
-    }
+    // astro-plan-2k9bh: a lookup error aborts before the resume transition
+    // and the worker launch; see `apply_plan`.
+    let root_map = try_build_root_map(
+        pool,
+        item_rows.iter().flat_map(|r| {
+            [r.from_root_id.as_deref(), r.to_root_id.as_deref()].into_iter().flatten()
+        }),
+    )
+    .await
+    .map_err(db_err)?;
 
     // `pending` items are the genuine remaining work; `failed` items are
     // included too (not for re-execution — `execute_plan`'s forward loop

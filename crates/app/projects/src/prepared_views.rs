@@ -341,7 +341,8 @@ pub async fn regenerate_prepared_view(
         Vec::new();
 
     for item in &items {
-        let source = crate::source_view_verify::resolve_source(pool, &item.inventory_item_id).await;
+        let source =
+            crate::source_view_verify::resolve_source(pool, &item.inventory_item_id).await?;
         match source.abs_path {
             Some(abs_path) if !source.source_gone => resolved_items.push((item, abs_path)),
             _ => unresolved_count += 1,

@@ -368,7 +368,30 @@ pub async fn try_resolve_root_path(
     Ok(loaded)
 }
 
-/// Best-effort [`try_resolve_root_path`]: a lookup error reads as "unresolved".
-pub async fn resolve_root_path(pool: &SqlitePool, root_id: &str) -> Option<String> {
-    try_resolve_root_path(pool, root_id).await.ok().flatten()
+/// Resolve every distinct root id to its absolute path, in one map.
+///
+/// A root with no row anywhere (a genuine miss) is simply absent from the
+/// map, so callers keep their documented unresolved-root behaviour. A
+/// database error is NOT a miss: it is returned before the caller claims,
+/// moves, trashes, deletes or records anything (astro-plan-2k9bh), so a
+/// half-built map can never send a file to the wrong root.
+pub async fn try_build_root_map<'a>(
+    pool: &SqlitePool,
+    root_ids: impl IntoIterator<Item = &'a str>,
+) -> Result<HashMap<String, Utf8PathBuf>, DbError> {
+    let mut root_map = HashMap::new();
+    for rid in root_ids {
+        if root_map.contains_key(rid) {
+            continue;
+        }
+        match try_resolve_root_path(pool, rid).await? {
+            Some(path) => {
+                root_map.insert(rid.to_owned(), Utf8PathBuf::from(path));
+            }
+            None => {
+                tracing::warn!(root_id = %rid, "plan item references unknown root (not in library_root or registered_sources)");
+            }
+        }
+    }
+    Ok(root_map)
 }

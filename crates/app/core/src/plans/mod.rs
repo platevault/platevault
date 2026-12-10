@@ -34,7 +34,7 @@ use persistence_plans::repositories::plans as repo;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
 
-use crate::plan_apply::resolve_root_path;
+use crate::plan_apply::try_build_root_map;
 
 mod approve;
 mod archive;
@@ -229,19 +229,18 @@ fn item_row_to_detail(row: repo::PlanItemRow) -> PlanItemDetail {
 // ── Archive path resolution helpers (shared by approve + archive) ─────────────
 
 /// Build a `from_root_id → absolute library root path` map for the given
-/// archived items (T023a pattern, `crate::plan_apply::resolve_root_path`).
+/// archived items (T023a pattern, `crate::plan_apply::try_build_root_map`).
+///
+/// # Errors
+///
+/// A failed root lookup returns `internal.database` (astro-plan-2k9bh), so the
+/// caller stops before approving, trashing or deleting anything. A root with
+/// no row is a genuine miss and is simply absent from the map.
 async fn build_root_map(
     pool: &SqlitePool,
     items: &[&repo::PlanItemRow],
-) -> HashMap<String, Utf8PathBuf> {
-    let mut root_map = HashMap::new();
-    for rid in items.iter().filter_map(|i| i.from_root_id.as_deref()) {
-        if root_map.contains_key(rid) {
-            continue;
-        }
-        if let Some(path) = resolve_root_path(pool, rid).await {
-            root_map.insert(rid.to_owned(), Utf8PathBuf::from(path));
-        }
-    }
-    root_map
+) -> Result<HashMap<String, Utf8PathBuf>, ContractError> {
+    try_build_root_map(pool, items.iter().filter_map(|i| i.from_root_id.as_deref()))
+        .await
+        .map_err(db_err)
 }

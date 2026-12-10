@@ -202,7 +202,7 @@ async fn plan_apply_callbacks_persist_every_producible_failure_code() {
     }
 }
 
-/// Regression (FIX review, priority-check #2): `resolve_root_path`'s
+/// Regression (FIX review, priority-check #2): `try_resolve_root_path`'s
 /// `registered_sources` read-through must never resurface a
 /// pre-remap path after `apply_root_remap` commits the new one.
 #[tokio::test]
@@ -234,7 +234,7 @@ async fn resolve_root_path_reflects_remap_not_stale_cache() {
 
     // Populate the cache via the same registered_sources fallback branch
     // apply_plan's root_map build resolves through.
-    let resolved = resolve_root_path(db.pool(), &reg.source_id).await;
+    let resolved = try_resolve_root_path(db.pool(), &reg.source_id).await.unwrap();
     assert_eq!(resolved.as_deref(), Some("/tmp"), "must resolve the registered path");
 
     // Remap must invalidate the cache entry after its DB write commits.
@@ -242,11 +242,11 @@ async fn resolve_root_path_reflects_remap_not_stale_cache() {
         .await
         .unwrap();
 
-    let after_remap = resolve_root_path(db.pool(), &reg.source_id).await;
+    let after_remap = try_resolve_root_path(db.pool(), &reg.source_id).await.unwrap();
     assert_eq!(
         after_remap.as_deref(),
         Some("/var/tmp"),
-        "resolve_root_path must return the remapped path, not a stale cached one"
+        "try_resolve_root_path must return the remapped path, not a stale cached one"
     );
 }
 
@@ -2664,7 +2664,7 @@ async fn gfd2_completed_path_sweeps_orphaned_applying_items() {
 /// Boot reconciliation classifies each crashed-plan item against filesystem
 /// reality: a completed move heals to `succeeded`, an untouched move is left
 /// for resume, and an ambiguous (both endpoints present) move is flagged for
-/// user review. Exercises the real `resolve_root_path` + fs-probe path.
+/// user review. Exercises the real `try_resolve_root_path` + fs-probe path.
 #[tokio::test]
 async fn reconcile_crashed_plans_classifies_all_three_verdicts() {
     use contracts_core::first_run::{

@@ -71,6 +71,14 @@ pub async fn approve_plan(
         ));
     }
 
+    // astro-plan-2k9bh: resolve the item roots BEFORE the plan is marked
+    // approved. A failed lookup refuses approval; it must never leave an
+    // approved plan without its stale-file snapshot (the executor accepts two
+    // absent snapshot fields).
+    let item_rows = repo::list_plan_items(pool, plan_id).await.map_err(db_err)?;
+    let item_refs: Vec<&repo::PlanItemRow> = item_rows.iter().collect();
+    let root_map = build_root_map(pool, &item_refs).await?;
+
     let approved_at = Timestamp::now_iso();
 
     // Approval token: HMAC placeholder. Spec 025 will consume and verify this.
@@ -87,9 +95,6 @@ pub async fn approve_plan(
     // (source already gone, or a destination-only item with no source) just
     // leaves the snapshot columns NULL — apply-time `SourceMissing` is the
     // real backstop for a genuinely absent file.
-    let item_rows = repo::list_plan_items(pool, plan_id).await.map_err(db_err)?;
-    let item_refs: Vec<&repo::PlanItemRow> = item_rows.iter().collect();
-    let root_map = build_root_map(pool, &item_refs).await;
     for item in &item_rows {
         if item.from_relative_path.is_empty() {
             continue; // no source (e.g. mkdir) — nothing to snapshot

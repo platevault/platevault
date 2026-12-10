@@ -70,7 +70,7 @@ async fn seed_item_failed(
 }
 
 /// Register a `registered_sources` root row pointing at a real directory, so
-/// `resolve_root_path`/the T023a root-map machinery has something real to
+/// `try_resolve_root_path`/the T023a root-map machinery has something real to
 /// resolve (required for the volume/disk probes, which target the plan
 /// item's root path).
 async fn register_root(pool: &sqlx::SqlitePool, path: &std::path::Path) -> String {

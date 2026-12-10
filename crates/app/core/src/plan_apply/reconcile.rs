@@ -27,7 +27,7 @@ use camino::Utf8PathBuf;
 use domain_core::ids::{new_id, Timestamp};
 use sqlx::SqlitePool;
 
-use super::{apply_repo, resolve_root_path};
+use super::{apply_repo, try_build_root_map};
 use fs_executor::{classify, MutationShape, ReconcileVerdict};
 use fs_pathsafe::contain::normalize_utf8;
 
@@ -73,8 +73,9 @@ fn shape_for(action: &str) -> MutationShape {
 ///
 /// # Errors
 ///
-/// Returns [`persistence_core::DbError`] on connection failure. Path-resolution
-/// gaps for individual items are not fatal — they classify as ambiguous.
+/// Returns [`persistence_core::DbError`] on connection failure, including a
+/// failed root lookup. A root with no row is not fatal — its items classify
+/// as ambiguous.
 pub async fn reconcile_crashed_plans(
     pool: &SqlitePool,
     plan_ids: &[String],
@@ -84,18 +85,17 @@ pub async fn reconcile_crashed_plans(
         return Ok(ReconcileReport::default());
     }
 
-    // Resolve each referenced root once. A root that no longer resolves leaves
-    // its items' paths as None, which the classifier treats as ambiguous.
-    let mut root_map: HashMap<String, Utf8PathBuf> = HashMap::new();
-    for item in &items {
-        for rid in [item.from_root_id.as_ref(), item.to_root_id.as_ref()].into_iter().flatten() {
-            if !root_map.contains_key(rid) {
-                if let Some(path) = resolve_root_path(pool, rid).await {
-                    root_map.insert(rid.clone(), Utf8PathBuf::from(path));
-                }
-            }
-        }
-    }
+    // Resolve each referenced root once. A root with no row leaves its items'
+    // paths as None, which the classifier treats as ambiguous. A lookup ERROR
+    // is returned before any item is classified (astro-plan-2k9bh): an
+    // unread source must never be recorded as a failed item.
+    let root_map = try_build_root_map(
+        pool,
+        items.iter().flat_map(|i| {
+            [i.from_root_id.as_deref(), i.to_root_id.as_deref()].into_iter().flatten()
+        }),
+    )
+    .await?;
 
     let mut report = ReconcileReport::default();
     let mut ambiguous: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();

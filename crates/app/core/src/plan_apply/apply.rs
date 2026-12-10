@@ -1,8 +1,8 @@
 use super::{
     append_plan_transition, apply_repo, bus_err, check_overlap_and_register, compute_plan_path_set,
-    db_err, execute_plan, item_row_to_executor_item, json, new_id, plans_repo, resolve_root_path,
+    db_err, execute_plan, item_row_to_executor_item, json, new_id, plans_repo, try_build_root_map,
     verify_approval_token, ActiveRun, ActiveRunGuard, ApplyOutcome, CancellationToken,
-    ContractError, ErrorCode, ErrorSeverity, EventBus, ExecutorItem, HashMap, OpEventEmitter,
+    ContractError, ErrorCode, ErrorSeverity, EventBus, ExecutorItem, OpEventEmitter,
     OperationEventSink, OperationEventType, OperationId, OperationStatus, PlanApplyCallbacks,
     PlanApplyResponse, PlanApplyingStarted, RetryQueue, SkipSet, Source, SqlitePool,
     TerminalCounts, Timestamp, Utf8PathBuf, TOPIC_PLAN_APPLYING_STARTED,
@@ -76,28 +76,25 @@ pub async fn apply_plan(
     let item_rows = plans_repo::list_plan_items(pool, plan_id).await.map_err(db_err)?;
 
     // T023a: Build a root_id → absolute_path map so the path-gate fires on
-    // real items. Collect the unique root_ids referenced by this plan's items.
-    let mut root_map: HashMap<String, Utf8PathBuf> = HashMap::new();
-    for row in &item_rows {
-        // A plan item may carry distinct source and destination roots; resolve
-        // every referenced root so the executor can anchor both sides.
-        for rid in [row.from_root_id.as_ref(), row.to_root_id.as_ref()].into_iter().flatten() {
-            if root_map.contains_key(rid) {
-                continue;
-            }
-            // Resolve a root id → absolute path. Roots added through the setup
-            // wizard live in `registered_sources` (the gen-3 source model) and
-            // are NOT mirrored into the legacy `library_root` table, so fall
-            // back to `registered_sources` when `library_root` has no row.
-            // Without this, inbox `move` plans resolve to bare relative paths
-            // and every apply fails with `source.missing`.
-            if let Some(path) = resolve_root_path(pool, rid).await {
-                root_map.insert(rid.clone(), Utf8PathBuf::from(path));
-            } else {
-                tracing::warn!(root_id = %rid, "plan item references unknown root (not in library_root or registered_sources); path gate will be inactive for this item");
-            }
-        }
-    }
+    // real items. A plan item may carry distinct source and destination
+    // roots; resolve every referenced root so the executor can anchor both
+    // sides. Roots added through the setup wizard live in
+    // `registered_sources` and are NOT mirrored into `library_root`, so the
+    // lookup falls back to it (without that, inbox `move` plans resolve to
+    // bare relative paths and fail with `source.missing`).
+    //
+    // astro-plan-2k9bh: a lookup error aborts here, before the overlap claim
+    // and the state CAS. A partial map would let a relative destination fall
+    // back to the SOURCE root and move a cross-root file within the wrong
+    // volume.
+    let root_map = try_build_root_map(
+        pool,
+        item_rows.iter().flat_map(|r| {
+            [r.from_root_id.as_deref(), r.to_root_id.as_deref()].into_iter().flatten()
+        }),
+    )
+    .await
+    .map_err(db_err)?;
 
     let plan_destination_root: Option<Utf8PathBuf> =
         plan_row.destination_root.as_deref().map(Utf8PathBuf::from);
