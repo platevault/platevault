@@ -350,7 +350,7 @@ impl Catalog {
         // a retiring asset: a damaged index must not hide an entry whose own
         // stored source is in the location.
         let rows = sqlx::query(
-            "SELECT p.id AS project_id, p.name, m.generation, e.seq, e.asset_id \
+            "SELECT p.id AS project_id, p.name, m.generation, e.seq, e.asset_id, e.master_id \
              FROM view_manifest_entries e JOIN view_manifests m \
              ON m.project_id = e.project_id AND m.generation = e.generation \
              JOIN projects p ON p.id = e.project_id WHERE m.state = 'installed' \
@@ -358,22 +358,7 @@ impl Catalog {
         )
         .fetch_all(&mut *conn)
         .await?;
-        let mut views: BTreeMap<Uuid, (String, Revision, HashMap<u32, Uuid>)> = BTreeMap::new();
-        for row in &rows {
-            let id = parse_uuid(&row.try_get::<String, _>("project_id")?)?;
-            let asset = parse_uuid(&row.try_get::<String, _>("asset_id")?)?;
-            let seq = u32::try_from(row.try_get::<i64, _>("seq")?)
-                .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
-            let (_, _, placed) = match views.entry(id) {
-                std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
-                std::collections::btree_map::Entry::Vacant(slot) => slot.insert((
-                    row.try_get("name")?,
-                    revision(row.try_get("generation")?)?,
-                    HashMap::new(),
-                )),
-            };
-            placed.insert(seq, asset);
-        }
+        let views = indexed_views(&rows)?;
         // Each View's entries are read through the manifest reader, so an entry
         // that does not decode fails the review instead of passing as read.
         let mut references = Vec::new();
@@ -395,12 +380,19 @@ impl Catalog {
                 entries: Vec::new(),
             };
             for entry in &manifest.entries {
-                let indexed = placed.remove(&entry.seq);
+                let (indexed, indexed_master) = placed.remove(&entry.seq).unwrap_or_default();
                 let source = match entry.source {
                     EntrySource::Light { asset_id, .. }
                     | EntrySource::CalibrationFrame { asset_id, .. } => Some(asset_id),
                     EntrySource::Master { .. } => None,
                 };
+                let source_master = match entry.source {
+                    EntrySource::Master { master_id, .. } => Some(master_id),
+                    _ => None,
+                };
+                if source_master != indexed_master {
+                    return Err(damaged(format!("entry {} disagrees with its index", entry.seq)));
+                }
                 let names = |asset: Option<Uuid>| asset.is_some_and(|a| assets.contains(&a));
                 if !names(source) && !names(indexed) {
                     continue;
@@ -416,7 +408,9 @@ impl Catalog {
                     .entries
                     .push(ReferenceEntry { asset_id: asset, path: entry.path.clone() });
             }
-            if let Some((seq, _)) = placed.iter().find(|(_, asset)| assets.contains(asset)) {
+            if let Some((seq, _)) =
+                placed.iter().find(|(_, (asset, _))| asset.is_some_and(|a| assets.contains(&a)))
+            {
                 return Err(damaged(format!("entry {seq} is missing")));
             }
             if !reference.entries.is_empty() {
@@ -1596,6 +1590,38 @@ async fn copy_view_settings(
     .execute(&mut *conn)
     .await?;
     Ok(())
+}
+
+/// An installed View's entry index: `seq` to (asset id, master id).
+type EntryIndex = HashMap<u32, (Option<Uuid>, Option<Uuid>)>;
+/// A Project's name, installed generation and entry index.
+type IndexedView = (String, Revision, EntryIndex);
+
+fn optional_uuid(row: &sqlx::sqlite::SqliteRow, column: &str) -> Result<Option<Uuid>> {
+    row.try_get::<Option<String>, _>(column)?.map(|text| parse_uuid(&text)).transpose()
+}
+
+/// The installed Views' entry indexes by Project.
+fn indexed_views(rows: &[SqliteRow]) -> Result<BTreeMap<Uuid, IndexedView>> {
+    let mut views: BTreeMap<Uuid, IndexedView> = BTreeMap::new();
+    for row in rows {
+        let id = parse_uuid(&row.try_get::<String, _>("project_id")?)?;
+        // A Master row is indexed by its master id and has no asset id.
+        let asset = optional_uuid(row, "asset_id")?;
+        let master = optional_uuid(row, "master_id")?;
+        let seq = u32::try_from(row.try_get::<i64, _>("seq")?)
+            .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
+        let (_, _, placed) = match views.entry(id) {
+            std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+            std::collections::btree_map::Entry::Vacant(slot) => slot.insert((
+                row.try_get("name")?,
+                revision(row.try_get("generation")?)?,
+                HashMap::new(),
+            )),
+        };
+        placed.insert(seq, (asset, master));
+    }
+    Ok(views)
 }
 
 #[cfg(test)]

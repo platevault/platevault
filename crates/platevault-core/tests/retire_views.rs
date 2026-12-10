@@ -178,6 +178,32 @@ async fn retire_fails_when_only_the_view_index_names_other_assets() {
     assert_view_unreadable(&world, &earlier).await;
 }
 
+/// A calibration Master placed in the View is indexed by its Master id with no
+/// asset id. It is not damage: reviewing the location still succeeds.
+#[tokio::test]
+async fn retire_review_accepts_a_master_entry_with_no_asset_id() {
+    let world = world(ViewMode::Symlinks).await;
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    let mut conn = world.conn().await;
+    for sql in ["PRAGMA foreign_keys = OFF", "DROP TRIGGER view_manifest_entries_built_update"] {
+        sqlx::query(sql).execute(&mut conn).await.unwrap();
+    }
+    let changed = sqlx::query(
+        "UPDATE view_manifest_entries SET asset_id = NULL, master_id = ?1, \
+         entry = json_set(entry, '$.source', json_object('source', 'master', \
+         'kind', input, 'masterId', ?1, 'revision', 1)) \
+         WHERE seq = (SELECT MIN(seq) FROM view_manifest_entries WHERE input != 'light')",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert!(changed > 0, "the View holds a calibration entry to turn into a Master entry");
+
+    world.library.review_retire_location(world.captures.id).await.unwrap();
+}
+
 async fn assert_view_unreadable(world: &apply_support::World, earlier: &RetireReview) {
     let named = |error: LibraryError| {
         let text = error.to_string();
