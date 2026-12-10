@@ -257,8 +257,10 @@ jobs:
       # .app inside each .dmg, attached read-only. MACOS_REQUIRE_SIGNED makes
       # a missing identity fail too, so an ad-hoc bundle never passes here.
       # With Developer ID signing on (vars.ENABLE_MACOS_SIGNING), the same
-      # checks run against vars.APPLE_SIGNING_IDENTITY, whose chain must be
-      # Apple's Developer ID CA instead of the self-signed pin. It is passed
+      # checks run against vars.APPLE_SIGNING_IDENTITY, and codesign must
+      # verify each object against a requirement anchored to Apple with the
+      # Developer ID markers and team vars.APPLE_TEAM_ID, instead of the
+      # self-signed pin. The identity is passed
       # as MACOS_DEVELOPER_ID_IDENTITY, not APPLE_SIGNING_IDENTITY, so the
       # self-signed identity from GITHUB_ENV can never stand in for it.
       - name: Check the macOS app signature
@@ -267,6 +269,7 @@ jobs:
           MACOS_REQUIRE_SIGNED: '1'
           MACOS_SIGNING_MODE: ${{ vars.ENABLE_MACOS_SIGNING == 'true' && 'developer-id' || 'self-signed' }}
           MACOS_DEVELOPER_ID_IDENTITY: ${{ vars.ENABLE_MACOS_SIGNING == 'true' && vars.APPLE_SIGNING_IDENTITY || '' }}
+          MACOS_DEVELOPER_ID_TEAM: ${{ vars.ENABLE_MACOS_SIGNING == 'true' && vars.APPLE_TEAM_ID || '' }}
         run: bash scripts/macos-check-app-signature.sh
 
       # The import step's keychain holds the private key. Delete it as soon as

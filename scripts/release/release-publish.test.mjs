@@ -12,7 +12,7 @@
 //
 // Pure Node. Run: node scripts/release/release-publish.test.mjs
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -124,11 +124,30 @@ throws(() => parsePathList('{"a":1}'), /JSON array/, 'a non-array is refused');
     `stage copies files under their asset names, skipping the .app directory: ${names}`);
   check(staged.length === 3, 'stage returns the staged paths');
   check(readFileSync(join(out, 'PlateVault_0.8.0_aarch64.dmg'), 'utf8') === `bytes of ${files[2]}`, 'stage copies the bytes');
-  throws(() => stage([join(bundle, 'PlateVault.app')], out, '0.8.0', 'x64'), /no bundles/, 'an empty stage fails');
+  // A non-empty destination is refused and left as it was.
+  throws(() => stage(files, out, '0.8.0', 'x64'), /not empty/, 'stage refuses a non-empty destination');
+  check(readdirSync(out).length === 3, 'a refused stage leaves the destination alone');
+  // Rejected input never touches an existing destination.
+  const keep = join(root, 'keep');
+  mkdirSync(keep);
+  writeFileSync(join(keep, 'marker'), 'mine');
+  throws(() => stage([join(bundle, 'PlateVault.app')], keep, '0.8.0', 'x64'), /no bundles/, 'an empty stage fails');
+  throws(() => stage([join(bundle, 'missing.dmg')], keep, '0.8.0', 'x64'), /ENOENT/, 'a missing bundle fails');
+  writeFileSync(join(root, 'PlateVault.app.tar.gz'), 'other');
+  throws(() => stage([files[0], join(root, 'PlateVault.app.tar.gz')], keep, '0.8.0', 'x64'), /two files/, 'a name clash fails');
+  const fresh = join(root, 'fresh');
+  throws(() => stage([], fresh, '0.8.0', 'x64'), /no bundles/, 'an empty list fails');
+  check(!existsSync(fresh), 'rejected input creates no destination');
+  const emptyCli = spawnSync(process.execPath, [join(HERE, 'stage-release-assets.mjs'), '--out', keep, '--version', '0.8.0', '--paths-json', '[]'],
+    { encoding: 'utf8' });
+  check(emptyCli.status === 1 && /no bundles/.test(emptyCli.stderr), `the stage CLI refuses an empty list: ${emptyCli.status} ${emptyCli.stderr}`);
+  check(JSON.stringify(readdirSync(keep)) === '["marker"]' && readFileSync(join(keep, 'marker'), 'utf8') === 'mine',
+    'an existing file survives rejected input');
   // The CLI reads the paths as JSON, as the workflow passes them.
-  const cli = spawnSync(process.execPath, [join(HERE, 'stage-release-assets.mjs'), '--out', out, '--version', '0.8.0', '--arch', 'x64',
+  const cliOut = join(root, 'cli out');
+  const cli = spawnSync(process.execPath, [join(HERE, 'stage-release-assets.mjs'), '--out', cliOut, '--version', '0.8.0', '--arch', 'x64',
     '--paths-json', JSON.stringify(files.slice(0, 2)), '--paths-json', JSON.stringify(files.slice(2))], { encoding: 'utf8' });
-  check(cli.status === 0 && readdirSync(out).length === 3, `the stage CLI takes JSON lists: ${cli.status} ${cli.stderr}`);
+  check(cli.status === 0 && readdirSync(cliOut).length === 3, `the stage CLI takes JSON lists: ${cli.status} ${cli.stderr}`);
   rmSync(root, { recursive: true, force: true });
 }
 
@@ -328,6 +347,8 @@ function jobs(file) {
     'the macOS signature check uses the Developer ID mode when Developer ID signing is on');
   check(sigStep.includes("MACOS_DEVELOPER_ID_IDENTITY: ${{ vars.ENABLE_MACOS_SIGNING == 'true' && vars.APPLE_SIGNING_IDENTITY || '' }}"),
     'the macOS signature check gets the Developer ID identity');
+  check(sigStep.includes("MACOS_DEVELOPER_ID_TEAM: ${{ vars.ENABLE_MACOS_SIGNING == 'true' && vars.APPLE_TEAM_ID || '' }}"),
+    'the macOS signature check gets the Developer ID team for its Apple-anchored requirement');
   check(!/\n {10}APPLE_SIGNING_IDENTITY:/.test(sigStep), 'the check never overrides the imported self-signed identity');
   // A path list read in bash comes from jq -b, so jq.exe adds no CR.
   for (const line of code.split('\n').filter((l) => /jq -r/.test(l) && /artifact|PATHS|tauri \+/.test(l))) {

@@ -19,7 +19,7 @@
 //     --paths-json '<JSON array>' [--paths-json '<JSON array>']...
 // --version defaults to apps/desktop/src-tauri/tauri.conf.json's; --arch to
 // aarch64 on arm64 and x64 otherwise.
-import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -40,19 +40,23 @@ export function assetName(file, version, arch) {
   return `${name.slice(0, at)}_${version}_${arch}${name.slice(at)}`;
 }
 
-/** Copies the files among `paths` into `out`; returns the staged paths. */
+/**
+ * Copies the files among `paths` into `out`; returns the staged paths.
+ * Every input is checked before `out` is touched, and `out` must be absent or
+ * empty: an existing file there is never deleted or overwritten.
+ */
 export function stage(paths, out, version, arch) {
-  rmSync(out, { recursive: true, force: true });
-  mkdirSync(out, { recursive: true });
   const staged = new Map();
   for (const path of [...new Set(paths)]) {
     if (statSync(path).isDirectory()) continue;
     const name = assetName(path, version, arch);
     if (staged.has(name)) throw new Error(`two files would be uploaded as ${name}: ${staged.get(name)} and ${path}`);
     staged.set(name, path);
-    copyFileSync(path, join(out, name));
   }
   if (staged.size === 0) throw new Error('no bundles to stage');
+  if (existsSync(out) && readdirSync(out).length > 0) throw new Error(`${out} is not empty; stage into a fresh directory`);
+  mkdirSync(out, { recursive: true });
+  for (const [name, path] of staged) copyFileSync(path, join(out, name), constants.COPYFILE_EXCL);
   return [...staged.keys()].map((name) => join(out, name));
 }
 

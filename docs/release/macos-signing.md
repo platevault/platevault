@@ -87,8 +87,11 @@ keeps no bundle and publishes nothing. It never runs on a pull request.
 
 With Developer ID signing on (`ENABLE_MACOS_SIGNING`), the release build checks
 the .app, the .dmg and the .app inside the .dmg against
-`vars.APPLE_SIGNING_IDENTITY` instead, and requires Apple's Developer ID chain
-in place of the self-signed certificate pin.
+`vars.APPLE_SIGNING_IDENTITY` instead. In place of the self-signed
+certificate pin, `codesign --verify --strict` must accept each of them against
+a requirement anchored to Apple: `anchor apple generic`, the Developer ID
+intermediate and Developer ID Application leaf markers, and the leaf's team
+equal to `vars.APPLE_TEAM_ID`. Matching certificate names are not enough.
 
 ## Certificate rotation
 

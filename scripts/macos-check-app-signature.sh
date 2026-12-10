@@ -16,8 +16,12 @@
 #     (MACOS_SIGNING_CERT_SHA256_FILE overrides the path), so another
 #     certificate with the same name fails;
 #   - developer-id (vars.ENABLE_MACOS_SIGNING): MACOS_DEVELOPER_ID_IDENTITY,
-#     whose chain must run through Apple's "Developer ID Certification
-#     Authority" to "Apple Root CA". The self-signed pin is not used here.
+#     and codesign must verify the signature against a code requirement
+#     anchored to Apple: an Apple-issued chain (anchor apple generic), the
+#     Developer ID intermediate and Developer ID Application leaf markers, and
+#     the leaf's team (subject.OU) equal to MACOS_DEVELOPER_ID_TEAM, a
+#     non-secret 10-character team id. Certificate names alone prove nothing
+#     here. The self-signed pin is not used in this mode.
 # When that identity is set, the .app and each .dmg must:
 #   - not be ad-hoc signed, and carry that identity as their first Authority;
 #   - match the mode's certificate check above;
@@ -58,7 +62,18 @@ dmgs=("${bundle_root}"/dmg/*.dmg)
 mode="${MACOS_SIGNING_MODE:-self-signed}"
 case "${mode}" in
   self-signed) expected="${APPLE_SIGNING_IDENTITY:-}" ;;
-  developer-id) expected="${MACOS_DEVELOPER_ID_IDENTITY:-}" ;;
+  developer-id)
+    expected="${MACOS_DEVELOPER_ID_IDENTITY:-}"
+    team="${MACOS_DEVELOPER_ID_TEAM:-}"
+    if ! [[ "${team}" =~ ^[A-Z0-9]{10}$ ]]; then
+      echo "::error::MACOS_SIGNING_MODE is developer-id but MACOS_DEVELOPER_ID_TEAM is '${team}'; expected a 10-character Apple team id"
+      exit 1
+    fi
+    # Apple's Developer ID requirement (TN2206): an Apple anchor, the
+    # Developer ID CA marker on the intermediate, the Developer ID
+    # Application marker on the leaf, and the expected team.
+    requirement="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"${team}\""
+    ;;
   *)
     echo "::error::MACOS_SIGNING_MODE is '${mode}'; expected self-signed or developer-id"
     exit 2
@@ -99,7 +114,7 @@ leaf_fingerprint() {
 
 # Checks $1 against the expected identity and the mode's certificate check.
 check_signed() {
-  local target="$1" authority fingerprint chain
+  local target="$1" authority fingerprint
   shift
   describe "${target}" || return 1
   if grep -q '^Signature=adhoc' <<<"${details}"; then
@@ -112,12 +127,10 @@ check_signed() {
     return 1
   fi
   if [ "${mode}" = developer-id ]; then
-    chain="$(printf '%s\n' "${details}" | sed -n 's/^Authority=//p' | tail -n +2)"
-    if ! grep -qx 'Developer ID Certification Authority' <<<"${chain}" || ! grep -qx 'Apple Root CA' <<<"${chain}"; then
-      echo "::error::${target} is signed by '${authority}', but its chain ($(tr '\n' ';' <<<"${chain}")) does not run through Developer ID Certification Authority to Apple Root CA"
+    if ! codesign --verify "$@" --strict --verbose=2 -R="${requirement}" "${target}"; then
+      echo "::error::${target} is signed by '${authority}', but does not satisfy the Developer ID requirement for team ${team}: ${requirement}"
       return 1
     fi
-    codesign --verify "$@" --strict --verbose=2 "${target}"
     echo "${target} is signed by '${authority}' (Developer ID)."
     return 0
   fi

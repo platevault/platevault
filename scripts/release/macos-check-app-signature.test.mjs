@@ -28,6 +28,10 @@ exit 0
 `;
 
 // The stub answers the four codesign forms the script uses, from STUB_* vars.
+// A --verify with -R=<requirement> passes only when the requirement is
+// Apple-anchored with the Developer ID markers and STUB_TEAM's OU, and the
+// stubbed signature has an Apple anchor (STUB_APPLE_ANCHOR, default on), as
+// the real codesign would decide from the certificate chain.
 const STUB = `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$STUB_LOG"
 target="\${@: -1}"
@@ -39,6 +43,16 @@ for arg in "$@"; do
     --verify)
       if [ "$unsigned" = true ]; then echo "$target: code object is not signed at all" >&2; exit 1; fi
       case "$target" in *"\${STUB_VERIFY_FAIL:-//none//}"*) echo "$target: invalid signature" >&2; exit 1 ;; esac
+      for r in "$@"; do
+        case "$r" in -R=*)
+          req="\${r#-R=}"
+          case "$req" in
+            *'anchor apple generic'*'certificate 1[field.1.2.840.113635.100.6.2.6] exists'*'certificate leaf[field.1.2.840.113635.100.6.1.13] exists'*"certificate leaf[subject.OU] = \\"\${STUB_TEAM:-}\\""*) ;;
+            *) echo "$target: test-requirement: code failed to satisfy specified code requirement(s)" >&2; exit 3 ;;
+          esac
+          if [ -z "\${STUB_APPLE_ANCHOR-1}" ]; then echo "$target: test-requirement: code failed to satisfy specified code requirement(s)" >&2; exit 3; fi
+        esac
+      done
       exit 0 ;;
     --extract-certificates=*)
       [ "$unsigned" = true ] && exit 1
@@ -168,23 +182,52 @@ run('a signed leg with an unsigned .dmg fails', { env: { MACOS_REQUIRE_SIGNED: '
 const DEV_ID = 'Developer ID Application: PlateVault (TEAM123456)';
 const DEV_CHAIN = 'Developer ID Certification Authority|Apple Root CA';
 const devEnv = (extra = {}) => ({
-  MACOS_SIGNING_MODE: 'developer-id', MACOS_DEVELOPER_ID_IDENTITY: DEV_ID, MACOS_REQUIRE_SIGNED: '1',
-  APPLE_SIGNING_IDENTITY: '', STUB_AUTHORITY: DEV_ID, STUB_CHAIN: DEV_CHAIN, STUB_CERT: other.der, ...extra,
+  MACOS_SIGNING_MODE: 'developer-id', MACOS_DEVELOPER_ID_IDENTITY: DEV_ID, MACOS_DEVELOPER_ID_TEAM: 'TEAM123456',
+  MACOS_REQUIRE_SIGNED: '1', APPLE_SIGNING_IDENTITY: '', STUB_AUTHORITY: DEV_ID, STUB_CHAIN: DEV_CHAIN,
+  STUB_TEAM: 'TEAM123456', STUB_CERT: other.der, ...extra,
 });
+const DEV_REQ = '-R=anchor apple generic and certificate 1\\[field\\.1\\.2\\.840\\.113635\\.100\\.6\\.2\\.6\\] exists and '
+  + 'certificate leaf\\[field\\.1\\.2\\.840\\.113635\\.100\\.6\\.1\\.13\\] exists and certificate leaf\\[subject\\.OU\\] = "TEAM123456"';
 run('Developer ID: a Developer ID app, dmg and enclosed app pass, without the self-signed pin', {
   env: devEnv(),
   expectStatus: 0,
   pattern: /\(Developer ID\)\.[\s\S]*\.dmg is signed by[\s\S]*PlateVault1\.app is signed by/,
-  logPattern: /--verify --deep --strict[^\n]*\.dmg\n[\s\S]*hdiutil attach[\s\S]*--verify --deep --strict[^\n]*PlateVault1\.app/,
+  logPattern: new RegExp([
+    `--verify --deep --strict --verbose=2 ${DEV_REQ} [^\\n]*bundle/macos/PlateVault\\.app\\n`,
+    `[\\s\\S]*--verify --deep --strict --verbose=2 ${DEV_REQ} [^\\n]*\\.dmg\\n`,
+    '[\\s\\S]*hdiutil attach',
+    `[\\s\\S]*--verify --deep --strict --verbose=2 ${DEV_REQ} [^\\n]*PlateVault1\\.app\\n`,
+  ].join('')),
+});
+run('Developer ID: matching names without an Apple anchor fail the requirement', {
+  env: devEnv({ STUB_APPLE_ANCHOR: '' }),
+  expectStatus: 1,
+  pattern: /does not satisfy the Developer ID requirement for team TEAM123456/,
+});
+run('Developer ID: matching names with another team fail the requirement', {
+  env: devEnv({ STUB_TEAM: 'OTHER98765' }),
+  expectStatus: 1,
+  pattern: /does not satisfy the Developer ID requirement/,
+});
+run('Developer ID: an enclosed app that fails the requirement fails', {
+  env: devEnv({ STUB_VERIFY_FAIL: 'PlateVault1.app' }),
+  expectStatus: 1,
+  pattern: /PlateVault1\.app[^\n]*does not satisfy the Developer ID requirement/,
+});
+run('Developer ID: a missing team id fails', { env: devEnv({ MACOS_DEVELOPER_ID_TEAM: '' }), expectStatus: 1, pattern: /MACOS_DEVELOPER_ID_TEAM is ''/ });
+run('Developer ID: a malformed team id fails', {
+  env: devEnv({ MACOS_DEVELOPER_ID_TEAM: 'X" or anchor trusted' }),
+  expectStatus: 1,
+  pattern: /expected a 10-character Apple team id/,
 });
 run('Developer ID: an ad-hoc app fails', { env: devEnv({ STUB_ADHOC: '1' }), expectStatus: 1, pattern: /ad-hoc/ });
 run('Developer ID: an unsigned dmg fails', { env: devEnv({ STUB_DMG_UNSIGNED: '1' }), expectStatus: 1, pattern: /\.dmg is not signed/ });
 run('Developer ID: a missing dmg fails', { dmg: false, env: devEnv(), expectStatus: 1, pattern: /no \.dmg/ });
 run('Developer ID: another authority fails', { env: devEnv({ STUB_AUTHORITY: 'Developer ID Application: Someone Else (X)' }), expectStatus: 1, pattern: /Someone Else/ });
-run('Developer ID: the self-signed identity fails', {
-  env: devEnv({ STUB_AUTHORITY: DEV_ID, STUB_CHAIN: '' }),
+run('Developer ID: a self-signed certificate named like the identity fails', {
+  env: devEnv({ STUB_CHAIN: '', STUB_APPLE_ANCHOR: '' }),
   expectStatus: 1,
-  pattern: /does not run through Developer ID Certification Authority/,
+  pattern: /does not satisfy the Developer ID requirement/,
 });
 run('Developer ID: an empty identity fails, even on an ad-hoc build', {
   env: devEnv({ MACOS_DEVELOPER_ID_IDENTITY: '', STUB_ADHOC: '1', MACOS_REQUIRE_SIGNED: '' }),
