@@ -379,15 +379,16 @@ export function RigFiltersDialog({ rig, gone, open, onOpenChange }: { rig: Rig; 
       filters: values.filters.map((f) => (f.key === key ? { ...f, ...patch, edited: true, touched: [...new Set([...f.touched, ...FIELDS.filter((field) => field in patch)])] } : f)),
     })
   const remove = (draft: FilterDraft) => {
-    // A filter added here counts once a save that may have committed sent it: its record may be on the rig.
+    // A filter a save that may have committed sent counts: its record may be on the rig.
     // So does one sent by a save that succeeded but whose follow-up read failed: its record is on the rig.
+    // Such a filter is removed with the id and fields that save sent, even one kept only for an edit (retained).
     const saved = unread.current !== null && unread.current.result.ok ? unread.current.held : null
-    const sent = draft.id === null ? (pending.current ?? saved)?.sent.get(draft.key) : undefined
-    const id = draft.id ?? (sent ? draft.createId : null)
-    const base = draft.base ?? (sent ? fieldsOf(sent) : null)
+    const sent = (pending.current ?? saved)?.sent.get(draft.key)
+    const id = sent ? (sent.id ?? sent.createId ?? draft.createId) : draft.id
+    const base = sent ? fieldsOf(sent) : draft.base
     set({
       filters: values.filters.filter((f) => f.key !== draft.key),
-      removed: id !== null && base !== null && !draft.retained ? [...values.removed, { key: draft.key, id, base }] : values.removed,
+      removed: id !== null && base !== null && (sent !== undefined || !draft.retained) ? [...values.removed, { key: draft.key, id, base }] : values.removed,
     })
   }
   const add = () =>

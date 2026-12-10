@@ -686,6 +686,54 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
     TEST_MS,
   )
 
+  it(
+    "removing a kept edit a saved list put back on the rig, after its reread failed, takes it off",
+    async () => {
+      const host = serve()
+      let saves = 0
+      let failRead = false
+      mockIPC((command, args) => {
+        if (command === "library_list_rig_filters" && failRead) {
+          failRead = false
+          throw refusal("persistence_failure")
+        }
+        const answer = host.handler(command, args)
+        // The first save to commit (the Retry that puts the kept edit back) answers; its follow-up read fails.
+        if (command === "rig_filters_save" && ++saves === 1) failRead = true
+        return answer
+      })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      const name = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(name)
+      await user.type(name, "H-alpha")
+      // Elsewhere: Ha is taken off this rig. Save conflicts and keeps the edit, off the rig.
+      const rig = host.state.rigs[0]
+      if (!rig) throw new Error("fixture rig")
+      host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [], expectedRevision: rig.filters.revision, edits: [], submissionId: crypto.randomUUID() })
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) })).toBeEnabled())
+      expect(name).toHaveValue("H-alpha")
+      // Retry saves H-alpha back on the rig; the reread fails.
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["H-alpha"])
+      // The user removes it and retries: it comes off the rig.
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_remove_filter({ n: "1" }) }))
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      // The Retry removes the record that save put back, at the revision it wrote, and sends no edit.
+      const sent = host.sent("rig_filters_save")
+      expect(sent).toHaveLength(4)
+      expect(sent[3]?.removed).toEqual([{ id: "f-ha", revision: 2 }])
+      expect(sent[3]?.filters).toEqual([])
+      expect(sent[3]?.edits).toEqual([])
+      expect(host.state.rigs[0]?.filters.filters).toEqual([])
+    },
+    TEST_MS,
+  )
+
   it.each(["camera", "rig", "filters"] as const)(
     "an open %s dialog keeps its record and edits when a refresh no longer lists the record, and says it was deleted elsewhere",
     async (kind) => {
