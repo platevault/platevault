@@ -709,6 +709,50 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     expect(sent("project_set_goals")[0]!.args).toMatchObject({ goals: [{ channel: "Ha", goalSeconds: 43_200 }] })
   })
 
+  it("reads unmet, met, unmet as a goal goes 10 h, 9 h, 10 h, and the Project stays open (J22 S12)", async () => {
+    const user = userEvent.setup()
+    const IN_PROJECT_SECONDS = 34_200
+    let goalSeconds = 36_000
+    const tally = { frames: 114, seconds: IN_PROJECT_SECONDS, unknownExposureFrames: 0, unknownImageTypeFrames: 0 }
+    const { sent } = host(
+      answers({
+        project_get: () => ({ ...record, goals: [{ ...record.goals[0]!, goalSeconds }] }),
+        project_set_goals: (fields) => {
+          goalSeconds = (fields.goals as { goalSeconds: number }[])[0]!.goalSeconds
+          return { ...record, revision: 5 }
+        },
+        project_progress: () => ({
+          projectId: P,
+          revision: 4,
+          warnings: [],
+          goals: [{ goal: { ...record.goals[0]!, goalSeconds }, inProject: tally, captured: tally, met: IN_PROJECT_SECONDS >= goalSeconds, qualityBars: [], unknownForBar: 0 }],
+        }),
+      }),
+    )
+    const status = () => within(screen.getByRole("table", { name: m.project_goals_of({ name: "Cygnus HOO" }) })).queryByText(m.status_done())
+    const setHours = async (hours: string) => {
+      const edit = await screen.findByRole("button", { name: `${m.project_goals_edit()}…` })
+      await waitFor(() => expect(edit).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(edit)
+      const dialog = await screen.findByRole("dialog", { name: m.project_goals_edit() })
+      const field = within(within(dialog).getByRole("region", { name: "NGC 7000" })).getByRole("spinbutton", { name: m.goal_usable_hours() })
+      await user.clear(field)
+      await user.type(field, hours)
+      await save(dialog, user)
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: m.project_goals_edit() })).toBeNull())
+    }
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    await waitFor(() => expect(sent("project_progress").length).toBeGreaterThan(0))
+    expect(status()).toBeNull()
+    await setHours("9")
+    await waitFor(() => expect(status()).not.toBeNull())
+    await setHours("10")
+    await waitFor(() => expect(status()).toBeNull())
+    expect(sent("project_set_goals").map((c) => (c.args.goals as { goalSeconds: number }[])[0]!.goalSeconds)).toEqual([32_400, 36_000])
+    expect(sent("project_close")).toEqual([])
+  })
+
   it("asks before a template replaces the goals, then shows what the library kept", async () => {
     const user = userEvent.setup()
     const { sent } = host(answers())
