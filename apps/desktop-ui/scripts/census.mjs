@@ -46,7 +46,7 @@ export const LOAD_FAILURES = [messages.action_failure_unreachable, messages.home
 export function checkBudget(result, rules, errors = []) {
   if (!result) return ["missing census result"]
   const violations = []
-  for (const metric of ["raw", "pill", "handRolled", "overflowX"]) {
+  for (const metric of ["raw", "pill", "handRolled", "overflowX", "rowMisalign"]) {
     if (result[metric] !== rules[metric]) violations.push(`${metric}=${result[metric]} expected ${rules[metric]}`)
   }
   if (result.ttl !== result.ttlTruncation) violations.push(`ttl=${result.ttl} does not equal ttlTruncation=${result.ttlTruncation}`)
@@ -61,6 +61,17 @@ export function checkBudget(result, rules, errors = []) {
 }
 
 /** Every command a page sends must have a census-host answer, or the page measures a guessed empty state. */
+// Home at 1280 px must show its two columns side by side and ending on one line. Required, not
+// skipped: a Home that stacks, or one whose alignment is off (so its grid is exempt from rowMisalign), fails.
+export function checkHomeRow(route, viewport, result) {
+  if (route !== "/" || viewport !== "1280px") return []
+  const row = (result?.rows ?? []).map((text) => text.split(" | ")).find((columns) => columns.length > 1 && columns.some((c) => c.includes("home-pending")) && columns.some((c) => c.includes("home-calendar")))
+  if (!row) return [`home: no side-by-side row with home-pending and home-calendar at 1280px (rows=${JSON.stringify(result?.rows ?? [])})`]
+  const bottoms = row.map((column) => Number(column.split("@").at(-1)))
+  const gap = Math.max(...bottoms) - Math.min(...bottoms)
+  return gap > 1 || bottoms.some(Number.isNaN) ? [`home: row bottoms differ by ${gap}px (${row.join(" | ")})`] : []
+}
+
 export function checkHost(misses) {
   return misses.map((command) => `host has no answer for ${command}; add one to scripts/census-host.ts`)
 }
@@ -183,6 +194,7 @@ async function measure(page, route, label, rules) {
     ...checkHost(misses),
     ...checkRoute(route, result, await page.title(), mainText),
     ...checkBudget(result, rules, errors),
+    ...checkHomeRow(route, label, result),
   ]
   console.log(JSON.stringify({ viewport: label, route, result, errors, misses, violations }))
   return { result, violations }

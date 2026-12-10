@@ -16,6 +16,7 @@
         "combosMaximum": 4,
         "handRolled": 0,
         "overflowX": 0,
+        "rowMisalign": 0,
         "pageErrors": 0
       }
     }

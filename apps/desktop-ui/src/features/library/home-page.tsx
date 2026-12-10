@@ -3,8 +3,8 @@
  * needs the user, what runs and when to capture next. A DetailPage with no
  * header buttons and no summary line. From 1280 px the sections stand in two
  * columns, Pending ingestions, Pending work and Open work on the left and
- * Status, Tonight and the calendar on the right; narrower, one column in
- * that order. Each section shows at most 5 rows, then "All N ›" to the
+ * Status, Tonight and the calendar on the right, both columns ending on
+ * one line; narrower, one column in that order. Each section shows at most 5 rows, then "All N ›" to the
  * owning page.
  *
  * Pending work, Open work (with each Project's Next action, PRJ-FR-18),
@@ -136,7 +136,7 @@ export function HomePage() {
   ]
   return (
     <>
-      <DetailPage title={m.nav_home()} sections={sections} aside={aside} />
+      <DetailPage title={m.nav_home()} sections={sections} aside={aside} alignColumns />
       {criteria.data ? (
         <PlanCriteriaDialog
           record={criteria.data}
