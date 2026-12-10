@@ -132,7 +132,7 @@ After import, the user resolves Target and rig associations, reviews new session
 - **Do:** Outside PlateVault, recompute the P5 manifest.
 - **Expect:** Every path, size and SHA-256 matches P5, including the 12 `4 Oct Ha` lights under `unclassified/Ha/2026-10-04/light/`.
 - **Expect (negative):** Confirming Targets and rigs, marking frames, creating the Project and adding sessions wrote, moved or trashed no file. No file is missing, duplicated or in the OS Trash, and the 3 Unusable frames are still on disk.
-- **Trace:** root SC-002 · LIB-AC-02
+- **Trace:** STO-FR-03 · root SC-002 · LIB-AC-02
 
 ## Success criteria
 

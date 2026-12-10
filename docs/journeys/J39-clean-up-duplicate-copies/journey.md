@@ -114,7 +114,7 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
   - Every other file on the five volumes matches P5, including the put-back M-1 copy, the `Scratch` copy of S-1 and both `Card-3` copies. The two files under `Astro-T7/Captures/M33/2026-10-04 copy/` that S6a made match the M-1 and M-2 originals.
   - Every session's frame count matches P5.
 - **Expect (negative):** No file was permanently deleted, renamed or rewritten, and no original (P2 "Original" column) left its location. No `Card-3` file is in the OS Trash.
-- **Trace:** specs/071-storage-custody/spec.md · D-W43, D-W74
+- **Trace:** STO-FR-03 · specs/071-storage-custody/spec.md · D-W43, D-W74
 
 ## Success criteria
 

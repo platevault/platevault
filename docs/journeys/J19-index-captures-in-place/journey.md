@@ -210,7 +210,7 @@ opens on Home, the control-panel dashboard. Done means:
 
 - **Do:** Outside PlateVault, recompute the manifest of the three folders and compare it with P5.
 - **Expect:** Every path, size, and SHA-256 matches.
-- **Trace:** root SC-002 · LIB-AC-02
+- **Trace:** STO-FR-03 · root SC-002 · LIB-AC-02
 
 ### S15 — Take Cold-1 offline {#S15}
 

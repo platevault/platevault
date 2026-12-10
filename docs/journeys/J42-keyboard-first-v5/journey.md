@@ -178,7 +178,7 @@ Done means:
 - **Do:** Outside PlateVault, recompute the J19/P5 manifest.
 - **Expect:** Every path, size and SHA-256 matches.
 - **Expect (negative):** No library or user file was written, moved or trashed by any step; only PlateVault's own settings store changed.
-- **Trace:** root SC-002 · LIB-AC-45 · D-W166 · J40 S12
+- **Trace:** STO-FR-03 · root SC-002 · LIB-AC-45 · D-W166 · J40 S12
 
 ## Success criteria
 

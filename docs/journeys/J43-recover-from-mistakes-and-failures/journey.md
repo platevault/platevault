@@ -102,7 +102,7 @@ Recoveries that other journeys own end to end are referenced, not repeated (G5).
 - **Do:** Outside PlateVault, recompute the P4 manifest.
 - **Expect:** Every path, size and SHA-256 matches P4.
 - **Expect (negative):** No recovery in S1 to S9 deletes, moves, renames or rewrites an original capture. The failed Apply leaves the previous View unchanged until a successful retry.
-- **Trace:** README §Reviewable filesystem mutation
+- **Trace:** STO-FR-03 · README §Reviewable filesystem mutation
 
 ## Success criteria
 

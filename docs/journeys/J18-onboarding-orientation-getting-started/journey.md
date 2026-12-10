@@ -78,6 +78,7 @@ first Apply builds the Project's View from the original sessions.
 
 - **Do:** After completing S2 or S3, fully restart the app (quit and relaunch) at least once.
 - **Expect (negative):** The walk does not open automatically on any later launch, whether it was finished or skipped.
+- **Trace:** LIB-FR-27 · LIB-AC-35
 
 ### S5 — Replay the walk from Settings {#S5}
 

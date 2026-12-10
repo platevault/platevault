@@ -64,7 +64,7 @@ The user sets how imported files are named, which goals a new Project starts wit
 - **Do:** In the As text field, change the template to `{rig}/../{date}/` without saving.
 - **Expect:** Typing `{rig}` shows an inline validation error because it is not a listed token, and the template cannot be saved. The `..` in the same template also shows an inline error and cannot be saved. Discard restores `{target}/{date}/{filter}/`.
 - **Expect (negative):** The saved template does not change and no Activity entry is recorded.
-- **Trace:** templates.ts validateNamingTemplate · settings-naming.tsx (inline refusal)
+- **Trace:** STO-IMP-FR-07 · templates.ts validateNamingTemplate · settings-naming.tsx (inline refusal)
 
 ### S5 — Read the Master bias template {#S5}
 
@@ -85,13 +85,13 @@ The user sets how imported files are named, which goals a new Project starts wit
 
 - **Do:** Back in Settings › Naming, choose Lights and click **Restore default**.
 - **Expect:** The template reads `{target}/{filter}/{date}/light/` again, the pill reads "Default", and Activity records `Naming default restored`.
-- **Trace:** settings.ts setNamingTemplate(type, null)
+- **Trace:** STO-IMP-FR-07 · settings.ts setNamingTemplate(type, null)
 
 ### S8 — Read the goal templates {#S8}
 
 - **Do:** Open Settings › Goal templates.
 - **Expect:** A Built-in box lists exactly five templates with their goals as channel chips and kinds: HOO (Ha 10h, OIII 10h); SHO (Ha 10h, OIII 10h, SII 10h); LRGB (L 6h with quality "Usable, FWHM ≤ 3″", R, G and B 2h each); OSC broadband (OSC 10h); OSC dual-band (Dual-band 15h). Every channel other than L reads quality Usable. Built-in rows offer only **Duplicate**. A Yours box reads "No templates of yours" with **New template**. No column or row names the Projects a template was applied in.
-- **Trace:** Feedback §Domain and seed (goal kinds, structured channels, no Applied in) · D-W30 · D-W47 · templates.ts BUILT_IN_GOAL_TEMPLATES
+- **Trace:** PRJ-FR-12 · Feedback §Domain and seed (goal kinds, structured channels, no Applied in) · D-W30 · D-W47 · templates.ts BUILT_IN_GOAL_TEMPLATES
 
 ### S9 — Create time and frame-count template goals {#S9}
 
@@ -133,7 +133,7 @@ The user sets how imported files are named, which goals a new Project starts wit
   - `Cold-1 captures` reads 1,252,592,640 bytes catalogued, shown at the display's rounding (`1.25 GB` to three significant figures), and `Cold-1 archive` reads zero bytes catalogued.
   - Both `Cold-1` rows show the same free space, equal at display rounding to the P7 reading.
 - **Expect (negative):** Neither `Cold-1` row counts `backup.dmg`: `Cold-1 captures` does not read 2.25 GB or more, and `Cold-1 archive` does not read 1 GB. No row shows the volume's used space in place of the catalogued bytes. Opening Locations starts no rescan or index.
-- **Trace:** HARNESS-V5-FEEDBACK-R1.md §Round 6 "Disk use per location: bytes PlateVault catalogues there, plus the volume's free space" · IA §Screens S16 (Locations: several archive locations, one Default pill, Make default) · Feedback §Round 5 P-STO2 · P-ARC1 · locations-page.tsx
+- **Trace:** LIB-FR-21 · HARNESS-V5-FEEDBACK-R1.md §Round 6 "Disk use per location: bytes PlateVault catalogues there, plus the volume's free space" · IA §Screens S16 (Locations: several archive locations, one Default pill, Make default) · Feedback §Round 5 P-STO2 · P-ARC1 · locations-page.tsx
 
 ### S14 — Make `Backup archive` the Default {#S14}
 
@@ -147,14 +147,14 @@ The user sets how imported files are named, which goals a new Project starts wit
 - **Do:** Open Settings › Applications. On PixInsight / WBPP click **Locate…**, choose `PixInsight.app` and confirm. Outside PlateVault, rename the bundle away, then click **Check again**; rename it back and click **Check again**.
 - **Expect:** Applications lists four profiles in order: PixInsight / WBPP, Siril, SETI Astro Suite Pro and Open in…. Each names its capability claims as label and value rows with a profile badge, and an Application row that reads "Not configured" with "No application located". After locating, PixInsight / WBPP's Application row reads "Found" with `/Applications/PixInsight/PixInsight.app`, and its buttons read **Check again** and **Change…**. With the bundle renamed away, Check again shows "Missing"; with it back, "Found".
 - **Expect (negative):** Locating and checking start no PixInsight process and launch nothing.
-- **Trace:** IA §Screens S16 (Applications) · applications.tsx · settings.ts locateExecutable, checkExecutable · J23 (Siril)
+- **Trace:** PREP-FR-01 · IA §Screens S16 (Applications) · applications.tsx · settings.ts locateExecutable, checkExecutable · J23 (Siril)
 
 ### S16 — Save launch arguments for Open in… {#S16}
 
 - **Do:** On Open in…, type `--input "{viewFolder}"` in Launch arguments and click **Save arguments**.
 - **Expect:** Save arguments is disabled until the field differs from the saved value. After saving, the field holds `--input "{viewFolder}"` and Save arguments is disabled again. The ⓘ beside Open in… states that it is not a verified preparation profile.
 - **Expect (negative):** Saving starts no application.
-- **Trace:** applications.tsx LaunchArguments · settings.ts setLaunchArgs
+- **Trace:** PREP-FR-02 · applications.tsx LaunchArguments · settings.ts setLaunchArgs
 
 ### S16a — Set the default Project input mode and check Windows Developer Mode {#S16a}
 
@@ -178,7 +178,7 @@ The user sets how imported files are named, which goals a new Project starts wit
 - **Do:** Recompute the P6 manifests, outside PlateVault, with PixInsight's bundle back at its path.
 - **Expect:** Every path, size and SHA-256 matches P6.
 - **Expect (negative):** No Settings change in S1 to S16b wrote, moved, renamed or trashed a file.
-- **Trace:** HLD trust rules · README §Product rules (every move is proposed as a plan first)
+- **Trace:** STO-FR-03 · HLD trust rules · README §Product rules (every move is proposed as a plan first)
 
 ## Success criteria
 
