@@ -74,11 +74,18 @@ is_preview_pid() {
 # the listener pid, fall back to child-alive + port-listening.
 preview_ready() {
   kill -0 "$preview_pid" 2>/dev/null || return 1
-  command -v ss >/dev/null 2>&1 || return 1
-  local line listener
-  line="$(ss -ltnp 2>/dev/null | grep ":${e2e_port} " || true)"
-  [ -n "$line" ] || return 1
-  listener="$(printf '%s\n' "$line" | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2 || true)"
+  local listener=""
+  if command -v ss >/dev/null 2>&1; then
+    local line
+    line="$(ss -ltnp 2>/dev/null | grep ":${e2e_port} " || true)"
+    [ -n "$line" ] || return 1
+    listener="$(printf '%s\n' "$line" | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2 || true)"
+  elif command -v lsof >/dev/null 2>&1; then
+    listener="$(lsof -tiTCP:"${e2e_port}" -sTCP:LISTEN 2>/dev/null | head -1 || true)"
+    [ -n "$listener" ] || return 1
+  else
+    return 1
+  fi
   [ -z "$listener" ] || is_preview_pid "$listener"
 }
 
