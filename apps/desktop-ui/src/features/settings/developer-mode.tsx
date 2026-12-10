@@ -24,8 +24,16 @@ import { StatusBadge } from "@/components/app/status"
 import { readError } from "./parts"
 import { locationsQuery } from "./queries"
 
+/**
+ * The row inside a refusal (the Project Apply sheet, J24 S1a): the row is the one owner of Open
+ * Windows settings there and offers it unless the registry reads On, and after Check again rereads
+ * the setting it calls `recheck`, so the refusal follows the caller's authoritative read, never the
+ * registry bit alone.
+ */
+export type DeveloperModeRefusal = { recheck: () => Promise<unknown> }
+
 /** The row for the active locations `rows`. */
-export function DeveloperModeCheck({ rows }: { rows: { state: LocationState }[] }) {
+export function DeveloperModeCheck({ rows, refusal }: { rows: { state: LocationState }[]; refusal?: DeveloperModeRefusal }) {
   const m = useMessages()
   const target = rows.find((r) => r.state.location.role === "results") ?? rows.find((r) => r.state.location.role === "captures")
   const path = target?.state.location.path ?? null
@@ -40,7 +48,15 @@ export function DeveloperModeCheck({ rows }: { rows: { state: LocationState }[] 
     if (path !== null) checked.mutate(path)
   }
   // Check again rereads the setting only (J18 S7a: after turning the switch on, it reads On); it never probes a folder.
-  const recheck: Action = { id: "check-developer-mode", label: m.apps_check_again(), run: () => void status.refetch() }
+  // Inside a refusal the caller then reads its own basis again (J24 S1a).
+  const recheck: Action = {
+    id: "check-developer-mode",
+    label: m.apps_check_again(),
+    run: async () => {
+      await status.refetch()
+      await refusal?.recheck()
+    },
+  }
   const check: Action = { id: "check-symlinks", label: m.settings_developer_mode_check(), run: probe }
   const openSettings: Action = {
     id: "open-windows-settings",
@@ -49,7 +65,8 @@ export function DeveloperModeCheck({ rows }: { rows: { state: LocationState }[] 
   }
   const result = asked ? checked.data : undefined
   const read = status.data
-  const off = result === "developer_mode_off" || read === false
+  // A current registry On wins over an earlier folder denial: the switch is already on, so the settings page has nothing to offer.
+  const off = read === false || (read !== true && (result === "developer_mode_off" || refusal !== undefined))
   // The registry says whether the switch is on; the folder probe says only whether a link can be made
   // there (a process with symlink privileges can link with the switch off), so neither replaces the other.
   const setting = status.isError
