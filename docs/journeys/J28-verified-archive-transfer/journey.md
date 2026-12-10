@@ -142,7 +142,7 @@ The user archives the sessions of Project `NGC 7000 HOO` from Archive in its Wra
   - The review is the same reviewed transfer as the Wrap up Archive dialog's. It lists `4 Oct M 33` with its 16 files, each destination path under `Archive/Long-term`, laid out by the saved naming templates with original basenames, with bytes and source identities. It shows the destination volume identity, its free space and that it is writable.
   - It names no affected Project and proposes no reference update, because the session is in no Project.
 - **Expect (negative):** Nothing transfers: the M 33 files are still at their source paths and match P6, and `Archive` gains no file. The review proposes no other session and no path under `Archive/NGC7000`. Settings › Locations still marks `Archive/Long-term` Default.
-- **Trace:** HARNESS-V5-FEEDBACK-R1.md §Round 6 ("Archive… from Sessions": sessions in no Project, same reviewed transfer as Wrap up) · HARNESS-V5-IA.md S12, S16 · P-ARC1 · STO-FR-06, STO-FR-13 · STO-AC-29 · LIB-FR-17 · D-W120
+- **Trace:** HARNESS-V5-FEEDBACK-R1.md §Round 6 ("Archive… from Sessions": sessions in no Project, same reviewed transfer as Wrap up) · HARNESS-V5-IA.md S12, S16 · P-ARC1 · STO-FR-06 (primary), STO-FR-13 · STO-AC-29 · LIB-FR-17 · D-W120
 
 ### S9c — Archive the session in no Project {#S9c}
 
@@ -187,14 +187,14 @@ The user archives the sessions of Project `NGC 7000 HOO` from Archive in its Wra
 - **Do:** Plug `Archive` back in. In Settings › Locations, try to reselect the retired location. Then add `Archive/NGC7000` as a Captures location with **Add capture location** and index it.
 - **Expect:** Reselect is not offered for the retired location. The new location registers without an overlap conflict, and the 158 archived lights appear as its Unreviewed assets in new sessions beside the retired copies. 18, 26 and 30 Sep read Target NGC 7000 Associated from their pointing within its footprint, as in J19/S9, and each shows its OBJECT only as a label. 24 Sep, which has no pointing, reads an unresolved Target and is the only new session under **Needs a Target**. NGC 7000 captured integration rises by exactly 11h 30m.
 - **Expect (negative):** No retired copy is counted again. No session lists OBJECT as Target evidence, and 26 Sep's `Cygnus field` label is no conflict. No retired quality decision, Target or equipment confirmation, or correction transfers. The new sessions add nothing to usable integration, and 24 Sep counts toward no NGC 7000 total until its Target is confirmed again. No Project suggests the new sessions until their rig is confirmed again. The Archived Project still names the frames of its archived sessions unresolved and Retired. The archived files match P3.
-- **Trace:** flow A4 · HARNESS-V5-IA.md S16 · HARNESS-V5-FEEDBACK-R1.md Round 5 (Sessions: OBJECT is a label, P-STO2) · HIGH-LEVEL-DESIGN.md §10 glossary (OBJECT) · LIB-FR-02, LIB-FR-05, LIB-FR-15, PRJ-FR-09, PRJ-FR-25 · LIB-AC-16, STO-IMP-AC-05 · D01, D11
+- **Trace:** flow A4 · HARNESS-V5-IA.md S16 · HARNESS-V5-FEEDBACK-R1.md Round 5 (Sessions: OBJECT is a label, P-STO2) · HIGH-LEVEL-DESIGN.md §10 glossary (OBJECT) · LIB-FR-02 (primary), LIB-FR-05, LIB-FR-15, PRJ-FR-09, PRJ-FR-25 · LIB-AC-16, STO-IMP-AC-05 · D01, D11
 
 ### S14 — Review retiring a location with pinned calibration {#S14}
 
 - **Do:** In Sessions, open 28 Sep, use **Reassign…** on its darks and choose the raw dark set in `Astro-T7/Darks`. Then, in Settings › Locations, choose `Astro-T7/Darks` and choose **Retire location**. Read the review and try to confirm it.
 - **Expect:** 28 Sep's darks are pinned to the raw set. Open Project `NGC 7000 Ha deep` lists a pending calibration change labelled as a session reassignment, and the Archived `NGC 7000 HOO` takes none. Before confirmation, the retire review shows that retiring is blocked because 28 Sep pins files there. It lists 28 Sep and the two Projects holding it, `NGC 7000 HOO`, marked Archived, and `NGC 7000 Ha deep`, and counts 2 Projects. Confirmation is refused and names 28 Sep and both Projects.
 - **Expect (negative):** `Astro-T7/Darks` doesn't read Retired, and its darks read neither Retired nor Missing. The refusal keeps 28 Sep's darks pinned to the raw set and `NGC 7000 Ha deep`'s pending change, and no file changes.
-- **Trace:** flow A4 · LIB-FR-15, LIB-FR-23, LIB-FR-25 · LIB-AC-16 · CAL-FR-04 · VSEL-FR-12 · PRJ-FR-25 · D11, D-W106, D-W138
+- **Trace:** flow A4 · LIB-FR-15 (primary), LIB-FR-23, LIB-FR-25 · LIB-AC-16 · CAL-FR-04 · VSEL-FR-12 · PRJ-FR-25 · D11, D-W106, D-W138
 
 ## Success criteria
 

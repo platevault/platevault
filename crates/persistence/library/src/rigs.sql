@@ -74,3 +74,13 @@ CREATE TABLE IF NOT EXISTS equipment_submissions (
     result TEXT NOT NULL,
     recorded_at TEXT NOT NULL
 ) STRICT;
+
+-- FILTER values a rig's Not now set aside (PLAN-EQ-FR-04, PLAN-EQ-AC-04),
+-- stored trimmed as observed. Show deletes the row; deleting the rig drops
+-- them. Nothing else reads them: a hidden value stays unknown.
+CREATE TABLE IF NOT EXISTS rig_hidden_filters (
+    equipment_id TEXT NOT NULL REFERENCES equipment (id) ON DELETE CASCADE,
+    value TEXT NOT NULL CHECK (length(value) > 0 AND value = trim(value)),
+    hidden_at TEXT NOT NULL,
+    PRIMARY KEY (equipment_id, value)
+) STRICT;

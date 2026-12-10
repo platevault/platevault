@@ -958,7 +958,22 @@
   "sessions_group": "Agrupar",
   "sessions_group_none": "Sem agrupamento",
   "sessions_group_night": "Por noite",
-  "sessions_group_night_count": [{"declarations": ["input count", "input night", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{night} · {count} sessão", "countPlural=*": "{night} · {count} sessões"}}],
+  "sessions_group_night_count": [
+    {
+      "declarations": [
+        "input count",
+        "input night",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{night} · {count} sessão",
+        "countPlural=*": "{night} · {count} sessões"
+      }
+    }
+  ],
   "session_started": "Início",
   "session_ended": "Fim",
   "session_frame_type": "Tipo de frame",
@@ -1689,6 +1704,7 @@
   "plan_unknown_target": "Alvo desconhecido",
   "tonight_no_coordinates": "Sem coordenadas catalogadas",
   "plan_site": "Local de planejamento",
+  "plan_calendar_band": "Banda",
   "tonight_best": "Melhor",
   "tonight_zero_hours": "0h",
   "plan_moon_away": "Lua a {separation}°",
@@ -1853,6 +1869,7 @@
     }
   ],
   "tonight_curve_default": "Padrão {value}",
+  "moon_limits_cell": "{band} · {field}",
   "tonight_curve_incomplete": "{band}: preencha os dois valores",
   "domain_grade_badge": "{band} {grade}",
   "domain_grade_good": "bom",
@@ -5800,7 +5817,6 @@
     }
   ],
   "location_list_title": "Pastas registradas",
-  "location_default_archive": "Arquivo padrão",
   "duplicates_moving": [
     {
       "declarations": [
@@ -8279,6 +8295,7 @@
   "settings_retire_files": "Arquivos no disco",
   "settings_symlinks_in": "Symlinks em {name}",
   "settings_developer_mode_check": "Verificar agora",
+  "settings_developer_mode_setting": "Configuração",
   "settings_template_required": "Digite um modelo",
   "settings_unit_arcmin": "′",
   "settings_unit_percent": "%",
@@ -8334,6 +8351,14 @@
   "wrapup_choose_sessions": "Escolha as sessões a arquivar",
   "wrapup_destination_refused": "{name} não pode receber o arquivamento: {reason}",
   "wrapup_destination_not_online": "não está conectado",
+  "wrapup_volume": "Volume",
+  "wrapup_volume_identity": "Identidade do volume",
+  "wrapup_identity_matches": "Confere",
+  "wrapup_identity_differs": "Outro volume",
+  "wrapup_free_needed": "{free} livres · {needed} necessários",
+  "wrapup_writable_unknown": "Desconhecido",
+  "wrapup_destination_other_volume": "há outro volume no caminho",
+  "wrapup_destination_not_writable": "não é gravável: {detail}",
   "wrapup_link_updates": "Referências da View a reapontar",
   "wrapup_link_current": "Alvo atual",
   "wrapup_link_proposed": "Alvo proposto",
@@ -8432,6 +8457,26 @@
   "import_move_trashes_sources": "Arquivos de origem para a Lixeira: {count}",
   "project_goals_unsaved_lost": "As edições não salvas serão perdidas",
   "equipment_matches_example": "Ha, SII",
+  "equipment_unknown_filter": [
+    {
+      "declarations": [
+        "input count",
+        "input value",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "FILTER desconhecido “{value}” · {n} sessão",
+        "countPlural=*": "FILTER desconhecido “{value}” · {n} sessões"
+      }
+    }
+  ],
+  "equipment_not_now": "Agora não",
+  "equipment_hidden": "Ocultos",
+  "equipment_show": "Mostrar",
   "targets_planned_empty": "Nada planejado",
   "targets_planned_windows": "Janelas planejadas",
   "targets_export_plan_title": "Exportar o calendário do plano",

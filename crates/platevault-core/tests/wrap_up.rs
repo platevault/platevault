@@ -1230,6 +1230,11 @@ async fn archive_refuses_a_destination_folder_replaced_at_its_path() {
     skip_to_archive(&world, &trash).await;
     let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
     assert!(review.sessions.iter().all(|offer| offer.hold.is_none()), "{review:#?}");
+    assert_eq!(review.destination_refusal, None);
+    let check = &review.destination_check;
+    assert_eq!(check.identity_matches, Some(true), "{check:#?}");
+    assert_eq!(check.writability, Writability::Writable);
+    assert!(check.free_bytes.is_some_and(|free| free > 0), "{check:#?}");
     replace_folder(&archive_root);
 
     let request = close_all(&world, &archive, &review).await;
@@ -1243,13 +1248,70 @@ async fn archive_refuses_a_destination_folder_replaced_at_its_path() {
     links_read_originals(&world, &review);
 
     let again = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let refusal = again.destination_refusal.as_ref().expect("the destination refuses");
+    assert_eq!(refusal.code, ReasonCode::DestinationChanged, "{again:#?}");
+    assert_eq!(again.destination_check.identity_matches, Some(false));
+    assert_eq!(again.destination_check.free_bytes, None, "an impostor's free space is not read");
+    assert!(again.sessions.iter().all(|offer| offer.hold.is_none()), "{again:#?}");
+    assert!(again.links.is_empty(), "nothing is repointed: {again:#?}");
+}
+
+/// STO-FR-06 (astro_plan-rdq5a): an online destination that can't be
+/// written names its own refusal; a session's naming error stays that
+/// session's hold, and Close refuses before anything moves.
+#[cfg(unix)]
+#[tokio::test]
+async fn archive_review_names_an_unwritable_destination_beside_a_naming_error() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let world = world(ViewMode::Copies).await;
+    let named = world.session_of(&world.captures, OIII[0]).await.id;
+    let asset = world.asset_at(&world.captures, OIII[0]).await.id.to_string();
+    // A frame with no frame-type header can't be laid out by a template.
+    world
+        .sql(
+            "UPDATE assets SET effective = json_remove(effective, '$.imageType') WHERE id = ?1",
+            &[&asset],
+        )
+        .await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    fs::set_permissions(&archive_root, fs::Permissions::from_mode(0o555)).unwrap();
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await;
+    let request = match &review {
+        Ok(review) => Some(close_all(&world, &archive, review).await),
+        Err(_) => None,
+    };
+    let refused = match &request {
+        Some(request) => {
+            Some(world.library.close_project(request, trash.dyn_trash(), &Unattended).await)
+        }
+        None => None,
+    };
+    fs::set_permissions(&archive_root, fs::Permissions::from_mode(0o755)).unwrap();
+    let review = review.unwrap();
+
+    let refusal = review.destination_refusal.as_ref().expect("the destination refuses");
+    assert_eq!(refusal.code, ReasonCode::WriteFailed, "{review:#?}");
+    assert!(refusal.detail.contains("not writable"), "{refusal:#?}");
+    assert_eq!(review.destination_check.identity_matches, Some(true));
     assert!(
-        again.sessions.iter().all(|offer| offer
-            .hold
-            .as_ref()
-            .is_some_and(|hold| hold.code == ReasonCode::DestinationChanged)),
-        "{again:#?}"
+        matches!(review.destination_check.writability, Writability::NotWritable { .. }),
+        "{review:#?}"
     );
+    for offer in &review.sessions {
+        if offer.session_id == named {
+            let hold = offer.hold.as_ref().expect("the naming error holds its session");
+            assert!(hold.detail.starts_with("naming: "), "{hold:#?}");
+        } else {
+            assert_eq!(offer.hold, None, "the destination's refusal is not a session hold");
+        }
+    }
+    let refused = refused.unwrap().unwrap_err();
+    assert!(matches!(refused, LibraryError::InvalidInput(_)), "{refused}");
+    assert_eq!(World::tree(&archive_root), Vec::<String>::new(), "nothing is written");
+    let status = world.library.wrap_up_status(world.project).await.unwrap();
+    assert_eq!(status.lifecycle, ProjectLifecycle::Open);
 }
 
 /// STO-FR-06/07 (C5): the destination root is checked again before each

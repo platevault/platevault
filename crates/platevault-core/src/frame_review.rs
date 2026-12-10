@@ -490,11 +490,12 @@ impl FrameReview {
     /// `NotFound` for an unknown asset; `PersistenceFailure`.
     pub async fn frame_stars(&self, asset: Uuid) -> Result<FrameStars, LibraryError> {
         let (basis, imported) = self.shared.record_and_imports(asset).await?;
-        let stars = match valid_record(&basis).map(|record| &record.outcome) {
-            Some(MeasurementOutcome::Measured { stars, .. }) => stars.clone(),
+        let state = state_of(&basis, imported);
+        let valid = basis.validity == RecordValidity::Valid;
+        let stars = match basis.record.filter(|_| valid).map(|record| record.outcome) {
+            Some(MeasurementOutcome::Measured { stars, .. }) => stars,
             _ => Vec::new(),
         };
-        let state = state_of(&basis, imported);
         Ok(FrameStars { asset_id: asset, measurement_id: state.measurement_id, state, stars })
     }
 
@@ -1552,16 +1553,15 @@ mod tests {
         std::fs::write(path, bytes).unwrap();
     }
 
-    /// Cancel lands while work remains: the one worker is parked after its
-    /// first commit with two frames still queued. The run must end Canceled
-    /// with that record and leave the rest unmeasured; a cancel that answers
-    /// Ok without stopping the run lets the worker measure them and fails here.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cancel_with_work_remaining_stops_after_the_committed_frame() {
+    /// A review with one worker that parks after its first commit, over
+    /// `frames` scanned lights.
+    async fn parked_review(
+        frames: usize,
+    ) -> (tempfile::TempDir, Arc<Library>, Vec<Uuid>, FrameReview, Arc<Park>) {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("Captures");
         std::fs::create_dir(&root).unwrap();
-        for index in 0..3 {
+        for index in 0..frames {
             light(&root.join(format!("light_{index}.fits")), index);
         }
         let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
@@ -1582,14 +1582,102 @@ mod tests {
             .into_iter()
             .map(|asset| asset.id)
             .collect();
-        assert_eq!(assets.len(), 3);
+        assert_eq!(assets.len(), frames);
 
         let park = Park::armed();
         let mut review = FrameReview::new(Arc::clone(&library.frame_review().shared.catalog));
         let shared = Arc::get_mut(&mut review.shared).expect("a new review is not shared");
         shared.workers = 1;
         shared.park = Some(Arc::clone(&park));
+        (temp, library, assets, review, park)
+    }
 
+    /// Prioritize lands while the one worker is parked with every other frame
+    /// queued, so the frame it moves cannot have been dequeued yet: it is the
+    /// next dequeue after the committed one, not the last.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn prioritize_moves_a_queued_frame_ahead_of_the_rest() {
+        let (_temp, _library, assets, review, park) = parked_review(4).await;
+        let run = review.start_measurement(&assets, &[]).await.unwrap().operation_id;
+        tokio::time::timeout(Duration::from_secs(120), park.parked.notified())
+            .await
+            .expect("the worker commits its first frame");
+        let moved = assets[3];
+        let prioritized = review.prioritize(run, &[moved]).await.unwrap();
+        assert_eq!(prioritized.operation_id, run);
+        park.release.notify_one();
+
+        tokio::time::timeout(Duration::from_secs(120), async {
+            while review.measurement_status(run).await.unwrap().state == RunState::Running {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the run settles");
+        let records =
+            review.shared.catalog.frame_records(&assets, &review.shared.method).await.unwrap();
+        let sequence = |asset: Uuid| {
+            let basis = records.iter().find(|basis| basis.asset.id == asset).unwrap();
+            basis.record.as_ref().expect("measured").dequeue_sequence
+        };
+        let order: Vec<u64> = assets.iter().map(|asset| sequence(*asset)).collect();
+        assert_eq!(order, [1, 3, 4, 2]);
+    }
+
+    /// Preview, tile and frame state of a queued frame are served while the
+    /// run is Running. The one worker stays parked after its first commit
+    /// until the last read, so the previewed frame cannot be measured yet.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_queued_frame_previews_while_the_run_is_parked() {
+        let (_temp, _library, assets, review, park) = parked_review(3).await;
+        let run = review.start_measurement(&assets, &[]).await.unwrap().operation_id;
+        tokio::time::timeout(Duration::from_secs(120), park.parked.notified())
+            .await
+            .expect("the worker commits its first frame");
+        assert_eq!(review.measurement_status(run).await.unwrap().state, RunState::Running);
+        assert!(review.open_frame(assets[0]).await.unwrap().matches_record, "committed frame");
+
+        let previewed = assets[2];
+        let preview = review.open_frame(previewed).await.unwrap();
+        assert_eq!((preview.width, preview.height), (64, 64));
+        assert!(!preview.matches_record);
+        let tile = review
+            .preview_tile(&TileRequest {
+                asset_id: previewed,
+                sha256: preview.sha256.clone(),
+                plane: 0,
+                level: 1,
+                x: 0,
+                y: 0,
+                width: 32,
+                height: 32,
+                stretch: Stretch::Auto,
+            })
+            .await
+            .unwrap();
+        assert_eq!((tile.level, tile.width, tile.height), (1, 32, 32));
+        assert_eq!(BASE64.decode(&tile.gray).unwrap().len(), 32 * 32);
+        let state = &review.frame_states(&[previewed]).await.unwrap()[0];
+        assert_eq!(state.state, FrameStateKind::Pending, "the previewed frame is still queued");
+        park.release.notify_one();
+
+        tokio::time::timeout(Duration::from_secs(120), async {
+            while review.measurement_status(run).await.unwrap().state == RunState::Running {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the run settles");
+        assert_eq!(review.measurement_status(run).await.unwrap().state, RunState::Completed);
+    }
+
+    /// Cancel lands while work remains: the one worker is parked after its
+    /// first commit with two frames still queued. The run must end Canceled
+    /// with that record and leave the rest unmeasured; a cancel that answers
+    /// Ok without stopping the run lets the worker measure them and fails here.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancel_with_work_remaining_stops_after_the_committed_frame() {
+        let (_temp, _library, assets, review, park) = parked_review(3).await;
         let run = review.start_measurement(&assets, &[]).await.unwrap().operation_id;
         tokio::time::timeout(Duration::from_secs(120), park.parked.notified())
             .await

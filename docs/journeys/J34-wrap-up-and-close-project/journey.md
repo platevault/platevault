@@ -181,7 +181,7 @@ The user wraps up Project `NGC 7000 HOO` after its View changes have been applie
   - The header offers no Wrap up ▾, so no item can be run again.
   - Home's Open work does not list the Project, and the Projects list shows it Archived.
 - **Expect (negative):** Close moves no file in `Output/` and does not change the Project's sessions or goals. No Reopen is offered.
-- **Trace:** HARNESS-V5-IA.md S1, S2, S3, S9 · P-WRAP1 · PRJ-FR-14, PRJ-FR-25 · PRJ-AC-21, PRJ-AC-22, PRJ-AC-34 · RES-FR-06 · D-W80, D-W97
+- **Trace:** HARNESS-V5-IA.md S1, S2, S3, S9 · P-WRAP1 · PRJ-FR-14 (primary), PRJ-FR-25 · PRJ-AC-21, PRJ-AC-22, PRJ-AC-34 · RES-FR-06 · D-W80, D-W97
 
 ### S12 — Confirm the Archived Project is locked {#S12}
 
@@ -194,7 +194,7 @@ The user wraps up Project `NGC 7000 HOO` after its View changes have been applie
   - The Project page lists 18, 24, 26 and 30 Sep as Archived at their `Archive/NGC7000` paths, with no Restore action.
   - Its session list shows 26 Sep under its new name `26 Sep East`. In Sessions, the session's **Edit…** shows that name and the notes `Cedar field`.
   - **Expect (negative):** The quality change, the No darks choice and the rename add no pending change to the Archived Project and change none of its figures. No Reopen or restore action is available.
-- **Trace:** HARNESS-V5-IA.md S3, S9 · PRJ-FR-16, PRJ-FR-25 · PRJ-AC-27, PRJ-AC-34 · LIB-FR-28 · LIB-AC-30 · CAL-FR-05 · VSEL-FR-12 · STO-FR-13 · D-W69, D-W97, D-W106, D-W130
+- **Trace:** HARNESS-V5-IA.md S3, S9 · PRJ-FR-16 (primary), PRJ-FR-25 · PRJ-AC-27, PRJ-AC-34 · LIB-FR-28 · LIB-AC-30 · CAL-FR-05 · VSEL-FR-12 · STO-FR-13 · D-W69, D-W97, D-W106, D-W130
 
 ### S12a — Duplicate the Archived Project to continue {#S12a}
 

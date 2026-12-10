@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use super::*;
-use crate::inventory::Probed;
+use crate::inventory::{HandleVolume, Probed};
 use crate::LayoutMarker::{
     AutorunFolder, CameraSettingsFiles, EkosFrameNames, EkosScheduleFiles, EkosSequenceFiles,
     FlatFolder, LightFolder, LiveFolder, PlanFolder, SgpSequenceFiles, SharpcapCapturesFolder,
@@ -342,7 +342,7 @@ impl VolumeProbe for FakeVolumes {
         Ok(Probed { volume, kind })
     }
 
-    fn handle_volume_id(&self, _path: &Path) -> Option<String> {
+    fn handle_volume(&self, _path: &Path, _meta: &Metadata) -> Option<HandleVolume> {
         None
     }
 }

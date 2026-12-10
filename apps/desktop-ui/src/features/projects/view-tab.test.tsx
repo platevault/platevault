@@ -16,7 +16,7 @@ import { setLocale } from "@/app/preferences"
 import { m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { resetApplyRuns } from "./apply-run"
-import { inputsQuery } from "./queries"
+import { applyPreviewQuery, inputsQuery } from "./queries"
 import { kindText } from "./words"
 
 const P = "11111111-1111-1111-1111-111111111111"
@@ -91,7 +91,9 @@ function host(answers: Record<string, Answer> = {}) {
 function renderView(search = "stage=view") {
   // The app's own route table: it hands the Project page Settings' Developer Mode row.
   const history = createMemoryHistory({ initialEntries: [`/projects/${P}?${search}`] })
-  render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+  const client = createQueryClient()
+  render(<AppRoot router={createAppRouter(history)} client={client} />)
+  return client
 }
 
 /** The View settings section's More menu. */
@@ -400,6 +402,88 @@ describe("Apply sheet: symlinks need Windows Developer Mode", { timeout: TEST_MS
     await user.click(await within(dialog).findByRole("button", { name: m.settings_open_windows_settings() }))
     await waitFor(() => expect(sent("library_open_developer_settings")).toHaveLength(1))
     expect(within(dialog).queryByRole("button", { name: m.project_use_copies() })).not.toBeInTheDocument()
+  })
+
+  it("clears the refusal after Off, Open Windows settings, On, Check again, from the preview read again, with no folder probe (J24 S1a)", async () => {
+    const user = userEvent.setup()
+    let on = false
+    let reads = 0
+    const { sent } = host({
+      // The host's own read decides: the refusal clears only when the preview says so.
+      project_apply_preview: () => (++reads, on ? { ...refused, blockers: [] } : refused),
+      prepare_profiles: () => [generic],
+      project_inputs: () => inputs(PROFILE),
+      library_developer_mode: () => on,
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.view_developer_mode_off())).toBeInTheDocument()
+    expect(await within(dialog).findByText(m.status_off())).toBeInTheDocument()
+    // One owner: the row offers Open Windows settings, the notice does not offer it again.
+    expect(within(dialog).getAllByRole("button", { name: m.settings_open_windows_settings() })).toHaveLength(1)
+    await user.click(within(dialog).getByRole("button", { name: m.settings_open_windows_settings() }))
+    await waitFor(() => expect(sent("library_open_developer_settings")).toHaveLength(1))
+    on = true
+    const before = reads
+    await user.click(within(dialog).getByRole("button", { name: m.apps_check_again() }))
+    await waitFor(() => expect(within(dialog).queryByText(m.view_developer_mode_off())).not.toBeInTheDocument())
+    expect(reads).toBeGreaterThan(before)
+    expect(sent("library_developer_mode").length).toBeGreaterThanOrEqual(2)
+    expect(sent("library_check_symlinks")).toHaveLength(0)
+  })
+
+  it("keeps the refusal after Check again reads On while the preview still refuses: the registry bit alone never clears it", async () => {
+    const user = userEvent.setup()
+    let on = false
+    let reads = 0
+    host({
+      project_apply_preview: () => (++reads, refused),
+      prepare_profiles: () => [generic],
+      project_inputs: () => inputs(PROFILE),
+      library_developer_mode: () => on,
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.status_off())).toBeInTheDocument()
+    on = true
+    const before = reads
+    await user.click(within(dialog).getByRole("button", { name: m.apps_check_again() }))
+    expect(await within(dialog).findByText(m.status_on())).toBeInTheDocument()
+    await waitFor(() => expect(reads).toBeGreaterThan(before))
+    expect(within(dialog).getByText(m.view_developer_mode_off())).toBeInTheDocument()
+    // A current registry On: the settings page has nothing left to offer.
+    expect(within(dialog).queryByRole("button", { name: m.settings_open_windows_settings() })).not.toBeInTheDocument()
+  })
+
+  it("keeps the reviewed refusal when Check again fails after a background refresh read no blocker", async () => {
+    const user = userEvent.setup()
+    let reads = 0
+    host({
+      // Open: refused. Background refresh: no blocker. Check again: the read fails.
+      project_apply_preview: () => {
+        reads += 1
+        if (reads === 1) return refused
+        if (reads === 2) return { ...refused, blockers: [] }
+        throw { code: "persistence_failure", retry: "retry", successors: [] }
+      },
+      prepare_profiles: () => [generic],
+      project_inputs: () => inputs(PROFILE),
+      library_developer_mode: () => true,
+    })
+    const client = renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.view_developer_mode_off())).toBeInTheDocument()
+    // A background refresh never replaces the reviewed plan.
+    await act(() => client.invalidateQueries({ queryKey: applyPreviewQuery(P).queryKey }))
+    await waitFor(() => expect(reads).toBe(2))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(within(dialog).getByText(m.view_developer_mode_off())).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: m.apps_check_again() }))
+    await waitFor(() => expect(reads).toBe(3))
+    // The failed read still carries the background data; it must not stand in for a fresh read.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(within(dialog).getByText(m.view_developer_mode_off())).toBeInTheDocument()
+    expect(within(dialog).getByRole("button", { name: m.project_apply() })).toHaveAttribute("aria-disabled", "true")
   })
 
   it("keeps an Off check on screen while a delayed preview reads the same refusal again", async () => {

@@ -12,6 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { ArchiveReview, NativePathWire, ProjectInputs_Serialize, ProjectSummary, WrapUpStatus } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
+import { formatBytes } from "@/lib/format"
 import { m } from "@/lib/i18n"
 import { createShellRouter } from "@/routes"
 import { resetCloseRuns } from "./close-run"
@@ -41,8 +42,20 @@ const status: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision:
 const dest = (id: string, name: string, isDefault: boolean, availability = "available") => ({ location: { id, name, lifecycle: "active", availability }, isDefault })
 const file = (assetId: string, root: string) => ({ assetId, from: path(`/Astro-T7/Captures/${assetId}.fit`), to: path(`/${root}/${assetId}.fit`), sizeBytes: 5 })
 
+const VOLUME = { filesystem: "ext4", stableId: "uuid-t7", fileIdsStable: true, case: "sensitive" as const, normalization: "sensitive" as const }
+const healthy: ArchiveReview["destinationCheck"] = { volume: VOLUME, identityMatches: true, freeBytes: 2_000_000, writability: { state: "writable" } }
+
 function review(destination: string, over: Partial<ArchiveReview> = {}): ArchiveReview {
-  return { projectId: P, destination, sessions: [{ sessionId: S1, files: [file("a1", destination)], keptBy: [], hold: null }], links: [], digest: "d", ...over }
+  return {
+    projectId: P,
+    destination,
+    sessions: [{ sessionId: S1, files: [file("a1", destination)], keptBy: [], hold: null }],
+    links: [],
+    destinationCheck: healthy,
+    destinationRefusal: null,
+    digest: "d",
+    ...over,
+  }
 }
 
 type Answer = (args: Record<string, unknown>) => unknown
@@ -183,6 +196,65 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     expect(await screen.findByText(refusal)).toBeInTheDocument()
     await waitFor(() => expect(archiveButton()).toHaveAttribute("aria-disabled", "true"))
     expect(archiveButton()).toHaveAccessibleDescription(new RegExp(refusal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+    expect(sent("project_close")).toHaveLength(0)
+  })
+
+  it("shows the destination's volume, identity, free space against the checked sessions, and writability", async () => {
+    host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      project_wrap_up_archive_review: () => review("loc-a"),
+    })
+    renderAt(`/projects/${P}?stage=wrap-up`)
+    const dialog = await openArchive()
+    expect(await within(dialog).findByText("ext4 · uuid-t7")).toBeInTheDocument()
+    expect(within(dialog).getByText(m.wrapup_identity_matches())).toBeInTheDocument()
+    expect(within(dialog).getByText(m.wrapup_free_needed({ free: formatBytes(2_000_000), needed: formatBytes(5) }))).toBeInTheDocument()
+    expect(within(dialog).getAllByText(m.import_writable())).toHaveLength(2)
+    await waitFor(() => expect(archiveButton()).not.toHaveAttribute("aria-disabled", "true"))
+  })
+
+  it("names an unwritable online destination beside a session's source hold, and sends no close", async () => {
+    const source = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online" }
+    const { sent } = host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      project_wrap_up_archive_review: () =>
+        review("loc-a", {
+          sessions: [
+            { sessionId: S1, files: [file("a1", "Archive/NGC7000")], keptBy: [], hold: source },
+            { sessionId: OTHER, files: [file("b1", "Archive/NGC7000")], keptBy: [], hold: null },
+          ],
+          destinationCheck: { ...healthy, writability: { state: "not_writable", detail: "Permission denied" } },
+          destinationRefusal: { code: "write_failed", detail: "location 'Archive/NGC7000' is not writable: Permission denied" },
+        }),
+    })
+    renderAt(`/projects/${P}?stage=wrap-up`)
+    const dialog = await openArchive()
+    const refusal = m.wrapup_destination_refused({ name: "Archive/NGC7000", reason: m.wrapup_destination_not_writable({ detail: "Permission denied" }) })
+    expect(await within(dialog).findByText(refusal)).toBeInTheDocument()
+    expect(within(dialog).getByText(m.import_not_writable())).toBeInTheDocument()
+    expect(within(dialog).getByText(m.reason_source_unavailable())).toBeInTheDocument()
+    await waitFor(() => expect(archiveButton()).toHaveAttribute("aria-disabled", "true"))
+    await userEvent.setup().click(archiveButton())
+    expect(sent("project_close")).toHaveLength(0)
+  })
+
+  it("refuses an impostor volume at the destination's path, naming it", async () => {
+    const { sent } = host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      project_wrap_up_archive_review: () =>
+        review("loc-a", {
+          destinationCheck: { ...healthy, identityMatches: false, freeBytes: null, writability: { state: "unknown", detail: "not checked" } },
+          destinationRefusal: { code: "destination_changed", detail: "location 'Archive/NGC7000' is no longer the folder it was registered as" },
+        }),
+    })
+    renderAt(`/projects/${P}?stage=wrap-up`)
+    const dialog = await openArchive()
+    const refusal = m.wrapup_destination_refused({ name: "Archive/NGC7000", reason: m.wrapup_destination_other_volume() })
+    expect(await within(dialog).findByText(refusal)).toBeInTheDocument()
+    expect(within(dialog).getByText(m.wrapup_identity_differs())).toBeInTheDocument()
+    await waitFor(() => expect(archiveButton()).toHaveAttribute("aria-disabled", "true"))
+    expect(archiveButton()).toHaveAccessibleDescription(new RegExp(refusal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+    await userEvent.setup().click(archiveButton())
     expect(sent("project_close")).toHaveLength(0)
   })
 

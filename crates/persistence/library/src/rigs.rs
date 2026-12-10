@@ -12,6 +12,7 @@
 //! functions run inside other units' transactions.
 
 pub mod cameras;
+mod hidden;
 mod inventory;
 mod records;
 pub mod versions;

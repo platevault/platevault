@@ -72,8 +72,10 @@ function MetricPlot({ series, count, activeId, selected, threshold, onSelect }: 
   const [ref, size] = useSize<HTMLDivElement>()
   const svgRef = useRef<SVGSVGElement>(null)
   const [padL, setPadL] = useState(0)
-  const [hover, setHover] = useState<PlotPoint | null>(null)
+  const [hover, setHover] = useState<string | null>(null)
   const { points } = series
+  // Resolve against the current points so a refresh shows the new value, and a removed frame shows none.
+  const hovered = hover === null ? null : (points.find((p) => p.id === hover) ?? null)
   const W = size.width
   const H = size.height
   const values = points.map((p) => p.value)
@@ -100,7 +102,7 @@ function MetricPlot({ series, count, activeId, selected, threshold, onSelect }: 
       <figcaption className="flex min-w-0 flex-wrap items-baseline gap-x-2 px-1 text-xs text-muted-foreground">
         <span className="min-w-0 font-medium [overflow-wrap:anywhere] text-foreground">{series.label}</span>
         <span className="ml-auto min-w-0 truncate tabular-nums" aria-live="polite">
-          {hover ? m.review_plot_point({ name: hover.name, value: series.format(hover.value) }) : points.length === 0 ? "–" : m.review_plot_coverage({ count: formatCount(points.length), total: formatCount(count) })}
+          {hovered ? m.review_plot_point({ name: hovered.name, value: series.format(hovered.value) }) : points.length === 0 ? "–" : m.review_plot_coverage({ count: formatCount(points.length), total: formatCount(count) })}
         </span>
       </figcaption>
       <div ref={ref} className="relative min-h-0">
@@ -128,7 +130,7 @@ function MetricPlot({ series, count, activeId, selected, threshold, onSelect }: 
               const isActive = p.id === activeId
               const isSelected = selected.has(p.id)
               return (
-                <g key={p.id} data-point={p.id} onClick={() => onSelect(p.id)} onPointerEnter={() => setHover(p)} className="cursor-pointer">
+                <g key={p.id} data-point={p.id} onClick={() => onSelect(p.id)} onPointerEnter={() => setHover(p.id)} className="cursor-pointer">
                   <circle cx={x(p.index)} cy={y(p.value)} r={hit} className="fill-transparent" />
                   <circle
                     cx={x(p.index)}

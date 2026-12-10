@@ -69,6 +69,10 @@ pub struct ApplyInputs {
     pub lifecycle: ProjectLifecycle,
     /// `projects.revision`, which every desired-state edit advances.
     pub desired_revision: Revision,
+    /// How many subjects and rigs the Project has: Apply needs one of each
+    /// (J20 S9), read here so the refusal and the build share one snapshot.
+    pub subjects: usize,
+    pub rigs: usize,
     /// The processing location; `None` until the user chooses one.
     pub parent: Option<NativePath>,
     /// The profile the Project's View opens in (`projects.profile_id`), with
@@ -922,6 +926,13 @@ async fn failed_building(
 
 pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Result<ApplyInputs> {
     let project = read_project(conn, project_id).await?;
+    let (subjects, rigs): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM project_subjects WHERE project_id = ?1), \
+         (SELECT count(*) FROM project_rigs WHERE project_id = ?1)",
+    )
+    .bind(project_id.to_string())
+    .fetch_one(&mut *conn)
+    .await?;
     let mut relative = Relative::new();
     let held = held_basis(conn, project_id, &mut relative).await?;
     let basis =
@@ -957,6 +968,8 @@ pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Resul
         name: project.name,
         lifecycle: project.lifecycle,
         desired_revision: project.desired_revision,
+        subjects: usize::try_from(subjects).unwrap_or(usize::MAX),
+        rigs: usize::try_from(rigs).unwrap_or(usize::MAX),
         parent: project.parent,
         profile,
         basis,

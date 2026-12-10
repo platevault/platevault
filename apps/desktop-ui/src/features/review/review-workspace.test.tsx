@@ -440,6 +440,45 @@ describe("Review opened again (J22 S13)", () => {
   })
 })
 
+describe("Review frame menu (J22 S11b)", () => {
+  const row = (n: number) => document.querySelector<HTMLElement>(`[data-workspace-list] tbody tr[data-row="asset-${n}"]`)!
+
+  it("offers the three library marks and Compare, and a mark names the frame it was opened on", async () => {
+    await renderReview()
+    fireEvent.contextMenu(row(3))
+    const items = await screen.findAllByRole("menuitem")
+    expect(items.map((i) => i.textContent?.replace(/\s*[A-Z⌘⇧⌥↩]*$/u, "").trim())).toEqual(
+      expect.arrayContaining([m.review_cmd_usable(), m.review_cmd_unusable(), m.review_cmd_unreviewed(), m.review_compare_with_current()]),
+    )
+    expect(items).toHaveLength(4)
+    await userEvent.setup().click(screen.getByRole("menuitem", { name: new RegExp(`^${m.review_cmd_unusable()}`) }))
+    await waitFor(() => expect(marksSent()).toEqual([{ assetId: "asset-3", quality: "unusable" }]))
+  })
+})
+
+describe("Review marks survive a relaunch (J22 S16)", () => {
+  it("reads an X mark back after reopening with no draft kept, and P replaces it at the new revision", async () => {
+    const { view } = await renderReview()
+    press("x")
+    await waitFor(() => expect(marksSent()).toEqual([{ assetId: "asset-1", quality: "unusable" }]))
+    view.unmount()
+    // A relaunch: the query cache and every stored preference are gone; only the library keeps the mark.
+    localStorage.clear()
+    mountReview()
+    await waitFor(() => expect(caption()).toContain(nameOf(1)))
+    await waitFor(() => expect(statusLine()).toContain(m.flow_frames_unreviewed({ count: 5 })))
+    expect(host.frames[0]!.asset.quality).toBe("unusable")
+    expect(localStorage.length).toBe(0)
+    // What Review shows for the frame, not only what the host stored.
+    const frameRow = () => document.querySelector<HTMLElement>('[data-workspace-list] tbody tr[data-row="asset-1"]')!
+    await waitFor(() => expect(within(frameRow()).getByText(m.review_rejected())).toBeInTheDocument())
+    press("p")
+    await waitFor(() => expect(revisionsSent().at(-1)).toEqual({ assetId: "asset-1", decisionRevision: 2, quality: "usable" }))
+    expect(host.frames[0]!.asset.quality).toBe("usable")
+    await waitFor(() => expect(within(frameRow()).getByText(m.review_picked())).toBeInTheDocument())
+  })
+})
+
 describe("Review refusals and sources", () => {
   it("keeps the current frame and says why when the library refuses a stale mark", async () => {
     await renderReview()

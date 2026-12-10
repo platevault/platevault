@@ -86,6 +86,7 @@ install) leaves the previously running install completely untouched.
 - **Planned:** a system notification carrying both Install now and Install
   on quit (owner, 2026-10-13), built per OS in the shared Rust updater and
   tracked separately (astro-plan-c72oo); the in-app notice is the interim.
+- **Trace:** specs/051-tauri-shell-integration/spec.md US10 · 051 FR-029
 
 ### S2 — Install now {#S2}
 - **Do:** With "Update available" shown, choose **Install now**.
@@ -104,6 +105,7 @@ install) leaves the previously running install completely untouched.
   and names where it kept what it found there; one that installed all the
   same shows a system notification saying where that app is saved before
   the relaunch, or the exit when a quit was held.
+- **Trace:** specs/051-tauri-shell-integration/spec.md US10 · 051 FR-029, 051 FR-030
 
 ### S3 — Install on quit {#S3}
 - **Do:** With "Update available" shown, choose **Install on quit**, keep
@@ -134,6 +136,7 @@ install) leaves the previously running install completely untouched.
   update, the Install on quit choice or **Later** is saved between launches,
   so the next launch's startup check shows the update notice again. It is
   never installed at launch.
+- **Trace:** specs/051-tauri-shell-integration/spec.md US10 · 051 FR-030
 
 ### S4 — Recover from a failed download or install {#S4}
 - **Do:** Choose Install now or Install on quit after the update endpoint
@@ -149,6 +152,7 @@ install) leaves the previously running install completely untouched.
   results from any failure branch; the previously running install is left
   fully usable and unchanged, and the next app launch's background check
   still runs normally regardless of the prior failure.
+- **Trace:** specs/051-tauri-shell-integration/spec.md US10 · 051 FR-031
 
 ### S5 — Confirm the new version after restart {#S5}
 - **Do:** After a successful install and restart, reopen Settings →
@@ -156,6 +160,7 @@ install) leaves the previously running install completely untouched.
 - **Expect:** The Software Update section reads "You're running the latest
   version." again, reflecting the freshly-installed release; no
   update-available notice reappears for that same release.
+- **Trace:** specs/051-tauri-shell-integration/spec.md US10 · 051 FR-029
 
 ## Success criteria
 - SC1: The startup check produces exactly one of up to date, update

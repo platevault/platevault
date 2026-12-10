@@ -311,6 +311,32 @@ async fn declined_prompt_keeps_unknown() {
 }
 
 #[tokio::test]
+async fn not_now_hides_a_value_and_show_restores_it() {
+    let fx = HalphaTest::new().await;
+    fx.confirm_redcat().await;
+    let before = fx.library.rig(fx.redcat.id).await.unwrap();
+    assert!(fx.library.rig_hidden_filters().await.unwrap().is_empty(), "nothing hidden yet");
+
+    fx.library.set_rig_filter_hidden(fx.redcat.id, " Halpha ", true).await.unwrap();
+    fx.library.set_rig_filter_hidden(fx.redcat.id, "Halpha", true).await.unwrap();
+    let hidden =
+        platevault_core::RigHiddenFilter { equipment_id: fx.redcat.id, value: "Halpha".into() };
+    assert_eq!(fx.library.rig_hidden_filters().await.unwrap(), vec![hidden]);
+    // Not now changes no filter list and keeps the value unknown.
+    assert_eq!(fx.library.rig(fx.redcat.id).await.unwrap().filters, before.filters);
+    assert_eq!(fx.library.rig_unknown_filters(None).await.unwrap(), fx.halpha_unknown_on_redcat());
+
+    fx.library.set_rig_filter_hidden(fx.redcat.id, "Halpha", false).await.unwrap();
+    assert!(fx.library.rig_hidden_filters().await.unwrap().is_empty(), "Show brings it back");
+
+    let empty = fx.library.set_rig_filter_hidden(fx.redcat.id, "  ", true).await.unwrap_err();
+    assert_eq!(empty.code(), LibraryErrorCode::InvalidInput);
+    let unknown =
+        fx.library.set_rig_filter_hidden(Uuid::new_v4(), "Halpha", true).await.unwrap_err();
+    assert_eq!(unknown.code(), LibraryErrorCode::NotFound);
+}
+
+#[tokio::test]
 async fn fov_unknown_when_sensor_or_focal_unknown() {
     let close = |value: f64, expected: f64| (value - expected).abs() < 0.01;
     let fov = field_of_view(&redcat()).expect("RedCat has every dimension");

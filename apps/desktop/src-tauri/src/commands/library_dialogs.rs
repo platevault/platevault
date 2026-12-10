@@ -58,6 +58,62 @@ fn developer_settings_target() -> Result<&'static str, LibraryError> {
     }
 }
 
+/// Whether Windows Developer Mode is on, read from the registry without
+/// touching any folder (J18 S7a: the check creates, links or moves no file).
+/// `None` when the host is not Windows or the setting can't be read. The
+/// folder probe `library_check_symlinks` stays a separate, explicit action.
+///
+/// # Errors
+/// This read has no runtime failure; an unreadable setting is `None`.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_developer_mode() -> Result<Option<bool>, ErrorResponse> {
+    Ok(tauri::async_runtime::spawn_blocking(read_developer_mode).await.ok().flatten())
+}
+
+/// `AllowDevelopmentWithoutDevLicense` as Windows stores it, from the two
+/// registry reads: opening the `AppModelUnlock` key, then reading the value.
+/// A missing key or value (`NotFound`) is Off, `0` is Off and any other number
+/// is On. Any other failure (access denied, a value of the wrong type) leaves
+/// the setting unknown, so Settings never reads Off for a state it can't see.
+#[cfg(any(windows, test))]
+fn developer_mode_from_reads<K>(
+    open: std::io::Result<K>,
+    read_value: impl FnOnce(&K) -> std::io::Result<u32>,
+) -> Option<bool> {
+    use std::io::ErrorKind::NotFound;
+    let key = match open {
+        Ok(key) => key,
+        Err(error) if error.kind() == NotFound => return Some(false),
+        Err(_) => return None,
+    };
+    match read_value(&key) {
+        Ok(value) => Some(value != 0),
+        Err(error) if error.kind() == NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
+#[cfg(windows)]
+fn read_developer_mode() -> Option<bool> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    use winreg::RegKey;
+
+    // KEY_READ only: the reader opens no key for writing and touches no folder.
+    developer_mode_from_reads(
+        RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock",
+            KEY_READ,
+        ),
+        |key| key.get_value::<u32, _>("AllowDevelopmentWithoutDevLicense"),
+    )
+}
+
+#[cfg(not(windows))]
+fn read_developer_mode() -> Option<bool> {
+    None
+}
+
 /// The canonical catalog data directory managed by the library shell.
 pub struct DataDirectory(NativePath);
 
@@ -71,9 +127,137 @@ impl DataDirectory {
 
 #[cfg(test)]
 mod settings_tests {
+    use std::io::{Error, ErrorKind};
+
     use platevault_core::LibraryErrorCode;
 
     use super::*;
+
+    fn denied() -> Error {
+        Error::from(ErrorKind::PermissionDenied)
+    }
+
+    #[test]
+    fn developer_mode_maps_each_registry_read() {
+        let missing = || Error::from(ErrorKind::NotFound);
+        // winreg answers a value of the wrong type with ERROR_BAD_FILE_TYPE (222).
+        let wrong_type = || Error::from_raw_os_error(222);
+        let cases: [(&str, std::io::Result<()>, std::io::Result<u32>, Option<bool>); 7] = [
+            ("missing key", Err(missing()), Ok(1), Some(false)),
+            ("missing value", Ok(()), Err(missing()), Some(false)),
+            ("denied open", Err(denied()), Ok(1), None),
+            ("denied value read", Ok(()), Err(denied()), None),
+            ("wrong type", Ok(()), Err(wrong_type()), None),
+            ("zero", Ok(()), Ok(0), Some(false)),
+            ("one", Ok(()), Ok(1), Some(true)),
+        ];
+        for (name, open, value, expected) in cases {
+            let mut value = Some(value);
+            let read = developer_mode_from_reads(open, |()| value.take().unwrap());
+            assert_eq!(read, expected, "{name}");
+        }
+    }
+
+    /// The env var that turns `monitored_reader_child` into a real run; unset, it does nothing.
+    const CHILD_READER: &str = "PLATEVAULT_MONITORED_READER";
+
+    /// What the child process runs under monitoring: the real status command, or the control.
+    #[test]
+    fn monitored_reader_child() {
+        let Ok(which) = std::env::var(CHILD_READER) else { return };
+        match which.as_str() {
+            // The production path: the IPC command and the registry reader it spawns.
+            "status" => {
+                let _ = tauri::async_runtime::block_on(library_developer_mode());
+            }
+            // The control: a write that leaves no file behind, as a probe file would.
+            "control" => {
+                std::fs::write("probe.tmp", b"x").unwrap();
+                std::fs::remove_file("probe.tmp").unwrap();
+            }
+            other => panic!("unknown reader {other}"),
+        }
+    }
+
+    /// Every entry under `root`, directories included, with its kind, length and
+    /// modified time: a create then remove leaves no entry but moves its folder's time.
+    fn snapshot(
+        root: &std::path::Path,
+    ) -> Vec<(std::path::PathBuf, bool, u64, std::time::SystemTime)> {
+        let mut entries = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(path) = pending.pop() {
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                for entry in std::fs::read_dir(&path).unwrap() {
+                    pending.push(entry.unwrap().path());
+                }
+            }
+            entries.push((path, meta.is_dir(), meta.len(), meta.modified().unwrap()));
+        }
+        entries.sort();
+        entries
+    }
+
+    /// Run `which` in a child test process whose working directory, home, app
+    /// data and temp folders all sit in one fresh folder, and report whether
+    /// that folder is byte-for-byte and time-for-time unchanged afterwards.
+    fn touches_no_file(which: &str) -> bool {
+        let root = tempfile::tempdir().unwrap();
+        // Instrumented builds write their profile elsewhere, never into the watched folder.
+        let profiles = tempfile::tempdir().unwrap();
+        let (cwd, home, temp) =
+            (root.path().join("cwd"), root.path().join("home"), root.path().join("temp"));
+        let (roaming, local) = (home.join("AppData/Roaming"), home.join("AppData/Local"));
+        for dir in [&cwd, &temp, &roaming, &local] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let name =
+            format!("{}::monitored_reader_child", module_path!().split_once("::").unwrap().1);
+        let before = snapshot(root.path());
+        // Folder times have a resolution; a pause makes any later change visible.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+            .current_dir(&cwd)
+            .env(CHILD_READER, which);
+        for key in ["HOME", "USERPROFILE"] {
+            child.env(key, &home);
+        }
+        child.env("APPDATA", &roaming).env("LOCALAPPDATA", &local);
+        for key in ["TMPDIR", "TMP", "TEMP"] {
+            child.env(key, &temp);
+        }
+        if std::env::var_os("LLVM_PROFILE_FILE").is_none() {
+            child.env("LLVM_PROFILE_FILE", profiles.path().join("child-%p.profraw"));
+        }
+        let out = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        // The child must have run exactly the one test, or a clean result proves nothing.
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "child {which} did not run: {stdout}"
+        );
+        snapshot(root.path()) == before
+    }
+
+    #[test]
+    fn a_create_then_remove_is_seen_by_the_file_monitor() {
+        assert!(!touches_no_file("control"));
+    }
+
+    /// J18 S7a: reading Developer Mode creates, links or moves no file.
+    #[test]
+    fn reading_developer_mode_touches_no_file() {
+        assert!(touches_no_file("status"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn developer_mode_is_unknown_off_windows() {
+        assert_eq!(read_developer_mode(), None);
+    }
 
     #[test]
     fn the_developer_settings_target_exists_only_on_windows() {

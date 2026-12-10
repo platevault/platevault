@@ -59,7 +59,7 @@ running, and the notifications history. Done means:
   - Output: `M 31 OSC`'s `1 master offered` (Add to calibration library) on its Project's Output step and Open work.
   - Drift: `1 changed` (Review) on the `1 Oct Ha` session row, and Changed content on the F-drift frame row.
 - **Expect (negative):** The toolbar has no Issues button and the app has no Issues hub. Home has no alerts list. The status bar shows no pills and no inline notification. Opening these pages changes no catalog or Project record and no file.
-- **Trace:** PRJ-FR-17 · D-W89, D-W92, D-W94, D-W105 · 063 FR-032, FR-038 · 064 LIB-FR-17, LIB-FR-23 · 065 PRJ-FR-17, PRJ-FR-18 · 070 RES-FR-11
+- **Trace:** PRJ-FR-17 (primary) · D-W89, D-W92, D-W94, D-W105 · 063 FR-032, FR-038 · 064 LIB-FR-17, LIB-FR-23 · 065 PRJ-FR-17, PRJ-FR-18 · 070 RES-FR-11
 
 ### S2 — Open each severity counter {#S2}
 

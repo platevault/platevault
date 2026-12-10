@@ -280,11 +280,8 @@ impl Tap {
             next.response
         } else {
             let client = self.client.as_ref().ok_or("no TAP client")?;
-            let url = format!(
-                "{TAP_ENDPOINT}?request=doQuery&lang=ADQL&format=tsv&query={}",
-                url_encode(query)
-            );
-            client.get(&url).send()?.error_for_status()?.text()?
+            let url = tap_url(query)?;
+            client.get(url).send()?.error_for_status()?.text()?
         };
         if response.trim_start().starts_with('<') {
             return Err(format!("SIMBAD rejected the query: {}", first_line(&response)).into());
@@ -712,23 +709,15 @@ fn digest_all<'a>(parts: impl Iterator<Item = &'a str>) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Percent-encode an ADQL query for use in a URL query string.
-fn url_encode(s: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(s.len() * 3);
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            _ => {
-                out.push('%');
-                out.push(HEX[(b >> 4) as usize] as char);
-                out.push(HEX[(b & 0x0f) as usize] as char);
-            }
-        }
-    }
-    out
+/// Build the TAP sync URL; the `Url` serializer encodes each parameter value.
+fn tap_url(query: &str) -> Result<reqwest::Url, BoxError> {
+    let mut url = reqwest::Url::parse(TAP_ENDPOINT)?;
+    url.query_pairs_mut()
+        .append_pair("request", "doQuery")
+        .append_pair("lang", "ADQL")
+        .append_pair("format", "tsv")
+        .append_pair("query", query);
+    Ok(url)
 }
 
 fn split_tsv(line: &str) -> Vec<&str> {
@@ -744,4 +733,26 @@ fn unquote(s: &str) -> String {
 /// (e.g. SIMBAD `"M   1"` → `"M 1"`, `"NGC  1952"` → `"NGC 1952"`).
 fn collapse_spaces(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tap_url_tests {
+    use super::*;
+
+    #[test]
+    fn query_value_round_trips_special_characters() {
+        let q = "SELECT 'a+b' WHERE x LIKE '50%' AND n = 'Orión & Co'";
+        let url = tap_url(q).unwrap();
+        let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("request".into(), "doQuery".into()),
+                ("lang".into(), "ADQL".into()),
+                ("format".into(), "tsv".into()),
+                ("query".into(), q.into()),
+            ]
+        );
+        assert!(url.as_str().starts_with(TAP_ENDPOINT));
+    }
 }

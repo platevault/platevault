@@ -1,7 +1,7 @@
 ---
 id: J35
 title: Find, favourite and narrow Targets on the Targets page's All view with search, presets, a rig selector and Fit
-version: 5
+version: 6
 status: draft
 last_reviewed: 2026-10-06
 actors: [primary-user]
@@ -90,7 +90,7 @@ data except Favourite and adding a Target from a catalogue result.
 - **Do:** Block SIMBAD with the P3 control, search `m 57`, and click the Messier result row. Unblock SIMBAD.
 - **Expect:** Matches from My targets and the bundled catalogues are listed with their sources, and the results state that SIMBAD was not searched ("SIMBAD unreachable"). M 57 joins My targets as a favourite.
 - **Expect (negative):** The results do not read as a complete search ("SIMBAD searched" is not shown), and no SIMBAD source is shown.
-- **Trace:** Targets list · PLAN-TGT-FR-03 · PLAN-TGT-AC-04 · D-W17 · Round 5 "Click a result to act"
+- **Trace:** Targets list · PLAN-TGT-FR-03 · LIB-FR-13 · PLAN-TGT-AC-04 · D-W17 · Round 5 "Click a result to act"
 
 ### S7 — Browse the catalogues {#S7}
 
@@ -112,6 +112,13 @@ data except Favourite and adding a Target from a catalogue result.
 - **Expect:** At least one row is listed. Every listed row has Img time above zero on tonight's night, and the rows are ordered by Img time, longest first.
 - **Expect (negative):** Best tonight does not show an empty list while a Messier object has a usable window tonight, and no row with Img time 0 is listed.
 - **Trace:** Targets list · PLAN-TGT-FR-09 · D-W19 · Round 5 "Best tonight shows nothing"
+
+### S8b — Filter by Suitable filters on the selected night {#S8b}
+
+- **Do:** With no rig selected and no column sort set (clear any sort from S2 first), open the Suitable filters toolbar filter and choose one band, then choose a second band. Move the night picker to the next night.
+- **Expect:** With one band chosen, every listed row is good or marginal for that band on the selected night. With two chosen, a row is listed when either band is good or marginal for it. With no column sort set, the list is ordered by the longest clear time among the chosen bands, longest first; the band filter does not change the sort, and an explicit column sort set in S2 takes the order instead (crates/platevault-core/src/targets_list.rs:178-198 orders by clear time only when `query.sort.is_none()`; apps/desktop-ui/src/features/targets/targets.tsx:126,174 and targets-model.ts:79-88 change the bands, not the sort). Choose two bands whose rows differ in clear time and in name order, so the two orderings tell apart. After the night moves, the filter keeps its bands and the rows and their order are those of the new night.
+- **Expect (negative):** The filter is not offered as "Good tonight for". Changing the night or the bands writes no Target, favourite, preset or plan record.
+- **Trace:** Targets list · PLAN-TGT-FR-15, PLAN-TGT-FR-16 · D-W88
 
 ### S9 — Save, restore, rename and delete a preset {#S9}
 
@@ -139,7 +146,7 @@ data except Favourite and adding a Target from a catalogue result.
 - **Do:** Open the `Summer nebulae` Project page and click **Planner** in its Planning section. Apply Mosaic candidates, then Fits nicely. Then clear the Project context.
 - **Expect:** The Targets page opens scoped to the Project (`?project=`): the list is limited to IC 1396, with the `Summer nebulae` context shown and the rig selector reading "This Project's rigs (2)". Fit shows two values, labeled `RedCat` and `Esprit`. The Filters strip shows R, G, B, Ha and OIII, the union of both rigs' bands. Both Mosaic candidates and Fits nicely list IC 1396, because it matches on either rig. Clearing the context returns the list to My targets.
 - **Expect (negative):** NGC 7000 is not listed while the `Summer nebulae` context is shown. Opening the scoped page writes no Project record.
-- **Trace:** Targets list · PLAN-FR-10, PLAN-TGT-FR-06, PLAN-TGT-FR-11, PLAN-TGT-FR-12 · PLAN-TGT-AC-14 · PRJ-FR-02 · D-W16, D-W37, D-W62 · HARNESS-V5-IA.md S3 (Planning), S10 (rig selector, `?project=` the default there)
+- **Trace:** Targets list · PLAN-FR-10 (primary), PLAN-TGT-FR-06, PLAN-TGT-FR-11, PLAN-TGT-FR-12 · PLAN-TGT-AC-14 · PRJ-FR-02 · D-W16, D-W37, D-W62 · HARNESS-V5-IA.md S3 (Planning), S10 (rig selector, `?project=` the default there)
 
 ### S13 — Add a dual-band filter to the OSC rig {#S13}
 
@@ -186,3 +193,6 @@ data except Favourite and adding a Target from a catalogue result.
 - **Δ5** 2026-10-26 · P1, P2, S1, S2, S3, S4, S5, S5b, S6, S7 · behavior-change
   ★ becomes Favourite. The Favourite column shows a star and sorts, and the row menu offers **Add to favourites** and **Remove from favourites**. S4 also sets the Favourite filter, and Browse catalogues marks My targets members with a check.
   Evidence: HARNESS-V5-FEEDBACK-R1.md §Round 11 (OWNER, 2026-10-23) on ui-harness-v5 @ 5dc245244; D-W142, PLAN-TGT-FR-04, PLAN-TGT-FR-17 · by: SpecAmend (intent-gated)
+- **Δ6** 2026-12-10 · +S8b · behavior-change
+  S8b traces the Suitable filters toolbar filter and the night picker, which no step covered.
+  Evidence: PLAN-TGT-FR-15, PLAN-TGT-FR-16, D-W88, bead astro_plan-uk2be · by: SpecCoverageGaps (intent-gated)

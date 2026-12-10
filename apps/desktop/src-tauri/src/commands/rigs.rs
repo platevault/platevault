@@ -23,7 +23,7 @@ use platevault_core::library::Library;
 use platevault_core::writer_match_values;
 use platevault_core::{
     Band, Camera, FilterRecord, FilterRecordEdit, FilterRemoval, LibraryError, Reducer, Revision,
-    Rig, RigFilter, RigFilterValues, RigVersion, Telescope,
+    Rig, RigFilter, RigFilterValues, RigHiddenFilter, RigVersion, Telescope,
 };
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -548,4 +548,34 @@ pub async fn rig_unknown_filters(
     equipment_id: Option<Uuid>,
 ) -> Reply<Vec<RigFilterValues>> {
     library.rig_unknown_filters(equipment_id).await.map_err(fail(equipment_id))
+}
+
+/// FILTER values a rig's Not now hid from Settings → Equipment, every rig
+/// (PLAN-EQ-FR-04, PLAN-EQ-AC-04).
+///
+/// # Errors
+/// Persistence failures.
+#[tauri::command]
+#[specta::specta]
+pub async fn rig_hidden_filters(library: State<'_, Arc<Library>>) -> Reply<Vec<RigHiddenFilter>> {
+    library.rig_hidden_filters().await.map_err(fail(None))
+}
+
+/// Not now (`hidden`) or Show for one unknown FILTER value on a rig. Writes no
+/// filter list, session or observation.
+///
+/// # Errors
+/// `InvalidInput` for an empty value; `NotFound` for an unknown rig.
+#[tauri::command]
+#[specta::specta]
+pub async fn rig_filter_set_hidden(
+    library: State<'_, Arc<Library>>,
+    equipment_id: Uuid,
+    value: String,
+    hidden: bool,
+) -> Reply<()> {
+    library
+        .set_rig_filter_hidden(equipment_id, &value, hidden)
+        .await
+        .map_err(fail(Some(equipment_id)))
 }
