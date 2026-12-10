@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 /**
- * Spec 062 US2: the group store's own default requests carry the `page`
- * field Rust requires, and a page in Rust's wire shape (string `watermark`,
+ * Spec 062 US2: the group store sends the generated binding's full request,
+ * with the `page` field Rust requires, and a page in Rust's wire shape (string `watermark`,
  * `EntityRef` containment refs) reads through the store unchanged.
  */
 import { describe, it, expect, afterEach } from 'vitest';
@@ -29,6 +29,7 @@ function wrapper({ children }: { children: ReactNode }) {
 
 const MOSAIC = '01900000-0000-7000-8000-000000000001';
 const REVISION = '01900000-0000-7000-8000-000000000002';
+const PAGE = { cursor: null, limit: 100 };
 
 /** `Page<MosaicObjectEvidenceItem>` as serde serializes it in Rust. */
 const rustObjectPage = {
@@ -67,18 +68,25 @@ function record(): Array<{ cmd: string; args: unknown }> {
 }
 
 describe('spec 062 group store requests', () => {
-  it('panel list sends page: {} by default', async () => {
+  it('panel list sends the full default request', async () => {
     const calls = record();
     const { result } = renderHook(() => usePanelGroupList(), { wrapper });
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(calls[0]).toEqual({
       cmd: 'panel_group_list',
-      args: { request: { page: {} } },
+      args: {
+        request: {
+          targetId: null,
+          sessionId: null,
+          activeOnly: false,
+          page: PAGE,
+        },
+      },
     });
     expect(result.current.data?.watermark).toBe('42');
   });
 
-  it('mosaic edge list sends page: {} by default', async () => {
+  it('mosaic edge list sends a default page', async () => {
     const calls = record();
     const { result } = renderHook(() => useMosaicEdges(MOSAIC, REVISION), {
       wrapper,
@@ -86,7 +94,7 @@ describe('spec 062 group store requests', () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(calls[0]).toEqual({
       cmd: 'mosaic_edge_list',
-      args: { request: { mosaicId: MOSAIC, revisionId: REVISION, page: {} } },
+      args: { request: { mosaicId: MOSAIC, revisionId: REVISION, page: PAGE } },
     });
   });
 
@@ -98,7 +106,7 @@ describe('spec 062 group store requests', () => {
     );
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(calls[0]?.args).toEqual({
-      request: { mosaicId: MOSAIC, revisionId: REVISION, page: {} },
+      request: { mosaicId: MOSAIC, revisionId: REVISION, page: PAGE },
     });
     const page = result.current.data;
     expect(page?.watermark).toBe('42');

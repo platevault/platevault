@@ -9,8 +9,9 @@ use specta::Type;
 
 use super::shared::{
     BoundedList, CanonicalId, ContractRange, Digest, EntityRef, FiniteDecimal, KeysetListOperation,
-    LocalDate, MaterializationKind, MutationContext, NonBlankSafeText, PageRequest,
-    PortableContractError, RevisionRef, Rfc3339Timestamp, SafeText, SupportedFrameKind,
+    LegacyCanonicalId, LocalDate, MaterializationKind, MutationContext, NonBlankSafeText,
+    PageRequest, PortableContractError, RevisionRef, Rfc3339Timestamp, SafeText,
+    SupportedFrameKind,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type, JsonSchema)]
@@ -115,11 +116,11 @@ pub struct ImmutableSessionDetail {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelGroupRevision {
-    pub panel_group_id: CanonicalId,
-    pub revision_id: CanonicalId,
+    pub panel_group_id: LegacyCanonicalId,
+    pub revision_id: LegacyCanonicalId,
     pub revision_number: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent_revision_id: Option<CanonicalId>,
+    pub parent_revision_id: Option<LegacyCanonicalId>,
     pub accepted_head: bool,
     pub retired: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -127,7 +128,7 @@ pub struct PanelGroupRevision {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cross_target_association_id: Option<CanonicalId>,
     pub session_count: u32,
-    pub representative_session_id: CanonicalId,
+    pub representative_session_id: LegacyCanonicalId,
     /// Absent on a revision written without an evidence envelope, which
     /// `crates/app/inbox/src/session_materialization/apply.rs` does for every
     /// ingestion-created singleton panel group.
@@ -182,8 +183,8 @@ pub struct MosaicRevision {
 #[serde(rename_all = "camelCase")]
 pub struct MosaicEdge {
     pub edge_id: CanonicalId,
-    pub left_panel_revision_id: CanonicalId,
-    pub right_panel_revision_id: CanonicalId,
+    pub left_panel_revision_id: LegacyCanonicalId,
+    pub right_panel_revision_id: LegacyCanonicalId,
     pub overlap_percent: FiniteDecimal,
     pub residual_sky_rotation_deg: FiniteDecimal,
     /// Absent while `mosaic_edge_evidence` stores no allowed interval.
@@ -621,9 +622,9 @@ pub struct SessionPageRequest {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelGroupQueryRequest {
-    pub panel_group_id: CanonicalId,
+    pub panel_group_id: LegacyCanonicalId,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub revision_id: Option<CanonicalId>,
+    pub revision_id: Option<LegacyCanonicalId>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
@@ -636,8 +637,8 @@ pub struct PanelGroupPageRequest {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelGroupRevisionPageRequest {
-    pub panel_group_id: CanonicalId,
-    pub revision_id: CanonicalId,
+    pub panel_group_id: LegacyCanonicalId,
+    pub revision_id: LegacyCanonicalId,
     pub page: PageRequest,
 }
 
@@ -713,7 +714,7 @@ pub struct PanelListRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_id: Option<CanonicalId>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<CanonicalId>,
+    pub session_id: Option<LegacyCanonicalId>,
     #[serde(default = "default_true")]
     #[schemars(default = "default_true")]
     pub active_only: bool,
@@ -1230,7 +1231,7 @@ pub struct MosaicQueryResponse {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelMembershipItem {
-    pub session_id: CanonicalId,
+    pub session_id: LegacyCanonicalId,
     pub ordinal: u32,
 }
 
@@ -1238,8 +1239,8 @@ pub struct PanelMembershipItem {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MosaicPanelItem {
-    pub panel_group_id: CanonicalId,
-    pub panel_revision_id: CanonicalId,
+    pub panel_group_id: LegacyCanonicalId,
+    pub panel_revision_id: LegacyCanonicalId,
     pub ordinal: u32,
 }
 
@@ -1249,4 +1250,42 @@ pub struct MosaicPanelItem {
 pub struct MosaicEdgeItem {
     pub edge: MosaicEdge,
     pub ordinal: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const V4: &str = "2f1c3b5e-8a4d-4c6f-9b2e-1d3f5a7c9e0b";
+    const V7: &str = "018f22b2-7f7f-7f7f-8f7f-7f7f7f7f7f7f";
+    const NIL: &str = "00000000-0000-0000-0000-000000000000";
+
+    fn accept(proposal_id: &str) -> serde_json::Value {
+        json!({
+            "proposalId": proposal_id,
+            "expectedProposalRevision": 1,
+            "expectedSourceRevisionSetDigest": format!("sha256:{}", "a".repeat(64)),
+            "mutationContext": { "commandId": V7 },
+        })
+    }
+
+    #[test]
+    fn proposal_id_stays_uuid_v7_only() {
+        assert!(serde_json::from_value::<ProposalAcceptRequest>(accept(V7)).is_ok());
+        assert!(serde_json::from_value::<ProposalAcceptRequest>(accept(V4)).is_err());
+        assert!(serde_json::from_value::<ProposalAcceptRequest>(accept(NIL)).is_err());
+        assert!(
+            serde_json::from_value::<ProposalQueryRequest>(json!({ "proposalId": V4 })).is_err()
+        );
+    }
+
+    #[test]
+    fn panel_group_query_accepts_inbox_v4_ids_but_not_nil() {
+        let query = |group: &str| json!({ "panelGroupId": group, "revisionId": V4 });
+        assert!(serde_json::from_value::<PanelGroupQueryRequest>(query(V4)).is_ok());
+        assert!(serde_json::from_value::<PanelGroupQueryRequest>(query(V7)).is_ok());
+        assert!(serde_json::from_value::<PanelGroupQueryRequest>(query(NIL)).is_err());
+    }
 }

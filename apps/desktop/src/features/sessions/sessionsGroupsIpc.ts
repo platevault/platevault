@@ -4,33 +4,47 @@
 /**
  * Feature-local IPC adapter for the spec-062 sessions/groups/proposals surface.
  *
- * All calls go through `invoke` from `@/api/ipc` because the Tauri commands
- * in this spec (panel_group.*, relation_proposal.*, matching_settings.*) are
- * not yet wired — node ic9h.20 will generate the typed bindings. Once those
- * bindings exist, replace each `invoke` call with the corresponding
- * `commands.*` call and re-type the return value from the generated shapes.
+ * The seven panel-group and mosaic reads call the generated `commands.*`
+ * bindings and return the generated types; `unwrap()` turns each `Result`
+ * into the throw-on-error contract the hooks rely on. The proposal and
+ * matching-settings commands are not registered yet, so they still go through
+ * `invoke` with hand-written types until their bindings exist.
  *
- * Until then, every public function acts as the authoritative seam: callers
- * in the rest of this feature import from here, never from `@/api/ipc`
- * directly.
+ * Every public function is the seam: callers in the rest of this feature
+ * import from here, never from `@/api/ipc` directly.
  */
 
-import { invoke } from '@/api/ipc';
+import { invoke, unwrap } from '@/api/ipc';
+import { commands } from '@/bindings/index';
 import type {
-  PanelGroupRevision,
+  MosaicEdgeItem_Serialize,
+  MosaicObjectEvidenceItem as MosaicObjectEvidenceItemDto,
+  MosaicPanelItem,
+  MosaicQueryResponse_Serialize,
+  PageRequest_Deserialize,
+  Page_Serialize,
+  PanelGroupQueryResponse_Serialize,
+  PanelGroupRevision_Serialize,
+  PanelMembershipItem,
+} from '@/bindings/index';
+import type {
   RelationProposal,
   ProposalKind,
   ProposalState,
-  MosaicRevision,
   MosaicEdge,
-  MosaicObjectEvidenceItem,
   MatchingSettings,
   SettingsValidation,
   Page,
-  PageRequest,
   ManualRelationReview,
   RelationEvidence,
 } from './groupsTypes';
+
+/** A page request as callers pass it: both fields optional. */
+type PageArgs = Partial<PageRequest_Deserialize>;
+
+function pageOf(page: PageArgs | undefined): PageRequest_Deserialize {
+  return { cursor: page?.cursor ?? null, limit: page?.limit ?? 100 };
+}
 
 // ── Panel group queries ────────────────────────────────────────────────────────
 
@@ -41,11 +55,13 @@ import type {
 export async function panelGroupQuery(args: {
   panelGroupId: string;
   revisionId?: string;
-}): Promise<{
-  acceptedHead: PanelGroupRevision;
-  requestedRevision?: PanelGroupRevision;
-}> {
-  return invoke('panel_group_query', { request: args });
+}): Promise<PanelGroupQueryResponse_Serialize> {
+  return unwrap(
+    await commands.panelGroupQuery({
+      panelGroupId: args.panelGroupId,
+      revisionId: args.revisionId ?? null,
+    }),
+  );
 }
 
 /**
@@ -56,11 +72,16 @@ export async function panelGroupList(args: {
   targetId?: string;
   sessionId?: string;
   activeOnly?: boolean;
-  page?: PageRequest;
-}): Promise<Page<PanelGroupRevision>> {
-  return invoke('panel_group_list', {
-    request: { ...args, page: args.page ?? {} },
-  });
+  page?: PageArgs;
+}): Promise<Page_Serialize<PanelGroupRevision_Serialize>> {
+  return unwrap(
+    await commands.panelGroupList({
+      targetId: args.targetId ?? null,
+      sessionId: args.sessionId ?? null,
+      activeOnly: args.activeOnly ?? false,
+      page: pageOf(args.page),
+    }),
+  );
 }
 
 /**
@@ -70,11 +91,15 @@ export async function panelGroupList(args: {
 export async function panelGroupMembershipList(args: {
   panelGroupId: string;
   revisionId: string;
-  page?: PageRequest;
-}): Promise<Page<{ sessionId: string; ordinal: number }>> {
-  return invoke('panel_group_membership_list', {
-    request: { ...args, page: args.page ?? {} },
-  });
+  page?: PageArgs;
+}): Promise<Page_Serialize<PanelMembershipItem>> {
+  return unwrap(
+    await commands.panelGroupMembershipList({
+      panelGroupId: args.panelGroupId,
+      revisionId: args.revisionId,
+      page: pageOf(args.page),
+    }),
+  );
 }
 
 // ── Mosaic queries ─────────────────────────────────────────────────────────────
@@ -85,11 +110,13 @@ export async function panelGroupMembershipList(args: {
 export async function mosaicQuery(args: {
   mosaicId: string;
   revisionId?: string;
-}): Promise<{
-  acceptedHead: MosaicRevision;
-  requestedRevision?: MosaicRevision;
-}> {
-  return invoke('mosaic_query', { request: args });
+}): Promise<MosaicQueryResponse_Serialize> {
+  return unwrap(
+    await commands.mosaicQuery({
+      mosaicId: args.mosaicId,
+      revisionId: args.revisionId ?? null,
+    }),
+  );
 }
 
 /**
@@ -98,11 +125,15 @@ export async function mosaicQuery(args: {
 export async function mosaicEdgeList(args: {
   mosaicId: string;
   revisionId: string;
-  page?: PageRequest;
-}): Promise<Page<{ edge: MosaicEdge; ordinal: number }>> {
-  return invoke('mosaic_edge_list', {
-    request: { ...args, page: args.page ?? {} },
-  });
+  page?: PageArgs;
+}): Promise<Page_Serialize<MosaicEdgeItem_Serialize>> {
+  return unwrap(
+    await commands.mosaicEdgeList({
+      mosaicId: args.mosaicId,
+      revisionId: args.revisionId,
+      page: pageOf(args.page),
+    }),
+  );
 }
 
 /**
@@ -111,13 +142,15 @@ export async function mosaicEdgeList(args: {
 export async function mosaicPanelList(args: {
   mosaicId: string;
   revisionId: string;
-  page?: PageRequest;
-}): Promise<
-  Page<{ panelGroupId: string; panelRevisionId: string; ordinal: number }>
-> {
-  return invoke('mosaic_panel_list', {
-    request: { ...args, page: args.page ?? {} },
-  });
+  page?: PageArgs;
+}): Promise<Page_Serialize<MosaicPanelItem>> {
+  return unwrap(
+    await commands.mosaicPanelList({
+      mosaicId: args.mosaicId,
+      revisionId: args.revisionId,
+      page: pageOf(args.page),
+    }),
+  );
 }
 
 /**
@@ -128,11 +161,15 @@ export async function mosaicPanelList(args: {
 export async function mosaicObjectEvidenceList(args: {
   mosaicId: string;
   revisionId: string;
-  page?: PageRequest;
-}): Promise<Page<MosaicObjectEvidenceItem>> {
-  return invoke('mosaic_object_evidence_list', {
-    request: { ...args, page: args.page ?? {} },
-  });
+  page?: PageArgs;
+}): Promise<Page_Serialize<MosaicObjectEvidenceItemDto>> {
+  return unwrap(
+    await commands.mosaicObjectEvidenceList({
+      mosaicId: args.mosaicId,
+      revisionId: args.revisionId,
+      page: pageOf(args.page),
+    }),
+  );
 }
 
 // ── Relation proposal queries ──────────────────────────────────────────────────

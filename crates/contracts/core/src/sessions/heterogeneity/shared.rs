@@ -233,18 +233,34 @@ fn validate_non_blank_safe_text(value: &str) -> Result<(), ValidationError> {
     Ok(())
 }
 
-/// Canonical lowercase hyphenated UUID of any version.
-///
-/// The data model names `UUIDv7` for new public IDs, but the Inbox writer stores
-/// `UUIDv4` session, panel-group and revision IDs
-/// (`app_core_inbox::session_materialization::apply`), and existing rows keep
-/// them. Rejecting other versions made every read that meets such a row fail, so
-/// the contract accepts any version; aligning the writer is a separate change.
 fn validate_canonical_id(value: &str) -> Result<(), ValidationError> {
     let parsed =
         uuid::Uuid::parse_str(value).map_err(|_| ValidationError::new("id", "uuid_invalid"))?;
     if value.len() != 36 || parsed.hyphenated().to_string() != value {
         return Err(ValidationError::new("id", "uuid_not_canonical"));
+    }
+    if parsed.get_version_num() != 7 {
+        return Err(ValidationError::new("id", "uuid_version_invalid"));
+    }
+    Ok(())
+}
+
+/// A [`CanonicalId`] that may also be a `UUIDv4`.
+///
+/// The data model names `UUIDv7` for new public IDs, but the Inbox writer stores
+/// `UUIDv4` session, panel-group and panel-revision IDs
+/// (`app_core_inbox::session_materialization::apply`), and existing rows keep
+/// them. Only the fields that carry those IDs in the panel-group and mosaic
+/// reads use this type; every other ID stays `UUIDv7`-only. The nil UUID and
+/// other versions are rejected.
+fn validate_legacy_canonical_id(value: &str) -> Result<(), ValidationError> {
+    let parsed =
+        uuid::Uuid::parse_str(value).map_err(|_| ValidationError::new("id", "uuid_invalid"))?;
+    if value.len() != 36 || parsed.hyphenated().to_string() != value {
+        return Err(ValidationError::new("id", "uuid_not_canonical"));
+    }
+    if !matches!(parsed.get_version_num(), 4 | 7) {
+        return Err(ValidationError::new("id", "uuid_version_invalid"));
     }
     Ok(())
 }
@@ -331,6 +347,7 @@ fn validate_relative_path(value: &str) -> Result<(), ValidationError> {
 validated_string!(SafeText, validate_safe_text);
 validated_string!(NonBlankSafeText, validate_non_blank_safe_text);
 validated_string!(CanonicalId, validate_canonical_id);
+validated_string!(LegacyCanonicalId, validate_legacy_canonical_id);
 validated_string!(CanonicalUuid, validate_canonical_uuid);
 validated_string!(Digest, validate_digest);
 validated_string!(Cursor, validate_cursor);
@@ -339,6 +356,12 @@ validated_string!(LocalDate, validate_local_date);
 validated_string!(StableIdentity, validate_stable_identity);
 validated_string!(DestinationCollisionKey, validate_collision_key);
 validated_string!(CanonicalRelativePath, validate_relative_path);
+
+impl From<CanonicalId> for LegacyCanonicalId {
+    fn from(value: CanonicalId) -> Self {
+        Self(value.into_inner())
+    }
+}
 
 string_schema!(
     SafeText,
@@ -363,6 +386,14 @@ string_schema!(
         "type": "string",
         "format": "uuid",
         "pattern": r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+    })
+);
+string_schema!(
+    LegacyCanonicalId,
+    json_schema!({
+        "type": "string",
+        "format": "uuid",
+        "pattern": r"^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
     })
 );
 string_schema!(
@@ -1332,6 +1363,26 @@ mod tests {
 
     fn digest(byte: char) -> Digest {
         Digest::try_new(format!("sha256:{}", byte.to_string().repeat(64))).expect("fixture digest")
+    }
+
+    const V4: &str = "2f1c3b5e-8a4d-4c6f-9b2e-1d3f5a7c9e0b";
+    const V7: &str = "018f22b2-7f7f-7f7f-8f7f-7f7f7f7f7f7f";
+    const NIL: &str = "00000000-0000-0000-0000-000000000000";
+
+    #[test]
+    fn canonical_id_accepts_only_uuid_v7() {
+        assert!(CanonicalId::try_new(V7).is_ok());
+        assert!(CanonicalId::try_new(V4).is_err());
+        assert!(CanonicalId::try_new(NIL).is_err());
+    }
+
+    #[test]
+    fn legacy_canonical_id_accepts_v4_and_v7_but_not_nil() {
+        assert!(LegacyCanonicalId::try_new(V7).is_ok());
+        assert!(LegacyCanonicalId::try_new(V4).is_ok());
+        assert!(LegacyCanonicalId::try_new(NIL).is_err());
+        assert!(LegacyCanonicalId::try_new("2f1c3b5e-8a4d-1c6f-9b2e-1d3f5a7c9e0b").is_err());
+        assert!(LegacyCanonicalId::try_new(V4.to_uppercase()).is_err());
     }
 
     #[test]

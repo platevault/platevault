@@ -29,8 +29,8 @@ use contracts_core::sessions::heterogeneity::relations::{
 };
 use contracts_core::sessions::heterogeneity::shared::{EntityRef, MAX_RESPONSE_BYTES};
 use contracts_core::sessions::heterogeneity::{
-    BoundedList, CanonicalId, Cursor, FiniteDecimal, Page, PageBasis, PageRequest,
-    Rfc3339Timestamp, SafeText,
+    BoundedList, CanonicalId, Cursor, FiniteDecimal, LegacyCanonicalId, Page, PageBasis,
+    PageRequest, Rfc3339Timestamp, SafeText,
 };
 use contracts_core::{ContractError, ErrorSeverity};
 use persistence_core::DbError;
@@ -90,7 +90,7 @@ impl KeyPart {
     fn valid(self, value: &str) -> bool {
         match self {
             Self::Timestamp => Rfc3339Timestamp::try_new(value.to_owned()).is_ok(),
-            Self::Id => CanonicalId::try_new(value.to_owned()).is_ok(),
+            Self::Id => LegacyCanonicalId::try_new(value.to_owned()).is_ok(),
             Self::Ordinal => value.parse::<u32>().is_ok(),
         }
     }
@@ -217,6 +217,19 @@ fn opt_id(value: Option<String>, field: &str) -> Result<Option<CanonicalId>, Con
     value.map(|v| id(v, field)).transpose()
 }
 
+/// A session, panel-group or panel-revision ID, which the Inbox writer may
+/// have stored as `UUIDv4` (see [`LegacyCanonicalId`]).
+fn legacy_id(value: String, field: &str) -> Result<LegacyCanonicalId, ContractError> {
+    LegacyCanonicalId::try_new(value).map_err(|_| bad_value(field))
+}
+
+fn opt_legacy_id(
+    value: Option<String>,
+    field: &str,
+) -> Result<Option<LegacyCanonicalId>, ContractError> {
+    value.map(|v| legacy_id(v, field)).transpose()
+}
+
 fn u64_of(value: i64, field: &str) -> Result<u64, ContractError> {
     u64::try_from(value).map_err(|_| bad_value(field))
 }
@@ -239,10 +252,10 @@ fn safe_text(value: String, field: &str) -> Result<SafeText, ContractError> {
 
 fn panel_dto(v: reads::PanelRevisionView) -> Result<PanelGroupRevision, ContractError> {
     Ok(PanelGroupRevision {
-        panel_group_id: id(v.panel_group_id, "panelGroupId")?,
-        revision_id: id(v.revision_id, "revisionId")?,
+        panel_group_id: legacy_id(v.panel_group_id, "panelGroupId")?,
+        revision_id: legacy_id(v.revision_id, "revisionId")?,
         revision_number: u64_of(v.revision_number, "revisionNumber")?,
-        parent_revision_id: opt_id(v.parent_revision_id, "parentRevisionId")?,
+        parent_revision_id: opt_legacy_id(v.parent_revision_id, "parentRevisionId")?,
         accepted_head: v.accepted_head,
         retired: v.retired,
         canonical_target_id: opt_id(v.canonical_target_id, "canonicalTargetId")?,
@@ -251,7 +264,10 @@ fn panel_dto(v: reads::PanelRevisionView) -> Result<PanelGroupRevision, Contract
             "crossTargetAssociationId",
         )?,
         session_count: u32_of(v.session_count, "sessionCount")?,
-        representative_session_id: id(v.representative_session_id, "representativeSessionId")?,
+        representative_session_id: legacy_id(
+            v.representative_session_id,
+            "representativeSessionId",
+        )?,
         representative_evidence_id: None,
         // `panel_group_revision` stores the configuration version only, which
         // is not the matching-settings revision (data-model.md), so the field
@@ -348,17 +364,6 @@ pub async fn panel_group_list(
     let after = decode_cursor(&request.page, QUERY, &filters, &[KeyPart::Timestamp, KeyPart::Id])?;
     let mut tx = begin_read(pool).await?;
     let watermark = read_watermark(&mut tx, after.as_ref().map(|(w, _)| *w)).await?;
-    // A retirement with no lineage edge has no sequence, so a continuation at
-    // an older watermark cannot tell whether that group was retired yet.
-    if after.is_some()
-        && watermark < reads::current_watermark(&mut tx).await.map_err(storage)?
-        && reads::untracked_panel_retirement_exists(&mut tx, watermark).await.map_err(storage)?
-    {
-        return Err(blocking(
-            ErrorCode::PaginationSnapshotUnavailable,
-            "the page snapshot is no longer available",
-        ));
-    }
     let filter = reads::PanelHeadFilter {
         canonical_target_row_id: match &request.target_id {
             Some(t) => Some(
@@ -378,6 +383,23 @@ pub async fn panel_group_list(
         },
         active_only: request.active_only,
     };
+    // A retirement with no lineage edge has no sequence, so a continuation
+    // cannot tell whether that group was retired when its first page was read,
+    // even at the same watermark. Fail closed for any such group in scope.
+    if after.is_some()
+        && reads::untracked_panel_retirement_exists(
+            &mut tx,
+            watermark,
+            filter.canonical_target_row_id,
+        )
+        .await
+        .map_err(storage)?
+    {
+        return Err(blocking(
+            ErrorCode::PaginationSnapshotUnavailable,
+            "the page snapshot is no longer available",
+        ));
+    }
     let limit = request.page.limit;
     let after_key = after.as_ref().map(|(_, k)| (k[0].as_str(), k[1].as_str()));
     let heads = reads::list_panel_group_heads_at(&mut tx, watermark, &filter, after_key, limit + 1)
@@ -427,7 +449,7 @@ pub async fn panel_group_membership_list(
             let key = vec![ordinal.to_string(), session.clone()];
             Ok((
                 PanelMembershipItem {
-                    session_id: id(session, "sessionId")?,
+                    session_id: legacy_id(session, "sessionId")?,
                     ordinal: u32_of(ordinal, "ordinal")?,
                 },
                 key,
@@ -523,8 +545,8 @@ pub async fn mosaic_panel_list(
             let key = vec![ordinal.to_string(), revision.clone(), group.clone()];
             Ok((
                 MosaicPanelItem {
-                    panel_group_id: id(group, "panelGroupId")?,
-                    panel_revision_id: id(revision, "panelRevisionId")?,
+                    panel_group_id: legacy_id(group, "panelGroupId")?,
+                    panel_revision_id: legacy_id(revision, "panelRevisionId")?,
                     ordinal: u32_of(ordinal, "ordinal")?,
                 },
                 key,
@@ -539,8 +561,8 @@ fn edge_dto(v: reads::MosaicEdgeView) -> Result<MosaicEdgeItem, ContractError> {
     let stale = v.invalidation_reason_code.is_some();
     let edge = MosaicEdge {
         edge_id: id(v.edge_id, "edgeId")?,
-        left_panel_revision_id: id(v.left_panel_revision_id, "leftPanelRevisionId")?,
-        right_panel_revision_id: id(v.right_panel_revision_id, "rightPanelRevisionId")?,
+        left_panel_revision_id: legacy_id(v.left_panel_revision_id, "leftPanelRevisionId")?,
+        right_panel_revision_id: legacy_id(v.right_panel_revision_id, "rightPanelRevisionId")?,
         overlap_percent: decimal(v.overlap_ppm as f64 / 10_000.0, "overlapPercent")?,
         residual_sky_rotation_deg: decimal(
             v.residual_orientation_udeg as f64 / 1_000_000.0,

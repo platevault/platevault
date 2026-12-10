@@ -15,7 +15,9 @@ use contracts_core::sessions::heterogeneity::relations::{
     CoverageState, MosaicQueryRequest, MosaicRevisionPageRequest, PanelGroupQueryRequest,
     PanelGroupRevisionPageRequest, PanelListRequest,
 };
-use contracts_core::sessions::heterogeneity::{CanonicalId, Cursor, PageRequest};
+use contracts_core::sessions::heterogeneity::{
+    CanonicalId, Cursor, LegacyCanonicalId, PageRequest,
+};
 use persistence_core::Database;
 use persistence_topology::repositories::mosaics::{self, InsertEdgeEvidence, InsertMosaicRevision};
 use persistence_topology::repositories::panels::{self, InsertSingletonPanel};
@@ -33,6 +35,10 @@ fn uid7() -> String {
 
 fn cid(s: &str) -> CanonicalId {
     CanonicalId::try_new(s.to_owned()).unwrap()
+}
+
+fn lid(s: &str) -> LegacyCanonicalId {
+    LegacyCanonicalId::try_new(s.to_owned()).unwrap()
 }
 
 struct Seed {
@@ -130,8 +136,8 @@ async fn panel_group_query_returns_head_and_requested_revision() {
     let res = panel_group_query(
         db.pool(),
         &PanelGroupQueryRequest {
-            panel_group_id: cid(&s.group_id),
-            revision_id: Some(cid(&s.revision_id)),
+            panel_group_id: lid(&s.group_id),
+            revision_id: Some(lid(&s.revision_id)),
         },
     )
     .await
@@ -162,7 +168,7 @@ async fn panel_group_query_unknown_ids_map_to_contract_codes() {
 
     let unknown_group = panel_group_query(
         db.pool(),
-        &PanelGroupQueryRequest { panel_group_id: cid(&uid7()), revision_id: None },
+        &PanelGroupQueryRequest { panel_group_id: lid(&uid7()), revision_id: None },
     )
     .await
     .unwrap_err();
@@ -171,8 +177,8 @@ async fn panel_group_query_unknown_ids_map_to_contract_codes() {
     let unknown_rev = panel_group_query(
         db.pool(),
         &PanelGroupQueryRequest {
-            panel_group_id: cid(&s.group_id),
-            revision_id: Some(cid(&uid7())),
+            panel_group_id: lid(&s.group_id),
+            revision_id: Some(lid(&uid7())),
         },
     )
     .await
@@ -249,7 +255,7 @@ async fn panel_group_list_filters_by_session() {
         db.pool(),
         &PanelListRequest {
             target_id: None,
-            session_id: Some(cid(&s.session_id)),
+            session_id: Some(lid(&s.session_id)),
             active_only: true,
             page: page(10, None),
         },
@@ -268,8 +274,8 @@ async fn panel_group_membership_list_returns_ordinal_members() {
     let res = panel_group_membership_list(
         db.pool(),
         &PanelGroupRevisionPageRequest {
-            panel_group_id: cid(&s.group_id),
-            revision_id: cid(&s.revision_id),
+            panel_group_id: lid(&s.group_id),
+            revision_id: lid(&s.revision_id),
             page: page(10, None),
         },
     )
@@ -283,8 +289,8 @@ async fn panel_group_membership_list_returns_ordinal_members() {
     let err = panel_group_membership_list(
         db.pool(),
         &PanelGroupRevisionPageRequest {
-            panel_group_id: cid(&s.group_id),
-            revision_id: cid(&uid7()),
+            panel_group_id: lid(&s.group_id),
+            revision_id: lid(&uid7()),
             page: page(10, None),
         },
     )
@@ -373,8 +379,8 @@ async fn panel_group_list_second_page_reads_head_at_watermark_after_replacement(
     let now = panel_group_query(
         db.pool(),
         &PanelGroupQueryRequest {
-            panel_group_id: cid(&older.group_id),
-            revision_id: Some(cid(&older.revision_id)),
+            panel_group_id: lid(&older.group_id),
+            revision_id: Some(lid(&older.revision_id)),
         },
     )
     .await
@@ -420,7 +426,7 @@ async fn panel_group_list_second_page_reads_retirement_at_watermark() {
 
     let now = panel_group_query(
         db.pool(),
-        &PanelGroupQueryRequest { panel_group_id: cid(&older.group_id), revision_id: None },
+        &PanelGroupQueryRequest { panel_group_id: lid(&older.group_id), revision_id: None },
     )
     .await
     .unwrap();
@@ -740,6 +746,64 @@ async fn panel_group_list_continuation_over_untracked_retirement_is_unavailable(
     let fresh = panel_group_list(db.pool(), &list_req(page(10, None))).await.unwrap();
     let retired = fresh.items.iter().find(|g| g.panel_group_id.as_str() == older.group_id);
     assert!(retired.is_some_and(|g| g.retired));
+}
+
+/// Mark a panel group retired with no lineage edge and no new sequence.
+async fn retire_untracked(db: &Database, group_row: i64) {
+    sqlx::query("UPDATE panel_group SET status = 'retired', retired_at = ? WHERE row_id = ?")
+        .bind(TS)
+        .bind(group_row)
+        .execute(db.pool())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn panel_group_list_continuation_over_same_watermark_retirement_is_unavailable() {
+    let db = support::setup_db().await;
+    let older = seed_panel(&db, "2026-07-21T00:00:00.000000Z").await;
+    seed_panel(&db, "2026-07-22T00:00:00.000000Z").await;
+
+    let first = panel_group_list(db.pool(), &list_req(page(1, None))).await.unwrap();
+    let cursor = first.next_cursor.clone().unwrap();
+
+    // The retirement writes no sequence: the continuation keeps the watermark.
+    retire_untracked(&db, older.group_row).await;
+
+    let err = panel_group_list(db.pool(), &list_req(page(1, Some(cursor)))).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::PaginationSnapshotUnavailable);
+}
+
+#[tokio::test]
+async fn panel_group_list_continuation_ignores_untracked_retirement_in_other_target() {
+    let db = support::setup_db().await;
+    let a = seed_panel(&db, "2026-07-21T00:00:00.000000Z").await;
+    let a2 = seed_panel_in(
+        &db,
+        "2026-07-22T00:00:00.000000Z",
+        Some((a.target_row, a.target_id.clone())),
+    )
+    .await;
+    let other = seed_panel(&db, "2026-07-23T00:00:00.000000Z").await;
+    let req = |p| PanelListRequest {
+        target_id: Some(cid(&a.target_id)),
+        session_id: None,
+        active_only: false,
+        page: p,
+    };
+
+    let first = panel_group_list(db.pool(), &req(page(1, None))).await.unwrap();
+    assert_eq!(first.items[0].panel_group_id.as_str(), a2.group_id);
+    let cursor = first.next_cursor.clone().unwrap();
+
+    // The sequence advances too, so only the target scope keeps this page.
+    support::insert_sequence(db.pool()).await;
+    retire_untracked(&db, other.group_row).await;
+
+    let next = panel_group_list(db.pool(), &req(page(1, Some(cursor)))).await.unwrap();
+    assert_eq!(next.items.len(), 1);
+    assert_eq!(next.items[0].panel_group_id.as_str(), a.group_id);
+    assert!(!next.items[0].retired);
 }
 
 /// The `k` sort key a cursor carries.

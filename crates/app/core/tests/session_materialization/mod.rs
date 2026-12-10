@@ -433,8 +433,15 @@ async fn materialized_panel_group_is_readable_through_group_queries() {
 
     let db = setup_db().await;
     let pool = db.pool();
-    let target = uuid::Uuid::new_v4().to_string();
-    let actor = uuid::Uuid::new_v4().to_string();
+    // Target and actor IDs stay `UUIDv7` in the 062 contract; only the session,
+    // group and revision IDs the writer mints are `UUIDv4`.
+    let v7 = || {
+        let mut b = *uuid::Uuid::new_v4().as_bytes();
+        b[6] = (b[6] & 0x0f) | 0x70;
+        uuid::Uuid::from_bytes(b).hyphenated().to_string()
+    };
+    let target = v7();
+    let actor = v7();
     let (op_row_id, state_version) = seed_minimal_apply_context(pool, &target, 1, 2).await;
     let progress =
         app_core_inbox::session_materialization::progress::MaterializationProgress::new(1, 2);
