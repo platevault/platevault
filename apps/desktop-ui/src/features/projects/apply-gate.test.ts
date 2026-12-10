@@ -86,9 +86,9 @@ describe("Apply gate", () => {
     expect(gate).toMatchObject({ phase: "ready", rows: newer })
   })
 
-  it("a background start before the sheet issues its read still counts once it has", () => {
+  it("a background start before the sheet issues its read does not count", () => {
     const gate = run({ type: "open" }, { type: "background-start" }, { type: "issue", token: 1 }, { type: "background-success", rows: fresh })
-    expect(canApply(gate)).toBe(true)
+    expect(canApply(gate)).toBe(false)
   })
 
   it("a background read finishing before the sheet issued its read does not count", () => {
@@ -104,5 +104,19 @@ describe("Apply gate", () => {
     expect(gateReducer(reopened, { type: "result", token: 1, ok: true, rows: old })).toBe(reopened)
     expect(gateReducer(reopened, { type: "background-success", rows: old })).toEqual(reopened)
     expect(canApply(gateReducer(reopened, { type: "result", token: 2, ok: true, rows: fresh }))).toBe(true)
+  })
+
+  it("a new read (Show latest) ignores a background read that started before it", () => {
+    const ready = run({ type: "open" }, { type: "issue", token: 1 }, { type: "result", token: 1, ok: true, rows: fresh }, { type: "background-start" })
+    const loading = gateReducer(ready, { type: "issue", token: 2 })
+    expect(loading).toEqual({ phase: "loading", token: 2, background: false })
+    expect(gateReducer(loading, { type: "background-success", rows: old })).toEqual(loading)
+    expect(canApply(gateReducer(loading, { type: "background-success", rows: old }))).toBe(false)
+    expect(canApply(gateReducer(loading, { type: "result", token: 2, ok: true, rows: fresh }))).toBe(true)
+  })
+
+  it("a background read that starts after the new read still counts", () => {
+    const gate = run({ type: "open" }, { type: "issue", token: 1 }, { type: "issue", token: 2 }, { type: "background-start" }, { type: "background-success", rows: fresh })
+    expect(canApply(gate)).toBe(true)
   })
 })

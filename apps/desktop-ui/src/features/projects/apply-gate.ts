@@ -2,11 +2,11 @@
  * The Apply sheet's gate on its change list (J21 S9, J25 S5): a pure state
  * machine over the reads that may enable Apply.
  *
- * The sheet issues its own read on open, and on each Retry, with a new token.
- * Only the result carrying the current token moves the gate. A background or
- * View refresh may supply rows too, but only one that started after the sheet
- * opened: a read already in flight at open (the View's) is never counted,
- * whenever it resolves. Apply is possible only in `ready`; Retry is offered
+ * The sheet issues its own read on open, and on each Retry, Show latest or
+ * refresh, with a new token. Only the result carrying the current token moves
+ * the gate. A background or View refresh may supply rows too, but only one
+ * that started after the latest issue: a read already in flight then (the
+ * View's) is never counted, whenever it resolves. Apply is possible only in `ready`; Retry is offered
  * only in `failed`.
  */
 import type { ProjectInputs_Serialize } from "@/api/ipc"
@@ -41,7 +41,8 @@ export function gateReducer(gate: Gate, event: GateEvent): Gate {
     case "open":
       return openGate
     case "issue":
-      return { phase: "loading", token: event.token, background: gate.background }
+      // A new read supersedes every read started before it: none of them may enable Apply.
+      return { phase: "loading", token: event.token, background: false }
     case "result":
       if (gate.phase === "opening" || gate.token !== event.token) return gate
       return event.ok
