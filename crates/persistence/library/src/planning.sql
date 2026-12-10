@@ -47,13 +47,24 @@ CREATE TABLE IF NOT EXISTS reminder_lead_time (
     updated_at TEXT NOT NULL
 ) STRICT;
 
--- The Planned mark, keyed by Target; never a column of `targets`.
-CREATE TABLE IF NOT EXISTS target_plans (
-    target_id TEXT PRIMARY KEY NOT NULL REFERENCES targets (id),
-    planned INTEGER NOT NULL CHECK (planned IN (0, 1)),
+-- Each night's plan (D-W151, PLAN-TGT-FR-18), keyed by its site-local
+-- evening date. The row keeps its revision after its last Target leaves, so
+-- no revision of a night's plan is reused.
+CREATE TABLE IF NOT EXISTS night_plans (
+    night TEXT PRIMARY KEY NOT NULL CHECK (night GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
     revision INTEGER NOT NULL CHECK (revision > 0),
     updated_at TEXT NOT NULL
 ) STRICT;
+
+-- The Targets in a night's plan, in schedule order; never a column of `targets`.
+CREATE TABLE IF NOT EXISTS night_plan_targets (
+    night TEXT NOT NULL REFERENCES night_plans (night),
+    target_id TEXT NOT NULL REFERENCES targets (id),
+    position INTEGER NOT NULL CHECK (position >= 0),
+    PRIMARY KEY (night, target_id),
+    UNIQUE (night, position)
+) STRICT;
+CREATE INDEX IF NOT EXISTS night_plan_targets_target ON night_plan_targets (target_id);
 
 -- Per-Target reminder subscriptions with the values confirmed at activation;
 -- `criteria` is the shared model's JSON of the explicit criteria.

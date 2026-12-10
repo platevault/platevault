@@ -1,7 +1,7 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Planning records (spec 072): saved sites, the default site, Planned marks,
+//! Planning records (spec 072): saved sites, the default site, night plans,
 //! reminder subscriptions and delivery identities, as Tier 1 decisions on the
 //! catalog's single serialized writer. Every write is one `BEGIN IMMEDIATE`
 //! transaction that checks its expected revisions and every referenced record,
@@ -11,10 +11,12 @@
 
 use platevault_model::{
     validate_lead_minutes, BlockReason, DefaultSiteSaved, DeliveryState, HomeCriteria,
-    LibraryError, ObservingSite, PlanCriteria, PlanningSettings, PlanningSites, ReminderDelivery,
-    ReminderInput, ReminderLeadTime, ReminderSubscription, Revision, SiteInput, SiteSaved,
-    SubscriptionState, TargetPlan, WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
+    LibraryError, ObservingSite, PlanCriteria, PlanRecord, PlanningSettings, PlanningSites,
+    ReminderDelivery, ReminderInput, ReminderLeadTime, ReminderSubscription, Revision, SiteInput,
+    SiteSaved, SubscriptionState, WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
 };
+use std::collections::BTreeMap;
+
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -363,50 +365,103 @@ impl Catalog {
         Ok(saved)
     }
 
-    /// The Planned mark of a saved Target; not Planned at revision 0 when none
-    /// was written.
+    /// A night's plan; empty at revision 0 when none was written.
     ///
     /// # Errors
-    /// `NotFound` for an unknown Target.
-    pub async fn target_plan(&self, target: Uuid) -> Result<TargetPlan> {
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn night_plan(&self, night: Date) -> Result<PlanRecord> {
         let mut conn = self.reader().await?;
-        load_target(&mut conn, target).await?;
-        load_plan(&mut conn, target).await
+        load_night_plan(&mut conn, night).await
     }
 
-    /// Mark or unmark a saved Target as Planned at the expected mark revision.
-    /// The Target record and its decision revision stay unchanged.
+    /// Add a saved Target to a night's plan, after its other Targets, or
+    /// remove it, at the expected plan revision. Adding a Target already in
+    /// the plan, or removing one not in it, keeps the order and still moves
+    /// the revision. The Target record and its decision revision stay
+    /// unchanged.
     ///
     /// # Errors
-    /// `NotFound` for an unknown Target; `Conflict` naming the Target with the
-    /// current mark revision for a stale one.
-    pub async fn set_target_planned(
+    /// `NotFound` for an unknown Target; `Conflict` naming [`night_plan_id`]
+    /// with the current plan revision for a stale one.
+    pub async fn set_night_planned(
         &self,
         target: Uuid,
+        night: Date,
         planned: bool,
         expected: Revision,
-    ) -> Result<TargetPlan> {
+    ) -> Result<PlanRecord> {
         let plan = write_txn!(self, |conn| {
             load_target(conn, target).await?;
-            let current = load_plan(conn, target).await?.revision;
-            if current != expected {
-                return Err(conflict(target, current));
+            let current = bump_night_plan(conn, night, expected).await?;
+            let key = night_text(night)?;
+            if !planned {
+                sqlx::query("DELETE FROM night_plan_targets WHERE night = ?1 AND target_id = ?2")
+                    .bind(&key)
+                    .bind(target.to_string())
+                    .execute(&mut *conn)
+                    .await?;
+            } else if !current.targets.contains(&target) {
+                sqlx::query(
+                    "INSERT INTO night_plan_targets (night, target_id, position) VALUES (?1, ?2, \
+                     (SELECT COALESCE(MAX(position) + 1, 0) FROM night_plan_targets WHERE night = ?1))",
+                )
+                .bind(&key)
+                .bind(target.to_string())
+                .execute(&mut *conn)
+                .await?;
             }
-            sqlx::query(
-                "INSERT INTO target_plans (target_id, planned, revision, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT (target_id) DO UPDATE SET \
-                 planned = excluded.planned, revision = excluded.revision, \
-                 updated_at = excluded.updated_at",
-            )
-            .bind(target.to_string())
-            .bind(planned)
-            .bind(db_revision(current + 1)?)
-            .bind(now()?)
-            .execute(&mut *conn)
-            .await?;
-            load_plan(conn, target).await?
+            load_night_plan(conn, night).await?
         });
         Ok(plan)
+    }
+
+    /// Clear a night's plan at the expected plan revision. The plan keeps its
+    /// moved revision, so no revision is reused.
+    ///
+    /// # Errors
+    /// `Conflict` naming [`night_plan_id`] with the current plan revision for
+    /// a stale one.
+    pub async fn delete_night_plan(&self, night: Date, expected: Revision) -> Result<PlanRecord> {
+        let plan = write_txn!(self, |conn| {
+            bump_night_plan(conn, night, expected).await?;
+            sqlx::query("DELETE FROM night_plan_targets WHERE night = ?1")
+                .bind(night_text(night)?)
+                .execute(&mut *conn)
+                .await?;
+            load_night_plan(conn, night).await?
+        });
+        Ok(plan)
+    }
+
+    /// The Targets in each night's plan from `first` to `last`, inclusive,
+    /// in schedule order; nights with an empty plan are left out.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read or a stored night
+    /// or Target id is corrupt.
+    pub async fn planned_targets(
+        &self,
+        first: Date,
+        last: Date,
+    ) -> Result<BTreeMap<Date, Vec<Uuid>>> {
+        let mut conn = self.reader().await?;
+        let rows = sqlx::query(
+            "SELECT night, target_id FROM night_plan_targets WHERE night BETWEEN ?1 AND ?2 \
+             ORDER BY night, position",
+        )
+        .bind(night_text(first)?)
+        .bind(night_text(last)?)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut planned: BTreeMap<Date, Vec<Uuid>> = BTreeMap::new();
+        for row in rows {
+            let night = parse_night(&row.try_get::<String, _>("night")?)?;
+            planned
+                .entry(night)
+                .or_default()
+                .push(parse_uuid(&row.try_get::<String, _>("target_id")?)?);
+        }
+        Ok(planned)
     }
 
     /// Commit an activation as `enabled`, or `blocked` with its reason, only
@@ -788,18 +843,55 @@ async fn load_lead_time(conn: &mut SqliteConnection) -> Result<ReminderLeadTime>
     Ok(ReminderLeadTime { lead_minutes, revision: revision(row.try_get("revision")?)? })
 }
 
-async fn load_plan(conn: &mut SqliteConnection, target: Uuid) -> Result<TargetPlan> {
-    let row =
-        sqlx::query("SELECT planned, revision, updated_at FROM target_plans WHERE target_id = ?1")
-            .bind(target.to_string())
-            .fetch_optional(&mut *conn)
-            .await?;
+/// The identity a Conflict on a night's plan names: fixed per night.
+#[must_use]
+pub fn night_plan_id(night: Date) -> Uuid {
+    let day = u128::from(night.to_julian_day().unsigned_abs());
+    Uuid::from_u128(0x7a3c_51e0_0072_5001_8000_0000_0000_0000 | day)
+}
+
+/// Check the plan's revision and move it by one, creating the plan's row on
+/// its first write; returns the plan as it was before.
+async fn bump_night_plan(
+    conn: &mut SqliteConnection,
+    night: Date,
+    expected: Revision,
+) -> Result<PlanRecord> {
+    let current = load_night_plan(conn, night).await?;
+    if current.revision != expected {
+        return Err(conflict(night_plan_id(night), current.revision));
+    }
+    sqlx::query(
+        "INSERT INTO night_plans (night, revision, updated_at) VALUES (?1, ?2, ?3) \
+         ON CONFLICT (night) DO UPDATE SET revision = excluded.revision, \
+         updated_at = excluded.updated_at",
+    )
+    .bind(night_text(night)?)
+    .bind(db_revision(current.revision + 1)?)
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(current)
+}
+
+async fn load_night_plan(conn: &mut SqliteConnection, night: Date) -> Result<PlanRecord> {
+    let key = night_text(night)?;
+    let row = sqlx::query("SELECT revision, updated_at FROM night_plans WHERE night = ?1")
+        .bind(&key)
+        .fetch_optional(&mut *conn)
+        .await?;
     let Some(row) = row else {
-        return Ok(TargetPlan { target_id: target, planned: false, revision: 0, updated_at: None });
+        return Ok(PlanRecord { night, targets: Vec::new(), revision: 0, updated_at: None });
     };
-    Ok(TargetPlan {
-        target_id: target,
-        planned: row.try_get("planned")?,
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT target_id FROM night_plan_targets WHERE night = ?1 ORDER BY position",
+    )
+    .bind(&key)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(PlanRecord {
+        night,
+        targets: ids.iter().map(|id| parse_uuid(id)).collect::<Result<_>>()?,
         revision: revision(row.try_get("revision")?)?,
         updated_at: Some(row.try_get("updated_at")?),
     })

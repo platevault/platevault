@@ -7,15 +7,12 @@
 //! its darkness window and dark time, the unfinished goals it suits, best
 //! first, and the goals only the Moon rules out, graded as Tonight grades
 //! them ([`crate::goal_grades`]). Home asks for five weeks from the start of
-//! the request's week. Read-only.
-//!
-//! The Targets in each night's plan are not listed: a night's plan (D-W151,
-//! PLAN-TGT-FR-18) has no storage yet, and a Target's Planned mark is not a
-//! night's plan. Bead astro-plan-wre19.14 adds per-night plans, and with them
-//! this field.
+//! the request's week. Each night also lists the Targets in its own plan
+//! (D-W151, PLAN-TGT-FR-18), in schedule order. Read-only.
 
 use serde::{Deserialize, Serialize};
 use time::Date;
+use uuid::Uuid;
 
 use crate::goal_grades::{grade_night, GoalGrade, HomePlanningUnavailable, NightGrade};
 use crate::library::{blocking, Library};
@@ -59,6 +56,8 @@ pub struct CalendarNight {
     /// The goals graded poor that the Moon-free criteria would leave a
     /// window: only the Moon rules them out.
     pub moon_ruled_out_goals: Vec<GoalGrade>,
+    /// The Targets in the night's plan, in schedule order (D-W151).
+    pub planned_targets: Vec<Uuid>,
 }
 
 /// Home's calendar at the default site under Home's criteria. Without
@@ -121,6 +120,8 @@ impl Library {
         let goals = self.unfinished_goals(&projects).await?;
         let avoidance = self.catalog().workflow_settings().await?.0.moon_avoidance;
         let basis = (site.basis(), site.time_zone.clone());
+        let last_night = (1..nights).try_fold(first_night, |night, _| next_night(night))?;
+        let mut planned = self.catalog().planned_targets(first_night, last_night).await?;
         let nights = blocking(move || {
             let mut listed = Vec::new();
             let mut night = first_night;
@@ -130,7 +131,8 @@ impl Library {
                 }
                 let context = NightContext::new(&site, night, &criteria)?;
                 let graded = grade_night(&goals, &site, &context, &avoidance)?;
-                listed.push(calendar_night(&site, &context, night, criteria, graded)?);
+                let targets = planned.remove(&night).unwrap_or_default();
+                listed.push(calendar_night(&site, &context, night, criteria, graded, targets)?);
             }
             Ok(listed)
         })
@@ -158,6 +160,7 @@ fn calendar_night(
     night: Date,
     criteria: PlanCriteria,
     graded: Vec<NightGrade>,
+    planned_targets: Vec<Uuid>,
 ) -> Result<CalendarNight, LibraryError> {
     let sky = planning::night_sky(site, night, criteria.darkness)?;
     let dark_seconds = context.dark_seconds();
@@ -177,5 +180,6 @@ fn calendar_night(
         dark_seconds,
         suited_goals,
         moon_ruled_out_goals,
+        planned_targets,
     })
 }

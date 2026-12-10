@@ -40,10 +40,11 @@ const NIGHTS: [(&str, (f64, f64)); 3] =
     [("2026-09-18", BACKYARD), ("2026-09-19", BACKYARD), ("2026-09-20", SECOND_SITE)];
 const FILTERS: [&str; 2] = ["Ha", "OIII"];
 /// Planning tables, children first.
-const PLANNING_TABLES: [&str; 6] = [
+const PLANNING_TABLES: [&str; 7] = [
     "reminder_deliveries",
     "reminder_subscriptions",
-    "target_plans",
+    "night_plan_targets",
+    "night_plans",
     "home_criteria",
     "planning_settings",
     "observing_sites",
@@ -669,12 +670,13 @@ async fn a_default_site_change_needs_reconfirmation_and_planned_enables_nothing(
     assert_eq!(status.subscriptions[0].revision, enabled.revision + 1);
 
     let id = worked.target.candidate.id;
-    let plan = worked.library.catalog().set_target_planned(id, true, 0).await.unwrap();
-    assert_eq!((plan.planned, plan.revision), (true, 1));
+    let night = date!(2026 - 10 - 21);
+    let plan = worked.library.catalog().set_night_planned(id, night, true, 0).await.unwrap();
+    assert_eq!((plan.targets.clone(), plan.revision), (vec![id], 1));
     let target = worked.library.catalog().target(id).await.unwrap();
     assert_eq!(target.decision_revision, worked.target.decision_revision);
-    let plan = worked.library.catalog().target_plan(id).await.unwrap();
-    assert_eq!((plan.planned, plan.revision), (true, 1));
+    let plan = worked.library.catalog().night_plan(night).await.unwrap();
+    assert_eq!((plan.targets, plan.revision), (vec![id], 1));
     let sites = worked.library.catalog().list_sites().await.unwrap();
     assert_eq!(sites.default_site_id, Some(athens.id));
     assert_eq!(sites.sites.len(), 2);

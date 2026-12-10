@@ -494,3 +494,27 @@ async fn calendar_lists_each_night_under_home_criteria() {
     assert_eq!(channels(&full.suited_goals), [Some("Ha".to_owned())]);
     assert_eq!(channels(&full.moon_ruled_out_goals), [Some("OIII".to_owned())]);
 }
+
+/// PLAN-FR-12, D-W151: each calendar night lists the Targets in its own
+/// plan, in schedule order; a night with no plan, or a cleared one, lists
+/// none.
+#[tokio::test]
+async fn calendar_lists_the_targets_in_each_nights_plan() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    home_site(&library).await;
+    let ngc = ngc7000(&library).await;
+    let m31 = saved(&library, "M 31", Some((10.68, 41.27))).await;
+    let first = FULL - Duration::days(1);
+    let catalog = library.catalog();
+    catalog.set_night_planned(m31, FULL, true, 0).await.unwrap();
+    catalog.set_night_planned(ngc, FULL, true, 1).await.unwrap();
+    let next = FULL + Duration::days(1);
+    let plan = catalog.set_night_planned(ngc, next, true, 0).await.unwrap();
+    catalog.delete_night_plan(next, plan.revision).await.unwrap();
+
+    let calendar = calendar(&library, first, 3).await;
+    let planned: Vec<Vec<Uuid>> =
+        calendar.nights.iter().map(|night| night.planned_targets.clone()).collect();
+    assert_eq!(planned, [vec![], vec![m31, ngc], vec![]]);
+}

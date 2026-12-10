@@ -116,6 +116,7 @@ const NIGHTS: CalendarNight_Serialize[] = [
     darkSeconds: 38_100,
     suitedGoals: [NGC_HA, M31_L],
     moonRuledOutGoals: [IC_OIII],
+    plannedTargets: [],
   },
   {
     night: "2026-10-30",
@@ -124,6 +125,7 @@ const NIGHTS: CalendarNight_Serialize[] = [
     darkSeconds: 0,
     suitedGoals: [],
     moonRuledOutGoals: [],
+    plannedTargets: [],
   },
 ]
 
