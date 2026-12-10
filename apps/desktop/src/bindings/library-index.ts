@@ -1350,10 +1350,12 @@ export const commands = {
 	namingRestoreDefaults: () => typedError<NamingTemplate[], ErrorResponse>(__TAURI_INVOKE("naming_restore_defaults")),
 	/**
 	 *  Live preview of an unsaved template against `sample`, or the frame type's
-	 *  built-in sample, naming every fallback token used. Stores nothing.
+	 *  built-in sample, with the stored left-out tokens applied, naming every
+	 *  fallback token used and every token left out. Stores nothing.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput`, as for [`naming_save`].
+	 *  `InvalidInput`, as for [`naming_save`]. `PersistenceFailure` when the
+	 *  left-out tokens cannot be read.
 	 */
 	namingPreview: (frameType: NamingFrameType, template: string, sample: {
 	target?: string | null,
@@ -1366,6 +1368,21 @@ export const commands = {
 	binning?: string | null,
 	setTemp?: string | null,
 } | null) => typedError<NamingResolution, ErrorResponse>(__TAURI_INVOKE("naming_preview", { frameType, template, sample })),
+	/**
+	 *  The tokens set to be left out, with one adjacent separator, when their
+	 *  value is unavailable, instead of writing their fallback. One global set.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	namingOmittedGet: () => typedError<string[], ErrorResponse>(__TAURI_INVOKE("naming_omitted_get")),
+	/**
+	 *  Replace the left-out token set and return it in token order.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` naming an unknown token; nothing is stored.
+	 */
+	namingOmittedSave: (tokens: string[]) => typedError<string[], ErrorResponse>(__TAURI_INVOKE("naming_omitted_save", { tokens })),
 	/**
 	 *  Every saved source with whether its folder is mounted now.
 	 * 
@@ -6366,13 +6383,18 @@ export type NamingMetadata = {
 };
 
 /**
- *  A template resolved against metadata: the forward-slash relative folder and
- *  every fallback used, in template order.
+ *  A template resolved against metadata: the forward-slash relative folder,
+ *  every fallback used and every left-out token dropped, in template order.
  */
 export type NamingResolution = {
 	template: string,
 	relativePath: string,
 	fallbacks: NamingFallback[],
+	/**
+	 *  Tokens set to be left out that had no value, so they and one adjacent
+	 *  separator were dropped instead of writing their fallback.
+	 */
+	omitted: string[],
 };
 
 /**  One frame type's effective template beside its built-in default. */

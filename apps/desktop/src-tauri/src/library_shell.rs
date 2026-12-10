@@ -284,6 +284,8 @@ macro_rules! library_commands {
             crate::commands::naming::naming_save,
             crate::commands::naming::naming_restore_defaults,
             crate::commands::naming::naming_preview,
+            crate::commands::naming::naming_omitted_get,
+            crate::commands::naming::naming_omitted_save,
             crate::commands::import::import_sources_list,
             crate::commands::import::import_source_save,
             crate::commands::import::import_preview,

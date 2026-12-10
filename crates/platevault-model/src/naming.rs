@@ -92,8 +92,8 @@ pub struct NamingFallback {
     pub value: String,
 }
 
-/// A template resolved against metadata: the forward-slash relative folder and
-/// every fallback used, in template order.
+/// A template resolved against metadata: the forward-slash relative folder,
+/// every fallback used and every left-out token dropped, in template order.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -101,4 +101,7 @@ pub struct NamingResolution {
     pub template: String,
     pub relative_path: String,
     pub fallbacks: Vec<NamingFallback>,
+    /// Tokens set to be left out that had no value, so they and one adjacent
+    /// separator were dropped instead of writing their fallback.
+    pub omitted: Vec<String>,
 }

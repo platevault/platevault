@@ -137,7 +137,10 @@ async fn dotdot_and_reserved_names_refused_on_save_and_resolve() {
             library.save_naming_template(NamingFrameType::Light, template).await,
             needle,
         );
-        assert_invalid(Library::preview_naming(NamingFrameType::Light, template, None), needle);
+        assert_invalid(
+            Library::preview_naming(NamingFrameType::Light, template, None, &[]),
+            needle,
+        );
     }
     assert!(library.catalog().naming_overrides().await.unwrap().is_empty(), "nothing was saved");
 
@@ -188,9 +191,13 @@ async fn preview_names_fallback_tokens() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(temp.path()).await;
     let sample = NamingMetadata { filter: None, date: None, ..light_metadata() };
-    let preview =
-        Library::preview_naming(NamingFrameType::Light, "{target}/{date}/{filter}/", Some(sample))
-            .unwrap();
+    let preview = Library::preview_naming(
+        NamingFrameType::Light,
+        "{target}/{date}/{filter}/",
+        Some(sample),
+        &[],
+    )
+    .unwrap();
     assert_eq!(preview.relative_path, "M31/undated/nofilter");
     assert_eq!(
         preview.fallbacks,
@@ -204,7 +211,7 @@ async fn preview_names_fallback_tokens() {
     let all =
         "{target}/{filter}/{date}/{frame_type}/{camera}/{exposure}/{gain}/{binning}/{set_temp}/";
     let preview =
-        Library::preview_naming(NamingFrameType::Light, all, Some(NamingMetadata::default()))
+        Library::preview_naming(NamingFrameType::Light, all, Some(NamingMetadata::default()), &[])
             .unwrap();
     assert_eq!(
         preview.relative_path,
@@ -215,7 +222,7 @@ async fn preview_names_fallback_tokens() {
     // Without a sample the built-in sample of the frame type is used: a flat
     // carries no Target, so `{target}` falls back.
     let preview =
-        Library::preview_naming(NamingFrameType::Flat, "flats/{target}/{frame_type}/", None)
+        Library::preview_naming(NamingFrameType::Flat, "flats/{target}/{frame_type}/", None, &[])
             .unwrap();
     assert_eq!(preview.relative_path, "flats/unclassified/flat");
     assert_eq!(
