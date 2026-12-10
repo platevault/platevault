@@ -346,73 +346,85 @@ impl Catalog {
                 name.unwrap_or(project)
             )));
         }
+        // Every installed entry is read, not only those the index says place
+        // a retiring asset: a damaged index must not hide an entry whose own
+        // stored source is in the location.
         let rows = sqlx::query(
             "SELECT p.id AS project_id, p.name, m.generation, e.seq, e.asset_id \
              FROM view_manifest_entries e JOIN view_manifests m \
              ON m.project_id = e.project_id AND m.generation = e.generation \
              JOIN projects p ON p.id = e.project_id WHERE m.state = 'installed' \
-             AND e.asset_id IN (SELECT value FROM json_each(?1)) ORDER BY p.id, e.seq",
+             ORDER BY p.id, e.seq",
         )
-        .bind(&ids)
         .fetch_all(&mut *conn)
         .await?;
-        let mut references: BTreeMap<Uuid, (AssetReference, HashMap<u32, Uuid>)> = BTreeMap::new();
+        let mut views: BTreeMap<Uuid, (String, Revision, HashMap<u32, Uuid>)> = BTreeMap::new();
         for row in &rows {
             let id = parse_uuid(&row.try_get::<String, _>("project_id")?)?;
             let asset = parse_uuid(&row.try_get::<String, _>("asset_id")?)?;
             let seq = u32::try_from(row.try_get::<i64, _>("seq")?)
                 .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
-            let (reference, placed) = match references.entry(id) {
+            let (_, _, placed) = match views.entry(id) {
                 std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
                 std::collections::btree_map::Entry::Vacant(slot) => slot.insert((
-                    AssetReference {
-                        kind: ReferenceKind::View,
-                        id,
-                        name: row.try_get("name")?,
-                        revision: revision(row.try_get("generation")?)?,
-                        asset_ids: Vec::new(),
-                        entries: Vec::new(),
-                    },
+                    row.try_get("name")?,
+                    revision(row.try_get("generation")?)?,
                     HashMap::new(),
                 )),
             };
-            if !reference.asset_ids.contains(&asset) {
-                reference.asset_ids.push(asset);
-            }
             placed.insert(seq, asset);
         }
         // Each View's entries are read through the manifest reader, so an entry
         // that does not decode fails the review instead of passing as read.
-        for (id, (reference, placed)) in &mut references {
-            let name = reference.name.clone();
+        let mut references = Vec::new();
+        for (id, (name, generation, mut placed)) in views {
             let damaged = |detail: String| {
                 LibraryError::PersistenceFailure(format!(
                     "the View of {name} is unreadable: {detail}"
                 ))
             };
-            let manifest = super::project_view::read_manifest(&mut conn, *id, reference.revision)
+            let manifest = super::project_view::read_manifest(&mut conn, id, generation)
                 .await
                 .map_err(|error| damaged(error.to_string()))?;
+            let mut reference = AssetReference {
+                kind: ReferenceKind::View,
+                id,
+                name: name.clone(),
+                revision: generation,
+                asset_ids: Vec::new(),
+                entries: Vec::new(),
+            };
             for entry in &manifest.entries {
-                let Some(asset) = placed.remove(&entry.seq) else { continue };
+                let indexed = placed.remove(&entry.seq);
                 let source = match entry.source {
                     EntrySource::Light { asset_id, .. }
                     | EntrySource::CalibrationFrame { asset_id, .. } => Some(asset_id),
                     EntrySource::Master { .. } => None,
                 };
-                if source != Some(asset) {
+                let names = |asset: Option<Uuid>| asset.is_some_and(|a| assets.contains(&a));
+                if !names(source) && !names(indexed) {
+                    continue;
+                }
+                if source != indexed {
                     return Err(damaged(format!("entry {} disagrees with its index", entry.seq)));
+                }
+                let asset = source.unwrap_or_default();
+                if !reference.asset_ids.contains(&asset) {
+                    reference.asset_ids.push(asset);
                 }
                 reference
                     .entries
                     .push(ReferenceEntry { asset_id: asset, path: entry.path.clone() });
             }
-            if let Some(seq) = placed.keys().next() {
+            if let Some((seq, _)) = placed.iter().find(|(_, asset)| assets.contains(asset)) {
                 return Err(damaged(format!("entry {seq} is missing")));
             }
-            reference.asset_ids.sort_unstable();
+            if !reference.entries.is_empty() {
+                reference.asset_ids.sort_unstable();
+                references.push(reference);
+            }
         }
-        Ok(references.into_values().map(|(reference, _)| reference).collect())
+        Ok(references)
     }
 
     /// The built-in templates in display order, then the user templates by name.

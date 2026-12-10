@@ -152,6 +152,32 @@ async fn retire_fails_when_a_view_entry_is_unreadable() {
     assert_view_unreadable(&world, &earlier).await;
 }
 
+/// Only the index of the entries is wrong (it names a calibration copy outside
+/// the location) while each stored entry still places a captures copy: the
+/// review and the confirmation fail instead of dropping the entries.
+#[tokio::test]
+async fn retire_fails_when_only_the_view_index_names_other_assets() {
+    let world = world(ViewMode::Symlinks).await;
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    let earlier = world.library.review_retire_location(world.captures.id).await.unwrap();
+    let mut conn = world.conn().await;
+    let other: String = sqlx::query_scalar("SELECT id FROM assets WHERE location_id != ?1 LIMIT 1")
+        .bind(world.captures.id.to_string())
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("DROP TRIGGER view_manifest_entries_built_update")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE view_manifest_entries SET asset_id = ?1 WHERE asset_id IS NOT NULL")
+        .bind(other)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert_view_unreadable(&world, &earlier).await;
+}
+
 async fn assert_view_unreadable(world: &apply_support::World, earlier: &RetireReview) {
     let named = |error: LibraryError| {
         let text = error.to_string();
