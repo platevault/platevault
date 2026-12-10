@@ -233,6 +233,17 @@ pub(super) fn spawn_tauri_webdriver(
     proxy_port: u16,
     native_port: u16,
 ) -> Result<(Child, ProcLog)> {
+    spawn_logged(webdriver_command(env, bridge, proxy_port, native_port))
+}
+
+/// The `tauri-webdriver` launcher for one spawn: this instance's isolated
+/// environment plus this spawn's own bridge token and hand-off path.
+pub(super) fn webdriver_command(
+    env: &InstanceEnv,
+    bridge: &BridgeRun,
+    proxy_port: u16,
+    native_port: u16,
+) -> Command {
     let mut cmd = Command::new("tauri-webdriver");
     cmd.arg("--port")
         .arg(proxy_port.to_string())
@@ -271,6 +282,12 @@ pub(super) fn spawn_tauri_webdriver(
     for (key, value) in env.vars.iter().cloned().chain(bridge.vars()) {
         cmd.env(key, value);
     }
+    cmd
+}
+
+/// Spawn [`webdriver_command`]'s launcher, draining its output into a
+/// [`ProcLog`].
+fn spawn_logged(mut cmd: Command) -> Result<(Child, ProcLog)> {
     let mut child = cmd.spawn().map_err(|e| {
         anyhow!(
             "failed to spawn tauri-webdriver: {e} \
@@ -634,5 +651,44 @@ mod window_state_tests {
 
         assert!(!path.exists(), "reset must delete the instance state file");
         assert!(data_dir.is_dir(), "reset must not delete the instance directory");
+    }
+}
+
+#[cfg(test)]
+mod launcher_tests {
+    use super::{webdriver_command, BridgeRun, InstanceEnv};
+
+    fn env_of(cmd: &std::process::Command, key: &str) -> Option<String> {
+        cmd.get_envs()
+            .find(|(name, _)| *name == key)
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned())
+    }
+
+    /// The journey launcher hands every spawn its instance's isolated
+    /// environment and that spawn's own bridge token and hand-off path; a
+    /// retry gets a new token and a new path.
+    #[test]
+    fn the_launcher_passes_each_spawn_its_own_bridge_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("appdata").display().to_string();
+        let env = InstanceEnv {
+            vars: vec![("PV_DATA_DIR", data.clone())],
+            db_path: root.path().join("e2e-test.db"),
+            _root: root,
+        };
+        let first = BridgeRun::new(&env).unwrap();
+        let retry = BridgeRun::new(&env).unwrap();
+        assert_ne!(first.token, retry.token, "a retry gets a new token");
+        assert_ne!(first.handoff, retry.handoff, "a retry gets a new hand-off path");
+        for bridge in [&first, &retry] {
+            let cmd = webdriver_command(&env, bridge, 4444, 4445);
+            assert_eq!(env_of(&cmd, "PV_MCP_BRIDGE_TOKEN"), Some(bridge.token.clone()));
+            assert_eq!(
+                env_of(&cmd, "PV_MCP_BRIDGE_HANDOFF"),
+                Some(bridge.handoff.display().to_string())
+            );
+            assert_eq!(env_of(&cmd, "PV_DATA_DIR"), Some(data.clone()));
+        }
     }
 }
