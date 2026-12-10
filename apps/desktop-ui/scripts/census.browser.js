@@ -18,7 +18,7 @@
  *   menus          menu triggers (aria-haspopup=menu)
  *   overflowX      px the document scrolls sideways
  *   rowMisalign    side-by-side columns of a two-column page (data-detail-columns, unless marked data-columns-free) whose last boxes end more than 1 px apart
- *   cards          Home only: each Box's header height and title top, how far its lowest full-width background ends above its inner bottom (surfaceGap), and how far each empty state sits from the centre of the room under its headers (emptyOffsets), and how far each table's opaque wrapper ends below the table (tableGaps)
+ *   cards          Home and Target detail only: each Box's header height and title top, how far its lowest full-width background ends above its inner bottom (surfaceGap), and how far each empty state sits from the centre of the room under its headers (emptyOffsets), and how far each table's opaque wrapper ends below the table (tableGaps)
  * DataTable marks non-data headers with data-column-kind="selection", "action", or "static".
  * Missing data-column-kind and data-column-kind="data" mark columns as data and count for sort.
  */
@@ -101,7 +101,7 @@ window.__censusResult = (() => {
   const opaque = (el) => !/^(transparent|rgba\(0, 0, 0, 0\))$|\/\s*0\)$/.test(getComputedStyle(el).backgroundColor)
   const px = (n) => Math.round(n * 100) / 100
   const cards =
-    route !== "/"
+    route !== "/" && !route.startsWith("/targets/")
       ? []
       : [...main.querySelectorAll("[data-slot=box]")].filter(visible).map((box) => {
           const r = box.getBoundingClientRect()

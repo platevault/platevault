@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { checkBudget, checkFixture, checkHomeCards, checkHomeRow, checkHost, checkRoute, LOAD_FAILURES } from "./census.mjs"
+import { checkBudget, checkFixture, checkHomeCards, checkHomeRow, checkTargetRows, checkHost, checkRoute, LOAD_FAILURES } from "./census.mjs"
 describe("census route budgets", () => {
   const rules = { raw: 0, pill: 0, handRolled: 0, overflowX: 0, rowMisalign: 0, tipMaximum: 1, tipApprovals: [], combosMaximum: 4, pageErrors: 0 }
   const passing = () => ({ route: "/", raw: 0, pill: 0, handRolled: 0, overflowX: 0, rowMisalign: 0, ttl: 1, ttlTruncation: 1, tip: 0, combos: 4, sort: 2, headers: 3, dataHeaders: 2 })
@@ -49,6 +49,27 @@ describe("census route budgets", () => {
     assert.deepEqual(checkHomeCards("/", "1280px", home(swap(grid(), "home-tonight", { titleTop: 307.5 }))), ["home: titles of home-pending, home-tonight differ by 76.5px"])
     assert.deepEqual(checkHomeCards("/", "1280px at 125% zoom", home([])), [])
     assert.deepEqual(checkHomeCards("/projects", "1280px", home([])), [])
+  })
+
+  it("requires Target detail's row pairs side by side with tops and bottoms on one line, and no stretched table background", () => {
+    const target = () => [
+      card("tonight"),
+      card("identity", { left: 650 }),
+      card("windows", { top: 375, bottom: 637 }),
+      card("library", { top: 375, left: 650, bottom: 637 }),
+      card("goals", { top: 653, bottom: 900 }),
+      card("projects", { top: 653, left: 650, bottom: 900 }),
+    ]
+    const at = (cards) => ({ ...passing(), cards })
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(target())), [])
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "library", { bottom: 638 }))), [])
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "library", { bottom: 500 }))), ["target: row windows | library bottoms differ by 137px"])
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "projects", { top: 600 }))), ["target: row goals | projects tops differ by 53px"])
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "identity", { left: 21 }))), ["target: tonight | identity are not side by side"])
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { tableGaps: [40] }))), ["target: goals table background runs 40px past its rows"])
+    assert.equal(checkTargetRows("/targets/t-m31", "1280px", at([])).length, 3)
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px at 125% zoom", at([])), [])
+    assert.deepEqual(checkTargetRows("/", "1280px", at([])), [])
   })
 
   it("requires every data column to sort, and only data columns", () => {
