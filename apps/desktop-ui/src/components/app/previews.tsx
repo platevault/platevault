@@ -118,9 +118,9 @@ export function PlaceLink({ link, children, ...props }: Omit<ComponentProps<type
   )
 }
 
-function Rows({ rows }: { rows: { label: string; link?: StepLink }[] }) {
+function Rows({ rows, label }: { rows: { label: string; link?: StepLink }[]; label?: string }) {
   return (
-    <ul className="flex flex-col gap-1">
+    <ul aria-label={label} className="flex flex-col gap-1">
       {rows.map((row) => (
         <li key={row.label} className="min-w-0 [overflow-wrap:anywhere]">
           {row.link ? <PlaceLink link={row.link}>{row.label}</PlaceLink> : row.label}
@@ -148,6 +148,8 @@ export interface BlockersPreviewProps {
   blockers: Blocker[]
   /** The headers that show the blockers as a table, item · where ▸; without them, a list. */
   columns?: BlockerColumns
+  /** The accessible name of the blocker list; a table is named by the action and reason. */
+  listLabel?: string
   /** Buttons that resolve the refusal, after the blockers. */
   actions?: ReactNode
   /**
@@ -159,10 +161,10 @@ export interface BlockersPreviewProps {
 }
 
 /** The card's body: the blockers as a list, or a table with `columns`, then the actions that resolve them. A ConfirmDialog whose action is blocked shows it in place. */
-export function BlockersBody({ action, reason, blockers, columns, actions }: Omit<BlockersPreviewProps, "children">) {
+export function BlockersBody({ action, reason, blockers, columns, listLabel, actions }: Omit<BlockersPreviewProps, "children">) {
   return (
     <>
-      {blockers.length === 0 ? null : columns ? <BlockerTable caption={`${action} · ${reason}`} blockers={blockers} columns={columns} /> : <Rows rows={blockers} />}
+      {blockers.length === 0 ? null : columns ? <BlockerTable caption={`${action} · ${reason}`} blockers={blockers} columns={columns} /> : <Rows rows={blockers} label={listLabel} />}
       {actions ? <div className="flex flex-wrap items-center gap-1.5">{actions}</div> : null}
     </>
   )

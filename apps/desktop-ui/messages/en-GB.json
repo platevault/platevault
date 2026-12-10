@@ -1585,6 +1585,23 @@
   "targets_remove_from_plan": "Remove from Plan",
   "target_no_open_project": "No open Project",
   "target_no_available_session": "No session is available: every copy is offline",
+  "target_select_session": "Select a session",
+  "target_sessions_partial": "Added: {added}. Not added: {remaining}.",
+  "target_add_sessions": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Add {count} session",
+        "countPlural=*": "Add {count} sessions"
+      }
+    }
+  ],
   "target_open_project": "Open Project",
   "plan_list": "Plan list",
   "plan_targets_count": [
@@ -6881,6 +6898,8 @@
   "view_notes_for": "Notes for {name}",
   "view_offline": "The Project folder's volume isn't connected",
   "view_offline_original": "Offline original",
+  "view_open_changed_entries": "Changed View entries",
+  "view_open_changed_more": "and {n} more",
   "view_open_entries_changed": [
     {
       "declarations": [

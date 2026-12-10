@@ -25,8 +25,8 @@ use uuid::Uuid;
 use super::{from_text, now, parse_uuid, scan_activity_rows, to_json, Catalog, Result, MAX_PAGE};
 
 impl Catalog {
-    /// Durable Activity, newest first: scans, measurement runs, Imports and
-    /// transfers, refusals and failed saves, in one snapshot. A location filter
+    /// Durable Activity, newest first: scans, measurement runs, Imports,
+    /// transfers, master adoptions, refusals and failed saves, in one snapshot. A location filter
     /// lists that location's scans only: the other kinds have no one location.
     /// A reviewed transfer and a previewed Import are not operations yet and
     /// are not listed; a Project operation keeps no outcome once settled and is
@@ -116,6 +116,7 @@ enum Source {
     Measurement,
     Import,
     Transfer,
+    Adoption,
     Record,
 }
 
@@ -140,6 +141,7 @@ async fn read_activity_feed(
     rows.extend(measurement_rows(&mut tx, &ids_of(Source::Measurement)).await?);
     rows.extend(import_rows(&mut tx, &ids_of(Source::Import)).await?);
     rows.extend(transfer_rows(&mut tx, &ids_of(Source::Transfer)).await?);
+    rows.extend(adoption_rows(&mut tx, &ids_of(Source::Adoption)).await?);
     rows.extend(record_rows(&mut tx, &ids_of(Source::Record)).await?);
     tx.commit().await?;
     rows.sort_by_cached_key(|row| Reverse((instant(&row.started_at), row.id)));
@@ -191,6 +193,12 @@ async fn page_keys(
             .fetch_all(&mut *conn)
             .await?,
             Source::Transfer,
+        )?;
+        add(
+            sqlx::query_as("SELECT id, started_at FROM adoption_operations")
+                .fetch_all(&mut *conn)
+                .await?,
+            Source::Adoption,
         )?;
         add(
             sqlx::query_as("SELECT id, recorded_at FROM activity_records")
@@ -352,6 +360,30 @@ fn counted(row: &SqliteRow, kind: ActivityKind) -> Result<ActivityOperation> {
         row.try_get("created_at")?,
         row.try_get("ended_at")?,
     ))
+}
+
+async fn adoption_rows(
+    conn: &mut SqliteConnection,
+    ids: &[Uuid],
+) -> Result<Vec<ActivityOperation>> {
+    let rows = sqlx::query(
+        "SELECT id, state, error, started_at, finished_at FROM adoption_operations \
+         WHERE id IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(id_list(ids)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(ActivityOperation::from_adoption(
+                parse_uuid(&row.try_get::<String, _>("id")?)?,
+                &row.try_get::<String, _>("state")?,
+                row.try_get("error")?,
+                row.try_get("started_at")?,
+                row.try_get("finished_at")?,
+            ))
+        })
+        .collect()
 }
 
 async fn record_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<ActivityOperation>> {

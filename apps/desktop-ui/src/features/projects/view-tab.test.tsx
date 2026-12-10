@@ -135,7 +135,33 @@ describe("View step", { timeout: TEST_MS }, () => {
     await waitFor(() => expect(sent("project_view_open")).toEqual([{ command: "project_view_open", args: { projectId: P } }]))
   })
 
-  const refusal = (code: string, identity: string) => ({ code, identity, scope: null, retry: "none", currentRevision: null, successors: [], window: null, correction: null, field: null })
+  const refusal = (code: string, identity: string, drift: { entries: NativePathWire[]; more: number } | null = null) => ({ code, identity, scope: null, retry: "none", currentRevision: null, successors: [], window: null, correction: null, field: null, drift })
+
+  // J24 S10a, PREP-FR-10: a drift refusal names each changed entry, the first few listed and the rest counted.
+  it.each([
+    ["two changed entries", ["Lights/Ha/Light_001.fits", "Lights/Ha/Light_002.fits"], 0],
+    ["more entries than it lists", ["Lights/Ha/Light_001.fits", "Lights/Ha/Light_002.fits", "Lights/Ha/Light_003.fits", "Lights/Ha/Light_004.fits", "Lights/Ha/Light_005.fits"], 3],
+  ])("names the changed entries when Open in is refused for %s", async (_case, entries, more) => {
+    const user = userEvent.setup()
+    host({
+      prepare_profiles: () => [profile("read_only")],
+      project_inputs: () => inputs(PROFILE),
+      project_view_open: () => {
+        throw refusal("identity_conflict", P, { entries: entries.map(path), more })
+      },
+    })
+    renderView()
+    await openMore(user)
+    await user.click(await screen.findByRole("menuitem", { name: m.project_open_in({ name: "Siril" }) }))
+    const total = entries.length + more
+    const reason = await screen.findByRole("button", { name: m.view_open_entries_changed({ count: total, n: String(total) }) })
+    expect(screen.queryByText(m.view_open_not_confirmed({ name: "Siril" }))).not.toBeInTheDocument()
+    reason.focus()
+    await user.keyboard("{Enter}")
+    const list = await screen.findByRole("list", { name: m.view_open_changed_entries() })
+    const rows = within(list).getAllByRole("listitem").map((item) => item.textContent)
+    expect(rows).toEqual([...entries, ...(more > 0 ? [m.view_open_changed_more({ n: String(more) })] : [])])
+  })
 
   // The library's refusals carry no typed reason: one code covers several causes, so the words claim none.
   it.each([

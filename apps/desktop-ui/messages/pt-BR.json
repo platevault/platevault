@@ -1711,6 +1711,23 @@
   "targets_remove_from_plan": "Remover do Plano",
   "target_no_open_project": "Nenhum Projeto aberto",
   "target_no_available_session": "Nenhuma sessão disponível: todas as cópias estão offline",
+  "target_select_session": "Selecione uma sessão",
+  "target_sessions_partial": "Adicionadas: {added}. Não adicionadas: {remaining}.",
+  "target_add_sessions": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Adicionar {count} sessão",
+        "countPlural=*": "Adicionar {count} sessões"
+      }
+    }
+  ],
   "target_open_project": "Abrir Projeto",
   "plan_list": "Lista do Plano",
   "plan_targets_count": [
@@ -7371,6 +7388,8 @@
   "view_notes_for": "Notas para {name}",
   "view_offline": "O volume da pasta do projeto não está conectado",
   "view_offline_original": "Original offline",
+  "view_open_changed_entries": "Entradas da View alteradas",
+  "view_open_changed_more": "e mais {n}",
   "view_open_entries_changed": [
     {
       "declarations": [

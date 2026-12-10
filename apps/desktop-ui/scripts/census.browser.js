@@ -17,6 +17,7 @@
  *   handRolled     <button>/[role=button] that is no Button, primitive part, pill, glyph tip or DataTable control
  *   menus          menu triggers (aria-haspopup=menu)
  *   overflowX      px the document scrolls sideways
+ *   rowMisalign    side-by-side columns of a two-column page (data-detail-columns, unless marked data-columns-free) whose last boxes end more than 1 px apart
  * DataTable marks non-data headers with data-column-kind="selection", "action", or "static".
  * Missing data-column-kind and data-column-kind="data" mark columns as data and count for sort.
  */
@@ -74,6 +75,25 @@ window.__censusResult = (() => {
     (el) => visible(el) && !el.hasAttribute("data-slot") && !el.closest("[data-slot=button]") && !isTip(el) && !isPill(el) && ownerName(el) !== "DataTable",
   )
   const doc = document.documentElement
+  // Columns that start on one line beside each other share a row; their last boxes must end on one line too.
+  const rows = []
+  for (const grid of main.querySelectorAll("[data-detail-columns]:not([data-columns-free])")) {
+    const columns = [...grid.children].filter(visible).map((column) => {
+      const boxes = [...column.querySelectorAll(":scope > [data-slot=box]")].filter(visible)
+      const r = column.getBoundingClientRect()
+      return { top: r.top, left: r.left, bottom: boxes.at(-1)?.getBoundingClientRect().bottom ?? r.bottom, ids: boxes.map((b) => b.getAttribute("aria-labelledby")?.replace(/-title$/, "") ?? "box") }
+    })
+    for (const column of columns) {
+      const row = rows.find((g) => g.grid === grid && Math.abs(g.top - column.top) <= 1)
+      if (row) row.columns.push(column)
+      else rows.push({ grid, top: column.top, columns: [column] })
+    }
+  }
+  const sideBySide = rows.filter((row) => row.columns.length > 1)
+  const misaligned = sideBySide.filter((row) => {
+    const bottoms = row.columns.map((c) => c.bottom)
+    return Math.max(...bottoms) - Math.min(...bottoms) > 1
+  })
 
   return {
     route: location.hash.slice(1) || "/",
@@ -98,6 +118,8 @@ window.__censusResult = (() => {
     handRolledBy: tally(handRolled.map((el) => ownerName(el) ?? "unknown")),
     menus: [...main.querySelectorAll("[aria-haspopup=menu]")].filter(visible).length,
     overflowX: Math.max(0, doc.scrollWidth - doc.clientWidth),
+    rows: sideBySide.map((row) => row.columns.map((c) => `${c.ids.join("+")}@${Math.round(c.bottom)}`).join(" | ")),
+    rowMisalign: misaligned.length,
     pageErrors: window.__censusPageErrors ?? [],
   }
 })()

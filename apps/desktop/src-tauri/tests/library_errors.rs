@@ -15,7 +15,7 @@ use std::path::Path;
 use platevault_core::{
     ApplyStop, EntryEvidence, EntryKind, FileIdentity, ForeignItem, ForeignItemFailure,
     ForeignItemState, LibraryError, LibraryErrorCode, NativePath, ObservationFingerprint,
-    PatchRefusal, PathSensitivity, VolumeIdentity, WindowKey,
+    PatchRefusal, PathSensitivity, ViewDrift, VolumeIdentity, WindowKey,
 };
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -69,6 +69,13 @@ fn every_variant() -> Vec<LibraryError> {
         },
         LibraryError::SessionNotReady(text()),
         LibraryError::InputWriteRisk(text()),
+        LibraryError::ViewDrift {
+            drift: Box::new(ViewDrift {
+                entries: vec![NativePath::from_path(Path::new("Ha/light_001.fits"))],
+                more: 2,
+            }),
+            detail: text(),
+        },
     ];
     let variant = |error: &LibraryError| match error {
         LibraryError::InvalidInput(_) => 0,
@@ -91,9 +98,10 @@ fn every_variant() -> Vec<LibraryError> {
         LibraryError::SessionNotReady(_) => 17,
         LibraryError::InputWriteRisk(_) => 18,
         LibraryError::InvalidField { .. } => 19,
+        LibraryError::ViewDrift { .. } => 20,
     };
     let seen: BTreeSet<usize> = errors.iter().map(variant).collect();
-    assert_eq!(seen, (0..=19).collect(), "one error per variant");
+    assert_eq!(seen, (0..=20).collect(), "one error per variant");
     errors
 }
 
