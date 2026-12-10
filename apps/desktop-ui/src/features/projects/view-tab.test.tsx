@@ -602,6 +602,61 @@ describe("Apply sheet: the changes it applies (J21 S9, J25 S5)", { timeout: TEST
     expect(dialogApply(dialog)).toHaveAttribute("aria-disabled", "true")
   })
 
+  it("says to re-add the View in the tool when a split gives the Project its first group folders", async () => {
+    host({
+      project_inputs: () => {
+        const base = inputs(null)
+        base.desired.groups.push(group2(base))
+        base.desired.sessions = [member(base, S1, G2, "user"), member(base, S2, G1)]
+        base.pending = [
+          { change: "group_added", groupId: G2, name: "Rig · 2" },
+          { change: "session_moved", sessionId: S1, fromGroup: G1, toGroup: G2 },
+        ]
+        return base
+      },
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.project_apply_readd_view())).toBeInTheDocument()
+  })
+
+  it("says nothing about re-adding the View when the only group is renamed: a one-group View has no group folder", async () => {
+    host({ project_inputs: () => ({ ...inputs(null), pending: [{ change: "group_renamed", groupId: G1, from: "Rig · Framing 0", to: "Rig · Framing 1" }] }) })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.project_change_group_renamed({ from: "Rig · Framing 0", to: "Rig · Framing 1" }))).toBeInTheDocument()
+    expect(within(dialog).queryByText(m.project_apply_readd_view())).not.toBeInTheDocument()
+  })
+
+  it("says nothing about re-adding the View when only the panel keyword changes and no group is a panel", async () => {
+    host({
+      project_inputs: () => {
+        const base = inputs(null)
+        base.desired.groups.push(group2(base))
+        base.pending = [{ change: "keywords_changed", from: { group: "GROUP", panel: "PANEL" }, to: { group: "GROUP", panel: "MOSAIC" } }]
+        return base
+      },
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.project_change_keywords())).toBeInTheDocument()
+    expect(within(dialog).queryByText(m.project_apply_readd_view())).not.toBeInTheDocument()
+  })
+
+  it("says to re-add the View when the group keyword changes", async () => {
+    host({
+      project_inputs: () => {
+        const base = inputs(null)
+        base.desired.groups.push(group2(base))
+        base.pending = [{ change: "keywords_changed", from: { group: "GROUP", panel: "PANEL" }, to: { group: "SET", panel: "PANEL" } }]
+        return base
+      },
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.project_apply_readd_view())).toBeInTheDocument()
+  })
+
   it("never lets a change list read before the sheet opened stand in for the plan, even at the same Project revision", async () => {
     let reads = 0
     let release: (value: ProjectInputs_Serialize) => void = () => {}
@@ -702,6 +757,7 @@ describe("Apply sheet: the changes it applies (J21 S9, J25 S5)", { timeout: TEST
     renderView("stage=view&apply=open")
     const dialog = await screen.findByRole("dialog")
     expect(await within(dialog).findByText(m.pending_session_added({ session: "–", group: "Rig · Framing 1" }))).toBeInTheDocument()
+    expect(within(dialog).queryByText(m.project_apply_readd_view())).not.toBeInTheDocument()
   })
 
   it("names the group a moved session left even when the move removed that group", async () => {

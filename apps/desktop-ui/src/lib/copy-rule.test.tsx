@@ -14,6 +14,12 @@ const REMOVED = [
   "Your library and its files are unchanged.",
   "link points to its original.",
   "links point to their originals.",
+  "Nothing was written.",
+  "Nothing changed.",
+  "Frame inclusion and quality are unchanged",
+  "No file was deleted, moved or modified",
+  "so Activity lists operations only",
+  "The preset sorts by",
 ]
 
 const MESSAGES = path.resolve(__dirname, "../../messages")

@@ -188,7 +188,7 @@ export function IngestionsTable({ ingestions }: { ingestions: ReturnType<typeof 
   const empty = hasCaptures ? (
     m.home_everything_imported()
   ) : (
-    <EmptyState icon={FolderPlus} title={m.home_add_captures_location()} action={<ActionButton action={{ id: "add-location", label: m.storage_add_location(), run: () => follow({ to: "/settings/locations", search: { add: "captures" } }) }} />} />
+    <EmptyState icon={FolderPlus} title={m.import_no_captures_location()} action={<ActionButton action={{ id: "add-location", label: m.storage_add_location(), run: () => follow({ to: "/settings/locations", search: { add: "captures" } }) }} />} />
   )
   const open = (r: IngestionRow) => follow(r.kind === "location" ? locationLink(r.location.id) : importRunLink(r.entry.id))
   return (

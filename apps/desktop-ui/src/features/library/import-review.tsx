@@ -54,7 +54,7 @@ export function startAction(m: Messages, op: ImportOperation_Serialize, mode: Im
     unavailable,
     confirm: {
       title: m.import_import_frames_title({ count: ready, frames: formatCount(ready) }),
-      summary: m.import_copies_into({ size: formatBytes(bytes), locations: chosen.map((d) => d.name).join(", ") }),
+      summary: [m.import_copies_into({ size: formatBytes(bytes), locations: chosen.map((d) => d.name).join(", ") }), ...(mode === "move" ? [m.import_move_trashes_sources({ count: formatCount(ready) })] : [])].join(" · "),
       confirm: { label: mode === "move" ? m.import_move() : m.import_copy(), kind: "primary" },
     },
     run: run as Action["run"],

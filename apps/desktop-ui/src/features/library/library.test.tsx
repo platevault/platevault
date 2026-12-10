@@ -335,6 +335,7 @@ describe("Import", () => {
     await user.click(await screen.findByRole("button", { name: m.import_move() }))
     await user.click(screen.getByRole("button", { name: new RegExp(`^${m.import_import_frames({ count: 2, frames: "2" })}`) }))
     const dialog = await screen.findByRole("alertdialog")
+    expect(within(dialog).getByText(m.import_move_trashes_sources({ count: "2" }), { exact: false })).toBeInTheDocument()
     await user.click(within(dialog).getByRole("button", { name: m.import_move() }))
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
     expect(started).toEqual([{ id: "imp-1", expectedRevision: 3, mode: "move" }])

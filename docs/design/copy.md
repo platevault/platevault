@@ -17,6 +17,7 @@ Spec: `specs/043-ui-redesign-platevault/spec.md` (section 3).
 - Labels and values.
 - Real errors: what failed and what to do.
 - Empty states that state a fact ("No sessions yet.").
+- A real consequence or warning, as a short fact: "Source files to Trash: 12", "Unsaved edits will be lost", "Re-add View in your tool".
 - Confirm titles and the consequence a person must decide on, when it is not visible elsewhere.
 
 ## In code
@@ -25,3 +26,7 @@ Spec: `specs/043-ui-redesign-platevault/spec.md` (section 3).
 - Drop any `aria-describedby` that pointed at removed text.
 - Delete the message key in every locale when its last use goes.
 - `apps/desktop-ui/src/lib/copy-rule.test.tsx` lists the strings the owner named; none may return.
+
+## Exempt
+
+Help pages, the guided tour (`walk_*`, `help_*`) and the component catalogue (`ds_*`, `catalogue_*`) teach by design and keep their text. Every other screen follows the rule.

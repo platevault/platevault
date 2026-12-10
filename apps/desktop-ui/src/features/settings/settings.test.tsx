@@ -232,6 +232,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       await first.user.click(within(dialog).getByRole("button", { name: m.equipment_add_filter() }))
       const added = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "2" }) })
       await first.user.type(within(added).getByRole("textbox", { name: m.equipment_name() }), "OIII 3nm")
+      expect(within(added).getByRole("textbox", { name: m.equipment_matches_filter() })).toHaveAttribute("placeholder", m.equipment_matches_example())
       await first.user.type(within(added).getByRole("textbox", { name: m.equipment_matches_filter() }), "OIII, O3")
       // Save stays unavailable until the new filter passes a band.
       expect(within(dialog).getByRole("button", { name: m.settings_save() })).toHaveAttribute("aria-disabled", "true")

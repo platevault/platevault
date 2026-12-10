@@ -80,7 +80,7 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
   const [revision, setRevision] = useState(project.revision)
   const [saved, setSaved] = useState(() => savedOf(project, scopes))
   const [drafts, setDrafts] = useState(() => draftsOf(saved))
-  const [pending, setPending] = useState<{ scope: Scope; templateId: string; name: string } | null>(null)
+  const [pending, setPending] = useState<{ scope: Scope; templateId: string; name: string; unsaved: boolean } | null>(null)
   const [applyFailed, setApplyFailed] = useState<{ scope: Scope; templateId: string; failure: LibraryFailure } | null>(null)
   const templates = useQuery(libraryQuery("goalTemplateList"))
   const templatesFailure = templates.error ? failureOf(templates.error) : null
@@ -118,7 +118,7 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
     const hasGoals = stored.length > 0 || draft.values.length > 0 || draft.kept.length > 0 || draft.bars.length > 0 || draft.maxArcsec !== null
     const template = templates.data?.find((t) => t.id === templateId)
     if (!hasGoals) return void applyAtOnce(scope, templateId)
-    setPending({ scope, templateId, name: template?.name ?? templateId })
+    setPending({ scope, templateId, name: template?.name ?? templateId, unsaved: JSON.stringify(draft) !== JSON.stringify(draftOfSpecs(stored)) })
   }
 
   const label = m.settings_save()
@@ -169,6 +169,7 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
           open
           onOpenChange={(next) => !next && setPending(null)}
           title={m.project_goals_replace_title({ scope: pending.scope.label, template: pending.name })}
+          summary={pending.unsaved ? m.project_goals_unsaved_lost() : undefined}
           confirm={{ label: m.goal_apply_template(), kind: "destructive" }}
           onConfirm={async () => {
             const result = await applyTemplate(pending.scope, pending.templateId)

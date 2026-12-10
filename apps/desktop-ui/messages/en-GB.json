@@ -692,7 +692,7 @@
   "home_all_jobs": "All {count} jobs ›",
   "home_calendar": "Calendar",
   "home_calendar_label": "5 weeks at {site}",
-  "home_no_site_yet": "Add a site to see tonight's darkness and Moon.",
+  "home_no_site_yet": "No site yet",
   "home_import_paused": "Import paused · {percent}%",
   "home_importing": [
     {
@@ -736,9 +736,8 @@
   "home_column_state": "State",
   "home_scan": "Scan",
   "home_everything_imported": "Everything is imported.",
-  "home_add_captures_location": "Add a Captures location to find new captures.",
   "home_ready_for": "Ready to add to {name}",
-  "home_import_to_start": "Import captures to start sorting them.",
+  "home_import_to_start": "No captures imported yet",
   "home_nothing_to_sort": "Nothing to sort or review.",
   "home_column_name": "Name",
   "home_column_progress": "Progress",
@@ -1356,7 +1355,7 @@
   "project_none_tonight": "None tonight",
   "project_planning": "Planning",
   "project_planning_of": "Planning for {name}",
-  "project_planning_pick_site": "Choose a planning site to see tonight's windows.",
+  "project_planning_pick_site": "No planning site chosen",
   "project_planning_criteria_failed": "Couldn't read Home's criteria",
   "project_next_window": "Next window",
   "project_next_window_line": "{night}, {range}",
@@ -1541,7 +1540,7 @@
   "tonight_zero_moon": "Moon",
   "tonight_zero_short": "Too short",
   "targets_preset_best": "Best tonight",
-  "targets_preset_best_definition": "Img time is above 0 and a broadband filter is ok tonight. The preset sorts by Img time, longest first.",
+  "targets_preset_best_definition": "Img time is above 0 and a broadband filter is ok tonight.",
   "targets_preset_narrowband": "Narrowband (Moon up)",
   "targets_preset_narrowband_definition": "With the Moon up, Img time is above 0 and at least one of Ha, SII or OIII is ok tonight.",
   "targets_preset_emission": "Emission nebulae Ha",
@@ -2494,7 +2493,7 @@
   "settings_lookup_simbad_only": "SIMBAD only",
   "settings_lookup_resolved": "Resolved by {provider}",
   "settings_lookup_not_found": "Couldn't find an object named {query} online.",
-  "settings_lookup_failed": "The online lookup didn't answer. Nothing changed.",
+  "settings_lookup_failed": "The online lookup didn't answer.",
   "settings_lookup_ambiguous": "No single object is named {query}. Try a more specific name.",
   "settings_lookup_invalid_name": "{query} has no letters or digits to look up. Enter a Target name, for example NGC 7000.",
   "settings_lookup_off": "Online lookup is off · nothing sent",
@@ -3742,11 +3741,11 @@
   "store_reason_still_being_written": "Write in progress",
   "store_saved_added_to_library": "Added {name} to the calibration library",
   "store_label_clean_up_named": "Clean up {name}",
-  "op_prep_denied": "Can't read {path}. Nothing was written.",
-  "op_prep_not_reachable": "No readable item at {path}. Nothing was written.",
+  "op_prep_denied": "Can't read {path}.",
+  "op_prep_not_reachable": "No readable item at {path}.",
   "op_prep_source_changed": "The source bytes differ from the catalogue fingerprint. Before preparing, rescan and review the source.",
   "op_prep_destination_exists": "Destination already exists at {path}. PlateVault did not overwrite it. Choose another destination.",
-  "op_prep_write_removed": "Can't write to {folder}. Nothing was written.",
+  "op_prep_write_removed": "Can't write to {folder}.",
   "op_prep_destination_offline": "Destination volume for {folder} is not mounted.",
   "op_prep_reread_failed": "Couldn't verify the written file at {path} against its expected digest.",
   "op_prep_written_verified": "Written and re-read against its snapshot.",
@@ -3878,8 +3877,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{n} copy at {path} is marked Retired and doesn't count towards integration totals. No file was deleted, moved or modified.",
-        "countPlural=*": "{n} copies at {path} are marked Retired and don't count towards integration totals. No files were deleted, moved or modified."
+        "countPlural=one": "{n} copy at {path} is marked Retired and doesn't count towards integration totals.",
+        "countPlural=*": "{n} copies at {path} are marked Retired and don't count towards integration totals."
       }
     }
   ],
@@ -3947,8 +3946,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{n} row from {path} attached as imported, unverified values. {rows} rows matched no frame. Frame inclusion and quality are unchanged.",
-        "countPlural=*": "{n} rows from {path} attached as imported, unverified values. {rows} rows matched no frame. Frame inclusion and quality are unchanged."
+        "countPlural=one": "{n} row from {path} attached as imported, unverified values. {rows} rows matched no frame.",
+        "countPlural=*": "{n} rows from {path} attached as imported, unverified values. {rows} rows matched no frame."
       }
     }
   ],
@@ -3966,8 +3965,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{n} row from {path} attached as imported, unverified values. {rows} rows matched no frame ({changed} had bytes that differed from PlateVault's record or were unreadable). Frame inclusion and quality are unchanged.",
-        "countPlural=*": "{n} rows from {path} attached as imported, unverified values. {rows} rows matched no frame ({changed} had bytes that differed from PlateVault's record or were unreadable). Frame inclusion and quality are unchanged."
+        "countPlural=one": "{n} row from {path} attached as imported, unverified values. {rows} rows matched no frame ({changed} had bytes that differed from PlateVault's record or were unreadable).",
+        "countPlural=*": "{n} rows from {path} attached as imported, unverified values. {rows} rows matched no frame ({changed} had bytes that differed from PlateVault's record or were unreadable)."
       }
     }
   ],
@@ -7057,7 +7056,7 @@
   "action_failure_unsupported_format": "PlateVault doesn't support this file format.",
   "action_failure_metadata_unreadable": "The file's metadata can't be read.",
   "action_failure_provider_unavailable": "The lookup service is unavailable. Retry later.",
-  "action_failure_persistence_failure": "PlateVault couldn't save the change. Nothing was written.",
+  "action_failure_persistence_failure": "PlateVault couldn't save the change.",
   "action_failure_no_byte_proof": "PlateVault couldn't prove the copy matches the original byte for byte.",
   "action_failure_symlinks_unavailable": "Symlinks aren't available here. Use copies.",
   "action_failure_links_unsupported": "This volume doesn't support links.",
@@ -7324,7 +7323,7 @@
   "import_sources_kept": "Sources kept",
   "import_missing": "This import is not in the catalogue",
   "home_import_ellipsis": "Import…",
-  "home_no_criteria_yet": "Set the criteria to see tonight's goals and windows.",
+  "home_no_criteria_yet": "No criteria set",
   "home_set_criteria": "Set criteria",
   "home_edit_criteria": "Edit criteria",
   "home_save_criteria": "Save criteria",
@@ -7653,7 +7652,7 @@
   "targets_add_failed": "{name} wasn't added to My targets",
   "targets_preset_failed": "The preset change wasn't saved",
   "targets_lookup_not_searched": "The online lookup didn't run; results come from My targets, the library and the bundled catalogues",
-  "targets_needs_criteria": "Set planning criteria on Home to see tonight's values for your targets",
+  "targets_needs_criteria": "No planning criteria set",
   "targets_reason_no_criteria": "No planning criteria",
   "targets_max_alt": "Max alt",
   "tonight_spark_peak": "Max {altitude}° at {time}",
@@ -7699,8 +7698,7 @@
   "settings_app_kind_siril": "Siril",
   "settings_app_kind_wbpp": "PixInsight WBPP",
   "settings_gap_location_footprint": "The library doesn't report frame counts or footprint per location yet.",
-  "settings_gap_refusals": "The library keeps no history of refusals or failed saves yet, so Activity lists operations only.",
-  "settings_gap_refusals_paged": "The library keeps no history of refusals or failed saves yet, so Activity lists operations only: the newest {n} of each kind.",
+  "settings_gap_refusals_paged": "Newest {n} of each kind",
   "settings_gap_target_lookup": "The library has no command to read or change the online lookup setting yet. Target search still asks the provider.",
   "settings_joined": "{first} · {second}",
   "settings_locale_status": "{name}: {status}",
@@ -7861,5 +7859,9 @@
   "frame_star_warning_masked_samples_excluded": "Masked samples excluded",
   "frame_star_warning_blended": "Blended with a neighbour",
   "frame_star_warning_saturation_unknown": "Saturation level unknown",
-  "frame_cutouts": "Cutouts"
+  "frame_cutouts": "Cutouts",
+  "project_apply_readd_view": "Re-add View in your tool",
+  "import_move_trashes_sources": "Source files to Trash: {count}",
+  "project_goals_unsaved_lost": "Unsaved edits will be lost",
+  "equipment_matches_example": "Ha, SII"
 }

@@ -813,6 +813,21 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "HOO" }))
   }
 
+  it("says unsaved edits are lost only when the list has unsaved edits", async () => {
+    const user = userEvent.setup()
+    host(answers())
+    const { subject } = await openGoals(user)
+    await pickHoo(subject, user)
+    const clean = await screen.findByRole("alertdialog", { name: m.project_goals_replace_title({ scope: "NGC 7000", template: "HOO" }) })
+    expect(within(clean).queryByText(m.project_goals_unsaved_lost())).toBeNull()
+    await user.click(within(clean).getByRole("button", { name: m.verb_cancel() }))
+    await user.click(within(subject).getByRole("button", { name: m.goal_add() }))
+    await user.click(await screen.findByRole("menuitem", { name: "OIII" }))
+    await pickHoo(subject, user)
+    const dirty = await screen.findByRole("alertdialog", { name: m.project_goals_replace_title({ scope: "NGC 7000", template: "HOO" }) })
+    expect(within(dirty).getByText(m.project_goals_unsaved_lost())).toBeInTheDocument()
+  })
+
   it("keeps a panel's saved goals and quality bar when the panel list is older than the goals", async () => {
     const user = userEvent.setup()
     const panelGoals: Project["goals"] = [

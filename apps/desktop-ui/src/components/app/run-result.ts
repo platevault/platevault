@@ -12,7 +12,7 @@
  *   error and its action; beside a trigger, an ActionError offers Retry.
  * - `review`: something changed (a stale revision). The dialog closes and the
  *   error names what to review; no Retry.
- * - `refused`: a rule refused the call and nothing was written. The dialog
+ * - `refused`: a rule refused the call and no data was saved. The dialog
  *   closes and a Refusal shows beside the trigger.
  */
 import type { ActionResult, LibraryErrorCode, LibraryFailure } from "@/api/ipc"

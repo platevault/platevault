@@ -736,7 +736,7 @@
   "home_all_jobs": "Todas as {count} tarefas ›",
   "home_calendar": "Calendário",
   "home_calendar_label": "5 semanas em {site}",
-  "home_no_site_yet": "Adicione um local para ver a escuridão e a Lua desta noite.",
+  "home_no_site_yet": "Nenhum local ainda",
   "home_import_paused": "Importação pausada · {percent}%",
   "home_importing": [
     {
@@ -784,9 +784,8 @@
   "home_column_state": "Estado",
   "home_scan": "Escanear",
   "home_everything_imported": "Tudo foi importado.",
-  "home_add_captures_location": "Adicione um local de Capturas para encontrar novas capturas.",
   "home_ready_for": "Pronta para adicionar a {name}",
-  "home_import_to_start": "Importe capturas para começar a organizá-las.",
+  "home_import_to_start": "Nenhuma captura importada ainda",
   "home_nothing_to_sort": "Nada para organizar ou revisar.",
   "home_column_name": "Nome",
   "home_column_progress": "Progresso",
@@ -1464,7 +1463,7 @@
   "project_none_tonight": "Nenhuma hoje à noite",
   "project_planning": "Planejamento",
   "project_planning_of": "Planejamento de {name}",
-  "project_planning_pick_site": "Escolha um local de planejamento para ver as janelas desta noite.",
+  "project_planning_pick_site": "Nenhum local de planejamento escolhido",
   "project_planning_criteria_failed": "Não foi possível ler os critérios de Início",
   "project_next_window": "Próxima janela",
   "project_next_window_line": "{night}, {range}",
@@ -1665,7 +1664,7 @@
   "tonight_zero_moon": "Lua",
   "tonight_zero_short": "Curto demais",
   "targets_preset_best": "Melhores esta noite",
-  "targets_preset_best_definition": "O tempo de imagem está acima de 0 e um filtro de banda larga está ok esta noite. A predefinição ordena os alvos pelo tempo de imagem, do maior para o menor.",
+  "targets_preset_best_definition": "O tempo de imagem está acima de 0 e um filtro de banda larga está ok esta noite.",
   "targets_preset_narrowband": "Banda estreita (Lua acima)",
   "targets_preset_narrowband_definition": "Com a Lua acima do horizonte, o tempo de imagem está acima de 0 e pelo menos um entre Ha, SII ou OIII está ok esta noite.",
   "targets_preset_emission": "Nebulosas de emissão Ha",
@@ -2676,7 +2675,7 @@
   "settings_lookup_simbad_only": "Só SIMBAD",
   "settings_lookup_resolved": "Resolvido por {provider}",
   "settings_lookup_not_found": "Não foi possível encontrar online um objeto chamado {query}.",
-  "settings_lookup_failed": "A busca online não respondeu. Nada mudou.",
+  "settings_lookup_failed": "A busca online não respondeu.",
   "settings_lookup_ambiguous": "Nenhum objeto único se chama {query}. Tente um nome mais específico.",
   "settings_lookup_invalid_name": "{query} não tem letras nem dígitos para pesquisar. Digite o nome de um Alvo, por exemplo NGC 7000.",
   "settings_lookup_off": "Busca online desativada · nada enviado",
@@ -4010,11 +4009,11 @@
   "store_reason_still_being_written": "Gravação em andamento",
   "store_saved_added_to_library": "{name} adicionado à biblioteca de calibração",
   "store_label_clean_up_named": "Limpeza de {name}",
-  "op_prep_denied": "Não é possível ler {path}. Nada foi gravado.",
-  "op_prep_not_reachable": "Não há um item legível em {path}. Nada foi gravado.",
+  "op_prep_denied": "Não é possível ler {path}.",
+  "op_prep_not_reachable": "Não há um item legível em {path}.",
   "op_prep_source_changed": "Os bytes da origem diferem da impressão digital do catálogo. Antes de preparar, reescaneie e revise a origem.",
   "op_prep_destination_exists": "O destino já existe em {path}. O PlateVault não o sobrescreveu. Escolha outro destino.",
-  "op_prep_write_removed": "Não é possível gravar em {folder}. Nada foi gravado.",
+  "op_prep_write_removed": "Não é possível gravar em {folder}.",
   "op_prep_destination_offline": "O volume de destino de {folder} não está montado.",
   "op_prep_reread_failed": "Não foi possível verificar o arquivo gravado em {path} com o resumo esperado.",
   "op_prep_written_verified": "Gravada e relida em relação ao seu instantâneo.",
@@ -4157,9 +4156,9 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "{n} cópias em {path} estão marcadas como Retired e não contam mais nos totais de integração. Nenhum arquivo foi excluído, movido ou modificado.",
-        "count=*, countPlural=one": "{n} cópia em {path} está marcada como Retired e não conta mais nos totais de integração. Nenhum arquivo foi excluído, movido ou modificado.",
-        "count=*, countPlural=*": "{n} cópias em {path} estão marcadas como Retired e não contam mais nos totais de integração. Nenhum arquivo foi excluído, movido ou modificado."
+        "count=0, countPlural=*": "{n} cópias em {path} estão marcadas como Retired e não contam mais nos totais de integração.",
+        "count=*, countPlural=one": "{n} cópia em {path} está marcada como Retired e não conta mais nos totais de integração.",
+        "count=*, countPlural=*": "{n} cópias em {path} estão marcadas como Retired e não contam mais nos totais de integração."
       }
     }
   ],
@@ -4232,9 +4231,9 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "{n} linhas de {path} foram anexadas como valores importados não verificados. {rows} linhas não corresponderam a nenhum frame. A inclusão dos frames e a qualidade permanecem inalteradas.",
-        "count=*, countPlural=one": "{n} linha de {path} foi anexada como valor importado não verificado. {rows} linhas não corresponderam a nenhum frame. A inclusão dos frames e a qualidade permanecem inalteradas.",
-        "count=*, countPlural=*": "{n} linhas de {path} foram anexadas como valores importados não verificados. {rows} linhas não corresponderam a nenhum frame. A inclusão dos frames e a qualidade permanecem inalteradas."
+        "count=0, countPlural=*": "{n} linhas de {path} foram anexadas como valores importados não verificados. {rows} linhas não corresponderam a nenhum frame.",
+        "count=*, countPlural=one": "{n} linha de {path} foi anexada como valor importado não verificado. {rows} linhas não corresponderam a nenhum frame.",
+        "count=*, countPlural=*": "{n} linhas de {path} foram anexadas como valores importados não verificados. {rows} linhas não corresponderam a nenhum frame."
       }
     }
   ],
@@ -4253,9 +4252,9 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "{n} linhas de {path} foram anexadas como valores importados não verificados. {rows} linhas não corresponderam a nenhum frame ({changed} tinham bytes diferentes do registro do PlateVault ou não puderam ser lidas). A inclusão dos frames e a qualidade permanecem inalteradas.",
-        "count=*, countPlural=one": "{n} linha de {path} foi anexada como valor importado não verificado. {rows} linhas não corresponderam a nenhum frame ({changed} tinham bytes diferentes do registro do PlateVault ou não puderam ser lidas). A inclusão dos frames e a qualidade permanecem inalteradas.",
-        "count=*, countPlural=*": "{n} linhas de {path} foram anexadas como valores importados não verificados. {rows} linhas não corresponderam a nenhum frame ({changed} tinham bytes diferentes do registro do PlateVault ou não puderam ser lidas). A inclusão dos frames e a qualidade permanecem inalteradas."
+        "count=0, countPlural=*": "{n} linhas de {path} foram anexadas como valores importados não verificados. {rows} linhas não corresponderam a nenhum frame ({changed} tinham bytes diferentes do registro do PlateVault ou não puderam ser lidas).",
+        "count=*, countPlural=one": "{n} linha de {path} foi anexada como valor importado não verificado. {rows} linhas não corresponderam a nenhum frame ({changed} tinham bytes diferentes do registro do PlateVault ou não puderam ser lidas).",
+        "count=*, countPlural=*": "{n} linhas de {path} foram anexadas como valores importados não verificados. {rows} linhas não corresponderam a nenhum frame ({changed} tinham bytes diferentes do registro do PlateVault ou não puderam ser lidas)."
       }
     }
   ],
@@ -7559,7 +7558,7 @@
   "action_failure_unsupported_format": "O PlateVault não é compatível com este formato de arquivo.",
   "action_failure_metadata_unreadable": "Não é possível ler os metadados do arquivo.",
   "action_failure_provider_unavailable": "O serviço de consulta está indisponível. Tente de novo mais tarde.",
-  "action_failure_persistence_failure": "O PlateVault não conseguiu salvar a alteração. Nada foi gravado.",
+  "action_failure_persistence_failure": "O PlateVault não conseguiu salvar a alteração.",
   "action_failure_no_byte_proof": "O PlateVault não conseguiu comprovar que a cópia é idêntica ao original byte a byte.",
   "action_failure_symlinks_unavailable": "Links simbólicos não estão disponíveis aqui. Use cópias.",
   "action_failure_links_unsupported": "Este volume não é compatível com links.",
@@ -7832,7 +7831,7 @@
   "import_sources_kept": "Origens mantidas",
   "import_missing": "Esta importação não está no catálogo",
   "home_import_ellipsis": "Importar…",
-  "home_no_criteria_yet": "Defina os critérios para ver as metas e janelas desta noite.",
+  "home_no_criteria_yet": "Nenhum critério definido",
   "home_set_criteria": "Definir critérios",
   "home_edit_criteria": "Editar critérios",
   "home_save_criteria": "Salvar critérios",
@@ -8201,7 +8200,7 @@
   "targets_add_failed": "{name} não foi adicionado a Meus alvos",
   "targets_preset_failed": "A alteração do preset não foi salva",
   "targets_lookup_not_searched": "A busca online não foi feita; os resultados vêm de Meus alvos, da biblioteca e dos catálogos incluídos",
-  "targets_needs_criteria": "Defina os critérios de planejamento no Início para ver os valores desta noite dos seus alvos",
+  "targets_needs_criteria": "Nenhum critério de planejamento definido",
   "targets_reason_no_criteria": "Sem critérios de planejamento",
   "targets_max_alt": "Alt. máx.",
   "tonight_spark_peak": "Máx. {altitude}° às {time}",
@@ -8247,8 +8246,7 @@
   "settings_app_kind_siril": "Siril",
   "settings_app_kind_wbpp": "PixInsight WBPP",
   "settings_gap_location_footprint": "A biblioteca ainda não informa contagem de frames nem ocupação por local.",
-  "settings_gap_refusals": "A biblioteca ainda não guarda histórico de recusas nem de salvamentos que falharam, então Atividade lista só operações.",
-  "settings_gap_refusals_paged": "A biblioteca ainda não guarda histórico de recusas nem de salvamentos que falharam, então Atividade lista só operações: as {n} mais recentes de cada tipo.",
+  "settings_gap_refusals_paged": "As {n} mais recentes de cada tipo",
   "settings_gap_target_lookup": "A biblioteca ainda não tem comando para ler ou mudar a busca online. A busca de alvos continua consultando o provedor.",
   "settings_joined": "{first} · {second}",
   "settings_locale_status": "{name}: {status}",
@@ -8411,5 +8409,9 @@
   "frame_star_warning_masked_samples_excluded": "Amostras mascaradas excluídas",
   "frame_star_warning_blended": "Mesclada com uma vizinha",
   "frame_star_warning_saturation_unknown": "Nível de saturação desconhecido",
-  "frame_cutouts": "Recortes"
+  "frame_cutouts": "Recortes",
+  "project_apply_readd_view": "Adicione o View de novo na sua ferramenta",
+  "import_move_trashes_sources": "Arquivos de origem para a Lixeira: {count}",
+  "project_goals_unsaved_lost": "As edições não salvas serão perdidas",
+  "equipment_matches_example": "Ha, SII"
 }
