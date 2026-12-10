@@ -48,6 +48,7 @@ import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
+import { DigestText, PathText } from "@/components/app/data"
 import { ActionError, Notice, TableSkeleton, toast } from "@/components/app/feedback"
 import type { Action, Blocker, Column, FileRow, FlowStep, StepFlow, StepLink } from "@/components/app/contracts"
 import { SelectField } from "@/components/app/fields"
@@ -226,17 +227,27 @@ function usedByText(m: Messages, entry: CleanUpEntry): string | null {
   return m.wrapup_cleanup_used_by({ count: entry.otherProjects.length, names: entry.otherProjects.map((p) => p.name).join(", ") })
 }
 
-/** The original's full path: its recorded path below its registered root, joined with the root's own separator. */
-function originalPath(root: string, path: string): string {
-  const separator = root.includes("\\") && !root.includes("/") ? "\\" : "/"
-  return root.endsWith(separator) ? `${root}${path}` : `${root}${separator}${path}`
+/** The original's full path, as the catalogue records it (already at its root), for sorting. */
+function originalSort(entry: CleanUpEntry): string {
+  const original = entry.retainedOriginal
+  return original.evidence === "missing" ? "" : pathText(original.path)
 }
 
-/** The retained original on record with its digest, or a plain statement that there is none: never a claim the record doesn't make. */
-function originalText(m: Messages, entry: CleanUpEntry): string {
+/**
+ * The retained original on record: its full path once and its whole SHA-256, wrapped and selectable so it can be
+ * copied. A leftover an earlier Apply placed names the original it came from without claiming it still matches;
+ * with none on record, it says so plainly.
+ */
+function OriginalCell({ m, entry }: { m: Messages; entry: CleanUpEntry }) {
   const original = entry.retainedOriginal
-  if (original.evidence === "missing") return m.wrapup_cleanup_original_missing()
-  return m.wrapup_cleanup_original_on_record({ path: originalPath(pathText(original.root), pathText(original.path)), digest: original.sha256.slice(0, 12) })
+  if (original.evidence === "missing") return <>{m.wrapup_cleanup_original_missing()}</>
+  return (
+    <>
+      {original.evidence === "placed_from" ? m.wrapup_cleanup_original_placed_from() : null}
+      <PathText path={pathText(original.path)} />
+      <DigestText text={m.wrapup_cleanup_sha256({ digest: original.sha256 })} />
+    </>
+  )
 }
 
 /** What a screen reader hears with the row's checkbox: its path and why it needs a look, when it does. */
@@ -293,7 +304,7 @@ function useCleanUpStep(header: ProjectHeader, enabled: boolean): WrapUpStepView
       cell: (e) => usedByText(m, e) ?? m.wrapup_cleanup_no_references(),
       sortValue: (e) => e.otherProjects.length,
     },
-    { id: "original", header: m.wrapup_cleanup_col_original(), cell: (e) => originalText(m, e), sortValue: (e) => originalText(m, e), truncate: true },
+    { id: "original", header: m.wrapup_cleanup_col_original(), cell: (e) => <OriginalCell m={m} entry={e} />, sortValue: originalSort },
     { id: "size", header: m.dialog_col_size(), cell: (e) => formatBytes(e.sizeBytes), sortValue: (e) => e.sizeBytes, align: "right" },
   ]
   const referenced = review?.entries.filter((e) => e.otherProjects.length > 0).length ?? 0

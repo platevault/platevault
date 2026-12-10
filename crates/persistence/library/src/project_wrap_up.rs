@@ -19,12 +19,13 @@
 //! the storage journal.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 
 use platevault_model::{
     counts_as_confirmed, ApplicableQuality, ArchiveFile, ArchiveMove, ArchiveMoveOutcome,
     ArchiveProgress, Asset, AssociationState, Availability, CleanUpReference, ClosePolicy,
-    ClosedSnapshot, EvidenceItem, FileIdentity, ItemChange, ItemOutcome, ItemPhase, ItemReason,
-    KeptViewLink, LibraryError, Location, ManifestEntry, MeasurementMethod, NativePath,
+    ClosedSnapshot, EvidenceItem, FileIdentity, InputRef, ItemChange, ItemOutcome, ItemPhase,
+    ItemReason, KeptViewLink, LibraryError, Location, ManifestEntry, MeasurementMethod, NativePath,
     ObservationFingerprint, ProjectLifecycle, ProjectOperation, ProjectOperationKind, Revision,
     SettledPin, StorageItemDraft, StorageOperationKind, TrashGroup, WrapUpBlocker, WrapUpOutcome,
     WrapUpRecord, WrapUpStatus, WrapUpStep,
@@ -347,9 +348,13 @@ impl Catalog {
     }
 
     /// The open Projects other than `project_id` that still reference each
-    /// of `sources` (asset or master ids): they hold its session, or their
-    /// installed or previous View places it and Clean up didn't remove it
-    /// (STO-FR-02). Ordered by Project name.
+    /// of `sources` (asset or master ids), ordered by Project name
+    /// (STO-FR-02): they hold its session, a settled calibration pin of a
+    /// session they hold uses it, their installed View places it, or their
+    /// previous View still holds the entry that placed it. A previous
+    /// entry counts only while its file remains in `previous_folder`, the
+    /// Project-relative `View (previous)/`, pending review or kept; one
+    /// that Apply retired or Clean up removed no longer counts.
     ///
     /// # Errors
     /// `PersistenceFailure` for a corrupt record.
@@ -357,27 +362,66 @@ impl Catalog {
         &self,
         project_id: Uuid,
         sources: &BTreeSet<Uuid>,
+        previous_folder: &Path,
     ) -> Result<BTreeMap<Uuid, Vec<CleanUpReference>>> {
-        let mut references: BTreeMap<Uuid, Vec<CleanUpReference>> = BTreeMap::new();
+        let mut found: BTreeMap<Uuid, BTreeSet<(String, Uuid)>> = BTreeMap::new();
         if sources.is_empty() {
-            return Ok(references);
+            return Ok(BTreeMap::new());
         }
         let mut conn = self.reader().await?;
-        let rows = sqlx::query(REFERENCES)
-            .bind(project_id.to_string())
-            .bind(json_ids(sources)?)
-            .fetch_all(&mut *conn)
-            .await?;
-        for row in rows {
-            references
-                .entry(parse_uuid(&row.try_get::<String, _>("source_id")?)?)
-                .or_default()
-                .push(CleanUpReference {
-                    project_id: parse_uuid(&row.try_get::<String, _>("project_id")?)?,
-                    name: row.try_get("name")?,
-                });
+        let project = project_id.to_string();
+        let ids = json_ids(sources)?;
+        let mut add = |source: Uuid, other: Uuid, name: String| {
+            found.entry(source).or_default().insert((name, other));
+        };
+        for row in sqlx::query(REFERENCES).bind(&project).bind(&ids).fetch_all(&mut *conn).await? {
+            add(
+                parse_uuid(&row.try_get::<String, _>("source_id")?)?,
+                parse_uuid(&row.try_get::<String, _>("project_id")?)?,
+                row.try_get("name")?,
+            );
         }
-        Ok(references)
+        let remaining = remaining_previous(&mut conn, &project).await?;
+        for row in
+            sqlx::query(PREVIOUS_REFERENCES).bind(&project).bind(&ids).fetch_all(&mut *conn).await?
+        {
+            let other = parse_uuid(&row.try_get::<String, _>("project_id")?)?;
+            let entry = path_from_key(&row.try_get::<Vec<u8>, _>("path_key")?)?;
+            let held =
+                path_key(&NativePath::from_path(&previous_folder.join(entry.relative_path()?)));
+            if remaining.contains(&(other, held)) {
+                add(
+                    parse_uuid(&row.try_get::<String, _>("source_id")?)?,
+                    other,
+                    row.try_get("name")?,
+                );
+            }
+        }
+        let held: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT s.session_id, p.id, p.name FROM project_sessions s \
+             JOIN projects p ON p.id = s.project_id WHERE p.lifecycle = 'open' AND p.id <> ?1",
+        )
+        .bind(&project)
+        .fetch_all(&mut *conn)
+        .await?;
+        for (session, other, name) in held {
+            let other = parse_uuid(&other)?;
+            for source in pinned_inputs(&mut conn, parse_uuid(&session)?).await? {
+                if sources.contains(&source) {
+                    add(source, other, name.clone());
+                }
+            }
+        }
+        Ok(found
+            .into_iter()
+            .map(|(source, projects)| {
+                let references = projects
+                    .into_iter()
+                    .map(|(name, project_id)| CleanUpReference { project_id, name })
+                    .collect();
+                (source, references)
+            })
+            .collect())
     }
 
     /// Finish the running Clean up: retire the installed manifest when its
@@ -407,8 +451,8 @@ impl Catalog {
 }
 
 /// Who still references each source of `?2` other than Project `?1`: an
-/// open Project holding its session, or whose installed or previous View
-/// places it, less what Clean up removed.
+/// open Project holding its session, or whose installed View places it,
+/// less what Clean up removed.
 const REFERENCES: &str = "SELECT a.id AS source_id, p.id AS project_id, p.name FROM assets a \
      JOIN project_sessions s ON s.session_id = a.session_id \
      JOIN projects p ON p.id = s.project_id \
@@ -416,11 +460,56 @@ const REFERENCES: &str = "SELECT a.id AS source_id, p.id AS project_id, p.name F
      UNION SELECT coalesce(e.asset_id, e.master_id), p.id, p.name FROM view_manifest_entries e \
      JOIN view_manifests m ON m.project_id = e.project_id AND m.generation = e.generation \
      JOIN projects p ON p.id = e.project_id \
-     WHERE m.state IN ('installed', 'previous') AND p.lifecycle = 'open' AND p.id <> ?1 \
+     WHERE m.state = 'installed' AND p.lifecycle = 'open' AND p.id <> ?1 \
      AND coalesce(e.asset_id, e.master_id) IN (SELECT value FROM json_each(?2)) \
      AND NOT EXISTS (SELECT 1 FROM view_entry_removals r WHERE r.project_id = e.project_id \
-         AND r.generation = e.generation AND r.seq = e.seq) \
-     ORDER BY 3, 2, 1";
+         AND r.generation = e.generation AND r.seq = e.seq)";
+
+/// The previous-View entries of other open Projects (`?1` excluded) that
+/// placed a source of `?2`, with their View-relative paths; the caller keeps
+/// only those whose file remains.
+const PREVIOUS_REFERENCES: &str = "SELECT coalesce(e.asset_id, e.master_id) AS source_id, \
+     p.id AS project_id, p.name, e.path_key FROM view_manifest_entries e \
+     JOIN view_manifests m ON m.project_id = e.project_id AND m.generation = e.generation \
+     JOIN projects p ON p.id = e.project_id \
+     WHERE m.state = 'previous' AND p.lifecycle = 'open' AND p.id <> ?1 \
+     AND coalesce(e.asset_id, e.master_id) IN (SELECT value FROM json_each(?2)) \
+     AND NOT EXISTS (SELECT 1 FROM view_entry_removals r WHERE r.project_id = e.project_id \
+         AND r.generation = e.generation AND r.seq = e.seq)";
+
+/// What every open Project other than `project` still holds in its
+/// `View (previous)/`: leftovers pending review or kept, by path key.
+async fn remaining_previous(
+    conn: &mut SqliteConnection,
+    project: &str,
+) -> Result<BTreeSet<(Uuid, Vec<u8>)>> {
+    let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
+        "SELECT i.project_id, i.path_key FROM view_previous_items i \
+         JOIN projects p ON p.id = i.project_id WHERE p.lifecycle = 'open' AND p.id <> ?1 \
+         AND i.review IN ('pending', 'kept')",
+    )
+    .bind(project)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.into_iter().map(|(project, key)| Ok((parse_uuid(&project)?, key))).collect()
+}
+
+/// The raw calibration frames and masters the settled pins of `session` use.
+async fn pinned_inputs(conn: &mut SqliteConnection, session: Uuid) -> Result<BTreeSet<Uuid>> {
+    let mut inputs = BTreeSet::new();
+    let Some(settled) = admission::read_calibration(conn, session).await?.settled() else {
+        return Ok(inputs);
+    };
+    for pin in [&settled.dark, &settled.flat, &settled.bias] {
+        if let SettledPin::Pinned { target } = pin {
+            if let InputRef::Master { master_id, .. } = target.input {
+                inputs.insert(master_id);
+            }
+            inputs.extend(target.files.iter().filter_map(|file| file.asset_id));
+        }
+    }
+    Ok(inputs)
+}
 
 async fn removed_seqs(
     conn: &mut SqliteConnection,

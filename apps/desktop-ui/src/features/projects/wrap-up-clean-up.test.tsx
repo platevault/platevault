@@ -44,7 +44,8 @@ const copy = (name: string, over: Partial<CleanUpEntry> = {}): CleanUpEntry => (
   kind: { kind: "placed", seq: 1, placement: { kind: "copy" } },
   sizeBytes: 2048,
   otherProjects: [],
-  retainedOriginal: { evidence: "on_record", root: path("/Astro"), path: path(`Captures/${name}`), sizeBytes: 2048, sha256: SHA },
+  // As Rust sends it: the path is already at its root.
+  retainedOriginal: { evidence: "on_record", root: path("/Astro"), path: path(`/Astro/Captures/${name}`), sizeBytes: 2048, sha256: SHA },
   preselected: true,
   ...over,
 })
@@ -56,6 +57,14 @@ const leftover: CleanUpEntry = {
   sizeBytes: 8,
   otherProjects: [],
   retainedOriginal: { evidence: "missing" },
+  preselected: false,
+}
+const edited: CleanUpEntry = {
+  path: path("View (previous)/Ha/Light_003.fits"),
+  kind: { kind: "leftover", reason: "changed_copy" },
+  sizeBytes: 4096,
+  otherProjects: [{ projectId: SADR, name: "Sadr region" }],
+  retainedOriginal: { evidence: "placed_from", root: path("/Astro"), path: path("/Astro/Captures/Light_003.fits"), sizeBytes: 2048, sha256: SHA },
   preselected: false,
 }
 const review = (entries: CleanUpEntry[]): CleanUpReview => ({ projectId: P, desiredRevision: 4, generation: 1, entries })
@@ -152,13 +161,30 @@ describe("Wrap up Clean up step", { timeout: TEST_MS }, () => {
     host({ project_clean_up_review: () => review([free, leftover]) })
     renderAt(URL_)
     const freeRow = await waitFor(() => rowOf("View/Ha/Light_002.fits"))
-    expect(within(freeRow).getByText(m.wrapup_cleanup_original_on_record({ path: "/Astro/Captures/Light_002.fits", digest: SHA.slice(0, 12) }))).toBeInTheDocument()
+    // The path once, as supplied, and the whole digest.
+    expect(within(freeRow).getAllByText("/Astro/Captures/Light_002.fits")).toHaveLength(1)
+    expect(within(freeRow).queryByText(/\/Astro\/\/Astro/)).toBeNull()
+    const digest = within(freeRow).getByText(m.wrapup_cleanup_sha256({ digest: SHA }))
+    expect(digest).toHaveClass("break-all", "select-all")
     const leftRow = rowOf("View (previous)/notes.txt")
     expect(within(leftRow).getByText(m.wrapup_cleanup_original_missing())).toBeInTheDocument()
     expect(within(leftRow).queryByText(/SHA-256/)).toBeNull()
     expect(within(leftRow).getByRole("checkbox")).toHaveAccessibleName(
       m.table_select_row({ name: m.wrapup_cleanup_row_label({ path: "View (previous)/notes.txt", detail: m.wrapup_cleanup_original_missing() }) }),
     )
+  })
+
+  it("names where an edited leftover was placed from without claiming it still matches", async () => {
+    host({ project_clean_up_review: () => review([edited, leftover]) })
+    renderAt(URL_)
+    const editedRow = await waitFor(() => rowOf("View (previous)/Ha/Light_003.fits"))
+    expect(within(editedRow).getByText(m.wrapup_cleanup_original_placed_from())).toBeInTheDocument()
+    expect(within(editedRow).getByText("/Astro/Captures/Light_003.fits")).toBeInTheDocument()
+    expect(within(editedRow).getByText(m.wrapup_cleanup_sha256({ digest: SHA }))).toBeInTheDocument()
+    expect(within(editedRow).getByText(m.wrapup_cleanup_used_by({ count: 1, names: "Sadr region" }))).toBeInTheDocument()
+    expect(within(editedRow).queryByText(m.wrapup_cleanup_original_missing())).toBeNull()
+    // A file the user added still says it has none.
+    expect(within(rowOf("View (previous)/notes.txt")).getByText(m.wrapup_cleanup_original_missing())).toBeInTheDocument()
   })
 
   it("ticks and unticks a referenced entry from the keyboard", async () => {

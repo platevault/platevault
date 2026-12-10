@@ -64,10 +64,18 @@ export function Stat({ label, value, hint, className }: { label: string; value: 
  */
 export function PathText({ path, className, truncate = false }: { path: string; className?: string; truncate?: boolean }) {
   return (
-    <span className={cn("block font-mono text-xs", truncate ? "truncate" : "[overflow-wrap:anywhere]", className)} onPointerEnter={truncate ? titleWhenCut : undefined}>
+    <span className={cn("block font-mono text-xs", truncate ? "truncate" : "whitespace-normal [overflow-wrap:anywhere]", className)} onPointerEnter={truncate ? titleWhenCut : undefined}>
       {path}
     </span>
   )
+}
+
+/**
+ * A digest such as a SHA-256, whole and in monospace: it wraps at any
+ * character instead of being cut, and a click selects all of it to copy.
+ */
+export function DigestText({ text }: { text: string }) {
+  return <span className="block font-mono text-xs whitespace-normal break-all select-all">{text}</span>
 }
 
 /**

@@ -31,7 +31,8 @@ use crate::{
     inventory, CleanUpEntry, CleanUpEntryKind, CleanUpOutcome, CleanUpReference, CleanUpReport,
     CleanUpRequest, CleanUpResult, CleanUpReview, EntryEvidence, EntryKind, EntryPlacement,
     ItemReason, KeptCopy, LibraryError, ManifestEntry, NativePath, ObservationFingerprint,
-    PreviousItemReview, ReasonCode, RetainedOriginal, WrapUpOutcome, WrapUpStep,
+    PreviousItem, PreviousItemReason, PreviousItemReview, ReasonCode, RetainedOriginal,
+    WrapUpOutcome, WrapUpStep,
 };
 
 impl Library {
@@ -61,9 +62,13 @@ impl Library {
             .iter()
             .flat_map(|installed| installed.entries.iter())
             .filter(|entry| !removed.contains(&entry.seq))
+            .chain(inputs.leftovers.iter().filter_map(|item| placed_leftover(&inputs, item)))
             .map(files::source_id)
             .collect();
-        let references = self.catalog().clean_up_references(project_id, &sources).await?;
+        let references = self
+            .catalog()
+            .clean_up_references(project_id, &sources, Path::new(VIEW_PREVIOUS_FOLDER))
+            .await?;
         blocking(move || review(&inputs, &removed, &references)).await
     }
 
@@ -246,10 +251,27 @@ fn retirement(retired: Retirement) -> CleanUpOutcome {
     }
 }
 
+/// The previous-View entry that placed `item`, when an earlier Apply did:
+/// a changed or unverified copy or link, never a file the user added.
+fn placed_leftover<'a>(inputs: &'a ApplyInputs, item: &PreviousItem) -> Option<&'a ManifestEntry> {
+    if item.reason == PreviousItemReason::UntickedFile {
+        return None;
+    }
+    let path = item.path.to_path_buf().ok()?;
+    inputs.previous.as_ref()?.entries.iter().find(|entry| {
+        entry
+            .path
+            .relative_path()
+            .is_ok_and(|relative| Path::new(VIEW_PREVIOUS_FOLDER).join(relative) == path)
+    })
+}
+
 /// The rows Clean up offers. A placed entry's retained original is the one
-/// the catalogue records for it; a leftover has none on record, since its
-/// Trash re-verifies only its own evidence. An entry another Project still
-/// references is never preselected.
+/// the catalogue records for it. A leftover an earlier Apply placed names
+/// the original it was placed from, without claiming it still matches; a
+/// file the user added has none on record. Each row's size is read now,
+/// without following a link. An entry another Project still references is
+/// never preselected.
 fn review(
     inputs: &ApplyInputs,
     removed: &BTreeSet<u32>,
@@ -286,12 +308,33 @@ fn review(
         }
     }
     for item in &inputs.leftovers {
+        let placed = placed_leftover(inputs, item);
+        let source = placed.map(files::source_id);
+        let other_projects =
+            source.and_then(|source| references.get(&source).cloned()).unwrap_or_default();
+        let retained_original = match (placed, source.and_then(|source| originals.get(&source))) {
+            (Some(entry), Some(original)) => RetainedOriginal::PlacedFrom {
+                root: original.root.clone(),
+                path: original.path.clone(),
+                size_bytes: entry.source_fingerprint.size_bytes,
+                sha256: entry.source_sha256.clone(),
+            },
+            _ => RetainedOriginal::Missing,
+        };
+        // The recorded evidence stays the removal check; the size shown is
+        // what the file holds now. A link or a vanished file frees nothing.
+        let size_bytes = project
+            .as_ref()
+            .and_then(|project| Some(project.join(item.path.relative_path().ok()?)))
+            .and_then(|path| fs::symlink_metadata(path).ok())
+            .filter(fs::Metadata::is_file)
+            .map_or(0, |metadata| metadata.len());
         entries.push(CleanUpEntry {
             path: item.path.clone(),
             kind: CleanUpEntryKind::Leftover { reason: item.reason },
-            size_bytes: item.evidence.fingerprint.size_bytes,
-            other_projects: Vec::new(),
-            retained_original: RetainedOriginal::Missing,
+            size_bytes,
+            other_projects,
+            retained_original,
             preselected: false,
         });
     }

@@ -94,9 +94,16 @@ pub struct CleanUpReference {
 #[serde(tag = "evidence", rename_all = "snake_case", rename_all_fields = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum RetainedOriginal {
-    /// The original on record: its path below its registered root, and the
-    /// size and SHA-256 Apply placed the entry from.
+    /// The original on record: its registered root, its full path (at that
+    /// root, ready to show as is), and the size and SHA-256 Apply placed the
+    /// entry from.
     OnRecord { root: NativePath, path: NativePath, size_bytes: u64, sha256: String },
+    /// A leftover in `View (previous)/` that an earlier Apply placed from
+    /// this original, with the size and SHA-256 recorded then. The leftover
+    /// no longer verifies against it (it changed, or its original couldn't
+    /// be checked), so this records where it came from, never that it still
+    /// matches.
+    PlacedFrom { root: NativePath, path: NativePath, size_bytes: u64, sha256: String },
     /// No original is on record for this entry, so nothing proves one is
     /// retained.
     Missing,

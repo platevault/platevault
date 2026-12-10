@@ -22,7 +22,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use apply_support::{corrected, digest, world, World, HA, OIII, OIII_FLATS, PROJECT, SEP24, SEP28};
+use apply_support::{
+    corrected, digest, world, World, DARKS, HA, HA_GAIN_0, OIII, OIII_FLATS, PROJECT, SEP24, SEP28,
+};
 use cleanup_support::ScopedTrash;
 use platevault_core::apply::Unattended;
 use platevault_core::projects::SessionToAdd;
@@ -195,7 +197,7 @@ async fn clean_up_rows_name_other_project_references_and_retained_original_evide
             RetainedOriginal::OnRecord { path, .. } => {
                 world.light(light).ends_with(path.to_path_buf().unwrap())
             }
-            RetainedOriginal::Missing => false,
+            RetainedOriginal::PlacedFrom { .. } | RetainedOriginal::Missing => false,
         });
         found.unwrap_or_else(|| panic!("{light} is no row: {review:#?}")).clone()
     };
@@ -227,6 +229,155 @@ async fn clean_up_rows_name_other_project_references_and_retained_original_evide
         .unwrap_or_else(|| panic!("the unticked note is a leftover: {review:#?}"));
     assert_eq!(leftover.retained_original, RetainedOriginal::Missing, "{leftover:#?}");
     assert!(leftover.other_projects.is_empty() && !leftover.preselected);
+
+    // The size shown is what the leftover holds now, not what Apply saw.
+    let note = world.previous().join("notes.txt");
+    fs::OpenOptions::new().append(true).open(&note).unwrap().write_all(b" and more").unwrap();
+    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let leftover = review
+        .entries
+        .iter()
+        .find(|entry| matches!(entry.kind, CleanUpEntryKind::Leftover { .. }))
+        .unwrap();
+    assert_eq!(leftover.size_bytes, fs::metadata(&note).unwrap().len(), "{leftover:#?}");
+    assert_eq!(leftover.size_bytes, 17);
+}
+
+/// A second open Project on `world`'s library with its target, rig and
+/// processing location, as its own [`World`]: it holds sessions and Applies.
+async fn other_project(world: &World, name: &str) -> World {
+    let catalog = world.catalog();
+    let target_id = catalog.project(world.project).await.unwrap().subjects[0].target_id;
+    let other = catalog
+        .create_project(&ProjectInput {
+            name: name.into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id, name: None }],
+            rig_ids: vec![world.rig],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let parent = serde_json::to_string(&NativePath::from_path(&world.parent)).unwrap();
+    let mode = serde_json::to_value(ViewMode::Copies).unwrap().as_str().unwrap().to_owned();
+    world
+        .sql(
+            "UPDATE projects SET processing_parent = ?2, view_mode = ?3 WHERE id = ?1",
+            &[&other.id.to_string(), &parent, &mode],
+        )
+        .await;
+    World {
+        temp: tempfile::tempdir().unwrap(),
+        db: world.db.clone(),
+        library: Arc::clone(&world.library),
+        captures: world.captures.clone(),
+        calibration: world.calibration.clone(),
+        parent: world.parent.clone(),
+        project: other.id,
+        group: Uuid::new_v4(),
+        rig: world.rig,
+    }
+}
+
+/// The Clean up row whose original on record is `original`.
+fn row_of(review: &CleanUpReview, original: &Path) -> CleanUpEntry {
+    let found = review.entries.iter().find(|entry| match &entry.retained_original {
+        RetainedOriginal::OnRecord { path, .. } => original.ends_with(path.to_path_buf().unwrap()),
+        RetainedOriginal::PlacedFrom { .. } | RetainedOriginal::Missing => false,
+    });
+    found.unwrap_or_else(|| panic!("{} is no row: {review:#?}", original.display())).clone()
+}
+
+/// STO-FR-02: a calibration copy another open Project's settled pin uses is
+/// referenced and never preselected, though that Project holds neither the
+/// frame's session nor a View; once its pin no longer uses it and its
+/// next Apply retired the copy, the previous View it left for an unrelated
+/// note no longer counts.
+#[tokio::test]
+async fn clean_up_counts_other_projects_pins_and_only_the_previous_entries_that_remain() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let other = other_project(&world, "Sadr region").await;
+    let gain_0 = world.admissible(HA_GAIN_0).await.id;
+    let expected = world.catalog().project_desired(other.project).await.unwrap().revision;
+    let adds = [SessionToAdd { session_id: gain_0, expected: None }];
+    world.library.add_project_sessions(other.project, expected, &adds, None).await.unwrap();
+    let sadr = [CleanUpReference { project_id: other.project, name: "Sadr region".into() }];
+
+    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let dark = row_of(&review, &world.calibration_file(DARKS[0]));
+    assert_eq!(dark.other_projects, sadr, "its pin uses the dark: {dark:#?}");
+    assert!(!dark.preselected, "a copy another Project's pin uses is not ticked");
+
+    // Sadr region applies, leaves a note, stops using the darks and applies
+    // again: Apply retires its verified dark copy; the note keeps its
+    // previous View, whose manifest still names the dark.
+    let report = other.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+    // `World`'s folder helpers name the first Project's folder.
+    let folder = other.parent.join("Sadr region");
+    fs::write(folder.join("View").join("notes.txt"), b"my notes").unwrap();
+    other.pin(gain_0, "dark", &PinState::Declined { origin: DeclineOrigin::User }).await;
+    other.bump().await;
+    let report = other.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+    assert_eq!(
+        World::tree(&folder.join("View (previous)")),
+        ["notes.txt"],
+        "only the note is left"
+    );
+
+    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let dark = row_of(&review, &world.calibration_file(DARKS[0]));
+    assert!(dark.other_projects.is_empty(), "a retired previous entry is no reference: {dark:#?}");
+    assert!(dark.preselected, "{dark:#?}");
+}
+
+/// A leftover an earlier Apply placed (an edited copy) keeps its history:
+/// the original it was placed from and the Projects that still reference
+/// that original, distinct from a file the user added, and never claimed
+/// to still match.
+#[tokio::test]
+async fn a_placed_leftover_names_the_original_it_was_placed_from() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let other = other_project(&world, "Sadr region").await;
+    let ha = world.session_of(&world.captures, HA[0]).await.id;
+    let expected = world.catalog().project_desired(other.project).await.unwrap().revision;
+    let adds = [SessionToAdd { session_id: ha, expected: None }];
+    world.library.add_project_sessions(other.project, expected, &adds, None).await.unwrap();
+    let placed =
+        row_of(&world.library.clean_up_review(world.project).await.unwrap(), &world.light(HA[0]));
+    let edited = placed.path.relative_path().unwrap();
+    fs::write(world.folder().join(&edited), b"a tool rewrote this copy's header").unwrap();
+    world.bump().await;
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+
+    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let changed = review
+        .entries
+        .iter()
+        .find(|entry| {
+            matches!(
+                entry.kind,
+                CleanUpEntryKind::Leftover { reason: PreviousItemReason::ChangedCopy }
+            )
+        })
+        .unwrap_or_else(|| panic!("the edited copy is a leftover: {review:#?}"));
+    let RetainedOriginal::PlacedFrom { path, sha256, size_bytes, .. } = &changed.retained_original
+    else {
+        panic!("the edited copy names its original: {changed:#?}");
+    };
+    assert!(world.light(HA[0]).ends_with(path.to_path_buf().unwrap()), "{path:?}");
+    assert_eq!(*sha256, digest(&world.light(HA[0])));
+    assert_eq!(*size_bytes, fs::metadata(world.light(HA[0])).unwrap().len());
+    assert_eq!(
+        changed.other_projects,
+        [CleanUpReference { project_id: other.project, name: "Sadr region".into() }],
+        "{changed:#?}"
+    );
+    assert!(!changed.preselected);
 }
 
 /// Clean up removes every View copy without changing originals or work output.

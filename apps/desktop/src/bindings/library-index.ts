@@ -8146,10 +8146,19 @@ export type RemovableDevice = {
  */
 export type RetainedOriginal = 
 /**
- *  The original on record: its path below its registered root, and the
- *  size and SHA-256 Apply placed the entry from.
+ *  The original on record: its registered root, its full path (at that
+ *  root, ready to show as is), and the size and SHA-256 Apply placed the
+ *  entry from.
  */
 { evidence: "on_record"; root: NativePathWire; path: NativePathWire; sizeBytes: number; sha256: string } | 
+/**
+ *  A leftover in `View (previous)/` that an earlier Apply placed from
+ *  this original, with the size and SHA-256 recorded then. The leftover
+ *  no longer verifies against it (it changed, or its original couldn't
+ *  be checked), so this records where it came from, never that it still
+ *  matches.
+ */
+{ evidence: "placed_from"; root: NativePathWire; path: NativePathWire; sizeBytes: number; sha256: string } | 
 /**
  *  No original is on record for this entry, so nothing proves one is
  *  retained.
