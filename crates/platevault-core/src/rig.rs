@@ -93,7 +93,8 @@ impl Library {
     }
 
     /// Save edits of the list's filter records with the list, in one
-    /// transaction: any refusal saves no record and no rig's list.
+    /// transaction: any refusal saves no record and no rig's list. Only the
+    /// filters `created` names may create a record.
     ///
     /// # Errors
     /// As for [`persistence_library::Catalog::save_rig_filters_editing`].
@@ -103,10 +104,11 @@ impl Library {
         filters: &[RigFilter],
         expected_revision: Revision,
         edits: &[FilterRecordEdit],
+        created: &[Uuid],
     ) -> Result<Rig, LibraryError> {
         let filters = self
             .catalog()
-            .save_rig_filters_editing(equipment_id, filters, expected_revision, edits)
+            .save_rig_filters_editing(equipment_id, filters, expected_revision, edits, created)
             .await?;
         let equipment = self.catalog().equipment(equipment_id).await?;
         Ok(rig(equipment, filters))
