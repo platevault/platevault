@@ -1,7 +1,7 @@
 ---
 id: J41
 title: Set library and Project conventions in Settings for naming, goals, grouping, locations and applications
-version: 8
+version: 9
 status: draft
 last_reviewed: 2026-10-12
 actors: [primary-user]
@@ -26,7 +26,7 @@ The user sets how imported files are named, which goals a new Project starts wit
 - P2: Settings › Naming holds every default template. Settings › Goal templates holds only the built-in templates. No application profile has a located executable.
 - P3: Three Archive locations are registered and online: `Archive` (volume `Archive`, the Default), `Backup archive` (`Backup/Archive`) and `Cold-1 archive` (`Cold-1/Archive`). In `IC 1396 Ha`'s Wrap up, the Archive step's destination was changed to `Cold-1 archive`. `Astro-T7 captures` and `Cold-1 captures` (`Cold-1/Captures`, holding the J19/P3 `12 Sep` session) are the Captures locations and `Astro-T7/Calibration` the Calibration location.
 - P4: Removable volume `Card-2` holds the J31/P4 lights and has not been imported.
-- P5: PixInsight is installed at `/Applications/PixInsight/PixInsight.app`, and its bundle can be renamed and renamed back outside PlateVault for S15 (a stand-in bundle at that path is acceptable). PixInsight is not running.
+- P5: PixInsight is installed at `/Applications/PixInsight/PixInsight.app`, and can be chosen in the file picker for S15 (a stand-in bundle at that path is acceptable). PixInsight is not running.
 - P6: Manifests (relative path, size, SHA-256) of `Astro-T7`, `Cold-1`, `Backup`, `Archive` and `Card-2`, recorded outside PlateVault before S1.
 - P7: On volume `Cold-1`, `Captures/` holds only the 24 `12 Sep` OIII lights, each 52,191,360 bytes (1,252,592,640 bytes in all, every one catalogued), and `Archive/` holds no file. `Cold-1/Other/backup.dmg`, a 1,000,000,000-byte file outside every registered location, is not catalogued. Immediately before S13 the validator records `Cold-1`'s free space as the OS reports it (for example `df -k`), and nothing writes to `Cold-1` between that reading and S13.
 - P8: Settings › Applications' Default Project input mode reads Symlinks. On the `desktop-ui` (Windows) lane, Windows Developer Mode is off at the start, and the validator can turn it on in Windows Settings. The `desktop-ui-macos` lane has no Developer Mode prerequisite.
@@ -142,19 +142,20 @@ The user sets how imported files are named, which goals a new Project starts wit
 - **Expect (negative):** `IC 1396 Ha`'s chosen destination does not change. Nothing is archived or moved; the Archive step stays unapproved.
 - **Trace:** P-ARC1 · settings.ts setDefaultArchiveLocation · projects.ts setProjectArchiveLocation · J34
 
-### S15 — Locate and check PixInsight {#S15}
+### S15 — Add an application profile and locate PixInsight {#S15}
 
-- **Do:** Open Settings › Applications. On PixInsight / WBPP click **Locate…**, choose `PixInsight.app` and confirm. Outside PlateVault, rename the bundle away, then click **Check again**; rename it back and click **Check again**.
-- **Expect:** Applications lists four profiles in order: PixInsight / WBPP, Siril, SETI Astro Suite Pro and Open in…. Each names its capability claims as label and value rows with a profile badge, and an Application row that reads "Not configured" with "No application located". After locating, PixInsight / WBPP's Application row reads "Found" with `/Applications/PixInsight/PixInsight.app`, and its buttons read **Check again** and **Change…**. With the bundle renamed away, Check again shows "Missing"; with it back, "Found".
-- **Expect (negative):** Locating and checking start no PixInsight process and launch nothing.
-- **Trace:** PREP-FR-01 · IA §Screens S16 (Applications) · applications.tsx · settings.ts locateExecutable, checkExecutable · J23 (Siril)
+- **Do:** Open Settings › Applications and click **Add application…**. In the dialog, type the name `PixInsight`, leave the application kind as PixInsight / WBPP, click **Locate…**, choose `PixInsight.app` and click **Save**.
+- **Expect:** The dialog shows the located path beside the path label, and the button then reads **Change…**. After Save, the Applications table lists the profile with its application kind, the path `/Applications/PixInsight/PixInsight.app` and "–" for arguments. Saving with an empty name is refused and the dialog stays open.
+- **Expect (negative):** Locating and saving start no PixInsight process and launch nothing. The page offers no Check again action and no way to remove a profile.
+- **Trace:** PREP-FR-02 · apps/desktop-ui/src/features/settings/applications-page.tsx (ProfileDialog, locate action) · J23 (Siril)
+- **Gap:** The page has no check that the located bundle still exists, so the Found and Missing states the earlier S15 described are not built. PREP-FR-01 is therefore not traced here.
 
-### S16 — Save launch arguments for Open in… {#S16}
+### S16 — Edit launch arguments for a profile {#S16}
 
-- **Do:** On Open in…, type `--input "{viewFolder}"` in Launch arguments and click **Save arguments**.
-- **Expect:** Save arguments is disabled until the field differs from the saved value. After saving, the field holds `--input "{viewFolder}"` and Save arguments is disabled again. The ⓘ beside Open in… states that it is not a verified preparation profile.
-- **Expect (negative):** Saving starts no application.
-- **Trace:** PREP-FR-02 · applications.tsx LaunchArguments · settings.ts setLaunchArgs
+- **Do:** On the profile row click the row action **Edit**. In Launch arguments type `--input "{view}"` and click **Save**.
+- **Expect:** The Launch arguments field offers the `{view}` token, the only one. After Save, the table's arguments cell reads `--input "{view}"`. A refusal from the library keeps the dialog open with the typed values.
+- **Expect (negative):** Saving starts no application. The page has no Save arguments button, no `{viewFolder}` token and no verified-profile note.
+- **Trace:** PREP-FR-02 · apps/desktop-ui/src/features/settings/applications-page.tsx (ProfileDialog, TOKENS, parseArgs)
 
 ### S16a — Set the default Project input mode and check Windows Developer Mode {#S16a}
 
@@ -188,7 +189,7 @@ The user sets how imported files are named, which goals a new Project starts wit
 - SC4: S8 lists exactly 5 built-in templates with the D-W47 values, and 0 Applied in references.
 - SC5: `IC 1396 HOO deep` reads Ha 15h and OIII 120 frames with FWHM ≤ 3.5″ after S11, after the S12 edit and after the S12 delete.
 - SC6: After S14, exactly 1 Archive location carries the Default pill (`Backup archive`) and `IC 1396 Ha`'s destination is `Cold-1 archive`.
-- SC7: After S15 and S16, PixInsight / WBPP reads Found and Open in… holds the saved arguments, with 0 application processes started.
+- SC7: After S15 and S16, the PixInsight profile lists the located path and the edited profile holds the saved arguments, with 0 application processes started.
 - SC8: S17 manifests match P6 for 100% of files.
 - SC9: At S13, `Cold-1 captures` shows 1,252,592,640 catalogued bytes and `Cold-1 archive` 0, both at display rounding, and both show the P7 free space.
 - SC10: After S16a the Default Project input mode reads Symlinks, and no existing Project changes its input mode. On the `desktop-ui` lane, the Developer Mode row reads On only after **Check again**.
@@ -231,3 +232,6 @@ The user sets how imported files are named, which goals a new Project starts wit
 - **Δ8** 2026-10-26 · S16b · behavior-change
   The framing and mosaic-panel thresholds live on Settings › Matching, and the GROUP and PANEL keyword names on Settings › Naming, one row each.
   Evidence: HARNESS-V5-FEEDBACK-R1.md §Round 11 (OWNER, 2026-10-23) on ui-harness-v5 @ 5dc245244; D-W146, D-W148, CAL-FR-24, STO-IMP-FR-09 · by: SpecAmend (intent-gated)
+- **Δ9** 2026-12-10 · S15, S16 · behavior-change
+  S15 and S16 now trace the Add application… and Edit dialog that apps/desktop-ui/src/features/settings/applications-page.tsx builds (routes.tsx:113 routes /applications there). The Locate, Check again, Save arguments and {viewFolder} controls they described do not exist.
+  Evidence: applications-page.tsx:91-110, 153-164 · by: SpecAmend (intent-gated)

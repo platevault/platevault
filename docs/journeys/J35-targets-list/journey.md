@@ -115,8 +115,8 @@ data except Favourite and adding a Target from a catalogue result.
 
 ### S8b — Filter by Suitable filters on the selected night {#S8b}
 
-- **Do:** With no rig selected, open the Suitable filters toolbar filter and choose one band, then choose a second band. Move the night picker to the next night.
-- **Expect:** With one band chosen, every listed row is good or marginal for that band on the selected night. With two chosen, a row is listed when either band is good or marginal for it. The list is ordered by the longest clear time among the chosen bands, longest first. After the night moves, the filter keeps its bands and the rows and their order are those of the new night.
+- **Do:** With no rig selected and no column sort set (clear any sort from S2 first), open the Suitable filters toolbar filter and choose one band, then choose a second band. Move the night picker to the next night.
+- **Expect:** With one band chosen, every listed row is good or marginal for that band on the selected night. With two chosen, a row is listed when either band is good or marginal for it. With no column sort set, the list is ordered by the longest clear time among the chosen bands, longest first; the band filter does not change the sort, and an explicit column sort set in S2 takes the order instead (crates/platevault-core/src/targets_list.rs:178-198 orders by clear time only when `query.sort.is_none()`; apps/desktop-ui/src/features/targets/targets.tsx:126,174 and targets-model.ts:79-88 change the bands, not the sort). Choose two bands whose rows differ in clear time and in name order, so the two orderings tell apart. After the night moves, the filter keeps its bands and the rows and their order are those of the new night.
 - **Expect (negative):** The filter is not offered as "Good tonight for". Changing the night or the bands writes no Target, favourite, preset or plan record.
 - **Trace:** Targets list · PLAN-TGT-FR-15, PLAN-TGT-FR-16 · D-W88
 
