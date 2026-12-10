@@ -18,11 +18,13 @@ name: Signed build check
 #     its .sig verifies against the public key in tauri.conf.json.
 #
 # It runs only on demand (workflow_dispatch), never on a pull request, and
-# only from a release ref: main, an rc/* branch or an rc/v* candidate tag.
-# The build runs the checked-out scripts with both signing keys, so it builds
-# only reviewed code: the `guard` job refuses any other ref before a step that
-# loads a secret runs, and the build checks out the dispatch's own commit
-# (github.sha), never a ref typed in. Pull-request CI stays keyless.
+# only for a commit of main, dispatched from main or an rc/vX.Y.Z-rc.N
+# candidate tag. The build runs the checked-out scripts with both signing
+# keys, so it builds only reviewed code: the keyless `guard` job checks out
+# main (trusted code, not the commit under test) and refuses any other ref,
+# or a commit that is not an ancestor of main, before a step that loads a
+# secret runs. The build checks out the dispatch's own commit (github.sha),
+# never a ref typed in. Pull-request CI stays keyless.
 
 on:
   workflow_dispatch:
@@ -35,22 +37,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Keyless: it reads no secret and checks out nothing but this script.
+  # Keyless: it reads no secret. It runs the guard from main, with main's
+  # history, so the commit under test cannot change its own check.
   guard:
-    name: Refuse a non-release ref
+    name: Refuse a commit that is not on main
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: main
+          fetch-depth: 0
           persist-credentials: false
-          sparse-checkout: scripts/release/check-dispatch-ref.mjs
-          sparse-checkout-cone-mode: false
-      - name: Require main, rc/* or an rc/v* tag
+      - name: Require main or an rc/vX.Y.Z-rc.N tag at a commit of main
         env:
           REF: ${{ github.ref }}
-        run: node scripts/release/check-dispatch-ref.mjs "$REF"
+          SHA: ${{ github.sha }}
+        run: node scripts/release/check-dispatch-ref.mjs "$REF" "$SHA" --main HEAD
 
   macos:
     name: Signed macOS build (no publish)
@@ -112,6 +115,8 @@ jobs:
       - name: Check the macOS app and dmg signatures
         id: codesign
         shell: bash
+        env:
+          MACOS_REQUIRE_SIGNED: '1'
         run: |
           set -o pipefail
           bash scripts/macos-check-app-signature.sh 2>&1 | tee "${RUNNER_TEMP}/codesign.log"

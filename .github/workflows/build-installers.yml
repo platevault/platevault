@@ -25,7 +25,9 @@ on:
         type: string
         required: true
       release_body:
-        description: The release notes each leg saves on the release before uploading.
+        description: >-
+          Fallback release notes: set only when the release has none, after
+          every asset check passed. Notes already on the release are kept.
         type: string
         required: true
       prerelease:
@@ -164,6 +166,22 @@ jobs:
           MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
         run: bash scripts/macos-import-signing-identity.sh
 
+      # Every caller of this workflow is a release or a candidate, and both
+      # ship a signed macOS build. The import script writes nothing when the
+      # secrets are absent, so without this check the bundler would ad-hoc
+      # sign and the leg would stage an unsigned app. It fails the leg before
+      # the build, so nothing is built, staged or published. Local builds
+      # (`just`, `tauri build` on a laptop) never run this workflow and stay
+      # ad-hoc.
+      - name: Require the imported identity
+        if: runner.os == 'macOS' && vars.ENABLE_MACOS_SIGNING != 'true'
+        shell: bash
+        run: |
+          if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "::error::no signing identity was imported; a release or candidate macOS leg must be signed. Set MACOS_SELF_SIGNED_P12, MACOS_SELF_SIGNED_P12_PASSWORD and vars.MACOS_SIGNING_IDENTITY."
+            exit 1
+          fi
+
       # tauri-action auto-detects the package manager by checking for a
       # lockfile inside `projectPath` — apps/desktop has no pnpm-lock.yaml of
       # its own (it lives at the workspace root), so auto-detection would fall
@@ -242,11 +260,15 @@ jobs:
       # carries another authority or a certificate other than the one pinned
       # in scripts/release/macos-signing-cert.sha256, or fails
       # `codesign --verify --deep --strict`, for the .app, each .dmg and the
-      # .app inside each .dmg, attached read-only. Without it, an
-      # ad-hoc bundle is only reported, so a release without the signing
-      # secrets still gets its latest.json.
+      # .app inside each .dmg, attached read-only. MACOS_REQUIRE_SIGNED makes
+      # a missing identity fail too, so an ad-hoc bundle never passes here.
+      # (With Developer ID signing on, the identity lives in the signed build
+      # step's env only; that path is off and its credential check above
+      # requires every credential.)
       - name: Check the macOS app signature
         if: runner.os == 'macOS'
+        env:
+          MACOS_REQUIRE_SIGNED: ${{ vars.ENABLE_MACOS_SIGNING != 'true' && '1' || '' }}
         run: bash scripts/macos-check-app-signature.sh
 
       # The import step's keychain holds the private key. Delete it as soon as
@@ -691,28 +713,46 @@ jobs:
   # The barrier: the only job that writes the release, and it needs the whole
   # matrix, so a failed leg (fail-fast is off, so the others still finish)
   # leaves the release untouched. Re-running the failed jobs re-runs this one
-  # too. It first sets the release's name and body, as tauri-action did for an
-  # existing release: the fallback for release-please.yml's notes step, should
-  # its own edit have failed. upload-release-assets.mjs then uploads every
-  # leg's assets without deleting or replacing any: an asset already there
-  # with the same sha256 is skipped, and one with other bytes stops the job
-  # before anything is uploaded.
+  # too. It downloads each leg's artifact by name, so a leg whose artifact is
+  # gone (expired before a late retry, or never uploaded) fails the download
+  # instead of shrinking the set. upload-release-assets.mjs then checks that
+  # the three legs hold the complete platform set (each updater payload with
+  # its .sig, the unsigned Windows MSI and NSIS installer, the signed macOS
+  # .app.tar.gz and .dmg) before it reads or writes the release, and uploads
+  # without deleting or replacing any asset: one already there with the same
+  # sha256 is skipped, and one with other bytes stops the job before anything
+  # is written. The release's title and notes are the caller's; the script
+  # fills the notes from release_body only when the release has none, and
+  # only after every check passed.
   publish:
     name: Publish the release assets
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: write # edit the release and upload its assets
+      contents: write # upload the release assets; set notes only when missing
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - name: Download the Linux leg's assets
+        uses: actions/download-artifact@v4
         with:
-          pattern: release-assets-*
-          path: ${{ runner.temp }}/release-assets
+          name: release-assets-ubuntu-latest
+          path: ${{ runner.temp }}/release-assets/linux
+
+      - name: Download the macOS leg's assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets-macos-latest
+          path: ${{ runner.temp }}/release-assets/darwin
+
+      - name: Download the Windows leg's assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets-windows-latest
+          path: ${{ runner.temp }}/release-assets/windows
 
       - name: Upload the bundles to the release
         shell: bash
@@ -722,5 +762,8 @@ jobs:
           RELEASE_BODY: ${{ inputs.release_body }}
         run: |
           set -euo pipefail
-          gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --title "${TAG}" --notes "${RELEASE_BODY}"
-          node scripts/release/upload-release-assets.mjs --tag "${TAG}" --repo "${GITHUB_REPOSITORY}" "${RUNNER_TEMP}/release-assets"
+          staged="${RUNNER_TEMP}/release-assets"
+          printf '%s' "${RELEASE_BODY}" > "${RUNNER_TEMP}/release-notes.md"
+          node scripts/release/upload-release-assets.mjs --tag "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+            --leg "linux=${staged}/linux" --leg "darwin=${staged}/darwin" --leg "windows=${staged}/windows" \
+            --notes-file "${RUNNER_TEMP}/release-notes.md"

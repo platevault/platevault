@@ -11,15 +11,36 @@
 // or half-uploaded asset is for a person to inspect; this script never
 // removes it.
 //
+// Before it reads or writes the release, it checks that every platform's
+// assets are there: one directory per leg, each holding exactly one of each
+// updater payload UPDATER_BUNDLES lists for that OS (the Windows MSI and NSIS
+// installer, unsigned while Windows signing is off; the macOS .app.tar.gz;
+// the Linux AppImage, deb and rpm), each nonempty with a nonempty .sig, and
+// the macOS .dmg. A retry whose other legs' files expired fails here, with no
+// release write.
+//
+// The release's title and notes belong to the caller (release-please.yml,
+// release-candidate.yml). Only when the release has no notes, and only after
+// every check passed, does it fill them from --notes-file. It never replaces
+// notes a person or the caller already set.
+//
 // Usage:
-//   node scripts/release/upload-release-assets.mjs --tag TAG --repo OWNER/NAME <dir>...
-// Each <dir> is searched recursively; every file in it is one asset, named by
+//   node scripts/release/upload-release-assets.mjs --tag TAG --repo OWNER/NAME \
+//     --leg linux=DIR --leg darwin=DIR --leg windows=DIR [--notes-file PATH]
+// Each DIR is searched recursively; every file in it is one asset, named by
 // its file name. Two files with one name fail the run.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+import { UPDATER_BUNDLES } from '../assemble-updater-manifest.mjs';
+
+/** The legs a complete release has, by UPDATER_BUNDLES os. */
+export const LEGS = ['linux', 'darwin', 'windows'];
+/** Assets a leg ships besides its updater payloads and their .sig files. */
+const EXTRA = { darwin: ['.dmg'], linux: [], windows: [] };
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -38,6 +59,45 @@ export function collectLocal(dirs) {
   for (const dir of dirs) walk(dir);
   if (files.size === 0) throw new Error('no staged assets to upload');
   return files;
+}
+
+/**
+ * The problems with a set of legs, each { os: dir }: a missing leg, or a
+ * leg without exactly one nonempty file per expected asset. [] when the set
+ * is complete.
+ */
+export function checkLegs(legs) {
+  const problems = [];
+  for (const os of LEGS) {
+    const dir = legs[os];
+    if (!dir) {
+      problems.push(`no staged assets for the ${os} leg`);
+      continue;
+    }
+    let files;
+    try {
+      files = [...collectLocal([dir]).entries()];
+    } catch (error) {
+      problems.push(`${os} leg (${dir}): ${error.message}`);
+      continue;
+    }
+    const nonempty = (name) => {
+      const entry = files.find(([n]) => n === name);
+      return entry && statSync(entry[1].path).size > 0;
+    };
+    const want = [...UPDATER_BUNDLES.filter((row) => row.os === os).map((row) => row.suffix), ...EXTRA[os]];
+    for (const suffix of want) {
+      const matches = files.map(([name]) => name).filter((name) => name.endsWith(suffix));
+      if (matches.length !== 1) {
+        problems.push(`${os} leg: expected one *${suffix}, found ${matches.length}${matches.length ? ` (${matches.join(', ')})` : ''}`);
+        continue;
+      }
+      const [name] = matches;
+      if (!nonempty(name)) problems.push(`${os} leg: ${name} is empty`);
+      if (!EXTRA[os].includes(suffix) && !nonempty(`${name}.sig`)) problems.push(`${os} leg: ${name} has no nonempty ${name}.sig`);
+    }
+  }
+  return problems;
 }
 
 /**
@@ -74,8 +134,11 @@ function gh(args, options = {}) {
   return result.stdout;
 }
 
-function listAssets(repo, tag) {
-  const id = String(gh(['api', `repos/${repo}/releases/tags/${tag}`, '--jq', '.id'], { encoding: 'utf8' })).trim();
+function getRelease(repo, tag) {
+  return JSON.parse(String(gh(['api', `repos/${repo}/releases/tags/${tag}`], { encoding: 'utf8' })));
+}
+
+function listAssets(repo, id) {
   const lines = String(gh(['api', '--paginate', `repos/${repo}/releases/${id}/assets?per_page=100`, '--jq', '.[] | @json'], { encoding: 'utf8' }));
   return lines.split('\n').filter((line) => line.trim() !== '').map((line) => JSON.parse(line));
 }
@@ -84,22 +147,44 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
   let tag;
   let repo;
-  const dirs = [];
+  let notesFile;
+  const legs = {};
   try {
     for (let i = 0; i < args.length; i += 1) {
       if (args[i] === '--tag') tag = args[++i];
       else if (args[i] === '--repo') repo = args[++i];
-      else dirs.push(args[i]);
+      else if (args[i] === '--notes-file') notesFile = args[++i];
+      else if (args[i] === '--leg') {
+        const m = /^(linux|darwin|windows)=(.+)$/.exec(args[++i] ?? '');
+        if (!m || legs[m[1]]) throw new Error(`--leg wants one of linux=DIR, darwin=DIR, windows=DIR once each, got ${args[i]}`);
+        legs[m[1]] = m[2];
+      } else throw new Error(`unknown argument ${args[i]}`);
     }
-    if (!tag || !repo || dirs.length === 0) throw new Error('usage: upload-release-assets.mjs --tag TAG --repo OWNER/NAME <dir>...');
-    const local = collectLocal(dirs);
+    if (!tag || !repo) throw new Error('usage: upload-release-assets.mjs --tag TAG --repo OWNER/NAME --leg linux=DIR --leg darwin=DIR --leg windows=DIR [--notes-file PATH]');
+    // Every check that needs no network runs before the release is read.
+    const problems = checkLegs(legs);
+    if (problems.length > 0) {
+      for (const message of problems) console.error(`::error::${message}`);
+      throw new Error(`touched nothing on ${tag}: the staged assets are not the complete platform set`);
+    }
+    const local = collectLocal(LEGS.map((os) => legs[os]));
+    const notes = notesFile ? readFileSync(notesFile, 'utf8') : '';
+    const release = getRelease(repo, tag);
     const fetchBytes = (id) => gh(['api', '-H', 'Accept: application/octet-stream', `repos/${repo}/releases/assets/${id}`]);
-    const { upload, skip, conflicts } = plan(local, listAssets(repo, tag), fetchBytes);
+    const { upload, skip, conflicts } = plan(local, listAssets(repo, release.id), fetchBytes);
     for (const name of skip) console.log(`already on ${tag} with the same bytes: ${name}`);
     if (conflicts.length > 0) {
       for (const message of conflicts) console.error(`::error::${message}`);
-      console.error(`::error::uploaded nothing to ${tag}: ${conflicts.length} conflicting asset(s)`);
+      console.error(`::error::touched nothing on ${tag}: ${conflicts.length} conflicting asset(s)`);
       process.exit(1);
+    }
+    // The fallback for a caller whose own notes step failed: fill notes only
+    // where there are none, never over notes already set.
+    if (notes.trim() !== '' && String(release.body ?? '').trim() === '') {
+      console.log(`${tag} has no notes; setting them from ${notesFile}`);
+      const edit = ['release', 'edit', tag, '--repo', repo, '--notes-file', notesFile];
+      if (String(release.name ?? '').trim() === '') edit.push('--title', tag);
+      gh(edit, { stdio: ['ignore', 'inherit', 'inherit'] });
     }
     if (upload.length > 0) {
       for (const path of upload) console.log(`uploading ${basename(path)}`);

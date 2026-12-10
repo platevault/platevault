@@ -117,15 +117,19 @@ key embedded in the app.
   (`ENABLE_MACOS_SIGNING`) is off. The script imports the identity into a
   temporary keychain, trusts it for code signing on that runner, and exports
   `APPLE_SIGNING_IDENTITY`, so the Tauri bundler signs the `.app` with it. No
-  notarization credentials are set, so the bundler skips notarization. With
-  the secrets absent, the script does nothing and the build stays ad-hoc
-  signed.
+  notarization credentials are set, so the bundler skips notarization. The
+  script does nothing when the secrets are absent, so the next step fails a
+  release or candidate macOS leg that has no imported identity, before it
+  builds or stages anything. Only a local build (outside
+  `build-installers.yml`) stays ad-hoc signed.
 - After the build, `scripts/macos-check-app-signature.sh` logs
-  `codesign -dv` and the designated requirement. If the identity was
-  imported, it fails the leg when the `.app` is ad-hoc signed, signed by
-  another authority, or fails `codesign --verify --strict`. Without the
-  identity, an ad-hoc `.app` is only reported. A later step deletes the
-  signing keychain, even when an earlier step failed.
+  `codesign -dv` and the designated requirement. On a release or candidate
+  leg (`MACOS_REQUIRE_SIGNED=1`) it fails the leg when no identity was
+  imported, or when the `.app`, a `.dmg` or the `.app` inside it is ad-hoc
+  signed, signed by another authority or certificate, or fails
+  `codesign --verify --strict`. In a local run without the identity, an
+  ad-hoc `.app` is only reported. A later step deletes the signing keychain,
+  even when an earlier step failed.
 
 ### Check before the first self-signed release
 
@@ -177,8 +181,8 @@ certificate, with PlateVault v0.6.1 installed from its GitHub release.
    after a second launch.
 
 If any step fails, do not publish the release. Deleting the
-`MACOS_SELF_SIGNED_*` secrets returns the release workflow to ad-hoc
-signing.
+`MACOS_SELF_SIGNED_*` secrets stops every release and candidate macOS leg;
+the workflow no longer ships an ad-hoc build.
 
 The in-app updater path itself, from v0.6.1 to the first self-signed
 release, can only be checked after that release is published. Install the

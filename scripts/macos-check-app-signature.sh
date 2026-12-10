@@ -19,10 +19,12 @@
 # Each .dmg is also attached read-only (hdiutil attach -readonly -nobrowse) and
 # the one .app inside it gets the same checks, since the outer image's
 # signature says nothing about the copy users install. At least one .dmg must
-# exist then. Without APPLE_SIGNING_IDENTITY, an ad-hoc
-# bundle is only reported: that is the expected result while the signing
-# secrets are absent, and failing here would hold back latest.json for every
-# platform. Any other signature is still verified strictly.
+# exist then. Without APPLE_SIGNING_IDENTITY, an ad-hoc bundle is only
+# reported: that is a local build's expected result. A release or candidate
+# leg, and the signed build check, set MACOS_REQUIRE_SIGNED=1: then a missing
+# APPLE_SIGNING_IDENTITY fails before any bundle is looked at, so an ad-hoc
+# .app or .dmg can never pass a signed leg. Without either, any non-ad-hoc
+# signature is still verified strictly.
 set -euo pipefail
 
 if [ "$#" -gt 1 ]; then
@@ -49,6 +51,11 @@ dmgs=("${bundle_root}"/dmg/*.dmg)
 
 expected="${APPLE_SIGNING_IDENTITY:-}"
 pin_file="${MACOS_SIGNING_CERT_SHA256_FILE:-$(dirname "$0")/release/macos-signing-cert.sha256}"
+
+if [ -z "${expected}" ] && [ "${MACOS_REQUIRE_SIGNED:-}" = 1 ]; then
+  echo "::error::MACOS_REQUIRE_SIGNED is set but no signing identity was imported (APPLE_SIGNING_IDENTITY is empty); a signed leg refuses an ad-hoc ${app}"
+  exit 1
+fi
 
 # Prints the signature details of $1 and sets `details`; fails when unsigned.
 describe() {

@@ -142,6 +142,22 @@ run('without an identity an ad-hoc build is only reported', {
   expectStatus: 0,
   pattern: /ad-hoc signed/,
 });
+run('a signed leg without an identity fails, even on an ad-hoc build', {
+  env: { APPLE_SIGNING_IDENTITY: '', STUB_ADHOC: '1', MACOS_REQUIRE_SIGNED: '1' },
+  expectStatus: 1,
+  pattern: /MACOS_REQUIRE_SIGNED is set but no signing identity was imported/,
+});
+run('a signed leg with an ad-hoc .app fails', {
+  env: { STUB_ADHOC: '1', MACOS_REQUIRE_SIGNED: '1' },
+  expectStatus: 1,
+  pattern: /ad-hoc/,
+});
+run('a signed leg with the pinned identity checks the .dmg too', {
+  env: { MACOS_REQUIRE_SIGNED: '1' },
+  expectStatus: 0,
+  logPattern: /--verify --deep --strict[^\n]*\.dmg\n[\s\S]*hdiutil attach/,
+});
+run('a signed leg with an unsigned .dmg fails', { env: { MACOS_REQUIRE_SIGNED: '1', STUB_DMG_UNSIGNED: '1' }, expectStatus: 1, pattern: /\.dmg/ });
 
 rmSync(work, { recursive: true, force: true });
 if (failures.length > 0) {
