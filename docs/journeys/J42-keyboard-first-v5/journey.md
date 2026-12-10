@@ -1,7 +1,7 @@
 ---
 id: J42
 title: Work from launch to an open Project's View with the keyboard only
-version: 5
+version: 6
 status: draft
 last_reviewed: 2026-10-12
 actors: [primary-user]
