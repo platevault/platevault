@@ -11,11 +11,16 @@
 The usable altitude and the night's darkness this spec describes are now two fields of the
 library planning criteria. The library value is seeded at 30° and astronomical darkness, Settings
 changes it, and a Project can override each field; an unset Project field inherits. The
-per-site `twilight` and `minHorizonAltDeg` and the global `usableAltitudeDeg` below are superseded
-by those fields. Planning reads carry the effective criteria; the Targets list takes optional
-criteria from the caller as a filter for that read. IPC: [`specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v1). FR, US and AC text
-below that names a per-site twilight, a site horizon floor or an altitude without a default is
-superseded where it conflicts; it stays as history.
+per-site `twilight` and the global `usableAltitudeDeg` below are superseded by those fields.
+The per-site `minHorizonAltDeg` (FR-018) **stays**: it is the site's obstruction floor, and
+rise and set, visibility (`visibleTonight`) and Moon-up still respect it. The effective minimum
+altitude bounds only usable imaging windows (Img time, usable time, observing windows), and a
+usable sample never sits below the site floor. Raising a Project's minimum altitude to 45°
+therefore shortens its usable windows and moves no rise or set time. Planning reads carry the
+effective criteria; the Targets list takes optional criteria from the caller as a filter for
+that read. IPC: [`specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v2). FR, US and AC text
+below that names a per-site twilight or an altitude threshold without a default is superseded
+where it conflicts; it stays as history.
 
 **Status**: Implemented (post-hoc record, verified 2026-08-24 — surfaces for all
 six user stories located on `origin/main` a52c637f2; per-FR verification was not
@@ -181,7 +186,7 @@ On first run the setup wizard captures a default observing site (name, latitude,
 - **FR-002**: The system MUST compute each target's transit time (moment of maximum altitude) for the site and date.
 - **FR-003**: The system MUST compute each target's rise and set times where they exist (respecting the site's minimum horizon altitude and standard atmospheric refraction), and MUST represent their absence for circumpolar and never-rising targets without error.
 - **FR-004**: The system MUST expose a configurable **usable-altitude threshold** (lowest altitude at which imaging is worthwhile), a **global** user setting defaulting to 30°, replacing the current hardcoded constant.
-- **FR-005** *(amended, iteration 2026-07-15 — D1)*: The system MUST derive, for each target, the band-free **total imaging time** above the usable-altitude threshold during the night's dark window, and a **visible-tonight** indication, from the computed altitude samples and the night window. The planner MUST distinguish, per target/site/date, three physically distinct quantities: (a) the **astronomical darkness window** (a function of site+date only — the night's dark window per FR-015/FR-017); (b) the **target uptime window** (a function of target+site+date — above horizon plus the usable-altitude threshold); and (c) **imaging time** = (a) ∩ (b) ∩ per-band moon-viability. The target detail panel MUST expose (a) and (b) as distinguishable facts, not only their intersection. No new math — these are already-computed intermediates.
+- **FR-005** *(amended, iteration 2026-07-15 — D1)*: The system MUST derive, for each target, the band-free **total imaging time** above the usable-altitude threshold during the night's dark window, and a **visible-tonight** indication, from the computed altitude samples and the night window. The planner MUST distinguish, per target/site/date, three physically distinct quantities: (a) the **astronomical darkness window** (a function of site+date only — the night's dark window per FR-015/FR-017); (b) the **target uptime window** (a function of target+site+date — above horizon plus the usable-altitude threshold); and (c) **imaging time** = (a) ∩ (b) ∩ per-band moon-viability. The target detail panel MUST expose (a) and (b) as distinguishable facts, not only their intersection. No new math — these are already-computed intermediates. *(Amended 2026-12-10, D-W175: the usable-altitude threshold is the effective minimum altitude of the planning criteria and bounds (b) and (c) only; visible-tonight and rise/set use the site's `minHorizonAltDeg` floor, FR-018.)*
 - **FR-006**: The usable-altitude-dependent values (total imaging time, visible-tonight) MUST derive from already-computed positions so that changing the usable-altitude threshold updates them immediately, without recomputing target or Moon positions.
 - **FR-007** *(amended, iteration 2026-07-15 — D4/D6, resolved Q2/Q3)*: The altitude samples and derived observability MUST be presented in the planner table and the target detail altitude graph, replacing placeholder values. The planner table carries **no per-row altitude sparkline column** (hard removal — the detail panel's full altitude graph is the canonical altitude view) and **no dedicated visible-tonight column** (folded into the imaging-time glyph, FR-030/FR-031); the surviving columns are Designation, Type, Max alt, Opposition, Lunar dist, Filters, and Imaging time. The detail altitude graph MUST overlay the twilight/darkness bands, the usable-altitude threshold line, and the Moon-excluded spans for the displayed band (default unchanged: the band with the most moon-free time; the global band picker stays deferred).
 

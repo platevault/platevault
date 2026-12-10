@@ -12,7 +12,7 @@
 
 **Amended**: 2026-10-27, to the owner's answer D-W165: a better match is offered at import and hinted on the session's calibration row (LIB-FR-29, LIB-AC-40, LIB-AC-41, LIB-AC-42). Amended again on 2026-10-28 with the J38 automatic duplicate scan (LIB-AC-43) and the owner's appearance-storage decision D-W166 (LIB-FR-21, LIB-AC-45).
 
-**Amended**: 2026-10-29, to the owner's answers D-W170 and D-W171. The Index step asks for Home's planning criteria (LIB-FR-31, LIB-AC-47), and `InvalidInput` refusals for a field that failed validation name that field (LIB-FR-30, LIB-AC-46).
+**Amended**: 2026-10-29, to the owner's answers D-W170 and D-W171. The Index step asked for Home's planning criteria (LIB-FR-31, LIB-AC-47) until D-W175 removed them on 2026-12-10, and `InvalidInput` refusals for a field that failed validation name that field (LIB-FR-30, LIB-AC-46).
 
 **Amended**: 2026-12-09, to the owner's ruling D-W172: first-run setup is one page at `/setup`, and its exits are Open library and Set up later (LIB-FR-27, LIB-FR-31, LIB-AC-35, LIB-AC-47).
 

@@ -3,7 +3,7 @@
 > **Superseded 2026-12-10 (D-W175)**: the curves are the `moon` field of the library planning
 > criteria (`planning_library_criteria`, `planning_save_library_criteria`) and a Project's
 > per-band override (`project_save_plan_criteria`). `settings_update` with this key answers
-> `InvalidInput`. Contract: [`plan-criteria-ipc.md`](../../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v1). The value schema and defaults below still hold
+> `InvalidInput`. Contract: [`plan-criteria-ipc.md`](../../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v2). The value schema and defaults below still hold
 > for each band's curve.
 
 **No new IPC commands.** Track A compute is frontend-only (ADR-0001);

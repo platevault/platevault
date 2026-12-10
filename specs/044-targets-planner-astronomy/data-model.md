@@ -10,9 +10,11 @@ engine's per-night result shapes and the shared planning context (read-only proj
 
 ## 0. Amended 2026-12-10 — library criteria and Project override (D-W175)
 
-Superseded for altitude and darkness by the library planning criteria (owner's ruling of
-2026-12-10, quoted in D-W175). The `usableAltitudeDeg` key and the per-site `twilight` and
-`minHorizonAltDeg` fields below are history; the live model is:
+Superseded for the usable altitude and darkness by the library planning criteria (owner's ruling
+of 2026-12-10, quoted in D-W175). The `usableAltitudeDeg` key and the per-site `twilight` field
+below are history. The per-site `minHorizonAltDeg` stays: `rise` / `set` and `visibleTonight`
+use it, never the criteria. The effective `min_altitude_deg` bounds usable imaging windows only,
+and a usable sample is also at or above `minHorizonAltDeg`. The live model is:
 
 | Store | Fields | Notes |
 | --- | --- | --- |
@@ -20,7 +22,7 @@ Superseded for altitude and darkness by the library planning criteria (owner's r
 | `project_plan_criteria_override` (one row per Project, optional) | the same four fields, each `NULL` = inherit; `moon` holds only the overridden bands | Its own revision; no row = no override at revision 0. |
 
 Merge: field by field; the Moon per band, each band's curve as a whole. Full shape, SQL and IPC:
-[`plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v1).
+[`plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v2).
 
 ## 1. Persisted — settings extension (spec 018 store)
 
@@ -97,7 +99,7 @@ computed against a default.
 | Field | Type | Derivation |
 |-------|------|------------|
 | `maxAltDeg` | `number` | max of `samples[].altDeg` (= transit alt). |
-| `visibleTonight` | `boolean` | any dark-window sample with `altDeg ≥ usableAltitudeDeg` (FR-005). |
+| `visibleTonight` | `boolean` | any dark-window sample with `altDeg ≥ minHorizonAltDeg`, the site floor (FR-005; amended by D-W175: was `usableAltitudeDeg`). |
 | `totalImagingMinutes` | `number` | Σ dark-window intervals where `altDeg ≥ usableAltitudeDeg` (band-free — FR-005). |
 | `bestDate` | `{ dateMs: number; inDays: number }` | Date the target transits at local midnight (anti-solar; FR-009). Sortable by `inDays`. |
 | `separationScalars` | `{ atTransitDeg; minOverDarkDeg; atDarkMidpointDeg }` (each `number \| "moon-not-up"`) | Three reference separations (FR-020). |

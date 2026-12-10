@@ -9,10 +9,11 @@ UI-derived decorations and MUST NOT be persisted or audited.
 ## Persisted state
 
 > **Amended 2026-12-10 (D-W175)**: this value moves to the `moon` column of
-> `library_plan_criteria`, seeded from the stored setting or the defaults below. A Project's
+> `library_plan_criteria`, seeded band by band from the catalog's workflow settings (`moonAvoidance`)
+> or the defaults below; the per-user `plannerMoonAvoidance` key is not read. A Project's
 > `project_plan_criteria_override.moon` holds only the bands it overrides, each a whole
 > `{distanceDeg, widthDays}` curve; a band left out inherits the library's curve. The key below
-> is history. Shape and IPC: [`plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v1).
+> is history. Shape and IPC: [`plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v2).
 
 ### Settings key: `plannerMoonAvoidance` (spec-018 settings store) — superseded by D-W175
 

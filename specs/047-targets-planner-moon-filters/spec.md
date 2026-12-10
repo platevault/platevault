@@ -14,7 +14,7 @@ Project can override any band's curve; an unset band inherits the library's curv
 per band, each band's curve as a whole: `distance` and `width` make one Lorentzian, so a Project's
 distance is never paired with the library's width. A read with no band in context grades all
 seven bands and keeps the best. The `plannerMoonAvoidance` settings key is retired. IPC:
-[`specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v1).
+[`specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v2).
 
 **Status**: Implemented (post-hoc record, verified 2026-08-24 — surfaces for all
 four user stories located on `origin/main` a52c637f2; per-FR verification was not
