@@ -22,7 +22,7 @@ use super::{
 };
 use crate::channels::{Feed as _, Latest};
 use crate::locale::{self, ShippedLocale};
-use crate::update::UpdatePort;
+use crate::update::{LaunchCheck, UpdatePort};
 
 /// A status for `version` in `phase`.
 fn status_of(phase: UpdatePhase, version: &str) -> UpdateStatus {
@@ -51,10 +51,11 @@ struct FakePort {
     calls: Arc<Mutex<Vec<&'static str>>>,
     /// The release each button's install was for.
     releases: Arc<Mutex<Vec<String>>>,
-    /// How many launch checks the offer asked for.
+    /// How many launch checks the presses started: a press while one is
+    /// under way joins it, as with the updater.
     launch_checks: Arc<Mutex<usize>>,
-    /// Ends the launch check under way with its result.
-    launch_checked: Arc<Mutex<Option<oneshot::Sender<Option<UpdateStatus>>>>>,
+    /// The launch check under way and whoever is bound to it.
+    launch_checked: Arc<Mutex<Option<(u64, Vec<oneshot::Sender<UpdateStatus>>)>>>,
 }
 
 impl FakePort {
@@ -80,8 +81,13 @@ impl FakePort {
     /// The launch check is over: its check settled on `result`, or `None`
     /// when the updater ended first.
     fn finish_launch_check(&self, result: Option<UpdateStatus>) {
-        let pending = self.launch_checked.lock().unwrap().take().expect("a launch check runs");
-        pending.send(result).expect("the launch check still waits");
+        let (_, bound) = self.launch_checked.lock().unwrap().take().expect("a launch check runs");
+        // `None` drops every handle unanswered, as an updater that ended.
+        if let Some(status) = result {
+            for press in bound {
+                press.send(status.clone()).ok();
+            }
+        }
     }
 
     fn publish(&self, phase: UpdatePhase, version: &str) {
@@ -143,11 +149,18 @@ impl UpdatePort for FakePort {
         self.install_on_quit()
     }
 
-    fn check_for_launch(&self) -> impl Future<Output = Option<UpdateStatus>> + Send {
-        *self.launch_checks.lock().unwrap() += 1;
+    fn check_for_launch(&self) -> LaunchCheck {
         let (send, checked) = oneshot::channel();
-        *self.launch_checked.lock().unwrap() = Some(send);
-        async move { checked.await.expect("the test ends the launch check") }
+        let mut under_way = self.launch_checked.lock().unwrap();
+        let (check, bound) = under_way.get_or_insert_with(|| {
+            let mut started = self.launch_checks.lock().unwrap();
+            *started += 1;
+            (u64::try_from(*started).unwrap(), Vec::new())
+        });
+        bound.push(send);
+        let check = *check;
+        drop(under_way);
+        LaunchCheck::new(check, checked)
     }
 }
 
@@ -756,6 +769,28 @@ async fn a_press_settles_on_its_own_checks_result_and_not_a_later_checks() {
         assert_eq!(port.calls(), NO_CALLS, "own result first: {own_result_first}");
         assert_eq!(port.releases(), Vec::<String>::new());
     }
+}
+
+#[tokio::test]
+async fn a_press_after_its_check_ended_but_before_that_result_is_handled_waits_for_the_next_check()
+{
+    let (port, system, offers) = started(Answer::Now(Ok(Delivery::Persistent)));
+    system.answer_from_earlier_run("0.7.0", OfferAction::InstallNow.identifier());
+    until("the first launch check", || port.launch_checks() == 1).await;
+    // Check A finds nothing and check B starts. A second press arrives
+    // before the offer has handled A's result: it is bound to B, not A.
+    port.finish_launch_check(Some(status_of(UpdatePhase::UpToDate, "0.6.9")));
+    port.publish(UpdatePhase::Checking, "0.7.0");
+    system.answer_from_earlier_run("0.7.0", OfferAction::InstallOnQuit.identifier());
+    until("the first press dropped", || offers.launches_settled() == 1).await;
+    until("the second launch check", || port.launch_checks() == 2).await;
+    // B finds the release the second press was for.
+    port.publish(UpdatePhase::Available, "0.7.0");
+    port.finish_launch_check(Some(status_of(UpdatePhase::Available, "0.7.0")));
+    assert_eq!(port.first_calls().await, ["install_on_quit"]);
+    until("both presses settled", || offers.launches_settled() == 2).await;
+    assert_eq!(port.calls(), ["install_on_quit"], "the first press acted on B's result");
+    assert_eq!(port.releases(), ["0.7.0"]);
 }
 
 #[tokio::test]

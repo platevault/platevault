@@ -49,10 +49,10 @@
 //! reaches this run when the OS relaunches the app to deliver it (macOS,
 //! astro-plan-fzwjn). Its request identifier names its release
 //! ([`version_of`]). A check that already settled judges it at once
-//! (`judge_launched`). Otherwise the press is a request for one check
-//! ([`UpdatePort::check_for_launch`]), even with automatic checks off, which
-//! waits however long the launch takes for the startup preferences and
-//! joins a check under way. The press acts when the result of that check
+//! (`judge_launched`). Otherwise the updater binds the press to one check
+//! the moment the press is handled ([`UpdatePort::check_for_launch`]), even
+//! with automatic checks off: the check under way, a new one, or, before
+//! the startup preferences arrive, the first. The press acts when the result of that check
 //! offers its release and is dropped on any other result, then forgotten: a
 //! later check never revives or decides it. The button installs only the
 //! release it was pressed for ([`UpdatePort::install_release_now`]). The
@@ -263,9 +263,12 @@ enum Event {
         version: String,
         action: OfferAction,
     },
-    /// The check the responses from an earlier run asked for, or joined,
+    /// Check `check`, which responses from an earlier run are bound to,
     /// settled on this status; `None` when the updater ended first.
-    LaunchChecked(Option<UpdateStatus>),
+    LaunchChecked {
+        check: u64,
+        result: Option<UpdateStatus>,
+    },
     /// The update status ended with the updater.
     Ended,
 }
@@ -444,7 +447,6 @@ impl Offers {
             offered: None,
             outstanding: None,
             launched: BTreeMap::new(),
-            launch_checking: false,
             #[cfg(test)]
             launches_settled: Arc::clone(&launches_settled),
         };
@@ -504,11 +506,9 @@ struct Offer<P, S, L> {
     /// The notification for `offered`, while it is posted and unanswered.
     outstanding: Option<Outstanding>,
     /// The button pressed on each release's notification an earlier run
-    /// posted, until the result of the check they asked for, or joined,
-    /// settles whether it applies.
-    launched: BTreeMap<String, OfferAction>,
-    /// Whether that check is under way.
-    launch_checking: bool,
+    /// posted, by the check each press is bound to, until that check's
+    /// result settles whether it applies.
+    launched: BTreeMap<u64, BTreeMap<String, OfferAction>>,
     #[cfg(test)]
     launches_settled: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -541,7 +541,9 @@ where
                     }
                     Some(Event::HeadsUp { version }) => self.on_heads_up(&version),
                     Some(Event::Launch { version, action }) => self.on_launch(version, action),
-                    Some(Event::LaunchChecked(result)) => self.on_launch_checked(result).await,
+                    Some(Event::LaunchChecked { check, result }) => {
+                        self.on_launch_checked(check, result).await;
+                    }
                     Some(Event::Ended) | None => return,
                 },
                 () = at(self.carried_until()) => self.stop_carrying(),
@@ -554,7 +556,8 @@ where
         match available {
             // A press from an earlier run waits for its own check to say
             // whether it answered this release: no alert meanwhile.
-            Some(version) if self.launched.contains_key(&version) => {}
+            Some(version)
+                if self.launched.values().any(|presses| presses.contains_key(&version)) => {}
             Some(version) if self.offered.as_ref() == Some(&version) => {
                 // Still posted, or answered, closed or withdrawn earlier.
                 if self.carried_until().is_none() {
@@ -638,34 +641,38 @@ where
     }
 
     /// A button pressed on the notification for `version` an earlier run
-    /// posted. A check that already settled judges it now; else it waits
-    /// for the result of the one check it asks for, or joins.
+    /// posted. A check that already settled judges it now; else the updater
+    /// binds it to one check before anything else runs, and it waits for
+    /// that check's result.
     fn on_launch(&mut self, version: String, action: OfferAction) {
         let now = self.status.current();
         if judge_launched(&now, &version, action) != Launched::Wait {
             self.settle_launched(&version, action, &now);
             return;
         }
-        self.launched.insert(version, action);
-        if self.launch_checking {
+        let bound = self.port.check_for_launch();
+        let check = bound.check;
+        let presses = self.launched.entry(check).or_default();
+        let first = presses.is_empty();
+        presses.insert(version, action);
+        if !first {
+            // An earlier press bound to the same check already waits for it.
             return;
         }
-        self.launch_checking = true;
-        let (port, events) = (self.port.clone(), self.events.clone());
+        let events = self.events.clone();
         tokio::spawn(async move {
-            let result = port.check_for_launch().await;
-            events.send(Event::LaunchChecked(result)).ok();
+            let result = bound.await;
+            events.send(Event::LaunchChecked { check, result }).ok();
         });
     }
 
-    /// The check the waiting presses asked for, or joined, settled on
-    /// `result`: each press acts or is dropped against that result alone,
-    /// never against a later check, and is then forgotten. Whatever the
-    /// status shows now is offered as usual.
-    async fn on_launch_checked(&mut self, result: Option<UpdateStatus>) {
-        self.launch_checking = false;
+    /// Check `check` settled on `result`: each press bound to it acts or is
+    /// dropped against that result alone, never against another check, and
+    /// is then forgotten. Presses bound to another check keep waiting.
+    /// Whatever the status shows now is offered as usual.
+    async fn on_launch_checked(&mut self, check: u64, result: Option<UpdateStatus>) {
         let result = result.unwrap_or_else(UpdateStatus::idle);
-        for (version, action) in std::mem::take(&mut self.launched) {
+        for (version, action) in self.launched.remove(&check).unwrap_or_default() {
             self.settle_launched(&version, action, &result);
         }
         let now = self.status.current();

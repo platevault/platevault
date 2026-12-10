@@ -49,8 +49,10 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 pub use contracts_core::updates::{UpdateFailure, UpdatePhase, UpdateStatus};
@@ -224,15 +226,43 @@ pub trait UpdatePort: Send + Sync {
     /// [`Self::install_release_now`].
     fn install_release_on_quit(&self, version: &str) -> impl Future<Output = ()> + Send;
 
-    /// The one check a button pressed on an earlier run's notification asks
-    /// for, with the release preferences of this run's startup check, even
-    /// with automatic checks off. It waits for those preferences however long
-    /// the launch takes, so a slow launch never discards the press, then
-    /// checks from Idle or joins the check under way. Resolves with the
-    /// status that check settled on, which the button is judged against, and
-    /// never a later check's; with the status shown when a check had already
+    /// Bind a button pressed on an earlier run's notification to one check,
+    /// chosen at once under the state lock, before this returns: the check
+    /// under way, else a new one from Idle with the release preferences of
+    /// this run's startup check, even with automatic checks off. Before
+    /// those preferences arrive, however long the launch takes, the press
+    /// reserves the first check: the startup check, or one it starts for the
+    /// press, never a second request. The handle resolves with the status
+    /// that check settled on, which the button is judged against, and never
+    /// a later check's; with the status shown when a check had already
     /// settled; or `None` when the updater ends first.
-    fn check_for_launch(&self) -> impl Future<Output = Option<UpdateStatus>> + Send;
+    fn check_for_launch(&self) -> LaunchCheck;
+}
+
+/// The one check a press from an earlier run's notification is bound to
+/// ([`UpdatePort::check_for_launch`]). Resolves with the status that check
+/// settled on, or `None` when the updater ended first.
+#[derive(Debug)]
+pub struct LaunchCheck {
+    /// Which check: presses bound to the same check share it.
+    pub check: u64,
+    result: oneshot::Receiver<UpdateStatus>,
+}
+
+impl LaunchCheck {
+    /// The handle of check `check`, told its status through `result`.
+    #[must_use]
+    pub const fn new(check: u64, result: oneshot::Receiver<UpdateStatus>) -> Self {
+        Self { check, result }
+    }
+}
+
+impl Future for LaunchCheck {
+    type Output = Option<UpdateStatus>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.result).poll(cx).map(Result::ok)
+    }
 }
 
 /// Why an update step failed. The message is English detail for the log;
@@ -363,11 +393,15 @@ struct Inner {
     status: watch::Sender<UpdateStatus>,
     startup_checked: AtomicBool,
     /// The release-candidate preference the startup check was given, once
-    /// it was ([`UpdatePort::check_for_launch`]).
-    startup_preferences: watch::Sender<Option<bool>>,
-    /// Who waits for the result of the check under way
-    /// ([`UpdatePort::check_for_launch`]), told when it leaves Checking.
+    /// it was ([`UpdatePort::check_for_launch`]). Read and written under the
+    /// state lock.
+    startup_preferences: Mutex<Option<bool>>,
+    /// Who waits for the result of the check under way, or of the first
+    /// check when none has run yet ([`UpdatePort::check_for_launch`]), told
+    /// when it leaves Checking.
     check_waiters: Mutex<Vec<oneshot::Sender<UpdateStatus>>>,
+    /// How many checks have entered Checking: the id of the latest.
+    checks: AtomicU64,
     locale: ActiveLocale,
 }
 
@@ -561,8 +595,9 @@ impl Updater {
                 state: Mutex::new(State::Idle),
                 status,
                 startup_checked: AtomicBool::new(false),
-                startup_preferences: watch::channel(None).0,
+                startup_preferences: Mutex::new(None),
                 check_waiters: Mutex::default(),
+                checks: AtomicU64::new(0),
                 locale: parts.locale,
             }),
         }
@@ -593,40 +628,59 @@ impl Updater {
             return;
         }
         let _ = tokio::task::spawn_blocking(signature::remove_stale_payloads).await;
-        // Checking before the preferences are out, so a launch check
-        // ([`UpdatePort::check_for_launch`]) waits for this one.
-        let checking = automatic && self.begin_check();
-        self.inner.startup_preferences.send_replace(Some(include_candidates));
+        // Decided with the preferences under one lock: a press that came
+        // before them ([`UpdatePort::check_for_launch`]) reserved this
+        // check, which then runs even with automatic checks off.
+        let checking = {
+            let mut state = self.lock();
+            let wanted = automatic || !self.check_waiters().is_empty();
+            let checking = wanted && state.accepts_check();
+            if checking {
+                self.set(&mut state, State::Checking);
+            }
+            *self.startup_preferences() = Some(include_candidates);
+            drop(state);
+            checking
+        };
         if checking {
             self.finish_check(include_candidates).await;
         }
     }
 
-    async fn launch_check(&self) -> Option<UpdateStatus> {
-        let mut preferences = self.inner.startup_preferences.subscribe();
-        // No deadline: a launch slow to send the preferences still checks.
-        // The wait ends without one only when the updater ends.
-        let include_candidates =
-            (*preferences.wait_for(Option::is_some).await.ok()?).unwrap_or_default();
-        let waiting = {
-            let mut state = self.lock();
-            match *state {
-                State::Idle => {
-                    self.set(&mut state, State::Checking);
-                    None
-                }
-                State::Checking => {
-                    let (send, result) = oneshot::channel();
-                    self.check_waiters().push(send);
-                    Some(result)
-                }
-                // A check already settled: judge against what it left.
-                _ => return Some(self.current_status()),
+    /// [`UpdatePort::check_for_launch`]: the check is chosen under the state
+    /// lock before this returns, so a check that settles and a later one
+    /// that starts before the caller awaits cannot trade places.
+    fn launch_check(&self) -> LaunchCheck {
+        let (send, result) = oneshot::channel();
+        let mut state = self.lock();
+        let latest = self.inner.checks.load(Ordering::SeqCst);
+        let include_candidates = *self.startup_preferences();
+        match (&*state, include_candidates) {
+            (State::Checking, _) => {
+                self.check_waiters().push(send);
+                LaunchCheck::new(latest, result)
             }
-        };
-        match waiting {
-            None => self.finish_check(include_candidates).await,
-            Some(result) => result.await.ok(),
+            // No preferences yet: reserve the first check, which the
+            // startup check runs or starts for this press.
+            (State::Idle, None) => {
+                self.check_waiters().push(send);
+                LaunchCheck::new(latest + 1, result)
+            }
+            (State::Idle, Some(include_candidates)) => {
+                self.set(&mut state, State::Checking);
+                self.check_waiters().push(send);
+                drop(state);
+                let updater = self.clone();
+                tokio::spawn(async move {
+                    updater.finish_check(include_candidates).await;
+                });
+                LaunchCheck::new(latest + 1, result)
+            }
+            // A check already settled: judge against what it left.
+            _ => {
+                send.send(self.current_status()).ok();
+                LaunchCheck::new(latest, result)
+            }
         }
     }
 
@@ -680,6 +734,9 @@ impl Updater {
     fn set(&self, state: &mut State, next: State) {
         let was_checking = matches!(*state, State::Checking);
         *state = next;
+        if !was_checking && matches!(*state, State::Checking) {
+            self.inner.checks.fetch_add(1, Ordering::SeqCst);
+        }
         let status = state.status();
         if let Some(status) = &status {
             self.inner.status.send_replace(status.clone());
@@ -695,6 +752,10 @@ impl Updater {
 
     fn check_waiters(&self) -> MutexGuard<'_, Vec<oneshot::Sender<UpdateStatus>>> {
         self.inner.check_waiters.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn startup_preferences(&self) -> MutexGuard<'_, Option<bool>> {
+        self.inner.startup_preferences.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Check using the user's release-candidate preference. Never downloads.
@@ -1010,8 +1071,8 @@ impl UpdatePort for Updater {
         self.advance(Intent::InstallOnQuit, Some(version)).await;
     }
 
-    async fn check_for_launch(&self) -> Option<UpdateStatus> {
-        self.launch_check().await
+    fn check_for_launch(&self) -> LaunchCheck {
+        self.launch_check()
     }
 }
 

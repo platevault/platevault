@@ -660,27 +660,59 @@ async fn a_slow_ordinary_launch_with_automatic_checks_off_makes_no_request() {
 }
 
 #[tokio::test]
-async fn a_launch_check_that_joins_a_check_returns_that_checks_result_not_a_later_one() {
+async fn a_launch_check_is_bound_when_asked_not_when_awaited() {
     let signer = Signer::new();
     let source = FakeSource::release(&signer, b"new AppImage");
     let rig = Rig::new(&signer, &source, Box::new(FakeInstaller::answering(vec![])));
     rig.updater.check_on_startup(false, false).await;
-    // A check is under way when the press arrives.
+    // Check A is under way when the press arrives.
     assert!(rig.updater.begin_check());
-    let launch = rig.updater.clone();
-    let launched = tokio::spawn(async move { launch.check_for_launch().await });
-    while rig.updater.check_waiters().is_empty() {
-        tokio::task::yield_now().await;
-    }
-    // That check finds nothing; a manual check then finds RELEASE, both
-    // before the launch check runs again.
+    let bound = rig.updater.check_for_launch();
+    // A finds nothing; a manual check B then finds RELEASE, both before the
+    // press's wait first runs.
     rig.updater.set(&mut rig.updater.lock(), super::State::UpToDate);
     rig.updater.check(false).await;
     assert_eq!(rig.phase(), UpdatePhase::Available);
 
-    let result = tokio::time::timeout(WAIT, launched).await.expect("settled").expect("task");
+    let result = tokio::time::timeout(WAIT, bound).await.expect("settled");
     assert_eq!(result.map(|status| status.phase), Some(UpdatePhase::UpToDate));
     assert_eq!(source.manifest_requests(), 1, "the launch check made a request of its own");
+}
+
+#[tokio::test]
+async fn a_press_after_a_check_settled_is_bound_to_the_check_then_under_way() {
+    let signer = Signer::new();
+    let source = FakeSource::release(&signer, b"new AppImage");
+    let rig = Rig::new(&signer, &source, Box::new(FakeInstaller::answering(vec![])));
+    rig.updater.check_on_startup(false, false).await;
+    assert!(rig.updater.begin_check());
+    let first = rig.updater.check_for_launch();
+    // A finds nothing; B starts before anyone has read A's result.
+    rig.updater.set(&mut rig.updater.lock(), super::State::UpToDate);
+    assert!(rig.updater.begin_check());
+    let second = rig.updater.check_for_launch();
+    assert_ne!(first.check, second.check, "the second press joined the check that settled");
+    rig.updater.finish_check(false).await;
+
+    let first = tokio::time::timeout(WAIT, first).await.expect("settled");
+    let second = tokio::time::timeout(WAIT, second).await.expect("settled");
+    assert_eq!(first.map(|status| status.phase), Some(UpdatePhase::UpToDate));
+    assert_eq!(second.map(|status| status.phase), Some(UpdatePhase::Available));
+}
+
+#[tokio::test]
+async fn a_press_before_the_preferences_reserves_the_automatic_startup_check() {
+    let signer = Signer::new();
+    let source = FakeSource::release(&signer, b"new AppImage");
+    let rig = Rig::new(&signer, &source, Box::new(FakeInstaller::answering(vec![])));
+
+    let bound = rig.updater.check_for_launch();
+    assert_eq!(source.manifest_requests(), 0, "no request before the preferences arrive");
+    rig.updater.check_on_startup(true, false).await;
+    let result = tokio::time::timeout(WAIT, bound).await.expect("settled");
+
+    assert_eq!(source.manifest_requests(), 1, "the press started a second request");
+    assert_eq!(result.map(|status| status.phase), Some(UpdatePhase::Available));
 }
 
 #[tokio::test]
