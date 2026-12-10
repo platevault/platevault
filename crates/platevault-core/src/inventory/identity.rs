@@ -81,14 +81,22 @@ impl VolumeProbe for OsVolumes {
     }
 
     /// Windows reads the serial `GetFileInformationByHandle` reports, which
-    /// the volume probe has to agree with. Unix device numbers are
-    /// session-local rather than remount-stable, so Unix has no such read.
+    /// the volume probe has to agree with. Linux reads the filesystem UUID
+    /// udev maps to the entry's device in `/dev/disk/by-uuid`, the read the
+    /// probe records: a device number alone is reused by the next disk in the
+    /// slot, its UUID is not. macOS has no such read yet (astro-plan-ocyuc.8).
     fn handle_volume_id(&self, path: &Path) -> Option<String> {
         #[cfg(windows)]
         {
             windows_handle::information(path).ok().map(|info| windows_handle::serial(&info))
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let device = fs::symlink_metadata(path).ok()?.dev();
+            linux_uuid_of(Path::new(LINUX_BY_UUID), device).ok().flatten()
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = path;
             None
@@ -106,8 +114,9 @@ impl VolumeProbe for OsVolumes {
 /// refuses it before a read or write is trusted. A probe is kept only when it
 /// answers the id the handle reported just before it, so a volume swapped
 /// during the probe is never recorded under the old id. Where no native id
-/// exists every lookup probes: Unix device numbers are session-local, so they
-/// cannot stand in for the volume UUID.
+/// exists (macOS, and a Linux volume with no UUID link) every lookup probes:
+/// Unix device numbers are session-local, so they cannot stand in for the
+/// volume UUID. Linux reads the UUID udev links to the device instead.
 ///
 /// Windows reads the serial the volume probe already has to agree with, so a
 /// reused probe differs from a fresh one only for a volume that changes its
@@ -689,15 +698,8 @@ fn probe_volume(root: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
     }
     let filesystem = mount.filesystem;
 
-    let mut stable_id = None;
-    let links = fs::read_dir("/dev/disk/by-uuid")
-        .map_err(|error| unqualified(root, &format!("/dev/disk/by-uuid {error}")))?;
-    for link in links.flatten() {
-        if fs::metadata(link.path()).is_ok_and(|node| node.rdev() == device) {
-            stable_id = link.file_name().to_str().map(str::to_ascii_lowercase);
-            break;
-        }
-    }
+    let stable_id = linux_uuid_of(Path::new(LINUX_BY_UUID), device)
+        .map_err(|error| unqualified(root, &format!("{LINUX_BY_UUID} {error}")))?;
 
     let (file_ids_stable, case, normalization) = match filesystem.as_str() {
         "ext2" | "ext3" | "ext4" | "xfs" | "btrfs" | "f2fs" => {
@@ -717,6 +719,25 @@ fn probe_volume(root: &Path, meta: &Metadata) -> Result<Probed, LibraryError> {
         volume: VolumeIdentity { filesystem, stable_id, file_ids_stable, case, normalization },
         kind,
     })
+}
+
+#[cfg(target_os = "linux")]
+const LINUX_BY_UUID: &str = "/dev/disk/by-uuid";
+
+/// The lowercased filesystem UUID that `by_uuid` (udev's `/dev/disk/by-uuid`)
+/// links to the block device `device`; `None` when no link names it.
+///
+/// # Errors
+/// `by_uuid` could not be listed.
+#[cfg(target_os = "linux")]
+fn linux_uuid_of(by_uuid: &Path, device: u64) -> std::io::Result<Option<String>> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(fs::read_dir(by_uuid)?.flatten().find_map(|link| {
+        fs::metadata(link.path())
+            .is_ok_and(|node| node.rdev() == device)
+            .then(|| link.file_name().to_str().map(str::to_ascii_lowercase))
+            .flatten()
+    }))
 }
 
 /// One `/proc/self/mountinfo` entry: file system type, source and super options.
@@ -1435,5 +1456,44 @@ mod tests {
         assert_eq!(volume(&root).as_deref(), Some("A"));
         assert_eq!(volume(&root).as_deref(), Some("A"));
         assert_eq!(probes(), 8, "without a native volume id every lookup probes");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_handle_reports_the_uuid_its_volume_probe_records() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path();
+        let probed = OsVolumes.probe(path, &fs::symlink_metadata(path).unwrap()).ok();
+        let recorded = probed.and_then(|probed| probed.volume.stable_id);
+        if recorded.is_none() {
+            eprintln!("skipped: the temp folder is on a volume without a filesystem UUID");
+            return;
+        }
+        assert_eq!(OsVolumes.handle_volume_id(path), recorded);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_volume_id_follows_the_uuid_mapped_to_the_device_number() {
+        use std::os::unix::fs::{symlink, MetadataExt};
+
+        let by_uuid = tempfile::tempdir().unwrap();
+        let device = fs::metadata("/dev/zero").unwrap().rdev();
+        let map = |uuid: &str, node: &str| {
+            for link in fs::read_dir(by_uuid.path()).unwrap() {
+                fs::remove_file(link.unwrap().path()).unwrap();
+            }
+            symlink("/dev/null", by_uuid.path().join("1111-AAAA")).unwrap();
+            symlink(node, by_uuid.path().join(uuid)).unwrap();
+        };
+        let id = || linux_uuid_of(by_uuid.path(), device).unwrap();
+
+        map("580A229B-OLD", "/dev/zero");
+        assert_eq!(id().as_deref(), Some("580a229b-old"));
+        // Another disk in the same slot keeps the device number, not the UUID.
+        map("77ee-new", "/dev/zero");
+        assert_eq!(id().as_deref(), Some("77ee-new"), "a swapped disk reports its own id");
+        map("77ee-new", "/dev/full");
+        assert_eq!(id(), None, "a device with no UUID link has no native id");
     }
 }
