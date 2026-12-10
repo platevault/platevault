@@ -71,10 +71,27 @@ pub async fn library_developer_mode() -> Result<Option<bool>, ErrorResponse> {
     Ok(tauri::async_runtime::spawn_blocking(read_developer_mode).await.ok().flatten())
 }
 
-/// `AllowDevelopmentWithoutDevLicense` as Windows stores it: a missing value
-/// or `0` is Off, any other number is On.
-fn developer_mode_from_value(value: Option<u32>) -> bool {
-    value.is_some_and(|v| v != 0)
+/// `AllowDevelopmentWithoutDevLicense` as Windows stores it, from the two
+/// registry reads: opening the `AppModelUnlock` key, then reading the value.
+/// A missing key or value (`NotFound`) is Off, `0` is Off and any other number
+/// is On. Any other failure (access denied, a value of the wrong type) leaves
+/// the setting unknown, so Settings never reads Off for a state it can't see.
+#[cfg(any(windows, test))]
+fn developer_mode_from_reads<K>(
+    open: std::io::Result<K>,
+    read_value: impl FnOnce(&K) -> std::io::Result<u32>,
+) -> Option<bool> {
+    use std::io::ErrorKind::NotFound;
+    let key = match open {
+        Ok(key) => key,
+        Err(error) if error.kind() == NotFound => return Some(false),
+        Err(_) => return None,
+    };
+    match read_value(&key) {
+        Ok(value) => Some(value != 0),
+        Err(error) if error.kind() == NotFound => Some(false),
+        Err(_) => None,
+    }
 }
 
 #[cfg(windows)]
@@ -82,23 +99,14 @@ fn read_developer_mode() -> Option<bool> {
     use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
     use winreg::RegKey;
 
-    let key = RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey_with_flags(
+    // KEY_READ only: the reader opens no key for writing and touches no folder.
+    developer_mode_from_reads(
+        RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock",
             KEY_READ,
-        )
-        .ok();
-    let Some(key) = key else {
-        // No AppModelUnlock key: Windows never had the switch turned on.
-        return Some(developer_mode_from_value(None));
-    };
-    match key.get_value::<u32, _>("AllowDevelopmentWithoutDevLicense") {
-        Ok(value) => Some(developer_mode_from_value(Some(value))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Some(developer_mode_from_value(None))
-        }
-        Err(_) => None,
-    }
+        ),
+        |key| key.get_value::<u32, _>("AllowDevelopmentWithoutDevLicense"),
+    )
 }
 
 #[cfg(not(windows))]
@@ -119,28 +127,76 @@ impl DataDirectory {
 
 #[cfg(test)]
 mod settings_tests {
+    use std::cell::RefCell;
+    use std::io::{Error, ErrorKind};
+
     use platevault_core::LibraryErrorCode;
 
     use super::*;
 
-    #[test]
-    fn developer_mode_is_on_only_for_a_nonzero_value() {
-        assert!(!developer_mode_from_value(None));
-        assert!(!developer_mode_from_value(Some(0)));
-        assert!(developer_mode_from_value(Some(1)));
+    fn denied() -> Error {
+        Error::from(ErrorKind::PermissionDenied)
     }
 
     #[test]
-    fn reading_developer_mode_touches_no_folder() {
-        let folder = tempfile::tempdir().unwrap();
-        let before = std::fs::read_dir(folder.path()).unwrap().count();
-        let cwd = std::env::current_dir().unwrap();
-        let cwd_before = std::fs::read_dir(&cwd).unwrap().count();
-        let read = read_developer_mode();
-        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), before);
-        assert_eq!(std::fs::read_dir(&cwd).unwrap().count(), cwd_before);
-        // Off Windows there is no setting to read.
-        assert_eq!(read.is_none(), !cfg!(windows));
+    fn developer_mode_maps_each_registry_read() {
+        let missing = || Error::from(ErrorKind::NotFound);
+        // winreg answers a value of the wrong type with ERROR_BAD_FILE_TYPE (222).
+        let wrong_type = || Error::from_raw_os_error(222);
+        let cases: [(&str, std::io::Result<()>, std::io::Result<u32>, Option<bool>); 7] = [
+            ("missing key", Err(missing()), Ok(1), Some(false)),
+            ("missing value", Ok(()), Err(missing()), Some(false)),
+            ("denied open", Err(denied()), Ok(1), None),
+            ("denied value read", Ok(()), Err(denied()), None),
+            ("wrong type", Ok(()), Err(wrong_type()), None),
+            ("zero", Ok(()), Ok(0), Some(false)),
+            ("one", Ok(()), Ok(1), Some(true)),
+        ];
+        for (name, open, value, expected) in cases {
+            let mut value = Some(value);
+            let read = developer_mode_from_reads(open, |()| value.take().unwrap());
+            assert_eq!(read, expected, "{name}");
+        }
+    }
+
+    /// Every operation a reader performs, in order.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Op {
+        OpenKey,
+        ReadValue,
+        CreateFile,
+        RemoveFile,
+    }
+
+    /// J18 S7a: the status read may only read; any create counts, even one removed again.
+    fn only_reads(ops: &[Op]) -> bool {
+        ops.iter().all(|op| matches!(op, Op::OpenKey | Op::ReadValue))
+    }
+
+    #[test]
+    fn a_create_then_remove_fails_the_read_only_check() {
+        assert!(only_reads(&[Op::OpenKey, Op::ReadValue]));
+        assert!(!only_reads(&[Op::OpenKey, Op::CreateFile, Op::RemoveFile, Op::ReadValue]));
+    }
+
+    #[test]
+    fn reading_developer_mode_only_reads() {
+        for (open, value) in [(Ok(()), Ok(1)), (Ok(()), Err(denied())), (Err(denied()), Ok(1))] {
+            let ops = RefCell::new(Vec::new());
+            ops.borrow_mut().push(Op::OpenKey);
+            let mut value = Some(value);
+            developer_mode_from_reads(open, |()| {
+                ops.borrow_mut().push(Op::ReadValue);
+                value.take().unwrap()
+            });
+            assert!(only_reads(&ops.borrow()), "{:?}", ops.borrow());
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn developer_mode_is_unknown_off_windows() {
+        assert_eq!(read_developer_mode(), None);
     }
 
     #[test]

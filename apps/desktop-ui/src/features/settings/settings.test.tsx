@@ -885,7 +885,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       expect(await within(row).findByText(m.status_not_checked())).toBeInTheDocument()
       expect(host.sent("library_check_symlinks")).toEqual([])
       await user.click(within(row).getByRole("button", { name: m.settings_developer_mode_check() }))
-      expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
+      expect(await within(row).findByText(m.targets_permission_denied())).toBeInTheDocument()
       expect(host.sent("library_check_symlinks")).toEqual([{ folder: results.location.path }])
       await user.click(within(row).getByRole("button", { name: m.settings_open_windows_settings() }))
       expect(host.sent("library_open_developer_settings")).toEqual([{}])
@@ -912,7 +912,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const { user } = renderAt("/settings/applications")
       const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
       expect(await within(row).findByText(m.status_on())).toBeInTheDocument()
-      expect(within(row).queryByText(m.status_not_checked())).toBeNull()
+      expect(within(row).queryByText(m.status_unknown())).toBeNull()
       expect(host.sent("library_developer_mode")).toHaveLength(1)
       expect(host.sent("library_check_symlinks")).toEqual([])
       await user.click(within(row).getByRole("button", { name: m.settings_developer_mode_check() }))
@@ -936,8 +936,32 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const unknown = serve(catalog({ locations: [location("loc-1", "Lights", "captures")] }))
       renderAt("/settings/applications")
       const blank = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
-      expect(await within(blank).findByText(m.status_not_checked())).toBeInTheDocument()
+      expect(await within(blank).findByText(m.status_unknown())).toBeInTheDocument()
       await waitFor(() => expect(unknown.sent("library_developer_mode")).toHaveLength(1))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps a registry Off visible when Check now finds links work, and labels that result as link capability (J18 S7a)",
+    async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
+      const results = location("loc-2", "Results", "results")
+      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), results] }))
+      host.state.developerMode = false
+      host.state.symlinks = "available"
+      const { user } = renderAt("/settings/applications")
+      const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
+      expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
+      await user.click(within(row).getByRole("button", { name: m.settings_developer_mode_check() }))
+      // The probe proves only that a link can be made in Results; it never turns the registry Off into On.
+      expect(await within(row).findByText(m.location_symlinks_supported())).toBeInTheDocument()
+      expect(within(row).getByText(m.settings_developer_mode_setting())).toBeInTheDocument()
+      expect(within(row).getByText(m.settings_symlinks_in({ name: "Results" }))).toBeInTheDocument()
+      expect(within(row).getByText(m.status_off())).toBeInTheDocument()
+      expect(within(row).queryByText(m.status_on())).toBeNull()
+      expect(within(row).getByRole("button", { name: m.settings_open_windows_settings() })).toBeInTheDocument()
+      expect(host.sent("library_check_symlinks")).toEqual([{ folder: results.location.path }])
     },
     TEST_MS,
   )
@@ -991,7 +1015,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const { user, client } = renderAt("/settings/applications")
       const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
       await user.click(await within(row).findByRole("button", { name: m.settings_developer_mode_check() }))
-      expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
+      expect(await within(row).findByText(m.targets_permission_denied())).toBeInTheDocument()
       const reads = host.sent("library_list_locations").length
       // What a saved profile does: every library read is refreshed.
       await act(() => client.invalidateQueries())
@@ -1010,12 +1034,12 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const { user, client } = renderAt("/settings/applications")
       const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
       await user.click(await within(row).findByRole("button", { name: m.settings_developer_mode_check() }))
-      expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
+      expect(await within(row).findByText(m.targets_permission_denied())).toBeInTheDocument()
       host.state.locations = [...host.state.locations, location("loc-2", "Results", "results")]
       await act(() => client.invalidateQueries())
       const next = (await screen.findByText(m.settings_symlinks_in({ name: "Results" }))).closest("section") as HTMLElement
       expect(within(next).getByText(m.status_not_checked())).toBeInTheDocument()
-      expect(within(next).queryByText(m.status_off())).toBeNull()
+      expect(within(next).queryByText(m.targets_permission_denied())).toBeNull()
       expect(within(next).getByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
       // The Captures result must not drive actions for the unchecked Results folder.
       expect(within(next).queryByRole("button", { name: m.settings_open_windows_settings() })).toBeNull()
@@ -1101,13 +1125,13 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
       expect(host.sent("library_check_symlinks")).toEqual([])
       await user.click(await within(row).findByRole("button", { name: m.settings_developer_mode_check() }))
-      expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
+      expect(await within(row).findByText(m.targets_permission_denied())).toBeInTheDocument()
       expect(host.sent("library_check_symlinks")).toEqual([{ folder: results.location.path }])
       const open = within(row).getByRole("button", { name: m.settings_open_windows_settings() })
       expect(open).not.toHaveAttribute("aria-disabled", "true")
       await user.click(open)
       expect(host.sent("library_open_developer_settings")).toEqual([{}])
-      expect(await within(row).findByText(m.status_off())).toBeInTheDocument()
+      expect(await within(row).findByText(m.targets_permission_denied())).toBeInTheDocument()
       expect(host.sent("library_pick_folder")).toEqual([])
       await user.click(within(row).getByRole("button", { name: m.apps_check_again() }))
       await waitFor(() => expect(host.sent("library_check_symlinks")).toHaveLength(2))

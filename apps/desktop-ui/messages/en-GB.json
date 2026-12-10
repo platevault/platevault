@@ -7722,6 +7722,7 @@
   "settings_retire_files": "Files on disk",
   "settings_symlinks_in": "Symlinks in {name}",
   "settings_developer_mode_check": "Check now",
+  "settings_developer_mode_setting": "Setting",
   "settings_template_required": "Enter a template",
   "settings_unit_arcmin": "′",
   "settings_unit_percent": "%",

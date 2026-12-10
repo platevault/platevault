@@ -48,33 +48,40 @@ export function DeveloperModeCheck({ rows }: { rows: { state: LocationState }[] 
   }
   const result = asked ? checked.data : undefined
   const read = status.data
-  const off = result === "developer_mode_off" || (!asked && read === false)
-  const value =
-    !asked
-      ? status.isError
-        ? readError(m, status.error)
-        : status.isPending
-          ? m.common_loading()
-          : read === true
-            ? <StatusBadge kind="developerMode" value="on" />
-            : read === false
-              ? <StatusBadge kind="developerMode" value="off" />
-              : path === null
-                ? m.setup_no_locations()
-                : m.status_not_checked()
-      : result === "available"
+  const off = result === "developer_mode_off" || read === false
+  // The registry says whether the switch is on; the folder probe says only whether a link can be made
+  // there (a process with symlink privileges can link with the switch off), so neither replaces the other.
+  const setting = status.isError
+    ? readError(m, status.error)
+    : status.isPending
+      ? m.common_loading()
+      : read === true
         ? <StatusBadge kind="developerMode" value="on" />
-        : result === "developer_mode_off"
+        : read === false
           ? <StatusBadge kind="developerMode" value="off" />
-          : result === "unsupported"
-            ? m.location_links_none()
-            : checked.isError
-              ? readError(m, checked.error)
-              : m.common_loading()
+          : m.status_unknown()
+  const links = !asked
+    ? path === null
+      ? m.setup_no_locations()
+      : m.status_not_checked()
+    : result === "available"
+      ? m.location_symlinks_supported()
+      : result === "developer_mode_off"
+        ? m.targets_permission_denied()
+        : result === "unsupported"
+          ? m.location_links_none()
+          : checked.isError
+            ? readError(m, checked.error)
+            : m.common_loading()
   const actions = path === null ? (off ? [openSettings] : []) : off ? [check, openSettings] : [check]
   return (
     <Section id="setup-developer-mode" title={m.settings_developer_mode()} actions={actions.length > 0 ? <ActionBar actions={actions} /> : undefined}>
-      <KeyValueList items={[{ label: target ? m.settings_symlinks_in({ name }) : m.location_link_symlinks(), value }]} />
+      <KeyValueList
+        items={[
+          { label: m.settings_developer_mode_setting(), value: setting },
+          { label: target ? m.settings_symlinks_in({ name }) : m.location_link_symlinks(), value: links },
+        ]}
+      />
     </Section>
   )
 }
