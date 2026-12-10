@@ -5,7 +5,7 @@
 //! no value drops, with one adjacent separator, inside its own path component.
 //! This is the only rule: there is no setting, per template or global. Literal
 //! text stays, a component left empty drops, and a template that names no
-//! folder at all is refused.
+//! folder at all is refused as a destination.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -94,17 +94,51 @@ fn literal_text_stays_and_empty_components_drop() {
 }
 
 #[test]
-fn a_template_that_names_no_folder_is_refused() {
-    match Library::preview_naming(
+fn a_sample_with_no_name_previews_empty_with_the_tokens_left_out() {
+    let resolved = Library::preview_naming(
         NamingFrameType::Light,
-        "{target}_{filter}/{date}",
+        "{filter}_{gain}",
         Some(NamingMetadata::default()),
-    ) {
+    )
+    .unwrap();
+    assert_eq!(resolved.relative_path, "");
+    assert_eq!(resolved.omitted, ["filter", "gain"]);
+}
+
+#[tokio::test]
+async fn a_destination_that_names_no_folder_is_refused_naming_its_tokens() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(temp.path()).await;
+    library.save_naming_template(NamingFrameType::Light, "{filter}_{gain}").await.unwrap();
+    match library.resolve_naming(NamingFrameType::Light, &NamingMetadata::default()).await {
         Err(LibraryError::InvalidInput(message)) => {
             assert!(message.contains("no folder"), "{message:?}");
+            assert!(message.contains("filter, gain"), "{message:?}");
         }
-        other => panic!("a template that names no folder must be refused, got {other:?}"),
+        other => panic!("a destination that names no folder must be refused, got {other:?}"),
     }
+}
+
+#[test]
+fn a_folder_left_as_spaces_by_a_missing_token_drops() {
+    assert_eq!(path("{target}/ {filter} /light", metadata()), "M42/Ha/light");
+    let no_filter = NamingMetadata { filter: None, ..metadata() };
+    assert_eq!(path("{target}/ {filter} /light", no_filter), "M42/light");
+    let resolved = Library::preview_naming(
+        NamingFrameType::Light,
+        "{camera}   {gain}",
+        Some(NamingMetadata::default()),
+    )
+    .unwrap();
+    assert_eq!(resolved.relative_path, "");
+    assert_eq!(resolved.omitted, ["camera", "gain"]);
+}
+
+#[test]
+fn a_literal_blank_folder_is_still_refused() {
+    let refused =
+        Library::preview_naming(NamingFrameType::Light, "{target}/ /light", Some(metadata()));
+    assert!(matches!(refused, Err(LibraryError::InvalidInput(_))), "{refused:?}");
 }
 
 #[test]

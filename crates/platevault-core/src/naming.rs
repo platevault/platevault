@@ -70,6 +70,11 @@ impl Library {
     /// `sample`, or the frame type's built-in sample, naming every token left
     /// out for having no value. Stores nothing.
     ///
+    /// A valid template that names no folder for this sample (every token in
+    /// it is missing) is `Ok` with an empty `relative_path` and the tokens in
+    /// `omitted`: the sample has no name, the template is still savable. Only
+    /// a destination refuses an empty name.
+    ///
     /// # Errors
     /// `InvalidInput` naming the problem, as for [`Self::save_naming_template`].
     pub fn preview_naming(
@@ -80,7 +85,15 @@ impl Library {
         let template = template.trim();
         check_template(frame_type, template)?;
         let sample = sample.unwrap_or_else(|| sample_metadata(frame_type));
-        resolve_template(frame_type, template, &sample)
+        Ok(match render_template(frame_type, template, &sample)? {
+            Rendered::Named(resolution) => resolution,
+            Rendered::Empty { omitted } => NamingResolution {
+                template: template.to_owned(),
+                relative_path: String::new(),
+                fallbacks: Vec::new(),
+                omitted,
+            },
+        })
     }
 
     /// Frame Review's token name for one frame: as [`Self::preview_naming`],
@@ -120,11 +133,36 @@ impl Library {
         frame_type: NamingFrameType,
         metadata: &NamingMetadata,
     ) -> Result<NamingResolution, LibraryError> {
+        match self.destination_naming(frame_type, metadata).await? {
+            Rendered::Named(resolution) => Ok(resolution),
+            Rendered::Empty { omitted } => {
+                Err(LibraryError::InvalidInput(names_no_folder(frame_type, &omitted)))
+            }
+        }
+    }
+
+    /// As [`Self::resolve_naming`], but a destination that names no folder is
+    /// [`Rendered::Empty`] with the tokens left out, so Import can keep their
+    /// names on the held row.
+    pub(crate) async fn destination_naming(
+        &self,
+        frame_type: NamingFrameType,
+        metadata: &NamingMetadata,
+    ) -> Result<Rendered, LibraryError> {
         let overrides = self.catalog().naming_overrides().await?;
         let template = template_of(frame_type, &overrides).template;
         check_template(frame_type, &template)?;
-        resolve_template(frame_type, &template, metadata)
+        render_template(frame_type, &template, metadata)
     }
+}
+
+/// Why a destination whose every token is missing is refused, naming them.
+pub(crate) fn names_no_folder(frame_type: NamingFrameType, omitted: &[String]) -> String {
+    format!(
+        "naming template for {}: no value for {}, so the template names no folder",
+        frame_type.as_str(),
+        omitted.join(", ")
+    )
 }
 
 const fn class_of(frame_type: NamingFrameType) -> FrameTypeClass {
@@ -181,36 +219,24 @@ fn check_template(frame_type: NamingFrameType, template: &str) -> Result<(), Lib
     Ok(())
 }
 
-/// The one naming resolver: Settings preview, Frame Review token names and the
+/// A template rendered for one frame: a name, or nothing because every token
+/// in it had no value. Each caller decides what nothing means: the Settings
+/// preview shows it, Frame Review shows the file name, and the Import and
+/// Archive destinations refuse it with the token names.
+pub(crate) enum Rendered {
+    Named(NamingResolution),
+    Empty { omitted: Vec<String> },
+}
+
+/// The one naming renderer: Settings preview, Frame Review token names and the
 /// Import and Archive destinations all come through here (STO-IMP-FR-07).
 ///
 /// A token with no value, as the shared resolver decides it (absent, empty or
 /// emptied by sanitization), drops together with one adjacent separator inside
 /// its own path component: the one before it, or else the one after it (owner
-/// ruling 2026-12-10). Literal text stays, a component left empty drops, and a
-/// template that then names no folder is refused. An unsafe value stays an
-/// error. No fallback is written.
-fn resolve_template(
-    frame_type: NamingFrameType,
-    template: &str,
-    metadata: &NamingMetadata,
-) -> Result<NamingResolution, LibraryError> {
-    match render_template(frame_type, template, metadata)? {
-        Rendered::Named(resolution) => Ok(resolution),
-        Rendered::Empty { .. } => Err(invalid(
-            frame_type,
-            "every token is missing a value, so the template names no folder",
-        )),
-    }
-}
-
-/// A template rendered for one frame: a name, or nothing because every token
-/// in it had no value.
-enum Rendered {
-    Named(NamingResolution),
-    Empty { omitted: Vec<String> },
-}
-
+/// ruling 2026-12-10). Literal text stays. A component left empty, or holding
+/// only spaces, by a dropped token drops. An unsafe value stays an error. No
+/// fallback is written.
 fn render_template(
     frame_type: NamingFrameType,
     template: &str,
@@ -222,9 +248,14 @@ fn render_template(
     for component in template.split('/') {
         let kept = leave_out_missing(component, &bundle, &mut omitted)
             .map_err(|error| invalid(frame_type, error))?;
-        if !kept.is_empty() {
-            components.push(kept);
+        // Only a dropped token shortens a component. One it left as edge
+        // spaces only names nothing; a literal blank component stays, for the
+        // resolver to refuse.
+        let dropped_token = kept.len() < component.len();
+        if kept.is_empty() || (dropped_token && kept.trim().is_empty()) {
+            continue;
         }
+        components.push(kept);
     }
     if components.is_empty() {
         return Ok(Rendered::Empty { omitted });

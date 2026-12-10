@@ -385,6 +385,39 @@ describe("Import", () => {
     expect(row("c.fits")).not.toHaveTextContent(m.naming_left_out_tokens({ tokens: "" }).trim())
   })
 
+  it("names the left-out tokens on a row held because its template names no folder (STO-IMP-FR-07)", async () => {
+    const held: ImportItem = {
+      seq: 1,
+      sourcePath: encode("/Volumes/Card-1/d.fits"),
+      relativePath: encode("d.fits"),
+      sizeBytes: 1024,
+      sha256: null,
+      imageType: "LIGHT",
+      classification: "light",
+      userType: null,
+      excluded: false,
+      role: "captures",
+      destinationLocationId: "loc-1",
+      destinationPath: null,
+      fallbacks: [],
+      omitted: ["filter", "gain"],
+      rig: null,
+      unknownFilter: null,
+      phase: "blocked",
+      duplicate: null,
+      block: { kind: "naming", detail: "naming template for light: no value for filter, gain, so the template names no folder" },
+      reason: null,
+      landed: false,
+      indexed: false,
+    }
+    mockIPC((command) => (command === "import_status" ? importOp({ items: [held] }) : null))
+    renderAt("/import?import=imp-1&step=review")
+    const files = await screen.findByRole("table", { name: m.import_column_files() })
+    const row = within(files).getByRole("row", { name: /d\.fits/ })
+    expect(row).toHaveTextContent(m.naming_left_out_tokens({ tokens: "filter, gain" }))
+    expect(row).toHaveTextContent(m.import_block_naming())
+  })
+
   it("keeps the flow and the chosen mode when a re-read fails, with Retry beside it", async () => {
     let reads = 0
     mockIPC((command) => {

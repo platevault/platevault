@@ -363,6 +363,35 @@ async fn preview_routes_lights_and_calibration_with_templated_paths() {
     assert!(files_below(&fixture.calibration).is_empty(), "the preview writes nothing");
 }
 
+/// A frame the template names no folder for is held, and the row keeps the
+/// names of the tokens it left out, also after a reopen (STO-IMP-FR-07).
+#[tokio::test]
+async fn a_destination_with_every_token_missing_is_held_naming_them() {
+    let fixture = Fixture::new().await;
+    light(&fixture.card.join("light_001.fits"), None, "Ha", "2026-04-12T22:00:00");
+    fixture
+        .library
+        .save_naming_template(NamingFrameType::Light, "{target}_{binning}")
+        .await
+        .unwrap();
+    let preview = fixture.preview().await;
+    let check = |operation: &ImportOperation| {
+        let held = item(operation, "light_001.fits");
+        assert_eq!(held.phase, ImportItemPhase::Blocked, "{held:?}");
+        assert_eq!(held.destination_path, None, "nothing to transfer to");
+        assert_eq!(held.omitted, ["target", "binning"]);
+        match &held.block {
+            Some(ImportBlock::Naming { detail }) => {
+                assert!(detail.contains("target, binning"), "{detail:?}");
+            }
+            other => panic!("held by the template, got {other:?}"),
+        }
+    };
+    check(&preview);
+    let reopened = Library::open(&fixture.temp.path().join("catalog.sqlite"), None).await.unwrap();
+    check(&reopened.import_operation(preview.id).await.unwrap());
+}
+
 #[tokio::test]
 async fn unclassified_held_until_typed() {
     let fixture = Fixture::new().await;
@@ -1408,11 +1437,10 @@ async fn several_pointing_matches_keep_unclassified_and_recommend_the_nearest() 
     let recommended = session.recommended.as_ref().expect("the nearer Target is recommended");
     assert_eq!((recommended.id, recommended.designation.as_str()), (near.id, "Zeta Near"));
     for light in &preview.items {
-        let destination = destination_text(light);
-        assert!(
-            !destination.starts_with("Zeta Near") && !destination.starts_with("Alpha Far"),
-            "nothing files under it: {destination}"
-        );
+        // Nothing files under a recommended Target: `{target}` is left out.
+        let name = Path::new(&light.relative_path.display()).file_name().unwrap().to_owned();
+        let expected = rel(&format!("Ha/2026-10-14/light/{}", name.to_string_lossy()));
+        assert_eq!(destination_text(light), expected.display());
         assert_eq!(light.target_id, None);
     }
 
@@ -1490,9 +1518,12 @@ async fn a_session_with_no_pointing_or_no_match_imports_under_unclassified() {
         assert_eq!(session.object.as_deref(), Some("NGC7000"), "OBJECT stays a hint");
     }
     for light in &preview.items {
-        let destination = destination_text(light);
-        assert!(!destination.starts_with("NGC7000"), "OBJECT names no folder: {destination}");
-        assert_eq!(destination.split(['/', '\\']).nth(1), Some("2026-10-14"), "{destination}");
+        // OBJECT names no folder: `{target}` is left out.
+        let name = Path::new(&light.relative_path.display()).file_name().unwrap().to_owned();
+        let name = name.to_string_lossy();
+        let filter = if name.starts_with("plain") { "OIII" } else { "Ha" };
+        let expected = rel(&format!("{filter}/2026-10-14/light/{name}"));
+        assert_eq!(destination_text(light), expected.display());
         assert_eq!(light.fallbacks, [], "the missing Target is left out, not a fallback");
     }
     assert_eq!(preview.summary.ready, 4, "Import is available with no Target chosen");
@@ -1542,7 +1573,11 @@ async fn choosing_a_target_files_that_session_under_it() {
         rel("Pelican West/Ha/2026-10-14/light/plain_2.fits").display(),
         "the whole session moves under the chosen Target at once"
     );
-    assert!(!destination_text(item(&chosen, "pointed_1.fits")).starts_with("Pelican West"));
+    assert_eq!(
+        destination_text(item(&chosen, "pointed_1.fits")),
+        rel("Ha/2026-10-14/light/pointed_1.fits").display(),
+        "an Unclassified session leaves `{{target}}` out"
+    );
 
     fixture.run(&chosen, ImportMode::Copy, &fixture.trash()).await;
     let mut confirmed = confirmed_targets(&fixture).await;

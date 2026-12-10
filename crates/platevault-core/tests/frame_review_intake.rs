@@ -341,6 +341,27 @@ async fn a_frame_with_no_name_stays_listed_beside_a_named_one() {
     assert_eq!(named[1].omitted, vec!["gain".to_owned()]);
 }
 
+/// Space separators a missing token leaves on a folder's edges drop with it:
+/// a named and an unnamed frame stay listed together (STO-IMP-FR-07).
+#[tokio::test]
+async fn space_separated_missing_tokens_name_or_unname_without_aborting_the_list() {
+    let world =
+        World::build("NGC 7000", &[("Ha_001.fits", Some("100")), ("Ha_002.fits", None)], true)
+            .await;
+    let named = names(&world, "{target}/ {gain} /light").await;
+    assert_eq!(named.len(), 2, "{named:?}");
+    assert_eq!((named[0].name.as_str(), named[0].unnamed), ("NGC 7000/100/light", false));
+    // GAIN splits the sessions, and only the first has a Target.
+    assert_eq!((named[1].name.as_str(), named[1].unnamed), ("light", false));
+    assert_eq!(named[1].omitted, vec!["target".to_owned(), "gain".to_owned()]);
+
+    let named = names(&world, "{binning}   {gain}").await;
+    assert_eq!(named.len(), 2, "{named:?}");
+    assert_eq!((named[0].name.as_str(), named[0].unnamed), ("100", false));
+    assert_eq!((named[1].name.as_str(), named[1].unnamed), ("Ha_002.fits", true));
+    assert_eq!(named[1].omitted, vec!["binning".to_owned(), "gain".to_owned()]);
+}
+
 /// An unsafe template is still refused for the whole list, not hidden as an
 /// unnamed row.
 #[tokio::test]

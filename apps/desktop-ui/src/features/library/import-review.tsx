@@ -196,10 +196,11 @@ function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; edit
   )
 }
 
-/** A templated destination with the tokens it left out (STO-IMP-FR-07). */
+/** A templated destination with the tokens it left out (STO-IMP-FR-07); a
+ * row held for naming no folder still names them. */
 function NamedPath({ m, path, omitted }: { m: Messages; path: string | undefined; omitted: string[] | undefined }) {
-  if (!path) return "–"
   const leftOut = leftOutText(m, omitted)
+  if (!path) return leftOut ?? "–"
   return leftOut ? `${path} · ${leftOut}` : path
 }
 

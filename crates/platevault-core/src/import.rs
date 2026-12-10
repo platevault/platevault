@@ -51,6 +51,7 @@ use crate::custody::trash::OsTrash;
 use crate::grouping::observing_night;
 use crate::inventory;
 use crate::library::{blocking, root_failure, InventoryProbe, Library};
+use crate::naming::{names_no_folder, Rendered};
 use crate::{
     AssociationKind, AssociationState, Availability, CalibrationRules, CaptureMetadata,
     CorrectionInput, EntryKind, EvidenceItem, ExpectedAsset, ExpectedSession, FileIdentity,
@@ -1070,8 +1071,14 @@ impl Library {
             let block = ImportBlock::DestinationUnwritable { location_id: location.id, detail };
             return Ok(Some(Hold::Block(block)));
         }
-        let resolution = match self.resolve_naming(frame_type, &naming).await {
-            Ok(resolution) => resolution,
+        let resolution = match self.destination_naming(frame_type, &naming).await {
+            Ok(Rendered::Named(resolution)) => resolution,
+            // Held, keeping the left-out token names on the row (FR-07).
+            Ok(Rendered::Empty { omitted }) => {
+                let detail = names_no_folder(frame_type, &omitted);
+                item.omitted = omitted;
+                return Ok(Some(Hold::Block(ImportBlock::Naming { detail })));
+            }
             Err(LibraryError::InvalidInput(detail)) => {
                 return Ok(Some(Hold::Block(ImportBlock::Naming { detail })));
             }
