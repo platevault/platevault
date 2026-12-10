@@ -214,7 +214,28 @@ pub trait UpdatePort: Send + Sync {
 
     /// Download and verify now; install when the app quits.
     fn install_on_quit(&self) -> impl Future<Output = ()> + Send;
+
+    /// [`Self::install_now`] for release `version` only: nothing when the
+    /// release the last check found is another, checked under the same lock
+    /// that takes it, before anything downloads.
+    fn install_release_now(&self, version: &str) -> impl Future<Output = ()> + Send;
+
+    /// [`Self::install_on_quit`] for release `version` only, as
+    /// [`Self::install_release_now`].
+    fn install_release_on_quit(&self, version: &str) -> impl Future<Output = ()> + Send;
+
+    /// The one check a button pressed on an earlier run's notification asks
+    /// for, with the release preferences of this run's startup check, even
+    /// with automatic checks off. Resolves once that check, or one already
+    /// under way, settled, or when none will run: before the startup
+    /// preferences arrive within [`LAUNCH_CHECK_WAIT`], or after a check
+    /// already settled.
+    fn check_for_launch(&self) -> impl Future<Output = ()> + Send;
 }
+
+/// The longest [`UpdatePort::check_for_launch`] waits for the startup
+/// check's release preferences.
+pub const LAUNCH_CHECK_WAIT: Duration = Duration::from_secs(60);
 
 /// Why an update step failed. The message is English detail for the log;
 /// the UI shows [`Self::failure`].
@@ -343,6 +364,9 @@ struct Inner {
     state: Mutex<State>,
     status: watch::Sender<UpdateStatus>,
     startup_checked: AtomicBool,
+    /// The release-candidate preference the startup check was given, once
+    /// it was ([`UpdatePort::check_for_launch`]).
+    startup_preferences: watch::Sender<Option<bool>>,
     locale: ActiveLocale,
 }
 
@@ -422,6 +446,32 @@ impl State {
             body: release.and_then(|release| release.notes.clone()),
             error: error.map(UpdateError::failure),
         })
+    }
+
+    /// The release this state holds, if any.
+    const fn release(&self) -> Option<&Release> {
+        match self {
+            Self::Available { release, .. }
+            | Self::Downloading { release }
+            | Self::DownloadFailed { release, .. }
+            | Self::Installing { release, .. }
+            | Self::InstallFailed { release, .. }
+            | Self::InstallOnQuit { release, .. } => Some(release),
+            Self::Idle | Self::Checking | Self::UpToDate | Self::CheckFailed(_) | Self::Exiting => {
+                None
+            }
+        }
+    }
+
+    /// Whether this state holds a release other than `expected`, which a
+    /// button for `expected` then leaves alone.
+    fn holds_other_than(&self, expected: Option<&str>) -> bool {
+        let (Some(expected), Some(held)) = (expected, self.release()) else { return false };
+        let other = held.version_text != expected;
+        if other {
+            tracing::info!(expected, held = %held.version_text, "the release changed before the button ran: nothing installed");
+        }
+        other
     }
 
     /// Whether a check may replace this state: not while a check, or a
@@ -510,6 +560,7 @@ impl Updater {
                 state: Mutex::new(State::Idle),
                 status,
                 startup_checked: AtomicBool::new(false),
+                startup_preferences: watch::channel(None).0,
                 locale: parts.locale,
             }),
         }
@@ -540,10 +591,30 @@ impl Updater {
             return;
         }
         let _ = tokio::task::spawn_blocking(signature::remove_stale_payloads).await;
-        if !automatic {
-            return;
+        // Checking before the preferences are out, so a launch check
+        // ([`UpdatePort::check_for_launch`]) waits for this one.
+        let checking = automatic && self.begin_check();
+        self.inner.startup_preferences.send_replace(Some(include_candidates));
+        if checking {
+            self.finish_check(include_candidates).await;
         }
-        self.check_for_update(include_candidates).await;
+    }
+
+    async fn launch_check(&self) {
+        let mut preferences = self.inner.startup_preferences.subscribe();
+        let waited = tokio::time::timeout(LAUNCH_CHECK_WAIT, preferences.wait_for(Option::is_some))
+            .await
+            .ok()
+            .and_then(|seen| seen.ok().map(|preferences| (*preferences).unwrap_or_default()));
+        let Some(include_candidates) = waited else {
+            tracing::info!("no startup check: a button from an earlier run checks nothing");
+            return;
+        };
+        let mut status = self.inner.status.subscribe();
+        if self.begin_check_from_idle() {
+            self.finish_check(include_candidates).await;
+        }
+        let _ = status.wait_for(|status| status.phase != UpdatePhase::Checking).await;
     }
 
     /// Decide a quit. With an install on quit staged, the quit is held while
@@ -599,11 +670,26 @@ impl Updater {
         }
     }
 
+    /// Enter [`State::Checking`] from [`State::Idle`] only: no check ran yet.
+    fn begin_check_from_idle(&self) -> bool {
+        let mut state = self.lock();
+        if !matches!(*state, State::Idle) {
+            return false;
+        }
+        self.set(&mut state, State::Checking);
+        drop(state);
+        true
+    }
+
     /// Check using the user's release-candidate preference. Never downloads.
     pub async fn check_for_update(&self, include_candidates: bool) {
-        if !self.begin_check() {
-            return;
+        if self.begin_check() {
+            self.finish_check(include_candidates).await;
         }
+    }
+
+    /// The check [`Self::begin_check`] began.
+    async fn finish_check(&self, include_candidates: bool) {
         let next = match self.fetch_release(include_candidates).await {
             Ok(Some(release)) => {
                 tracing::info!(version = %release.version_text, "update available");
@@ -647,9 +733,13 @@ impl Updater {
     /// Take the release the user may install toward `intent`, downloading
     /// and verifying it first when nothing is staged. Returns whether a
     /// verified payload is staged.
-    async fn advance(&self, intent: Intent) -> bool {
+    /// With `expected`, only that release: another is left as it is.
+    async fn advance(&self, intent: Intent, expected: Option<&str>) -> bool {
         let (release, staged) = {
             let mut state = self.lock();
+            if state.holds_other_than(expected) {
+                return false;
+            }
             let (release, staged) = match &*state {
                 State::Available { release, staged } => (release.clone(), staged.clone()),
                 State::DownloadFailed { release, .. } => (release.clone(), None),
@@ -884,14 +974,26 @@ impl UpdatePort for Updater {
     }
 
     async fn download(&self) -> bool {
-        self.advance(Intent::Stage).await
+        self.advance(Intent::Stage, None).await
     }
 
     async fn install_now(&self) {
-        self.advance(Intent::InstallNow).await;
+        self.advance(Intent::InstallNow, None).await;
     }
     async fn install_on_quit(&self) {
-        self.advance(Intent::InstallOnQuit).await;
+        self.advance(Intent::InstallOnQuit, None).await;
+    }
+
+    async fn install_release_now(&self, version: &str) {
+        self.advance(Intent::InstallNow, Some(version)).await;
+    }
+
+    async fn install_release_on_quit(&self, version: &str) {
+        self.advance(Intent::InstallOnQuit, Some(version)).await;
+    }
+
+    async fn check_for_launch(&self) {
+        self.launch_check().await;
     }
 }
 

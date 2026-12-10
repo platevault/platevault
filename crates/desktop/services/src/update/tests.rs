@@ -585,6 +585,68 @@ async fn a_manual_check_works_with_automatic_checks_off() {
     assert_eq!(rig.phase(), UpdatePhase::Available);
 }
 
+// ── A button from an earlier run's alert (astro-plan-fzwjn) ────────────────
+
+#[tokio::test]
+async fn a_launch_check_with_automatic_checks_off_checks_once_with_the_startup_preferences() {
+    let signer = Signer::new();
+    let candidate = signer.sign(b"candidate AppImage");
+    let stable = signer.sign(b"new AppImage");
+    let source = FakeSource::new(
+        Some(candidate_manifest(RELEASE, &stable, &[(CANDIDATE, &candidate)])),
+        b"new AppImage",
+    );
+    let rig = Rig::new(&signer, &source, Box::new(FakeInstaller::answering(vec![])));
+
+    // The press arrives before the webview's startup check, which waits for
+    // nothing with the setting off.
+    let launch = rig.updater.clone();
+    let launched = tokio::spawn(async move { launch.check_for_launch().await });
+    tokio::task::yield_now().await;
+    assert_eq!(source.manifest_requests(), 0, "no request before the preferences arrive");
+    rig.updater.check_on_startup(false, true).await;
+    tokio::time::timeout(WAIT, launched).await.expect("the launch check settled").expect("task");
+
+    assert_eq!(source.manifest_requests(), 1);
+    assert_eq!(rig.updater.current_status().version.as_deref(), Some(CANDIDATE));
+}
+
+#[tokio::test]
+async fn a_launch_check_after_the_startup_check_settled_makes_no_second_request() {
+    let signer = Signer::new();
+    let source = FakeSource::release(&signer, b"new AppImage");
+    let rig = Rig::new(&signer, &source, Box::new(FakeInstaller::answering(vec![])));
+
+    rig.updater.check_on_startup(true, false).await;
+    tokio::time::timeout(WAIT, rig.updater.check_for_launch()).await.expect("settled");
+
+    assert_eq!(source.manifest_requests(), 1);
+    assert_eq!(rig.phase(), UpdatePhase::Available);
+}
+
+#[tokio::test]
+async fn a_button_for_another_release_leaves_the_release_now_held_untouched() {
+    let signer = Signer::new();
+    let source = FakeSource::release(&signer, b"new AppImage");
+    let installer = FakeInstaller::answering(vec![]);
+    let rig = Rig::new(&signer, &source, Box::new(Arc::clone(&installer)));
+    // The button was pressed for 0.6.9; a check replaced it with RELEASE
+    // before the button's task took the release.
+    rig.updater.check(false).await;
+
+    rig.updater.install_release_now("0.6.9").await;
+    rig.updater.install_release_on_quit("0.6.9").await;
+
+    let status = rig.updater.current_status();
+    assert_eq!((status.phase, status.version.as_deref()), (UpdatePhase::Available, Some(RELEASE)));
+    assert_eq!(source.downloads(), 0, "the other release was downloaded");
+    assert_eq!(installer.calls().len(), 0, "an install ran");
+    assert!(matches!(&*rig.updater.lock(), super::State::Available { staged: None, .. }));
+
+    rig.updater.install_release_on_quit(RELEASE).await;
+    assert_eq!(rig.phase(), UpdatePhase::InstallOnQuit, "the clicked release itself installs");
+}
+
 #[tokio::test]
 async fn a_candidate_signed_for_another_version_is_refused() {
     let signer = Signer::new();

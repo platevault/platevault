@@ -33,34 +33,25 @@
 //! A button pressed on a notification that an earlier run left in
 //! Notification Center relaunches the app, and the framework delivers the
 //! response only to a delegate installed before the app finishes launching
-//! (astro-plan-fzwjn). [`MacOffer::new`] runs before the event loop starts,
-//! so it installs the delegate and a listener for the category there, which
-//! holds such responses until the offer attaches ([`LaunchQueue`]). The
-//! offer then acts on them for their own release. A response to a request no
-//! responder of this run posted, which reaches the category's handler once
-//! a post registered it, goes there too.
+//! (astro-plan-fzwjn). The offer attaches ([`SystemOffer::attach_launch`])
+//! before the event loop starts, so it installs the delegate and registers
+//! the category there, through the same registration a post makes. A
+//! response to a request no responder of this run posted goes to the
+//! launch responder, which acts on it for its own release.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use platevault_notify_macos::{Action, AlertStyle, Authorization, NotificationCenter, Settings};
 use tokio::sync::oneshot;
 
 use super::{
-    request_for, Delivery, LaunchQueue, LaunchResponder, OfferAction, OfferText, Refusal,
-    Responder, SystemOffer,
+    request_for, Delivery, LaunchResponder, OfferAction, OfferText, Refusal, Responder, SystemOffer,
 };
 use crate::AppIdentity;
 
 /// The category the offer is posted in, which carries its buttons.
 const CATEGORY: &str = "update-offer";
-
-/// The process's responses to notifications no responder of this run
-/// posted.
-fn launch_queue() -> MutexGuard<'static, LaunchQueue> {
-    static QUEUE: OnceLock<Mutex<LaunchQueue>> = OnceLock::new();
-    QUEUE.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// The responder of every offer posted, by request identifier. Kept for the
 /// process, one per release offered, so a response or presentation that
@@ -71,6 +62,8 @@ struct Responders {
     by_request: HashMap<String, Responder>,
     /// The request of the last post, which [`SystemOffer::withdraw`] removes.
     last: Option<String>,
+    /// Where a response to a notification an earlier run posted goes.
+    launch: Option<LaunchResponder>,
 }
 
 impl Responders {
@@ -82,14 +75,14 @@ impl Responders {
         request
     }
 
-    /// The notification `request` reported `action`. False when no
-    /// responder of this process posted it.
-    fn respond(&self, request: &str, action: &str) -> bool {
-        let responder = self.by_request.get(request);
-        if let Some(responder) = responder {
+    /// The notification `request` reported `action`: its responder's, else
+    /// one an earlier run posted, for the launch responder.
+    fn respond(&self, request: &str, action: &str) {
+        if let Some(responder) = self.by_request.get(request) {
             responder.respond_identifier(action);
+        } else if let Some(launch) = &self.launch {
+            launch.respond_identifier(request, action);
         }
-        responder.is_some()
     }
 
     /// The notification `request` is presented while the app is frontmost:
@@ -107,20 +100,43 @@ pub struct MacOffer {
 }
 
 impl MacOffer {
-    /// The center posts under the bundle's own identifier. Call it before
-    /// the app finishes launching: it installs the center's delegate, which
-    /// a response that relaunched the app needs by then.
+    /// The center posts under the bundle's own identifier.
     pub fn new(_identity: &AppIdentity) -> Self {
-        if !platevault_notify_macos::listen(CATEGORY, |request, action| {
-            launch_queue().deliver(request, action);
-        }) {
-            tracing::debug!("no bundle: a response from an earlier run cannot reach the offer");
-        }
         Self { responders: Arc::default() }
     }
 
     fn responders(&self) -> MutexGuard<'_, Responders> {
         self.responders.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Register the offer's category with `text`'s buttons, its responses
+    /// and presentations going to the responders. `registered` reports
+    /// whether the framework holds it.
+    fn register(
+        &self,
+        center: &NotificationCenter,
+        text: &OfferText,
+        registered: impl FnOnce(bool) + Send + 'static,
+    ) {
+        let actions = OfferAction::ALL
+            .into_iter()
+            .map(|action| Action {
+                identifier: action.identifier().to_owned(),
+                title: text.label(action).to_owned(),
+            })
+            .collect();
+        let (responding, presenting) = (Arc::clone(&self.responders), Arc::clone(&self.responders));
+        center.register_category(
+            CATEGORY,
+            actions,
+            move |request, action| {
+                responding.lock().unwrap_or_else(PoisonError::into_inner).respond(request, action);
+            },
+            move |request| {
+                presenting.lock().unwrap_or_else(PoisonError::into_inner).present(request);
+            },
+            registered,
+        );
     }
 }
 
@@ -134,36 +150,9 @@ impl SystemOffer for MacOffer {
         cleared.await.map_err(|_| never_answered())?;
         let delivery = delivery(permission().await?)?;
         let (send, registered) = oneshot::channel();
-        {
-            let actions = OfferAction::ALL
-                .into_iter()
-                .map(|action| Action {
-                    identifier: action.identifier().to_owned(),
-                    title: text.label(action).to_owned(),
-                })
-                .collect();
-            let (responding, presenting) =
-                (Arc::clone(&self.responders), Arc::clone(&self.responders));
-            center()?.register_category(
-                CATEGORY,
-                actions,
-                move |request, action| {
-                    let ours = responding
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .respond(request, action);
-                    if !ours {
-                        launch_queue().deliver(request, action);
-                    }
-                },
-                move |request| {
-                    presenting.lock().unwrap_or_else(PoisonError::into_inner).present(request);
-                },
-                move |registered| {
-                    send.send(registered).ok();
-                },
-            );
-        }
+        self.register(&center()?, text, move |registered| {
+            send.send(registered).ok();
+        });
         if !registered.await.map_err(|_| never_answered())? {
             return Err(Refusal::Failed("the offer's buttons were not registered".to_owned()));
         }
@@ -182,8 +171,20 @@ impl SystemOffer for MacOffer {
         }
     }
 
-    fn attach_launch(&self, responder: LaunchResponder) {
-        launch_queue().attach(responder);
+    /// Install the center's delegate and register the category now, before
+    /// the app finishes launching, so a response that relaunched the app
+    /// reaches `responder`.
+    fn attach_launch(&self, responder: LaunchResponder, text: &OfferText) {
+        self.responders().launch = Some(responder);
+        let Some(center) = NotificationCenter::current() else {
+            tracing::debug!("no bundle: a response from an earlier run cannot reach the offer");
+            return;
+        };
+        self.register(&center, text, |registered| {
+            if !registered {
+                tracing::warn!("the offer's buttons were not registered at launch");
+            }
+        });
     }
 }
 
@@ -236,7 +237,9 @@ mod tests {
     use platevault_notify_macos::{AlertStyle, Authorization, Settings};
     use tokio::sync::mpsc;
 
-    use super::super::{allows, Event, OfferAction, Responder, Response};
+    use super::super::{
+        allows, request_for, Event, LaunchResponder, OfferAction, Responder, Response,
+    };
     use super::{delivery, Delivery, Refusal, Responders};
 
     #[test]
@@ -249,7 +252,7 @@ mod tests {
         // A newer release is posted, re-registering the category's handler,
         // before the response to the older alert is handled.
         responders.add(responder("0.7.1"));
-        assert!(responders.respond(&older, OfferAction::InstallNow.identifier()));
+        responders.respond(&older, OfferAction::InstallNow.identifier());
 
         let Ok(Event::Response { version, response }) = received.try_recv() else {
             panic!("the response did not reach a responder");
@@ -289,10 +292,22 @@ mod tests {
         let (events, mut received) = mpsc::unbounded_channel();
         let mut responders = Responders::default();
         responders.add(Responder { version: "0.7.0".to_owned(), events });
-        assert!(!responders.respond("update-offer", OfferAction::InstallNow.identifier()));
-        assert!(!responders.respond("update-offer-0.6.9", OfferAction::InstallNow.identifier()));
+        responders.respond("update-offer", OfferAction::InstallNow.identifier());
+        responders.respond("update-offer-0.6.9", OfferAction::InstallNow.identifier());
         responders.present("update-offer");
         assert!(received.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_response_no_post_of_this_run_made_goes_to_the_launch_responder() {
+        let (events, mut received) = mpsc::unbounded_channel();
+        let mut responders = Responders::default();
+        responders.launch = Some(LaunchResponder { events });
+        responders.respond(&request_for("0.7.0"), OfferAction::InstallOnQuit.identifier());
+        let Ok(Event::Launch { version, action }) = received.try_recv() else {
+            panic!("the response did not reach the launch responder");
+        };
+        assert_eq!((version.as_str(), action), ("0.7.0", OfferAction::InstallOnQuit));
     }
 
     #[test]

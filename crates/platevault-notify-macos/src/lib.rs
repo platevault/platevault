@@ -17,7 +17,7 @@ mod categories;
 #[allow(unsafe_code)] // the delegate class; its module states the contract
 mod delegate;
 
-pub use categories::{listen, Action};
+pub use categories::Action;
 
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};

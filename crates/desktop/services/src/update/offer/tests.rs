@@ -12,12 +12,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use contracts_core::updates::{UpdatePhase, UpdateStatus};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{oneshot, watch, Notify};
 
 use super::{
-    allows, judge_launched, request_for, version_of, Delivery, LaunchQueue, LaunchResponder,
-    Launched, OfferAction, OfferChannel, OfferText, Offers, Refusal, Responder, Response,
-    SystemOffer, UpdateOffer, OFFER_DEADLINE, PERSISTENT_OFFER_TIMEOUT,
+    allows, judge_launched, request_for, version_of, Delivery, LaunchResponder, Launched,
+    OfferAction, OfferChannel, OfferText, Offers, Refusal, Responder, Response, SystemOffer,
+    UpdateOffer, OFFER_DEADLINE, PERSISTENT_OFFER_TIMEOUT,
 };
 use crate::channels::{Feed as _, Latest};
 use crate::locale::{self, ShippedLocale};
@@ -43,12 +43,37 @@ async fn until(what: &str, condition: impl Fn() -> bool) {
 struct FakePort {
     status: Arc<watch::Sender<UpdateStatus>>,
     calls: Arc<Mutex<Vec<&'static str>>>,
+    /// The release each button's install was for.
+    releases: Arc<Mutex<Vec<String>>>,
+    /// How many launch checks the offer asked for.
+    launch_checks: Arc<Mutex<usize>>,
+    /// Ends the launch check under way.
+    launch_checked: Arc<Notify>,
 }
 
 impl FakePort {
     fn new() -> Self {
         let (status, _) = watch::channel(UpdateStatus::idle());
-        Self { status: Arc::new(status), calls: Arc::default() }
+        Self {
+            status: Arc::new(status),
+            calls: Arc::default(),
+            releases: Arc::default(),
+            launch_checks: Arc::default(),
+            launch_checked: Arc::default(),
+        }
+    }
+
+    fn releases(&self) -> Vec<String> {
+        self.releases.lock().unwrap().clone()
+    }
+
+    fn launch_checks(&self) -> usize {
+        *self.launch_checks.lock().unwrap()
+    }
+
+    /// The launch check is over, with whatever status the port shows.
+    fn finish_launch_check(&self) {
+        self.launch_checked.notify_one();
     }
 
     fn publish(&self, phase: UpdatePhase, version: &str) {
@@ -98,6 +123,22 @@ impl UpdatePort for FakePort {
     fn install_on_quit(&self) -> impl Future<Output = ()> + Send {
         self.record("install_on_quit");
         ready(())
+    }
+
+    fn install_release_now(&self, version: &str) -> impl Future<Output = ()> + Send {
+        self.releases.lock().unwrap().push(version.to_owned());
+        self.install_now()
+    }
+
+    fn install_release_on_quit(&self, version: &str) -> impl Future<Output = ()> + Send {
+        self.releases.lock().unwrap().push(version.to_owned());
+        self.install_on_quit()
+    }
+
+    fn check_for_launch(&self) -> impl Future<Output = ()> + Send {
+        *self.launch_checks.lock().unwrap() += 1;
+        let checked = Arc::clone(&self.launch_checked);
+        async move { checked.notified().await }
     }
 }
 
@@ -201,7 +242,7 @@ impl SystemOffer for FakeSystem {
         *self.withdrawn.lock().unwrap() += 1;
     }
 
-    fn attach_launch(&self, responder: LaunchResponder) {
+    fn attach_launch(&self, responder: LaunchResponder, _text: &OfferText) {
         *self.launch.lock().unwrap() = Some(responder);
     }
 }
@@ -554,33 +595,80 @@ async fn the_offer_speaks_the_locale_it_reads_at_the_time() {
 }
 
 // astro-plan-fzwjn: a button pressed on an alert an earlier run posted
-// relaunches the app, which acts on it for its own release.
+// relaunches the app, which acts on it for its own release. The fake port
+// starts Idle, as with automatic checks off.
 
 #[tokio::test]
-async fn install_now_on_an_alert_from_an_earlier_run_installs_once_the_release_is_found() {
+async fn install_now_on_an_alert_from_an_earlier_run_asks_for_a_check_and_installs_its_release() {
     let (port, system, offers) = started(Answer::Now(Ok(Delivery::Persistent)));
     system.answer_from_earlier_run("0.7.0", OfferAction::InstallNow.identifier());
+    until("the launch check", || port.launch_checks() == 1).await;
     port.publish(UpdatePhase::Checking, "0.7.0");
     port.publish(UpdatePhase::Available, "0.7.0");
     assert_eq!(port.first_calls().await, ["install_now"]);
+    assert_eq!(port.releases(), ["0.7.0"], "the button installs only its own release");
     published(&offers, &offer("0.7.0", OfferChannel::InApp)).await;
     assert_eq!(system.posts(), 0, "the answered release was offered again");
 }
 
 #[tokio::test]
-async fn install_on_quit_on_an_alert_from_an_earlier_run_marks_install_on_quit() {
+async fn install_on_quit_on_an_alert_from_an_earlier_run_asks_for_a_check_and_marks_it() {
     let (port, system, _offers) = started(Answer::Now(Ok(Delivery::Persistent)));
     system.answer_from_earlier_run("0.7.0", OfferAction::InstallOnQuit.identifier());
+    until("the launch check", || port.launch_checks() == 1).await;
     port.publish(UpdatePhase::Available, "0.7.0");
     assert_eq!(port.first_calls().await, ["install_on_quit"]);
+    assert_eq!(port.releases(), ["0.7.0"]);
+    assert_eq!(port.launch_checks(), 1, "one check per press");
 }
 
 #[tokio::test]
-async fn a_response_from_an_earlier_run_after_the_release_was_found_still_acts() {
+async fn an_ordinary_launch_asks_for_no_check() {
+    let (port, _system, offers) = started(Answer::Now(Ok(Delivery::Persistent)));
+    port.publish(UpdatePhase::Available, "0.7.0");
+    published(&offers, &offer("0.7.0", OfferChannel::System)).await;
+    assert_eq!(port.launch_checks(), 0);
+    assert_eq!(port.calls(), NO_CALLS);
+}
+
+#[tokio::test]
+async fn a_press_is_dropped_once_its_check_is_over_and_a_later_check_does_not_revive_it() {
+    let (port, system, offers) = started(Answer::Now(Ok(Delivery::Persistent)));
+    system.answer_from_earlier_run("0.7.0", OfferAction::InstallNow.identifier());
+    until("the launch check", || port.launch_checks() == 1).await;
+    // No check ran: the startup preferences never arrived.
+    port.finish_launch_check();
+    until("the press dropped", || offers.launches_settled() == 1).await;
+    port.publish(UpdatePhase::Available, "0.7.0");
+    published(&offers, &offer("0.7.0", OfferChannel::System)).await;
+    assert_eq!(port.calls(), NO_CALLS);
+}
+
+#[tokio::test]
+async fn a_matching_press_survives_a_later_stale_one_until_the_check_settles() {
+    let (port, system, offers) = started(Answer::Now(Ok(Delivery::Persistent)));
+    port.publish(UpdatePhase::Checking, "0.7.0");
+    system.answer_from_earlier_run("0.7.0", OfferAction::InstallNow.identifier());
+    system.answer_from_earlier_run("0.6.9", OfferAction::InstallOnQuit.identifier());
+    until("the launch check", || port.launch_checks() == 1).await;
+    port.publish(UpdatePhase::Available, "0.7.0");
+    assert_eq!(port.first_calls().await, ["install_now"]);
+    until("both presses settled", || offers.launches_settled() == 2).await;
+    assert_eq!(port.calls(), ["install_now"]);
+    assert_eq!(port.releases(), ["0.7.0"]);
+    assert_eq!(port.launch_checks(), 1, "one check for both presses");
+}
+
+#[tokio::test]
+async fn a_response_from_an_earlier_run_after_the_release_was_found_acts_and_withdraws_this_runs_alert(
+) {
     let (port, system, offers) = on_screen().await;
+    assert_eq!(system.withdrawn(), 0);
     system.answer_from_earlier_run("0.7.0", OfferAction::InstallNow.identifier());
     assert_eq!(port.first_calls().await, ["install_now"]);
     published(&offers, &offer("0.7.0", OfferChannel::InApp)).await;
+    assert_eq!(system.withdrawn(), 1, "this run's alert for the answered release stayed");
+    assert_eq!(port.launch_checks(), 0, "a settled check needs no other");
 }
 
 #[tokio::test]
@@ -601,10 +689,9 @@ async fn an_alert_from_an_earlier_run_is_dropped_once_a_check_settles_on_up_to_d
     let (port, system, offers) = started(Answer::Now(Ok(Delivery::Persistent)));
     port.publish(UpdatePhase::UpToDate, "0.6.9");
     system.answer_from_earlier_run("0.7.0", OfferAction::InstallNow.identifier());
-    // The response is judged before this status, which it precedes in the
-    // queue, and a later offer of its release does not revive it.
-    port.publish(UpdatePhase::Available, "0.7.1");
-    published(&offers, &offer("0.7.1", OfferChannel::System)).await;
+    // Judged against UpToDate alone, before anything else is published.
+    until("the press dropped", || offers.launches_settled() == 1).await;
+    assert_eq!(port.launch_checks(), 0, "a settled check needs no other");
     port.publish(UpdatePhase::Available, "0.7.0");
     published(&offers, &offer("0.7.0", OfferChannel::System)).await;
     assert_eq!(port.calls(), NO_CALLS);
@@ -617,6 +704,7 @@ async fn a_body_click_on_an_alert_from_an_earlier_run_does_nothing() {
     port.publish(UpdatePhase::Available, "0.7.0");
     published(&offers, &offer("0.7.0", OfferChannel::System)).await;
     assert_eq!(port.calls(), NO_CALLS);
+    assert_eq!(port.launch_checks(), 0);
 }
 
 #[test]
@@ -664,29 +752,6 @@ fn an_offer_request_names_its_release_and_nothing_else_does() {
     for other in ["update-offer", "update-offer-", "reminder-window-3", ""] {
         assert_eq!(version_of(other), None, "{other}");
     }
-}
-
-#[test]
-fn launch_responses_queue_until_the_offer_attaches_then_pass_straight_through() {
-    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
-    let mut queue = LaunchQueue::default();
-    queue.deliver(&request_for("0.7.0"), OfferAction::InstallNow.identifier());
-    queue.deliver("reminder-window-3", OfferAction::InstallNow.identifier());
-    queue.attach(LaunchResponder { events });
-    queue.deliver(&request_for("0.7.1"), OfferAction::InstallOnQuit.identifier());
-    let delivered: Vec<_> = std::iter::from_fn(|| received.try_recv().ok())
-        .map(|event| match event {
-            super::Event::Launch { version, action } => (version, action),
-            _ => panic!("a launch response was reported as something else"),
-        })
-        .collect();
-    assert_eq!(
-        delivered,
-        [
-            ("0.7.0".to_owned(), OfferAction::InstallNow),
-            ("0.7.1".to_owned(), OfferAction::InstallOnQuit)
-        ]
-    );
 }
 
 #[test]

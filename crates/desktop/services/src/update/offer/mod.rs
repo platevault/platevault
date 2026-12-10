@@ -48,10 +48,14 @@
 //! A button pressed on a notification an earlier run of the app posted
 //! reaches this run when the OS relaunches the app to deliver it (macOS,
 //! astro-plan-fzwjn). Its request identifier names its release
-//! ([`version_of`]), so the offer acts on it once the startup check finds
-//! that release installable, and drops it once the check settles on
-//! anything else (`judge_launched`). The answered release is not offered
-//! again.
+//! ([`version_of`]), so the offer acts on it once a check finds that
+//! release installable, and drops it once the check settles on anything
+//! else (`judge_launched`). The press is itself a request for one check
+//! ([`UpdatePort::check_for_launch`]), even with automatic checks off; the
+//! responses wait for that check alone and are dropped once it is over.
+//! The button installs only the release it was pressed for
+//! ([`UpdatePort::install_release_now`]). The answered release is not
+//! offered again.
 //!
 //! [`SystemOffer`] is the seam to the OS ([`platform`]): macOS posts through
 //! `UNUserNotificationCenter` in a category carrying both actions, Windows
@@ -70,6 +74,7 @@ mod windows;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod xdg;
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -253,6 +258,9 @@ enum Event {
         version: String,
         action: OfferAction,
     },
+    /// The check the responses from an earlier run asked for is over, or
+    /// none will run.
+    LaunchChecked,
     /// The update status ended with the updater.
     Ended,
 }
@@ -312,33 +320,6 @@ impl LaunchResponder {
     }
 }
 
-/// Responses the OS delivers before the offer attaches, held until it does.
-#[cfg(any(target_os = "macos", test))]
-#[derive(Default)]
-struct LaunchQueue {
-    queued: Vec<(String, String)>,
-    responder: Option<LaunchResponder>,
-}
-
-#[cfg(any(target_os = "macos", test))]
-impl LaunchQueue {
-    /// The notification `request` reported `identifier`.
-    fn deliver(&mut self, request: &str, identifier: &str) {
-        match &self.responder {
-            Some(responder) => responder.respond_identifier(request, identifier),
-            None => self.queued.push((request.to_owned(), identifier.to_owned())),
-        }
-    }
-
-    /// Pass every queued response, and each later one, to `responder`.
-    fn attach(&mut self, responder: LaunchResponder) {
-        for (request, identifier) in self.queued.drain(..) {
-            responder.respond_identifier(&request, &identifier);
-        }
-        self.responder = Some(responder);
-    }
-}
-
 /// What becomes of a button pressed on an earlier run's notification under
 /// the port's status.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -380,9 +361,10 @@ pub trait SystemOffer: Send + Sync + 'static {
     fn withdraw(&self);
 
     /// Report each button pressed on an offer notification that an earlier
-    /// run of the app posted to `responder`, those delivered already first.
-    /// Where the OS does not relaunch the app to deliver one, nothing.
-    fn attach_launch(&self, _responder: LaunchResponder) {}
+    /// run of the app posted to `responder`. Called before the app finishes
+    /// launching; `text` words the buttons. Where the OS does not relaunch
+    /// the app to deliver one, nothing.
+    fn attach_launch(&self, _responder: LaunchResponder, _text: &OfferText) {}
 }
 
 #[cfg(target_os = "macos")]
@@ -415,6 +397,9 @@ pub fn allows(status: &UpdateStatus, version: &str, action: OfferAction) -> bool
 #[derive(Clone)]
 pub struct Offers {
     published: Arc<watch::Sender<UpdateOffer>>,
+    /// How many responses from an earlier run were acted on or dropped.
+    #[cfg(test)]
+    launches_settled: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Offers {
@@ -432,10 +417,18 @@ impl Offers {
         S: SystemOffer,
     {
         let (published, _) = watch::channel(UpdateOffer::none());
+        #[cfg(test)]
+        let launches_settled = Arc::default();
         let published = Arc::new(published);
         let (events, received) = mpsc::unbounded_channel();
         let statuses = forward_statuses(port.status(), events.clone());
-        system.attach_launch(LaunchResponder { events: events.clone() });
+        // The buttons' words; the version is not part of them.
+        match OfferText::new(locale(), "") {
+            Ok(text) => system.attach_launch(LaunchResponder { events: events.clone() }, &text),
+            Err(error) => {
+                tracing::warn!(%error, "a button pressed on an earlier run's alert cannot reach the offer");
+            }
+        }
         let offer = Offer {
             status: port.status(),
             port,
@@ -445,18 +438,34 @@ impl Offers {
             published: Arc::clone(&published),
             offered: None,
             outstanding: None,
-            launched: None,
+            launched: BTreeMap::new(),
+            launch_checking: false,
+            #[cfg(test)]
+            launches_settled: Arc::clone(&launches_settled),
         };
         let task = async move {
             tokio::join!(statuses, offer.run(received));
         };
-        (Self { published }, task)
+        (
+            Self {
+                published,
+                #[cfg(test)]
+                launches_settled,
+            },
+            task,
+        )
     }
 
     /// Where the offer for the release the last check found stands.
     #[must_use]
     pub fn current(&self) -> UpdateOffer {
         self.published.borrow().clone()
+    }
+
+    /// How many responses from an earlier run were acted on or dropped.
+    #[cfg(test)]
+    fn launches_settled(&self) -> usize {
+        self.launches_settled.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The current offer first, then each change.
@@ -489,9 +498,13 @@ struct Offer<P, S, L> {
     offered: Option<String>,
     /// The notification for `offered`, while it is posted and unanswered.
     outstanding: Option<Outstanding>,
-    /// A button pressed on an earlier run's notification, until a check
-    /// settles whether it still applies.
-    launched: Option<(String, OfferAction)>,
+    /// The button pressed on each release's notification an earlier run
+    /// posted, until the check they asked for settles whether it applies.
+    launched: BTreeMap<String, OfferAction>,
+    /// Whether that check is under way.
+    launch_checking: bool,
+    #[cfg(test)]
+    launches_settled: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// A posted notification the user has not answered.
@@ -521,10 +534,14 @@ where
                         self.on_response(&version, response);
                     }
                     Some(Event::HeadsUp { version }) => self.on_heads_up(&version),
-                    Some(Event::Launch { version, action }) => {
-                        self.launched = Some((version, action));
+                    Some(Event::Launch { version, action }) => self.on_launch(version, action),
+                    Some(Event::LaunchChecked) => {
+                        self.launch_checking = false;
                         let now = self.status.current();
                         self.settle_launched(&now);
+                        for (version, action) in std::mem::take(&mut self.launched) {
+                            self.drop_launched(&version, action, &now);
+                        }
                     }
                     Some(Event::Ended) | None => return,
                 },
@@ -603,41 +620,76 @@ where
             return;
         }
         // Each on its own task, as each in-app button runs its own command.
+        // The release goes with it: the updater installs nothing else.
         let port = self.port.clone();
+        let version = version.to_owned();
         tokio::spawn(async move {
             match action {
-                OfferAction::InstallNow => port.install_now().await,
-                OfferAction::InstallOnQuit => port.install_on_quit().await,
+                OfferAction::InstallNow => port.install_release_now(&version).await,
+                OfferAction::InstallOnQuit => port.install_release_on_quit(&version).await,
             }
         });
     }
 
-    /// Run the button pressed on an earlier run's notification once `status`
-    /// allows it, or drop it once `status` rules it out. True when it ran for
-    /// the release `status` offers, which is then not offered again: the
-    /// user already answered it.
+    /// A button pressed on the notification for `version` an earlier run
+    /// posted. It waits for one check, which it asks for unless one is
+    /// under way or already settled.
+    fn on_launch(&mut self, version: String, action: OfferAction) {
+        self.launched.insert(version, action);
+        let now = self.status.current();
+        self.settle_launched(&now);
+        if self.launched.is_empty() || self.launch_checking {
+            return;
+        }
+        self.launch_checking = true;
+        let (port, events) = (self.port.clone(), self.events.clone());
+        tokio::spawn(async move {
+            port.check_for_launch().await;
+            events.send(Event::LaunchChecked).ok();
+        });
+    }
+
+    /// Run the button pressed on an earlier run's notification whose release
+    /// `status` offers, and drop each `status` rules out; the rest keep
+    /// waiting. True when one ran for the release `status` offers, which is
+    /// then not offered again: the user already answered it.
     fn settle_launched(&mut self, status: &UpdateStatus) -> bool {
-        let Some((version, action)) = self.launched.take() else { return false };
-        match judge_launched(status, &version, action) {
-            Launched::Wait => {
-                self.launched = Some((version, action));
-                false
-            }
-            Launched::Drop => {
-                tracing::info!(?action, version, phase = ?status.phase, "a stale offer button from an earlier run was ignored");
-                false
-            }
-            Launched::Act => {
-                let offered_now = status.phase == UpdatePhase::Available;
-                if offered_now && self.offered.as_deref() != Some(version.as_str()) {
-                    self.withdraw();
-                    self.offered = Some(version.clone());
-                    self.publish(&version, OfferChannel::InApp);
+        let mut acted = false;
+        for (version, action) in std::mem::take(&mut self.launched) {
+            match judge_launched(status, &version, action) {
+                Launched::Wait => {
+                    self.launched.insert(version, action);
                 }
-                self.on_response(&version, Response::Chose(action));
-                offered_now
+                Launched::Drop => self.drop_launched(&version, action, status),
+                Launched::Act => {
+                    let offered_now = status.phase == UpdatePhase::Available;
+                    if self.offered.as_deref() == Some(version.as_str()) {
+                        // This run's own alert for the release is still on
+                        // screen: the user answered the earlier one.
+                        self.withdraw();
+                    } else if offered_now {
+                        self.withdraw();
+                        self.offered = Some(version.clone());
+                        self.publish(&version, OfferChannel::InApp);
+                    }
+                    self.on_response(&version, Response::Chose(action));
+                    self.settled_one();
+                    acted |= offered_now;
+                }
             }
         }
+        acted
+    }
+
+    fn drop_launched(&self, version: &str, action: OfferAction, status: &UpdateStatus) {
+        tracing::info!(?action, version, phase = ?status.phase, "a stale offer button from an earlier run was ignored");
+        self.settled_one();
+    }
+
+    #[allow(clippy::unused_self)] // counts only in tests
+    fn settled_one(&self) {
+        #[cfg(test)]
+        self.launches_settled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn on_heads_up(&mut self, version: &str) {
