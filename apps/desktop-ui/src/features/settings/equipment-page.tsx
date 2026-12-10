@@ -17,7 +17,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Plus } from "lucide-react"
 import { useState } from "react"
-import { type Camera, type ColorKind, type EquipmentInput, library, type Rig } from "@/api/ipc"
+import { type Camera, type ColorKind, type Equipment, type EquipmentInput, library, type Rig } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { Column, MenuItem } from "@/components/app/contracts"
 import { NumberField, SelectField, SwitchField, TextField } from "@/components/app/fields"
@@ -27,7 +27,8 @@ import { formatList, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { Read } from "./parts"
 import { RigFiltersDialog } from "./rig-filters-dialog"
-import { camerasQuery, rigsQuery, settingsWrite, useSubmission } from "./queries"
+import { useHeldSave } from "./held-save"
+import { camerasQuery, rigsQuery, settingsWrite } from "./queries"
 
 
 type ColorChoice = ColorKind | "unknown"
@@ -158,10 +159,10 @@ function draftOf(rig: Rig | null): RigDraft {
   }
 }
 
-function inputOf(rig: Rig | null, draft: RigDraft): EquipmentInput {
+function inputOf(id: string | null, draft: RigDraft): EquipmentInput {
   const text = (value: string) => value.trim() || null
   return {
-    id: rig?.equipment.id ?? draft.createId,
+    id,
     name: draft.name.trim(),
     camera: text(draft.camera),
     telescope: text(draft.telescope),
@@ -173,6 +174,22 @@ function inputOf(rig: Rig | null, draft: RigDraft): EquipmentInput {
   }
 }
 
+/** The record a dialog saves over: its id (a new record's chosen id) and its revision (null to create). */
+interface RecordAt {
+  id: string | null
+  revision: number | null
+}
+
+const RIG_FIELDS = ["name", "camera", "telescope", "focalLengthMm", "pixelSizeUm", "sensorWidthPx", "sensorHeightPx", "colorKind"] as const satisfies readonly (keyof RigDraft)[]
+const CAMERA_FIELDS = ["model", "alias", "noDarks", "noBias"] as const satisfies readonly (keyof CameraDraft)[]
+
+/** Equal as the library saves them: text trimmed. */
+function sameValue<D>(field: keyof D, a: D, b: D): boolean {
+  const x = a[field]
+  const y = b[field]
+  return typeof x === "string" && typeof y === "string" ? x.trim() === y.trim() : x === y
+}
+
 const positive = (value: number | null) => value === null || (Number.isFinite(value) && value > 0)
 const wholePositive = (value: number | null) => value === null || (Number.isInteger(value) && value > 0)
 
@@ -181,7 +198,7 @@ function RigDialog({ rig, open, onOpenChange }: { rig: Rig | null; open: boolean
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<RigDraft>(open, () => draftOf(rig))
-  const submit = useSubmission()
+  const save = useHeldSave<RigDraft, RecordAt, Equipment>(() => ({ draft: values, at: { id: rig?.equipment.id ?? values.createId, revision: rig ? rig.equipment.decisionRevision : null } }))
   const label = m.settings_save()
   const errors = {
     name: values.name.trim() ? undefined : m.settings_name_required(),
@@ -205,11 +222,29 @@ function RigDialog({ rig, open, onOpenChange }: { rig: Rig | null; open: boolean
         label,
         kind: "primary",
         unavailable: blockedByErrors(m, label, errors),
-        run: () => {
-          const input = inputOf(rig, values)
-          const expected = rig ? rig.equipment.decisionRevision : null
-          return refusing(settingsWrite(client, () => submit([input, expected], (id) => library.librarySaveEquipment(input, expected, id))), RIG_PATHS)
-        },
+        run: () =>
+          refusing(
+            settingsWrite(client, () =>
+              save(values, {
+                command: "librarySaveEquipment",
+                fields: RIG_FIELDS,
+                same: sameValue,
+                send: (draft, at) => {
+                  const input = inputOf(at.id, draft)
+                  return (id) => library.librarySaveEquipment(input, at.revision, id)
+                },
+                read: async (at, reply) => {
+                  const id = reply?.id ?? at.id
+                  const read = await library.libraryListRigFilters()
+                  if (!read.ok) return read
+                  const saved = read.data.find((r) => r.equipment.id === id)
+                  return { ok: true, data: saved ? { draft: { ...draftOf(saved), createId: null }, at: { id: saved.equipment.id, revision: saved.equipment.decisionRevision } } : null }
+                },
+                set,
+              }),
+            ),
+            RIG_PATHS,
+          ),
       }}
     >
       <TextField label={m.equipment_rig_name()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
@@ -250,18 +285,27 @@ function CameraDialog({ camera, open, onOpenChange }: { camera: Camera | null; o
   const { values, set, shown, refusing } = useDialogForm<CameraDraft>(open, () => cameraDraftOf(camera))
   const label = m.settings_save()
   const errors = { model: values.model.trim() ? undefined : m.settings_name_required() }
-  const submit = useSubmission()
-  const save = () => {
-    const input = {
-      id: camera?.id ?? values.createId,
-      model: values.model.trim(),
-      alias: values.alias.trim() || null,
-      noDarks: values.noDarks,
-      noBias: values.noBias,
-    }
-    const expected = camera?.revision ?? null
-    return settingsWrite(client, () => submit([input, expected], (id) => library.librarySaveCamera(input, expected, id)))
-  }
+  const held = useHeldSave<CameraDraft, RecordAt, Camera>(() => ({ draft: values, at: { id: camera?.id ?? values.createId, revision: camera?.revision ?? null } }))
+  const save = () =>
+    settingsWrite(client, () =>
+      held(values, {
+        command: "librarySaveCamera",
+        fields: CAMERA_FIELDS,
+        same: sameValue,
+        send: (draft, at) => {
+          const input = { id: at.id, model: draft.model.trim(), alias: draft.alias.trim() || null, noDarks: draft.noDarks, noBias: draft.noBias }
+          return (id) => library.librarySaveCamera(input, at.revision, id)
+        },
+        read: async (at, reply) => {
+          const id = reply?.id ?? at.id
+          const read = await library.libraryListCameras()
+          if (!read.ok) return read
+          const saved = read.data.find((c) => c.id === id)
+          return { ok: true, data: saved ? { draft: { ...cameraDraftOf(saved), createId: null }, at: { id: saved.id, revision: saved.revision } } : null }
+        },
+        set,
+      }),
+    )
 
   return (
     <FormDialog

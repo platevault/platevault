@@ -409,3 +409,55 @@ async fn confirming_a_rig_records_the_version_of_the_sessions_night() {
         assert_eq!(catalog.session_camera(session.id).await.unwrap(), Some(camera.clone()));
     }
 }
+
+/// A retried rig-filter submit answers the whole `Rig` it committed, recorded
+/// in its write transaction: a rename or a delete of the rig since never
+/// changes the replay, and the replay writes nothing (PLAN-EQ-FR-06).
+#[tokio::test]
+async fn a_replayed_rig_filter_submit_answers_the_recorded_rig() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(temp.path()).await;
+    let rig = saved(&library, &redcat()).await;
+    let ha = filter("Ha", &["Ha"], &[Band::Ha]);
+    let submission =
+        persistence_library::Submission::new(Uuid::new_v4(), "rig_filters_save", &"request")
+            .unwrap();
+    let created = [ha.id];
+    let save = || {
+        library.save_rig_filters_editing_as(
+            rig.id,
+            std::slice::from_ref(&ha),
+            0,
+            &[],
+            &created,
+            Some(&submission),
+        )
+    };
+    let first = save().await.unwrap();
+    assert_eq!(first.equipment.name, "RedCat");
+
+    let renamed = library
+        .catalog()
+        .save_equipment(
+            &Equipment { name: "RedCat 51".into(), ..rig.clone() },
+            Some(rig.decision_revision),
+        )
+        .await
+        .unwrap();
+    let replayed = save().await.unwrap();
+    assert_eq!(
+        replayed.equipment.name, "RedCat",
+        "the replay answers the recorded rig, not the renamed one"
+    );
+    assert_eq!(replayed.filters, first.filters);
+    assert_eq!(replayed.bands, first.bands);
+
+    library.catalog().save_rig_filters(rig.id, &[], 1).await.unwrap();
+    library.catalog().delete_equipment(rig.id, renamed.decision_revision).await.unwrap();
+    let after_delete = save().await.unwrap();
+    assert_eq!(
+        after_delete.equipment.name, "RedCat",
+        "a committed submit replays after the rig is deleted"
+    );
+    assert_eq!(after_delete.filters, first.filters);
+}

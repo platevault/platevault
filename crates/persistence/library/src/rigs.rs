@@ -19,8 +19,8 @@ pub mod versions;
 pub use records::refuse_deleted;
 
 use platevault_model::{
-    normalize_rig_filters, FilterRecord, FilterRecordEdit, LibraryError, OpticsSignature, Revision,
-    RigFilter, RigFilterValue, RigFilterValues, RigFilters,
+    normalize_rig_filters, Equipment, FilterRecord, FilterRecordEdit, LibraryError,
+    OpticsSignature, Revision, RigFilter, RigFilterValue, RigFilterValues, RigFilters,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -140,6 +140,41 @@ impl Catalog {
         created: &[Uuid],
         submission: Option<&crate::Submission>,
     ) -> Result<RigFilters> {
+        self.save_rig_filters_replying_as(
+            equipment_id,
+            filters,
+            expected_revision,
+            edits,
+            created,
+            submission,
+            |_, filters| filters,
+        )
+        .await
+    }
+
+    /// [`Self::save_rig_filters_editing_as`], answering with `reply` built
+    /// from the rig's equipment and saved list as they read inside the write
+    /// transaction. The reply is what a `submission` records, so a retry of a
+    /// committed submit answers it verbatim, even after the rig was renamed
+    /// or deleted since.
+    ///
+    /// # Errors
+    /// As for [`Self::save_rig_filters_editing_as`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_rig_filters_replying_as<R, F>(
+        &self,
+        equipment_id: Uuid,
+        filters: &[RigFilter],
+        expected_revision: Revision,
+        edits: &[FilterRecordEdit],
+        created: &[Uuid],
+        submission: Option<&crate::Submission>,
+        reply: F,
+    ) -> Result<R>
+    where
+        R: serde::Serialize + serde::de::DeserializeOwned,
+        F: Fn(Equipment, RigFilters) -> R,
+    {
         if let Some(edit) = edits.iter().find(|edit| filters.iter().all(|f| f.id != edit.id)) {
             return Err(LibraryError::InvalidInput(format!(
                 "filter {} is edited but not on the list",
@@ -147,7 +182,7 @@ impl Catalog {
             )));
         }
         let saved = submitted_txn!(self, submission, |conn| {
-            load_equipment(conn, equipment_id).await?;
+            let equipment = load_equipment(conn, equipment_id).await?;
             let current: Option<i64> =
                 sqlx::query_scalar("SELECT revision FROM rig_filter_lists WHERE equipment_id = ?1")
                     .bind(equipment_id.to_string())
@@ -170,7 +205,7 @@ impl Catalog {
             for edit in edits {
                 records::check_rigs_selecting(conn, edit.id).await?;
             }
-            load_rig_filters(conn, equipment_id).await?
+            reply(equipment, load_rig_filters(conn, equipment_id).await?)
         });
         Ok(saved)
     }

@@ -118,8 +118,9 @@ impl Library {
     }
 
     /// [`Self::save_rig_filters_editing`] as one user submit: a `submission`
-    /// that already committed returns the list it saved and writes nothing,
-    /// with the rig as it reads now.
+    /// that already committed returns the whole `Rig` it answered, recorded
+    /// in the same transaction, and writes nothing, even after the rig was
+    /// renamed or deleted since.
     ///
     /// # Errors
     /// As for [`persistence_library::Catalog::save_rig_filters_editing_as`].
@@ -132,19 +133,17 @@ impl Library {
         created: &[Uuid],
         submission: Option<&persistence_library::Submission>,
     ) -> Result<Rig, LibraryError> {
-        let filters = self
-            .catalog()
-            .save_rig_filters_editing_as(
+        self.catalog()
+            .save_rig_filters_replying_as(
                 equipment_id,
                 filters,
                 expected_revision,
                 edits,
                 created,
                 submission,
+                rig,
             )
-            .await?;
-        let equipment = self.catalog().equipment(equipment_id).await?;
-        Ok(rig(equipment, filters))
+            .await
     }
 
     /// FILTER values on sessions confirmed to a rig that no filter on that rig

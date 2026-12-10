@@ -11,7 +11,6 @@
  * as they are, and the caller keeps the user's draft.
  */
 import type { QueryClient } from "@tanstack/react-query"
-import { useRef } from "react"
 import { data, library, type ActionResult, type NativePathWire, type ScanOperation } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 
@@ -159,24 +158,6 @@ export function isConflict(result: ActionResult<unknown>): boolean {
  */
 export function mayHaveCommitted(result: ActionResult<unknown>): boolean {
   return !result.ok && (result.failure.source === "ipc" || result.failure.error.code === "persistence_failure")
-}
-
-/**
- * One submission id per user submit (PLAN-EQ-FR-06): minted for a new
- * request and sent again while the same request is retried after a failure
- * that may have committed, so the library answers a committed save with its
- * recorded result and writes nothing. A changed request, a success or a
- * refusal that wrote nothing starts a new submit.
- */
-export function useSubmission() {
-  const held = useRef<{ request: string; id: string } | null>(null)
-  return async function submit<T>(request: unknown, send: (submissionId: string) => Promise<ActionResult<T>>): Promise<ActionResult<T>> {
-    const key = JSON.stringify(request)
-    const id = held.current?.request === key ? held.current.id : crypto.randomUUID()
-    const result = await send(id)
-    held.current = mayHaveCommitted(result) ? { request: key, id } : null
-    return result
-  }
 }
 
 /**
