@@ -218,12 +218,9 @@ fn seconds(coverage: &Value, field: &str) -> f64 {
         .fold(0.0, |sum, c| sum + c[field].as_f64().expect(field))
 }
 
-// One journey, kept in one piece.
-#[allow(clippy::too_many_lines)]
-#[test]
-fn a_re_registered_archive_folder_inherits_nothing_retired() {
-    let root = tempfile::tempdir().unwrap();
-    let archive = root.path().join("Archive/NGC7000");
+/// The archive S13 names: 158 lights over four nights; returns it and its manifest.
+fn build_archive(root: &Path) -> (std::path::PathBuf, BTreeSet<(String, String)>) {
+    let archive = root.join("Archive/NGC7000");
     // 46 + 46 + 46 pointed lights (11h 30m) and 20 without pointing: 158.
     for (day, count, pointed, object) in [
         ("2026-09-18", 46, true, None),
@@ -238,18 +235,23 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
     }
     let before = tree(&archive);
     assert_eq!(before.len(), 158);
-    let shell = Shell::open(&root.path().join("library"));
+    (archive, before)
+}
 
-    // Before: one registered folder, one Target, one confirmed rig, usable frames.
-    let first = shell.call(
+fn register(shell: &Shell, archive: &Path) -> Value {
+    shell.call(
         "library_register_location",
-        &json!({ "path": native(&archive), "displayName": "Archive", "role": "captures" }),
+        &json!({ "path": native(archive), "displayName": "Archive", "role": "captures" }),
     )["id"]
-        .clone();
-    shell.scan(&first);
-    let old = shell.sessions(&first);
-    assert_eq!(old.len(), 4, "{old:#?}");
-    // A catalog correction on one pointed session's frames, before retirement.
+        .clone()
+}
+
+fn session_id(summary: &Value) -> String {
+    summary["session"]["id"].as_str().unwrap().to_string()
+}
+
+/// A catalog correction on one pointed session's frames; returns their paths.
+fn correct_one_session(shell: &Shell, location: &Value, old: &[Value]) -> BTreeSet<String> {
     let corrected = old
         .iter()
         .map(|s| shell.detail(&s["session"]["id"]))
@@ -270,19 +272,19 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
         "library_confirm_metadata",
         &json!({ "previewId": preview["id"], "expected": expected_assets(&corrected) }),
     );
-    let corrected_paths: BTreeSet<String> = corrected["assets"]
+    let paths: BTreeSet<String> = corrected["assets"]
         .as_array()
         .unwrap()
         .iter()
         .map(|a| a["relativePath"].to_string())
         .collect();
-    assert_eq!(corrected_paths.len(), 46);
-    let old = shell.sessions(&first);
-    assert_eq!(old.len(), 4, "the correction regroups nothing: {old:#?}");
-    let after: Vec<Value> = old
+    assert_eq!(paths.len(), 46);
+    let regrouped = shell.sessions(location);
+    assert_eq!(regrouped.len(), 4, "the correction regroups nothing: {regrouped:#?}");
+    let after: Vec<Value> = regrouped
         .iter()
         .flat_map(|s| shell.detail(&s["session"]["id"])["assets"].as_array().unwrap().clone())
-        .filter(|a| corrected_paths.contains(&a["relativePath"].to_string()))
+        .filter(|a| paths.contains(&a["relativePath"].to_string()))
         .collect();
     assert_eq!(after.len(), 46);
     assert!(
@@ -292,7 +294,11 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
                 && a["observed"]["object"].is_null()),
         "the correction holds on the old copies: {after:#?}"
     );
-    let target = shell.call(
+    paths
+}
+
+fn save_target(shell: &Shell) -> Value {
+    shell.call(
         "library_save_target",
         &json!({
             "target": {
@@ -304,8 +310,11 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
             "expectedRevision": null,
         }),
     )["candidate"]["id"]
-        .clone();
-    let rig = shell.call(
+        .clone()
+}
+
+fn save_rig(shell: &Shell) -> Value {
+    shell.call(
         "library_save_equipment",
         &json!({
             "equipment": {
@@ -322,11 +331,15 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
             "expectedRevision": null,
         }),
     )["id"]
-        .clone();
-    for summary in &old {
+        .clone()
+}
+
+/// Confirm the Target and the rig on every session and mark its frames Usable.
+fn confirm_all(shell: &Shell, location: &Value, old: &[Value], target: &Value, rig: &Value) {
+    for summary in old {
         let pending = json!([expected(summary)]);
         shell.call("library_associate_target", &json!({ "expected": pending, "targetId": target }));
-        let fresh = shell.sessions(&first);
+        let fresh = shell.sessions(location);
         let current =
             fresh.iter().find(|s| s["session"]["id"] == summary["session"]["id"]).unwrap();
         shell.call(
@@ -344,11 +357,16 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
     let coverage = shell.call("library_target_coverage", &json!({ "targetId": target }));
     assert_eq!(seconds(&coverage, "capturedSeconds"), 47_400.0, "{coverage:#}");
     assert_eq!(seconds(&coverage, "usableSeconds"), 47_400.0, "{coverage:#}");
-    // A Project holds the first session, with its rig confirmed.
-    let held_session: Uuid =
-        serde_json::from_value(old[0]["session"]["id"].clone()).expect("session id");
-    let library = shell.webview.state::<Arc<Library>>();
-    let project = tauri::async_runtime::block_on(async {
+}
+
+fn library(shell: &Shell) -> tauri::State<'_, Arc<Library>> {
+    shell.webview.state::<Arc<Library>>()
+}
+
+/// A Project that holds `session`, with its rig confirmed.
+fn create_project(shell: &Shell, session: Uuid, target: &Value, rig: &Value) -> Uuid {
+    let library = library(shell);
+    tauri::async_runtime::block_on(async {
         let input = ProjectInput {
             name: "NGC 7000".into(),
             notes: None,
@@ -360,22 +378,25 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
             goals: Vec::new(),
         };
         let project = library.catalog().create_project(&input).await.expect("project");
-        membership_support::hold(&library, project.id, held_session).await;
+        membership_support::hold(&library, project.id, session).await;
         project.id
-    });
-    let held = tauri::async_runtime::block_on(library.catalog().project_desired(project))
-        .expect("project holds sessions")
-        .sessions;
-    let old_ids: BTreeSet<String> =
-        old.iter().map(|s| s["session"]["id"].as_str().unwrap().to_string()).collect();
+    })
+}
 
-    // Retire it: reselect is refused afterwards.
-    let review = shell.call("library_review_retire_location", &json!({ "locationId": first }));
+fn held_by(shell: &Shell, project: Uuid) -> Vec<platevault_core::ProjectSessionMember> {
+    tauri::async_runtime::block_on(library(shell).catalog().project_desired(project))
+        .expect("project holds sessions")
+        .sessions
+}
+
+/// Retire the location; a reselect is refused afterwards.
+fn retire(shell: &Shell, location: &Value, archive: &Path) {
+    let review = shell.call("library_review_retire_location", &json!({ "locationId": location }));
     let retired = shell.call(
         "library_retire_location",
         &json!({
             "reviewId": review["id"],
-            "locationId": first,
+            "locationId": location,
             "expectedRevision": review["expectedRevision"],
         }),
     );
@@ -383,25 +404,19 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
     let reselect = shell.invoke(
         "library_reselect_location",
         &json!({
-            "locationId": first,
-            "path": native(&archive),
+            "locationId": location,
+            "path": native(archive),
             "expectedDecisionRevision": retired["decisionRevision"],
         }),
     );
     let refused = reselect.expect_err("a retired location is not reselected");
     assert_eq!(refused["code"], json!(LibraryErrorCode::InvalidInput), "{refused}");
-    // Retiring dropped every old copy from the totals; the Project still holds its session.
-    let coverage = shell.call("library_target_coverage", &json!({ "targetId": target }));
-    assert_eq!(seconds(&coverage, "capturedSeconds"), 0.0, "{coverage:#}");
-    assert_eq!(
-        tauri::async_runtime::block_on(library.catalog().project_desired(project))
-            .expect("project")
-            .sessions,
-        held
-    );
-    // Every frame the Project holds is a copy that now reads Retired.
+}
+
+/// Every frame the Project holds is a copy that now reads Retired.
+fn assert_held_frames_retired(shell: &Shell, session: Uuid, project: Uuid) {
     // shortcut: no typed read names a Project frame unresolved yet (astro_plan-d3t9w).
-    let held_assets: BTreeSet<String> = shell.detail(&json!(held_session))["assets"]
+    let held_assets: BTreeSet<String> = shell.detail(&json!(session))["assets"]
         .as_array()
         .unwrap()
         .iter()
@@ -420,69 +435,70 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
         .collect();
     assert!(!held_copies.is_empty(), "{inputs:#}");
     assert!(held_copies.is_subset(&held_assets), "{inputs:#}");
+}
 
-    // Register the same folder again, as a new location.
-    let second = shell.call(
-        "library_register_location",
-        &json!({ "path": native(&archive), "displayName": "Archive", "role": "captures" }),
-    )["id"]
-        .clone();
-    assert_ne!(second, first);
-    shell.scan(&second);
-    let renewed = shell.sessions(&second);
-    assert_eq!(renewed.len(), 4, "{renewed:#?}");
-    let target_id: Uuid = serde_json::from_value(target.clone()).expect("target id");
-    let mut needing_target = Vec::new();
-    for summary in &renewed {
-        let id = summary["session"]["id"].as_str().unwrap();
-        assert!(!old_ids.contains(id), "a retired session absorbs nothing: {summary:#}");
-        let detail = shell.detail(&summary["session"]["id"]);
-        let assets = detail["assets"].as_array().unwrap();
-        assert!(assets.len() == 46 || assets.len() == 20, "{detail:#}");
-        assert!(
-            assets.iter().all(|a| a["quality"] == "unreviewed"),
-            "no retired quality decision transfers: {detail:#}"
-        );
-        let associations = detail["associations"].as_array().unwrap();
-        assert!(
-            associations.iter().all(|a| a["state"] != "confirmed"),
-            "no retired confirmation transfers: {detail:#}"
-        );
-        let target_association =
-            associations.iter().find(|a| a["kind"] == "target").expect("a Target association");
-        if assets.len() == 46 {
-            assert_eq!(target_association["state"], "suggested", "{detail:#}");
-            assert_eq!(target_association["subjectId"], json!(target_id), "{detail:#}");
-        } else {
-            assert_eq!(target_association["state"], "unresolved", "{detail:#}");
-            assert!(target_association["subjectId"].is_null(), "{detail:#}");
-            needing_target.push(id.to_string());
-        }
-        // No catalog correction of a retired copy transfers to its new copy.
-        for asset in assets {
-            if corrected_paths.contains(&asset["relativePath"].to_string()) {
-                assert!(asset["effective"]["object"].is_null(), "{asset:#}");
-                assert!(asset["observed"]["object"].is_null(), "{asset:#}");
-            }
-        }
-        // OBJECT is a label, never Target evidence.
-        assert!(
-            !target_association["evidence"].to_string().contains("Cygnus"),
-            "OBJECT is no Target evidence: {detail:#}"
-        );
-        // No equipment confirmation transfers either.
-        assert!(
-            associations
-                .iter()
-                .filter(|a| a["kind"] == "equipment")
-                .all(|a| a["state"] != "confirmed"),
-            "{detail:#}"
-        );
+/// What the re-registered archive's sessions must not inherit.
+struct Retired<'a> {
+    old_ids: &'a BTreeSet<String>,
+    corrected_paths: &'a BTreeSet<String>,
+    target: Uuid,
+}
+
+/// One new session: unreviewed frames, no confirmation, no transferred
+/// correction. Returns its id when it needs a Target.
+fn assert_inherits_nothing(shell: &Shell, summary: &Value, retired: &Retired) -> Option<String> {
+    let id = session_id(summary);
+    assert!(!retired.old_ids.contains(&id), "a retired session absorbs nothing: {summary:#}");
+    let detail = shell.detail(&summary["session"]["id"]);
+    let assets = detail["assets"].as_array().unwrap();
+    assert!(assets.len() == 46 || assets.len() == 20, "{detail:#}");
+    assert!(
+        assets.iter().all(|a| a["quality"] == "unreviewed"),
+        "no retired quality decision transfers: {detail:#}"
+    );
+    let associations = detail["associations"].as_array().unwrap();
+    assert!(
+        associations.iter().all(|a| a["state"] != "confirmed"),
+        "no retired confirmation transfers: {detail:#}"
+    );
+    let target_association =
+        associations.iter().find(|a| a["kind"] == "target").expect("a Target association");
+    let needs_target = assets.len() != 46;
+    if needs_target {
+        assert_eq!(target_association["state"], "unresolved", "{detail:#}");
+        assert!(target_association["subjectId"].is_null(), "{detail:#}");
+    } else {
+        assert_eq!(target_association["state"], "suggested", "{detail:#}");
+        assert_eq!(target_association["subjectId"], json!(retired.target), "{detail:#}");
     }
-    assert_eq!(needing_target.len(), 1, "only 24 Sep needs a Target: {renewed:#?}");
+    // No catalog correction of a retired copy transfers to its new copy.
+    for asset in assets {
+        if retired.corrected_paths.contains(&asset["relativePath"].to_string()) {
+            assert!(asset["effective"]["object"].is_null(), "{asset:#}");
+            assert!(asset["observed"]["object"].is_null(), "{asset:#}");
+        }
+    }
+    // OBJECT is a label, never Target evidence.
+    assert!(
+        !target_association["evidence"].to_string().contains("Cygnus"),
+        "OBJECT is no Target evidence: {detail:#}"
+    );
+    // No equipment confirmation transfers either.
+    assert!(
+        associations.iter().filter(|a| a["kind"] == "equipment").all(|a| a["state"] != "confirmed"),
+        "{detail:#}"
+    );
+    needs_target.then_some(id)
+}
 
-    // The three pointed sessions add exactly 11h 30m captured, no usable time,
-    // and nothing from the retired copies.
+/// The three pointed sessions add exactly 11h 30m captured, no usable time,
+/// and nothing from the retired copies.
+fn assert_new_coverage(
+    shell: &Shell,
+    target: &Value,
+    old_ids: &BTreeSet<String>,
+    needing_target: &[String],
+) {
     let coverage = shell.call("library_target_coverage", &json!({ "targetId": target }));
     assert_eq!(seconds(&coverage, "capturedSeconds"), 41_400.0, "{coverage:#}");
     assert_eq!(seconds(&coverage, "usableSeconds"), 0.0, "{coverage:#}");
@@ -495,52 +511,107 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
                 && !needing_target.contains(&c["sessionId"].as_str().unwrap().to_string())),
         "retired and unpointed sessions count toward nothing: {coverage:#}"
     );
-    // The Project keeps holding what it held, and none of the new sessions.
-    assert_eq!(
-        tauri::async_runtime::block_on(library.catalog().project_desired(project))
-            .expect("project")
-            .sessions,
-        held
-    );
-    assert_eq!(tree(&archive), before, "archived files keep their SHA-256 digests");
+}
 
-    // The new copies of the corrected frames were each checked above.
-    let renewed_paths: usize = renewed
+/// The corrected frames each have a new copy, checked above to hold no correction.
+fn count_renewed_corrected(shell: &Shell, renewed: &[Value], paths: &BTreeSet<String>) -> usize {
+    renewed
         .iter()
         .flat_map(|s| shell.detail(&s["session"]["id"])["assets"].as_array().unwrap().clone())
-        .filter(|a| corrected_paths.contains(&a["relativePath"].to_string()))
-        .count();
-    assert_eq!(renewed_paths, 46);
+        .filter(|a| paths.contains(&a["relativePath"].to_string()))
+        .count()
+}
 
-    // No Project suggests a new session while its rig is unconfirmed.
-    let renewed_ids: BTreeSet<String> =
-        renewed.iter().map(|s| s["session"]["id"].as_str().unwrap().to_string()).collect();
+/// No Project suggests a new session while its rig is unconfirmed; once one
+/// pointed session's Target and rig are confirmed again, the same read counts it.
+fn assert_project_waits_for_confirmation(
+    shell: &Shell,
+    project: Uuid,
+    renewed: &[Value],
+    needing_target: &[String],
+    location: &Value,
+    inputs: (&Value, &Value),
+) {
+    let (target, rig) = inputs;
+    let renewed_ids: BTreeSet<String> = renewed.iter().map(session_id).collect();
     let suggested = shell.suggested(project);
     assert!(suggested.is_disjoint(&renewed_ids), "{suggested:?}");
     let candidates = shell.candidates(project);
     assert!(candidates.is_disjoint(&renewed_ids), "{candidates:?}");
-    // Control: once one pointed session's Target and rig are confirmed again,
-    // the same read counts it.
-    let pointed = renewed
-        .iter()
-        .find(|s| !needing_target.contains(&s["session"]["id"].as_str().unwrap().to_string()))
-        .unwrap();
+    let pointed = renewed.iter().find(|s| !needing_target.contains(&session_id(s))).unwrap();
     shell.call(
         "library_associate_target",
         &json!({ "expected": [expected(pointed)], "targetId": target }),
     );
-    let fresh = shell.sessions(&second);
+    let fresh = shell.sessions(location);
     let current = fresh.iter().find(|s| s["session"]["id"] == pointed["session"]["id"]).unwrap();
     shell.call(
         "library_confirm_equipment",
         &json!({ "expected": [expected(current)], "equipmentId": rig }),
     );
-    let pointed_id = pointed["session"]["id"].as_str().unwrap().to_string();
     let candidates = shell.candidates(project);
-    assert!(candidates.contains(&pointed_id), "{candidates:?}");
+    assert!(candidates.contains(&session_id(pointed)), "{candidates:?}");
     assert_eq!(
         candidates.intersection(&renewed_ids).count(),
         1,
         "only the reconfirmed session: {candidates:?}"
+    );
+}
+
+#[test]
+fn a_re_registered_archive_folder_inherits_nothing_retired() {
+    let root = tempfile::tempdir().unwrap();
+    let (archive, before) = build_archive(root.path());
+    let shell = Shell::open(&root.path().join("library"));
+
+    // Before: one registered folder, one Target, one confirmed rig, usable frames.
+    let first = register(&shell, &archive);
+    shell.scan(&first);
+    let old = shell.sessions(&first);
+    assert_eq!(old.len(), 4, "{old:#?}");
+    let corrected_paths = correct_one_session(&shell, &first, &old);
+    let target = save_target(&shell);
+    let rig = save_rig(&shell);
+    confirm_all(&shell, &first, &old, &target, &rig);
+    let held_session: Uuid =
+        serde_json::from_value(old[0]["session"]["id"].clone()).expect("session id");
+    let project = create_project(&shell, held_session, &target, &rig);
+    let held = held_by(&shell, project);
+    let old_ids: BTreeSet<String> = old.iter().map(session_id).collect();
+
+    // Retire it. Retiring dropped every old copy from the totals; the Project
+    // still holds its session, and its frames read Retired.
+    retire(&shell, &first, &archive);
+    let coverage = shell.call("library_target_coverage", &json!({ "targetId": target }));
+    assert_eq!(seconds(&coverage, "capturedSeconds"), 0.0, "{coverage:#}");
+    assert_eq!(held_by(&shell, project), held);
+    assert_held_frames_retired(&shell, held_session, project);
+
+    // Register the same folder again, as a new location.
+    let second = register(&shell, &archive);
+    assert_ne!(second, first);
+    shell.scan(&second);
+    let renewed = shell.sessions(&second);
+    assert_eq!(renewed.len(), 4, "{renewed:#?}");
+    let retired = Retired {
+        old_ids: &old_ids,
+        corrected_paths: &corrected_paths,
+        target: serde_json::from_value(target.clone()).expect("target id"),
+    };
+    let needing_target: Vec<String> =
+        renewed.iter().filter_map(|s| assert_inherits_nothing(&shell, s, &retired)).collect();
+    assert_eq!(needing_target.len(), 1, "only 24 Sep needs a Target: {renewed:#?}");
+    assert_new_coverage(&shell, &target, &old_ids, &needing_target);
+    // The Project keeps holding what it held, and none of the new sessions.
+    assert_eq!(held_by(&shell, project), held);
+    assert_eq!(tree(&archive), before, "archived files keep their SHA-256 digests");
+    assert_eq!(count_renewed_corrected(&shell, &renewed, &corrected_paths), 46);
+    assert_project_waits_for_confirmation(
+        &shell,
+        project,
+        &renewed,
+        &needing_target,
+        &second,
+        (&target, &rig),
     );
 }
