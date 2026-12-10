@@ -1,6 +1,6 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { m } from "@/lib/i18n"
 import { type CoachStep, CoachWalk } from "./walk"
 
@@ -20,6 +20,11 @@ function anchor(id: string) {
   document.body.append(element)
   return element
 }
+
+// Each test lays out its own anchors.
+afterEach(() => {
+  for (const element of document.querySelectorAll("[data-anchor]")) element.remove()
+})
 
 const steps: CoachStep[] = [
   { id: "one", title: "One", body: "First", anchors: ['[data-anchor="one"]'] },
@@ -57,5 +62,41 @@ describe("CoachWalk", () => {
     await screen.findByRole("dialog", { name: "One" })
     await user.keyboard("{Escape}")
     expect(onEnd).toHaveBeenCalledWith("skipped")
+  })
+
+  it("offers Skip and Close on its first step, as named buttons Tab reaches", async () => {
+    const user = userEvent.setup()
+    anchor("one")
+    render(<CoachWalk steps={steps} onEnd={vi.fn()} waitFrames={2} />)
+    const card = await screen.findByRole("dialog", { name: "One" })
+    await waitFor(() => expect(within(card).getByRole("button", { name: m.walk_next() })).toHaveFocus())
+    const reached = new Set<Element | null>()
+    for (let i = 0; i < 4; i++) {
+      await user.tab()
+      reached.add(document.activeElement)
+    }
+    for (const name of [m.walk_skip(), m.verb_close(), m.walk_next()]) {
+      const button = within(card).getByRole("button", { name })
+      expect(reached).toContain(button)
+    }
+  })
+
+  it.each([
+    ["Close", (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByRole("button", { name: m.verb_close() }))],
+    ["Escape", (user: ReturnType<typeof userEvent.setup>) => user.keyboard("{Escape}")],
+  ])("ends as skipped on %s at a middle step and returns focus", async (_how, leave) => {
+    const user = userEvent.setup()
+    const start = anchor("one")
+    anchor("two")
+    const three: CoachStep[] = [...steps.filter((s) => s.id !== "gone"), { id: "three", title: "Three", body: "Third", anchors: ['[data-anchor="two"]'] }]
+    start.focus()
+    const onEnd = vi.fn()
+    render(<CoachWalk steps={three} onEnd={onEnd} waitFrames={2} />)
+    await screen.findByRole("dialog", { name: "One" })
+    await user.click(screen.getByRole("button", { name: m.walk_next() }))
+    expect(await screen.findByRole("dialog", { name: "Two" })).toBeInTheDocument()
+    await leave(user)
+    expect(onEnd).toHaveBeenCalledWith("skipped")
+    await waitFor(() => expect(start).toHaveFocus())
   })
 })
