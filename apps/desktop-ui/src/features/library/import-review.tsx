@@ -200,12 +200,7 @@ function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; edit
 function NamedPath({ m, path, omitted }: { m: Messages; path: string | undefined; omitted: string[] | undefined }) {
   if (!path) return "–"
   const leftOut = leftOutText(m, omitted)
-  return (
-    <span>
-      {path}
-      {leftOut ? <span className="text-muted-foreground"> · {leftOut}</span> : null}
-    </span>
-  )
+  return leftOut ? `${path} · ${leftOut}` : path
 }
 
 function Items({ op, editable, write, locationName }: { op: ImportOperation_Serialize; editable: boolean; write: Write; locationName: (id: string) => string }) {
