@@ -57,8 +57,8 @@ function degrees(value: number): string {
   return String(Math.round(value)).replace("-", "−")
 }
 
-/** The Moon, once, for a toolbar: illumination, phase, rise and set on the night (PLAN-TGT-FR-07). It wraps inside its container, never past it. */
-export function MoonLine({ moon, timeZone, className }: { moon: MoonTonight; timeZone: string; className?: string }) {
+/** The Moon, once, for a toolbar: illumination, phase, rise and set on the night (PLAN-TGT-FR-07). It wraps inside its container, never past it. `bare` drops its own name where a label beside it already says Moon. */
+export function MoonLine({ moon, timeZone, className, bare = false }: { moon: MoonTonight; timeZone: string; className?: string; bare?: boolean }) {
   const m = useMessages()
   const parts = [
     ...(moon.illuminationPct === null ? [] : [`${moon.illuminationPct}%`]),
@@ -70,18 +70,18 @@ export function MoonLine({ moon, timeZone, className }: { moon: MoonTonight; tim
     <span className={cn("inline-flex min-w-0 max-w-full items-start gap-1.5 text-[0.75rem] text-muted-foreground tabular-nums", className)} data-moon>
       <Moon aria-hidden="true" className="mt-px size-3.5 shrink-0" />
       <span className="min-w-0 text-pretty">
-        <span className="text-foreground">{m.tonight_moon()}</span> {parts.join(" · ")}
+        {bare ? null : <span className="text-foreground">{m.tonight_moon()}</span>} {parts.join(" · ")}
       </span>
     </span>
   )
 }
 
-/** "Dark 20:10-05:40 CEST": the night's darkness window at the site, or that it never gets dark. */
-export function DarkLine({ darkness, timeZone, className }: { darkness: Darkness; timeZone: string; className?: string }) {
+/** "Dark 20:10-05:40 CEST": the night's darkness window at the site, or that it never gets dark. `bare` drops "Dark" where a label beside it already says it. */
+export function DarkLine({ darkness, timeZone, className, bare = false }: { darkness: Darkness; timeZone: string; className?: string; bare?: boolean }) {
   const m = useMessages()
   return (
     <span className={cn("text-[0.75rem] text-muted-foreground tabular-nums", className)} data-dark>
-      <span className="text-foreground">{m.plan_dark()}</span> {darkness ? siteTimeRange(darkness.start, darkness.end, timeZone) : m.plan_dark_none()}
+      {bare ? null : <span className="text-foreground">{m.plan_dark()}</span>} {darkness ? siteTimeRange(darkness.start, darkness.end, timeZone) : m.plan_dark_none()}
     </span>
   )
 }
