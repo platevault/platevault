@@ -408,13 +408,42 @@ pub async fn resume_plan(
     // R-Pause-1 / R-Env-1: refuse resume while the pause condition persists.
     revalidate_pause_condition(pool, plan_id, active_run_row.pause_reason.as_deref()).await?;
 
-    // astro-plan-2k9bh: a crash-paused plan may hold a move that completed on
-    // disk before the crash. Reconcile this plan first, so a completed move is
-    // healed instead of replayed. A failure (such as a root lookup error)
-    // refuses the resume and leaves the plan paused, so the next resume or
-    // boot reconciles again.
-    if active_run_row.pause_reason.as_deref() == Some("crash") {
-        super::reconcile::reconcile_plans(pool, &[plan_id.to_owned()]).await.map_err(db_err)?;
+    // astro-plan-2k9bh: a crash that no recovery has handled yet may leave a
+    // move done on disk but not in the record. Recover it first, so the
+    // executor runs only items proven not started. Exactly one caller
+    // recovers a crash: a resume that loses the claim, or finds a recovery
+    // running, is refused and the plan stays paused. A recovery error (such
+    // as a root lookup error) or an item whose disk state could not be read
+    // also refuses, leaving the crash unrecovered for the next resume or boot.
+    let recovering = || {
+        ContractError::new(
+            ErrorCode::RunNotPaused,
+            format!("plan {plan_id} is being recovered from a crash; resume again shortly"),
+            ErrorSeverity::Blocking,
+            true,
+        )
+    };
+    match active_run_row.pause_reason.as_deref() {
+        Some(apply_repo::CRASH_REASON) => {
+            let report = super::reconcile::recover_crash(pool, plan_id, run_id)
+                .await
+                .map_err(db_err)?
+                .ok_or_else(recovering)?;
+            if report.unreadable > 0 {
+                return Err(ContractError::new(
+                    ErrorCode::RunNotPaused,
+                    format!(
+                        "plan {plan_id}: {} item(s) could not be read on disk after the crash; \
+                         fix access and resume again",
+                        report.unreadable
+                    ),
+                    ErrorSeverity::Blocking,
+                    true,
+                ));
+            }
+        }
+        Some(apply_repo::RECOVERING_REASON) => return Err(recovering()),
+        _ => {}
     }
 
     // Load the plan's remaining pending items and rebuild the executor's
@@ -826,6 +855,14 @@ pub async fn get_apply_status(
     let active_run = apply_repo::get_active_run(pool, plan_id).await.map_err(db_err)?;
 
     let (run_id, pause_reason) = active_run.map_or((None, None), |r| (Some(r.id), r.pause_reason));
+    // Recovery's internal states of a crash pause still read as a crash.
+    let pause_reason = pause_reason.map(|reason| {
+        if reason.starts_with("crash.") {
+            apply_repo::CRASH_REASON.to_owned()
+        } else {
+            reason
+        }
+    });
 
     Ok(PlanApplyStatus {
         plan_id: plan_id.to_owned(),

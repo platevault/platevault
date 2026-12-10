@@ -30,6 +30,9 @@ tempfile.workspace = true
 hex.workspace = true
 sha2.workspace = true
 uuid = { workspace = true }
+# Cross-platform file identity (dev+inode on Unix, volume+file index on
+# Windows) for recovery's hardlink and copy proofs (astro-plan-2k9bh).
+same-file = "1"
 
 [features]
 # Compiles the `run::loop_::pacing` seam, which parks the forward pass at each

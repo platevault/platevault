@@ -158,14 +158,8 @@ pub(super) fn verify_approval_token(
 pub(super) fn materialization_from_provenance(
     row: &plans_repo::PlanItemRow,
 ) -> domain_core::source_view::Materialization {
-    materialization_from_provenance_json(row.provenance.as_deref())
-}
-
-/// [`materialization_from_provenance`] over the raw `provenance` column.
-pub(super) fn materialization_from_provenance_json(
-    provenance: Option<&str>,
-) -> domain_core::source_view::Materialization {
-    provenance
+    row.provenance
+        .as_deref()
         .and_then(|raw| serde_json::from_str::<Vec<serde_json::Value>>(raw).ok())
         .and_then(|entries| {
             entries.into_iter().find_map(|entry| {

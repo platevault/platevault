@@ -1,54 +1,53 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Boot reconciliation of filesystem-mutation intents (constitution v1.1.0 §V).
+//! Crash recovery of filesystem-mutation intents (constitution v1.1.0 §V).
 //!
-//! Runs once at startup, after [`super::sweep_crashed_applying_plans`] has
-//! flipped crashed `applying` plans to `paused`. For every non-terminal item of
-//! those plans it resolves the source/destination paths (the same resolution
-//! the executor uses), probes filesystem reality via [`fs_executor::classify`],
-//! and persists the verdict:
+//! Runs after [`super::sweep_crashed_applying_plans`] has flipped crashed
+//! `applying` plans to `paused`, at boot and before a crash resume. One caller
+//! recovers each crash: it first claims the crash-paused run
+//! ([`apply_repo::claim_crash_recovery`]); every other caller stops
+//! (astro-plan-2k9bh). The winner probes each non-terminal item exactly as the
+//! executor would run it ([`fs_executor::reconcile_item`]) and records:
 //!
-//! - **Completed** — the mutation is visible on disk; heal the record to
-//!   `succeeded` (unambiguous, re-derivable — auto-heal per constitution).
-//! - **NotStarted** — no effect on disk; record that this crash's check found
-//!   it not started, and leave the item for the user-approved resume path. A
-//!   later check during the same crash skips it, so only the executor judges
-//!   it after that (astro-plan-2k9bh).
+//! - **Completed** — the exact expected result is on disk; heal the record to
+//!   `succeeded`.
+//! - **NotStarted** — no effect on disk; the item is (or is reset to)
+//!   `pending`, and the executor runs it on resume.
+//! - **Ambiguous** — anything else; mark it `failed` with "interrupted:
+//!   needs review". That is terminal and not a success: the executor neither
+//!   replays nor cancels it, and its files stay as they are.
 //! - **Unreadable** — a probe failed (such as permission denied); record
-//!   nothing, so the next boot or resume checks again.
-//! - **Ambiguous** — inconsistent or unresolvable; mark `failed` with a
-//!   `reconcile.ambiguous` reason so the unclean-shutdown prompt surfaces it for
-//!   an explicit user resume/repair decision.
+//!   nothing and leave the crash unrecovered, so resume refuses and a later
+//!   boot or resume checks again.
 //!
-//! No new write-ahead journal is introduced: the intent is the existing plan
-//! `applying` state + `plan_apply_runs` row, and the outcome is the existing
-//! per-item `plan_items.item_state`. This pass only reads those and reconciles.
-
-use std::collections::HashMap;
+//! The claim is then released: recovered, so resume runs what is left, or
+//! unrecovered after an error or an unreadable item. No new write-ahead
+//! journal is introduced: the intent is the existing plan `applying` state +
+//! `plan_apply_runs` row, and the outcome is the existing per-item
+//! `plan_items.item_state`.
 
 use camino::Utf8PathBuf;
 use domain_core::ids::{new_id, Timestamp};
 use sqlx::SqlitePool;
 
-use super::{apply_repo, try_build_root_map};
-use fs_executor::{classify, MutationShape, ReconcileVerdict};
-use fs_pathsafe::contain::normalize_utf8;
+use super::{apply_repo, item_row_to_executor_item, plans_repo, try_build_root_map};
+use fs_executor::{reconcile_item, ReconcileVerdict};
 
-/// Outcome of the boot reconciliation pass, consumed by the unclean-shutdown
-/// recovery prompt (kyo7.48).
+/// Outcome of crash recovery, consumed by the unclean-shutdown recovery
+/// prompt (kyo7.48).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReconcileReport {
     /// Items healed to `succeeded` because the filesystem showed the mutation
     /// completed.
     pub healed: usize,
-    /// Items left `pending`/`applying` for the user-approved resume path.
+    /// Items left or reset `pending` for the executor to run on resume.
     pub left_for_resume: usize,
-    /// Items whose filesystem state could not be read; left unrecorded so a
-    /// later boot or resume checks them again.
+    /// Items whose filesystem state could not be read. Nothing was recorded
+    /// for them and the crash stays unrecovered.
     pub unreadable: usize,
     /// Ids of plans holding at least one item that needs an explicit user
-    /// resume/repair decision (ambiguous filesystem state).
+    /// review: its filesystem state was neither proven done nor not started.
     pub ambiguous_plan_ids: Vec<String>,
 }
 
@@ -58,189 +57,143 @@ impl ReconcileReport {
     pub fn needs_user_review(&self) -> bool {
         !self.ambiguous_plan_ids.is_empty()
     }
-}
 
-/// Map the persistence-layer action string to the executor's filesystem-effect
-/// shape. `mkdir` creates a directory, `link` the recorded materialization of
-/// its source, `write_manifest` a file only the executor can render; `move`/
-/// `archive` relocate; `delete`/`trash` remove; `catalogue`/unknown have no
-/// filesystem effect to probe.
-fn shape_for(item: &apply_repo::UnreconciledItem) -> MutationShape {
-    match item.action.as_str() {
-        "move" | "archive" => MutationShape::Relocate,
-        "delete" | "trash" => MutationShape::Remove,
-        "mkdir" => MutationShape::CreateDir,
-        "link" => MutationShape::CreateLink(super::paths::materialization_from_provenance_json(
-            item.provenance.as_deref(),
-        )),
-        "write_manifest" => MutationShape::WriteFile,
-        _ => MutationShape::None,
+    fn absorb(&mut self, other: Self) {
+        self.healed += other.healed;
+        self.left_for_resume += other.left_for_resume;
+        self.unreadable += other.unreadable;
+        self.ambiguous_plan_ids.extend(other.ambiguous_plan_ids);
     }
 }
 
-/// Reconcile the intents of crashed plans against the filesystem.
-///
-/// `plan_ids` is the list returned by [`super::sweep_crashed_applying_plans`].
-/// Plans paused by an earlier crash are reconciled too, so a boot whose
-/// reconciliation failed is retried on the next boot (astro-plan-2k9bh).
-/// Only plans whose CURRENT run is paused for a crash are touched, checked
-/// again in each write: a plan started or resumed after the sweep is live, and
-/// its items belong to its executor.
-/// Reconciliation is idempotent: healed items are no longer pending, and an
-/// item with no effect on disk stays pending, recorded as checked for this
-/// crash so no later check reclassifies it from disk.
-/// Returns a [`ReconcileReport`] summarising the classification.
+/// `failure_reason` of an item recovery could not prove done or not started.
+pub(super) const NEEDS_REVIEW: &str = "interrupted: needs review";
+
+/// Recover the crashes of `plan_ids` (from [`super::sweep_crashed_applying_plans`])
+/// and of every plan still paused by an unrecovered crash, so a boot whose
+/// recovery failed is retried on the next boot (astro-plan-2k9bh). A plan whose
+/// crash another caller already claimed is left to that caller.
 ///
 /// # Errors
 ///
 /// Returns [`persistence_core::DbError`] on connection failure, including a
-/// failed root lookup. A root with no row is not fatal — its items classify
-/// as ambiguous.
+/// failed root lookup; that plan's claim is released unrecovered first. A
+/// root with no row is not fatal: its items need review.
 pub async fn reconcile_crashed_plans(
     pool: &SqlitePool,
     plan_ids: &[String],
 ) -> Result<ReconcileReport, persistence_core::DbError> {
     let mut ids: std::collections::BTreeSet<String> = plan_ids.iter().cloned().collect();
     ids.extend(apply_repo::list_crash_paused_plans(pool).await?);
-    let ids: Vec<String> = ids.into_iter().collect();
-    reconcile_plans(pool, &ids).await
+    let mut report = ReconcileReport::default();
+    for plan_id in &ids {
+        let Some(run) = apply_repo::get_active_run(pool, plan_id).await? else { continue };
+        if let Some(plan_report) = recover_crash(pool, plan_id, &run.id).await? {
+            report.absorb(plan_report);
+        }
+    }
+    Ok(report)
 }
 
-/// Reconcile exactly `plan_ids`. Crash resume calls this for its own plan and
-/// refuses to resume when it fails, so a completed move is healed before the
-/// executor could replay it (astro-plan-2k9bh).
+/// Claim, recover and release the crash that paused `run_id`. Returns `None`
+/// when another caller holds or held the claim: only the winner proceeds.
+/// A report with unreadable items leaves the crash unrecovered.
 ///
 /// # Errors
 ///
-/// As [`reconcile_crashed_plans`].
-pub(super) async fn reconcile_plans(
+/// As [`reconcile_crashed_plans`]. On an error the claim is released back to
+/// unrecovered, so the next boot or resume recovers again.
+pub(super) async fn recover_crash(
     pool: &SqlitePool,
-    plan_ids: &[String],
+    plan_id: &str,
+    run_id: &str,
+) -> Result<Option<ReconcileReport>, persistence_core::DbError> {
+    if !apply_repo::claim_crash_recovery(pool, plan_id, run_id).await? {
+        return Ok(None);
+    }
+    let result = recover_claimed(pool, plan_id, run_id).await;
+    let recovered = result.as_ref().is_ok_and(|report| report.unreadable == 0);
+    apply_repo::release_crash_recovery(pool, run_id, recovered).await?;
+    result.map(Some)
+}
+
+/// Recover `plan_id`'s non-terminal items under a held claim.
+async fn recover_claimed(
+    pool: &SqlitePool,
+    plan_id: &str,
+    run_id: &str,
 ) -> Result<ReconcileReport, persistence_core::DbError> {
-    let items = apply_repo::list_unreconciled_items(pool, plan_ids).await?;
+    let plan_row = plans_repo::get_plan(pool, plan_id, false).await?;
+    let items: Vec<_> = plans_repo::list_plan_items(pool, plan_id)
+        .await?
+        .into_iter()
+        .filter(|r| matches!(r.item_state.as_str(), "pending" | "applying"))
+        .collect();
+    let mut report = ReconcileReport::default();
     if items.is_empty() {
-        return Ok(ReconcileReport::default());
+        return Ok(report);
     }
 
-    // Resolve each referenced root once. A root with no row leaves its items'
-    // paths as None, which the classifier treats as ambiguous. A lookup ERROR
-    // is returned before any item is classified (astro-plan-2k9bh): an
-    // unread source must never be recorded as a failed item.
+    // Resolve each referenced root once. A lookup ERROR is returned before any
+    // item is recorded (astro-plan-2k9bh): an unread root must never make an
+    // item fail or succeed.
     let root_ids: Vec<&str> = items
         .iter()
         .flat_map(|i| [i.from_root_id.as_deref(), i.to_root_id.as_deref()])
         .flatten()
         .collect();
     let root_map = try_build_root_map(pool, &root_ids).await?;
+    let plan_destination_root = plan_row.destination_root.as_deref().map(Utf8PathBuf::from);
 
-    let mut report = ReconcileReport::default();
-    let mut ambiguous: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-
-    for item in &items {
-        let shape = shape_for(item);
-        let source = resolve(&root_map, item.from_root_id.as_deref(), &item.from_relative_path);
-        // Archive stores its destination in `archive_path` (root-relative when a
-        // from_root is set, else absolute); other relocates/creates use
-        // `to_relative_path` against the destination root.
-        let destination = if item.action == "archive" {
-            resolve_archive(&root_map, item)
-        } else {
-            resolve(&root_map, item.to_root_id.as_deref(), &item.to_relative_path)
-        };
-
-        let verdict = classify(shape, source.as_deref(), destination.as_deref());
-        match verdict {
-            ReconcileVerdict::Completed => {
-                let run_id = active_run_id(pool, &item.plan_id).await;
-                // false: another recovery recorded it, or the plan resumed.
-                if apply_repo::record_reconciled_outcome(
-                    pool,
-                    item,
-                    "succeeded",
-                    &run_id,
-                    None,
-                    &Timestamp::now_iso(),
-                    &new_id(),
-                )
-                .await?
-                {
-                    report.healed += 1;
-                }
-            }
-            ReconcileVerdict::NotStarted => {
-                let run_id = active_run_id(pool, &item.plan_id).await;
-                apply_repo::record_checked_not_started(
-                    pool,
-                    item,
-                    &run_id,
-                    &Timestamp::now_iso(),
-                    &new_id(),
-                )
-                .await?;
+    for row in &items {
+        // The executor's own item: same roots, containment and effective
+        // action (an archive routed to system trash is a removal).
+        let item = item_row_to_executor_item(
+            row,
+            &root_map,
+            &plan_row.destructive_destination,
+            plan_destination_root.as_deref(),
+        );
+        let verdict = reconcile_item(&item);
+        let (new_state, failure_reason) = match verdict {
+            ReconcileVerdict::Completed => ("succeeded", None),
+            ReconcileVerdict::NotStarted if row.item_state == "pending" => {
                 report.left_for_resume += 1;
+                continue;
             }
+            ReconcileVerdict::NotStarted => ("pending", None),
             ReconcileVerdict::Unreadable => {
                 report.unreadable += 1;
+                continue;
             }
-            ReconcileVerdict::Ambiguous => {
-                let run_id = active_run_id(pool, &item.plan_id).await;
-                if apply_repo::record_reconciled_outcome(
-                    pool,
-                    item,
-                    "failed",
-                    &run_id,
-                    Some("filesystem state ambiguous at boot; needs user resume/repair"),
-                    &Timestamp::now_iso(),
-                    &new_id(),
-                )
-                .await?
-                {
-                    ambiguous.insert(item.plan_id.clone());
-                }
-            }
+            ReconcileVerdict::Ambiguous => ("failed", Some(NEEDS_REVIEW)),
+        };
+        let recorded = apply_repo::record_recovery_outcome(
+            pool,
+            &apply_repo::RecoveryOutcome {
+                plan_id,
+                run_id,
+                item_id: &row.id,
+                prior_state: &row.item_state,
+                new_state,
+                failure_reason,
+                at: &Timestamp::now_iso(),
+                event_id: &new_id(),
+            },
+        )
+        .await?;
+        // Count only what this call wrote.
+        if !recorded {
+            continue;
+        }
+        match verdict {
+            ReconcileVerdict::Completed => report.healed += 1,
+            ReconcileVerdict::NotStarted => report.left_for_resume += 1,
+            ReconcileVerdict::Unreadable | ReconcileVerdict::Ambiguous => {}
+        }
+        if new_state == "failed" && report.ambiguous_plan_ids.is_empty() {
+            report.ambiguous_plan_ids.push(plan_id.to_owned());
         }
     }
-
-    report.ambiguous_plan_ids = ambiguous.into_iter().collect();
     Ok(report)
-}
-
-/// Resolve a root-relative path to an absolute path, mirroring the executor's
-/// path resolution (`root.join(relative)` then lexical normalization). Returns
-/// `None` when the root is unresolved or the relative path is empty — either
-/// makes the item ambiguous.
-fn resolve(
-    root_map: &HashMap<String, Utf8PathBuf>,
-    root_id: Option<&str>,
-    relative: &str,
-) -> Option<Utf8PathBuf> {
-    if relative.is_empty() {
-        return None;
-    }
-    let root = root_id.and_then(|rid| root_map.get(rid))?;
-    Some(normalize_utf8(&root.join(relative)))
-}
-
-/// Resolve an archive item's destination from `archive_path`. When
-/// `from_root_id` is set the stored path is root-relative; otherwise it is
-/// already absolute (matching `archive_generator`'s two storage modes).
-fn resolve_archive(
-    root_map: &HashMap<String, Utf8PathBuf>,
-    item: &apply_repo::UnreconciledItem,
-) -> Option<Utf8PathBuf> {
-    let archive = item.archive_path.as_deref()?;
-    if archive.is_empty() {
-        return None;
-    }
-    match item.from_root_id.as_deref().and_then(|rid| root_map.get(rid)) {
-        Some(root) => Some(normalize_utf8(&root.join(archive))),
-        None => Some(normalize_utf8(Utf8PathBuf::from(archive).as_path())),
-    }
-}
-
-/// The crashed run id for a plan, used to link the reconciliation event. Falls
-/// back to an empty string when no run row is found (the event still records
-/// the transition; the run linkage is best-effort).
-async fn active_run_id(pool: &SqlitePool, plan_id: &str) -> String {
-    apply_repo::get_active_run(pool, plan_id).await.ok().flatten().map(|r| r.id).unwrap_or_default()
 }

@@ -168,7 +168,7 @@ async fn drive_plan<C: ExecutorCallbacks>(
 /// (`app_projects::prepared_views::compute_archive_destination`) and the
 /// archive-management side resolves the same stored column against
 /// `from_root_id` (`app_core::plans::archive::resolve_archive_abs_path`).
-fn resolve_item_paths(item: &ExecutorItem) -> Result<ResolvedItemPaths, PlanItemFailure> {
+pub fn resolve_item_paths(item: &ExecutorItem) -> Result<ResolvedItemPaths, PlanItemFailure> {
     let archive_destination = match &item.action {
         ExecutorItemAction::Archive { archive_destination } => Some(archive_destination.as_path()),
         ExecutorItemAction::Trash { fallback_archive_destination } => {

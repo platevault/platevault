@@ -749,11 +749,10 @@ async fn crash_resume_does_not_count_an_unrelated_destination_as_a_link() {
     assert_eq!(std::fs::read(&dst).expect("destination"), b"unrelated");
 }
 
-/// A boot check's "not started" holds for its own crash only: after the run
-/// resumes and crashes again, even on the same run id, the item is checked
-/// again. A check that could not read the disk records nothing.
+/// A boot check holds for its own crash only: after the run resumes and
+/// crashes again, even on the same run id, recovery checks the item again.
 #[tokio::test]
-async fn not_started_check_resets_on_a_new_crash_of_the_same_run() {
+async fn a_new_crash_of_the_same_run_is_recovered_again() {
     let (db, _repo, _bus) = support::setup().await;
     let src_dir = tempfile::tempdir().expect("tempdir");
     let dst_dir = tempfile::tempdir().expect("tempdir");
@@ -764,21 +763,270 @@ async fn not_started_check_resets_on_a_new_crash_of_the_same_run() {
     apply_repo::cas_approved_to_applying(db.pool(), &plan_id, &run_id, "tok", 1, 1)
         .await
         .expect("cas_approved_to_applying");
-    let ids = vec![plan_id.clone()];
-    let listed = |pool: SqlitePool, ids: Vec<String>| async move {
-        apply_repo::list_unreconciled_items(&pool, &ids).await.expect("list").len()
-    };
 
     let swept = app_core::plan_apply::sweep_crashed_applying_plans(db.pool()).await.expect("sweep");
-    assert_eq!(listed(db.pool().clone(), ids.clone()).await, 1, "unchecked before the boot check");
-    app_core::plan_apply::reconcile_crashed_plans(db.pool(), &swept).await.expect("boot check");
-    assert_eq!(listed(db.pool().clone(), ids.clone()).await, 0, "checked: not started");
+    let first =
+        app_core::plan_apply::reconcile_crashed_plans(db.pool(), &swept).await.expect("boot");
+    assert_eq!(first.left_for_resume, 1);
+    let again =
+        app_core::plan_apply::reconcile_crashed_plans(db.pool(), &swept).await.expect("boot");
+    assert_eq!(again, app_core::plan_apply::ReconcileReport::default(), "recovered once");
 
     // The same run resumes, then crashes again before the item ran.
     apply_repo::resume_run(db.pool(), &plan_id, &run_id).await.expect("resume_run");
-    app_core::plan_apply::sweep_crashed_applying_plans(db.pool()).await.expect("sweep");
-    assert_eq!(listed(db.pool().clone(), ids).await, 1, "a new crash voids the old check");
+    let swept = app_core::plan_apply::sweep_crashed_applying_plans(db.pool()).await.expect("sweep");
+    let second =
+        app_core::plan_apply::reconcile_crashed_plans(db.pool(), &swept).await.expect("boot");
+    assert_eq!(second.left_for_resume, 1, "a new crash is recovered again");
     assert_eq!(item_state(db.pool(), &item_id).await, "pending");
+}
+
+// ── Round 5: one recovery per crash, exact proof only ─────────────────────────
+
+/// Events that moved `item_id` to `state`.
+async fn events_to(pool: &SqlitePool, item_id: &str, state: &str) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM plan_apply_events WHERE item_id = ? AND new_state = ?")
+        .bind(item_id)
+        .bind(state)
+        .fetch_one(pool)
+        .await
+        .expect("count events")
+}
+
+/// Boot and resume racing on one crash: exactly one recovers it. The move
+/// that completed before the crash is recorded once, and never replayed.
+#[tokio::test]
+async fn overlapping_boot_and_resume_recover_a_crash_once() {
+    let (db, _repo, bus) = support::setup().await;
+    let src_dir = tempfile::tempdir().expect("tempdir");
+    let dst_dir = tempfile::tempdir().expect("tempdir");
+    let plan_id = Uuid::new_v4().to_string();
+    let (src, item_id) =
+        seed_cross_root_move(db.pool(), &plan_id, src_dir.path(), dst_dir.path()).await;
+    let run_id = Uuid::new_v4().to_string();
+    apply_repo::cas_approved_to_applying(db.pool(), &plan_id, &run_id, "tok", 1, 1)
+        .await
+        .expect("cas_approved_to_applying");
+    let dst = dst_dir.path().join("sorted/light.fits");
+    std::fs::create_dir_all(dst.parent().expect("parent")).expect("mkdir");
+    std::fs::rename(&src, &dst).expect("move");
+    let swept = app_core::plan_apply::sweep_crashed_applying_plans(db.pool()).await.expect("sweep");
+
+    // A claim another caller holds stops both boot and resume.
+    assert!(apply_repo::claim_crash_recovery(db.pool(), &plan_id, &run_id).await.expect("claim"));
+    let report =
+        app_core::plan_apply::reconcile_crashed_plans(db.pool(), &swept).await.expect("boot");
+    assert_eq!(report, app_core::plan_apply::ReconcileReport::default());
+    let err = app_core::plan_apply::resume_plan(db.pool(), &bus, &plan_id, &run_id)
+        .await
+        .expect_err("a resume during another recovery must refuse");
+    assert_eq!(err.code, ErrorCode::RunNotPaused);
+    assert_eq!(item_state(db.pool(), &item_id).await, "pending");
+    apply_repo::release_crash_recovery(db.pool(), &run_id, false).await.expect("release");
+
+    let (boot, resume) = tokio::join!(
+        app_core::plan_apply::reconcile_crashed_plans(db.pool(), &swept),
+        app_core::plan_apply::resume_plan(db.pool(), &bus, &plan_id, &run_id),
+    );
+    let healed_by_boot = boot.expect("boot").healed;
+    if resume.is_ok() {
+        wait_until_not_applying(db.pool(), &plan_id).await;
+    } else {
+        app_core::plan_apply::resume_plan(db.pool(), &bus, &plan_id, &run_id)
+            .await
+            .expect("resume after boot recovered");
+        wait_until_not_applying(db.pool(), &plan_id).await;
+    }
+    assert!(healed_by_boot <= 1);
+    assert_eq!(item_state(db.pool(), &item_id).await, "succeeded");
+    assert_eq!(success_events(db.pool(), &item_id).await, 1, "recorded once");
+    assert_moved_once(&src, &dst);
+}
+
+/// Blocker 2: a retry that was `applying` at the crash but never started is
+/// reset, and resume really runs it and records its outcome.
+#[tokio::test]
+async fn crash_resume_runs_an_unstarted_retry() {
+    let (db, _repo, bus) = support::setup().await;
+    let src_dir = tempfile::tempdir().expect("tempdir");
+    let dst_dir = tempfile::tempdir().expect("tempdir");
+    let plan_id = Uuid::new_v4().to_string();
+    let (src, item_id) =
+        seed_cross_root_move(db.pool(), &plan_id, src_dir.path(), dst_dir.path()).await;
+    let run_id = Uuid::new_v4().to_string();
+    apply_repo::cas_approved_to_applying(db.pool(), &plan_id, &run_id, "tok", 1, 1)
+        .await
+        .expect("cas_approved_to_applying");
+    // A mid-run retry: the item went `failed -> applying`, then the app crashed.
+    sqlx::query("UPDATE plan_items SET item_state = 'applying' WHERE id = ?")
+        .bind(&item_id)
+        .execute(db.pool())
+        .await
+        .expect("applying");
+    let swept = app_core::plan_apply::sweep_crashed_applying_plans(db.pool()).await.expect("sweep");
+    let report =
+        app_core::plan_apply::reconcile_crashed_plans(db.pool(), &swept).await.expect("boot");
+    assert_eq!(report.left_for_resume, 1);
+    assert_eq!(item_state(db.pool(), &item_id).await, "pending", "reset to run");
+
+    resume_and_settle(db.pool(), &bus, &plan_id, &run_id).await;
+    assert_eq!(item_state(db.pool(), &item_id).await, "succeeded");
+    assert_eq!(success_events(db.pool(), &item_id).await, 1, "terminal event written");
+    assert_moved_once(&src, &dst_dir.path().join("sorted/light.fits"));
+}
+
+/// Blocker 3: a completed move whose destination cannot be read is not
+/// replayed. Resume refuses and records nothing; once access is back, a later
+/// resume heals the move.
+#[cfg(unix)]
+#[tokio::test]
+async fn crash_resume_refuses_while_a_completed_move_is_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+    let (db, _repo, bus) = support::setup().await;
+    let src_dir = tempfile::tempdir().expect("tempdir");
+    let dst_dir = tempfile::tempdir().expect("tempdir");
+    let plan_id = Uuid::new_v4().to_string();
+    let (src, item_id) =
+        seed_cross_root_move(db.pool(), &plan_id, src_dir.path(), dst_dir.path()).await;
+    let run_id = Uuid::new_v4().to_string();
+    apply_repo::cas_approved_to_applying(db.pool(), &plan_id, &run_id, "tok", 1, 1)
+        .await
+        .expect("cas_approved_to_applying");
+    let sorted = dst_dir.path().join("sorted");
+    let dst = sorted.join("light.fits");
+    std::fs::create_dir_all(&sorted).expect("mkdir");
+    std::fs::rename(&src, &dst).expect("move");
+    app_core::plan_apply::sweep_crashed_applying_plans(db.pool()).await.expect("sweep");
+    let events_before = count_rows(db.pool(), "plan_apply_events", &plan_id).await;
+
+    std::fs::set_permissions(&sorted, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    let denied = std::fs::symlink_metadata(&dst).is_err();
+    let refused = app_core::plan_apply::resume_plan(db.pool(), &bus, &plan_id, &run_id).await;
+    std::fs::set_permissions(&sorted, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    if !denied {
+        return; // running as root: permissions are not enforced
+    }
+    let err = refused.expect_err("resume must refuse while the disk cannot be read");
+    assert_eq!(err.code, ErrorCode::RunNotPaused);
+    assert_still_paused(db.pool(), &plan_id, &run_id, events_before).await;
+    assert_eq!(item_state(db.pool(), &item_id).await, "pending");
+
+    resume_and_settle(db.pool(), &bus, &plan_id, &run_id).await;
+    assert_eq!(item_state(db.pool(), &item_id).await, "succeeded");
+    assert_moved_once(&src, &dst);
+}
+
+/// Blocker 4: recovery checks the destination and action the executor uses:
+/// a link stored as source-view generation stores it (absolute destination,
+/// no destination root), and an archive the plan sends to system trash.
+#[cfg(unix)]
+#[tokio::test]
+async fn recovery_checks_the_executor_destination_and_action() {
+    let (db, _repo, _bus) = support::setup().await;
+    let src_dir = tempfile::tempdir().expect("tempdir");
+    let view_dir = tempfile::tempdir().expect("tempdir");
+    let src = write_file(&src_dir.path().join("light.fits"));
+    write_file(&src_dir.path().join("dark.fits"));
+    let root = library_root(db.pool(), src_dir.path()).await;
+    let plan_id = Uuid::new_v4().to_string();
+    insert_plan(db.pool(), &plan_id).await;
+    sqlx::query("UPDATE plans SET destructive_destination = 'trash' WHERE id = ?")
+        .bind(&plan_id)
+        .execute(db.pool())
+        .await
+        .expect("trash choice");
+    // Generation stores the view root on the plan and an absolute destination.
+    plans_repo::set_destination_root(db.pool(), &plan_id, view_dir.path().to_str().expect("utf-8"))
+        .await
+        .expect("destination root");
+    let view = view_dir.path().join("light.fits");
+    let link_id = insert_item(
+        db.pool(),
+        &plan_id,
+        &Item {
+            index: 1,
+            action: "link",
+            from_root: &root,
+            from: "light.fits",
+            to_root: None,
+            to: view.to_str().expect("utf-8"),
+            archive_path: None,
+        },
+    )
+    .await;
+    let archive_id = insert_item(
+        db.pool(),
+        &plan_id,
+        &Item {
+            index: 2,
+            action: "archive",
+            from_root: &root,
+            from: "dark.fits",
+            to_root: None,
+            to: "",
+            archive_path: Some(".astro-plan-archive/dark.fits"),
+        },
+    )
+    .await;
+    plans_repo::update_plan_state(db.pool(), &plan_id, "ready_for_review").await.expect("ready");
+    plans_repo::set_approved(db.pool(), &plan_id, "2026-07-13T00:00:00Z", "tok")
+        .await
+        .expect("approve");
+    let run_id = Uuid::new_v4().to_string();
+    apply_repo::cas_approved_to_applying(db.pool(), &plan_id, &run_id, "tok", 2, 2)
+        .await
+        .expect("cas_approved_to_applying");
+    // Both ran before the crash: the link exists, the file went to the trash.
+    std::os::unix::fs::symlink(&src, &view).expect("symlink");
+    std::fs::remove_file(src_dir.path().join("dark.fits")).expect("trashed");
+
+    let swept = app_core::plan_apply::sweep_crashed_applying_plans(db.pool()).await.expect("sweep");
+    let report =
+        app_core::plan_apply::reconcile_crashed_plans(db.pool(), &swept).await.expect("boot");
+    assert_eq!(report.healed, 2);
+    assert!(!report.needs_user_review());
+    assert_eq!(item_state(db.pool(), &link_id).await, "succeeded");
+    assert_eq!(item_state(db.pool(), &archive_id).await, "succeeded");
+    assert_eq!(std::fs::read_link(&view).expect("link"), src, "the link is kept");
+}
+
+/// Blocker 5: a directory where the moved file should be is not proof. The
+/// item needs review: it is failed with no success event, it is not replayed
+/// on resume, and the directory is left as it is.
+#[tokio::test]
+async fn a_directory_at_the_destination_needs_review() {
+    let (db, _repo, bus) = support::setup().await;
+    let src_dir = tempfile::tempdir().expect("tempdir");
+    let dst_dir = tempfile::tempdir().expect("tempdir");
+    let plan_id = Uuid::new_v4().to_string();
+    let (src, item_id) =
+        seed_cross_root_move(db.pool(), &plan_id, src_dir.path(), dst_dir.path()).await;
+    let run_id = Uuid::new_v4().to_string();
+    apply_repo::cas_approved_to_applying(db.pool(), &plan_id, &run_id, "tok", 1, 1)
+        .await
+        .expect("cas_approved_to_applying");
+    std::fs::remove_file(&src).expect("source gone");
+    let dst = dst_dir.path().join("sorted/light.fits");
+    std::fs::create_dir_all(&dst).expect("a directory, not the file");
+
+    let swept = app_core::plan_apply::sweep_crashed_applying_plans(db.pool()).await.expect("sweep");
+    let report =
+        app_core::plan_apply::reconcile_crashed_plans(db.pool(), &swept).await.expect("boot");
+    assert_eq!(report.ambiguous_plan_ids, vec![plan_id.clone()]);
+    assert_eq!(item_state(db.pool(), &item_id).await, "failed");
+    let reason: Option<String> =
+        sqlx::query_scalar("SELECT failure_reason FROM plan_items WHERE id = ?")
+            .bind(&item_id)
+            .fetch_one(db.pool())
+            .await
+            .expect("reason");
+    assert_eq!(reason.as_deref(), Some("interrupted: needs review"));
+
+    resume_and_settle(db.pool(), &bus, &plan_id, &run_id).await;
+    assert_eq!(item_state(db.pool(), &item_id).await, "failed", "not replayed or cancelled");
+    assert_eq!(events_to(db.pool(), &item_id, "succeeded").await, 0, "no success event");
+    assert_eq!(events_to(db.pool(), &item_id, "cancelled").await, 0);
+    assert!(dst.is_dir(), "the directory is left as it is");
 }
 
 /// Compile-time check, never run: the desktop shell spawns these entry points
