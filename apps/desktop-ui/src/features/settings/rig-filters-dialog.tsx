@@ -93,7 +93,7 @@ function parseValues(text: string): string[] {
   return values.map((value) => value.trim()).filter(Boolean)
 }
 
-function fieldsOf(f: RigFilter): FilterFields {
+function fieldsOf(f: FilterFields): FilterFields {
   return { name: f.name, matchValues: [...f.matchValues], bands: [...f.bands] }
 }
 
@@ -117,8 +117,12 @@ function inputOf(draft: FilterDraft): RigFilterInput {
   }
 }
 
+/** Element by element: a value may hold any character, so a joined string would read `["a", "b"]` as `["a\nb"]`. */
 function sameField(a: FilterFields, b: FilterFields, field: FilterField): boolean {
-  return field === "name" ? a.name === b.name : a[field].join("\n") === b[field].join("\n")
+  if (field === "name") return a.name === b.name
+  const x: readonly string[] = a[field]
+  const y: readonly string[] = b[field]
+  return x.length === y.length && x.every((value, i) => value === y[i])
 }
 
 /** The fields of a listed filter the user changed from its record as last read. */
@@ -165,8 +169,9 @@ async function saveFilters(equipmentId: string, draft: FiltersDraft): Promise<Ac
  * every field that no longer differs from the old snapshot (an edit the user
  * undid is no edit, so it is refreshed and no longer counts as changed). A
  * filter added elsewhere joins in its saved place, one the user removed stays
- * out, one removed elsewhere leaves unless the user changed it, and the
- * user's additions follow. The list revision is the one read. Undefined when
+ * out, one removed elsewhere leaves unless the user changed it (then its
+ * snapshot takes its record as read now, or it becomes a new filter if the
+ * record is gone), and the user's additions follow. The list revision is the one read. Undefined when
  * the read fails.
  */
 async function rebased(equipmentId: string, draft: FiltersDraft): Promise<FiltersDraft | undefined> {
@@ -174,7 +179,7 @@ async function rebased(equipmentId: string, draft: FiltersDraft): Promise<Filter
   const rig = read.ok ? read.data.find((r) => r.equipment.id === equipmentId) : undefined
   if (rig === undefined) return undefined
   const current = new Map(rig.filters.filters.map((f) => [f.id, f]))
-  const merged = (f: FilterDraft, record: RigFilter | undefined): FilterDraft => {
+  const merged = (f: FilterDraft, record: FilterFields | undefined): FilterDraft => {
     const input = inputOf(f)
     const touched = f.base === null ? f.touched : f.touched.filter((field) => !sameField(input, f.base as FilterFields, field))
     if (record === undefined) return { ...f, touched }
@@ -194,10 +199,25 @@ async function rebased(equipmentId: string, draft: FiltersDraft): Promise<Filter
     if (mine !== undefined) return [merged(mine, record)]
     return draft.listed.includes(record.id) ? [] : [filterDraftOf(record)]
   })
-  const goneElsewhere = draft.filters
-    .filter((f) => f.id !== null && !current.has(f.id))
-    .map((f) => merged(f, undefined))
-    .filter((f) => f.touched.length > 0)
+  // A filter the user changed that left this rig keeps its edit. Its snapshot
+  // comes from its record as read now (the rig list no longer has it), so the
+  // next Save compares against the record's current revision, not the old one.
+  // If the record is gone everywhere, the edit becomes a new filter.
+  const gone = draft.filters.filter((f) => f.id !== null && !current.has(f.id)).map((f) => merged(f, undefined)).filter((f) => f.touched.length > 0)
+  let goneElsewhere: FilterDraft[] = []
+  if (gone.length > 0) {
+    const records = await library.libraryListFilters()
+    if (!records.ok) return undefined
+    const byRecord = new Map(records.data.map((r) => [r.id, r]))
+    goneElsewhere = gone.flatMap((f) => {
+      const record = byRecord.get(f.id as string)
+      if (record !== undefined) {
+        const kept = merged(f, fieldsOf(record))
+        return kept.touched.length > 0 ? [kept] : []
+      }
+      return [{ ...f, id: null, base: null, touched: [] }]
+    })
+  }
   const additions = draft.filters.filter((f) => f.id === null)
   return { ...draft, filters: [...listed, ...goneElsewhere, ...additions], listRevision: rig.filters.revision, listed: rig.filters.filters.map((f) => f.id) }
 }
