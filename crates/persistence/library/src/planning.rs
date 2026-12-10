@@ -66,14 +66,23 @@ pub struct DeliveryClaim {
     pub due_at: OffsetDateTime,
 }
 
-/// Every stored input of Home's calendar read from one snapshot: the default
-/// site, Home's criteria, the Moon avoidance and the Targets in each night's
-/// plan over the range.
+/// The stored site, criteria and plan inputs of Home's calendar, read in one
+/// snapshot: the default site and Home's criteria, then, when both are set,
+/// the Moon avoidance and the Targets in each night's plan over the range.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CalendarInputs {
     /// The default site's row; none when no default is set.
     pub site: Option<ObservingSite>,
     pub criteria: HomeCriteria,
+    /// Read only with a default site and criteria, which computing a night
+    /// needs; none otherwise, so an unreadable setting cannot hide which of
+    /// the two is missing.
+    pub planning: Option<CalendarPlanning>,
+}
+
+/// What the calendar's nights are computed with beyond the site and criteria.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalendarPlanning {
     pub moon_avoidance: MoonAvoidance,
     /// The Targets in each night's plan, in schedule order; nights with an
     /// empty plan are left out.
@@ -228,7 +237,10 @@ impl Catalog {
     /// criteria, a night or a Target id that is corrupt.
     pub async fn calendar_inputs(&self, first: Date, last: Date) -> Result<CalendarInputs> {
         let mut conn = self.reader().await?;
-        read_calendar_inputs(&mut conn, first, last, || async {}).await
+        let mut tx = conn.begin().await?;
+        let inputs = calendar_inputs_in(&mut tx, first, last, || async {}).await?;
+        tx.commit().await?;
+        Ok(inputs)
     }
 
     /// # Errors
@@ -814,7 +826,7 @@ async fn reconfirm(conn: &mut SqliteConnection, scope: Reconfirm, at: &str) -> R
     Ok(moved)
 }
 
-async fn load_site(conn: &mut SqliteConnection, id: Uuid) -> Result<ObservingSite> {
+pub async fn load_site(conn: &mut SqliteConnection, id: Uuid) -> Result<ObservingSite> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!("{SITE_SQL} WHERE id = ?1")))
         .bind(id.to_string())
         .fetch_optional(&mut *conn)
@@ -825,7 +837,7 @@ async fn load_site(conn: &mut SqliteConnection, id: Uuid) -> Result<ObservingSit
 
 /// The default site's row; none when no default is set. Call it inside a
 /// read transaction so the default and its row come from one snapshot.
-async fn load_default_site(conn: &mut SqliteConnection) -> Result<Option<ObservingSite>> {
+pub async fn load_default_site(conn: &mut SqliteConnection) -> Result<Option<ObservingSite>> {
     match load_settings(conn).await?.default_site_id {
         Some(id) => load_site(conn, id).await.map(Some),
         None => Ok(None),
@@ -858,10 +870,14 @@ async fn load_planned_targets(
     Ok(planned)
 }
 
-// Home's calendar inputs in one read transaction: the default site, its row,
-// Home's criteria, the Moon avoidance and the plans' Targets. `between` runs after the default is
-// read; production passes a no-op.
-async fn read_calendar_inputs<F, Fut>(
+/// Home's calendar inputs in the caller's transaction: the default site, its
+/// row and Home's criteria, then, only with both, the Moon avoidance and the
+/// plans' Targets. `between` runs after the default is read; production
+/// passes a no-op.
+///
+/// # Errors
+/// As [`Catalog::calendar_inputs`].
+pub async fn calendar_inputs_in<F, Fut>(
     conn: &mut SqliteConnection,
     first: Date,
     last: Date,
@@ -871,18 +887,21 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let mut tx = conn.begin().await?;
-    let settings = load_settings(&mut tx).await?;
+    let settings = load_settings(conn).await?;
     between().await;
     let site = match settings.default_site_id {
-        Some(id) => Some(load_site(&mut tx, id).await?),
+        Some(id) => Some(load_site(conn, id).await?),
         None => None,
     };
-    let criteria = load_home_criteria(&mut tx).await?;
-    let moon_avoidance = read_workflow_settings(&mut tx).await?.0.moon_avoidance;
-    let planned = load_planned_targets(&mut tx, first, last).await?;
-    tx.commit().await?;
-    Ok(CalendarInputs { site, criteria, moon_avoidance, planned })
+    let criteria = load_home_criteria(conn).await?;
+    let planning = if site.is_some() && criteria.criteria.is_some() {
+        let moon_avoidance = read_workflow_settings(conn).await?.0.moon_avoidance;
+        let planned = load_planned_targets(conn, first, last).await?;
+        Some(CalendarPlanning { moon_avoidance, planned })
+    } else {
+        None
+    };
+    Ok(CalendarInputs { site, criteria, planning })
 }
 
 async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettings> {
@@ -908,7 +927,7 @@ async fn home_criteria_revision(conn: &mut SqliteConnection) -> Result<Revision>
     row.map_or(Ok(0), |row| revision(row.try_get("revision")?))
 }
 
-async fn load_home_criteria(conn: &mut SqliteConnection) -> Result<HomeCriteria> {
+pub async fn load_home_criteria(conn: &mut SqliteConnection) -> Result<HomeCriteria> {
     let row = sqlx::query("SELECT criteria, revision FROM home_criteria WHERE id = 1")
         .fetch_optional(&mut *conn)
         .await?;
@@ -1313,25 +1332,71 @@ mod tests {
         let a = catalog.save_site(None, None, &site_input("A".into())).await.unwrap().site;
         let b = catalog.save_site(None, None, &site_input("B".into())).await.unwrap().site;
         catalog.set_default_site(Some(a.id), 0).await.unwrap();
+        catalog.save_home_criteria(0, &test_criteria()).await.unwrap();
         let target = catalog.save_target(&candidate(), None).await.unwrap().candidate.id;
 
         let mut conn = catalog.reader().await.unwrap();
-        let read = read_calendar_inputs(&mut conn, night, night, || async {
+        let mut tx = conn.begin().await.unwrap();
+        let read = calendar_inputs_in(&mut tx, night, night, || async {
             catalog.set_default_site(Some(b.id), 1).await.unwrap();
             catalog.set_night_planned(target, night, true, 0).await.unwrap();
         })
         .await
         .unwrap();
+        tx.commit().await.unwrap();
         drop(conn);
         let site = read.site.as_ref().map(|site| site.id);
-        let targets = read.planned.get(&night).cloned().unwrap_or_default();
+        let planning = read.planning.expect("a site and criteria read the plans");
+        let targets = planning.planned.get(&night).cloned().unwrap_or_default();
         assert_ne!((site, targets.clone()), (Some(a.id), vec![target]), "no commit had this pair");
         assert_eq!((site, targets), (Some(a.id), Vec::new()), "the snapshot before both writes");
 
         let after = catalog.calendar_inputs(night, night).await.unwrap();
         assert_eq!(after.site.map(|site| site.id), Some(b.id));
-        assert_eq!(after.planned.get(&night), Some(&vec![target]));
+        assert_eq!(after.planning.unwrap().planned.get(&night), Some(&vec![target]));
         assert_eq!(catalog.default_site().await.unwrap().map(|site| site.id), Some(b.id));
+        catalog.close().await.unwrap();
+    }
+
+    fn test_criteria() -> PlanCriteria {
+        PlanCriteria {
+            min_altitude_deg: 30.0,
+            darkness: Darkness::Astronomical,
+            moon: MoonCriterion::None,
+            min_duration_minutes: 60,
+        }
+    }
+
+    /// Without a default site or criteria the calendar reads neither the
+    /// workflow settings nor the plans: an unreadable settings row cannot
+    /// hide which of the two is missing.
+    #[tokio::test]
+    async fn the_calendar_skips_the_plan_reads_without_a_site_or_criteria() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("catalog.sqlite");
+        let catalog = Catalog::open(&path).await.unwrap();
+        let night = date!(2026 - 10 - 24);
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(&path);
+        let mut raw = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::query(
+            "INSERT INTO workflow_settings (id, settings, revision, updated_at) \
+             VALUES (1, 'not json', 1, '2026-10-24T00:00:00Z')",
+        )
+        .execute(&mut raw)
+        .await
+        .unwrap();
+        raw.close().await.unwrap();
+        let mut conn = catalog.reader().await.unwrap();
+        let read = calendar_inputs_in(&mut conn, night, night, || async {}).await.unwrap();
+        assert!(read.site.is_none() && read.planning.is_none());
+        let site = catalog.save_site(None, None, &site_input("A".into())).await.unwrap().site;
+        catalog.set_default_site(Some(site.id), 0).await.unwrap();
+        let read = calendar_inputs_in(&mut conn, night, night, || async {}).await.unwrap();
+        assert!(read.criteria.criteria.is_none() && read.planning.is_none());
+        catalog.save_home_criteria(0, &test_criteria()).await.unwrap();
+        let error = calendar_inputs_in(&mut conn, night, night, || async {}).await.unwrap_err();
+        assert_eq!(error.code().as_str(), "persistence_failure", "{error}");
+        drop(conn);
         catalog.close().await.unwrap();
     }
 

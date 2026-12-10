@@ -216,41 +216,7 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn list_projects(&self, query: &ProjectQuery) -> Result<Vec<ProjectSummary>> {
         let mut conn = self.reader().await?;
-        let rows = sqlx::query(
-            "SELECT p.id, p.name, p.lifecycle, p.revision, \
-             (SELECT count(*) FROM project_rigs r WHERE r.project_id = p.id) AS rigs, \
-             (SELECT count(*) FROM project_goals g WHERE g.project_id = p.id) AS goals \
-             FROM projects p WHERE (?1 IS NULL OR EXISTS (SELECT 1 FROM project_subjects s \
-             WHERE s.project_id = p.id AND s.target_id = ?1)) AND (?4 OR p.lifecycle = 'open') \
-             ORDER BY p.name, p.id LIMIT ?2 OFFSET ?3",
-        )
-        .bind(query.target_id.map(|id| id.to_string()))
-        .bind(i64::from(if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) }))
-        .bind(i64::from(query.offset))
-        .bind(query.include_closed)
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut summaries = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
-            let subjects: Vec<String> = sqlx::query_scalar(
-                "SELECT coalesce(s.name, t.designation) FROM project_subjects s \
-                 JOIN targets t ON t.id = s.target_id WHERE s.project_id = ?1 ORDER BY s.position",
-            )
-            .bind(id.to_string())
-            .fetch_all(&mut *conn)
-            .await?;
-            summaries.push(ProjectSummary {
-                id,
-                name: row.try_get("name")?,
-                lifecycle: from_text(&row.try_get::<String, _>("lifecycle")?)?,
-                revision: revision(row.try_get("revision")?)?,
-                subjects,
-                rig_count: count(row, "rigs")?,
-                goal_count: count(row, "goals")?,
-            });
-        }
-        Ok(summaries)
+        list_projects_in(&mut conn, query).await
     }
 
     /// The Project's candidates, derived now: every current session whose Target
@@ -886,6 +852,51 @@ fn template_from_row(row: &SqliteRow) -> Result<GoalTemplate> {
         revision: revision(row.try_get("revision")?)?,
         goals: from_json(&row.try_get::<String, _>("goals")?)?,
     })
+}
+
+/// [`Catalog::list_projects`] in the caller's transaction.
+///
+/// # Errors
+/// As [`Catalog::list_projects`].
+pub async fn list_projects_in(
+    conn: &mut SqliteConnection,
+    query: &ProjectQuery,
+) -> Result<Vec<ProjectSummary>> {
+    let rows = sqlx::query(
+        "SELECT p.id, p.name, p.lifecycle, p.revision, \
+         (SELECT count(*) FROM project_rigs r WHERE r.project_id = p.id) AS rigs, \
+         (SELECT count(*) FROM project_goals g WHERE g.project_id = p.id) AS goals \
+         FROM projects p WHERE (?1 IS NULL OR EXISTS (SELECT 1 FROM project_subjects s \
+         WHERE s.project_id = p.id AND s.target_id = ?1)) AND (?4 OR p.lifecycle = 'open') \
+         ORDER BY p.name, p.id LIMIT ?2 OFFSET ?3",
+    )
+    .bind(query.target_id.map(|id| id.to_string()))
+    .bind(i64::from(if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) }))
+    .bind(i64::from(query.offset))
+    .bind(query.include_closed)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut summaries = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
+        let subjects: Vec<String> = sqlx::query_scalar(
+            "SELECT coalesce(s.name, t.designation) FROM project_subjects s \
+             JOIN targets t ON t.id = s.target_id WHERE s.project_id = ?1 ORDER BY s.position",
+        )
+        .bind(id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
+        summaries.push(ProjectSummary {
+            id,
+            name: row.try_get("name")?,
+            lifecycle: from_text(&row.try_get::<String, _>("lifecycle")?)?,
+            revision: revision(row.try_get("revision")?)?,
+            subjects,
+            rig_count: count(row, "rigs")?,
+            goal_count: count(row, "goals")?,
+        });
+    }
+    Ok(summaries)
 }
 
 pub async fn load_project(conn: &mut SqliteConnection, id: Uuid) -> Result<Project> {

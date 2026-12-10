@@ -23,15 +23,19 @@ use serde::{Deserialize, Serialize};
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
+use persistence_library::ReadSnapshot;
+
 use crate::goal_grades::{
-    grade_night, next_good_night, GoalGrade, HomePlanningUnavailable, NextGoodNight,
+    grade_night, next_good_night, open_project_goals, unfinished_goals, GoalGrade,
+    HomePlanningUnavailable, NextGoodNight, UnfinishedGoal,
 };
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext};
+use crate::targets_list::strip_curves_in;
 use crate::{
-    Band, DarknessWindow, GoalProgress, LibraryError, MoonAvoidanceCurve, NightMoon, ObservingSite,
-    ObservingWindow, PlanCriteria, Project, ProjectBadge, RigSelection, SiteBasis, TargetRecord,
-    WindowQuery,
+    Band, DarknessWindow, GoalProgress, LibraryError, MoonAvoidance, MoonAvoidanceCurve,
+    MyTargetMarks, NightMoon, ObservingSite, ObservingWindow, PlanCriteria, Project, ProjectBadge,
+    RigSelection, SiteBasis, TargetRecord, WindowQuery,
 };
 
 time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
@@ -116,100 +120,162 @@ impl Library {
     /// calendar; `PersistenceFailure` when the catalog or Home's recorded
     /// criteria cannot be read.
     pub async fn tonight(&self, query: &TonightQuery) -> Result<Tonight, LibraryError> {
-        let projects = self.open_project_goals().await?;
+        // The Projects and every other stored input from one snapshot.
+        let mut snapshot = self.catalog().read_snapshot().await?;
+        let projects = match open_project_goals(&mut snapshot).await {
+            Ok(projects) => projects,
+            Err(error) => {
+                snapshot.release().await?;
+                return Err(error);
+            }
+        };
         let projects: Vec<(&Project, &[GoalProgress])> =
             projects.iter().map(|(project, goals)| (project, goals.as_slice())).collect();
-        self.tonight_of(query, &projects).await
+        let inputs = tonight_inputs(&mut snapshot, &projects).await;
+        snapshot.release().await?;
+        tonight_from(query, inputs?).await
     }
 
     /// [`Self::tonight`] for `projects`, every open Project with its goal
-    /// progress, which Home has already read.
+    /// progress, which Home has already read; every other stored input comes
+    /// from one snapshot.
     pub(crate) async fn tonight_of(
         &self,
         query: &TonightQuery,
         projects: &[(&Project, &[GoalProgress])],
     ) -> Result<Tonight, LibraryError> {
-        let unavailable = |reason, site: Option<&ObservingSite>| Tonight {
-            site: site.map(ObservingSite::basis),
-            time_zone: site.map(|site| site.time_zone.clone()),
-            night: None,
-            criteria: None,
-            goals: Vec::new(),
-            next_good_night: None,
-            windows: Vec::new(),
-            moon: None,
-            darkness: None,
-            method: planning::METHOD.into(),
-            unavailable_reason: Some(reason),
-        };
-        let (site, criteria) = match self.home_planning().await? {
-            HomePlanning::Ready(site, criteria) => (site, criteria),
-            HomePlanning::Unavailable(reason, site) => {
-                return Ok(unavailable(reason, site.as_ref()))
-            }
-        };
-        let marks = self.catalog().my_target_marks().await?;
-        let mut records = Vec::new();
-        for id in marks.ids() {
-            records.push(self.catalog().target(id).await?);
-        }
-        let goals = self.unfinished_goals(projects).await?;
-        let avoidance = self.catalog().workflow_settings().await?.0.moon_avoidance;
-        let curves = self.strip_curves(RigSelection::None).await?;
-        let night = query.night;
-        let (night, sky, best, graded, next) = blocking(move || {
-            let night = night_at(night, &site)?;
-            let sky = planning::night_sky(&site, night, criteria.darkness)?;
-            let best = best_windows(records, &site, night, criteria, &curves)?;
-            let context = NightContext::new(&site, night, &criteria)?;
-            let graded: Vec<GoalGrade> = grade_night(&goals, &site, &context, &avoidance)?
-                .into_iter()
-                .map(|graded| graded.grade)
-                .collect();
-            let next = if graded.iter().any(GoalGrade::suits) {
-                NextGoodNight::Tonight
-            } else {
-                next_good_night(&goals, &site, night, &criteria, &avoidance)?
-            };
-            Ok((night, sky, best, graded, next))
-        })
-        .await?;
-        let mut windows: Vec<TonightWindow> = best
-            .into_iter()
-            .map(|(record, window)| {
-                let id = record.candidate.id;
-                TonightWindow {
-                    target_id: id,
-                    designation: record.candidate.designation,
-                    favourite: marks.favourites.contains(&id),
-                    projects: marks.badges.get(&id).cloned().unwrap_or_default(),
-                    window,
-                }
-            })
-            .collect();
-        windows.sort_by(|first, second| {
-            first
-                .window
-                .start_utc
-                .cmp(&second.window.start_utc)
-                .then_with(|| first.designation.cmp(&second.designation))
-                .then_with(|| first.target_id.cmp(&second.target_id))
-        });
-        Ok(Tonight {
-            site: Some(sky.site),
-            time_zone: Some(sky.time_zone),
-            night: Some(night),
-            criteria: Some(criteria),
-            goals: graded,
-            next_good_night: Some(next),
-            windows,
-            moon: Some(sky.moon),
-            darkness: sky.darkness,
-            method: sky.method,
-            unavailable_reason: None,
-        })
+        let mut snapshot = self.catalog().read_snapshot().await?;
+        let inputs = tonight_inputs(&mut snapshot, projects).await;
+        snapshot.release().await?;
+        tonight_from(query, inputs?).await
     }
+}
 
+/// Tonight's stored inputs, copied out of one snapshot.
+enum TonightInputs {
+    Ready(Box<ReadyInputs>),
+    Unavailable(HomePlanningUnavailable, Option<ObservingSite>),
+}
+
+struct ReadyInputs {
+    site: ObservingSite,
+    criteria: PlanCriteria,
+    marks: MyTargetMarks,
+    records: Vec<TargetRecord>,
+    goals: Vec<UnfinishedGoal>,
+    avoidance: MoonAvoidance,
+    curves: Vec<(Band, MoonAvoidanceCurve)>,
+}
+
+async fn tonight_inputs(
+    snapshot: &mut ReadSnapshot,
+    projects: &[(&Project, &[GoalProgress])],
+) -> Result<TonightInputs, LibraryError> {
+    let (site, criteria) = match home_planning(snapshot).await? {
+        HomePlanning::Ready(site, criteria) => (site, criteria),
+        HomePlanning::Unavailable(reason, site) => {
+            return Ok(TonightInputs::Unavailable(reason, site))
+        }
+    };
+    let marks = snapshot.my_target_marks().await?;
+    let mut records = Vec::new();
+    for id in marks.ids() {
+        records.push(snapshot.target(id).await?);
+    }
+    let goals = unfinished_goals(snapshot, projects).await?;
+    let avoidance = snapshot.workflow_settings().await?.0.moon_avoidance;
+    let curves = strip_curves_in(snapshot, RigSelection::None).await?;
+    Ok(TonightInputs::Ready(Box::new(ReadyInputs {
+        site,
+        criteria,
+        marks,
+        records,
+        goals,
+        avoidance,
+        curves,
+    })))
+}
+
+/// Tonight computed from its stored inputs.
+async fn tonight_from(
+    query: &TonightQuery,
+    inputs: TonightInputs,
+) -> Result<Tonight, LibraryError> {
+    let unavailable = |reason, site: Option<&ObservingSite>| Tonight {
+        site: site.map(ObservingSite::basis),
+        time_zone: site.map(|site| site.time_zone.clone()),
+        night: None,
+        criteria: None,
+        goals: Vec::new(),
+        next_good_night: None,
+        windows: Vec::new(),
+        moon: None,
+        darkness: None,
+        method: planning::METHOD.into(),
+        unavailable_reason: Some(reason),
+    };
+    let (site, criteria, marks, records, goals, avoidance, curves) = match inputs {
+        TonightInputs::Ready(ready) => {
+            let ReadyInputs { site, criteria, marks, records, goals, avoidance, curves } = *ready;
+            (site, criteria, marks, records, goals, avoidance, curves)
+        }
+        TonightInputs::Unavailable(reason, site) => return Ok(unavailable(reason, site.as_ref())),
+    };
+    let night = query.night;
+    let (night, sky, best, graded, next) = blocking(move || {
+        let night = night_at(night, &site)?;
+        let sky = planning::night_sky(&site, night, criteria.darkness)?;
+        let best = best_windows(records, &site, night, criteria, &curves)?;
+        let context = NightContext::new(&site, night, &criteria)?;
+        let graded: Vec<GoalGrade> = grade_night(&goals, &site, &context, &avoidance)?
+            .into_iter()
+            .map(|graded| graded.grade)
+            .collect();
+        let next = if graded.iter().any(GoalGrade::suits) {
+            NextGoodNight::Tonight
+        } else {
+            next_good_night(&goals, &site, night, &criteria, &avoidance)?
+        };
+        Ok((night, sky, best, graded, next))
+    })
+    .await?;
+    let mut windows: Vec<TonightWindow> = best
+        .into_iter()
+        .map(|(record, window)| {
+            let id = record.candidate.id;
+            TonightWindow {
+                target_id: id,
+                designation: record.candidate.designation,
+                favourite: marks.favourites.contains(&id),
+                projects: marks.badges.get(&id).cloned().unwrap_or_default(),
+                window,
+            }
+        })
+        .collect();
+    windows.sort_by(|first, second| {
+        first
+            .window
+            .start_utc
+            .cmp(&second.window.start_utc)
+            .then_with(|| first.designation.cmp(&second.designation))
+            .then_with(|| first.target_id.cmp(&second.target_id))
+    });
+    Ok(Tonight {
+        site: Some(sky.site),
+        time_zone: Some(sky.time_zone),
+        night: Some(night),
+        criteria: Some(criteria),
+        goals: graded,
+        next_good_night: Some(next),
+        windows,
+        moon: Some(sky.moon),
+        darkness: sky.darkness,
+        method: sky.method,
+        unavailable_reason: None,
+    })
+}
+
+impl Library {
     /// Which of `targets` have a window tonight at the default site under
     /// Home's stored criteria: [`Tonight::has_window`] for these Targets
     /// alone, without grading a goal or searching for the next good night.
@@ -225,14 +291,12 @@ impl Library {
         if targets.is_empty() {
             return Ok(BTreeSet::new());
         }
-        let HomePlanning::Ready(site, criteria) = self.home_planning().await? else {
+        let mut snapshot = self.catalog().read_snapshot().await?;
+        let inputs = window_target_inputs(&mut snapshot, targets).await;
+        snapshot.release().await?;
+        let Some((site, criteria, records, curves)) = inputs? else {
             return Ok(BTreeSet::new());
         };
-        let mut records = Vec::with_capacity(targets.len());
-        for id in targets {
-            records.push(self.catalog().target(*id).await?);
-        }
-        let curves = self.strip_curves(RigSelection::None).await?;
         let night = query.night;
         let best = blocking(move || {
             best_windows(records, &site, night_at(night, &site)?, criteria, &curves)
@@ -240,20 +304,39 @@ impl Library {
         .await?;
         Ok(best.into_iter().map(|(record, _)| record.candidate.id).collect())
     }
+}
 
-    /// The default site and Home's stored criteria Tonight is computed
-    /// under, or what is missing, the site first.
-    async fn home_planning(&self) -> Result<HomePlanning, LibraryError> {
-        // The site and the criteria from one snapshot (D-W151).
-        let (site, criteria) = self.catalog().home_basis().await?;
-        let Some(site) = site else {
-            return Ok(HomePlanning::Unavailable(HomePlanningUnavailable::NoSite, None));
-        };
-        Ok(match criteria.criteria {
-            Some(criteria) => HomePlanning::Ready(site, criteria),
-            None => HomePlanning::Unavailable(HomePlanningUnavailable::NoCriteria, Some(site)),
-        })
+/// What [`Library::tonight_window_targets`] reads, from `snapshot`; none
+/// without a default site or criteria.
+async fn window_target_inputs(
+    snapshot: &mut ReadSnapshot,
+    targets: &BTreeSet<Uuid>,
+) -> Result<WindowTargetInputs, LibraryError> {
+    let HomePlanning::Ready(site, criteria) = home_planning(snapshot).await? else {
+        return Ok(None);
+    };
+    let mut records = Vec::with_capacity(targets.len());
+    for id in targets {
+        records.push(snapshot.target(*id).await?);
     }
+    let curves = strip_curves_in(snapshot, RigSelection::None).await?;
+    Ok(Some((site, criteria, records, curves)))
+}
+
+type WindowTargetInputs =
+    Option<(ObservingSite, PlanCriteria, Vec<TargetRecord>, Vec<(Band, MoonAvoidanceCurve)>)>;
+
+/// The default site and Home's stored criteria Tonight is computed under,
+/// or what is missing, the site first.
+async fn home_planning(snapshot: &mut ReadSnapshot) -> Result<HomePlanning, LibraryError> {
+    let (site, criteria) = snapshot.home_basis().await?;
+    let Some(site) = site else {
+        return Ok(HomePlanning::Unavailable(HomePlanningUnavailable::NoSite, None));
+    };
+    Ok(match criteria.criteria {
+        Some(criteria) => HomePlanning::Ready(site, criteria),
+        None => HomePlanning::Unavailable(HomePlanningUnavailable::NoCriteria, Some(site)),
+    })
 }
 
 /// What Tonight is computed under: the default site and Home's criteria,

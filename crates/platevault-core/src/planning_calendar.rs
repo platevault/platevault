@@ -14,7 +14,10 @@ use serde::{Deserialize, Serialize};
 use time::Date;
 use uuid::Uuid;
 
-use crate::goal_grades::{grade_night, GoalGrade, HomePlanningUnavailable, NightGrade};
+use crate::goal_grades::{
+    grade_night, open_project_goals, unfinished_goals, GoalGrade, HomePlanningUnavailable,
+    NightGrade,
+};
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext};
 use crate::{
@@ -87,6 +90,21 @@ impl Library {
         &self,
         query: &CalendarQuery,
     ) -> Result<PlanningCalendar, LibraryError> {
+        self.planning_calendar_between(query, || async {}).await
+    }
+
+    /// [`Self::planning_calendar`]; `between` runs after the site, criteria
+    /// and plans are read and before the goals are. Production passes a
+    /// no-op.
+    async fn planning_calendar_between<F, Fut>(
+        &self,
+        query: &CalendarQuery,
+        between: F,
+    ) -> Result<PlanningCalendar, LibraryError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         let CalendarQuery { first_night, nights } = *query;
         if !(1..=MAX_NIGHTS).contains(&nights) {
             return Err(LibraryError::invalid_field(
@@ -104,25 +122,36 @@ impl Library {
         };
         let last_night = (1..nights).try_fold(first_night, |night, _| next_night(night))?;
         // Every stored input from one snapshot, released before the sky is
-        // computed: a site switch and a plan change committed meanwhile
-        // cannot pair one commit's site with another's Targets.
-        let inputs = self.catalog().calendar_inputs(first_night, last_night).await?;
-        let Some(site) = inputs.site else {
-            return Ok(unavailable(HomePlanningUnavailable::NoSite, inputs.criteria.criteria));
-        };
-        let Some(criteria) = inputs.criteria.criteria else {
-            return Ok(PlanningCalendar {
-                site: Some(site.basis()),
-                time_zone: Some(site.time_zone),
-                ..unavailable(HomePlanningUnavailable::NoCriteria, None)
-            });
-        };
-        let avoidance = inputs.moon_avoidance;
-        let mut planned = inputs.planned;
-        let projects = self.open_project_goals().await?;
+        // computed: a site switch, a plan change or a Project edit committed
+        // meanwhile cannot pair one commit's rows with another's.
+        let mut snapshot = self.catalog().read_snapshot().await?;
+        let inputs = snapshot.calendar_inputs(first_night, last_night).await?;
+        let (site, criteria, planning) =
+            match (inputs.site, inputs.criteria.criteria, inputs.planning) {
+                (Some(site), Some(criteria), Some(planning)) => (site, criteria, planning),
+                (None, criteria, _) => {
+                    snapshot.release().await?;
+                    return Ok(unavailable(HomePlanningUnavailable::NoSite, criteria));
+                }
+                // Plans are read exactly when both are set, so this is the
+                // missing criteria.
+                (Some(site), _, _) => {
+                    snapshot.release().await?;
+                    return Ok(PlanningCalendar {
+                        site: Some(site.basis()),
+                        time_zone: Some(site.time_zone),
+                        ..unavailable(HomePlanningUnavailable::NoCriteria, None)
+                    });
+                }
+            };
+        between().await;
+        let projects = open_project_goals(&mut snapshot).await?;
         let projects: Vec<(&Project, &[GoalProgress])> =
             projects.iter().map(|(project, goals)| (project, goals.as_slice())).collect();
-        let goals = self.unfinished_goals(&projects).await?;
+        let goals = unfinished_goals(&mut snapshot, &projects).await?;
+        snapshot.release().await?;
+        let avoidance = planning.moon_avoidance;
+        let mut planned = planning.planned;
         let basis = (site.basis(), site.time_zone.clone());
         let nights = blocking(move || {
             let mut listed = Vec::new();
@@ -184,4 +213,123 @@ fn calendar_night(
         moon_ruled_out_goals,
         planned_targets,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use time::macros::date;
+    use uuid::Uuid;
+
+    use super::CalendarQuery;
+    use crate::library::Library;
+    use crate::targets::{user_target, ObjectType, UserTargetInput, ICRS_FRAME};
+    use crate::{
+        AssociationState, ColorKind, Darkness, Equipment, GoalInput, GoalSpec, MoonCriterion,
+        PlanCriteria, ProjectInput, Provenance, SiteInput, SkyCoordinates, SubjectInput,
+    };
+
+    async fn saved(library: &Library, designation: &str) -> Uuid {
+        let candidate = user_target(&UserTargetInput {
+            designation: designation.into(),
+            aliases: Vec::new(),
+            common_name: None,
+            object_type: ObjectType::EmissionNebula,
+            coordinates: Some(SkyCoordinates {
+                ra_deg: 314.7,
+                dec_deg: 44.5,
+                frame: ICRS_FRAME.into(),
+            }),
+        })
+        .unwrap();
+        library.catalog().save_target(&candidate, None).await.unwrap();
+        candidate.id
+    }
+
+    /// The calendar reads its goals in the snapshot of its site and plans: a
+    /// Target added to the night's plan and the goal's Project renamed from
+    /// Old to New, both committed between the reads, must not show an empty
+    /// plan with the goal under New, a pair no commit had.
+    #[tokio::test]
+    async fn the_calendar_reads_its_goals_with_its_plans_from_one_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+        let catalog = library.catalog();
+        let site = SiteInput {
+            name: "Backyard".into(),
+            latitude_deg: 52.09,
+            longitude_deg: 5.12,
+            elevation_m: None,
+            time_zone: "Europe/Amsterdam".into(),
+        };
+        let site = catalog.save_site(None, None, &site).await.unwrap().site;
+        catalog.set_default_site(Some(site.id), 0).await.unwrap();
+        let criteria = PlanCriteria {
+            min_altitude_deg: 30.0,
+            darkness: Darkness::Astronomical,
+            moon: MoonCriterion::None,
+            min_duration_minutes: 30,
+        };
+        catalog.save_home_criteria(0, &criteria).await.unwrap();
+        let subject = saved(&library, "Subject").await;
+        let planned = saved(&library, "Planned").await;
+        let rig = Equipment {
+            id: Uuid::new_v4(),
+            name: "Esprit 100 + OSC".into(),
+            camera: None,
+            telescope: None,
+            focal_length_mm: None,
+            pixel_size_um: None,
+            sensor_width_px: None,
+            sensor_height_px: None,
+            color_kind: Some(ColorKind::Osc),
+            decision_revision: 0,
+            state: AssociationState::Confirmed,
+            provenance: Provenance::User,
+        };
+        let rig = catalog.save_equipment(&rig, None).await.unwrap().id;
+        let input = ProjectInput {
+            name: "Old".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: subject, name: None }],
+            rig_ids: vec![rig],
+            goals: vec![GoalInput {
+                target_id: subject,
+                group_id: None,
+                goal: GoalSpec::Integration {
+                    channel: None,
+                    goal_seconds: 36_000,
+                    quality_bars: Vec::new(),
+                },
+            }],
+        };
+        let project = catalog.create_project(&input).await.unwrap();
+        // The new Moon of 2026-11-09: the goal suits the night.
+        let night = date!(2026 - 11 - 09);
+        let query = CalendarQuery { first_night: night, nights: 1 };
+
+        let read = library
+            .planning_calendar_between(&query, || async {
+                catalog.set_night_planned(planned, night, true, 0).await.unwrap();
+                catalog.update_project(project.id, project.revision, "New", None).await.unwrap();
+            })
+            .await
+            .unwrap();
+        let shown = |calendar: &super::PlanningCalendar| {
+            let night = &calendar.nights[0];
+            let names: Vec<String> = night
+                .suited_goals
+                .iter()
+                .chain(&night.moon_ruled_out_goals)
+                .map(|grade| grade.project_name.clone())
+                .collect();
+            (night.planned_targets.clone(), names)
+        };
+        let (targets, names) = shown(&read);
+        let split = (Vec::new(), vec!["New".to_owned()]);
+        assert_ne!((targets.clone(), names.clone()), split, "no commit had this pair");
+        assert_eq!((targets, names), (Vec::new(), vec!["Old".to_owned()]), "before both writes");
+
+        let after = library.planning_calendar(&query).await.unwrap();
+        assert_eq!(shown(&after), (vec![planned], vec!["New".to_owned()]), "after both writes");
+    }
 }

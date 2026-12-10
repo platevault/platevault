@@ -119,7 +119,10 @@ impl Catalog {
     }
 }
 
-async fn load_rig_filters(conn: &mut SqliteConnection, equipment_id: Uuid) -> Result<RigFilters> {
+pub async fn load_rig_filters(
+    conn: &mut SqliteConnection,
+    equipment_id: Uuid,
+) -> Result<RigFilters> {
     let current: Option<i64> =
         sqlx::query_scalar("SELECT revision FROM rig_filter_lists WHERE equipment_id = ?1")
             .bind(equipment_id.to_string())
