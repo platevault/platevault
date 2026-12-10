@@ -504,6 +504,8 @@ export interface ChoiceListFieldProps<V extends string> extends FieldChrome {
   disabled?: boolean
   /** Shown instead of the checkboxes when there is no option. */
   empty?: ReactNode
+  /** Label of a first checkbox that picks every enabled option, mixed while some are picked. */
+  selectAll?: string
 }
 
 /**
@@ -513,7 +515,8 @@ export interface ChoiceListFieldProps<V extends string> extends FieldChrome {
  * carries. Picking none is a valid value; a host that needs one says so
  * through `error`.
  */
-export function ChoiceListField<V extends string>({ value, options, onChange, disabled, empty, ...chrome }: ChoiceListFieldProps<V>) {
+export function ChoiceListField<V extends string>({ value, options, onChange, disabled, empty, selectAll, ...chrome }: ChoiceListFieldProps<V>) {
+  const enabled = options.filter((option) => !option.disabled).map((option) => option.value)
   return (
     <Field {...chrome}>
       {(control) =>
@@ -526,10 +529,17 @@ export function ChoiceListField<V extends string>({ value, options, onChange, di
             {...control}
             role="group"
             value={[...value]}
+            allValues={selectAll ? enabled : undefined}
             onValueChange={(next) => onChange(options.filter((option) => next.includes(option.value)).map((option) => option.value))}
             disabled={disabled}
             className="min-h-8 items-center"
           >
+            {selectAll ? (
+              <label className="inline-flex items-center gap-1.5 text-sm">
+                <Checkbox parent disabled={enabled.length === 0} />
+                {selectAll}
+              </label>
+            ) : null}
             {options.map((option) => (
               <label key={option.value} className="inline-flex items-center gap-1.5 text-sm">
                 <Checkbox value={option.value} disabled={option.disabled} />

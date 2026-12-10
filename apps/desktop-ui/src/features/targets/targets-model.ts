@@ -27,7 +27,7 @@ import type {
   TargetsShow,
   TargetsSort,
 } from "@/api/ipc"
-import type { GradeBadge } from "@/components/domain/grade-badges"
+import type { FilterGrade, GradeBadge } from "@/components/domain/grade-badges"
 import { formatCount, formatHours, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { TARGET_PAGE } from "./queries"
@@ -265,6 +265,11 @@ export function recommendationText(m: Messages, recommendation: Recommendation):
     case "avoid_tonight":
       return m.targets_recommend_avoid()
   }
+}
+
+/** The recommendation graded like a band in the strip, so its badge reads the same way. */
+export function recommendationGrade(recommendation: Recommendation): FilterGrade {
+  return recommendation === "broadband_ok" ? "good" : recommendation === "narrowband_only" ? "marginal" : "poor"
 }
 
 /** The Filters strip's grades as the library graded each band for the night, in strip order (PLAN-TGT-FR-06). */

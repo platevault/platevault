@@ -28,7 +28,7 @@ const FULL_STRIP: GradeBadge[] = [
 export function GradeBadgesCatalogue() {
   const m = useMessages()
   return (
-    <ComponentSection components={["GradeBadges"]} description={m.catalogue_grade_badges_desc()}>
+    <ComponentSection components={["GradeBadges", "GradePill"]} description={m.catalogue_grade_badges_desc()}>
       <div className="space-y-3">
         <Specimen caption={m.catalogue_grade_badges_grades()}>
           <GradeBadges grades={EVERY_GRADE} />
