@@ -201,21 +201,93 @@ describe("View step", { timeout: TEST_MS }, () => {
     expect(await screen.findByText(m.apps_badge_write_prone())).toBeInTheDocument()
   })
 
-  it("lists the application's recorded input, layout and configuration evidence, and names what is unverified", async () => {
+  it("lists each proof as one row: what it covers, Verified, then its source", async () => {
     const proven: Profile = { ...profile("read_only"), capabilityEvidence: { inputBehavior: "read_only", proofs: [{ capability: "input", evidence: "Siril 1.4 read 12 lights, mtimes unchanged" }, { capability: "layout", evidence: "lights/ flats/ sets loaded from View" }] } }
     host({ prepare_profiles: () => [proven], project_inputs: () => inputs(PROFILE) })
     renderView()
-    expect(await screen.findByText("Siril 1.4 read 12 lights, mtimes unchanged")).toBeInTheDocument()
-    expect(screen.getByText("lights/ flats/ sets loaded from View")).toBeInTheDocument()
-    const configuration = screen.getByText(m.view_evidence_configuration())
-    expect(configuration.closest("div")!.parentElement!).toHaveTextContent(m.status_unverified())
+    const table = await screen.findByRole("table", { name: m.calibration_choices_evidence_of({ name: "Siril" }) })
+    const input = within(table).getByRole("rowheader", { name: m.view_evidence_input() }).closest("tr")!
+    expect(within(input).getByText(m.view_evidence_verified())).toBeInTheDocument()
+    expect(within(input).getByText("Siril 1.4 read 12 lights, mtimes unchanged")).toBeInTheDocument()
+    const layout = within(table).getByRole("rowheader", { name: m.view_evidence_layout() }).closest("tr")!
+    expect(within(layout).getByText(m.view_evidence_verified())).toBeInTheDocument()
+    expect(within(layout).getByText("lights/ flats/ sets loaded from View")).toBeInTheDocument()
   })
 
-  it("names configuration as not supported for a generic application, never as unverified", async () => {
-    host({ prepare_profiles: () => [{ ...profile("unknown"), kind: "generic", capabilityEvidence: {} }], project_inputs: () => inputs(PROFILE) })
+  it("reads a capability with no proof as Not verified, never as supported", async () => {
+    const proven: Profile = { ...profile("read_only"), capabilityEvidence: { inputBehavior: "read_only", proofs: [{ capability: "input", evidence: "Siril 1.4 read 12 lights, mtimes unchanged" }] } }
+    host({ prepare_profiles: () => [proven], project_inputs: () => inputs(PROFILE) })
     renderView()
-    expect(await screen.findByText(m.location_links_none())).toBeInTheDocument()
-    expect(screen.getAllByText(m.status_unverified())).toHaveLength(2)
+    const table = await screen.findByRole("table", { name: m.calibration_choices_evidence_of({ name: "Siril" }) })
+    for (const label of [m.view_evidence_layout(), m.view_evidence_configuration()]) {
+      const row = within(table).getByRole("rowheader", { name: label }).closest("tr")!
+      expect(within(row).getByText(m.run_profile_not_verified())).toBeInTheDocument()
+      expect(within(row).getByText(m.view_evidence_no_proof())).toBeInTheDocument()
+      expect(within(row).queryByText(m.view_evidence_verified())).toBeNull()
+    }
+  })
+
+  it("gives two proofs of one capability a row each", async () => {
+    const proven: Profile = { ...profile("read_only"), capabilityEvidence: { proofs: [{ capability: "layout", evidence: "WBPP loaded NIGHT_ folders" }, { capability: "layout", evidence: "WBPP grouped by GROUP" }] } }
+    host({ prepare_profiles: () => [proven], project_inputs: () => inputs(PROFILE) })
+    renderView()
+    const table = await screen.findByRole("table", { name: m.calibration_choices_evidence_of({ name: "Siril" }) })
+    expect(within(table).getAllByRole("rowheader", { name: m.view_evidence_layout() })).toHaveLength(2)
+    expect(within(table).getByText("WBPP loaded NIGHT_ folders")).toBeInTheDocument()
+    expect(within(table).getByText("WBPP grouped by GROUP")).toBeInTheDocument()
+  })
+
+  it("names configuration as not supported for a generic application, and claims nothing it has no proof for", async () => {
+    host({ prepare_profiles: () => [{ ...profile("unknown"), name: "Tool", kind: "generic", capabilityEvidence: {} }], project_inputs: () => inputs(PROFILE) })
+    renderView()
+    const table = await screen.findByRole("table", { name: m.calibration_choices_evidence_of({ name: "Tool" }) })
+    const configuration = within(table).getByRole("rowheader", { name: m.view_evidence_configuration() }).closest("tr")!
+    expect(within(configuration).getByText(m.location_links_none())).toBeInTheDocument()
+    expect(within(table).getAllByText(m.run_profile_not_verified())).toHaveLength(2)
+    expect(within(table).queryByText(m.view_evidence_verified())).toBeNull()
+  })
+
+  it("shows the chosen application's layout note, naming what Siril does not support", async () => {
+    host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(PROFILE) })
+    renderView()
+    const note = await screen.findByRole("region", { name: m.view_layout_note_of({ name: "Siril" }) })
+    expect(note).toHaveTextContent(m.view_layout_note_siril())
+    expect(note).toHaveTextContent(m.view_layout_note_siril_unsupported())
+  })
+
+  it("shows the WBPP layout note for a WBPP application", async () => {
+    host({ prepare_profiles: () => [{ ...profile("read_only"), name: "PixInsight", kind: "wbpp" }], project_inputs: () => inputs(PROFILE) })
+    renderView()
+    const note = await screen.findByRole("region", { name: m.view_layout_note_of({ name: "PixInsight" }) })
+    expect(note).toHaveTextContent(m.view_layout_note_wbpp())
+  })
+
+  it("says a generic application gets no tool layout", async () => {
+    host({ prepare_profiles: () => [{ ...profile("unknown"), name: "Tool", kind: "generic", capabilityEvidence: {} }], project_inputs: () => inputs(PROFILE) })
+    renderView()
+    const note = await screen.findByRole("region", { name: m.view_layout_note_of({ name: "Tool" }) })
+    expect(note).toHaveTextContent(m.view_layout_note_generic())
+  })
+
+  it("names the evidence table's columns, and its sort controls take the keyboard", async () => {
+    const user = userEvent.setup()
+    host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(PROFILE) })
+    renderView()
+    const table = await screen.findByRole("table", { name: m.calibration_choices_evidence_of({ name: "Siril" }) })
+    for (const header of [m.view_evidence_covers(), m.view_evidence_status(), m.view_evidence_source()]) expect(within(table).getByRole("columnheader", { name: new RegExp(header) })).toBeInTheDocument()
+    const sort = within(table).getAllByRole("button")[0]!
+    sort.focus()
+    expect(sort).toHaveFocus()
+    await user.keyboard("{Enter}")
+    expect(within(table).getAllByRole("rowheader")).toHaveLength(3)
+  })
+
+  it("shows no evidence or layout note while no application is chosen", async () => {
+    host({ prepare_profiles: () => [profile("read_only")], project_inputs: () => inputs(null) })
+    renderView()
+    expect(await screen.findByText(m.project_view_no_application())).toBeInTheDocument()
+    expect(screen.queryByRole("table", { name: m.calibration_choices_evidence_of({ name: "Siril" }) })).toBeNull()
+    expect(screen.queryByRole("region", { name: m.view_layout_note_of({ name: "Siril" }) })).toBeNull()
   })
 
   it("reads input writes as unknown when the application has no evidence", async () => {
