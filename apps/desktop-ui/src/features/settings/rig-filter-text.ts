@@ -14,12 +14,19 @@
  * field, which drops line breaks, keeps every value as saved.
  */
 export function formatValues(values: readonly string[]): string {
-  return values.map((value) => formatName(value).replace(/,/g, "\\,")).join(", ")
+  return values.map((value) => value.replace(/[\\,\n\r]/g, escapeChar)).join(", ")
 }
 
 /** A name as one editable line: `\` escaped with `\`, a line break as `\n` or `\r`. */
 export function formatName(name: string): string {
-  return name.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/\r/g, "\\r")
+  return name.replace(/[\\\n\r]/g, escapeChar)
+}
+
+/** One pass over every escaped character, so no escape is read again as text. */
+const ESCAPE: Record<string, string> = { "\\": "\\\\", ",": "\\,", "\n": "\\n", "\r": "\\r" }
+
+function escapeChar(c: string): string {
+  return ESCAPE[c] ?? c
 }
 
 const ESCAPED: Record<string, string> = { n: "\n", r: "\r" }
@@ -42,7 +49,7 @@ export function filterKey(value: string): string {
 }
 
 /** The inverse of `formatName`: `\n`, `\r` and `\\` unescaped, any other `\x` read as `x`. */
-function unescape(text: string, split: boolean): string[] {
+function unescapeText(text: string, split: boolean): string[] {
   const parts: string[] = []
   let current = ""
   for (let i = 0; i < text.length; i++) {
@@ -62,7 +69,7 @@ function unescape(text: string, split: boolean): string[] {
 
 /** A typed name as the library saves it: unescaped, then trimmed. */
 export function parseName(text: string): string {
-  return rustTrim(unescape(text, false)[0] ?? "")
+  return rustTrim(unescapeText(text, false)[0] ?? "")
 }
 
 /** Values as the library saves them: trimmed, empties dropped, a repeated key kept at its first spelling. */
@@ -78,5 +85,5 @@ export function normalizeValues(values: readonly string[]): string[] {
 
 /** The inverse of `formatValues` for what the user typed, normalized as the library saves it. */
 export function parseValues(text: string): string[] {
-  return normalizeValues(unescape(text, true))
+  return normalizeValues(unescapeText(text, true))
 }
