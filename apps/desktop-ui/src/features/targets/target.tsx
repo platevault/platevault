@@ -175,7 +175,7 @@ function TargetBody({
   const sections: DetailSection[] = [
     { id: "tonight", title: m.target_tonight(), content: <KeyValueList items={tonightItems(m, row, basis, moon, darkness, grades)} /> },
     { id: "windows", title: m.tonight_window(), content: windowsContent(m, basis, windows) },
-    goalsSection(m, gaps),
+    goalsSection(m, newProjectAction, gaps),
     { id: "notifications", title: m.plan_reminders(), content: <NotificationsPanel targetId={target.id} onEnable={() => setDialog("reminders")} /> },
   ]
   const aside: DetailSection[] = [
@@ -334,8 +334,9 @@ function gapRows(projects: ProjectGaps[]): GapRow[] {
 }
 
 /** Each open Project's per-channel goal gap, with its "in project" and "captured" amounts (PLAN-FR-02). */
-function goalsSection(m: Messages, read: { data?: ProjectGaps[]; error: unknown; isPending: boolean; refetch: () => Promise<unknown> }): DetailSection {
+function goalsSection(m: Messages, newProjectAction: Action, read: { data?: ProjectGaps[]; error: unknown; isPending: boolean; refetch: () => Promise<unknown> }): DetailSection {
   const rows = gapRows(read.data ?? [])
+  const noGoals = rows.length === 0 && !read.isPending && !read.error
   const columns: Column<GapRow>[] = [
     { id: "project", header: m.project_noun(), rowHeader: true, truncate: true, sortValue: (r) => r.project, cell: (r) => r.project },
     { id: "part", header: m.targets_panel(), truncate: true, sortValue: (r) => r.part, cell: (r) => r.part },
@@ -350,7 +351,9 @@ function goalsSection(m: Messages, read: { data?: ProjectGaps[]; error: unknown;
     title: m.plan_goals(),
     count: rows.length,
     flush: true,
-    content: (
+    content: noGoals ? (
+      <EmptyState icon={FolderPlus} title={m.targets_no_open_goals()} action={<ActionButton action={newProjectAction} />} />
+    ) : (
       <BoxTable
         label={m.plan_goals()}
         rows={rows}

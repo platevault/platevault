@@ -144,6 +144,8 @@ export function checkTargetRows(route, viewport, result) {
     }
   }
   for (const card of cards) for (const gap of card.tableGaps ?? []) if (gap > 1) violations.push(`target: ${card.id} table background runs ${gap}px past its rows`)
+  for (const card of cards)
+    for (const { dx, dy } of card.emptyCenters ?? []) if (dx > 2 || dy > 2) violations.push(`target: ${card.id} empty state is ${dx}px off centre across and ${dy}px down`)
   return violations
 }
 

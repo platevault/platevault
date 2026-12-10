@@ -18,7 +18,7 @@
  *   menus          menu triggers (aria-haspopup=menu)
  *   overflowX      px the document scrolls sideways
  *   rowMisalign    side-by-side columns of a two-column page (data-detail-columns, unless marked data-columns-free) whose last boxes end more than 1 px apart
- *   cards          Home and Target detail only: each Box's header height and title top, how far its lowest full-width background ends above its inner bottom (surfaceGap), and how far each empty state sits from the centre of the room under its headers (emptyOffsets), and how far each table's opaque wrapper ends below the table (tableGaps)
+ *   cards          Home and Target detail only: emptyCenters (the empty text's centre from the card's, per axis), each Box's header height and title top, how far its lowest full-width background ends above its inner bottom (surfaceGap), and how far each empty state sits from the centre of the room under its headers (emptyOffsets), and how far each table's opaque wrapper ends below the table (tableGaps)
  * DataTable marks non-data headers with data-column-kind="selection", "action", or "static".
  * Missing data-column-kind and data-column-kind="data" mark columns as data and count for sort.
  */
@@ -124,6 +124,16 @@ window.__censusResult = (() => {
             const bottom = Math.min(inner.bottom, ...after.map((el) => el.getBoundingClientRect().top))
             return px(Math.abs((e.top + e.bottom) / 2 - (top + bottom) / 2))
           })
+          // Each empty state's text against the visible card: how far its centre sits from the room's centre, per axis.
+          // A table's lone full-width state cell counts too, so an empty table that draws no empty state is measured, not skipped.
+          const emptyCenters = [...box.querySelectorAll("[data-slot=empty], tbody > tr:only-child > td[colspan]")].filter(visible).map((empty) => {
+            const range = document.createRange()
+            range.selectNodeContents(empty)
+            const t = range.getBoundingClientRect()
+            const above = [header, ...box.querySelectorAll("thead")].filter((el) => el && el.getBoundingClientRect().bottom <= t.top + 1)
+            const top = Math.max(r.top, ...above.map((el) => el.getBoundingClientRect().bottom))
+            return { dx: px(Math.abs((t.left + t.right) / 2 - (inner.left + inner.right) / 2)), dy: px(Math.abs((t.top + t.bottom) / 2 - (top + inner.bottom) / 2)) }
+          })
           // How far each table's opaque wrapper (inside the card) runs past the table's own bottom.
           const tableGaps = [...body.querySelectorAll("table")].filter(visible).map((table) => {
             const t = table.getBoundingClientRect()
@@ -141,6 +151,7 @@ window.__censusResult = (() => {
             header: px(header?.getBoundingClientRect().height ?? 0),
             surfaceGap: lowest === -Infinity ? 0 : px(inner.bottom - lowest),
             emptyOffsets,
+            emptyCenters,
           }
         })
 
