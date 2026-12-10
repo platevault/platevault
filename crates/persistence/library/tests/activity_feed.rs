@@ -8,7 +8,8 @@
 //! failures, canceled, interrupted, failed); import (running, interrupted,
 //! settled clean, settled with a failed item, settled with only failed items);
 //! transfer (running, settled clean, settled with a blocked item); refusal and
-//! failed save (recorded, survives restart, retry kept). A previewed Import and
+//! failed save (recorded, survives restart, retry kept); master adoption
+//! (running, completed, failed with its error, interrupted). A previewed Import and
 //! a merely reviewed transfer are not operations yet and do not appear.
 #![cfg(unix)]
 
@@ -135,6 +136,35 @@ async fn transfer(
     id
 }
 
+// An adoption operation row. Its review, master and location are not needed to
+// read the feed, so the foreign keys are off for the insert.
+async fn adoption(
+    conn: &mut SqliteConnection,
+    state: &str,
+    error: Option<&str>,
+    at: &str,
+) -> Uuid {
+    let id = Uuid::new_v4();
+    let finished = (state != "running").then_some(at);
+    let master = (state == "completed").then(|| Uuid::new_v4().to_string());
+    sqlx::query("PRAGMA foreign_keys = OFF").execute(&mut *conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO adoption_operations (id, review_id, state, phase, error, started_at, \
+         finished_at, master_id) VALUES (?1, ?2, ?3, 'intent', ?4, ?5, ?6, ?7)",
+    )
+    .bind(id.to_string())
+    .bind(Uuid::new_v4().to_string())
+    .bind(state)
+    .bind(error)
+    .bind(at)
+    .bind(finished)
+    .bind(master)
+    .execute(conn)
+    .await
+    .unwrap();
+    id
+}
+
 fn row(rows: &[ActivityOperation], id: Uuid) -> &ActivityOperation {
     rows.iter().find(|row| row.id == id).unwrap_or_else(|| panic!("{id} is not in the feed"))
 }
@@ -174,6 +204,55 @@ async fn measurement_run_rows_read_as_their_outcome() {
     }
     assert_eq!(row(&rows, partial).reasons, vec!["1 failed, 0 unavailable".to_string()]);
     assert_eq!(row(&rows, clean).reasons.len(), 0);
+}
+
+#[tokio::test]
+async fn adoption_rows_read_as_their_outcome() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx).await;
+    let running = adoption(&mut conn, "running", None, "2026-12-01T10:00:00Z").await;
+    let done = adoption(&mut conn, "completed", None, "2026-12-01T10:01:00Z").await;
+    let failed = adoption(&mut conn, "failed", Some("copy failed"), "2026-12-01T10:02:00Z").await;
+    let interrupted = adoption(&mut conn, "interrupted", None, "2026-12-01T10:03:00Z").await;
+    let rows = feed(&catalog).await;
+    for (id, status) in [
+        (running, OperationStatus::Running),
+        (done, OperationStatus::Succeeded),
+        (failed, OperationStatus::Failed),
+        (interrupted, OperationStatus::Interrupted),
+    ] {
+        let found = row(&rows, id);
+        assert_eq!(found.kind, ActivityKind::Adoption);
+        assert_eq!(found.status, status, "{id}");
+        assert_eq!(found.settled_at.is_some(), status.is_terminal(), "{id}");
+        assert_eq!(rows.iter().filter(|r| r.id == id).count(), 1, "{id} is listed once");
+    }
+    assert_eq!(row(&rows, failed).reasons, vec!["copy failed".to_string()]);
+    assert!(row(&rows, done).reasons.is_empty());
+}
+
+#[tokio::test]
+async fn adoptions_order_by_instant_with_other_kinds_and_page_exactly() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx).await;
+    let oldest = measurement_run(&mut conn, 1, "completed", 0, 0, "2026-12-01T10:00:00Z").await;
+    // Fractional seconds: "…:05Z" is after "…:05.5Z" by instant, not by text.
+    let middle = adoption(&mut conn, "completed", None, "2026-12-01T10:00:05.5Z").await;
+    let after = import(&mut conn, "settled", &["copied"], "2026-12-01T10:00:05Z").await;
+    let newest = adoption(&mut conn, "failed", Some("x"), "2026-12-01T10:01:00Z").await;
+    let want = vec![newest, middle, after, oldest];
+    let all = feed(&catalog).await;
+    assert_eq!(all.iter().map(|r| r.id).collect::<Vec<_>>(), want);
+    let mut paged = Vec::new();
+    for offset in 0..4 {
+        let page = catalog.activity_operations(None, offset, 1).await.unwrap();
+        paged.extend(page.iter().map(|r| r.id));
+    }
+    assert_eq!(paged, want);
+    let by_location = catalog.activity_operations(Some(Uuid::new_v4()), 0, 10).await.unwrap();
+    assert!(by_location.is_empty(), "a location filter lists scans only");
 }
 
 #[tokio::test]
