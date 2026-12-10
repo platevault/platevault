@@ -1255,6 +1255,11 @@
   "projects_col_goals": "Metas",
   "projects_col_next_step": "Próxima etapa",
   "projects_none": "Nenhuma",
+  "wrapup_after": "Depois de {step}",
+  "wrapup_originals": "Originais",
+  "wrapup_files_to_trash": "Arquivos para a Lixeira: {count}",
+  "wrapup_files_to_archive": "Arquivos para arquivar: {count}",
+  "wrapup_entries_to_clean": "Entradas para limpar: {count}",
   "wrapup_action": "Encerrar",
   "trash_title": "Lixeira",
   "projects_count": [
@@ -6279,7 +6284,6 @@
   "wrapup_cleanup_previous": "Em View (previous)",
   "wrapup_cleanup_view_title": "Limpar a View",
   "wrapup_col_detail": "Detalhe",
-  "wrapup_files_of": "Arquivos de {name}",
   "wrapup_group_line": [
     {
       "declarations": [
@@ -6303,23 +6307,6 @@
   "wrapup_nothing_to_trash": "Nada para a Lixeira",
   "wrapup_stays_used_by": "Fica · usada por {names}",
   "wrapup_steps": "Etapas da finalização",
-  "wrapup_trash_confirm_title": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "count",
-        "countPlural"
-      ],
-      "match": {
-        "count=0, countPlural=*": "Mover {count} itens para a Lixeira?",
-        "count=*, countPlural=one": "Mover {count} item para a Lixeira?",
-        "count=*, countPlural=*": "Mover {count} itens para a Lixeira?"
-      }
-    }
-  ],
   "wrapup_clean_up": "Limpar",
   "sessions_empty_needs_review": "Nenhuma precisa de revisão",
   "sessions_empty_needs_calibration": "Todas com calibração definida",
@@ -7442,7 +7429,6 @@
   "view_siril_set_counts": "{lights} lights · {flats} flats · {darks} darks · {biases} biases",
   "view_tree_of": "Nova View de {name}",
   "view_your_tool": "sua ferramenta",
-  "wrapup_close_for_good": "Fechar o projeto é definitivo",
   "view_edit_settings": "Editar as configurações da View",
   "calibrate_layout_title": "Nomes das pastas",
   "calibrate_mixed_parts": "Configurações mistas nos nomes das pastas",
@@ -8140,7 +8126,6 @@
   ],
   "wrapup_moves": "Será movida",
   "wrapup_choose_destination": "Escolha um destino",
-  "wrapup_close_without_archive": "Encerrar sem arquivar",
   "wrapup_stop_archive": "Parar arquivamento",
   "wrapup_closing": "Encerrando o Projeto e arquivando suas sessões",
   "wrapup_move_pending": "Ainda não movido",
@@ -8335,10 +8320,8 @@
   "walk_stop_settings": "Configurações reúne locais, equipamentos, locais de observação, nomes e aparência.",
   "walk_stop_targets": "Alvos lista o que você fotografa e o que está bom esta noite no seu local.",
   "wrapup_destination_default": "{name} · Padrão",
-  "wrapup_keeps_copy": "Mantém {name}",
   "wrapup_destination_refused": "{name} não pode receber o arquivamento: {reason}",
   "wrapup_destination_not_online": "não está conectado",
-  "wrapup_choose_sessions": "Escolha as sessões a arquivar",
   "wrapup_link_updates": "Referências da View a reapontar",
   "wrapup_link_current": "Alvo atual",
   "wrapup_link_proposed": "Alvo proposto",
