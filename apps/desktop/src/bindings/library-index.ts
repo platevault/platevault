@@ -313,6 +313,16 @@ export const commands = {
 	 */
 	libraryOpenDeveloperSettings: () => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_open_developer_settings")),
 	/**
+	 *  Whether Windows Developer Mode is on, read from the registry without
+	 *  touching any folder (J18 S7a: the check creates, links or moves no file).
+	 *  `None` when the host is not Windows or the setting can't be read. The
+	 *  folder probe `library_check_symlinks` stays a separate, explicit action.
+	 * 
+	 *  # Errors
+	 *  This read has no runtime failure; an unreadable setting is `None`.
+	 */
+	libraryDeveloperMode: () => typedError<boolean | null, ErrorResponse>(__TAURI_INVOKE("library_developer_mode")),
+	/**
 	 *  The "Needs a Target", "Not in any Project" and "Needs calibration" list
 	 *  lengths, which Home's top line reports. Read-only.
 	 * 
