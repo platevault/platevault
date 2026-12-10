@@ -1,7 +1,7 @@
 ---
 id: J38
 title: Handle issues from the status bar and on their rows
-version: 7
+version: 8
 status: draft
 last_reviewed: 2026-10-12
 actors: [primary-user]
@@ -24,7 +24,7 @@ running, and the notifications history. Done means:
 - An offline drive, interrupted work and a duplicates result raise their issue. Reconnecting the drive and retrying the work clear it without any other action.
 - Running work shows with its progress, and "Idle" shows when nothing runs. Cancel appears on hover or keyboard focus.
 - With no issues the bar shows only a muted ✓. A counter never reads 0.
-- Dismissing an issue (×) on its row hides it from the counts until it changes, and leaves the state behind it unchanged. Show dismissed on the owning page lists it with Restore. Every issue has a row-level Dismiss action, except the "N in View (previous)" issue, which settles only through Keep, Move or Trash (P-ISS1; owner's answer, 2026-11-02).
+- Dismissing an issue (×) on its row hides it from the counts until it changes, and leaves the state behind it unchanged. Show dismissed on the owning page lists it with Restore. Home's Dismiss on a settled failed or partial import is the exception. It is final, with no Restore and no Show dismissed entry. A new import run is the way back (063 FR-032-AC-01, owner's answer 2026-12-10). Every issue has a row-level Dismiss action, except the "N in View (previous)" issue, which settles only through Keep, Move or Trash (P-ISS1; owner's answer, 2026-11-02).
 - Choosing a counter or opening the notification history changes no file, catalog record or Project.
 
 ## Preconditions
@@ -241,3 +241,6 @@ running, and the notifications history. Done means:
 - **Δ7** 2026-10-28 · S1, S2, S3, S4, S5, S5a, S5b, S6, S7, S8, S9, S10, S11, S12, S13, S14 · trace-only
   Steps now cite their owning FR/AC: status-bar groups (063 FR-038), row-level issues (063 FR-032), dismissal and recurrence across issue kinds (063 FR-032-AC-01) and the automatic duplicate scan (064 LIB-AC-43). No step's behaviour changes. LIB-AC-43 restates S9 and S11 (after an import, after an index) under D-W164.
   Evidence: 063 FR-032, FR-032-AC-01, FR-037 to FR-040 · 064 LIB-FR-07, LIB-FR-17, LIB-FR-22, LIB-AC-43 · 065 PRJ-FR-15 · 071 STO-FR-16, STO-IMP-FR-06 · D-W144, D-W149, D-W150, D-W158, D-W164 · astro-plan-0v2o0.2, astro-plan-ocyuc.5 · by: omp-lead-20261004 (intent-gated)
+- **Δ8** 2026-12-10 · Goal · trace-only
+  Goal names the exception to Restore. Home's Dismiss on a settled failed or partial import is final, with no Show dismissed entry. A new import run is the way back. S5a's calibration and output rows keep Restore. No step changes.
+  Evidence: 063 FR-032-AC-01 · 065 PRJ-FR-17 · owner's answer, 2026-12-10 · astro-plan-wre19.29 · by: kirocrew-worker
