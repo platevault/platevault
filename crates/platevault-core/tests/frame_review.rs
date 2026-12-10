@@ -500,7 +500,9 @@ async fn frame_states_come_from_the_catalog_and_a_run_queues_only_frames_without
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancel_keeps_committed_records_and_reopening_marks_the_running_run_interrupted() {
-    let mut indexed = Indexed::new(|root| write_frames(root, 64)).await;
+    // Enough frames that a run cannot drain between one settled frame and
+    // the reopen below: a cached volume probe makes each frame fast.
+    let mut indexed = Indexed::new(|root| write_frames(root, 256)).await;
     let assets = indexed.assets();
     let before = indexed.library_state().await;
     let review = indexed.review();
