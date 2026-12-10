@@ -308,10 +308,11 @@ jobs:
           fetch-depth: 2
 
       # Tauri's desktop_shell crate needs system webview libs to build on Linux.
+      # xvfb: the catalog-owner process tests build the real GUI (step below).
       - name: Install Tauri Linux system deps
         if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
         timeout-minutes: 11
-        run: bash scripts/install-tauri-linux-deps.sh libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
+        run: bash scripts/install-tauri-linux-deps.sh libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev xvfb
 
       # `scripts` arms this too: the dev-surface guard below resolves the cargo
       # feature graph, so a scripts-only PR that edits the guard still needs the
@@ -614,6 +615,18 @@ jobs:
               cargo nextest run --profile ci $args
             fi
           fi
+
+      # The catalog-owner process tests and the GTK refusal test need a display
+      # on Linux; in the step above they report a skip. Here they run under
+      # Xvfb, and PV_REQUIRE_DISPLAY turns a skip into a failure.
+      - name: Catalog owner tests with a display (Linux, Xvfb)
+        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
+        env:
+          PV_REQUIRE_DISPLAY: '1'
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x1024x24"
+          cargo nextest run --profile ci -p desktop_shell --no-tests=fail
+          -E 'binary(catalog_owner_process) | test(/refusal_tests::/)'
 
       # nextest does not run doctests; keep them in a dedicated step. Doctest
       # output is OS-agnostic, so Linux-only avoids running it 3x.

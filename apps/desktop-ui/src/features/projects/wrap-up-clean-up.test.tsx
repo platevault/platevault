@@ -1,5 +1,5 @@
 /**
- * Wrap up's Clean up step over a mocked library host: each row shows its
+ * Wrap up's Clean up dialog over a mocked library host: each row shows its
  * path, role, the other Projects that still reference its original, the
  * retained-original evidence on record and its bytes (J27 S4, 071 STO-FR-02).
  * A referenced copy is not ticked; a row with no retained original says so
@@ -115,7 +115,14 @@ function renderAt(url: string) {
 }
 
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
-const URL_ = `/projects/${P}?stage=wrap-up&step=clean_up`
+const URL_ = `/projects/${P}?stage=wrap-up`
+/** Opens Clean up from the Wrap up menu. */
+async function openCleanUp() {
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole("button", { name: m.wrapup_action() }))
+  await user.click(await screen.findByRole("menuitem", { name: `${m.wrapup_clean_up()}…` }))
+  await screen.findByRole("dialog", { name: m.wrapup_clean_up() })
+}
 const rowOf = (text: string) => screen.getByText(text).closest("tr")!
 
 beforeAll(() => {
@@ -139,10 +146,11 @@ afterEach(() => {
   resetArchiveChoices()
 })
 
-describe("Wrap up Clean up step", { timeout: TEST_MS }, () => {
+describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
   it("names the other Projects that use an entry's original and leaves that entry unticked", async () => {
     host({ project_clean_up_review: () => review([held, free]) })
     renderAt(URL_)
+    await openCleanUp()
     const used = m.wrapup_cleanup_used_by({ count: 1, names: "Sadr region" })
     expect(await screen.findByText(used)).toBeInTheDocument()
     const heldRow = rowOf("View/Ha/Light_001.fits")
@@ -160,6 +168,7 @@ describe("Wrap up Clean up step", { timeout: TEST_MS }, () => {
   it("shows the retained original on record, and says plainly when there is none", async () => {
     host({ project_clean_up_review: () => review([free, leftover]) })
     renderAt(URL_)
+    await openCleanUp()
     const freeRow = await waitFor(() => rowOf("View/Ha/Light_002.fits"))
     // The path once, as supplied, and the whole digest.
     expect(within(freeRow).getAllByText("/Astro/Captures/Light_002.fits")).toHaveLength(1)
@@ -177,6 +186,7 @@ describe("Wrap up Clean up step", { timeout: TEST_MS }, () => {
   it("names where an edited leftover was placed from without claiming it still matches", async () => {
     host({ project_clean_up_review: () => review([edited, leftover]) })
     renderAt(URL_)
+    await openCleanUp()
     const editedRow = await waitFor(() => rowOf("View (previous)/Ha/Light_003.fits"))
     expect(within(editedRow).getByText(m.wrapup_cleanup_original_placed_from())).toBeInTheDocument()
     expect(within(editedRow).getByText("/Astro/Captures/Light_003.fits")).toBeInTheDocument()
@@ -191,6 +201,7 @@ describe("Wrap up Clean up step", { timeout: TEST_MS }, () => {
     const user = userEvent.setup()
     host({ project_clean_up_review: () => review([held]) })
     renderAt(URL_)
+    await openCleanUp()
     await screen.findByText("View/Ha/Light_001.fits")
     const box = within(rowOf("View/Ha/Light_001.fits")).getByRole("checkbox")
     box.focus()
@@ -203,6 +214,7 @@ describe("Wrap up Clean up step", { timeout: TEST_MS }, () => {
   it("says so when the View has nothing left to clean up", async () => {
     host({ project_clean_up_review: () => review([]) })
     renderAt(URL_)
+    await openCleanUp()
     expect(await screen.findByText(m.wrapup_offer_view_none())).toBeInTheDocument()
   })
 
@@ -220,6 +232,7 @@ describe("Wrap up Clean up step", { timeout: TEST_MS }, () => {
     })
     const user = userEvent.setup()
     renderAt(URL_)
+    await openCleanUp()
     const retry = await screen.findByRole("button", { name: m.verb_retry() })
     await user.click(retry)
     expect((await screen.findAllByText(m.common_loading())).length).toBeGreaterThan(0)

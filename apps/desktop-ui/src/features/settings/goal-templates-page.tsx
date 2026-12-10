@@ -10,20 +10,19 @@
  * - Delete removes one of the user's templates at its revision
  *   (`goal_template_delete`) after a confirmation.
  *
- * The editor holds one goal per channel (time or frames) and a FWHM limit;
- * the library keeps that limit as the template's one quality bar, so every
- * goal of the template reads it back. A goal with no channel is kept as it
- * was and is not edited here.
+ * The editor holds one goal per channel and unit (time or frames), the
+ * no-filter channel included, each with its own FWHM limit (PRJ-FR-03,
+ * D-W90), as a Project's goal editor does (`draftOfSpecs`).
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Plus } from "lucide-react"
 import { useState } from "react"
-import { type GoalSpec, type GoalTemplate, library, type QualityCriterion } from "@/api/ipc"
+import { type GoalSpec, type GoalTemplate, library } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { Column, MenuItem } from "@/components/app/contracts"
 import { TextField } from "@/components/app/fields"
 import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
-import { type GoalChannel, GOAL_CHANNELS, type GoalTemplateValue, fwhmBar, goalKindsError, GoalValuesEditor, qualityBarFor } from "@/components/domain/goal-fields"
+import { draftOfSpecs, goalKindsError, GoalValuesEditor, specsOf } from "@/components/domain/goal-fields"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import { formatCount, formatHours, formatList, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -31,9 +30,10 @@ import { Read } from "./parts"
 import { goalTemplatesQuery, settingsWrite } from "./queries"
 
 function specText(m: Messages, spec: GoalSpec): string {
-  if (spec.kind === "integration") return m.domain_goal_line({ channel: spec.channel ?? "–", amounts: formatHours(spec.goalSeconds) })
-  if (spec.kind === "frame_count") return m.domain_goal_line({ channel: spec.channel ?? "–", amounts: m.target_goal_frames({ count: formatCount(spec.goalFrames) }) })
-  return spec.criterion.criterion === "usable_only" ? m.goal_usable_frames() : m.domain_quality_max_fwhm({ arcsec: spec.criterion.maxArcsec === null ? "–" : numberText(spec.criterion.maxArcsec) })
+  const fwhm = (spec.qualityBars ?? []).find((c) => c.criterion === "max_fwhm_median")
+  const limit = fwhm?.criterion === "max_fwhm_median" && fwhm.maxArcsec !== null ? m.domain_quality_max_fwhm({ arcsec: numberText(fwhm.maxArcsec) }) : null
+  const amount = spec.kind === "integration" ? formatHours(spec.goalSeconds) : m.target_goal_frames({ count: formatCount(spec.goalFrames) })
+  return m.domain_goal_line({ channel: spec.channel ?? "–", amounts: [amount, limit].filter((part): part is string => part !== null).join(" · ") })
 }
 
 function columns(m: Messages): Column<GoalTemplate>[] {
@@ -41,45 +41,6 @@ function columns(m: Messages): Column<GoalTemplate>[] {
     { id: "name", header: m.site_name(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (t) => t.name, cell: (t) => t.name },
     { id: "goals", header: m.template_goals(), truncate: true, sortValue: (t) => t.goals.length, cell: (t) => (t.goals.length > 0 ? formatList(t.goals.map((g) => specText(m, g))) : m.projects_no_goals()) },
   ]
-}
-
-const isChannel = (value: string | null): value is GoalChannel => value !== null && (GOAL_CHANNELS as readonly string[]).includes(value)
-
-/** The editor's rows of a template's goals; the goals it cannot edit, and its quality bar, are kept apart. */
-function editorValues(goals: GoalSpec[]): { values: GoalTemplateValue[]; kept: GoalSpec[]; bar: QualityCriterion | null } {
-  const bar = goals.find((g): g is Extract<GoalSpec, { kind: "quality_bar" }> => g.kind === "quality_bar")
-  const fwhm = bar?.criterion.criterion === "max_fwhm_median" ? bar.criterion.maxArcsec : null
-  const values: GoalTemplateValue[] = []
-  const kept: GoalSpec[] = []
-  for (const goal of goals) {
-    if (goal.kind === "quality_bar") continue
-    if (!isChannel(goal.channel) || values.some((v) => v.channel === goal.channel)) {
-      kept.push(goal)
-      continue
-    }
-    values.push({
-      channel: goal.channel,
-      integrationS: goal.kind === "integration" ? goal.goalSeconds : null,
-      frameCount: goal.kind === "frame_count" ? goal.goalFrames : null,
-      qualityBar: qualityBarFor(fwhm),
-    })
-  }
-  return { values, kept, bar: bar?.criterion ?? null }
-}
-
-/**
- * The goals a save sends: one per channel row, the kept ones, then the
- * template's quality bar: the editor's FWHM limit while it shows a goal,
- * else the bar the template had.
- */
-function goalsOf(values: GoalTemplateValue[], kept: GoalSpec[], bar: QualityCriterion | null): GoalSpec[] {
-  const goals: GoalSpec[] = values.map((v) =>
-    v.integrationS !== null ? { kind: "integration", channel: v.channel, goalSeconds: v.integrationS } : { kind: "frame_count", channel: v.channel, goalFrames: v.frameCount ?? 0 },
-  )
-  const maxArcsec = values.map((v) => fwhmBar(v.qualityBar)).find((limit) => limit !== null) ?? null
-  const edited: QualityCriterion = maxArcsec !== null ? { criterion: "max_fwhm_median", maxArcsec } : { criterion: "usable_only" }
-  const criterion = values.length > 0 ? edited : bar
-  return [...goals, ...kept, ...(criterion ? [{ kind: "quality_bar" as const, criterion }] : [])]
 }
 
 /** What the editor opens with; an edit keeps only the template id and reads the template from the current read. */
@@ -138,7 +99,7 @@ export function GoalTemplatesPage() {
 function TemplateDialog({ editing, template, taken, open, onOpenChange }: { editing: NonNullable<Editing>; template: GoalTemplate | null; taken: string[]; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
-  const start = editorValues(editing.goals)
+  const start = draftOfSpecs(editing.goals)
   const { values, set, shown } = useDialogForm(open, () => ({ name: editing.name, goals: start.values }))
   const label = m.settings_save()
   const name = values.name.trim()
@@ -158,7 +119,7 @@ function TemplateDialog({ editing, template, taken, open, onOpenChange }: { edit
         label,
         kind: "primary",
         unavailable: blockedByErrors(m, label, errors),
-        run: () => settingsWrite(client, () => library.goalTemplateSave(template?.id ?? null, name, goalsOf(values.goals, start.kept, start.bar), template?.revision ?? null)),
+        run: () => settingsWrite(client, () => library.goalTemplateSave(template?.id ?? null, name, specsOf({ values: values.goals, kept: start.kept }), template?.revision ?? null)),
       }}
     >
       <TextField label={m.site_name()} value={values.name} onChange={(next) => set({ name: next })} error={shown(errors, "name")} autoFocus />

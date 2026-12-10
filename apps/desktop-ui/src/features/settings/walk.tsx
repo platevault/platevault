@@ -8,8 +8,9 @@
  * and changes no record.
  *
  * The first exit from setup of a library that had not started it opens the
- * walk (setup-pages.tsx), so it opens once and never at launch; Settings ›
- * Help replays it from its first stop.
+ * walk (setup-pages.tsx), so it opens once and never at launch. Once it has
+ * ended it does not open by itself again; Settings › Help replays it from its
+ * first stop.
  */
 import { useRouter } from "@tanstack/react-router"
 import { useSyncExternalStore } from "react"
@@ -21,14 +22,50 @@ import type { Messages } from "@/lib/i18n"
 let open = false
 const listeners = new Set<() => void>()
 
+// Kept once the walk has ended (Done, Skip, Close or Escape), so it never
+// opens by itself again: not after a reload, not on another library's first
+// setup exit (LIB-FR-27, owner ruling 2026-12-10). Help's replay ignores it.
+const ENDED_KEY = "platevault.walk"
+
+let endedInMemory = false
+
+function walkEnded(): boolean {
+  if (endedInMemory) return true
+  try {
+    return localStorage.getItem(ENDED_KEY) === "ended"
+  } catch {
+    return false
+  }
+}
+
+function rememberEnded(): void {
+  // Memory first, so the end holds whatever storage does.
+  endedInMemory = true
+  try {
+    localStorage.setItem(ENDED_KEY, "ended")
+  } catch {
+    // shortcut: storage refused, so the end lasts only for this window.
+  }
+}
+
+/** Test seam: forget the in-memory end, as a fresh window would. */
+export function resetWalkEndedForTests(): void {
+  endedInMemory = false
+}
+
 function setOpen(next: boolean): void {
   open = next
   for (const listener of listeners) listener()
 }
 
-/** Start the walk from its first stop. */
+/** Start the walk from its first stop (Settings › Help's replay). */
 export function openWalk(): void {
   setOpen(true)
+}
+
+/** Start the walk by itself after the first setup exit, unless it ended once before. */
+export function startWalk(): void {
+  if (!walkEnded()) setOpen(true)
 }
 
 /** Whether the walk is open. */
@@ -36,9 +73,15 @@ export function walkIsOpen(): boolean {
   return open
 }
 
-/** End the walk: Done, Skip or Escape, or no stop left on screen. */
+/** End the walk: Done, Skip, Close or Escape, or no stop left on screen. */
 export function endWalk(): void {
   setOpen(false)
+}
+
+/** The walk ended by the user: remember it, then close. */
+export function finishWalk(): void {
+  rememberEnded()
+  endWalk()
 }
 
 function subscribe(listener: () => void): () => void {
@@ -84,5 +127,11 @@ export function OrientationWalk() {
   const routable = useRoutable()
   const isOpen = useSyncExternalStore(subscribe, () => open)
   if (!isOpen) return null
-  return <CoachWalk steps={walkStops(m, routable, (to) => router.history.push(to))} waitFrames={30} onEnd={endWalk} />
+  return (
+    <CoachWalk
+      steps={walkStops(m, routable, (to) => router.history.push(to))}
+      waitFrames={30}
+      onEnd={finishWalk}
+    />
+  )
 }

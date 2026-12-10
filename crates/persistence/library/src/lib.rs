@@ -113,11 +113,35 @@ const SCHEMA: &str = schema_modules![
 /// which version 25 has neither of.
 /// Version 28 adds `adopted_masters.hidden_at` (Hide and Restore of a master);
 /// a version 27 catalog lacks the column and is refused.
+/// Version 29 gives each goal its own quality bars
+/// (`project_goals.quality_bars`, `project_hidden_goals.quality_bars`) and
+/// drops the per-subject `quality_bar` goal kind (PRJ-FR-03, D-W90); a version
+/// 28 catalog is refused, not upgraded (D-W115).
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 29;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
+/// set, every [`Catalog::open`] first writes `<dir>/catalog-open-<pid>`, so a
+/// test of another process can tell that it opened a catalog at all, by any
+/// path.
+pub const CATALOG_OPEN_PROBE_ENV: &str = "PV_CATALOG_OPEN_PROBE";
+
+fn record_open_for_probe() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let Some(dir) = std::env::var_os(CATALOG_OPEN_PROBE_ENV).filter(|dir| !dir.is_empty()) else {
+        return;
+    };
+    let path = Path::new(&dir).join(format!("catalog-open-{}", std::process::id()));
+    // Only a test sets the probe; an open it cannot record must not pass unseen.
+    if let Err(error) = std::fs::write(&path, "") {
+        panic!("cannot write the catalog open probe {}: {error}", path.display());
+    }
+}
 const READER_CONNECTIONS: u32 = 4;
 const MAX_PAGE: u32 = 1000;
 const HASH_BUFFER: usize = 1 << 20;
@@ -582,6 +606,7 @@ impl Catalog {
     /// (and macOS fullfsync) settings are not in effect; `InvalidInput` for a foreign
     /// or legacy database.
     pub async fn open(path: &Path) -> Result<Self> {
+        record_open_for_probe();
         let base = SqliteConnectOptions::new().filename(path).busy_timeout(BUSY_TIMEOUT);
         let writer_options = durable(
             base.clone()
