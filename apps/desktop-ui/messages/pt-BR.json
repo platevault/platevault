@@ -7486,7 +7486,6 @@
   "view_evidence_source": "Origem",
   "view_evidence_verified": "Verificado",
   "view_evidence_no_proof": "Nenhuma prova registrada",
-  "view_evidence_generic_configuration": "Um aplicativo genérico não tem perfil para configurar",
   "view_layout_note_of": "Layout no {name}",
   "view_layout_note_provisional": "Provisório",
   "view_layout_note_siril": "Processing/Siril/<set>/ contém lights/, flats/, darks/ e biases/ como links simbólicos para View/, um conjunto por grupo e filtro. Quando um grupo e filtro abrangem noites com flats separados, cada noite tem seu próprio conjunto, unido com o Sirilic.",

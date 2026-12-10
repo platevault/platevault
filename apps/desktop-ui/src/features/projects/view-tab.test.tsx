@@ -237,25 +237,25 @@ describe("View step", { timeout: TEST_MS }, () => {
     expect(within(table).getByText("WBPP grouped by GROUP")).toBeInTheDocument()
   })
 
-  it("names configuration as not supported for a generic application, and claims nothing it has no proof for", async () => {
+  it("reads configuration as not verified for a generic application, and claims nothing it has no proof for", async () => {
     host({ prepare_profiles: () => [{ ...profile("unknown"), name: "Tool", kind: "generic", capabilityEvidence: {} }], project_inputs: () => inputs(PROFILE) })
     renderView()
     const table = await screen.findByRole("table", { name: m.calibration_choices_evidence_of({ name: "Tool" }) })
     const configuration = within(table).getByRole("rowheader", { name: m.view_evidence_configuration() }).closest("tr")!
-    expect(within(configuration).getByText(m.location_links_none())).toBeInTheDocument()
-    expect(within(table).getAllByText(m.run_profile_not_verified())).toHaveLength(2)
+    expect(within(configuration).getByText(m.run_profile_not_verified())).toBeInTheDocument()
+    expect(within(table).getAllByText(m.run_profile_not_verified())).toHaveLength(3)
     expect(within(table).queryByText(m.view_evidence_verified())).toBeNull()
   })
 
-  it("reads a generic application's configuration as Not supported even when a proof is recorded", async () => {
+  it("reads a generic application's configuration as Not verified, with its source, when a proof is recorded", async () => {
     const generic: Profile = { ...profile("unknown"), name: "Tool", kind: "generic", capabilityEvidence: { proofs: [{ capability: "configuration", evidence: "observed launch args" }] } }
     host({ prepare_profiles: () => [generic], project_inputs: () => inputs(PROFILE) })
     renderView()
     const table = await screen.findByRole("table", { name: m.calibration_choices_evidence_of({ name: "Tool" }) })
     const configuration = within(table).getByRole("rowheader", { name: m.view_evidence_configuration() }).closest("tr")!
-    expect(within(configuration).getByText(m.location_links_none())).toBeInTheDocument()
+    expect(within(configuration).getByText(m.run_profile_not_verified())).toBeInTheDocument()
     expect(within(configuration).queryByText(m.view_evidence_verified())).toBeNull()
-    expect(within(table).queryByText("observed launch args")).toBeNull()
+    expect(within(configuration).getByText("observed launch args")).toBeInTheDocument()
   })
 
   it("shows the saved application as loading, not Not chosen, while profiles load", async () => {

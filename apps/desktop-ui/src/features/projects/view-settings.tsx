@@ -32,17 +32,16 @@ interface EvidenceRow {
 /**
  * One row per recorded proof: what it covers, Verified, then its source.
  * A capability with no proof reads Not verified, never supported; a generic
- * application's configuration always reads Not supported, proof or not, as it
- * has no profile to configure (PREP-FR-02). Nothing is claimed without a proof (D04).
+ * application's configuration reads Not verified, with its source (PREP-FR-02). Nothing is claimed without a proof (D04).
  */
 export function evidenceRows(m: Messages, profile: Profile): EvidenceRow[] {
   const proofs = profile.capabilityEvidence.proofs ?? []
   return EVIDENCE.flatMap(({ capability, label }) => {
     const covers = label(m)
     const own = proofs.filter((p) => p.capability === capability)
-    // A generic application has no profile to configure, so no proof can cover its configuration.
-    if (capability === "configuration" && profile.kind === "generic") return [{ id: capability, covers, status: m.location_links_none(), source: m.view_evidence_generic_configuration() }]
-    if (own.length > 0) return own.map((p, i) => ({ id: `${capability}-${i}`, covers, status: m.view_evidence_verified(), source: p.evidence }))
+    // A generic application's configuration is never Verified, but still shows its recorded source (PREP-FR-02).
+    const status = capability === "configuration" && profile.kind === "generic" ? m.run_profile_not_verified() : m.view_evidence_verified()
+    if (own.length > 0) return own.map((p, i) => ({ id: `${capability}-${i}`, covers, status, source: p.evidence }))
     return [{ id: capability, covers, status: m.run_profile_not_verified(), source: m.view_evidence_no_proof() }]
   })
 }

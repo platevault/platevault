@@ -6988,7 +6988,6 @@
   "view_evidence_source": "Source",
   "view_evidence_verified": "Verified",
   "view_evidence_no_proof": "No proof recorded",
-  "view_evidence_generic_configuration": "A generic application has no profile to configure",
   "view_layout_note_of": "Layout in {name}",
   "view_layout_note_provisional": "Provisional",
   "view_layout_note_siril": "Processing/Siril/<set>/ holds lights/, flats/, darks/ and biases/ as symlinks into View/, one set per group and filter. When a group and filter span nights with separate flats, each night gets its own set, merged with Sirilic.",
