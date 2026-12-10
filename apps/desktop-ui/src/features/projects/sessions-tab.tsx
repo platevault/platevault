@@ -40,6 +40,7 @@ import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
 import { GoalsDialog } from "./goals-dialog"
+import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
 
 /** Each rig's saved name, read once per rig. */
@@ -82,14 +83,18 @@ function SessionsBody({ header, chrome, inputs }: { header: ProjectHeader; chrom
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const writes = useWrites(header.id, desired.revision)
   const details = useQueries({ queries: desired.sessions.map((s) => libraryQuery("librarySession", s.sessionId)) })
-  const assets = new Map<string, { quality: string; live: boolean }>()
-  for (const read of details) for (const a of read.data?.detail.assets ?? []) assets.set(a.id, { quality: a.quality, live: a.availability !== "trashed" && a.availability !== "retired" })
-  const liveQuality: SectionContext["liveQuality"] = (capture) => {
-    if (assets.size === 0) return undefined
-    const live = capture.copies.map((c) => assets.get(c.assetId)).filter((a) => a?.live)
-    const has = (q: string) => live.some((a) => a?.quality === q)
-    return has("usable") ? (has("unusable") ? "other" : "usable") : has("unusable") ? "unusable" : "other"
-  }
+  const liveBySession = new Map<string, (capture: ProjectCapture_Serialize) => LiveQuality>()
+  desired.sessions.forEach((s, i) => {
+    const detail = details[i]?.data?.detail
+    if (!detail) return
+    const live = new Set(detail.assets.filter((a) => a.availability !== "trashed" && a.availability !== "retired").map((a) => a.id))
+    // shortcut: a member's quality covers all its copies, trashed ones too; per-live-copy quality needs a Library read that returns it.
+    liveBySession.set(s.sessionId, (capture) => {
+      if (!capture.copies.some((c) => live.has(c.assetId))) return null
+      return detail.members.find((mem) => capture.copies.some((c) => mem.copies.includes(c.assetId)))?.applicableQuality ?? null
+    })
+  })
+  const liveQuality: SectionContext["liveQuality"] = (sessionId) => liveBySession.get(sessionId)
   const ctx: SectionContext = { m, header, desired, locked, record, rigName, sessionName, groupName, writes, open: setDialog, liveQuality }
 
   const sections: DetailSection[] = [
@@ -160,8 +165,8 @@ interface SectionContext {
   groupName: (groupId: string) => string
   writes: Writes
   open: (dialog: Dialog) => void
-  /** The Library's current quality for a held light, or undefined while unread. */
-  liveQuality: (capture: ProjectCapture_Serialize) => "usable" | "unusable" | "other" | undefined
+  /** The Library's live quality per light of one session, or undefined while that session's read has not arrived. */
+  liveQuality: (sessionId: string) => ((capture: ProjectCapture_Serialize) => LiveQuality) | undefined
 }
 
 function lockedReason(ctx: SectionContext, label: string): Action["unavailable"] {
@@ -224,24 +229,16 @@ interface HeldRow {
   member: ProjectSessionMember
   label: string
   captures: ProjectCapture_Serialize[]
-  included: number
-  /** Lights the library excluded as Unusable; the user's own exclusions are not counted. */
-  unusable: number
-}
-
-/** Whether the Library excludes this light as Unusable now. The Project's own choice wins: a user exclusion is not Unusable, an explicit inclusion stays in. Without a live read, the stored basis stands. */
-function isUnusableNow(ctx: SectionContext, c: ProjectCapture_Serialize): boolean {
-  if (c.inclusion.state === "excluded" && c.inclusion.basis === "user") return false
-  if (c.inclusion.state === "included" && c.inclusion.basis === "explicit") return false
-  const live = ctx.liveQuality(c)
-  if (live === undefined) return c.inclusion.state === "excluded" && c.inclusion.basis === "unusable"
-  return live === "unusable"
+  count: FrameCount
+  /** Each light's decision, in `captures` order. */
+  decisions: FrameDecision[]
 }
 
 function heldRows(ctx: SectionContext): HeldRow[] {
   return ctx.desired.sessions.map((member) => {
     const captures = ctx.desired.captures.filter((c) => c.sessionId === member.sessionId)
-    return { member, label: ctx.sessionName(member.sessionId), captures, included: captures.filter((c) => c.inclusion.state === "included").length, unusable: captures.filter((c) => isUnusableNow(ctx, c)).length }
+    const live = ctx.liveQuality(member.sessionId)
+    return { member, label: ctx.sessionName(member.sessionId), captures, count: frameCount(captures, live), decisions: captures.map((c) => frameDecision(c, live?.(c))) }
   })
 }
 
@@ -266,16 +263,16 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
     { id: "placement", header: m.project_col_framing(), cell: (r) => placementText(m, r.member), sortValue: (r) => r.member.placement },
     { id: "frames", header: m.goal_frames(), cell: (r) => (
         <>
-          <span>{`${formatCount(r.included)} / ${formatCount(r.captures.length)}`}</span>
-          {r.unusable > 0 ? (
+          <span>{`${formatCount(r.count.included)} / ${formatCount(r.count.total)}`}</span>
+          {r.count.unusableExcluded > 0 ? (
             <>
               <br />
-              <small>{m.project_unusable_excluded({ count: formatCount(r.unusable) })}</small>
+              <small>{m.project_unusable_excluded({ count: formatCount(r.count.unusableExcluded) })}</small>
             </>
           ) : null}
         </>
       ),
-      sortValue: (r) => r.included,
+      sortValue: (r) => r.count.included,
       align: "right",
     },
     { id: "added", header: m.project_pending_added(), cell: (r) => formatDateTime(r.member.addedAt), sortValue: (r) => r.member.addedAt },
@@ -326,8 +323,8 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
     ]
   }
   const rowActions = (r: HeldRow): MenuItem[] => {
-    const unusable = r.captures.filter((c) => isUnusableNow(ctx, c) && c.inclusion.state === "excluded").map((c) => c.captureKey)
-    const userExcluded = r.captures.filter((c) => c.inclusion.state === "excluded" && c.inclusion.basis === "user").map((c) => c.captureKey)
+    const unusable = r.captures.filter((_, i) => r.decisions[i] === "unusable").map((c) => c.captureKey)
+    const userExcluded = r.captures.filter((_, i) => r.decisions[i] === "user").map((c) => c.captureKey)
     const all = r.captures.map((c) => c.captureKey)
     return [
       { id: "open", label: m.project_open_session(), icon: Eye, run: () => open(r) },
