@@ -23,6 +23,7 @@
 #   - Cargo.lock (dependency versions)
 #   - tauri.conf.json + capabilities/** (baked into the binary)
 #   - crates/**/migrations/** (embedded via sqlx::migrate!)
+#   - assets/seed/seed.json + seed-e2e.json (include_bytes! in targeting/resolver seed.rs)
 #
 # Deliberately NOT hashed, because they cannot change the binary:
 #   - tests/, benches/, examples/ inside closure crates (separate compilation units)
@@ -87,6 +88,9 @@ extra_files() {
     git ls-files 'apps/desktop/src-tauri/tauri.conf.json' \
                  'apps/desktop/src-tauri/capabilities/*' \
                  'crates/**/migrations/*'
+    # Embedded by crates/targeting/resolver/src/seed.rs via include_bytes!.
+    echo assets/seed/seed.json
+    echo assets/seed/seed-e2e.json
   } 2>/dev/null
 }
 
@@ -148,7 +152,11 @@ echo "  baseline key: $base"
 
 probe_in_closure="crates/app/core/src/__cache_key_probe.rs"
 probe_outside="crates/e2e-tests/tests/__cache_key_probe.rs"
-cleanup() { rm -f "$probe_in_closure" "$probe_outside"; }
+seed_files="assets/seed/seed.json assets/seed/seed-e2e.json"
+seed_bak=$(mktemp -d)
+for f in $seed_files; do cp "$f" "$seed_bak/$(basename "$f")"; done
+restore_seeds() { for f in $seed_files; do cp "$seed_bak/$(basename "$f")" "$f"; done; }
+cleanup() { rm -f "$probe_in_closure" "$probe_outside"; restore_seeds; rm -rf "$seed_bak"; }
 trap cleanup EXIT
 
 : > "$probe_in_closure"
@@ -172,6 +180,19 @@ else
   echo "  ok: key is stable for test-only crates outside the closure"
 fi
 rm -f "$probe_outside"
+
+# Embedded seed inputs must move the key (stale-binary direction).
+for f in $seed_files; do
+  printf ' ' >> "$f"
+  k=$(compute_key)
+  if [ "$k" = "$base" ]; then
+    echo "  FAIL: key did NOT change when $f was edited (embedded via include_bytes!)"
+    fail=1
+  else
+    echo "  ok: key changes for $f"
+  fi
+  restore_seeds
+done
 
 k=$(compute_key)
 if [ "$k" != "$base" ]; then
