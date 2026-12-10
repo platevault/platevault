@@ -190,16 +190,69 @@ pub async fn list_recent_since(
 /// `emitted_at` values compare by instant rather than by text. Writers emit a
 /// variable-length fraction (`...:00Z`, `...:00.9Z`), which text order gets wrong.
 fn instant_nanos(s: &str) -> Option<i128> {
-    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
-        .ok()
-        .map(time::OffsetDateTime::unix_timestamp_nanos)
+    parse_instant(s).map(time::OffsetDateTime::unix_timestamp_nanos)
+}
+
+fn parse_instant(s: &str) -> Option<time::OffsetDateTime> {
+    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
+}
+
+/// `YYYY-MM-DDTHH:MM:SS` of an instant in UTC: the whole-second text prefix
+/// every stored UTC `emitted_at` starts with, used as a coarse SQL bound.
+fn utc_second_prefix(t: time::OffsetDateTime) -> String {
+    let t = t.to_offset(time::UtcOffset::UTC);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second()
+    )
+}
+
+/// Coarse text bounds for `[since, until)`, safe on both sides for stored UTC
+/// `...Z` stamps: `>= floor-second(since)` keeps every row at or after `since`
+/// (a longer string with the same prefix sorts after it), and
+/// `< floor-second(until) + 1s` keeps every row before `until`. The exact
+/// instant check then runs in Rust on the few rows that survive.
+///
+/// shortcut: assumes stored stamps are UTC with a `Z` suffix, which every
+/// writer produces (`Timestamp::now_iso`, the bus); a row stored with another
+/// offset could be dropped by the prefilter. Widen the bounds if a writer
+/// ever stores offsets.
+fn coarse_bounds(
+    since: Option<time::OffsetDateTime>,
+    until: Option<time::OffsetDateTime>,
+) -> (Option<String>, Option<String>) {
+    let lo = since.map(utc_second_prefix);
+    let hi = until.and_then(|u| u.checked_add(time::Duration::SECOND)).map(utc_second_prefix);
+    (lo, hi)
+}
+
+/// Read the rows inside the coarse text window, oldest first, in one query.
+async fn fetch_coarse(
+    pool: &SqlitePool,
+    lo: Option<&str>,
+    hi: Option<&str>,
+) -> DbResult<Vec<EventRow>> {
+    Ok(sqlx::query_as::<_, EventRow>(
+        "SELECT event_id, topic, emitted_at, payload FROM events \
+         WHERE (?1 IS NULL OR emitted_at >= ?1) AND (?2 IS NULL OR emitted_at < ?2) \
+         ORDER BY event_id ASC",
+    )
+    .bind(lo)
+    .bind(hi)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// List events whose `emitted_at` falls in `[since, until)` (either bound
-/// optional), oldest first. Bounds and rows are compared as instants.
-///
-/// shortcut: filters in Rust after reading the table; matches the caller,
-/// which already collects every row. Push down to SQL if export streams.
+/// optional), oldest first. Bounds and rows are compared as instants: SQL
+/// keeps only rows in a whole-second text window around the bounds (see
+/// [`coarse_bounds`]), so an export never loads rows far outside its range,
+/// and Rust then applies the exact instant check.
 ///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on query failure, and
@@ -209,23 +262,24 @@ pub async fn list_by_emitted_at_range(
     since: Option<&str>,
     until: Option<&str>,
 ) -> DbResult<Vec<EventRow>> {
-    let bound = |b: Option<&str>| -> DbResult<Option<i128>> {
+    let bound = |b: Option<&str>| -> DbResult<Option<time::OffsetDateTime>> {
         b.map(|v| {
-            instant_nanos(v).ok_or_else(|| {
+            parse_instant(v).ok_or_else(|| {
                 persistence_core::DbError::invalid_state(format!("invalid time bound: {v}"))
             })
         })
         .transpose()
     };
-    let (lo, hi) = (bound(since)?, bound(until)?);
-    let rows = sqlx::query_as::<_, EventRow>(
-        "SELECT event_id, topic, emitted_at, payload FROM events ORDER BY event_id ASC",
-    )
-    .fetch_all(pool)
-    .await?;
-    if lo.is_none() && hi.is_none() {
+    let (since, until) = (bound(since)?, bound(until)?);
+    let (clo, chi) = coarse_bounds(since, until);
+    let rows = fetch_coarse(pool, clo.as_deref(), chi.as_deref()).await?;
+    if since.is_none() && until.is_none() {
         return Ok(rows);
     }
+    let (lo, hi) = (
+        since.map(time::OffsetDateTime::unix_timestamp_nanos),
+        until.map(time::OffsetDateTime::unix_timestamp_nanos),
+    );
     Ok(rows
         .into_iter()
         .filter(|r| {
@@ -317,9 +371,9 @@ mod tests {
     use sqlx::SqlitePool;
 
     use super::{
-        count_events, insert_event, list_by_emitted_at_range, list_recent_since, list_since,
-        list_since_by_topic, list_since_by_topic_paged, min_event_id, prune_events_older_than,
-        rewound_cursor,
+        coarse_bounds, count_events, fetch_coarse, insert_event, list_by_emitted_at_range,
+        list_recent_since, list_since, list_since_by_topic, list_since_by_topic_paged,
+        min_event_id, parse_instant, prune_events_older_than, rewound_cursor,
     };
 
     async fn setup() -> SqlitePool {
@@ -443,6 +497,65 @@ mod tests {
         assert_eq!(off.len(), 1);
 
         assert!(list_by_emitted_at_range(&pool, Some("garbage"), None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn list_by_emitted_at_range_keeps_plan_apply_micros_and_neighbours() {
+        let pool = setup().await;
+        // Plan-apply writes a fixed six-digit fraction.
+        insert_event(&pool, "t.a", "system", "2026-01-01T12:00:00.123455Z", "{}").await.unwrap();
+        insert_event(&pool, "t.a", "system", "2026-01-01T12:00:00.123456Z", "{}").await.unwrap();
+        insert_event(&pool, "t.a", "system", "2026-01-01T12:00:00.123457Z", "{}").await.unwrap();
+        let one = list_by_emitted_at_range(
+            &pool,
+            Some("2026-01-01T13:00:00.123456+01:00"),
+            Some("2026-01-01T12:00:00.123457Z"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].emitted_at, "2026-01-01T12:00:00.123456Z");
+    }
+
+    #[tokio::test]
+    async fn list_by_emitted_at_range_filters_in_sql_not_after_load() {
+        let pool = setup().await;
+        // A large unrelated history on both sides of an empty window.
+        for h in 0..24 {
+            for m in 0..20 {
+                let before = format!("2026-01-01T{h:02}:{m:02}:00.5Z");
+                let after = format!("2026-01-03T{h:02}:{m:02}:00Z");
+                insert_event(&pool, "t.a", "system", &before, "{}").await.unwrap();
+                insert_event(&pool, "t.a", "system", &after, "{}").await.unwrap();
+            }
+        }
+        // Edge rows the coarse window must keep: same second as each bound.
+        insert_event(&pool, "t.a", "system", "2026-01-02T00:00:00.9Z", "{}").await.unwrap();
+        insert_event(&pool, "t.a", "system", "2026-01-02T00:00:01.2Z", "{}").await.unwrap();
+
+        let since = parse_instant("2026-01-02T00:00:00.5Z");
+        let until = parse_instant("2026-01-02T00:00:01.1Z");
+        let (lo, hi) = coarse_bounds(since, until);
+        // The SQL itself returns only the two same-second rows, not the history.
+        let coarse = fetch_coarse(&pool, lo.as_deref(), hi.as_deref()).await.unwrap();
+        assert_eq!(coarse.len(), 2);
+
+        let exact = list_by_emitted_at_range(
+            &pool,
+            Some("2026-01-02T00:00:00.5Z"),
+            Some("2026-01-02T00:00:01.1Z"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].emitted_at, "2026-01-02T00:00:00.9Z");
+
+        // An empty window reads no rows at all from SQL.
+        let (lo, hi) = coarse_bounds(
+            parse_instant("2026-01-02T06:00:00Z"),
+            parse_instant("2026-01-02T06:00:01Z"),
+        );
+        assert!(fetch_coarse(&pool, lo.as_deref(), hi.as_deref()).await.unwrap().is_empty());
     }
 
     #[tokio::test]
