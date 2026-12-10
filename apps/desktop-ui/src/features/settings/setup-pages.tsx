@@ -15,16 +15,17 @@
  *   they cover, the complete scope, and read provisional while a scan runs
  *   (LIB-FR-03).
  *
- * The footer's Start scan stays unavailable until a Captures location is
- * registered (LIB-FR-01) and the criteria are whole and valid; it saves the
+ * The footer's Start scan stays disabled until a Captures location is
+ * registered (LIB-FR-01), with only a short hover note, and until the criteria
+ * are whole and valid; it saves the
  * criteria (`planning_save_home_criteria`) and then scans every location not
  * scanned yet. Once the criteria are stored and every location was scanned,
  * Open library replaces it and finishes setup, saving criteria the user
  * changed here first.
  *
- * Both exits record how the user left in the library (`library_leave_setup`:
- * Open library finishes setup; Set up later defers it and leaves the criteria
- * unset, LIB-FR-31), then hand over to Home. The first exit of a library that
+ * Setup ends only by finishing: Open library records the exit in the library
+ * (`library_leave_setup("finish")`, LIB-FR-31), then hands over to Home. There
+ * is no defer exit (owner ruling 2026-12-10). The first exit of a library that
  * had not started setup starts the orientation walk (walk.tsx); a later one
  * does not. The shell opens setup at launch while the library has not
  * started it (app/shell.tsx); Settings › Help also opens it.
@@ -172,16 +173,17 @@ export function SetupPage() {
       return exit("finish")
     },
   }
-  const gate: FlowStep["gate"] = !captures ? { reason: m.setup_continue_reason_captures(), blockers: [] } : !valid ? { reason: m.setup_criteria_needed(), blockers } : null
+  // No Captures location: Start scan is disabled with a short hover note, never a standing explanation (owner ruling 2026-12-10).
+  const noCaptures: Action["unavailable"] = { action: m.actions_blocked({ action: start.label }), reason: m.setup_captures_needed(), blockers: [] }
+  const gate: FlowStep["gate"] = captures && !valid ? { reason: m.setup_criteria_needed(), blockers } : null
   const status = running ? m.setup_footer_running() : unscanned.length > 0 ? m.setup_footer_unindexed({ count: unscanned.length, n: formatCount(unscanned.length) }) : finished ? m.setup_footer_finished() : undefined
-  // One step and no strip (D-W172): the footer carries Start scan, then Open library, beside Set up later.
+  // One step and no strip (D-W172): the footer carries Start scan, then Open library. Setup has no skip.
   const flow: StepFlow = {
-    steps: [{ id: "setup", label: m.setup_scan_title(), state: gate ? "blocked" : "current", optional: true, gate, summary: status }],
+    steps: [{ id: "setup", label: m.setup_scan_title(), state: gate ? "blocked" : "current", gate, summary: status }],
     current: "setup",
     ordered: false,
-    proceed: finished ? openLibrary : start,
+    proceed: finished ? openLibrary : captures ? start : { ...start, unavailable: noCaptures },
     next: null,
-    skip: { id: "setup-later", label: m.setup_set_up_later(), run: () => exit("defer") },
   }
   const counts = scanCounts(active)
   const provisional = running || counts.complete < counts.scans
