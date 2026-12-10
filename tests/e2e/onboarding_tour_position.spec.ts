@@ -42,8 +42,8 @@ async function record(page: Page): Promise<void> {
 }
 
 const frames = (page: Page) =>
-  page.evaluate(
-    () => (window as unknown as { __frames: Frame[] }).__frames.splice(0),
+  page.evaluate(() =>
+    (window as unknown as { __frames: Frame[] }).__frames.splice(0),
   );
 
 function expectOnePositionPerStep(all: Frame[]): void {
@@ -74,7 +74,9 @@ test.describe('tour popover never moves once mounted', () => {
       .locator('[data-item-id="sessions.add_note"]')
       .getByRole('button', { name: /Show me where/ })
       .click();
-    await expect(page.locator('[data-testid="onboarding-tooltip"]')).toBeVisible();
+    await expect(
+      page.locator('[data-testid="onboarding-tooltip"]'),
+    ).toBeVisible();
     await page.waitForTimeout(1500);
     expectOnePositionPerStep(await frames(page));
   });
