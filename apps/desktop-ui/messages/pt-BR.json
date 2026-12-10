@@ -2826,6 +2826,8 @@
   "naming_preview_library": "Biblioteca · {from}",
   "equipment_pick_band": "Escolha uma banda",
   "equipment_add_filter": "Adicionar filtro",
+  "equipment_reload_filters": "Recarregar",
+  "equipment_filters_reload_first": "Recarregue os filtros primeiro",
   "equipment_matches_filter": "Corresponde a FILTER",
   "equipment_matches_instrume": "Corresponde a INSTRUME",
   "equipment_bands": "Bandas",

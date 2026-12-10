@@ -2640,6 +2640,8 @@
   "naming_preview_library": "Library · {from}",
   "equipment_pick_band": "Pick a band",
   "equipment_add_filter": "Add filter",
+  "equipment_reload_filters": "Reload",
+  "equipment_filters_reload_first": "Reload the filters first",
   "equipment_matches_filter": "Matches FILTER",
   "equipment_matches_instrume": "Matches INSTRUME",
   "equipment_bands": "Bands",

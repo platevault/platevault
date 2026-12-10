@@ -40,14 +40,17 @@
  * merges three ways (held-save.ts): the edits made after that save was sent
  * stay, a field also saved since as another value, or an edit of a filter
  * another save took off this rig, is a conflict the dialog reports with the
- * edit kept, and when there are no edits it closes. A failed read keeps the
- * dialog and the edits, and the next Save reads again. The library checks
+ * edit kept, and when there are no edits it closes. A failed read after a
+ * conflict keeps the dialog and the edits, and the next Save sends again. A
+ * failed read after a save that succeeded leaves the dialog unsure what the
+ * rig now holds, so it locks: no field, Add, Remove or Save until Reload
+ * reads the rig and rebuilds the draft from it (or Cancel). The library checks
  * the rest, such as a FILTER value two filters both match, and its refusal
  * shows in the dialog.
  */
 import { useQueryClient } from "@tanstack/react-query"
 import { useRef } from "react"
-import { Plus, X } from "lucide-react"
+import { Plus, RotateCw, X } from "lucide-react"
 import { type ActionResult, type Band, library, type Rig, type RigFilter, type RigFilterEditInput, type RigFilterInput, type RigFilterRemovalInput } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton, IconButton } from "@/components/app/actions"
@@ -110,6 +113,12 @@ interface FiltersDraft {
    * filter off.
    */
   removed: Removal[]
+  /**
+   * True after a save that succeeded but whose follow-up read failed: what
+   * the rig holds is unknown here, so nothing can be edited or saved until
+   * Reload rebuilds the draft from the rig as read.
+   */
+  reload: boolean
 }
 
 interface Removal {
@@ -127,7 +136,7 @@ function filterDraftOf(f: RigFilter): FilterDraft {
 }
 
 function draftOf(rig: Rig): FiltersDraft {
-  return { filters: rig.filters.filters.map(filterDraftOf), next: 1, listRevision: rig.filters.revision, listed: rig.filters.filters.map((f) => f.id), removed: [] }
+  return { filters: rig.filters.filters.map(filterDraftOf), next: 1, listRevision: rig.filters.revision, listed: rig.filters.filters.map((f) => f.id), removed: [], reload: false }
 }
 
 /** The FILTER values each draft typed, keyed by draft key, as the library would save them. */
@@ -267,9 +276,15 @@ function sentDraft(held: Pending, now: FiltersDraft): FiltersDraft {
 /** True when the user changed anything after the settled save was sent: a field, an added filter or a removed one. */
 function editedSince(held: Pending, now: FiltersDraft, merged: FiltersDraft): boolean {
   const keys = new Set(now.filters.map((f) => f.key))
+  const before = new Map(held.draft.filters.map((f) => [f.key, f]))
+  // A row kept only for an edit that the save left out counts once its fields changed since the send.
+  const typedSince = (f: FilterDraft) => {
+    const was = before.get(f.key)
+    return was === undefined || was.name !== f.name || was.matchValues !== f.matchValues || was.bands.join() !== f.bands.join()
+  }
   return (
     [...held.sent.keys()].some((key) => !keys.has(key)) ||
-    now.filters.some((f) => !held.sent.has(f.key) && !f.retained) ||
+    now.filters.some((f) => !held.sent.has(f.key) && (!f.retained || typedSince(f))) ||
     merged.filters.some((f) => f.touched.length > 0 && (held.sent.has(f.key) || !f.retained))
   )
 }
@@ -366,8 +381,6 @@ export function RigFiltersDialog({ rig, gone, open, onOpenChange }: { rig: Rig; 
   const client = useQueryClient()
   const { values, set } = useDialogForm<FiltersDraft>(open, () => draftOf(rig))
   const pending = useRef<Pending | null>(null)
-  // A settled save whose follow-up read failed: the next Save reads again, and never sends it again.
-  const unread = useRef<{ held: Pending; result: ActionResult<Rig> } | null>(null)
   const label = m.settings_save()
   const fieldErrors = (draft: FilterDraft) => ({
     name: parseName(draft.name) ? undefined : m.settings_name_required(),
@@ -380,10 +393,8 @@ export function RigFiltersDialog({ rig, gone, open, onOpenChange }: { rig: Rig; 
     })
   const remove = (draft: FilterDraft) => {
     // A filter a save that may have committed sent counts: its record may be on the rig.
-    // So does one sent by a save that succeeded but whose follow-up read failed: its record is on the rig.
     // Such a filter is removed with the id and fields that save sent, even one kept only for an edit (retained).
-    const saved = unread.current !== null && unread.current.result.ok ? unread.current.held : null
-    const sent = (pending.current ?? saved)?.sent.get(draft.key)
+    const sent = pending.current?.sent.get(draft.key)
     const id = sent ? (sent.id ?? sent.createId ?? draft.createId) : draft.id
     const base = sent ? fieldsOf(sent) : draft.base
     set({
@@ -393,6 +404,19 @@ export function RigFiltersDialog({ rig, gone, open, onOpenChange }: { rig: Rig; 
   }
   const add = () =>
     set({ filters: [...values.filters, { key: `new-${values.next}`, id: null, createId: crypto.randomUUID(), name: "", matchValues: "", bands: [], edited: false, touched: [], base: null, retained: false }], next: values.next + 1 })
+  // The rig as read now, as a fresh draft: the only way on after a saved list whose reread failed.
+  const reload = () =>
+    settingsWrite(client, async (): Promise<ActionResult<null>> => {
+      const read = await library.libraryListRigFilters()
+      if (!read.ok) return read
+      const now = read.data.find((r) => r.equipment.id === rig.equipment.id)
+      if (now === undefined) return conflictOf("rigFiltersSave", rig.equipment.id, 0)
+      pending.current = null
+      set(draftOf(now))
+      return { ok: true, data: null }
+    })
+  const locked = values.reload
+  const unavailable = locked ? { action: m.actions_blocked({ action: label }), reason: m.refusal_blockers({ count: 1 }), blockers: [{ label: m.equipment_filters_reload_first() }] } : blockedByErrors(m, label, errors)
   return (
     <FormDialog
       open={open}
@@ -402,47 +426,44 @@ export function RigFiltersDialog({ rig, gone, open, onOpenChange }: { rig: Rig; 
         id: "save-rig-filters",
         label,
         kind: "primary",
-        unavailable: blockedByErrors(m, label, errors),
+        unavailable,
         run: () =>
           settingsWrite(client, async () => {
             let draft = values
             for (;;) {
+              // A save whose reply was lost is sent again exactly as it was
+              // sent, with its submission id: if it committed, the library
+              // answers its recorded result and writes nothing.
               let held: Pending
-              let result: ActionResult<Rig>
-              if (unread.current !== null) ({ held, result } = unread.current)
+              if (pending.current !== null) held = pending.current
               else {
-                // A save whose reply was lost is sent again exactly as it was
-                // sent, with its submission id: if it committed, the library
-                // answers its recorded result and writes nothing.
-                if (pending.current !== null) held = pending.current
-                else {
-                  const prepared = await saveFilters(rig.equipment.id, draft)
-                  if (!prepared.ok) {
-                    // Nothing was sent. On a conflict (a removed filter edited since), take that edit as read: the removal stays for the next Save.
-                    if (isConflict(prepared)) {
-                      const again = await rebased(rig.equipment.id, draft)
-                      if (again.ok) set(again.data.draft)
-                    }
-                    return prepared
+                const prepared = await saveFilters(rig.equipment.id, draft)
+                if (!prepared.ok) {
+                  // Nothing was sent. On a conflict (a removed filter edited since), take that edit as read: the removal stays for the next Save.
+                  if (isConflict(prepared)) {
+                    const again = await rebased(rig.equipment.id, draft)
+                    if (again.ok) set(again.data.draft)
                   }
-                  held = { submissionId: crypto.randomUUID(), ...prepared.data, draft }
+                  return prepared
                 }
-                result = await held.send(held.submissionId)
-                if (mayHaveCommitted(result)) {
-                  pending.current = held
-                  return result
-                }
-                pending.current = null
-                if (!result.ok && !isConflict(result)) return result
+                held = { submissionId: crypto.randomUUID(), ...prepared.data, draft }
               }
+              const result = await held.send(held.submissionId)
+              if (mayHaveCommitted(result)) {
+                pending.current = held
+                return result
+              }
+              pending.current = null
+              if (!result.ok && !isConflict(result)) return result
               // Settled: merge what was typed with the rig as read now, from
               // what was sent (a success) or last read (a conflict).
               const again = await rebased(rig.equipment.id, result.ok ? sentDraft(held, draft) : draft)
               if (!again.ok) {
-                unread.current = { held, result }
+                // After a conflict nothing was written: the draft stays and the next Save sends again.
+                // After a success the rig is unknown here: lock until Reload.
+                if (result.ok) set({ reload: true })
                 return again
               }
-              unread.current = null
               set(again.data.draft)
               if (!result.ok || !editedSince(held, draft, again.data.draft)) return result
               if (again.data.conflicts > 0) return conflictOf<Rig>("rigFiltersSave", rig.equipment.id, again.data.draft.listRevision)
@@ -453,7 +474,17 @@ export function RigFiltersDialog({ rig, gone, open, onOpenChange }: { rig: Rig; 
       }}
     >
       {gone ? <DeletedElsewhere name={rig.equipment.name} /> : null}
-      <Box title={m.equipment_filters()} count={values.filters.length} actions={<ActionButton action={{ id: "add-filter", label: m.equipment_add_filter(), icon: Plus, run: add }} />}>
+      <Box
+        title={m.equipment_filters()}
+        count={values.filters.length}
+        actions={
+          locked ? (
+            <ActionButton action={{ id: "reload-rig-filters", label: m.equipment_reload_filters(), icon: RotateCw, run: reload }} />
+          ) : (
+            <ActionButton action={{ id: "add-filter", label: m.equipment_add_filter(), icon: Plus, run: add }} />
+          )
+        }
+      >
         {values.filters.length === 0
           ? m.tonight_no_filters()
           : values.filters.map((draft, index) => {
@@ -463,11 +494,11 @@ export function RigFiltersDialog({ rig, gone, open, onOpenChange }: { rig: Rig; 
                 <FieldGroup
                   key={draft.key}
                   label={m.equipment_filter_numbered({ n })}
-                  action={<IconButton label={m.equipment_remove_filter({ n })} icon={X} onClick={() => remove(draft)} />}
+                  action={<IconButton label={m.equipment_remove_filter({ n })} icon={X} disabled={locked} onClick={() => remove(draft)} />}
                 >
-                  <TextField label={m.equipment_name()} value={draft.name} onChange={(name) => edit(draft.key, { name })} error={shown.name} />
-                  <TextField label={m.equipment_matches_filter()} placeholder={m.equipment_matches_example()} value={draft.matchValues} onChange={(matchValues) => edit(draft.key, { matchValues })} />
-                  <ChoiceListField<Band> label={m.equipment_bands()} value={draft.bands} options={BANDS.map((band) => ({ value: band, label: band }))} onChange={(bands) => edit(draft.key, { bands })} error={shown.bands} />
+                  <TextField label={m.equipment_name()} value={draft.name} disabled={locked} onChange={(name) => edit(draft.key, { name })} error={shown.name} />
+                  <TextField label={m.equipment_matches_filter()} placeholder={m.equipment_matches_example()} value={draft.matchValues} disabled={locked} onChange={(matchValues) => edit(draft.key, { matchValues })} />
+                  <ChoiceListField<Band> label={m.equipment_bands()} value={draft.bands} options={BANDS.map((band) => ({ value: band, label: band }))} disabled={locked} onChange={(bands) => edit(draft.key, { bands })} error={shown.bands} />
                 </FieldGroup>
               )
             })}
