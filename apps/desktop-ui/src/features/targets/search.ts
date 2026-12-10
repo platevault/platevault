@@ -32,16 +32,23 @@ export function useResultAction(open: (targetId: string) => void, query: string)
   const [failed, setFailed] = useState<ResultAction["failed"]>(null)
   // A ref as well as the state, so a second click before the re-render is ignored too.
   const running = useRef(false)
-  useEffect(() => setFailed(null), [query])
+  // Bumped on every new search: a failure from an action that began under an older one is dropped.
+  const generation = useRef(0)
+  useEffect(() => {
+    generation.current += 1
+    setFailed(null)
+  }, [query])
   async function act(result: TargetsSearchResult) {
     if (running.current) return
     running.current = true
+    const started = generation.current
     setPending(result.target.id)
     setFailed(null)
     const outcome = await targetsWrite(client, () => library.targetsSearchResultAction(result))
     running.current = false
     setPending(null)
     if (!outcome.ok) {
+      if (started !== generation.current) return
       setFailed({ result, failure: outcome.failure })
       return
     }
