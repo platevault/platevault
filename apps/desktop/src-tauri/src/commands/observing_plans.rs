@@ -214,9 +214,31 @@ pub async fn planning_delete_plan(
 }
 
 fn plan_night(night: &str) -> Result<Date, LibraryError> {
-    Date::parse(night, time::macros::format_description!("[year]-[month]-[day]")).map_err(|_| {
+    let invalid = || {
         LibraryError::invalid_field("night", format!("night {night:?} is not a YYYY-MM-DD date"))
-    })
+    };
+    // The parser accepts a signed year such as `-0001`, which the catalog's
+    // night key refuses; only four plain digits make a year here.
+    if !night.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        return Err(invalid());
+    }
+    Date::parse(night, time::macros::format_description!("[year]-[month]-[day]"))
+        .map_err(|_| invalid())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plan_night;
+
+    #[test]
+    fn a_night_is_a_plain_four_digit_year_date() {
+        assert_eq!(plan_night("2026-10-24").unwrap(), time::macros::date!(2026 - 10 - 24));
+        for night in ["-0001-01-01", "+2026-10-24", "2026-13-01", "tonight", ""] {
+            let error = plan_night(night).unwrap_err();
+            assert_eq!(error.code().as_str(), "invalid_input", "{night:?}: {error}");
+            assert!(error.to_string().contains("night"), "{night:?}: {error}");
+        }
+    }
 }
 
 /// Review reminder activation against the default site. Writes nothing.

@@ -16,7 +16,7 @@ use platevault_core::goal_grades::{
     GoalGrade, HomePlanningUnavailable, NextGoodNight, Ungraded, NEXT_GOOD_NIGHT_SEARCH,
 };
 use platevault_core::library::Library;
-use platevault_core::planning::{curve_criterion, NightContext};
+use platevault_core::planning::{self, curve_criterion, NightContext};
 use platevault_core::planning_calendar::{CalendarQuery, PlanningCalendar};
 use platevault_core::targets::{user_target, ObjectType, UserTargetInput, ICRS_FRAME};
 use platevault_core::tonight::{Tonight, TonightQuery};
@@ -517,4 +517,31 @@ async fn calendar_lists_the_targets_in_each_nights_plan() {
     let planned: Vec<Vec<Uuid>> =
         calendar.nights.iter().map(|night| night.planned_targets.clone()).collect();
     assert_eq!(planned, [vec![], vec![m31, ngc], vec![]]);
+}
+
+/// D-W151: a plan added at 01:30 site-local time belongs to the evening
+/// before (`night_of` maps times before local noon to the previous date),
+/// and the calendar lists it on that night, not on the calendar date.
+#[tokio::test]
+async fn calendar_lists_an_after_midnight_plan_on_the_evening_before() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let site = home_site(&library).await;
+    let ngc = ngc7000(&library).await;
+    // 01:30 CET on 2026-10-27 in Amsterdam.
+    let instant = time::macros::datetime!(2026-10-27 00:30 UTC);
+    let night = planning::night_of(instant, &site).unwrap();
+    assert_eq!(night, FULL);
+    let catalog = library.catalog();
+    catalog.set_night_planned(ngc, night, true, 0).await.unwrap();
+    let calendar_date = catalog.night_plan(FULL + Duration::days(1)).await.unwrap();
+    assert_eq!((calendar_date.revision, calendar_date.targets.len()), (0, 0));
+
+    let calendar = calendar(&library, night, 2).await;
+    let planned: Vec<(Date, Vec<Uuid>)> = calendar
+        .nights
+        .iter()
+        .map(|listed| (listed.night, listed.planned_targets.clone()))
+        .collect();
+    assert_eq!(planned, [(FULL, vec![ngc]), (FULL + Duration::days(1), vec![])]);
 }

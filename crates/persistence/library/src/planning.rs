@@ -172,16 +172,7 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn list_sites(&self) -> Result<PlanningSites> {
         let mut conn = self.reader().await?;
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!("{SITE_SQL} ORDER BY name, id")))
-            .fetch_all(&mut *conn)
-            .await?;
-        let sites = rows.iter().map(site_row).collect::<Result<Vec<_>>>()?;
-        let settings = load_settings(&mut conn).await?;
-        Ok(PlanningSites {
-            sites,
-            default_site_id: settings.default_site_id,
-            settings_revision: settings.revision,
-        })
+        read_sites(&mut conn, || async {}).await
     }
 
     /// # Errors
@@ -371,7 +362,7 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn night_plan(&self, night: Date) -> Result<PlanRecord> {
         let mut conn = self.reader().await?;
-        load_night_plan(&mut conn, night).await
+        read_night_plan(&mut conn, night, || async {}).await
     }
 
     /// Add a saved Target to a night's plan, after its other Targets, or
@@ -875,26 +866,83 @@ async fn bump_night_plan(
 }
 
 async fn load_night_plan(conn: &mut SqliteConnection, night: Date) -> Result<PlanRecord> {
-    let key = night_text(night)?;
+    let header = load_plan_header(conn, night).await?;
+    load_plan_targets(conn, header).await
+}
+
+// The sites and the default site in one read transaction, so a default set
+// to a site created between the two reads cannot name a site the list lacks.
+// `between` runs after the sites are read; production passes a no-op.
+async fn read_sites<F, Fut>(conn: &mut SqliteConnection, between: F) -> Result<PlanningSites>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!("{SITE_SQL} ORDER BY name, id")))
+        .fetch_all(&mut *tx)
+        .await?;
+    let sites = rows.iter().map(site_row).collect::<Result<Vec<_>>>()?;
+    between().await;
+    let settings = load_settings(&mut tx).await?;
+    tx.commit().await?;
+    Ok(PlanningSites {
+        sites,
+        default_site_id: settings.default_site_id,
+        settings_revision: settings.revision,
+    })
+}
+
+// A night's plan revision and Targets in one read transaction, so a write
+// that commits between the two reads cannot show a plan that never existed.
+// `between` runs after the revision is read; production passes a no-op.
+async fn read_night_plan<F, Fut>(
+    conn: &mut SqliteConnection,
+    night: Date,
+    between: F,
+) -> Result<PlanRecord>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let header = load_plan_header(&mut tx, night).await?;
+    between().await;
+    let plan = load_plan_targets(&mut tx, header).await?;
+    tx.commit().await?;
+    Ok(plan)
+}
+
+/// A night's plan without its Targets: revision 0 when none was written.
+async fn load_plan_header(conn: &mut SqliteConnection, night: Date) -> Result<PlanRecord> {
     let row = sqlx::query("SELECT revision, updated_at FROM night_plans WHERE night = ?1")
-        .bind(&key)
+        .bind(night_text(night)?)
         .fetch_optional(&mut *conn)
         .await?;
     let Some(row) = row else {
         return Ok(PlanRecord { night, targets: Vec::new(), revision: 0, updated_at: None });
     };
-    let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT target_id FROM night_plan_targets WHERE night = ?1 ORDER BY position",
-    )
-    .bind(&key)
-    .fetch_all(&mut *conn)
-    .await?;
     Ok(PlanRecord {
         night,
-        targets: ids.iter().map(|id| parse_uuid(id)).collect::<Result<_>>()?,
+        targets: Vec::new(),
         revision: revision(row.try_get("revision")?)?,
         updated_at: Some(row.try_get("updated_at")?),
     })
+}
+
+/// Fill a written plan's Targets, in schedule order; an unwritten plan has none.
+async fn load_plan_targets(conn: &mut SqliteConnection, plan: PlanRecord) -> Result<PlanRecord> {
+    if plan.revision == 0 {
+        return Ok(plan);
+    }
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT target_id FROM night_plan_targets WHERE night = ?1 ORDER BY position",
+    )
+    .bind(night_text(plan.night)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    let targets = ids.iter().map(|id| parse_uuid(id)).collect::<Result<_>>()?;
+    Ok(PlanRecord { targets, ..plan })
 }
 
 async fn load_subscription(
@@ -1116,5 +1164,68 @@ mod tests {
         assert_eq!(keys, claimed);
         assert!(deliveries.iter().all(|row| row.window_key != failed));
         assert!(deliveries.iter().all(|row| row.state == DeliveryState::Uncertain));
+    }
+
+    /// A reader racing a clear on the writer's connection sees the plan
+    /// before the clear, revision 1 with its Target, or after it, revision 2
+    /// and empty; never revision 1 and empty, a plan that never existed.
+    #[tokio::test]
+    async fn a_night_plan_reads_its_revision_and_targets_from_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let night = date!(2026 - 10 - 24);
+        let target = catalog.save_target(&candidate(), None).await.unwrap().candidate.id;
+        let planned = catalog.set_night_planned(target, night, true, 0).await.unwrap();
+        assert_eq!((planned.revision, planned.targets.clone()), (1, vec![target]));
+
+        let mut conn = catalog.reader().await.unwrap();
+        let read = read_night_plan(&mut conn, night, || async {
+            let cleared = catalog.delete_night_plan(night, 1).await.unwrap();
+            assert_eq!((cleared.revision, cleared.targets), (2, Vec::new()));
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert!(
+            matches!((read.revision, read.targets.as_slice()), (1, [t]) if *t == target)
+                || (read.revision == 2 && read.targets.is_empty()),
+            "read a plan that never existed: {read:?}"
+        );
+        // An empty written plan stays distinct from an absent one.
+        let cleared = catalog.night_plan(night).await.unwrap();
+        assert_eq!((cleared.revision, cleared.targets.len()), (2, 0));
+        assert!(cleared.updated_at.is_some());
+        let absent = catalog.night_plan(date!(2026 - 10 - 25)).await.unwrap();
+        assert_eq!((absent.revision, absent.updated_at), (0, None));
+        catalog.close().await.unwrap();
+    }
+
+    /// The site list and the default site come from one snapshot: a default
+    /// set to a site created between the two reads must not name a site the
+    /// list lacks.
+    #[tokio::test]
+    async fn the_site_list_and_default_site_come_from_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        catalog.save_site(None, None, &site_input("Backyard".into())).await.unwrap();
+
+        let mut conn = catalog.reader().await.unwrap();
+        let listed = read_sites(&mut conn, || async {
+            let site =
+                catalog.save_site(None, None, &site_input("Field".into())).await.unwrap().site;
+            catalog.set_default_site(Some(site.id), 0).await.unwrap();
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert!(
+            listed.default_site_id.is_none_or(|id| listed.sites.iter().any(|site| site.id == id)),
+            "the default names a site the list lacks: {listed:?}"
+        );
+        assert_eq!(
+            (listed.sites.len(), listed.default_site_id, listed.settings_revision),
+            (1, None, 0)
+        );
+        catalog.close().await.unwrap();
     }
 }

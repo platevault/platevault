@@ -518,13 +518,23 @@ async fn reopen_restores_every_planning_record_unchanged() {
 #[tokio::test]
 async fn a_catalog_recorded_at_an_older_schema_version_is_refused_before_any_ddl() {
     let fx = Fixture::new();
-    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
-    // The previous version's shape: every library and Project table and no planning table.
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let ngc = catalog.save_target(&target("NGC 7000", "ngc 7000"), None).await.unwrap();
+    catalog.close().await.unwrap();
+    // The previous version's shape: every library and Project table, no
+    // planning table of this version, and version 28's per-Target Planned
+    // mark (`target_plans`), which names no night.
     let older = persistence_library::SCHEMA_VERSION - 1;
+    assert_eq!(older, 28);
+    let mark = ngc.candidate.id.to_string();
     let mut conn = raw(&fx.db).await;
     let drops = PLANNING_TABLES.map(|table| format!("DROP TABLE {table};")).join(" ");
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "{drops} UPDATE catalog_meta SET value = {older} WHERE key = 'schema_version';"
+        "{drops} CREATE TABLE target_plans (target_id TEXT PRIMARY KEY NOT NULL REFERENCES \
+         targets (id), planned INTEGER NOT NULL CHECK (planned IN (0, 1)), revision INTEGER \
+         NOT NULL CHECK (revision > 0), updated_at TEXT NOT NULL) STRICT; \
+         INSERT INTO target_plans VALUES ('{mark}', 1, 1, '2026-10-20T20:00:00Z'); \
+         UPDATE catalog_meta SET value = {older} WHERE key = 'schema_version';"
     )))
     .execute(&mut conn)
     .await
@@ -545,8 +555,16 @@ async fn a_catalog_recorded_at_an_older_schema_version_is_refused_before_any_ddl
     .fetch_all(&mut conn)
     .await
     .unwrap();
+    // The mark stays as it was in the old catalog: nothing copies it into a
+    // night's plan or assigns it a night.
+    let marks: Vec<(String, i64, i64)> =
+        sqlx::query_as("SELECT target_id, planned, revision FROM target_plans")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
     conn.close().await.unwrap();
     assert!(tables.is_empty(), "no DDL of this version ran: {tables:?}");
+    assert_eq!(marks, [(mark, 1, 1)]);
 }
 
 /// Home's recorded criteria that are not valid criteria, or not criteria at
