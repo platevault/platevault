@@ -54,11 +54,54 @@ fi
 
 # --strictPort: never silently drift to another port. Belt-and-braces with the
 # preflight above, which cannot close the race between check and bind.
-(cd "$desktop_dir" && exec pnpm exec vite preview --port "$e2e_port" --strictPort --host 127.0.0.1) &
+# shellcheck disable=SC2086 # E2E_PREVIEW_CMD is a word-split command (test seam)
+(cd "$desktop_dir" && exec ${E2E_PREVIEW_CMD:-pnpm exec vite preview --port "$e2e_port" --strictPort --host 127.0.0.1}) &
 preview_pid=$!
 trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
 
+# True when $1 is the preview child or one of its descendants (pnpm -> node).
+is_preview_pid() {
+  local pid="$1"
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
+    [ "$pid" = "$preview_pid" ] && return 0
+    pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+  done
+  return 1
+}
+
+# Ready = our child is alive AND the :5173 listener belongs to it. A foreign
+# server that won the bind race must not count as ours. Where ss cannot name
+# the listener pid, fall back to child-alive + port-listening.
+preview_ready() {
+  kill -0 "$preview_pid" 2>/dev/null || return 1
+  command -v ss >/dev/null 2>&1 || return 1
+  local line listener
+  line="$(ss -ltnp 2>/dev/null | grep ":${e2e_port} " || true)"
+  [ -n "$line" ] || return 1
+  listener="$(printf '%s\n' "$line" | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2 || true)"
+  [ -z "$listener" ] || is_preview_pid "$listener"
+}
+
+ready=0
+for _ in $(seq 1 "${E2E_PREVIEW_WAIT_TENTHS:-300}"); do
+  if ! kill -0 "$preview_pid" 2>/dev/null; then
+    wait "$preview_pid" 2>/dev/null || true
+    echo "ERROR: vite preview exited before serving on :${e2e_port}; not running the suite." >&2
+    exit 1
+  fi
+  if preview_ready; then ready=1; break; fi
+  sleep 0.1
+done
+if [ "$ready" != 1 ]; then
+  echo "ERROR: vite preview did not own :${e2e_port} within the wait; not running the suite." >&2
+  exit 1
+fi
+
 cd "$repo_root"
 cargo build -p desktop_shell --features e2e
+kill -0 "$preview_pid" 2>/dev/null || {
+  echo "ERROR: vite preview died during the build; not running the suite." >&2
+  exit 1
+}
 PV_DB_URL="${PV_DB_URL:-sqlite://./e2e-test.db?mode=rwc}" \
   cargo nextest run -p e2e_tests --profile e2e --run-ignored all --no-tests=warn
