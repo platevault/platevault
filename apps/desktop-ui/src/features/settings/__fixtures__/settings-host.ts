@@ -254,6 +254,10 @@ export function settingsHost(state: Catalog = catalog()) {
         return state.rigs
       case "library_list_cameras":
         return state.cameras
+      // Settings › Equipment's unknown FILTER values: none until a test answers its own.
+      case "rig_unknown_filters":
+      case "rig_hidden_filters":
+        return []
       case "library_list_equipment":
         return state.rigs.map((r) => r.equipment)
       case "library_save_equipment": {

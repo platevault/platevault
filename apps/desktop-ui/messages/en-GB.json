@@ -904,7 +904,22 @@
   "sessions_group": "Group",
   "sessions_group_none": "No grouping",
   "sessions_group_night": "By night",
-  "sessions_group_night_count": [{"declarations": ["input count", "input night", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{night} · {count} session", "countPlural=*": "{night} · {count} sessions"}}],
+  "sessions_group_night_count": [
+    {
+      "declarations": [
+        "input count",
+        "input night",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{night} · {count} session",
+        "countPlural=*": "{night} · {count} sessions"
+      }
+    }
+  ],
   "session_started": "Started",
   "session_ended": "Ended",
   "session_frame_type": "Frame type",
@@ -5413,7 +5428,6 @@
     }
   ],
   "location_list_title": "Registered folders",
-  "location_default_archive": "Default archive",
   "duplicates_moving": [
     {
       "declarations": [
@@ -7879,6 +7893,26 @@
   "import_move_trashes_sources": "Source files to Trash: {count}",
   "project_goals_unsaved_lost": "Unsaved edits will be lost",
   "equipment_matches_example": "Ha, SII",
+  "equipment_unknown_filter": [
+    {
+      "declarations": [
+        "input count",
+        "input value",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Unknown FILTER “{value}” · {n} session",
+        "countPlural=*": "Unknown FILTER “{value}” · {n} sessions"
+      }
+    }
+  ],
+  "equipment_not_now": "Not now",
+  "equipment_hidden": "Hidden",
+  "equipment_show": "Show",
   "targets_planned_empty": "Nothing planned",
   "targets_planned_windows": "Planned windows",
   "targets_export_plan_title": "Export the plan's calendar",

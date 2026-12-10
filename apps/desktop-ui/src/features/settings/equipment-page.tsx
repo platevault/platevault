@@ -10,6 +10,8 @@
  *   (`rig_filters_save`; rig-filters-dialog.tsx), the same way.
  * - Add camera… and Edit… save a camera over its revision
  *   (`library_save_camera`); a refusal keeps the dialog and the draft.
+ * - Each unknown FILTER value on a rig's confirmed sessions is a notice with
+ *   Add filter and Not now (equipment-unknown-filters.tsx).
  * - Delete removes a rig or a camera nothing refers to. The library refuses
  *   one a session, Project or master still uses; the refusal shows beside
  *   the row's menu and nothing changes.
@@ -26,6 +28,7 @@ import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import { formatList, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { Read } from "./parts"
+import { UnknownFilters } from "./equipment-unknown-filters"
 import { RigFiltersDialog } from "./rig-filters-dialog"
 import { camerasQuery, rigsQuery, settingsWrite } from "./queries"
 
@@ -106,6 +109,7 @@ export function EquipmentPage() {
           />
         )}
       </Read>
+      {rigs.data ? <UnknownFilters rigs={rigs.data} /> : null}
       <Read query={cameras} label={m.equipment_cameras()}>
         {(rows) => (
           <ListSection

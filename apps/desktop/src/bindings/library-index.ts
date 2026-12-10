@@ -1538,6 +1538,22 @@ export const commands = {
 	 */
 	rigUnknownFilters: (equipmentId: string | null) => typedError<RigFilterValues[], ErrorResponse>(__TAURI_INVOKE("rig_unknown_filters", { equipmentId })),
 	/**
+	 *  FILTER values a rig's Not now hid from Settings → Equipment, every rig
+	 *  (PLAN-EQ-FR-04, PLAN-EQ-AC-04).
+	 * 
+	 *  # Errors
+	 *  Persistence failures.
+	 */
+	rigHiddenFilters: () => typedError<RigHiddenFilter[], ErrorResponse>(__TAURI_INVOKE("rig_hidden_filters")),
+	/**
+	 *  Not now (`hidden`) or Show for one unknown FILTER value on a rig. Writes no
+	 *  filter list, session or observation.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an empty value; `NotFound` for an unknown rig.
+	 */
+	rigFilterSetHidden: (equipmentId: string, value: string, hidden: boolean) => typedError<null, ErrorResponse>(__TAURI_INVOKE("rig_filter_set_hidden", { equipmentId, value, hidden })),
+	/**
 	 *  Every saved rig as [`rig_filters_get`] reads one, by name.
 	 * 
 	 *  # Errors
@@ -8606,6 +8622,16 @@ export type RigFit = {
 	equipmentId: string,
 	rigName: string,
 	fit: Fit,
+};
+
+/**
+ *  A FILTER value a rig's Not now set aside (PLAN-EQ-FR-04, PLAN-EQ-AC-04):
+ *  Settings → Equipment lists it under Hidden instead of as a notice. It
+ *  changes no filter list, session or observation.
+ */
+export type RigHiddenFilter = {
+	equipmentId: string,
+	value: string,
 };
 
 /**
