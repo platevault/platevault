@@ -3603,7 +3603,13 @@ export type CleanUpEntry = {
 	kind: CleanUpEntryKind,
 	/**  A link's size is never a promised reclaim. */
 	sizeBytes: number,
-	/**  Copies are ticked; Symlinks and leftovers are not. */
+	/**  Other open Projects that reference the entry's original, by name. */
+	otherProjects: CleanUpReference[],
+	retainedOriginal: RetainedOriginal,
+	/**
+	 *  Copies are ticked, unless another Project references them; Symlinks
+	 *  and leftovers are not.
+	 */
 	preselected: boolean,
 };
 
@@ -3621,6 +3627,16 @@ export type CleanUpOutcome =
 { outcome: "trashed" } | 
 /**  Left in place, naming why. */
 { outcome: "kept"; reason: ItemReason };
+
+/**
+ *  Another open Project that still references an entry's original: it
+ *  holds the original's session, or its View places the same original
+ *  (STO-FR-02).
+ */
+export type CleanUpReference = {
+	projectId: string,
+	name: string,
+};
 
 export type CleanUpReport = {
 	record: WrapUpRecord,
@@ -8122,6 +8138,32 @@ export type RemovableDevice = {
 	/**  The recognised capture layout; absent (`null`) for a generic device. */
 	layout: LayoutRecognition | null,
 };
+
+/**
+ *  The original the catalogue retains for an entry, the one Clean up
+ *  re-verifies before it moves a copy (STO-FR-02/04). Read from the record,
+ *  never hashed or guessed at review time.
+ */
+export type RetainedOriginal = 
+/**
+ *  The original on record: its registered root, its full path (at that
+ *  root, ready to show as is), and the size and SHA-256 Apply placed the
+ *  entry from.
+ */
+{ evidence: "on_record"; root: NativePathWire; path: NativePathWire; sizeBytes: number; sha256: string } | 
+/**
+ *  A leftover in `View (previous)/` that an earlier Apply placed from
+ *  this original, with the size and SHA-256 recorded then. The leftover
+ *  no longer verifies against it (it changed, or its original couldn't
+ *  be checked), so this records where it came from, never that it still
+ *  matches.
+ */
+{ evidence: "placed_from"; root: NativePathWire; path: NativePathWire; sizeBytes: number; sha256: string } | 
+/**
+ *  No original is on record for this entry, so nothing proves one is
+ *  retained.
+ */
+{ evidence: "missing" };
 
 /**  A recorded copy of a location under a Retire location review. */
 export type RetireAsset = {
