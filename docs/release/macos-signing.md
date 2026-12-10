@@ -68,11 +68,14 @@ Compare the output with this fingerprint:
 E9:6A:01:D4:3D:87:F8:BA:86:94:53:71:09:15:28:B6:BB:A4:E6:D1:38:93:D9:5A:70:9F:41:64:26:33:1B:D9
 ```
 
-The release build fails when the .app or .dmg carries any other certificate
-(`scripts/release/macos-signing-cert.sha256`). To check the signing secrets
-without a release, run the **Signed build check** workflow: it signs and
-verifies a macOS build and keeps it as a workflow artifact, and publishes
-nothing.
+The release build fails when the .app, the .dmg or the .app inside the .dmg
+carries any other certificate (`scripts/release/macos-signing-cert.sha256`),
+and when any updater payload of a leg lacks a valid `.sig`; both checks run
+before the leg uploads anything. To check the signing secrets without a
+release, run the **Signed build check** workflow by hand (Actions, then Run
+workflow, naming the ref to build). It signs and verifies a macOS build, writes
+the results to the run's summary, keeps no bundle and publishes nothing. It
+never runs on a pull request.
 
 ## Certificate rotation
 

@@ -1,7 +1,8 @@
 name: Signed build check
 
 # Builds the macOS app the way a release signs it, checks the signatures, and
-# keeps the results as workflow artifacts only. It never publishes: the job
+# writes the results to the run's job summary. It keeps no bundle: no release,
+# no tag, no updater manifest and no workflow artifact. The job
 # token is read-only (contents: read), it calls `tauri build`, not
 # tauri-action, and it creates no release, tag or updater manifest.
 #
@@ -10,41 +11,44 @@ name: Signed build check
 #     into a temporary keychain; the bundler signs the .app and .dmg with it;
 #   - scripts/macos-check-app-signature.sh fails the job unless both carry the
 #     certificate pinned in scripts/release/macos-signing-cert.sha256 and pass
-#     `codesign --verify --strict` (--deep for the .app);
+#     `codesign --verify --deep --strict`, and so does the .app inside each
+#     .dmg, attached read-only;
 #   - the bundler signs the updater .app.tar.gz with TAURI_SIGNING_PRIVATE_KEY,
 #     and scripts/release/verify-updater-signatures.mjs fails the job unless
 #     its .sig verifies against the public key in tauri.conf.json.
 #
-# Runs on demand, and on pull requests from this repository that change the
-# signing scripts or this workflow. Fork pull requests get no secrets, so they
-# skip the job.
+# It runs only on demand (workflow_dispatch), never on a pull request: the
+# build runs the checked-out scripts with both signing keys, so only someone
+# with write access starts it, for a ref they name. Pull-request CI stays
+# keyless.
 
 on:
-  workflow_dispatch: {}
-  pull_request:
-    paths:
-      - .github/workflows/signed-build-check.yml
-      - scripts/macos-import-signing-identity.sh
-      - scripts/macos-check-app-signature.sh
-      - scripts/release/macos-signing-cert.sha256
-      - scripts/release/verify-updater-signatures.mjs
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The branch, tag or commit to build and sign.
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: signed-build-check-${{ github.ref }}
+  group: signed-build-check-${{ inputs.ref }}
   cancel-in-progress: true
 
 jobs:
   macos:
     name: Signed macOS build (no publish)
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    # The signing steps run only on a manual dispatch, whatever triggers are
+    # added above later.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@1.99.0
@@ -91,23 +95,45 @@ jobs:
         run: pnpm --dir apps/desktop exec tauri build
 
       - name: Check the macOS app and dmg signatures
-        run: bash scripts/macos-check-app-signature.sh
-
-      - name: Verify the updater signatures
+        id: codesign
         shell: bash
-        run: node scripts/release/verify-updater-signatures.mjs "$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/release/bundle/macos"
+        run: |
+          set -o pipefail
+          bash scripts/macos-check-app-signature.sh 2>&1 | tee "${RUNNER_TEMP}/codesign.log"
 
+      # Also writes a table of each payload's result to the job summary.
+      - name: Verify the updater signatures
+        if: always() && steps.codesign.conclusion != 'skipped'
+        shell: bash
+        run: node scripts/release/verify-updater-signatures.mjs --leg darwin "$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/release/bundle/macos"
+
+      # The signing identity, whether each certificate matched the pin, and the
+      # codesign result per bundle. The log holds names, authorities and public
+      # certificate fingerprints only.
+      - name: Summarise the signature checks
+        if: always() && steps.codesign.conclusion != 'skipped'
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.codesign.outcome }}
+          REF: ${{ inputs.ref }}
+        run: |
+          {
+            echo "### macOS code signatures: ${OUTCOME}"
+            echo
+            echo "Ref: \`${REF}\` at \`$(git rev-parse HEAD)\`; identity: \`${APPLE_SIGNING_IDENTITY:-none imported}\`"
+            echo
+            echo '```'
+            grep -E '^(Checking the|Authority=|Identifier=|Signature|::error::|::warning::)|is signed by|valid on disk|satisfies its Designated' "${RUNNER_TEMP}/codesign.log" || echo 'no codesign output'
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      # An absent keychain (the import wrote nothing) is fine; a failed
+      # deletion is reported.
       - name: Delete the macOS signing keychain
         if: always()
-        run: security delete-keychain "${RUNNER_TEMP}/platevault-signing.keychain-db" || true
-
-      - name: Keep the signed bundles as workflow artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: signed-macos-${{ github.sha }}
-          retention-days: 7
-          if-no-files-found: error
-          path: |
-            target/release/bundle/dmg/*.dmg
-            target/release/bundle/macos/*.app.tar.gz
-            target/release/bundle/macos/*.app.tar.gz.sig
+        shell: bash
+        run: |
+          keychain="${RUNNER_TEMP}/platevault-signing.keychain-db"
+          if [ -e "${keychain}" ] && ! security delete-keychain "${keychain}"; then
+            echo "::warning::could not delete the signing keychain ${keychain}"
+          fi

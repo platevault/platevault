@@ -25,11 +25,13 @@ on:
         type: string
         required: true
       release_body:
-        description: The release notes tauri-action saves on the release.
+        description: The release notes each leg saves on the release before uploading.
         type: string
         required: true
       prerelease:
-        description: Whether the release is a prerelease (a release candidate).
+        description: >-
+          Whether the release is a prerelease (a release candidate). The
+          caller already set it on the release; the legs leave it as it is.
         type: boolean
         required: true
       app_version:
@@ -175,13 +177,14 @@ jobs:
       # scripts/assemble-updater-manifest.mjs. The .sig files are still uploaded
       # (uploadUpdaterSignatures defaults to true).
       #
-      # releaseDraft: false — the caller already published a real (non-draft)
-      # GitHub Release for this tag: release-please for a release, and
-      # release-candidate.yml for a candidate's prerelease. This step finds
-      # that release by tag and uploads bundles/signatures to it directly. In
-      # v1, tauri-action also updates the existing release name and body from
-      # releaseName/releaseBody. We pass the name and body the caller already
-      # saved, so the update is effectively a no-op.
+      # No tagName or releaseId: tauri-action only builds and signs here, and
+      # uploads nothing. The caller already published the GitHub Release for
+      # this tag (release-please for a release, release-candidate.yml for a
+      # candidate's prerelease). "Upload the bundles
+      # to the release" below uploads the bundles under tauri-action's asset
+      # names, only after "Verify the updater signatures" has checked every
+      # updater payload this leg built, so a bad signature never reaches the
+      # release.
       #
       # v1 breaking changes that do NOT bite us:
       #   - .app.tar.gz (macOS updater artifact) now embeds the app version in
@@ -202,33 +205,26 @@ jobs:
       # `args` is empty, as for a release, except on a candidate's Linux leg,
       # which bundles only its AppImage here: the candidate's deb and rpm
       # step below bundles those two.
-      - name: Build, sign, and upload Tauri bundles
+      - name: Build and sign Tauri bundles
         id: tauri
         if: >-
           (runner.os != 'macOS' || vars.ENABLE_MACOS_SIGNING != 'true')
           && (runner.os != 'Windows' || vars.ENABLE_WINDOWS_SIGNING != 'true')
         uses: tauri-apps/tauri-action@v1
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with: &tauri-action-inputs
           projectPath: apps/desktop
           tauriScript: pnpm tauri
-          tagName: ${{ inputs.tag_name }}
-          releaseName: ${{ inputs.tag_name }}
-          releaseBody: ${{ inputs.release_body }}
-          releaseDraft: false
-          prerelease: ${{ inputs.prerelease }}
           uploadUpdaterJson: false
           args: ${{ runner.os == 'Linux' && inputs.app_version != '' && '--bundles appimage' || '' }}
 
-      - name: Build, sign, and upload Tauri bundles (macOS code signing)
+      - name: Build and sign Tauri bundles (macOS code signing)
         id: tauri-macos-signed
         if: runner.os == 'macOS' && vars.ENABLE_MACOS_SIGNING == 'true'
         uses: tauri-apps/tauri-action@v1
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -243,27 +239,25 @@ jobs:
       # identity imported, it fails the leg if either is still ad-hoc signed,
       # carries another authority or a certificate other than the one pinned
       # in scripts/release/macos-signing-cert.sha256, or fails
-      # `codesign --verify --strict` (--deep for the .app). Without it, an
+      # `codesign --verify --deep --strict`, for the .app, each .dmg and the
+      # .app inside each .dmg, attached read-only. Without it, an
       # ad-hoc bundle is only reported, so a release without the signing
       # secrets still gets its latest.json.
       - name: Check the macOS app signature
         if: runner.os == 'macOS'
         run: bash scripts/macos-check-app-signature.sh
 
-      # Every updater .sig this leg made must verify against the public key
-      # the app embeds (tauri.conf.json), for the version it was built as.
-      # updater-manifest checks the release's bytes again before publishing
-      # latest.json; this names the failing leg at once.
-      - name: Verify the macOS updater signatures
-        if: runner.os == 'macOS'
-        shell: bash
-        run: node scripts/release/verify-updater-signatures.mjs "$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/release/bundle/macos"
-
       # The import step's keychain holds the private key. Delete it as soon as
-      # signing is over, even when an earlier step failed.
+      # signing is over, even when an earlier step failed. An absent keychain
+      # (nothing was imported) is fine; a failed deletion is reported.
       - name: Delete the macOS signing keychain
         if: always() && runner.os == 'macOS'
-        run: security delete-keychain "${RUNNER_TEMP}/platevault-signing.keychain-db" || true
+        shell: bash
+        run: |
+          keychain="${RUNNER_TEMP}/platevault-signing.keychain-db"
+          if [ -e "${keychain}" ] && ! security delete-keychain "${keychain}"; then
+            echo "::warning::could not delete the signing keychain ${keychain}"
+          fi
 
       # A candidate's deb and rpm. The bundler versions both with `version`,
       # here the semver X.Y.Z-rc.N. dpkg reads that as X.Y.Z with Debian
@@ -276,16 +270,15 @@ jobs:
       # X.Y.Z-rc.N. The bundler would sign the deb before the repack and the
       # rpm for X.Y.Z, so both are bundled without updater artifacts and
       # signed afterwards for X.Y.Z-rc.N, as the Windows signing steps sign
-      # theirs. A release never runs this step.
-      - name: Bundle, sign, and upload the candidate's deb and rpm
+      # theirs. "Upload the bundles to the release" uploads both, once they
+      # are verified. A release never runs this step.
+      - name: Bundle and sign the candidate's deb and rpm
         id: candidate-packages
         if: runner.os == 'Linux' && inputs.app_version != ''
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          TAG: ${{ inputs.tag_name }}
           APP_VERSION: ${{ inputs.app_version }}
           DEB_VERSION: ${{ steps.stamp.outputs.deb_version }}
           RPM_VERSION: ${{ steps.stamp.outputs.rpm_version }}
@@ -324,9 +317,25 @@ jobs:
           for package in "${deb}" "${rpm}"; do
             tauri signer sign --app-version "${APP_VERSION}" "${package}"
           done
-          gh release upload "${TAG}" "${deb}" "${deb}.sig" "${rpm}" "${rpm}.sig" \
-            --repo "${GITHUB_REPOSITORY}" --clobber
-          echo "artifactPaths=$(jq -cn --arg deb "${deb}" --arg rpm "${rpm}" '[$deb, $rpm]')" >> "$GITHUB_OUTPUT"
+          echo "artifactPaths=$(jq -cn --arg deb "${deb}" --arg rpm "${rpm}" '[$deb, $deb + ".sig", $rpm, $rpm + ".sig"]')" >> "$GITHUB_OUTPUT"
+
+      # Every updater payload this leg ships must carry a `.sig` that verifies
+      # against the public key the app embeds (tauri.conf.json), for the
+      # version it was built as: the macOS .app.tar.gz, the Linux AppImage, deb
+      # and rpm, the Windows NSIS and MSI installers. It runs after the last
+      # signing step and before any upload. updater-manifest checks the
+      # release's bytes again before publishing latest.json.
+      - name: Verify the updater signatures
+        if: runner.os != 'Windows' || vars.ENABLE_WINDOWS_SIGNING != 'true'
+        shell: bash
+        env:
+          ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths || steps.tauri-macos-signed.outputs.artifactPaths }}
+          PACKAGE_PATHS: ${{ steps.candidate-packages.outputs.artifactPaths }}
+          LEG: ${{ runner.os == 'macOS' && 'darwin' || runner.os == 'Linux' && 'linux' || 'windows' }}
+        run: |
+          set -euo pipefail
+          mapfile -t paths < <(jq -rn --argjson tauri "${ARTIFACT_PATHS:-[]}" --argjson packages "${PACKAGE_PATHS:-[]}" '$tauri + $packages | unique | .[]')
+          node scripts/release/verify-updater-signatures.mjs --leg "${LEG}" "${paths[@]}"
 
       # Build provenance for the bundles this matrix leg produced: a signed statement of
       # which workflow run, at which commit, built these exact bytes. Complements the
@@ -381,6 +390,53 @@ jobs:
         uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6 # v4.2.0
         with:
           subject-path: ${{ steps.subjects.outputs.paths }}
+
+      # The verified bundles and their .sig files, under the names tauri-action
+      # gave them when it uploaded (its getAssetName): each file's own name,
+      # except the macOS updater archive, which gains the version and arch
+      # (PlateVault.app.tar.gz -> PlateVault_<version>_<arch>.app.tar.gz), the
+      # name scripts/assemble-updater-manifest.mjs matches. The .app bundle
+      # directory is no release asset. --clobber lets a re-run of a failed leg
+      # replace what it uploaded before. First it sets the release's name and
+      # body, as tauri-action did for an existing release: the fallback for
+      # release-please.yml's notes step, should its own edit have failed.
+      - name: Upload the bundles to the release
+        if: runner.os != 'Windows' || vars.ENABLE_WINDOWS_SIGNING != 'true'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag_name }}
+          RELEASE_BODY: ${{ inputs.release_body }}
+          ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths || steps.tauri-macos-signed.outputs.artifactPaths }}
+          PACKAGE_PATHS: ${{ steps.candidate-packages.outputs.artifactPaths }}
+        run: |
+          set -euo pipefail
+          gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --title "${TAG}" --notes "${RELEASE_BODY}"
+          version="$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
+          case "$(uname -m)" in arm64 | aarch64) arch=aarch64 ;; *) arch=x64 ;; esac
+          staging="${RUNNER_TEMP}/release-assets"
+          rm -rf -- "${staging}"
+          mkdir -p "${staging}"
+          files=()
+          while IFS= read -r path; do
+            if [ -d "${path}" ]; then continue; fi
+            name="$(basename "${path}")"
+            case "${name}" in
+              *.app.tar.gz | *.app.tar.gz.sig)
+                suffix="${name#*.app.tar.gz}"
+                renamed="${staging}/${name%%.app.tar.gz*}_${version}_${arch}.app.tar.gz${suffix}"
+                cp -- "${path}" "${renamed}"
+                files+=("${renamed}")
+                ;;
+              *) files+=("${path}") ;;
+            esac
+          done < <(jq -rn --argjson tauri "${ARTIFACT_PATHS:-[]}" --argjson packages "${PACKAGE_PATHS:-[]}" '$tauri + $packages | unique | .[]')
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::no bundles to upload"
+            exit 1
+          fi
+          printf 'uploading %s\n' "${files[@]}"
+          gh release upload "${TAG}" "${files[@]}" --repo "${GITHUB_REPOSITORY}" --clobber
 
       # Windows Authenticode signing through the SignPath Foundation free
       # open-source code-signing program. docs/development/code-signing.md has
@@ -615,6 +671,13 @@ jobs:
           foreach ($installer in Get-ChildItem -File installers-signed | Where-Object Extension -In '.exe', '.msi') {
             pnpm --dir apps/desktop exec tauri signer sign --app-version $version $installer.FullName
           }
+
+      # The same check as "Verify the updater signatures" above, over the
+      # signed installers' final bytes, before they are uploaded.
+      - name: Verify the signed installers' updater signatures
+        if: runner.os == 'Windows' && vars.ENABLE_WINDOWS_SIGNING == 'true'
+        shell: bash
+        run: node scripts/release/verify-updater-signatures.mjs --leg windows installers-signed
 
       # Provenance for the bytes the release carries, made after signing.
       - name: Attest the signed installers

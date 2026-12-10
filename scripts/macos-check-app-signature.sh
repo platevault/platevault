@@ -15,8 +15,11 @@
 #   - be signed by the leaf certificate whose SHA-256 fingerprint is pinned in
 #     scripts/release/macos-signing-cert.sha256 (MACOS_SIGNING_CERT_SHA256_FILE
 #     overrides the path), so another certificate with the same name fails;
-#   - pass `codesign --verify --strict`, with --deep for the .app.
-# At least one .dmg must exist then. Without APPLE_SIGNING_IDENTITY, an ad-hoc
+#   - pass `codesign --verify --deep --strict`.
+# Each .dmg is also attached read-only (hdiutil attach -readonly -nobrowse) and
+# the one .app inside it gets the same checks, since the outer image's
+# signature says nothing about the copy users install. At least one .dmg must
+# exist then. Without APPLE_SIGNING_IDENTITY, an ad-hoc
 # bundle is only reported: that is the expected result while the signing
 # secrets are absent, and failing here would hold back latest.json for every
 # platform. Any other signature is still verified strictly.
@@ -74,7 +77,7 @@ check_signed() {
   local target="$1" authority fingerprint
   shift
   describe "${target}" || return 1
-  if printf '%s\n' "${details}" | grep -q '^Signature=adhoc'; then
+  if grep -q '^Signature=adhoc' <<<"${details}"; then
     echo "::error::the self-signed identity '${expected}' was imported, but ${target} is ad-hoc signed"
     return 1
   fi
@@ -97,7 +100,7 @@ check_signed() {
 
 if [ -z "${expected}" ]; then
   describe "${app}"
-  if printf '%s\n' "${details}" | grep -q '^Signature=adhoc'; then
+  if grep -q '^Signature=adhoc' <<<"${details}"; then
     echo "::notice::${app} is ad-hoc signed; no signing identity was imported."
     exit 0
   fi
@@ -118,6 +121,25 @@ if [ "${#dmgs[@]}" -eq 0 ]; then
   echo "::error::no .dmg under ${bundle_root}/dmg to check"
   exit 1
 fi
+mount_point=''
+detach() {
+  if [ -n "${mount_point}" ]; then
+    hdiutil detach "${mount_point}" -quiet || echo "::warning::could not detach ${mount_point}"
+    rmdir -- "${mount_point}" 2>/dev/null || true
+    mount_point=''
+  fi
+}
+trap detach EXIT
 for dmg in "${dmgs[@]}"; do
-  check_signed "${dmg}"
+  check_signed "${dmg}" --deep
+  mount_point="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dmg-mount.XXXXXX")"
+  hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "${mount_point}" "${dmg}" >/dev/null
+  inner=("${mount_point}"/*.app)
+  if [ "${#inner[@]}" -ne 1 ]; then
+    echo "::error::expected one .app inside ${dmg}, found ${#inner[@]}"
+    exit 1
+  fi
+  echo "Checking the .app inside ${dmg}:"
+  check_signed "${inner[0]}" --deep
+  detach
 done

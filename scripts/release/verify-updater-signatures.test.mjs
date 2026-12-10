@@ -37,22 +37,37 @@ function signFile(data, fileName, key, version) {
   return Buffer.from(box).toString('base64');
 }
 
-/** A bundle dir with one signed updater payload, and a tauri.conf.json naming `key`. */
-function fixture({ appKey, signKey, version = '0.7.0', signedVersion = version, tamper = false, sig = true }) {
+/**
+ * A bundle dir with updater payloads, and a tauri.conf.json naming `appKey`.
+ * `payloads` lists the files, each `{ name, sig, signKey, signedVersion, tamper }`;
+ * by default one signed macOS .app.tar.gz.
+ */
+function fixture({ appKey, signKey, version = '0.7.0', signedVersion = version, tamper = false, sig = true, leg = 'darwin', payloads }) {
   const root = mkdtempSync(join(tmpdir(), 'verify-updater-sigs-'));
   const conf = join(root, 'tauri.conf.json');
   writeFileSync(conf, JSON.stringify({ version, plugins: { updater: { pubkey: appKey.pubkey } } }));
-  const dir = join(root, 'bundle', 'macos');
-  mkdirSync(dir, { recursive: true });
-  const name = `PlateVault_${version}_aarch64.app.tar.gz`;
-  const data = Buffer.from('payload bytes');
-  writeFileSync(join(dir, name), tamper ? Buffer.from('other bytes') : data);
-  if (sig) writeFileSync(join(dir, `${name}.sig`), signFile(data, name, signKey, signedVersion));
-  return { root, conf, dir: join(root, 'bundle') };
+  const dir = join(root, 'bundle');
+  const list = payloads ?? [{ name: 'macos/PlateVault.app.tar.gz', sig, signKey, signedVersion, tamper }];
+  for (const p of list) {
+    const path = join(dir, p.name);
+    mkdirSync(dirname(path), { recursive: true });
+    const data = Buffer.from(`payload bytes of ${p.name}`);
+    writeFileSync(path, p.tamper ? Buffer.from('other bytes') : data);
+    if (p.sig !== false) {
+      writeFileSync(`${path}.sig`, signFile(data, p.name, p.signKey ?? appKey, p.signedVersion ?? version));
+    }
+  }
+  // The .app bundle directory and the dmg are no updater payloads.
+  mkdirSync(join(dir, 'macos', 'PlateVault.app', 'Contents'), { recursive: true });
+  writeFileSync(join(dir, 'macos', 'PlateVault.app', 'Contents', 'x.app.tar.gz'), 'inside the app');
+  return { root, conf, dir, leg };
 }
 
 function run(f) {
-  const result = spawnSync(process.execPath, [SCRIPT, '--tauri-conf', f.conf, f.dir], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [SCRIPT, '--leg', f.leg, '--tauri-conf', f.conf, f.dir], {
+    encoding: 'utf8',
+    env: { ...process.env, GITHUB_STEP_SUMMARY: '' },
+  });
   rmSync(f.root, { recursive: true, force: true });
   return result;
 }
@@ -66,12 +81,29 @@ function expect(name, f, status, pattern) {
 
 const appKey = makeKey();
 const otherKey = makeKey();
+const windows = (msi) => [
+  { name: 'nsis/PlateVault_0.7.0_x64-setup.exe' },
+  { name: 'msi/PlateVault_0.7.0_x64_en-US.msi', ...msi },
+];
+const linux = [
+  { name: 'appimage/PlateVault_0.7.0_amd64.AppImage' },
+  { name: 'deb/PlateVault_0.7.0_amd64.deb' },
+  { name: 'rpm/PlateVault-0.7.0-1.x86_64.rpm' },
+];
 
 expect('a good signature passes', fixture({ appKey, signKey: appKey }), 0, /verified 1 updater signature/);
-expect('a signature by another key fails', fixture({ appKey, signKey: otherKey }), 1, /PlateVault_0\.7\.0_aarch64\.app\.tar\.gz\.sig/);
+expect('a signature by another key fails', fixture({ appKey, signKey: otherKey }), 1, /PlateVault\.app\.tar\.gz/);
 expect('a changed payload fails', fixture({ appKey, signKey: appKey, tamper: true }), 1, /does not verify/);
 expect('a signature for another version fails', fixture({ appKey, signKey: appKey, signedVersion: '0.6.1' }), 1, /0\.6\.1/);
-expect('no signature at all fails', fixture({ appKey, signKey: appKey, sig: false }), 1, /no updater signatures/);
+expect('no signature at all fails', fixture({ appKey, signKey: appKey, sig: false }), 1, /has no signature/);
+expect('both Windows installers signed pass', fixture({ appKey, leg: 'windows', payloads: windows({}) }), 0, /verified 2 updater signature/);
+expect('two payloads with one good .sig fail', fixture({ appKey, leg: 'windows', payloads: windows({ sig: false }) }), 1,
+  /msi: \S*PlateVault_0\.7\.0_x64_en-US\.msi has no signature/);
+expect('all three Linux packages signed pass', fixture({ appKey, leg: 'linux', payloads: linux }), 0, /verified 3 updater signature/);
+expect('a missing expected payload fails', fixture({ appKey, leg: 'linux', payloads: linux.slice(0, 2) }), 1, /rpm: \(none\) expected one \.rpm payload, found 0/);
+expect('two payloads of one kind fail', fixture({ appKey, leg: 'linux', payloads: [...linux, { name: 'old/PlateVault_0.6.0_amd64.deb' }] }), 1,
+  /expected one \.deb payload, found 2/);
+expect('an unknown leg is a usage error', fixture({ appKey, leg: 'beos' }), 2, /usage/);
 
 if (failures.length > 0) {
   console.error(failures.join('\n\n'));

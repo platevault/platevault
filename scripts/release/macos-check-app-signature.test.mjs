@@ -6,12 +6,26 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'macos-check-app-signature.sh');
 const IDENTITY = 'PlateVault Self-Signed';
 const failures = [];
+
+// A stub hdiutil: `attach -mountpoint DIR` lays out DIR as the image's
+// contents, with STUB_DMG_APPS .app bundles (default 1); `detach` is logged.
+const HDIUTIL = `#!/usr/bin/env bash
+printf 'hdiutil %s\\n' "$*" >> "$STUB_LOG"
+if [ "$1" = attach ]; then
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = -mountpoint ]; then mp="$2"; fi
+    shift
+  done
+  for i in $(seq 1 "\${STUB_DMG_APPS:-1}"); do mkdir -p "$mp/PlateVault$i.app"; done
+fi
+exit 0
+`;
 
 // The stub answers the four codesign forms the script uses, from STUB_* vars.
 const STUB = `#!/usr/bin/env bash
@@ -62,6 +76,8 @@ function run(name, { env = {}, dmg = true, expectStatus, pattern, logPattern }) 
   mkdirSync(join(root, 'bin'));
   writeFileSync(join(root, 'bin', 'codesign'), STUB);
   chmodSync(join(root, 'bin', 'codesign'), 0o755);
+  writeFileSync(join(root, 'bin', 'hdiutil'), HDIUTIL);
+  chmodSync(join(root, 'bin', 'hdiutil'), 0o755);
   mkdirSync(join(root, 'target/release/bundle/macos/PlateVault.app'), { recursive: true });
   if (dmg) {
     mkdirSync(join(root, 'target/release/bundle/dmg'), { recursive: true });
@@ -75,7 +91,8 @@ function run(name, { env = {}, dmg = true, expectStatus, pattern, logPattern }) 
     encoding: 'utf8',
     env: {
       ...process.env,
-      PATH: `${join(root, 'bin')}:${process.env.PATH}`,
+      PATH: `${join(root, 'bin')}${delimiter}${process.env.PATH}`,
+      RUNNER_TEMP: root,
       STUB_LOG: log,
       STUB_CERT: pinned.der,
       STUB_AUTHORITY: IDENTITY,
@@ -94,8 +111,21 @@ function run(name, { env = {}, dmg = true, expectStatus, pattern, logPattern }) 
 run('pinned identity on .app and .dmg passes', {
   expectStatus: 0,
   pattern: new RegExp(`signed by '${IDENTITY}' \\(SHA-256 ${pinned.fingerprint}\\)`),
-  logPattern: /--verify --deep --strict[^\n]*PlateVault\.app\n[\s\S]*--verify --strict[^\n]*\.dmg/,
+  logPattern: new RegExp([
+    '--verify --deep --strict[^\\n]*bundle/macos/PlateVault\\.app\\n',
+    '[\\s\\S]*--verify --deep --strict[^\\n]*\\.dmg\\n',
+    '[\\s\\S]*hdiutil attach -readonly -nobrowse [^\\n]*-mountpoint [^\\n]*dmg-mount[^\\n]*\\.dmg\\n',
+    '[\\s\\S]*--verify --deep --strict[^\\n]*dmg-mount[^\\n]*/PlateVault1\\.app\\n',
+    '[\\s\\S]*hdiutil detach [^\\n]*dmg-mount',
+  ].join('')),
 });
+run('the .app inside the .dmg that fails verification fails', {
+  env: { STUB_VERIFY_FAIL: 'PlateVault1.app' },
+  expectStatus: 1,
+  pattern: /invalid signature/,
+  logPattern: /hdiutil detach/,
+});
+run('a .dmg with no .app inside fails', { env: { STUB_DMG_APPS: '0' }, expectStatus: 1, pattern: /expected one \.app inside/ });
 run('another certificate with the same name fails', {
   env: { STUB_CERT: other.der },
   expectStatus: 1,
