@@ -102,30 +102,15 @@ where
 ///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on query failure.
-/// Connection-level variant of [`last_scanned_by_root`].
-///
-/// # Errors
-/// Returns `persistence_core::DbError::Database` on query failure.
-pub async fn last_scanned_by_root_conn(
-    conn: &mut SqliteConnection,
+pub async fn last_scanned_by_root(
+    pool: &SqlitePool,
 ) -> DbResult<std::collections::HashMap<String, String>> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT root_id, MAX(last_scanned_at) FROM inbox_source_groups GROUP BY root_id",
     )
-    .fetch_all(&mut *conn)
+    .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().collect())
-}
-
-/// Pool variant of [`last_scanned_by_root_conn`]; reads on one pooled connection.
-///
-/// # Errors
-/// Returns `DbError::Database` if the query fails.
-pub async fn last_scanned_by_root(
-    pool: &SqlitePool,
-) -> DbResult<std::collections::HashMap<String, String>> {
-    let mut conn = pool.acquire().await?;
-    last_scanned_by_root_conn(&mut conn).await
 }
 
 // ── InboxItem CRUD ────────────────────────────────────────────────────────────
@@ -274,10 +259,6 @@ pub struct InboxSourceGroupListRow {
 /// unclassified row *in addition to* the master rows already representing
 /// it. Scan writes `file_count` excluding masters, so that folder scores 0
 /// here.
-///
-/// # Errors
-/// Returns `persistence_core::DbError::Database` on connection failure.
-/// Connection-level variant of [`list_unclassified_source_groups`].
 ///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on connection failure.

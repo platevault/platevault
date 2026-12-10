@@ -188,10 +188,6 @@ pub struct InboxListRow {
 ///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on connection failure.
-/// Connection-level variant of [`list_unacknowledged_across_roots`].
-///
-/// # Errors
-/// Returns `persistence_core::DbError::Database` on connection failure.
 pub async fn list_unacknowledged_across_roots_conn(
     conn: &mut SqliteConnection,
     limit: i64,
@@ -337,10 +333,6 @@ fn label_from_distinct(distinct: i64, value: Option<String>) -> Option<String> {
 ///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on connection failure.
-/// Connection-level variant of [`grouping_keys_for_items`].
-///
-/// # Errors
-/// Returns `persistence_core::DbError::Database` on connection failure.
 pub async fn grouping_keys_for_items_conn(
     conn: &mut SqliteConnection,
     item_ids: &[String],
@@ -451,6 +443,9 @@ pub async fn grouping_keys_for_items(
     pool: &SqlitePool,
     item_ids: &[String],
 ) -> DbResult<std::collections::HashMap<String, InboxItemGroupingKeys>> {
+    if item_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
     let mut conn = pool.acquire().await?;
     grouping_keys_for_items_conn(&mut conn, item_ids).await
 }

@@ -43,28 +43,20 @@ pub async fn roots_list(state: State<'_, AppState>) -> Result<Vec<LibraryRoot>, 
 
     // One read transaction for all three reads: a source added or disabled
     // between them cannot leave a root with another root's scan time or flag.
-    let mut tx =
-        state.repo.pool().begin().await.map_err(|e| ContractError::internal(e.to_string()))?;
-    let sources = persistence_lifecycle::repositories::first_run::list_sources_conn(&mut tx)
-        .await
-        .map_err(|e| ContractError::internal(e.to_string()))?;
-
-    // `lastScanned` is derived from `inbox_source_groups.last_scanned_at`
+    //
+    // `last_scanned` is derived from `inbox_source_groups.last_scanned_at`
     // (P6a): every root kind is scanned through `inbox.scan_folder` (setup
     // wizard + Settings "Rescan"), so a root with no source-group rows simply
-    // has never been scanned yet.
-    let last_scanned = persistence_inbox::repositories::inbox::last_scanned_by_root_conn(&mut tx)
+    // has never been scanned yet. `active_flags` is `registered_sources.active`
+    // (P6b — Data Sources Disable/Enable); a source absent from the map (should
+    // not happen post-migration, but defensive) defaults to active.
+    let persistence_lifecycle::repositories::first_run::RootsSnapshot {
+        sources,
+        last_scanned,
+        active_flags,
+    } = persistence_lifecycle::repositories::first_run::read_roots_snapshot(state.repo.pool())
         .await
         .map_err(|e| ContractError::internal(e.to_string()))?;
-
-    // `active` is derived from `registered_sources.active` (P6b — Data
-    // Sources Disable/Enable). Sources absent from the map (should not
-    // happen post-migration, but defensive) default to active.
-    let active_flags =
-        persistence_lifecycle::repositories::first_run::list_active_flags_conn(&mut tx)
-            .await
-            .map_err(|e| ContractError::internal(e.to_string()))?;
-    tx.commit().await.map_err(|e| ContractError::internal(e.to_string()))?;
 
     let roots = sources
         .into_iter()

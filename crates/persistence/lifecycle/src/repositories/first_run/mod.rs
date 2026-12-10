@@ -18,6 +18,7 @@ use sqlx::SqlitePool;
 use persistence_core::DbResult;
 
 mod dependents;
+mod roots_snapshot;
 mod source_state;
 mod sources;
 mod wizard_state;
@@ -28,6 +29,7 @@ mod byte_identity_guard;
 mod tests;
 
 pub use dependents::{count_root_dependents, relative_paths_for_root};
+pub use roots_snapshot::{read_roots_snapshot, RootsSnapshot};
 pub use source_state::{
     get_source_kind_and_path, get_source_organization_state, get_source_path, list_active_flags,
     list_active_flags_conn, set_source_active, set_source_organization_state, set_source_path,

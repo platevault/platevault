@@ -145,11 +145,6 @@ pub async fn set_source_path(pool: &SqlitePool, source_id: &str, new_path: &str)
 /// # Errors
 ///
 /// Returns `persistence_core::DbError::Database` on query failure.
-/// Connection-level variant of [`list_active_flags`].
-///
-/// # Errors
-///
-/// Returns `persistence_core::DbError::Database` on query failure.
 pub async fn list_active_flags_conn(
     conn: &mut SqliteConnection,
 ) -> DbResult<std::collections::HashMap<String, bool>> {

@@ -44,8 +44,7 @@ use contracts_core::plan_apply::PlanApplyResponse;
 use contracts_core::ContractError;
 use domain_core::first_run::OrganizationState;
 use persistence_inbox::repositories::inbox::{
-    grouping_keys_for_items_conn, list_unacknowledged_across_roots_conn,
-    list_unclassified_source_groups_conn, upsert_inbox_source_group, UpsertSourceGroup,
+    read_inbox_list_snapshot, upsert_inbox_source_group, InboxListSnapshot, UpsertSourceGroup,
 };
 use persistence_lifecycle::repositories::first_run::get_source_organization_state;
 use persistence_targets::repositories::q_desktop::{
@@ -568,20 +567,15 @@ pub async fn inbox_list(
 ) -> Result<InboxListResponse, ContractError> {
     // One read transaction: items, grouping aggregates and unclassified source
     // groups come from the same snapshot, so a scan commit between the reads
-    // cannot pair a group with the wrong items.
-    let mut tx = pool.begin().await.map_err(|e| ContractError::internal(e.to_string()))?;
-    let rows = list_unacknowledged_across_roots_conn(&mut tx, INBOX_LIST_LIMIT)
-        .await
-        .map_err(|e| ContractError::internal(e.to_string()))?;
+    // cannot pair a group with the wrong items. The grouping aggregates feed
+    // the multi-level grouping UI (spec 041): one GROUP BY pass over the
+    // returned items, no N+1.
+    let InboxListSnapshot { rows, mut grouping, source_groups } =
+        read_inbox_list_snapshot(&pool, INBOX_LIST_LIMIT)
+            .await
+            .map_err(|e| ContractError::internal(e.to_string()))?;
 
     let total = rows.len();
-
-    // Per-item grouping aggregates for the multi-level grouping UI (spec 041).
-    // Single GROUP BY pass over the items we're about to return — no N+1.
-    let item_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
-    let mut grouping = grouping_keys_for_items_conn(&mut tx, &item_ids)
-        .await
-        .map_err(|e| ContractError::internal(e.to_string()))?;
 
     let items = rows
         .into_iter()
@@ -634,23 +628,20 @@ pub async fn inbox_list(
     // Spec 058 FR-016 (T013): folders scan has discovered but classification
     // has not yet split. These rows expose no item id and are therefore not
     // confirmable.
-    let source_groups: Vec<InboxSourceGroupListItem> =
-        list_unclassified_source_groups_conn(&mut tx, INBOX_LIST_LIMIT)
-            .await
-            .map_err(|e| ContractError::internal(e.to_string()))?
-            .into_iter()
-            .map(|g| InboxSourceGroupListItem {
-                source_group_id: g.id,
-                root_id: g.root_id,
-                root_absolute_path: g.root_path,
-                relative_path: g.relative_path,
-                file_count: u32::try_from(g.file_count).unwrap_or(u32::MAX),
-                format: g.format.unwrap_or_else(|| "fits".to_owned()),
-                lane: g.lane.unwrap_or_else(|| "move".to_owned()),
-                content_signature: g.content_signature.unwrap_or_default(),
-                discovered_at: g.discovered_at,
-            })
-            .collect();
+    let source_groups: Vec<InboxSourceGroupListItem> = source_groups
+        .into_iter()
+        .map(|g| InboxSourceGroupListItem {
+            source_group_id: g.id,
+            root_id: g.root_id,
+            root_absolute_path: g.root_path,
+            relative_path: g.relative_path,
+            file_count: u32::try_from(g.file_count).unwrap_or(u32::MAX),
+            format: g.format.unwrap_or_else(|| "fits".to_owned()),
+            lane: g.lane.unwrap_or_else(|| "move".to_owned()),
+            content_signature: g.content_signature.unwrap_or_default(),
+            discovered_at: g.discovered_at,
+        })
+        .collect();
 
     let limit = usize::try_from(INBOX_LIST_LIMIT).unwrap_or(usize::MAX);
     let capped = total >= limit || source_groups.len() >= limit;

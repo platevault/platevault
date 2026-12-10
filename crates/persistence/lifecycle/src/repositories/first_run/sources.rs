@@ -183,11 +183,6 @@ pub async fn register_source_batch(
 /// # Errors
 ///
 /// Returns `persistence_core::DbError::Database` on query failure.
-/// Connection-level variant of [`list_sources`].
-///
-/// # Errors
-///
-/// Returns `persistence_core::DbError::Database` on query failure.
 pub async fn list_sources_conn(
     conn: &mut SqliteConnection,
 ) -> DbResult<Vec<RegisterSourceResponse>> {
