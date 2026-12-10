@@ -63,7 +63,7 @@ export interface DetailPageProps {
   sections: DetailSection[]
   /** The right column from 1280 px; below, it stacks under `sections`. */
   aside?: DetailSection[]
-  /** With an aside, from 1280 px the last Box of the shorter column grows so both columns end on one line (Home). */
+  /** With an aside, from 1280 px the last Box of the shorter column grows so both columns end on one line, and every Box header is one height so a row's titles share a line (Home). */
   alignColumns?: boolean
   detail?: PageDetail | null
 }
@@ -96,7 +96,7 @@ export function DetailPage({ path, title, level = 1, status, statusFeedback, act
             {aside.length === 0 ? (
               <div className="space-y-4 px-5 py-4">{sections.map(box)}</div>
             ) : (
-              <div className={cn("grid gap-4 px-5 py-4 xl:grid-cols-2", !alignColumns && "xl:items-start")} data-detail-columns="" data-columns-free={alignColumns ? undefined : ""}>
+              <div className={cn("grid gap-4 px-5 py-4 xl:grid-cols-2", !alignColumns && "xl:items-start", alignColumns && "[&_[data-box-header]]:py-0")} data-detail-columns="" data-columns-free={alignColumns ? undefined : ""}>
                 <div className={cn("min-w-0 space-y-4 xl:col-start-1 xl:row-start-1", alignColumns && "xl:flex xl:flex-col")}>{sections.filter((s) => !s.wide).map(box)}</div>
                 {wide.length > 0 ? <div className="min-w-0 space-y-4 xl:col-span-2 xl:row-start-2">{wide.map(box)}</div> : null}
                 <div className={cn("min-w-0 space-y-4 xl:col-start-2 xl:row-start-1", alignColumns && "xl:flex xl:flex-col")}>{aside.map(box)}</div>

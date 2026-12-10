@@ -8,6 +8,9 @@
  * - `BoxTable`: a DataTable that fills a flush Box. The Box frame is the
  *   table's frame, so the table draws no second border and grows with its
  *   rows. A DetailPage section is a Box holding a BoxTable or a KeyValueList.
+ * - A Box taller than its content (a grid row, Home's columns) grows as one
+ *   surface: the body takes the spare height, a sole child fills it, so an
+ *   empty state centres and no bare filler shows under a table.
  */
 import type { ReactNode } from "react"
 import { cn } from "@/lib/utils"
@@ -31,9 +34,9 @@ export interface BoxProps {
 export function Box({ title, count, level = 3, actions, flush = false, id, className, children }: BoxProps) {
   const Heading = `h${level}` as const
   return (
-    <section data-slot="box" aria-labelledby={title && id ? `${id}-title` : undefined} className={cn("min-w-0 overflow-hidden rounded-md border border-border bg-card", className)}>
+    <section data-slot="box" aria-labelledby={title && id ? `${id}-title` : undefined} className={cn("flex min-w-0 flex-col overflow-hidden rounded-md border border-border bg-card", className)}>
       {title || actions ? (
-        <div data-chrome className="flex min-h-8 items-center gap-2 border-b border-border px-3 py-1">
+        <div data-chrome data-box-header="" className="flex min-h-8 shrink-0 items-center gap-2 border-b border-border px-3 py-1">
           {title ? (
             <Heading id={id ? `${id}-title` : undefined} className="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-semibold text-muted-foreground">
               <span className="truncate">{title}</span>
@@ -45,7 +48,9 @@ export function Box({ title, count, level = 3, actions, flush = false, id, class
           {actions ? <div className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}
         </div>
       ) : null}
-      <div className={cn(!flush && "p-3")}>{children}</div>
+      <div data-box-body="" className={cn("flex-1 [&>:only-child]:h-full", !flush && "p-3")}>
+        {children}
+      </div>
     </section>
   )
 }

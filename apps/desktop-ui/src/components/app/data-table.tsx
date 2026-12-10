@@ -932,6 +932,8 @@ export function DataTable<T>({
   const table = (
     <Table
       ref={tableRef}
+      // An empty boxed table fills its Box, so a Box taller than its rows centres the empty state (Home's columns).
+      className={cn(scroll === "none" && !loading && !error && sorted.length === 0 && "h-full")}
       aria-rowcount={rowsShown ? lines.list.length + 1 : undefined}
       onContextMenu={menuEnabled ? onContextMenu : undefined}
       onTouchStart={menuEnabled ? onTouchStart : undefined}
