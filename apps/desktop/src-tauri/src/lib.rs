@@ -13,6 +13,8 @@ pub mod data_dir;
 pub mod frame_watcher;
 pub mod library_notifier;
 pub mod library_shell;
+#[cfg(feature = "dev-tools")]
+pub mod mcp_bridge_endpoint;
 pub mod native_shell_surfaces;
 pub mod resolve_cache;
 pub mod updater;
@@ -83,7 +85,8 @@ include!("bootstrap/specta.rs");
     clippy::cognitive_complexity,
     reason = "three `tracing` macro expansions, not branching logic"
 )]
-fn build_mcp_bridge_plugin() -> Option<tauri::plugin::TauriPlugin<tauri::Wry>> {
+fn build_mcp_bridge_plugin() -> Result<Option<[tauri::plugin::TauriPlugin<tauri::Wry>; 2]>, String>
+{
     let enable = std::env::var("PV_MCP_BRIDGE_ENABLE").ok();
     let bind_var = std::env::var("PV_MCP_BRIDGE_BIND").ok();
     let Some(bind) =
@@ -92,8 +95,17 @@ fn build_mcp_bridge_plugin() -> Option<tauri::plugin::TauriPlugin<tauri::Wry>> {
         tracing::info!(
             "MCP bridge not started: set PV_MCP_BRIDGE_ENABLE=1 to open the agent-driving port"
         );
-        return None;
+        return Ok(None);
     };
+    // The port is proved by connecting to it, so an unspecified bind is probed
+    // on loopback. The plugin binds `"{bind}:{port}"`, so only IPv4 works.
+    let probe = match bind.parse::<std::net::Ipv4Addr>() {
+        Ok(addr) if addr.is_unspecified() => std::net::Ipv4Addr::LOCALHOST,
+        Ok(addr) => addr,
+        Err(_) => return Err(format!("PV_MCP_BRIDGE_BIND={bind:?} is not an IPv4 address")),
+    };
+    let port_var = std::env::var(mcp_bridge_endpoint::PORT_ENV).ok();
+    let port = mcp_bridge_endpoint::requested_port(port_var.as_deref(), probe)?;
     if bind == "127.0.0.1" {
         tracing::info!(bind = %bind, "MCP bridge starting (PV_MCP_BRIDGE_ENABLE=1)");
     } else {
@@ -103,7 +115,12 @@ fn build_mcp_bridge_plugin() -> Option<tauri::plugin::TauriPlugin<tauri::Wry>> {
              reachable from that address"
         );
     }
-    Some(tauri_plugin_mcp_bridge::init_with_config(tauri_plugin_mcp_bridge::Config::new(bind)))
+    let mut config = tauri_plugin_mcp_bridge::Config::new(bind);
+    config.base_port = port.base();
+    Ok(Some([
+        tauri_plugin_mcp_bridge::init_with_config(config),
+        mcp_bridge_endpoint::plugin(probe, bind.to_owned(), port),
+    ]))
 }
 
 /// Release-only capture-phase `contextmenu` cancel; see `context_menu_guard.js`.
@@ -269,8 +286,15 @@ pub fn build_app() -> tauri::App {
     }
 
     #[cfg(feature = "dev-tools")]
-    if let Some(bridge) = build_mcp_bridge_plugin() {
-        tb = tb.plugin(bridge);
+    match build_mcp_bridge_plugin() {
+        Ok(Some([bridge, endpoint])) => tb = tb.plugin(bridge).plugin(endpoint),
+        Ok(None) => {}
+        Err(error) => {
+            // Without a port this run can prove, a driver would reach another
+            // instance or nothing; stop before any window exists.
+            tracing::error!(%error, "MCP bridge cannot start");
+            std::process::exit(1);
+        }
     }
 
     // E2E gate: embed the WebDriver server only when built with --features e2e.

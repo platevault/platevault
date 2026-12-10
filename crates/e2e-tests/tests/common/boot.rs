@@ -169,6 +169,18 @@ impl InstanceEnv {
         // macOS, which `PV_DATA_DIR` does not cover.
         let mut vars: Vec<(&'static str, String)> =
             vec![("PV_DATA_DIR", appdata.display().to_string())];
+        // Astro-plan-02vf: the library catalog and the dev MCP bridge are per
+        // run too. A shared catalog would refuse the second app (one owner per
+        // catalog); a shared bridge port would let a driver reach another
+        // run's app. With `PV_MCP_BRIDGE_ENABLE=1` the app proves which port it
+        // serves and writes it, with this token, to the hand-off file; a driver
+        // connects only when the token matches (docs/development/mcp-bridge.md).
+        vars.extend([
+            ("PV_LIBRARY_DATA_DIR", root.path().join("library").display().to_string()),
+            ("PV_MCP_BRIDGE_PORT", "auto".to_owned()),
+            ("PV_MCP_BRIDGE_TOKEN", uuid::Uuid::new_v4().to_string()),
+            ("PV_MCP_BRIDGE_HANDOFF", root.path().join("mcp-bridge.json").display().to_string()),
+        ]);
         vars.extend(if cfg!(target_os = "windows") {
             vec![
                 ("APPDATA", root.path().join("appdata").display().to_string()),

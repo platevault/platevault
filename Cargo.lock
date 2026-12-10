@@ -1573,6 +1573,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "tungstenite",
  "uuid",
  "workflow_artifacts",
  "workflow_profiles",

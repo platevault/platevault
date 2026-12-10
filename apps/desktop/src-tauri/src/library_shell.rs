@@ -104,10 +104,10 @@ pub const SCAN_PROGRESS_EVENT: &str = "library_scan_progress";
 /// Optional IPv4 loopback address for the development bridge.
 #[cfg(feature = "dev-tools")]
 pub const BRIDGE_BIND_ENV: &str = "PV_MCP_BRIDGE_BIND";
-/// Optional base port for the development bridge, so a second shell (or a
-/// legacy shell on the plugin's default 9223) does not take the same range.
+/// Port for the development bridge: unset, `auto` or an exact port; see
+/// [`crate::mcp_bridge_endpoint::requested_port`].
 #[cfg(feature = "dev-tools")]
-pub const BRIDGE_PORT_ENV: &str = "PV_MCP_BRIDGE_PORT";
+pub const BRIDGE_PORT_ENV: &str = crate::mcp_bridge_endpoint::PORT_ENV;
 
 /// The library-shell IPC command list, spliced into `$mac![…]`.
 ///
@@ -606,10 +606,13 @@ fn shell_builder() -> Result<tauri::Builder<tauri::Wry>, String> {
     // The stored appearance, handed to each webview before its page loads.
     let builder = builder.plugin(crate::commands::appearance::FirstFrame::new());
     #[cfg(feature = "dev-tools")]
-    let builder = builder.plugin(dev_bridge(
-        std::env::var(BRIDGE_BIND_ENV).ok().as_deref(),
-        std::env::var(BRIDGE_PORT_ENV).ok().as_deref(),
-    )?);
+    let builder = {
+        let [bridge, endpoint] = dev_bridge(
+            std::env::var(BRIDGE_BIND_ENV).ok().as_deref(),
+            std::env::var(BRIDGE_PORT_ENV).ok().as_deref(),
+        )?;
+        builder.plugin(bridge).plugin(endpoint)
+    };
     // The WebDriver server the tauri-webdriver proxy drives. It binds loopback
     // (`TAURI_WEBDRIVER_PORT`, default 4445) and needs no capability grant.
     #[cfg(feature = "e2e")]
@@ -915,72 +918,24 @@ fn provider_config() -> Result<Option<SimbadConfig>, String> {
 }
 
 /// The unauthenticated MCP bridge reaches every command handler, so it binds
-/// loopback whatever the environment says. [`BRIDGE_PORT_ENV`] moves its base
-/// port; unset keeps the plugin's default.
+/// loopback whatever the environment says. [`BRIDGE_PORT_ENV`] picks its port
+/// (see [`crate::mcp_bridge_endpoint::requested_port`]). The second plugin
+/// proves which port this process serves before it reports it, and exits
+/// nonzero when none does.
 #[cfg(feature = "dev-tools")]
 fn dev_bridge(
     requested_bind: Option<&str>,
     requested_port: Option<&str>,
-) -> Result<tauri::plugin::TauriPlugin<tauri::Wry>, String> {
+) -> Result<[tauri::plugin::TauriPlugin<tauri::Wry>; 2], String> {
     let bind = loopback_bind(requested_bind)?;
+    let port = crate::mcp_bridge_endpoint::requested_port(requested_port, bind)?;
     let mut config = tauri_plugin_mcp_bridge::Config::new(&bind.to_string());
-    if let Some(port) = bridge_base_port(requested_port, bind)? {
-        config.base_port = port;
-    }
-    tracing::info!(%bind, base_port = config.base_port, "MCP bridge starting (library shell, loopback only)");
-    Ok(tauri_plugin_mcp_bridge::init_with_config(config))
-}
-
-/// The plugin tries 100 ports from its base, so the base leaves room for them
-/// below 65535, and stays out of the privileged range.
-#[cfg(feature = "dev-tools")]
-const BRIDGE_PORTS: std::ops::RangeInclusive<u16> = 1024..=65435;
-
-/// Unset or blank keeps the plugin's default base port. `auto` picks a free
-/// ephemeral port for this run, so concurrent instances never share one.
-/// Anything else must be a port number in [`BRIDGE_PORTS`]. A chosen port must
-/// be free on `bind`: the plugin would otherwise fall back to the next port
-/// silently, and a driver aimed at the first would drive another instance.
-#[cfg(feature = "dev-tools")]
-fn bridge_base_port(requested: Option<&str>, bind: Ipv4Addr) -> Result<Option<u16>, String> {
-    let Some(raw) = requested.map(str::trim).filter(|raw| !raw.is_empty()) else {
-        return Ok(None);
-    };
-    if raw.eq_ignore_ascii_case("auto") {
-        return free_ephemeral_port(bind).map(Some);
-    }
-    match raw.parse::<u16>() {
-        Ok(port) if BRIDGE_PORTS.contains(&port) => {
-            std::net::TcpListener::bind((bind, port)).map(drop).map_err(|err| {
-                format!(
-                    "{BRIDGE_PORT_ENV}={port} is already in use ({err}); another instance owns it. \
-                     Use {BRIDGE_PORT_ENV}=auto for a free port per run"
-                )
-            })?;
-            Ok(Some(port))
-        }
-        _ => Err(format!(
-            "{BRIDGE_PORT_ENV}={raw:?} is not `auto` or a port from {} to {}",
-            BRIDGE_PORTS.start(),
-            BRIDGE_PORTS.end()
-        )),
-    }
-}
-
-/// An OS-assigned free port inside [`BRIDGE_PORTS`] (the plugin scans 100
-/// ports up from its base, so a port near 65535 would not fit).
-#[cfg(feature = "dev-tools")]
-fn free_ephemeral_port(bind: Ipv4Addr) -> Result<u16, String> {
-    for _ in 0..64 {
-        let port = std::net::TcpListener::bind((bind, 0))
-            .and_then(|listener| listener.local_addr())
-            .map_err(|err| format!("{BRIDGE_PORT_ENV}=auto found no free port: {err}"))?
-            .port();
-        if BRIDGE_PORTS.contains(&port) {
-            return Ok(port);
-        }
-    }
-    Err(format!("{BRIDGE_PORT_ENV}=auto found no free port in {BRIDGE_PORTS:?}"))
+    config.base_port = port.base();
+    tracing::info!(%bind, ?port, "MCP bridge starting (library shell, loopback only)");
+    Ok([
+        tauri_plugin_mcp_bridge::init_with_config(config),
+        crate::mcp_bridge_endpoint::plugin(bind, bind.to_string(), port),
+    ])
 }
 
 /// Unset or blank means `127.0.0.1`; anything else must be an IPv4 loopback
@@ -1004,9 +959,7 @@ fn loopback_bind(requested: Option<&str>) -> Result<Ipv4Addr, String> {
 mod tests {
     use std::net::Ipv4Addr;
 
-    use super::{bridge_base_port, loopback_bind};
-
-    const LO: Ipv4Addr = Ipv4Addr::LOCALHOST;
+    use super::loopback_bind;
 
     /// Only IPv4 loopback literals pass. Unspecified, private, IPv6 (including
     /// `::1` and v4-mapped loopback), hostnames and socket addresses are refused.
@@ -1027,33 +980,6 @@ mod tests {
         ] {
             assert!(loopback_bind(Some(refused)).is_err(), "{refused} must be refused");
         }
-    }
-
-    /// Unset or blank keeps the default; a port with room for the plugin's
-    /// 100-port scan passes; privileged, too-high and non-numeric values stop
-    /// start-up rather than fall back.
-    #[test]
-    fn bridge_base_port_is_a_usable_unprivileged_port() {
-        for unset in [None, Some(""), Some("  ")] {
-            assert_eq!(bridge_base_port(unset, LO), Ok(None), "{unset:?}");
-        }
-        for refused in ["1023", "65436", "70000", "-1", "port", "9323x"] {
-            assert!(bridge_base_port(Some(refused), LO).is_err(), "{refused} must be refused");
-        }
-    }
-
-    /// `auto` yields a distinct usable port per call while the first is held,
-    /// and an explicit port that is already bound fails fast, not falls back.
-    #[test]
-    fn bridge_auto_is_per_run_and_held_port_fails_fast() {
-        let a = bridge_base_port(Some("auto"), LO).unwrap().unwrap();
-        let held = std::net::TcpListener::bind((LO, a)).unwrap();
-        let b = bridge_base_port(Some(" AUTO "), LO).unwrap().unwrap();
-        assert_ne!(a, b);
-        let err = bridge_base_port(Some(&a.to_string()), LO).unwrap_err();
-        assert!(err.contains("already in use"), "{err}");
-        drop(held);
-        assert_eq!(bridge_base_port(Some(&a.to_string()), LO), Ok(Some(a)));
     }
 }
 

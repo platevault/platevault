@@ -18,7 +18,18 @@ capability file grants one of its permissions.
 |---|---|---|
 | `PV_MCP_BRIDGE_ENABLE` | unset | `1` starts the bridge. Every other value, including `0`, `true`, and empty, leaves the port closed. |
 | `PV_MCP_BRIDGE_BIND` | `127.0.0.1` | Address the bridge binds. Blank falls back to the default. |
-| `PV_MCP_BRIDGE_PORT` | plugin default (9223) | Library shell only. `auto` picks a free port for this run and logs it (`base_port` in the `MCP bridge starting` line), so concurrent instances never share one. A number must be free on loopback, or start-up fails instead of falling back to the next port. |
+| `PV_MCP_BRIDGE_PORT` | plugin default (9223) | Both shells. `auto` scans from a free port picked for this run, so concurrent runs start apart. A number is exact: it must be free on loopback at start-up, and if another process serves it the app exits nonzero instead of falling back. |
+| `PV_MCP_BRIDGE_TOKEN` | random | Per-run token echoed in the hand-off file. |
+| `PV_MCP_BRIDGE_HANDOFF` | unset | File the app writes once it has proved which port it serves: `{"endpoint", "port", "token", "pid"}`. It is removed at start-up, so a file there is never stale. |
+
+The plugin has no strict-bind option and accepts no listener, so the app
+cannot bind once. After the plugin starts, the app sends each port it may serve
+an `emit_event` with a per-run nonce; only the process serving that port
+receives it. That port is the one logged (`MCP bridge ready`) and written to the
+hand-off file. With none proved within 60 s the app exits nonzero. A driver
+reads the hand-off file and connects only when its `token` is the one it set;
+the E2E harness gives each run its own token, hand-off file, catalog
+(`PV_LIBRARY_DATA_DIR`) and data directories.
 
 A `dev-tools` build started without `PV_MCP_BRIDGE_ENABLE=1` does not open the
 port, and logs `MCP bridge not started`.
