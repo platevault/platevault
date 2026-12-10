@@ -27,15 +27,6 @@ describe("StepStrip", () => {
     expect(other).not.toHaveClass("bg-accent")
     for (const step of [viewed, other]) expect(step.className).not.toMatch(/(^|\s)border-b/)
   })
-
-  it("draws an ordered flow as a sequence, with a hidden arrow between steps, not as a set of choices", () => {
-    const { container, rerender } = render(<StepStrip flow={FLOW} />)
-    const arrows = container.querySelectorAll("[data-step-next]")
-    expect(arrows).toHaveLength(FLOW.steps.length - 1)
-    for (const arrow of arrows) expect(arrow).toHaveAttribute("aria-hidden", "true")
-    rerender(<StepStrip flow={{ ...FLOW, ordered: false }} />)
-    expect(container.querySelectorAll("[data-step-next]")).toHaveLength(0)
-  })
 })
 
 describe("stepReached", () => {

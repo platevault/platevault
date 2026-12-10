@@ -27,7 +27,7 @@
  *   StepFooter and FormDialog `steps` (form-dialog.tsx) both show these, so a
  *   page and a dialog act the same on every step (F9).
  */
-import { ChevronRight, Circle, CircleArrowRight, CircleCheck, CircleSlash, Lock, type LucideIcon, OctagonX, RotateCcw } from "lucide-react"
+import { Circle, CircleArrowRight, CircleCheck, CircleSlash, Lock, type LucideIcon, OctagonX, RotateCcw } from "lucide-react"
 import { type FocusEvent, type ReactNode, useId, useLayoutEffect, useRef } from "react"
 import { useMessages } from "@/app/preferences"
 import { CurrentLink, useFollowLink } from "@/components/app/links"
@@ -231,7 +231,7 @@ export function StepStrip({ flow, viewing = flow.current, onSelect, selectable, 
   return (
     <nav aria-label={label ?? m.stepflow_steps()} data-chrome data-step-strip="" className="shrink-0 border-b border-separator bg-background px-3 py-1">
       <ol className="flex flex-wrap items-center gap-1">
-        {flow.steps.map((step, index) => {
+        {flow.steps.map((step) => {
           const isCurrent = step.id === flow.current
           const isViewed = step.id === viewing
           const select = onSelect && (selectable?.(step.id) ?? true) ? onSelect : undefined
@@ -252,9 +252,7 @@ export function StepStrip({ flow, viewing = flow.current, onSelect, selectable, 
             </>
           )
           return (
-            <li key={step.id} className="flex items-center gap-1">
-              {/* An ordered flow reads as a sequence, never as a set of choices (065 PRJ-FR-14). */}
-              {flow.ordered && index > 0 ? <ChevronRight aria-hidden="true" data-step-next="" className="size-3.5 shrink-0 text-muted-foreground" /> : null}
+            <li key={step.id} className="flex">
               {select ? (
                 <button type="button" {...item} aria-current={isCurrent ? "step" : undefined} onClick={() => select(step.id)}>
                   {content}
