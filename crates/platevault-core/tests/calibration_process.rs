@@ -49,9 +49,10 @@ impl ProcessEffects for Fake {
         Ok(self.written.get().then(|| DetectedMaster {
             path: NativePath::from_path("/out/masterDark.xisf".as_ref()),
             stack_count: Some(20),
+            sha256: None,
         }))
     }
-    async fn import(&self, _: &CalibrationProcess) -> Result<NativePath, StepError> {
+    async fn import(&self, _: &mut CalibrationProcess) -> Result<NativePath, StepError> {
         self.calls.borrow_mut().push("import".into());
         if self.name_taken.get() {
             return Err(StepError::new(ProcessReason::NameTaken, "taken"));
@@ -62,7 +63,7 @@ impl ProcessEffects for Fake {
         self.calls.borrow_mut().push("register".into());
         Ok(Uuid::nil())
     }
-    async fn trash_raws(&self, process: &CalibrationProcess) -> Result<(), StepError> {
+    async fn trash_raws(&self, process: &mut CalibrationProcess) -> Result<(), StepError> {
         let registered = process.steps.register.state == StepState::Done;
         self.calls.borrow_mut().push(format!("trash registered={registered}"));
         Ok(())
@@ -113,8 +114,10 @@ async fn a_refused_launch_starts_nothing() {
     fx.refuse_launch.set(true);
     let before = p.clone();
     assert!(stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.is_err());
-    assert_eq!(p, before, "J36 S2: the row still reads To stack");
-    assert_eq!(store.saves.get(), 0);
+    let mut back = before.clone();
+    back.revision = p.revision;
+    assert_eq!(p, back, "J36 S2: the row still reads To stack");
+    assert_eq!(store.saves.get(), 2, "the claim, then the process as it was");
 }
 
 #[tokio::test]

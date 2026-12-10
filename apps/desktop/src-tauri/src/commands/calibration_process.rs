@@ -33,10 +33,13 @@ pub async fn watch(library: Arc<Library>, trash: WrapUpTrash) {
     let host = host(&trash);
     let mut relaunch = true;
     loop {
-        if let Err(error) = library.calibration_watch(&host, relaunch).await {
-            tracing::warn!(%error, "calibration watch pass failed; the next pass retries");
+        // The relaunch recovery repeats until every process recovered.
+        match library.calibration_watch(&host, relaunch).await {
+            Ok(_) => relaunch = false,
+            Err(error) => {
+                tracing::warn!(%error, "calibration watch pass failed; the next pass retries");
+            }
         }
-        relaunch = false;
         tokio::time::sleep(WATCH_INTERVAL).await;
     }
 }

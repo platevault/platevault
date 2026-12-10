@@ -55,12 +55,14 @@ pub trait ProcessEffects {
         &self,
         process: &CalibrationProcess,
     ) -> Result<Option<DetectedMaster>, LibraryError>;
-    /// Store the detected master; returns where it is stored.
-    async fn import(&self, process: &CalibrationProcess) -> Result<NativePath, StepError>;
+    /// Store the detected master; returns where it is stored, and records
+    /// the stored bytes and identity on the process.
+    async fn import(&self, process: &mut CalibrationProcess) -> Result<NativePath, StepError>;
     /// Register the stored master; returns the master's id.
     async fn register(&self, process: &CalibrationProcess) -> Result<Uuid, StepError>;
-    /// Move every raw frame of the session to the OS Trash.
-    async fn trash_raws(&self, process: &CalibrationProcess) -> Result<(), StepError>;
+    /// Move the raw frames Stack froze to the OS Trash, journaling each
+    /// frame's intent and outcome on the process before and after its move.
+    async fn trash_raws(&self, process: &mut CalibrationProcess) -> Result<(), StepError>;
 }
 
 /// Durable saves: each call commits the process and bumps its revision.
@@ -88,8 +90,10 @@ fn refuse(why: &str) -> LibraryError {
     LibraryError::InvalidInput(why.to_owned())
 }
 
-/// Start Stack: refused while a watch runs or once a master is registered.
-/// Stack reads Done and Detect starts watching; the later steps are reset.
+/// Claim Stack: refused while a launch, a watch or any later step is in
+/// flight, or once a master is registered. Stack reads Running (the claim
+/// a launch is made under) and the later steps are reset; the frozen raws
+/// on the process are kept.
 ///
 /// # Errors
 /// `InvalidInput` naming why Stack cannot start.
@@ -97,10 +101,18 @@ pub fn begin_stack(
     process: &mut CalibrationProcess,
     profile_id: Uuid,
     output_folder: NativePath,
-    now: &str,
 ) -> Result<(), LibraryError> {
+    if process.steps.stack.state == StepState::Running {
+        return Err(refuse("the process is already launching its application"));
+    }
     if process.steps.detect.state == StepState::Running {
         return Err(refuse("the process is already stacking"));
+    }
+    if [ProcessStep::Import, ProcessStep::Register, ProcessStep::Raws]
+        .into_iter()
+        .any(|step| process.steps.get(step).state == StepState::Running)
+    {
+        return Err(refuse("a step of the process is in flight"));
     }
     if process.steps.register.state == StepState::Done {
         return Err(refuse("the process already registered its master"));
@@ -109,12 +121,24 @@ pub fn begin_stack(
     process.output_folder = Some(output_folder);
     process.detected = None;
     process.stored = None;
-    process.steps.stack = done(now);
-    process.steps.detect = StepRecord { state: StepState::Running, ..StepRecord::todo() };
-    for step in [ProcessStep::Import, ProcessStep::Register, ProcessStep::Raws] {
+    process.stored_sha256 = None;
+    process.stored_fingerprint = None;
+    process.raws = None;
+    process.raws_operation = None;
+    process.raws_journal.clear();
+    process.steps.stack = StepRecord { state: StepState::Running, ..StepRecord::todo() };
+    for step in [ProcessStep::Detect, ProcessStep::Import, ProcessStep::Register, ProcessStep::Raws]
+    {
         *process.steps.get_mut(step) = StepRecord::todo();
     }
     Ok(())
+}
+
+/// The launch under a saved claim returned: Stack reads Done and Detect
+/// starts watching.
+fn launched(process: &mut CalibrationProcess, at: Option<String>) {
+    process.steps.stack = StepRecord { state: StepState::Done, at, reason: None, detail: None };
+    process.steps.detect = StepRecord { state: StepState::Running, ..StepRecord::todo() };
 }
 
 /// Cancel a running stack: Stack reads To do with the reason Canceled and
@@ -148,11 +172,17 @@ pub fn retry(process: &mut CalibrationProcess) -> Result<(), LibraryError> {
     Ok(())
 }
 
-/// After a relaunch: a running watch stays running and raises nothing; any
-/// other step that was in flight is To do again and resumes on [`advance`].
-/// Returns whether anything changed.
+/// After a relaunch, when no caller owns any step: a running watch stays
+/// running and raises nothing; a Stack claim whose launch may have started
+/// the application is watched, never launched again; any other step that
+/// was in flight is To do again and resumes on [`advance`]. Returns whether
+/// anything changed.
 pub fn recover(process: &mut CalibrationProcess) -> bool {
     let mut changed = false;
+    if process.steps.stack.state == StepState::Running {
+        launched(process, None);
+        changed = true;
+    }
     for step in [ProcessStep::Import, ProcessStep::Register, ProcessStep::Raws] {
         let record = process.steps.get_mut(step);
         if record.state == StepState::Running {
@@ -224,9 +254,10 @@ pub async fn advance<E: ProcessEffects, S: ProcessStore>(
         process.steps.get_mut(step).state = StepState::Running;
         store.save(process).await?;
         let outcome = match step {
-            ProcessStep::Import => effects.import(process).await.map(|stored| {
-                process.stored = Some(stored);
-            }),
+            ProcessStep::Import => {
+                let stored = effects.import(process).await;
+                stored.map(|stored| process.stored = Some(stored))
+            }
             ProcessStep::Register => effects.register(process).await.map(|master| {
                 process.master_id = Some(master);
             }),
@@ -234,9 +265,10 @@ pub async fn advance<E: ProcessEffects, S: ProcessStore>(
                 process.raws = Some(crate::RawsOutcome::Kept);
                 Ok(())
             }
-            _ => effects.trash_raws(process).await.map(|()| {
-                process.raws = Some(crate::RawsOutcome::Trashed);
-            }),
+            _ => {
+                let trashed = effects.trash_raws(process).await;
+                trashed.map(|()| process.raws = Some(crate::RawsOutcome::Trashed))
+            }
         };
         let ok = outcome.is_ok();
         *process.steps.get_mut(step) = match outcome {
@@ -251,11 +283,12 @@ pub async fn advance<E: ProcessEffects, S: ProcessStore>(
     Ok(())
 }
 
-/// Stack: hand the raws to the application, then watch. A refused launch
-/// leaves the process as it was (J36 S2).
+/// Stack: save the claim, hand the raws to the application, then watch. A
+/// second Stack loses the claim's revision and launches nothing; a refused
+/// launch saves the process back as it was (J36 S2).
 ///
 /// # Errors
-/// The launch refusal or a store failure.
+/// The claim's `Conflict`, the launch refusal or a store failure.
 pub async fn stack<E: ProcessEffects, S: ProcessStore>(
     process: &mut CalibrationProcess,
     effects: &E,
@@ -265,8 +298,16 @@ pub async fn stack<E: ProcessEffects, S: ProcessStore>(
     now: &str,
 ) -> Result<(), LibraryError> {
     let mut next = process.clone();
-    begin_stack(&mut next, profile_id, output_folder, now)?;
-    effects.launch(&next).await?;
+    begin_stack(&mut next, profile_id, output_folder)?;
+    store.save(&mut next).await?;
+    if let Err(refusal) = effects.launch(&next).await {
+        let mut back = process.clone();
+        back.revision = next.revision;
+        store.save(&mut back).await?;
+        *process = back;
+        return Err(refusal);
+    }
+    launched(&mut next, Some(now.to_owned()));
     *process = next;
     store.save(process).await
 }

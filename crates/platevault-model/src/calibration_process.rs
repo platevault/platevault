@@ -13,7 +13,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{InputKind, NativePath, Revision};
+use crate::{InputKind, NativePath, ObservationFingerprint, Revision};
 
 /// The five steps, in order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -140,6 +140,46 @@ pub struct DetectedMaster {
     pub path: NativePath,
     /// NCOMBINE: the number of frames the tool stacked.
     pub stack_count: Option<u32>,
+    /// The master's SHA-256 when Detect read it; Import copies only these
+    /// bytes.
+    #[serde(default)]
+    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
+    pub sha256: Option<String>,
+}
+
+/// One raw frame Stack handed over, with the bytes it had then: Raws moves
+/// only these frames, and only while they still hold these bytes. Process
+/// evidence only, never the master's provenance (D-W93).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrozenRaw {
+    pub asset_id: Uuid,
+    /// The registered location root the frame lies below, absolute.
+    pub root: NativePath,
+    pub relative_path: NativePath,
+    pub fingerprint: ObservationFingerprint,
+    pub sha256: String,
+}
+
+/// Where one raw frame's move to the OS Trash stands.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RawMoveState {
+    /// The move was about to start; a stop leaves its outcome unknown.
+    Intent,
+    /// The move's outcome is unknown and the frame is gone from its path;
+    /// the user's Retry confirms it is in the OS Trash.
+    Uncertain,
+    /// Moved and recorded in the catalog.
+    Moved,
+}
+
+/// One frame's entry in the Raws journal.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawMove {
+    pub asset_id: Uuid,
+    pub state: RawMoveState,
 }
 
 /// What the Raws step did with the raw frames.
@@ -172,6 +212,26 @@ pub struct CalibrationProcess {
     pub master_id: Option<Uuid>,
     pub raws: Option<RawsOutcome>,
     pub steps: ProcessSteps,
+    /// The stored master's SHA-256 and identity as Import installed it;
+    /// Register and Raws re-read the file against them. This and the raw
+    /// evidence below are stored, never sent over IPC.
+    #[serde(default)]
+    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
+    pub stored_sha256: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
+    pub stored_fingerprint: Option<ObservationFingerprint>,
+    /// The raw frames Stack handed over, frozen at Stack.
+    #[serde(default)]
+    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
+    pub raws_frozen: Vec<FrozenRaw>,
+    /// The storage operation every Raws move of this attempt records under.
+    #[serde(default)]
+    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
+    pub raws_operation: Option<Uuid>,
+    #[serde(default)]
+    #[cfg_attr(feature = "wire", specta(skip), schemars(skip))]
+    pub raws_journal: Vec<RawMove>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -237,6 +297,11 @@ impl CalibrationProcess {
             master_id: None,
             raws: None,
             steps: ProcessSteps::default(),
+            stored_sha256: None,
+            stored_fingerprint: None,
+            raws_frozen: Vec::new(),
+            raws_operation: None,
+            raws_journal: Vec::new(),
             created_at: now.to_owned(),
             updated_at: now.to_owned(),
         }

@@ -38,7 +38,7 @@ impl ViewLauncher for Launcher {
 
 /// Moves each entry into `bin`, recording it.
 struct Bin {
-    bin: PathBuf,
+    folder: PathBuf,
     moved: Mutex<Vec<PathBuf>>,
     /// Refuse every move, moving nothing.
     refuse: AtomicBool,
@@ -56,9 +56,12 @@ impl OsTrash for Bin {
         if self.refuse.load(Ordering::SeqCst) {
             return Err("the Trash is full".into());
         }
-        let mut moved = self.moved.lock().unwrap();
-        moved.push(entry.to_path_buf());
-        fs::rename(entry, self.bin.join(moved.len().to_string())).map_err(|e| e.to_string())?;
+        let count = {
+            let mut moved = self.moved.lock().unwrap();
+            moved.push(entry.to_path_buf());
+            moved.len()
+        };
+        fs::rename(entry, self.folder.join(count.to_string())).map_err(|e| e.to_string())?;
         if self.lose_next.swap(false, Ordering::SeqCst) {
             return Err("the app stopped".into());
         }
@@ -82,7 +85,7 @@ async fn fixture() -> Fixture {
     fs::create_dir_all(&bin).unwrap();
     let launcher = Arc::new(Launcher::default());
     let trash = Arc::new(Bin {
-        bin,
+        folder: bin,
         moved: Mutex::default(),
         refuse: AtomicBool::new(false),
         lose_next: AtomicBool::new(false),
@@ -323,7 +326,6 @@ async fn stack_hands_over_the_exact_raws_and_an_empty_output_folder() {
     let output = stacked.output_folder.unwrap().to_path_buf().unwrap();
     assert_eq!(launch.view, output);
     assert!(fs::read_dir(&output).unwrap().next().is_none(), "the output folder starts empty");
-    assert!(!launch.args.iter().any(|arg| Path::new(arg) == output.as_path() && false));
 }
 
 /// Blocker 2: two simultaneous Stacks launch the application once.
