@@ -82,6 +82,10 @@ describe("goal hover (owner B1)", () => {
     )
     await user.tab()
     const trigger = document.activeElement as HTMLElement
+    // jsdom gives a role-less div no name, so check what Chromium builds the name from: the trigger's content.
+    // Stage only; the goals live in a sibling that aria-describedby points at.
+    expect(trigger.textContent).toBe("Stage 5 of 5: ProcessProcess")
+    expect(trigger).not.toContainElement(document.getElementById(trigger.getAttribute("aria-describedby") ?? ""))
     expect(trigger).toHaveAccessibleDescription(expect.stringContaining("Ha"))
     for (const part of ["120 frames", "80 frames", "OIII", "10h", "2h"]) expect(trigger).toHaveAccessibleDescription(expect.stringContaining(part))
   })

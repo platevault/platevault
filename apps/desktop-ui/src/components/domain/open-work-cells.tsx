@@ -40,17 +40,18 @@ export function StageCell({ project }: { project: HomeProject }) {
   )
   if (goals.length === 0) return body
   return (
-    <Tooltip>
-      <TooltipTrigger render={<div tabIndex={0} className={FOCUS_RING} aria-describedby={descId} />}>
-        {body}
-        <span id={descId} className="sr-only">
-          {goals.map((g) => `${g.channel ?? m.palette_session_no_filter()}: ${m.home_goal_tip_target()} ${amountText(m, g.unit, g.target)}, ${m.home_goal_tip_done()} ${amountText(m, g.unit, g.inProject)}`).join("; ")}
-        </span>
-      </TooltipTrigger>
-      <TooltipContent side="bottom">
-        <GoalsTip goals={goals} />
-      </TooltipContent>
-    </Tooltip>
+    <>
+      <Tooltip>
+        <TooltipTrigger render={<div tabIndex={0} className={FOCUS_RING} aria-describedby={descId} />}>{body}</TooltipTrigger>
+        <TooltipContent side="bottom">
+          <GoalsTip goals={goals} />
+        </TooltipContent>
+      </Tooltip>
+      {/* A sibling, not a child: inside the trigger the goals would join the accessible name. */}
+      <span id={descId} className="sr-only">
+        {goals.map((g) => `${g.channel ?? m.palette_session_no_filter()}: ${m.home_goal_tip_target()} ${amountText(m, g.unit, g.target)}, ${m.home_goal_tip_done()} ${amountText(m, g.unit, g.inProject)}`).join("; ")}
+      </span>
+    </>
   )
 }
 
