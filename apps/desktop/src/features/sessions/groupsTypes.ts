@@ -14,6 +14,14 @@
 
 // ── Shared primitives ──────────────────────────────────────────────────────────
 
+/** Mirrors Rust `ContractRange<T>` (`shared.rs`): both bounds carry an inclusive flag. */
+export interface ContractRange<T> {
+  min: T;
+  max: T;
+  minInclusive: boolean;
+  maxInclusive: boolean;
+}
+
 export type ValueState<T> =
   | { state: 'known'; value: T }
   | { state: 'absent' }
@@ -140,7 +148,7 @@ export interface MosaicEdge {
   overlapPercent: number;
   residualSkyRotationDeg: number;
   /** Absent while edge evidence stores no allowed interval. */
-  allowedResidualRotationRangesDeg?: Array<{ min: number; max: number }>;
+  allowedResidualRotationRangesDeg?: Array<ContractRange<number>>;
   parityMatch: boolean;
   /** Absent means unknown, never compatible. */
   acquisitionGeometryCompatible?: boolean;
@@ -198,7 +206,7 @@ export interface RelationEvidence {
   footprintCoveragePercent?: number;
   centerSeparationPercent?: number;
   residualSkyRotationDeg?: number;
-  allowedResidualRotationRangesDeg: Array<{ min: number; max: number }>;
+  allowedResidualRotationRangesDeg: Array<ContractRange<number>>;
   parity: 'match' | 'mismatch' | 'unknown';
   acquisitionGeometry: 'compatible' | 'incompatible' | 'unknown';
   equipment: 'compatible' | 'incompatible' | 'unknown';
