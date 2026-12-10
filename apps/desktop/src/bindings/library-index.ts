@@ -537,6 +537,17 @@ export const commands = {
 	 */
 	projectMoveSessions: (projectId: string, expectedRevision: number, sessions: string[], groupId: string) => typedError<ProjectDesired_Serialize, ErrorResponse>(__TAURI_INVOKE("project_move_sessions", { projectId, expectedRevision, sessions, groupId })),
 	/**
+	 *  Discard one of the Project's own pending changes back to the basis of
+	 *  its installed View, as `project_inputs` listed it at `expected_revision`.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision; `NotFound` for an unknown Project;
+	 *  `InvalidInput` for a Library or calibration change, a change no longer
+	 *  pending, or a restore the Project can't take (a name now taken, a group
+	 *  with sessions or goals, a session that can no longer join).
+	 */
+	projectDiscardChange: (projectId: string, expectedRevision: number, change: PendingChange_Deserialize) => typedError<ProjectDesired_Serialize, ErrorResponse>(__TAURI_INVOKE("project_discard_change", { projectId, expectedRevision, change })),
+	/**
 	 *  Create a group named `name` on `rig_id` and move `sessions` into it.
 	 * 
 	 *  # Errors

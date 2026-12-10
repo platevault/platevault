@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use platevault_core::library::Library;
 use platevault_core::projects::{ProjectInputs, SessionToAdd};
-use platevault_core::{FrameChoice, ProjectDesired, ProjectViewSettings, Revision};
+use platevault_core::{FrameChoice, PendingChange, ProjectDesired, ProjectViewSettings, Revision};
 use tauri::State;
 use uuid::Uuid;
 
@@ -105,6 +105,29 @@ pub async fn project_move_sessions(
     library
         .catalog()
         .move_project_sessions(project_id, expected_revision, &sessions, group_id)
+        .await
+        .map_err(fail(Some(project_id)))
+}
+
+/// Discard one of the Project's own pending changes back to the basis of
+/// its installed View, as `project_inputs` listed it at `expected_revision`.
+///
+/// # Errors
+/// `Conflict` for a stale revision; `NotFound` for an unknown Project;
+/// `InvalidInput` for a Library or calibration change, a change no longer
+/// pending, or a restore the Project can't take (a name now taken, a group
+/// with sessions or goals, a session that can no longer join).
+#[tauri::command]
+#[specta::specta]
+pub async fn project_discard_change(
+    library: State<'_, Arc<Library>>,
+    project_id: Uuid,
+    expected_revision: Revision,
+    change: PendingChange,
+) -> Reply<ProjectDesired> {
+    library
+        .catalog()
+        .discard_project_change(project_id, expected_revision, &change)
         .await
         .map_err(fail(Some(project_id)))
 }
