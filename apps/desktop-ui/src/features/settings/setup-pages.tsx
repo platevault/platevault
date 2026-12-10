@@ -174,7 +174,7 @@ export function SetupPage() {
     },
   }
   // No Captures location: Start scan is disabled with a short hover note, never a standing explanation (owner ruling 2026-12-10).
-  const noCaptures: Action["unavailable"] = { action: m.actions_blocked({ action: start.label }), reason: m.setup_captures_needed(), blockers: [] }
+  const noCaptures: Action["unavailable"] = { action: m.actions_blocked({ action: start.label }), reason: m.setup_captures_needed(), blockers: [], native: true }
   const gate: FlowStep["gate"] = captures && !valid ? { reason: m.setup_criteria_needed(), blockers } : null
   const status = running ? m.setup_footer_running() : unscanned.length > 0 ? m.setup_footer_unindexed({ count: unscanned.length, n: formatCount(unscanned.length) }) : finished ? m.setup_footer_finished() : undefined
   // One step and no strip (D-W172): the footer carries Start scan, then Open library. Setup has no skip.

@@ -785,12 +785,12 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       serve(catalog({ criteria: { criteria: CRITERIA, revision: 2 } }))
       renderAt("/setup")
       const proceed = await screen.findByRole("button", { name: m.setup_start_scan() })
-      expect(proceed).toHaveAttribute("aria-disabled", "true")
+      expect(proceed).toBeDisabled()
       cleanup()
       serve(catalog({ locations: [location("loc-1", "Lights", "captures")], criteria: { criteria: CRITERIA, revision: 2 } }))
       renderAt("/setup")
       await screen.findByRole("rowheader", { name: "Lights" })
-      await waitFor(() => expect(screen.getByRole("button", { name: m.setup_start_scan() })).not.toHaveAttribute("aria-disabled", "true"))
+      await waitFor(() => expect(screen.getByRole("button", { name: m.setup_start_scan() })).not.toBeDisabled())
     },
     TEST_MS,
   )
@@ -801,7 +801,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       serve()
       renderAt("/setup")
       const start = await screen.findByRole("button", { name: m.setup_start_scan() })
-      expect(start).toHaveAttribute("aria-disabled", "true")
+      expect(start).toBeDisabled()
       expect(start).toHaveAccessibleDescription(expect.stringContaining(m.setup_captures_needed()))
     },
     TEST_MS,
@@ -1028,7 +1028,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       expect(await within(dialog).findByText("/Volumes/Astro/Lights")).toBeInTheDocument()
       await user.click(within(dialog).getByRole("button", { name: m.storage_add_location() }))
       await waitFor(() => expect(host.sent("library_register_location")).toEqual([{ path: nativePath("/Volumes/Astro/Lights"), displayName: "Lights", role: "captures" }]))
-      await waitFor(() => expect(screen.getByRole("button", { name: m.setup_start_scan() })).not.toHaveAttribute("aria-disabled", "true"))
+      await waitFor(() => expect(screen.getByRole("button", { name: m.setup_start_scan() })).not.toBeDisabled())
     },
     TEST_MS,
   )
@@ -1079,7 +1079,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const host = serve(catalog({ setup: "not_started", locations: [location("loc-1", "Lights", "captures"), location("loc-2", "Darks", "calibration")] }))
       const { user, history } = renderAt("/setup")
       const start = await screen.findByRole("button", { name: m.setup_start_scan() })
-      expect(start).toHaveAttribute("aria-disabled", "true")
+      expect(start).toBeDisabled()
       const criteria = (await screen.findByRole("heading", { level: 2, name: m.setup_scan_title() })).closest("section") as HTMLElement
       const altitude = within(criteria).getByLabelText(label(m.criteria_min_altitude(), m.criteria_unit_degrees()))
       expect(altitude).toHaveValue(null)
@@ -1088,7 +1088,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       await choose(user, criteria, m.criteria_darkness(), m.criteria_darkness_astronomical())
       await choose(user, criteria, m.criteria_moon(), m.criteria_moon_below_horizon())
       await user.type(within(criteria).getByLabelText(label(m.criteria_min_duration(), m.criteria_unit_minutes())), "60")
-      await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled", "true"))
+      await waitFor(() => expect(start).not.toBeDisabled())
       await user.click(start)
 
       await waitFor(() => expect(host.sent("library_start_scan")).toEqual([{ locationId: "loc-1" }, { locationId: "loc-2" }]))
@@ -1108,7 +1108,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       renderAt("/setup")
       const start = await screen.findByRole("button", { name: m.setup_start_scan() })
       await screen.findByRole("rowheader", { name: "Darks" })
-      expect(start).toHaveAttribute("aria-disabled", "true")
+      expect(start).toBeDisabled()
     },
     TEST_MS,
   )
@@ -1123,8 +1123,9 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       serve(catalog({ setup: "not_started" }))
       renderAt("/setup")
       const start = await screen.findByRole("button", { name: m.setup_start_scan() })
-      expect(start).toHaveAttribute("aria-disabled", "true")
-      for (const gone of ["Set up later", "Configurar mais tarde", "only required role", "única função obrigatória"]) {
+      expect(start).toBeDisabled()
+      expect(start).toHaveAccessibleDescription(new RegExp(m.setup_captures_needed()))
+      for (const gone of ["Set up later", "Configurar mais tarde", "Add a capture location to start the scan", "Adicione um local de capturas para iniciar a varredura", "only required role", "única função obrigatória"]) {
         expect(screen.queryByRole("button", { name: new RegExp(gone, "i") })).toBeNull()
         expect(screen.queryByText(gone, { exact: false })).toBeNull()
       }
