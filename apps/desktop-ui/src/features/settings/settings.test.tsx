@@ -156,6 +156,27 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
     TEST_MS,
   )
   it(
+    "marks an invalid Moon limits cell and focuses it, with no added text and no Retry",
+    async () => {
+      const lib = serve()
+      const { user } = renderAt("/settings/matching")
+      await user.click(await screen.findByRole("button", { name: named(m.tonight_moon_limits()) }))
+      const dialog = await screen.findByRole("dialog", { name: m.tonight_moon_limits() })
+      const cell = within(dialog).getAllByRole("spinbutton")[0] as HTMLElement
+      await user.clear(cell)
+      await user.type(cell, "999")
+      const before = dialog.textContent
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(cell).toHaveAttribute("aria-invalid", "true")
+      await waitFor(() => expect(cell).toHaveFocus())
+      expect(dialog.textContent).toBe(before)
+      expect(within(dialog).queryByRole("button", { name: m.verb_retry() })).toBeNull()
+      expect(within(dialog).getByRole("button", { name: m.settings_save() })).not.toHaveAttribute("aria-disabled", "true")
+      expect(lib.sent("workflow_settings_save") ?? []).toEqual([])
+    },
+    TEST_MS,
+  )
+  it(
     "requires dark and bias window days to be whole numbers",
     async () => {
       serve()
