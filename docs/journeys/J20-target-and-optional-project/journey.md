@@ -50,7 +50,7 @@ Adding sessions and the first Apply follow in J21. Done means:
 ### S3 — Read the Project page and its suggestions {#S3}
 
 - **Do:** Read the Project page: its header, its sections and its suggestions.
-- **Expect:** The Project page shows the steps Sessions, Calibrate, View, Output and Wrap up. Sessions shows no held sessions and suggests the five Ready RedCat sessions dated 12, 18, 24, 26 and 28 Sep, each with the reason it matches (Target NGC 7000 on rig `RedCat`). Calibrate is a read-only check; View offers the application, input mode and Apply. The Ha goal reads `0h00 in project · 9h15 captured · goal 10h` and OIII reads `0h00 in project · 6h35 captured · goal 10h`; both are unmet because no sessions have been added.
+- **Expect:** The Project page shows the tabs Sessions, Calibrate, View and Output, and Wrap up ▾ in its header. Sessions shows no held sessions and suggests the five Ready RedCat sessions dated 12, 18, 24, 26 and 28 Sep, each with the reason it matches (Target NGC 7000 on rig `RedCat`). Calibrate is a read-only check; View offers the application, input mode and Apply. The Ha goal reads `0h00 in project · 9h15 captured · goal 10h` and OIII reads `0h00 in project · 6h35 captured · goal 10h`; both are unmet because no sessions have been added.
 - **Expect (negative):** Suggestions are not added automatically. The 30 Sep session is not suggested because it still needs review, and its 48 frames count in neither number. The other-camera session is not suggested because its rig is not on the Project. The Project's Calibrate step offers no calibration assignment controls.
 - **Trace:** PRJ-FR-04, PRJ-FR-07, PRJ-FR-08, PRJ-FR-09, PRJ-FR-31 · PRJ-AC-06, PRJ-AC-09 · CAL-FR-09 · LIB-FR-20, LIB-FR-23 · D-W94, D-W95, D-W96, D-W101, D-W105
 

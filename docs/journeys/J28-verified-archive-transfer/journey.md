@@ -37,7 +37,7 @@ The user archives the sessions of Project `NGC 7000 HOO` from the Archive step o
 
 ### S1 — Start the archive from the Wrap up Archive step {#S1}
 
-- **Do:** In `NGC 7000 HOO`'s Wrap up, choose **Proceed** on the Trash step with nothing selected. In the Archive step, read the Destination, keep `Archive/NGC7000`, and expand each session row.
+- **Do:** From `NGC 7000 HOO`'s Wrap up ▾, open Move to Trash and confirm with nothing selected. Open Archive and, in its dialog, read the Destination, keep `Archive/NGC7000`, and expand each session row.
 - **Expect:**
   - Trash reads Skipped, and Archive is current.
   - Destination lists `Archive/NGC7000`, preselected and marked Default, and `Archive/Long-term`.

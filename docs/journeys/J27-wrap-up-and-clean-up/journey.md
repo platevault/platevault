@@ -37,8 +37,8 @@ The user wraps up the open Project `NGC 7000 HOO` through Clean up, Trash and Ar
 ### S1 — Open Wrap up after clearing pending changes {#S1}
 
 - **Do:** With two group moves pending, open Wrap up and read the gate. Choose its link to View, discard both pending changes, then open Wrap up again.
-- **Expect:** Before the changes are cleared, Wrap up reads "Apply or discard 2 changes first ▸" and leads to View. Once no change or Project operation is pending, Wrap up opens at Clean up and shows the ordered steps Clean up → Trash → Archive.
-- **Expect (negative):** Trash and Archive are not available for editing before Clean up is Finished or Skipped.
+- **Expect:** Before the changes are cleared, Wrap up reads "Apply or discard 2 changes first ▸" and leads to View. Once no change or Project operation is pending, **Wrap up ▾** in the header lists Close, Clean up, Move to Trash and Archive, and only Clean up is available.
+- **Expect (negative):** Move to Trash, Archive and Close stay disabled before Clean up is Finished or Skipped. There is no Wrap up tab or step strip.
 - **Trace:** PRJ-FR-14, PRJ-FR-32 · VSEL-FR-12 · D-W80, D-W97
 
 ### S2 — Review Copy-mode cleanup offers {#S2}
@@ -107,7 +107,7 @@ The user wraps up the open Project `NGC 7000 HOO` through Clean up, Trash and Ar
 ### S11a — Refuse Wrap up during an Apply {#S11a}
 
 - **Do:** Arm P9 to hold Apply running on a separate open Project, then try to open that Project's Wrap up. Release Apply after reading the refusal.
-- **Expect:** Wrap up is refused and names the running Apply operation. After Apply settles and no change is pending, the Project can enter Wrap up.
+- **Expect:** Each Wrap up ▾ item is disabled and names the running Apply operation. After Apply settles and no change is pending, Clean up is available.
 - **Expect (negative):** The refusal starts no cleanup or Trash move and does not stop Apply.
 - **Trace:** PRJ-FR-14 · RES-AC-07 · PREP-FR-19 · D-W97, D-W100
 
@@ -188,3 +188,6 @@ The user wraps up the open Project `NGC 7000 HOO` through Clean up, Trash and Ar
 - **Δ6** 2026-10-15 · S1, S2, S3, S4, S5, S7, S8, S9, S10, S11, S11a, S12, S13, S14, S14a, S14b · behavior-change
   Projects now close through Wrap up: Clean up removes the View and surfaces `View (previous)/`, Trash offers rejected frames, `Processing/` files and duplicate copies, and Archive precedes Close project…. `Output/` is kept, and Closed or Archived Projects cannot be reopened. G2 and G6 stay dissolved, G3 and G7 are dissolved, G5 now covers the Apply hold, and G8 is new. P10's sessions are `Wrap-1` to `Wrap-4`, so their names don't collide with step ids.
   Evidence: D-W93 to D-W106 (F4 Project model, owner's answers of 2026-10-14) in PR #1804, 065 PRJ-FR-14 and PRJ-FR-15, 071 STO-FR-01 to STO-FR-05, STO-FR-10, STO-FR-14 to STO-FR-16 · by: SpecF4Writer2 (intent-gated)
+- **Δ7** 2026-12-10 · S1, S11a · behavior-change
+  Wrap up is one **Wrap up ▾** dropdown in the Project header, with no Wrap up stage, tab or step strip: it lists Close, Clean up, Move to Trash and Archive, each opening its own dialog with one confirm. Close closes the Project with no archive and leaves every file in place; an old Wrap up link opens the Project page.
+  Evidence: D-W174 (owner's rulings of 2026-12-10, astro_plan-ub0s1), 063 FR-024, PRJ-FR-14, STO-FR-13 · by: w1-ui (intent-gated)
