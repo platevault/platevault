@@ -3130,11 +3130,33 @@ async fn a_version_27_catalog_without_hidden_at_is_refused() {
     conn.close().await.unwrap();
 }
 
-/// A version-28 catalog keeps filters per rig and names reducers as text, with
+/// A version-28 catalog keeps the per-subject quality bar as a goal kind and
+/// has no `project_goals.quality_bars`: opening it is refused before any DDL,
+/// with no migration (PRJ-FR-03, D-W90, D-W115).
+#[tokio::test]
+async fn a_version_28_catalog_without_goal_quality_bars_is_refused() {
+    let fx = Fixture::new();
+    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
+    let mut conn = raw_connection(&fx.db).await;
+    for sql in [
+        "ALTER TABLE project_goals DROP COLUMN quality_bars",
+        "ALTER TABLE project_goals ADD COLUMN criterion TEXT",
+        "UPDATE catalog_meta SET value = 28 WHERE key = 'schema_version'",
+    ] {
+        sqlx::query(sql).execute(&mut conn).await.unwrap();
+    }
+    let before = schema_objects(&mut conn).await;
+    let error = Catalog::open(&fx.db).await.err().expect("a version-28 catalog is refused");
+    assert_eq!(error.to_string(), "invalid input: unsupported catalog schema version 28");
+    assert_eq!(schema_objects(&mut conn).await, before, "no schema DDL ran");
+    conn.close().await.unwrap();
+}
+
+/// A version-29 catalog keeps filters per rig and names reducers as text, with
 /// no telescope, reducer or filter records: it is refused before any DDL, so
 /// no read meets its per-rig filter rows (D-W115: no migration readers).
 #[tokio::test]
-async fn a_version_28_catalog_with_per_rig_filters_is_refused() {
+async fn a_version_29_catalog_with_per_rig_filters_is_refused() {
     let fx = Fixture::new();
     Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
     let mut conn = raw_connection(&fx.db).await;
@@ -3144,13 +3166,13 @@ async fn a_version_28_catalog_with_per_rig_filters_is_refused() {
         "CREATE TABLE rig_filters (id TEXT PRIMARY KEY NOT NULL, equipment_id TEXT NOT NULL, \
          name TEXT NOT NULL, match_values TEXT NOT NULL, bands TEXT NOT NULL, \
          position INTEGER NOT NULL) STRICT",
-        "UPDATE catalog_meta SET value = 28 WHERE key = 'schema_version'",
+        "UPDATE catalog_meta SET value = 29 WHERE key = 'schema_version'",
     ] {
         sqlx::query(sql).execute(&mut conn).await.unwrap();
     }
     let before = schema_objects(&mut conn).await;
-    let error = Catalog::open(&fx.db).await.err().expect("a version-28 catalog is refused");
-    assert_eq!(error.to_string(), "invalid input: unsupported catalog schema version 28");
+    let error = Catalog::open(&fx.db).await.err().expect("a version-29 catalog is refused");
+    assert_eq!(error.to_string(), "invalid input: unsupported catalog schema version 29");
     assert_eq!(schema_objects(&mut conn).await, before, "no schema DDL ran");
     conn.close().await.unwrap();
 }

@@ -423,11 +423,12 @@ function suggestionsSection(ctx: SectionContext, suggestions: ProjectSuggestion[
 
 function goalLine(m: Messages, progress: GoalProgress): { goal: string; inProject: string; captured: string } {
   const goal = progress.goal
+  // The goal's own FWHM limit (PRJ-FR-03, D-W90); Usable goes unsaid, as every goal counts Usable frames only.
+  const fwhm = progress.qualityBars.find((c) => c.criterion === "max_fwhm_median")
+  const limit = fwhm?.criterion === "max_fwhm_median" && fwhm.maxArcsec !== null ? ` · ${m.domain_quality_max_fwhm({ arcsec: numberText(fwhm.maxArcsec) })}` : ""
   if (goal.kind === "integration")
-    return { goal: formatHours(goal.goalSeconds), inProject: formatHours(progress.inProject.seconds ?? 0), captured: formatHours(progress.captured.seconds ?? 0) }
-  if (goal.kind === "frame_count") return { goal: formatCount(goal.goalFrames), inProject: formatCount(progress.inProject.frames), captured: formatCount(progress.captured.frames) }
-  const bar = goal.criterion.criterion === "usable_only" ? m.goal_usable_frames() : m.domain_quality_max_fwhm({ arcsec: goal.criterion.maxArcsec === null ? "–" : numberText(goal.criterion.maxArcsec) })
-  return { goal: bar, inProject: "–", captured: "–" }
+    return { goal: formatHours(goal.goalSeconds) + limit, inProject: formatHours(progress.inProject.seconds ?? 0), captured: formatHours(progress.captured.seconds ?? 0) }
+  return { goal: formatCount(goal.goalFrames) + limit, inProject: formatCount(progress.inProject.frames), captured: formatCount(progress.captured.frames) }
 }
 
 function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjectName: (id: string) => string): DetailSection {

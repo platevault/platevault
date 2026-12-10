@@ -105,7 +105,11 @@ fn ha_frames(target: Uuid, group: Option<Uuid>, goal_frames: u64) -> GoalInput {
     GoalInput {
         target_id: target,
         group_id: group,
-        goal: GoalSpec::FrameCount { channel: Some("Ha".into()), goal_frames },
+        goal: GoalSpec::FrameCount {
+            channel: Some("Ha".into()),
+            goal_frames,
+            quality_bars: Vec::new(),
+        },
     }
 }
 
@@ -712,7 +716,11 @@ async fn each_project_counts_its_own_sessions_and_the_target_counts_them_once() 
     let oiii_goal = GoalInput {
         target_id: target,
         group_id: None,
-        goal: GoalSpec::FrameCount { channel: Some("OIII".into()), goal_frames: 10 },
+        goal: GoalSpec::FrameCount {
+            channel: Some("OIII".into()),
+            goal_frames: 10,
+            quality_bars: Vec::new(),
+        },
     };
     world
         .catalog()

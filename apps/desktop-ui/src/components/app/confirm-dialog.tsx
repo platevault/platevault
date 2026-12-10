@@ -75,7 +75,6 @@ interface Shown {
 }
 
 export function ConfirmDialog({ trigger, title, summary, groups, onConfirm, confirm, blocked, ...options }: ConfirmDialogProps) {
-  const m = useMessages()
   const popup = useRef<HTMLDivElement>(null)
   const { isOpen, setOpen, commit, busy, error, finalFocus } = useDialogCommit(options)
   // Confirming usually changes the state the copy is derived from. Keep showing what was
@@ -103,18 +102,7 @@ export function ConfirmDialog({ trigger, title, summary, groups, onConfirm, conf
         {hasScope || error || shown.blocked ? (
           <div className="min-w-0 space-y-2 text-sm">
             {hasScope ? (
-              <div className="divide-y divide-separator overflow-hidden rounded-[0.3125rem] border border-separator bg-background">
-                <section aria-label={m.dialog_changes()} className="py-2">
-                  <h3 className="mb-1 px-3 text-xs font-medium text-muted-foreground">{m.dialog_changes()}</h3>
-                  <ul className="divide-y divide-separator">
-                    {shown.groups.map((group) => (
-                      <li key={group.label}>
-                        <FileGroup group={group} onNavigate={() => setOpen(false)} />
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              </div>
+              <FileReview groups={shown.groups} onNavigate={() => setOpen(false)} />
             ) : null}
             {shown.blocked ? (
               <section aria-label={`${shown.blocked.action} · ${shown.blocked.reason}`} className="flex min-w-0 flex-col gap-2" data-confirm-blocked="">
@@ -134,8 +122,27 @@ export function ConfirmDialog({ trigger, title, summary, groups, onConfirm, conf
   )
 }
 
+/** The Changes box: each group's line, its files folding out under it (a dialog's review before its one confirm). */
+export function FileReview({ groups, onNavigate }: { groups: ConfirmGroup[]; onNavigate?: () => void }) {
+  const m = useMessages()
+  return (
+    <div className="divide-y divide-separator overflow-hidden rounded-[0.3125rem] border border-separator bg-background">
+      <section aria-label={m.dialog_changes()} className="py-2">
+        <h3 className="mb-1 px-3 text-xs font-medium text-muted-foreground">{m.dialog_changes()}</h3>
+        <ul className="divide-y divide-separator">
+          {groups.map((group) => (
+            <li key={group.label}>
+              <FileGroup group={group} onNavigate={onNavigate} />
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  )
+}
+
 /** A group's line, with its files folding out under it; a group without files only states its count. */
-function FileGroup({ group, onNavigate }: { group: ConfirmGroup; onNavigate: () => void }) {
+function FileGroup({ group, onNavigate }: { group: ConfirmGroup; onNavigate?: () => void }) {
   const m = useMessages()
   const size = formatBytes(group.rows.reduce((total, row) => total + row.size, 0))
   const line = m.dialog_group({ label: group.label, count: group.rows.length, size })

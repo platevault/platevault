@@ -321,8 +321,8 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(version, 29);
-    assert_eq!(persistence_library::SCHEMA_VERSION, 29);
+    assert_eq!(version, 30);
+    assert_eq!(persistence_library::SCHEMA_VERSION, 30);
     let tables: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             .fetch_all(&mut conn)
@@ -338,6 +338,23 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
     for column in ["lifecycle", "closed_at", "view_mode", "group_keyword", "panel_keyword"] {
         assert!(columns.iter().any(|name| name == column), "projects.{column}");
     }
+    // PRJ-FR-03, D-W90: each goal carries its own quality bars; the
+    // per-subject quality-bar goal kind is gone.
+    for (table, sql) in [
+        ("project_goals", "SELECT name FROM pragma_table_info('project_goals')"),
+        ("project_hidden_goals", "SELECT name FROM pragma_table_info('project_hidden_goals')"),
+    ] {
+        let columns: Vec<String> = sqlx::query_scalar(sql).fetch_all(&mut conn).await.unwrap();
+        assert!(columns.iter().any(|name| name == "quality_bars"), "{table}.quality_bars");
+        assert!(!columns.iter().any(|name| name == "criterion"), "{table}.criterion is gone");
+    }
+    let goals_sql: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'project_goals'",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert!(!goals_sql.contains("'quality_bar'"), "no quality_bar goal kind: {goals_sql}");
 }
 
 // ── Admission ────────────────────────────────────────────────────────────────
@@ -720,8 +737,8 @@ async fn close_needs_its_snapshot_and_wrap_up_and_a_closed_project_is_locked() {
     refused(
         &mut f4.conn,
         "INSERT INTO project_hidden_goals (id, project_id, target_id, kind, channel, \
-         goal_frames, position) \
-         VALUES ('hidden', ?1, ?2, 'frame_count', 'Ha', 10, 0)",
+         goal_frames, quality_bars, position) \
+         VALUES ('hidden', ?1, ?2, 'frame_count', 'Ha', 10, '[]', 0)",
         &[&f4.project, &f4.world.ngc.candidate.id.to_string()],
         "Closed Project is locked",
     )

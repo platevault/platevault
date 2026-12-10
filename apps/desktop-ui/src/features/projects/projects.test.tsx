@@ -16,7 +16,7 @@ import { applyPreviewQuery, inputsQuery } from "./queries"
 import { resetApplyRuns, startApply } from "./apply-run"
 import { applyBlocker, stopText } from "./apply-words"
 import { outputName } from "./output-tab"
-import { wrapUpSteps } from "./wrap-up"
+import { wrapUpItemUnavailable } from "./wrap-up"
 
 const PROJECT = "11111111-1111-1111-1111-111111111111"
 const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
@@ -205,21 +205,18 @@ describe("words", () => {
   })
 })
 
-describe("Wrap up steps", () => {
+describe("Wrap up menu items", () => {
   const status = (over: Partial<WrapUpStatus>): WrapUpStatus => ({ projectId: PROJECT, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up", ...over })
 
-  it("orders Clean up, Trash and Archive, recording each as the library did", () => {
-    const steps = wrapUpSteps(m, status({ records: [{ step: "clean_up", outcome: "skipped", operationId: null, recordedAt: "2026-10-29T10:00:00Z" }], current: "trash" }), null)
-    expect(steps.map((s) => [s.id, s.state])).toEqual([
-      ["clean_up", "skipped"],
-      ["trash", "current"],
-      ["archive", "todo"],
-    ])
+  it("opens only the library's current action; a recorded one names its outcome, a later one what comes first", () => {
+    const s = status({ records: [{ step: "clean_up", outcome: "skipped", operationId: null, recordedAt: "2026-10-29T10:00:00Z" }], current: "trash" })
+    expect(wrapUpItemUnavailable(m, s, "clean_up", null)?.reason).toBe(m.stepflow_skip())
+    expect(wrapUpItemUnavailable(m, s, "trash", null)).toBeUndefined()
+    expect(wrapUpItemUnavailable(m, s, "archive", null)?.reason).toBe(m.wrapup_after({ step: m.common_move_to_trash() }))
   })
 
-  it("holds the current step while changes are pending", () => {
+  it("holds the current action while changes are pending", () => {
     const gate = { reason: m.flow_wrapup_pending({ count: 2 }), blockers: [] }
-    const steps = wrapUpSteps(m, status({ blocker: { blocker: "pending_changes", count: 2 } }), gate)
-    expect(steps[0]).toMatchObject({ id: "clean_up", state: "blocked", gate })
+    expect(wrapUpItemUnavailable(m, status({ blocker: { blocker: "pending_changes", count: 2 } }), "clean_up", gate)).toMatchObject(gate)
   })
 })

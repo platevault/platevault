@@ -344,57 +344,19 @@ const archiveProgress: ArchiveProgress = {
 describe("Wrap up", { timeout: TEST_MS }, () => {
   const recorded = (step: "clean_up" | "trash" | "archive") => ({ step, outcome: "finished" as const, operationId: null, recordedAt: "2026-10-29T10:00:00Z" })
 
-  it("keeps Close project unavailable without an archive destination, and Close without archiving waits for its confirm", async () => {
+  it("holds Archive without an archive destination, naming where to add one", async () => {
     const user = userEvent.setup()
     const { sent } = host({ project_wrap_up_status: () => status({ records: [recorded("clean_up"), recorded("trash")], current: "archive" }) })
-    renderAt(`/projects/${P}?stage=wrap-up&step=archive`)
-    // State first: the locations read answered, then the step says there is no destination.
+    renderAt(`/projects/${P}?stage=wrap-up`)
+    await user.click(await screen.findByRole("button", { name: m.wrapup_action() }))
+    await user.click(await screen.findByRole("menuitem", { name: `${m.wrapup_archive_title()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.wrapup_archive_title() })
     await waitFor(() => expect(sent("library_list_locations").length).toBeGreaterThan(0))
-    await waitFor(() => expect(screen.getAllByRole("status").some((el) => el.textContent?.includes(m.wrapup_no_archive_location()))).toBe(true))
-    const close = screen.getByRole("button", { name: new RegExp(`^${m.stepflow_close_project()}`) })
-    expect(close).toHaveAttribute("aria-disabled", "true")
-    expect(close).toHaveAccessibleDescription(`${m.actions_blocked({ action: m.stepflow_close_project() })} · ${m.wrapup_no_archive_location()}`)
-    // The step has loaded; the Planning box above the steps reads on its own.
-    expect(screen.queryAllByText(m.common_loading()).filter((el) => !el.closest('[aria-labelledby="planning-title"]'))).toHaveLength(0)
-    await user.click(screen.getByRole("button", { name: new RegExp(m.wrapup_close_without_archive()) }))
-    const title = await screen.findByText(m.stepflow_close_project_title({ name: "Cygnus HOO" }))
-    const confirm = title.closest<HTMLElement>("[role=dialog], [role=alertdialog]")!
+    const archive = within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
+    await waitFor(() => expect(archive).toHaveAccessibleDescription(`${m.actions_blocked({ action: m.wrapup_archive_title() })} · ${m.wrapup_no_archive_location()}`))
+    expect(archive).toHaveAttribute("aria-disabled", "true")
+    await user.click(archive)
     expect(sent("project_close")).toHaveLength(0)
-    await user.click(within(confirm).getByRole("button", { name: m.wrapup_close_without_archive() }))
-    await waitFor(() => expect(sent("project_close")).toHaveLength(1))
-    expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: null })
-  })
-
-  it("preselects the Default archive destination and reviews it", async () => {
-    const dest = (id: string, name: string, isDefault: boolean) => ({ location: { id, name, lifecycle: "active", availability: "available" }, isDefault })
-    const { sent } = host({
-      project_wrap_up_status: () => status({ records: [recorded("clean_up"), recorded("trash")], current: "archive" }),
-      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", false), dest("loc-b", "Archive/Long-term", true)],
-      project_wrap_up_archive_review: () => ({ projectId: P, destination: "loc-b", sessions: [], links: [], digest: "d" }),
-    })
-    renderAt(`/projects/${P}?stage=wrap-up&step=archive`)
-    await waitFor(() => expect(sent("project_wrap_up_archive_review")).toHaveLength(1))
-    expect(sent("project_wrap_up_archive_review")[0]!.args.destination).toBe("loc-b")
-    expect(await screen.findByText(m.wrapup_destination_default({ name: "Archive/Long-term" }))).toBeInTheDocument()
-  })
-
-  it("names the kept copy of a duplicate in the Trash confirmation", async () => {
-    const user = userEvent.setup()
-    host({
-      project_wrap_up_status: () => status({ records: [recorded("clean_up")], current: "trash" }),
-      project_trash_review: () => ({
-        projectId: P,
-        desiredRevision: 4,
-        digest: "d",
-        groups: [{ group: "duplicate_copies", items: [{ id: "a", files: [path("/B/x.fit")], sizeBytes: 5, kept: path("/A/x.fit") }], sizeBytes: 5, refused: [], preselected: true }],
-        protectedMasters: [],
-      }),
-    })
-    renderAt(`/projects/${P}?stage=wrap-up&step=trash`)
-    await screen.findByText(m.wrapup_offer_duplicates_label())
-    await user.click(screen.getByRole("button", { name: new RegExp(m.common_move_to_trash()) }))
-    const dialog = await screen.findByRole("alertdialog")
-    expect(await within(dialog).findByText(m.wrapup_keeps_copy({ name: "/A/x.fit" }))).toBeInTheDocument()
   })
 
   it("polls durable archive status every two seconds until it stops", async () => {
@@ -739,7 +701,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     const user = userEvent.setup()
     const { sent } = host(answers())
     const { dialog, subject } = await openGoals(user)
-    const hours = within(subject).getByRole("spinbutton", { name: m.goal_usable_hours() })
+    const hours = within(subject).getByRole("spinbutton", { name: m.goal_hours() })
     await user.clear(hours)
     await user.type(hours, "12")
     await save(dialog, user)
@@ -759,7 +721,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     await user.click(within(ask).getByRole("button", { name: m.goal_apply_template() }))
     await waitFor(() => expect(sent("project_apply_goal_template")).toHaveLength(1))
     expect(sent("project_apply_goal_template")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, templateId: "hoo", targetId: "t-ngc7000", groupId: null })
-    await waitFor(() => expect(within(subject).getAllByRole("spinbutton", { name: m.goal_usable_hours() })).toHaveLength(2))
+    await waitFor(() => expect(within(subject).getAllByRole("spinbutton", { name: m.goal_hours() })).toHaveLength(2))
   })
 
   it("applies a template to a subject without goals at once", async () => {
@@ -783,13 +745,13 @@ describe("Goals…", { timeout: TEST_MS }, () => {
       }),
     )
     const { dialog, subject } = await openGoals(user)
-    const hours = within(subject).getByRole("spinbutton", { name: m.goal_usable_hours() })
+    const hours = within(subject).getByRole("spinbutton", { name: m.goal_hours() })
     await user.clear(hours)
     await user.type(hours, "12")
     await save(dialog, user)
     await waitFor(() => expect(sent("project_set_goals")).toHaveLength(1))
     expect(screen.getByRole("dialog", { name: m.project_goals_edit() })).toBeInTheDocument()
-    expect(within(subject).getByRole("spinbutton", { name: m.goal_usable_hours() })).toHaveValue(12)
+    expect(within(subject).getByRole("spinbutton", { name: m.goal_hours() })).toHaveValue(12)
   })
 
   it("closes on a stale revision and never sends it again", async () => {
@@ -828,12 +790,11 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     expect(within(dirty).getByText(m.project_goals_unsaved_lost())).toBeInTheDocument()
   })
 
-  it("keeps a panel's saved goals and quality bar when the panel list is older than the goals", async () => {
+  it("keeps a panel's saved goals and their quality bar when the panel list is older than the goals", async () => {
     const user = userEvent.setup()
     const panelGoals: Project["goals"] = [
       { id: "g1", subjectId: "s1", kind: "integration", channel: "Ha", goalSeconds: 36_000 },
-      { id: "g2", subjectId: "s1", groupId: "panel-2", kind: "frame_count", channel: "OIII", goalFrames: 50 },
-      { id: "g3", subjectId: "s1", groupId: "panel-2", kind: "quality_bar", criterion: { criterion: "max_fwhm_median", maxArcsec: 2.5 } },
+      { id: "g2", subjectId: "s1", groupId: "panel-2", kind: "frame_count", channel: "OIII", goalFrames: 50, qualityBars: [{ criterion: "max_fwhm_median", maxArcsec: 2.5 }] },
     ]
     // project_inputs still answers revision 4 with no panel; the record is already at 5 with a panel's goals.
     const { sent } = host(answers({ project_get: () => ({ ...record, revision: 5, goals: panelGoals }) }))
@@ -842,8 +803,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     await waitFor(() => expect(sent("project_set_goals")).toHaveLength(1))
     expect(sent("project_set_goals")[0]!.args.goals).toEqual(
       expect.arrayContaining([
-        { targetId: "t-ngc7000", groupId: "panel-2", kind: "frame_count", channel: "OIII", goalFrames: 50 },
-        { targetId: "t-ngc7000", groupId: "panel-2", kind: "quality_bar", criterion: { criterion: "max_fwhm_median", maxArcsec: 2.5 } },
+        { targetId: "t-ngc7000", groupId: "panel-2", kind: "frame_count", channel: "OIII", goalFrames: 50, qualityBars: [{ criterion: "max_fwhm_median", maxArcsec: 2.5 }] },
       ]),
     )
   })
@@ -858,9 +818,9 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     expect(sent("project_apply_goal_template")).toEqual([])
   })
 
-  it("asks before a template changes a saved quality bar", async () => {
+  it("asks before a template changes a saved goal with its own quality bar", async () => {
     const user = userEvent.setup()
-    const { sent } = host(answers({ project_get: () => ({ ...record, goals: [{ id: "g9", subjectId: "s1", kind: "quality_bar", criterion: { criterion: "usable_only" } }] }) }))
+    const { sent } = host(answers({ project_get: () => ({ ...record, goals: [{ id: "g9", subjectId: "s1", kind: "frame_count", channel: "SII", goalFrames: 40, qualityBars: [{ criterion: "usable_only" }] }] }) }))
     const { subject } = await openGoals(user)
     await pickHoo(subject, user)
     await screen.findByRole("alertdialog", { name: m.project_goals_replace_title({ scope: "NGC 7000", template: "HOO" }) })
@@ -910,7 +870,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     const user = userEvent.setup()
     const { sent } = host(answers({ project_get: () => ({ ...record, goals: [...record.goals, { id: "g2", subjectId: "s1", kind: "frame_count", channel: "Ha", goalFrames: 100 }] }) }))
     const { dialog, subject } = await openGoals(user)
-    const frames = within(subject).getByRole("spinbutton", { name: m.goal_usable_frames() })
+    const frames = within(subject).getByRole("spinbutton", { name: m.goal_frames() })
     // Select and overtype: a cleared amount reads as no frames goal, which shows the hours field.
     await user.tripleClick(frames)
     await user.keyboard("120")
