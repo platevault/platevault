@@ -187,6 +187,7 @@ macro_rules! library_commands {
             crate::commands::project_inputs::project_add_sessions,
             crate::commands::project_inputs::project_remove_sessions,
             crate::commands::project_inputs::project_move_sessions,
+            crate::commands::project_inputs::project_discard_change,
             crate::commands::project_inputs::project_create_group,
             crate::commands::project_inputs::project_split_group,
             crate::commands::project_inputs::project_rename_group,

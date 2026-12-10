@@ -17,7 +17,7 @@ import { m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { resetApplyRuns } from "./apply-run"
 import { applyPreviewQuery, inputsQuery } from "./queries"
-import { kindText } from "./words"
+import { kindText, modeText } from "./words"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
@@ -557,43 +557,46 @@ describe("Pending changes: Discard where the Project made the change (J25 S4)", 
   const rejected = () => m.project_change_frames_rejected({ frames: m.project_frames_count({ count: 2, n: 2 }), session: "–" })
   const rowMenu = async (user: ReturnType<typeof userEvent.setup>, name: string) => user.click(await screen.findByRole("button", { name: m.actions_for({ name }) }))
 
-  it("discards an added session by removing it at the read revision", async () => {
+  it("discards an added session by sending its change at the read revision", async () => {
     const user = userEvent.setup()
-    const { sent } = host({ project_inputs: () => pendingInputs(), project_remove_sessions: () => pendingInputs().desired })
+    const { sent } = host({ project_inputs: () => pendingInputs(), project_discard_change: () => pendingInputs().desired })
     renderView()
     await rowMenu(user, added())
     await user.click(await screen.findByRole("menuitem", { name: m.project_discard() }))
-    await waitFor(() => expect(sent("project_remove_sessions")).toHaveLength(1))
-    expect(sent("project_remove_sessions")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, sessions: [S1] })
+    await waitFor(() => expect(sent("project_discard_change")).toHaveLength(1))
+    expect(sent("project_discard_change")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, change: { change: "session_added", sessionId: S1, groupId: G1 } })
+    expect(sent("project_remove_sessions")).toHaveLength(0)
   })
 
-  it("offers no Discard on a group move: the library cannot put back where the session was placed", async () => {
+  it("discards a group move with the library's own discard, never a move back", async () => {
     const user = userEvent.setup()
-    const { sent } = host({ project_inputs: () => pendingInputs() })
+    const { sent } = host({ project_inputs: () => pendingInputs(), project_discard_change: () => pendingInputs().desired })
     renderView()
     await rowMenu(user, moved())
-    expect(await screen.findByRole("menuitem", { name: m.project_open_session() })).toBeInTheDocument()
-    expect(screen.queryByRole("menuitem", { name: m.project_discard() })).not.toBeInTheDocument()
+    await user.click(await screen.findByRole("menuitem", { name: m.project_discard() }))
+    await waitFor(() => expect(sent("project_discard_change")).toHaveLength(1))
+    expect(sent("project_discard_change")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, change: { change: "session_moved", sessionId: S2, fromGroup: G1, toGroup: G2 } })
     expect(sent("project_move_sessions")).toHaveLength(0)
   })
 
-  it("discards a session added then moved by removing it: the library lists it as added in its last group", async () => {
+  it("offers Discard on every row the Project made", async () => {
     const user = userEvent.setup()
-    // project_inputs emits one session_added in the final group for a pending addition, never a move row.
-    const addedThenMoved = () => {
+    const own = () => {
       const base = pendingInputs()
-      base.desired.sessions = base.desired.sessions.map((s) => (s.sessionId === S1 ? { ...s, groupId: G2, placement: "user" as const } : s))
-      base.pending = [{ change: "session_added", sessionId: S1, groupId: G2 }]
+      base.pending = [
+        { change: "group_renamed", groupId: G2, from: "Rig · Framing 2", to: "Rig · 2" },
+        { change: "mode_switched", from: "symlinks", to: "copies" },
+      ]
       return base
     }
-    const { sent } = host({ project_inputs: addedThenMoved, project_remove_sessions: () => addedThenMoved().desired })
+    const { sent } = host({ project_inputs: own, project_discard_change: () => own().desired })
     renderView()
-    await rowMenu(user, m.pending_session_added({ session: "–", group: "Rig · 2" }))
-    expect(await screen.findAllByRole("menuitem", { name: m.project_discard() })).toHaveLength(1)
-    await user.click(screen.getByRole("menuitem", { name: m.project_discard() }))
-    await waitFor(() => expect(sent("project_remove_sessions")).toHaveLength(1))
-    expect(sent("project_remove_sessions")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, sessions: [S1] })
-    expect(sent("project_move_sessions")).toHaveLength(0)
+    await rowMenu(user, m.project_change_group_renamed({ from: "Rig · Framing 2", to: "Rig · 2" }))
+    await user.click(await screen.findByRole("menuitem", { name: m.project_discard() }))
+    await rowMenu(user, m.project_change_mode({ mode: modeText(m, "copies") }))
+    await user.click(await screen.findByRole("menuitem", { name: m.project_discard() }))
+    await waitFor(() => expect(sent("project_discard_change")).toHaveLength(2))
+    expect(sent("project_discard_change").map((call) => (call.args as { change: { change: string } }).change.change)).toEqual(["group_renamed", "mode_switched"])
   })
 
   it("offers no Discard on a calibration reassignment: it links the session and offers Remove from Project", async () => {
