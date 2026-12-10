@@ -200,9 +200,17 @@ export function useReviewWrites(sessionId: string) {
   }, [client, sessionId])
 }
 
-/** The frame's recorded stars: for the corner inspector's overlays, the Stars overlay and the frame inspector's star details. */
-export function useFrameStars(assetId: string | null, enabled: boolean) {
-  return useQuery({ ...libraryQuery("pixFrameStars", assetId ?? ""), enabled: enabled && assetId !== null })
+/**
+ * The frame's recorded stars: for the corner inspector's overlays, the Stars overlay and the frame inspector's star details.
+ * Keyed by the frame's current record too, so a measurement that finishes, or replaces the record, reads the new stars.
+ */
+export function useFrameStars(frame: ReviewFrame_Serialize | null, enabled: boolean) {
+  const assetId = frame?.asset.id ?? ""
+  return useQuery({
+    queryKey: [...libraryKey("pixFrameStars", assetId), frame?.state.state ?? null, frame?.state.measurementId ?? null, frame?.state.measuredAt ?? null],
+    queryFn: () => data(library.pixFrameStars(assetId)),
+    enabled: enabled && frame !== null,
+  })
 }
 
 /** One star's observed, fitted and residual arrays, read for the record and the frame bytes it measured (PIX-FR-05). */
@@ -225,18 +233,24 @@ export interface FramePixels {
   error: unknown
 }
 
+/** The frame opened for its pixels; its `sha256` names the bytes read now, which the catalog may not record. */
+export function useOpenFrame(asset: Asset_Serialize | null) {
+  const assetId = asset?.id ?? ""
+  return useQuery({
+    queryKey: [...libraryKey("pixOpenFrame", assetId), asset?.observationRevision ?? 0, asset?.fingerprint.contentSha256 ?? null],
+    queryFn: () => data(library.pixOpenFrame(assetId)),
+    enabled: asset !== null,
+    staleTime: Number.POSITIVE_INFINITY,
+  })
+}
+
 /**
  * The frame's pixels as a PlateImage: the whole-frame overview, plus level-0
  * detail where `window` (a zoomed plate) or the corner inspector needs it.
  */
 export function useFramePixels(asset: Asset_Serialize | null, stretch: Stretch, detail: { window: ViewWindow | null; corners: boolean }): FramePixels {
   const assetId = asset?.id ?? ""
-  const open = useQuery({
-    queryKey: [...libraryKey("pixOpenFrame", assetId), asset?.observationRevision ?? 0, asset?.fingerprint.contentSha256 ?? null],
-    queryFn: () => data(library.pixOpenFrame(assetId)),
-    enabled: asset !== null,
-    staleTime: Number.POSITIVE_INFINITY,
-  })
+  const open = useOpenFrame(asset)
   const preview = open.data ?? null
   const sha256 = preview?.sha256 ?? ""
   const level = preview ? overviewLevel(preview.width, preview.height) : 0

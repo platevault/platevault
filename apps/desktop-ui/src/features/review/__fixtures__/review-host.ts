@@ -294,6 +294,9 @@ export function commandsSent(host: ReviewHost, command: string) {
  * The stand-in host with `count` Unreviewed frames (the first
  * `marked` already Picked); FWHM is measured on every frame but the last.
  */
+/** The SHA-256 `pix_open_frame` reports for a frame: its bytes as read now, not the catalog's record. */
+const openedSha256 = (assetId: string) => `${assetId}`.padStart(64, "b")
+
 export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?: number } = {}): ReviewHost {
   const host: ReviewHost = {
     frames: Array.from({ length: count }, (_, i) => frame(asset(i + 1, i < marked ? "usable" : "unreviewed"), i === count - 1 ? null : 2.8 + i / 10)),
@@ -396,7 +399,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         const { assetId } = args as { assetId: string }
         const preview: FramePreview_Serialize = {
           assetId,
-          sha256: `${assetId}`.padStart(64, "b"),
+          sha256: openedSha256(assetId),
           fingerprint: fingerprint(1),
           container: "fits",
           width: FRAME_WIDTH,
@@ -422,9 +425,11 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         return Promise.resolve(host.starsHold).then(() => stars)
       }
       case "pix_star_cutouts": {
-        const { assetId, measurementId, star } = args as { assetId: string; measurementId: string; star: number }
+        const { assetId, measurementId, star, sha256 } = args as { assetId: string; measurementId: string; star: number; sha256: string }
         const record = host.stars.find((s) => s.index === star)
         if (!record || measurementId !== `measurement-${assetId}`) return Promise.reject(refusal("not_found", "none"))
+        // As the library does: the cutouts are read only for the bytes the open frame reported.
+        if (sha256 !== openedSha256(assetId)) return Promise.reject(refusal("conflict", "none"))
         return starCutouts(assetId, measurementId, record)
       }
       case "library_pick_file":

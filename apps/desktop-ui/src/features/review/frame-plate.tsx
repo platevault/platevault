@@ -45,7 +45,7 @@ export function FramePlate({ frame, view, onView, corners, overlay, label, stars
   const [shown, setShown] = useState<ViewWindow | null>(null)
   const readable = frame.state.availability === "available"
   const pixels = useFramePixels(readable ? frame.asset : null, view.stretch, { window: view.zoom === "fit" ? null : shown, corners })
-  const stars = useFrameStars(frame.asset.id, readable && (corners ? overlay.fwhm || overlay.eccentricity : starsOn))
+  const stars = useFrameStars(frame, readable && (corners ? overlay.fwhm || overlay.eccentricity : starsOn))
   const recorded = stars.data?.stars
   const measure = useCallback((zone: RegionRect) => zoneStats(recorded ?? [], zone), [recorded])
   // The host passes a fresh callback each render; a ref keeps the layer, and so its drawing, to real changes.

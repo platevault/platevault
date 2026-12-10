@@ -810,7 +810,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
             ? { label: m.review_frame_inspector(), title: current.display.name, closeLabel: m.review_close_inspector(), onClose: () => setInspectorOpen(false), children: (
                   <FrameInspector
                     frame={current}
-                    stars={starsOn ? <StarDetails assetId={current.asset.id} sha256={current.asset.fingerprint.contentSha256} chosen={chosenStar(current)} onChoose={(index) => pickStar(current.asset.id, index)} /> : undefined}
+                    stars={starsOn ? <StarDetails frame={current} chosen={chosenStar(current)} onChoose={(index) => pickStar(current.asset.id, index)} /> : undefined}
                   />
                 ),
               }

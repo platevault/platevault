@@ -9,7 +9,7 @@
  */
 import { ChevronLeft, ChevronRight } from "lucide-react"
 import { useCallback } from "react"
-import { failureOf, type StarCutouts_Serialize, type StarReason, type StarRecord, type StarWarning } from "@/api/ipc"
+import { type Asset_Serialize, failureOf, type ReviewFrame_Serialize, type StarCutouts_Serialize, type StarReason, type StarRecord, type StarWarning } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { IconButton } from "@/components/app/actions"
 import { Box } from "@/components/app/box"
@@ -20,7 +20,7 @@ import { failureMessage } from "@/components/app/run-result"
 import { type CutoutKind, StarCutouts } from "@/components/domain/star-cutouts"
 import { formatDecimal, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { useFrameStars, useStarCutouts } from "./queries"
+import { useFrameStars, useOpenFrame, useStarCutouts } from "./queries"
 import { cutoutImage } from "./stars"
 
 const DASH = "–"
@@ -89,17 +89,19 @@ export function starItems(m: Messages, star: StarRecord): KeyValueItem[] {
 }
 
 export interface StarDetailsProps {
-  assetId: string
-  /** The frame's current SHA-256; the cutouts are read for these bytes. */
-  sha256: string | null
+  /**
+   * The frame. Its stars are read for its current record; its cutouts for the bytes its open frame reports, so a frame
+   * the catalog holds no hash for still has them.
+   */
+  frame: ReviewFrame_Serialize
   /** The chosen star's index, or null before one is picked. */
   chosen: number | null
   onChoose: (index: number) => void
 }
 
-export function StarDetails({ assetId, sha256, chosen, onChoose }: StarDetailsProps) {
+export function StarDetails({ frame, chosen, onChoose }: StarDetailsProps) {
   const m = useMessages()
-  const query = useFrameStars(assetId, true)
+  const query = useFrameStars(frame, true)
   const title = m.review_stars_overlay()
   if (query.isPending) {
     return (
@@ -146,21 +148,23 @@ export function StarDetails({ assetId, sha256, chosen, onChoose }: StarDetailsPr
       {star ? (
         <Box title={m.frame_star({ id: star.index + 1 })} level={4}>
           <KeyValueList items={starItems(m, star)} />
-          <Cutouts assetId={assetId} measurementId={record.measurementId} sha256={sha256} star={star} />
+          <Cutouts asset={frame.asset} measurementId={record.measurementId} star={star} />
         </Box>
       ) : null}
     </Section>
   )
 }
 
-function Cutouts({ assetId, measurementId, sha256, star }: { assetId: string; measurementId: string; sha256: string | null; star: StarRecord }) {
+function Cutouts({ asset, measurementId, star }: { asset: Asset_Serialize; measurementId: string; star: StarRecord }) {
   const m = useMessages()
-  const query = useStarCutouts(sha256 ? { assetId, measurementId, star: star.index, sha256 } : null)
+  const open = useOpenFrame(asset)
+  const sha256 = open.data?.sha256 ?? null
+  const query = useStarCutouts(sha256 ? { assetId: asset.id, measurementId, star: star.index, sha256 } : null)
   const data: StarCutouts_Serialize | undefined = query.data
   const render = useCallback((kind: CutoutKind) => cutoutImage(data!, kind), [data])
-  const failure = query.error ? failureOf(query.error) : null
-  if (!sha256) return <UnknownValue label={m.frame_cutouts()} />
-  if (query.error) return <UnknownValue label={m.frame_cutouts()} reason={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} />
+  const error = open.error ?? query.error
+  const failure = error ? failureOf(error) : null
+  if (error) return <UnknownValue label={m.frame_cutouts()} reason={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} />
   if (!data) return <span role="status">{m.common_loading()}</span>
   return <StarCutouts star={{ id: star.index + 1, state: star.state === "fitted" && data.fitted !== null ? "fitted" : "failed" }} render={render} />
 }

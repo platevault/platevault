@@ -44,6 +44,20 @@ describe("hitStar", () => {
     expect(hitStar(stars, window, 205, 172)?.index).toBe(3)
   })
 
+  it("never picks a star the overlay does not draw: one whose centre is outside the window", () => {
+    // A panned plate: source origin (100,100) at scale 1. A star at (99,150) draws at (-1,50), off the canvas.
+    const panned = { x0: 100, y0: 100, scale: 1, width: 400, height: 300 }
+    const edge = [star(0, 99, 150)]
+    const rings: number[] = []
+    const context = { beginPath() {}, setLineDash() {}, moveTo() {}, stroke() {}, arc: () => rings.push(1) } as unknown as CanvasRenderingContext2D
+    drawStars(context, edge, panned, null, { fitted: "g", failed: "y", chosen: "b" })
+    expect(rings).toHaveLength(0)
+    // The press at (1,50) lies inside that star's ring radius but stays free for panning and zooming.
+    expect(hitStar(edge, panned, 1, 50)).toBeNull()
+    // A star just inside the edge is drawn and picked.
+    expect(hitStar([star(1, 100, 150)], panned, 1, 50)?.index).toBe(1)
+  })
+
   it("sizes a ring by FWHM and never below the minimum", () => {
     expect(starRadius(star(0, 0, 0, 10), 1)).toBeCloseTo(22)
     expect(starRadius(star(0, 0, 0, null), 4)).toBe(5)

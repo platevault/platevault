@@ -25,13 +25,18 @@ export function starPoint(star: StarRecord, window: ViewWindow): { x: number; y:
   return { x: (star.x - window.x0) / window.scale, y: (star.y - window.y0) / window.scale }
 }
 
-/** The star whose ring holds the canvas point, nearest first; null when none does. */
+/** Whether a star's centre lies on the canvas: the overlay draws, and so picks, only these. */
+function onCanvas(at: { x: number; y: number }, window: ViewWindow): boolean {
+  return at.x >= 0 && at.y >= 0 && at.x <= window.width && at.y <= window.height
+}
+
+/** The drawn star whose ring holds the canvas point, nearest first; null when none does. */
 export function hitStar(stars: readonly StarRecord[], window: ViewWindow, x: number, y: number): StarRecord | null {
   let best: StarRecord | null = null
   let bestDistance = Infinity
   for (const star of stars) {
     const at = starPoint(star, window)
-    if (!at) continue
+    if (!at || !onCanvas(at, window)) continue
     const distance = Math.hypot(at.x - x, at.y - y)
     if (distance <= Math.max(MIN_PICK, starRadius(star, window.scale)) && distance < bestDistance) {
       best = star
@@ -51,7 +56,7 @@ export function drawStars(context: CanvasRenderingContext2D, stars: readonly Sta
     for (const star of stars) {
       if ((star.state !== "fitted") !== dashed || star.index === chosen) continue
       const at = starPoint(star, window)
-      if (!at || at.x < 0 || at.y < 0 || at.x > window.width || at.y > window.height) continue
+      if (!at || !onCanvas(at, window)) continue
       const r = starRadius(star, window.scale)
       context.moveTo(at.x + r, at.y)
       context.arc(at.x, at.y, r, 0, Math.PI * 2)

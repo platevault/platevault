@@ -1129,6 +1129,19 @@ describe("Review Stars overlay (PIX-FR-05, J22 S6, S7)", () => {
     expect(host.calls.find((c) => c.command === "pix_star_cutouts")?.args).toMatchObject({ star: 3, measurementId: "measurement-asset-1" })
   })
 
+  it("reads the cutouts for the open frame's bytes when the catalog has no hash for the frame (S6)", async () => {
+    await renderReview({ prepare: (h) => void (h.frames[0]!.asset.fingerprint.contentSha256 = null) })
+    await starsOn()
+    fireEvent.pointerDown(document.querySelector("[data-plate]")!, canvasPoint(600, 450))
+    const panel = await inspector()
+    await within(panel).findByRole("heading", { name: m.frame_star({ id: 4 }) })
+    expect(panel.textContent).toContain(`${m.fields_label_unit({ label: m.measure_metric_fwhm(), unit: "px" })}3.10`)
+    for (const kind of [m.frame_cutout_observed(), m.frame_fitted(), m.frame_cutout_residual()]) {
+      expect(await within(panel).findByRole("img", { name: m.frame_cutout_label({ kind, id: 4 }) })).toBeTruthy()
+    }
+    expect(host.calls.find((c) => c.command === "pix_star_cutouts")?.args).toMatchObject({ assetId: "asset-1", star: 3, sha256: "asset-1".padStart(64, "b") })
+  })
+
   it("reads a failed fit as failed with its saturation warning, and shows no FWHM or other width (S7)", async () => {
     await renderReview({ prepare: (h) => void (h.stars = [...STARS, SATURATED_STAR]) })
     await starsOn()
@@ -1142,6 +1155,37 @@ describe("Review Stars overlay (PIX-FR-05, J22 S6, S7)", () => {
     for (const word of [m.measure_metric_fwhm(), m.measure_metric_hfr(), m.frame_fwhm_major(), m.frame_psf_elliptical_gaussian()]) expect(text).not.toContain(word)
     expect(await within(panel).findByRole("img", { name: m.frame_cutout_label({ kind: m.frame_cutout_observed(), id: 7 }) })).toBeTruthy()
     expect(within(panel).getAllByText(m.frame_no_fit())).toHaveLength(2)
+  })
+
+  it("shows a star picked in fullscreen in an inspector inside the fullscreen dialog, not behind it", async () => {
+    await renderReview()
+    await starsOn()
+    press("f")
+    const dialog = await screen.findByRole("dialog", { name: m.review_cmd_fullscreen() })
+    fireEvent.pointerDown(dialog.querySelector("[data-plate]")!, canvasPoint(600, 450))
+    const panel = await within(dialog).findByRole("complementary", { name: m.review_frame_inspector() })
+    expect(await within(panel).findByRole("heading", { name: m.frame_star({ id: 4 }) })).toBeTruthy()
+    expect(screen.getAllByRole("complementary", { name: m.review_frame_inspector() })).toHaveLength(1)
+    // Closing it keeps focus in the dialog.
+    await userEvent.setup().click(within(panel).getByRole("button", { name: m.review_close_inspector() }))
+    await waitFor(() => expect(within(dialog).queryByRole("complementary")).toBeNull())
+    expect(dialog.contains(document.activeElement)).toBe(true)
+  })
+
+  it("shows the new record's stars when a measurement finishes while the inspector is open", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("row", { name: new RegExp(nameOf(6)) }))
+    await starsOn()
+    press("i")
+    const panel = await inspector()
+    expect(await within(panel).findByText(m.status_not_measured())).toBeTruthy()
+    await user.click(screen.getByRole("button", { name: m.measure_frames_action() }))
+    await waitFor(() => expect(commandsSent(host, "pix_start_measurement")).toHaveLength(1))
+    host.finishRun()
+    // Neither the inspector nor Stars is touched: the new record alone brings the stars in.
+    expect(await within(panel).findByText(m.review_stars_pick(), undefined, { timeout: 3000 })).toBeTruthy()
+    expect(within(panel).queryByText(m.status_not_measured())).toBeNull()
   })
 
   it("steps through the stars from the keyboard with named Previous star and Next star controls", async () => {

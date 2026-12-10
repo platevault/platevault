@@ -274,15 +274,34 @@ function OverlayAside({ aside }: { aside: WorkspaceAside }) {
   )
 }
 
-function Fullscreen({ fullscreen, panes, empty }: { fullscreen: NonNullable<WorkspaceProps["fullscreen"]>; panes: readonly WorkspacePane[]; empty?: ReactNode }) {
+/** The inspector beside the stage inside fullscreen: the dialog holds focus, so what it shows must be inside it. */
+function FullscreenAside({ aside }: { aside: WorkspaceAside }) {
+  return (
+    <aside aria-label={aside.label} data-workspace-aside="fullscreen" className="flex min-h-0 w-76 max-w-full shrink-0 flex-col border-l border-separator bg-background">
+      <AsideHeader aside={aside} />
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-2">{aside.children}</div>
+    </aside>
+  )
+}
+
+function Fullscreen({ fullscreen, panes, empty, aside }: { fullscreen: NonNullable<WorkspaceProps["fullscreen"]>; panes: readonly WorkspacePane[]; empty?: ReactNode; aside: WorkspaceAside | null }) {
   const ref = useRef<HTMLDivElement>(null)
   useHeldFocus(ref, true, fullscreen.onExit)
+  // Closing the inspector takes its focused Close button with it: focus stays in the dialog (WCAG 2.4.3).
+  const open = aside !== null
+  useLayoutEffect(() => {
+    const active = document.activeElement
+    if (!open && (active === null || active === document.body)) ref.current?.focus()
+  }, [open])
   return (
     <div ref={ref} role="dialog" aria-modal="true" aria-label={fullscreen.label} tabIndex={-1} data-workspace-fullscreen="" className="fixed inset-0 z-overlay flex min-h-0 flex-col bg-background outline-none">
       <div data-chrome className="flex min-h-(--toolbar-h) shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-separator bg-chrome px-3 py-1 text-xs">
         {fullscreen.bar}
       </div>
-      <Stage panes={panes} empty={empty} />
+      <div className="flex min-h-0 flex-1">
+        <Stage panes={panes} empty={empty} />
+        {aside ? <FullscreenAside aside={aside} /> : null}
+      </div>
     </div>
   )
 }
@@ -344,7 +363,7 @@ export function Workspace({ label, toolbar, list, listHeight, rowsPx, onRowsPx, 
           {listHeight === "rows" ? <RowsHandle px={listPx} minPx={minPx} maxPx={maxPx} rowPx={rowPx} onPx={onRowsPx} /> : null}
           {showStage && !fullscreen ? <Stage panes={stage} empty={stageEmpty} strip={strip} /> : null}
         </div>
-        {shownAside && !overlay ? (
+        {shownAside && !overlay && !fullscreen ? (
           <aside
             aria-label={shownAside.label}
             data-workspace-aside="side"
@@ -360,7 +379,7 @@ export function Workspace({ label, toolbar, list, listHeight, rowsPx, onRowsPx, 
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-2">{shownAside.children}</div>
           </aside>
         ) : null}
-        {shownAside && overlay ? <OverlayAside aside={shownAside} /> : null}
+        {shownAside && overlay && !fullscreen ? <OverlayAside aside={shownAside} /> : null}
       </div>
       {footerSlot ? (
         createPortal(
@@ -374,7 +393,7 @@ export function Workspace({ label, toolbar, list, listHeight, rowsPx, onRowsPx, 
           {statusItems}
         </div>
       )}
-      {fullscreen ? <Fullscreen fullscreen={fullscreen} panes={stage} empty={stageEmpty} /> : null}
+      {fullscreen ? <Fullscreen fullscreen={fullscreen} panes={stage} empty={stageEmpty} aside={shownAside} /> : null}
     </section>
   )
 }
