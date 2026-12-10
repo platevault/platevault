@@ -157,9 +157,10 @@ async fn finished(review: &FrameReview, run: Uuid) -> MeasurementRun {
     }
 }
 
-/// Wait until `run` publishes a settled frame.
+/// Wait until `run` publishes a settled frame, allowing more than the 90 s a worker
+/// settles a frame in (see `finished`).
 async fn settled_frame(progress: &mut broadcast::Receiver<MeasurementProgress>, run: Uuid) {
-    tokio::time::timeout(Duration::from_secs(60), async {
+    tokio::time::timeout(Duration::from_secs(120), async {
         loop {
             match progress.recv().await {
                 Ok(event) if event.operation_id == run && event.asset_id.is_some() => {
@@ -508,11 +509,24 @@ async fn cancel_keeps_committed_records_and_a_new_start_queues_only_the_rest() {
     let run = review.start_measurement(&assets, &[]).await.unwrap();
     settled_frame(&mut progress, run.operation_id).await;
     drop(progress);
-    let requested = review.cancel_measurement(run.operation_id).await.unwrap();
-    assert_eq!(requested.operation_id, run.operation_id);
-    // On a fast host the run can settle every frame before the cancel lands.
-    let ended = finished(review, run.operation_id).await;
-    assert!(matches!(ended.state, RunState::Canceled | RunState::Completed), "{:?}", ended.state);
+    let ended = match review.cancel_measurement(run.operation_id).await {
+        // An acknowledged cancel holds the run: it must end Canceled.
+        Ok(requested) => {
+            assert_eq!(requested.operation_id, run.operation_id);
+            let ended = finished(review, run.operation_id).await;
+            assert_eq!(ended.state, RunState::Canceled);
+            ended
+        }
+        // On a fast host the last frame can settle before the cancel lands;
+        // the unit test in `src/frame_review.rs` covers a cancel with work left.
+        Err(LibraryError::Conflict { id, .. }) => {
+            assert_eq!(id, run.operation_id);
+            let ended = review.measurement_status(run.operation_id).await.unwrap();
+            assert_eq!(ended.state, RunState::Completed);
+            ended
+        }
+        Err(error) => panic!("cancel failed: {error:?}"),
+    };
     assert!(ended.finished_at.is_some());
 
     let states = review.frame_states(&assets).await.unwrap();
