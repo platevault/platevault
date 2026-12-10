@@ -181,7 +181,9 @@ mod settings_tests {
 
     /// Every entry under `root`, directories included, with its kind, length and
     /// modified time: a create then remove leaves no entry but moves its folder's time.
-    fn snapshot(root: &std::path::Path) -> Vec<(std::path::PathBuf, bool, u64, std::time::SystemTime)> {
+    fn snapshot(
+        root: &std::path::Path,
+    ) -> Vec<(std::path::PathBuf, bool, u64, std::time::SystemTime)> {
         let mut entries = Vec::new();
         let mut pending = vec![root.to_path_buf()];
         while let Some(path) = pending.pop() {
@@ -204,17 +206,22 @@ mod settings_tests {
         let root = tempfile::tempdir().unwrap();
         // Instrumented builds write their profile elsewhere, never into the watched folder.
         let profiles = tempfile::tempdir().unwrap();
-        let (cwd, home, temp) = (root.path().join("cwd"), root.path().join("home"), root.path().join("temp"));
+        let (cwd, home, temp) =
+            (root.path().join("cwd"), root.path().join("home"), root.path().join("temp"));
         let (roaming, local) = (home.join("AppData/Roaming"), home.join("AppData/Local"));
         for dir in [&cwd, &temp, &roaming, &local] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        let name = format!("{}::monitored_reader_child", module_path!().split_once("::").unwrap().1);
+        let name =
+            format!("{}::monitored_reader_child", module_path!().split_once("::").unwrap().1);
         let before = snapshot(root.path());
         // Folder times have a resolution; a pause makes any later change visible.
         std::thread::sleep(std::time::Duration::from_millis(50));
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        child.args(["--exact", &name, "--nocapture", "--test-threads=1"]).current_dir(&cwd).env(CHILD_READER, which);
+        child
+            .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+            .current_dir(&cwd)
+            .env(CHILD_READER, which);
         for key in ["HOME", "USERPROFILE"] {
             child.env(key, &home);
         }
@@ -228,7 +235,10 @@ mod settings_tests {
         let out = child.output().unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
         // The child must have run exactly the one test, or a clean result proves nothing.
-        assert!(out.status.success() && stdout.contains("1 passed"), "child {which} did not run: {stdout}");
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "child {which} did not run: {stdout}"
+        );
         snapshot(root.path()) == before
     }
 
