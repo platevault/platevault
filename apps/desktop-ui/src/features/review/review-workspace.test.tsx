@@ -469,9 +469,13 @@ describe("Review marks survive a relaunch (J22 S16)", () => {
     await waitFor(() => expect(statusLine()).toContain(m.flow_frames_unreviewed({ count: 5 })))
     expect(host.frames[0]!.asset.quality).toBe("unusable")
     expect(localStorage.length).toBe(0)
+    // What Review shows for the frame, not only what the host stored.
+    const frameRow = () => document.querySelector<HTMLElement>('[data-workspace-list] tbody tr[data-row="asset-1"]')!
+    await waitFor(() => expect(within(frameRow()).getByText(m.review_rejected())).toBeInTheDocument())
     press("p")
     await waitFor(() => expect(revisionsSent().at(-1)).toEqual({ assetId: "asset-1", decisionRevision: 2, quality: "usable" }))
     expect(host.frames[0]!.asset.quality).toBe("usable")
+    await waitFor(() => expect(within(frameRow()).getByText(m.review_picked())).toBeInTheDocument())
   })
 })
 
