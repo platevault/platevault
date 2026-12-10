@@ -352,6 +352,113 @@ async fn a_group_naming_a_deleted_telescope_or_reducer_is_refused() {
     inv.catalog.close().await.unwrap();
 }
 
+/// A group prepared while its camera existed, saved after the camera was
+/// deleted, is refused whole, as for a telescope or reducer.
+#[tokio::test]
+async fn a_group_naming_a_deleted_camera_is_refused() {
+    let inv = Inventory::new().await;
+    let rig = inv.rig("RedCat 51").await;
+    let project = inv.project(&rig).await;
+    let camera = inv.camera("ASI183MM").await;
+    let prepared = NewGroup {
+        id: Uuid::new_v4(),
+        rig_id: rig.id,
+        name: GroupName::new("ASI183 nights").unwrap(),
+        origin: GroupOrigin::User,
+        optics: OpticsSignature::new(Some(camera.id), None, Some(250.0), None).unwrap(),
+        framing: None,
+    };
+    inv.catalog.delete_camera(camera.id, camera.revision).await.unwrap();
+
+    let before = inv.snapshot().await;
+    let error = inv
+        .catalog
+        .create_project_group(project.id, project.revision, &prepared, &[])
+        .await
+        .unwrap_err();
+    assert!(matches!(error, LibraryError::NotFound(_)), "{error:?}");
+    assert_eq!(inv.snapshot().await, before, "a refused group writes nothing");
+    inv.catalog.close().await.unwrap();
+}
+
+/// A deleted rig's or camera's id is never created again, so a list save or
+/// edit read before the delete can never reach a record created since under
+/// the same id and revision.
+#[tokio::test]
+async fn a_deleted_rig_or_camera_id_is_never_created_again() {
+    let inv = Inventory::new().await;
+    let old = inv.rig("RedCat 51").await;
+    inv.catalog.save_rig_filters(old.id, &[filter("Ha", Band::Ha)], 0).await.unwrap();
+    inv.catalog.delete_equipment(old.id, old.decision_revision).await.unwrap();
+    let again = Equipment { decision_revision: 0, ..old.clone() };
+    let error = inv.catalog.save_equipment(&again, None).await.unwrap_err();
+    assert!(matches!(error, LibraryError::Conflict { current: 0, .. }), "{error:?}");
+    // The first rig's delayed list save finds no rig: it reaches no replacement.
+    let late = inv.catalog.save_rig_filters(old.id, &[filter("OIII", Band::Oiii)], 1).await;
+    assert!(matches!(late, Err(LibraryError::NotFound(_))), "{late:?}");
+
+    let camera = inv.camera("ASI533MC").await;
+    inv.catalog.delete_camera(camera.id, camera.revision).await.unwrap();
+    let again = Camera { revision: 0, ..camera };
+    let error = inv.catalog.save_cameras(&[again]).await.unwrap_err();
+    assert!(matches!(error, LibraryError::Conflict { current: 0, .. }), "{error:?}");
+    assert_eq!(inv.catalog.cameras().await.unwrap(), Vec::<Camera>::new());
+    inv.catalog.close().await.unwrap();
+}
+
+/// A list save that committed is sent again with the same new filter id (its
+/// creation id): the retry selects the record the first save created, so the
+/// rig holds one filter and the catalog one record, with or without FILTER
+/// values.
+#[tokio::test]
+async fn a_retried_list_save_selects_the_filter_record_it_created() {
+    let inv = Inventory::new().await;
+    let rig = inv.rig("RedCat 51").await;
+    for (n, values) in
+        [vec![], vec!["clear".to_string(), "CLR".to_string()]].into_iter().enumerate()
+    {
+        let clear = RigFilter {
+            id: Uuid::new_v4(),
+            name: format!("clear {n}"),
+            match_values: values,
+            bands: vec![Band::L],
+        };
+        let listed = inv.catalog.rig_filters(rig.id).await.unwrap();
+        let mut list = listed.filters.clone();
+        list.push(clear.clone());
+        let created = [clear.id];
+        let saved = inv
+            .catalog
+            .save_rig_filters_editing(rig.id, &list, listed.revision, &[], &created)
+            .await
+            .unwrap();
+        // The reply was lost: the retry over the stale revision is a conflict…
+        let stale = inv
+            .catalog
+            .save_rig_filters_editing(rig.id, &list, listed.revision, &[], &created)
+            .await;
+        assert!(matches!(stale, Err(LibraryError::Conflict { .. })), "{stale:?}");
+        // …and over the revision read again it selects the record, creating none.
+        let retried = inv
+            .catalog
+            .save_rig_filters_editing(rig.id, &list, saved.revision, &[], &created)
+            .await
+            .unwrap();
+        assert_eq!(retried.filters, saved.filters);
+        let named: Vec<_> = inv
+            .catalog
+            .filter_records()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|record| record.name == clear.name)
+            .map(|record| record.id)
+            .collect();
+        assert_eq!(named, [clear.id], "one record for one added filter");
+    }
+    inv.catalog.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn refuses_a_camera_an_adopted_master_was_taken_with() {
     let fx = Fixture::new();

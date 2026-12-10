@@ -123,6 +123,8 @@ export function EquipmentPage() {
 }
 
 interface RigDraft {
+  /** A new rig's id, chosen when the dialog opens and sent with every Save, so a retry of a save that committed but whose reply was lost never adds a second rig; null for an edit. */
+  createId: string | null
   name: string
   camera: string
   telescope: string
@@ -144,6 +146,7 @@ const RIG_PATHS: FieldPaths<keyof RigDraft> = {
 function draftOf(rig: Rig | null): RigDraft {
   const e = rig?.equipment
   return {
+    createId: rig ? null : crypto.randomUUID(),
     name: e?.name ?? "",
     camera: e?.camera ?? "",
     telescope: e?.telescope ?? "",
@@ -158,7 +161,7 @@ function draftOf(rig: Rig | null): RigDraft {
 function inputOf(rig: Rig | null, draft: RigDraft): EquipmentInput {
   const text = (value: string) => value.trim() || null
   return {
-    id: rig?.equipment.id ?? null,
+    id: rig?.equipment.id ?? draft.createId,
     name: draft.name.trim(),
     camera: text(draft.camera),
     telescope: text(draft.telescope),
@@ -217,6 +220,8 @@ function RigDialog({ rig, open, onOpenChange }: { rig: Rig | null; open: boolean
 }
 
 interface CameraDraft {
+  /** A new camera's id, chosen when the dialog opens and sent with every Save, as for a rig; null for an edit. */
+  createId: string | null
   model: string
   alias: string
   noDarks: boolean
@@ -226,6 +231,7 @@ const CAMERA_PATHS: FieldPaths<keyof CameraDraft> = { model: "model", alias: "al
 
 function cameraDraftOf(camera: Camera | null): CameraDraft {
   return {
+    createId: camera ? null : crypto.randomUUID(),
     model: camera?.model ?? "",
     alias: camera?.alias ?? "",
     noDarks: camera?.noDarks ?? false,
@@ -240,7 +246,7 @@ function CameraDialog({ camera, open, onOpenChange }: { camera: Camera | null; o
   const label = m.settings_save()
   const errors = { model: values.model.trim() ? undefined : m.settings_name_required() }
   const save = () => settingsWrite(client, () => library.librarySaveCamera({
-    id: camera?.id ?? null,
+    id: camera?.id ?? values.createId,
     model: values.model.trim(),
     alias: values.alias.trim() || null,
     noDarks: values.noDarks,

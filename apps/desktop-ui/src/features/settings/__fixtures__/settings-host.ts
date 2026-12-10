@@ -273,10 +273,11 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
       case "library_save_equipment": {
         const input = a.equipment as Rig["equipment"]
         const old = state.rigs.find((r) => r.equipment.id === input.id)
+        // As in the library: a create takes the id the dialog chose, so a retry of one that committed meets its own rig as a conflict.
         if (old && a.expectedRevision !== old.equipment.decisionRevision) throw refusal("conflict", "review", old.equipment.decisionRevision)
         const saved: Rig = old
           ? { ...old, equipment: { ...old.equipment, ...input, id: old.equipment.id, decisionRevision: old.equipment.decisionRevision + 1 } }
-          : { ...structuredClone(RIG), equipment: { ...RIG.equipment, ...input, id: `rig-${next++}`, decisionRevision: 1 } }
+          : { ...structuredClone(RIG), equipment: { ...RIG.equipment, ...input, id: input.id ?? `rig-${next++}`, decisionRevision: 1 } }
         state.rigs = old ? state.rigs.map((r) => (r === old ? saved : r)) : [...state.rigs, saved]
         return saved.equipment
       }
@@ -299,8 +300,14 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         }
         // A listed filter keeps its record's fields; only a new one (no id) takes the input's. An id
         // whose record is gone is a conflict: the library never creates a record again under it.
+        // A new filter's record takes its createId, as in the library: a
+        // retry of a save that committed selects the record it created.
         const filters = (a.filters as RigFilterInput[]).map((f) => {
-          if (f.id === null) return { ...f, id: `f-${next++}` }
+          if (f.id === null) {
+            if (f.createId === null) throw refusal("invalid_input", "none")
+            const { createId, ...fields } = f
+            return records.get(createId) ?? { ...fields, id: createId }
+          }
           const record = records.get(f.id)
           if (!record) throw refusal("conflict", "review", 0)
           return record
@@ -360,7 +367,7 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         if (state.cameras.some((camera) => camera.id !== input.id && camera.model.toLowerCase() === input.model.toLowerCase() && camera.alias === input.alias)) {
           throw refusal("invalid_input", "none")
         }
-        const saved: Camera = { ...input, id: old?.id ?? `cam-${next++}`, revision: old ? old.revision + 1 : 1 }
+        const saved: Camera = { ...input, id: old?.id ?? input.id ?? `cam-${next++}`, revision: old ? old.revision + 1 : 1 }
         state.cameras = old ? state.cameras.map((camera) => (camera === old ? saved : camera)) : [...state.cameras, saved]
         return saved
       }

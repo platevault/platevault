@@ -75,10 +75,10 @@ impl Catalog {
             for sql in [
                 "DELETE FROM rig_filters WHERE equipment_id = ?1",
                 "DELETE FROM rig_filter_lists WHERE equipment_id = ?1",
-                "DELETE FROM equipment WHERE id = ?1",
             ] {
                 sqlx::query(sql).bind(id.to_string()).execute(&mut *conn).await?;
             }
+            delete_row(conn, "DELETE FROM equipment WHERE id = ?1", id).await?;
         });
         Ok(())
     }
@@ -106,26 +106,29 @@ impl Catalog {
                     uses.join(", ")
                 )));
             }
-            sqlx::query("DELETE FROM cameras WHERE id = ?1")
-                .bind(id.to_string())
-                .execute(&mut *conn)
-                .await?;
+            delete_row(conn, "DELETE FROM cameras WHERE id = ?1", id).await?;
         });
         Ok(())
     }
 }
 
 /// The groups each Project holds as `(project_id, grp)`, `grp` a group's JSON:
-/// its desired groups, the groups of its installed and previous Views, and
-/// those its Closed snapshot froze. A Discard or a reopen brings a View's or
-/// snapshot's group back, so a group the Project removed still refers to its
-/// rig and camera.
+/// its desired groups, the groups of its installed and previous Views, the
+/// groups of the last View it ever installed (Close freezes that basis even
+/// after Clean up retired it; same selection as Close's `take_snapshot`), and
+/// those its Closed snapshot froze. A Discard, a Close or a reopen brings a
+/// View's or snapshot's group back, so a group the Project removed still
+/// refers to its rig, camera and optics.
 macro_rules! project_groups_sql {
     () => {
         "SELECT project_id, json_object('rigId', rig_id, 'optics', json(optics)) AS grp \
          FROM project_groups \
          UNION ALL SELECT m.project_id, g.value FROM view_manifests m, \
          json_each(m.basis, '$.groups') g WHERE m.state IN ('installed', 'previous') \
+         UNION ALL SELECT m.project_id, g.value FROM view_manifests m, \
+         json_each(m.basis, '$.groups') g WHERE m.installed_at IS NOT NULL \
+         AND m.generation = (SELECT max(l.generation) FROM view_manifests l \
+         WHERE l.project_id = m.project_id AND l.installed_at IS NOT NULL) \
          UNION ALL SELECT s.project_id, g.value FROM project_snapshots s, \
          json_each(s.snapshot, '$.basis.groups') g"
     };
@@ -138,8 +141,10 @@ fn refuse_used(what: &str, name: &str, uses: &[String]) -> Result<()> {
     Err(LibraryError::InvalidInput(format!("{what} {name} is used by {}", uses.join(", "))))
 }
 
-/// Delete a telescope, reducer or filter record and retire its id, so no
-/// later record is created under it (`deleted_equipment_records`).
+/// Delete a rig, camera, telescope, reducer or filter record and retire its
+/// id, so no later record is created under it (`deleted_equipment_records`):
+/// a write read before the delete (a rig's list save, an edit) can never
+/// reach a record created since under the same id and revision.
 async fn delete_row(conn: &mut SqliteConnection, sql: &'static str, id: Uuid) -> Result<()> {
     sqlx::query(sql).bind(id.to_string()).execute(&mut *conn).await?;
     sqlx::query("INSERT OR IGNORE INTO deleted_equipment_records (id) VALUES (?1)")

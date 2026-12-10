@@ -19,7 +19,7 @@ import { AppRoot } from "@/app/root"
 import { formatBytes, formatCount, formatList } from "@/lib/format"
 import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
-import { CRITERIA, WORKFLOW, catalog, location, nativePath, scan, settingsHost } from "./__fixtures__/settings-host"
+import { CRITERIA, WORKFLOW, catalog, location, nativePath, refusal, scan, settingsHost } from "./__fixtures__/settings-host"
 import { argsText, parseArgs } from "./applications-page"
 import { roleTitle } from "./locations"
 import { endWalk, openWalk, resetWalkEndedForTests, walkIsOpen, walkStops } from "./walk"
@@ -245,8 +245,8 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
         {
           equipmentId: "rig-1",
           filters: [
-            { id: "f-ha", name: "Ha", matchValues: ["Ha"], bands: ["Ha"] },
-            { id: null, name: "OIII 3nm", matchValues: ["OIII", "O3"], bands: ["OIII"] },
+            { id: "f-ha", createId: null, name: "Ha", matchValues: ["Ha"], bands: ["Ha"] },
+            { id: null, createId: expect.any(String), name: "OIII 3nm", matchValues: ["OIII", "O3"], bands: ["OIII"] },
           ],
           expectedRevision: 2,
           edits: [],
@@ -258,6 +258,80 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       renderAt("/settings/equipment")
       const row = (await screen.findByRole("rowheader", { name: "RedCat 51" })).closest("tr") as HTMLElement
       expect(await within(row).findByText(formatList(["Ha", "OIII 3nm"]))).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  /** Add one filter named `name` with FILTER values `values` (none when empty) and the OIII band. */
+  async function addFilter(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement, name: string, values: string) {
+    await user.click(within(dialog).getByRole("button", { name: m.equipment_add_filter() }))
+    const added = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "2" }) })
+    await user.type(within(added).getByRole("textbox", { name: m.equipment_name() }), name)
+    if (values) await user.type(within(added).getByRole("textbox", { name: m.equipment_matches_filter() }), values)
+    await user.click(within(added).getByRole("checkbox", { name: "OIII" }))
+    return added
+  }
+
+  const retryOrSave = () => new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`)
+
+  it.each([
+    ["with FILTER values", "OIII, O3"],
+    ["without FILTER values", ""],
+  ])(
+    "a Retry of a list save that committed but whose reply failed adds the new filter once (%s)",
+    async (_, values) => {
+      const host = serve()
+      // The first list save commits, then its reply is lost.
+      let lost = false
+      mockIPC((command, args) => {
+        const answer = host.handler(command, args)
+        if (command === "rig_filters_save" && !lost) {
+          lost = true
+          throw refusal("persistence_failure")
+        }
+        return answer
+      })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      await addFilter(user, dialog, "OIII 3nm", values)
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha", "OIII 3nm"])
+      // Retry until the dialog closes: the first Retry meets the list's new revision.
+      for (let n = 0; n < 3 && screen.queryByRole("dialog") !== null; n++) {
+        await user.click(within(dialog).getByRole("button", { name: retryOrSave() }))
+        await waitFor(() => expect(host.sent("rig_filters_save").length).toBe(n + 2))
+      }
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      const sent = host.sent("rig_filters_save") as { filters: { id: string | null; createId: string | null }[] }[]
+      const createId = sent[0]?.filters[1]?.createId
+      expect(createId).toEqual(expect.any(String))
+      // Every send names the one record the first save created.
+      expect(sent.map((args) => args.filters[1]?.id ?? args.filters[1]?.createId)).toEqual(sent.map(() => createId))
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha", "OIII 3nm"])
+      expect(host.state.rigs[0]?.filters.filters[1]?.id).toBe(createId)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a list save refused before it writes keeps the unsaved filter, and Retry adds it once",
+    async () => {
+      const host = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      const added = await addFilter(user, dialog, "OIII 3nm", "OIII")
+      host.fail("rig_filters_save", "persistence_failure")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha"])
+      expect(within(added).getByRole("textbox", { name: m.equipment_name() })).toHaveValue("OIII 3nm")
+      expect(within(added).getByRole("textbox", { name: m.equipment_matches_filter() })).toHaveValue("OIII")
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      const sent = host.sent("rig_filters_save") as { filters: { createId: string | null }[] }[]
+      expect(sent.map((args) => args.filters[1]?.createId)).toEqual([sent[0]?.filters[1]?.createId, sent[0]?.filters[1]?.createId])
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha", "OIII 3nm"])
     },
     TEST_MS,
   )
@@ -377,7 +451,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
         equipmentId: "rig-1",
         filters: [
           { id: "f-ha", name: "Ha", matchValues: ["Ha"], bands: ["Ha"] },
-          { id: null, name: "OIII", matchValues: ["OIII"], bands: ["OIII"] },
+          { id: null, createId: "f-oiii", name: "OIII", matchValues: ["OIII"], bands: ["OIII"] },
         ],
         expectedRevision: 2,
         edits: [],
@@ -442,7 +516,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       host.handler("rig_filters_save", {
         equipmentId: "rig-1",
         filters: [
-          { id: null, name: "OIII", matchValues: ["OIII"], bands: ["OIII"] },
+          { id: null, createId: "f-oiii", name: "OIII", matchValues: ["OIII"], bands: ["OIII"] },
           { id: "f-ha", name: "Ha", matchValues: ["Ha"], bands: ["Ha"] },
         ],
         expectedRevision: 2,
@@ -722,7 +796,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
       expect(host.sent("rig_filters_save").at(-1)).toEqual({
         equipmentId: "rig-1",
-        filters: [{ id: null, name: "H-alpha", matchValues: ["Ha"], bands: ["Ha"] }],
+        filters: [{ id: null, createId: expect.any(String), name: "H-alpha", matchValues: ["Ha"], bands: ["Ha"] }],
         expectedRevision: 3,
         edits: [],
       })
@@ -790,7 +864,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
       expect(host.sent("rig_filters_save").at(-1)).toEqual({
         equipmentId: "rig-1",
-        filters: [{ id: null, name: "H-alpha", matchValues: ["Ha"], bands: ["Ha"] }],
+        filters: [{ id: null, createId: expect.any(String), name: "H-alpha", matchValues: ["Ha"], bands: ["Ha"] }],
         expectedRevision: 3,
         edits: [],
       })
@@ -824,7 +898,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       expect(host.sent("rig_filters_save")).toEqual([
         {
           equipmentId: "rig-1",
-          filters: [comma, { id: null, name: "OIII", matchValues: ["O,3", "OIII"], bands: ["OIII"] }],
+          filters: [{ ...comma, createId: null }, { id: null, createId: expect.any(String), name: "OIII", matchValues: ["O,3", "OIII"], bands: ["OIII"] }],
           expectedRevision: 2,
           edits: [],
         },
@@ -1111,8 +1185,51 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       await user.type(within(add).getByRole("textbox", { name: m.equipment_camera() }), "ASI533MC")
       await user.click(within(add).getByRole("button", { name: m.settings_save() }))
       await waitFor(() => expect(host.sent("library_save_camera")).toHaveLength(2))
-      expect(host.sent("library_save_camera")[1]).toMatchObject({ input: { id: null, model: "ASI533MC" }, expectedRevision: null })
+      expect(host.sent("library_save_camera")[1]).toMatchObject({ input: { id: expect.any(String), model: "ASI533MC" }, expectedRevision: null })
       expect(await screen.findByRole("rowheader", { name: "ASI533MC" })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Retry of an Add rig or Add camera save that committed but whose reply failed adds it once",
+    async () => {
+      const host = serve()
+      const lost = new Set<string>()
+      mockIPC((command, args) => {
+        const answer = host.handler(command, args)
+        if ((command === "library_save_equipment" || command === "library_save_camera") && !lost.has(command)) {
+          lost.add(command)
+          throw refusal("persistence_failure")
+        }
+        return answer
+      })
+      const { user } = renderAt("/settings/equipment")
+      await user.click(await screen.findByRole("button", { name: named(m.settings_add_rig()) }))
+      const rig = await screen.findByRole("dialog")
+      await user.type(within(rig).getByRole("textbox", { name: m.equipment_rig_name() }), "Esprit 100")
+      await user.click(within(rig).getByRole("button", { name: m.settings_save() }))
+      expect(await within(rig).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      await user.click(within(rig).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(host.sent("library_save_equipment")).toHaveLength(2))
+      const rigIds = host.sent("library_save_equipment").map((args) => (args.equipment as { id: string | null }).id)
+      expect(rigIds[0]).toEqual(expect.any(String))
+      expect(rigIds[1]).toBe(rigIds[0])
+      expect(host.state.rigs.filter((r) => r.equipment.name === "Esprit 100")).toHaveLength(1)
+      await user.keyboard("{Escape}")
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+
+      await user.click(screen.getByRole("button", { name: named(m.equipment_add_camera()) }))
+      const camera = await screen.findByRole("dialog")
+      await user.type(within(camera).getByRole("textbox", { name: m.equipment_camera() }), "ASI533MC")
+      await user.click(within(camera).getByRole("button", { name: m.settings_save() }))
+      expect(await within(camera).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      await user.click(within(camera).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(host.sent("library_save_camera")).toHaveLength(2))
+      const cameraIds = host.sent("library_save_camera").map((args) => (args.input as { id: string | null }).id)
+      expect(cameraIds[0]).toEqual(expect.any(String))
+      expect(cameraIds[1]).toBe(cameraIds[0])
+      expect(host.state.cameras.filter((c) => c.model === "ASI533MC")).toHaveLength(1)
     },
     TEST_MS,
   )

@@ -1908,6 +1908,9 @@ impl Catalog {
                     .bind(equipment.id.to_string())
                     .fetch_optional(&mut *conn)
                     .await?;
+            if current.is_none() {
+                rigs::refuse_deleted(conn, equipment.id).await?;
+            }
             let revision = next_revision(equipment.id, current, expected_revision, "equipment")?;
             upsert_equipment(conn, equipment, revision).await?;
             load_equipment(conn, equipment.id).await?

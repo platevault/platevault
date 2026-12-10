@@ -165,7 +165,7 @@ fn next(id: Uuid, current: Option<i64>, read: u64, what: &str) -> Result<u64> {
 /// Refuse creating a record under the id of one deleted before: a `Conflict`
 /// at revision 0, as for a deleted record's edit, so a write read before the
 /// delete never reaches a record created since.
-pub(super) async fn refuse_deleted(conn: &mut SqliteConnection, id: Uuid) -> Result<()> {
+pub async fn refuse_deleted(conn: &mut SqliteConnection, id: Uuid) -> Result<()> {
     let deleted: Option<i64> =
         sqlx::query_scalar("SELECT 1 FROM deleted_equipment_records WHERE id = ?1")
             .bind(id.to_string())

@@ -64,6 +64,9 @@ impl Catalog {
             let mut saved = Vec::with_capacity(edits.len());
             for edit in edits {
                 let current = all.get(&edit.id).map(|camera| db_revision(camera.revision));
+                if current.is_none() {
+                    super::refuse_deleted(conn, edit.id).await?;
+                }
                 let expected = (edit.revision > 0).then_some(edit.revision);
                 let next = next_revision(edit.id, current.transpose()?, expected, "camera")?;
                 let camera = Camera { revision: next, ..edit };

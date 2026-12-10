@@ -50,12 +50,19 @@ const BANDS: readonly Band[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
 
 type FilterField = "name" | "matchValues" | "bands"
 const FIELDS: readonly FilterField[] = ["name", "matchValues", "bands"]
-type FilterFields = Omit<RigFilterInput, "id">
+type FilterFields = Omit<RigFilterInput, "id" | "createId">
 
 interface FilterDraft {
   /** Stable while the dialog is open: the filter's id, or `new-{n}` for one added here. */
   key: string
   id: string | null
+  /**
+   * For a filter added here (`id` null): the id its record takes, chosen once
+   * and sent with every Save until the list is read again, so a retry of a
+   * save that committed but whose reply was lost selects the record that save
+   * created instead of adding a second filter. Null for a listed filter.
+   */
+  createId: string | null
   /** As typed, escaped by `formatName`. */
   name: string
   /** As typed: FILTER values joined by `formatValues`. */
@@ -86,7 +93,7 @@ function fieldsOf(f: FilterFields): FilterFields {
 }
 
 function filterDraftOf(f: RigFilter): FilterDraft {
-  return { key: f.id, id: f.id, name: formatName(f.name), matchValues: formatValues(f.matchValues), bands: [...f.bands], edited: true, touched: [], base: fieldsOf(f), retained: false }
+  return { key: f.id, id: f.id, createId: null, name: formatName(f.name), matchValues: formatValues(f.matchValues), bands: [...f.bands], edited: true, touched: [], base: fieldsOf(f), retained: false }
 }
 
 function draftOf(rig: Rig): FiltersDraft {
@@ -111,6 +118,7 @@ function inputOf(draft: FilterDraft, writer: WriterValues): RigFilterInput {
   const own = (field: FilterField) => base === null || draft.touched.includes(field)
   return {
     id: draft.id,
+    createId: draft.id === null ? draft.createId : null,
     name: own("name") || base === null ? parseName(draft.name) : base.name,
     matchValues: own("matchValues") || base === null ? (writer.get(draft.key) ?? []) : base.matchValues,
     bands: own("bands") || base === null ? BANDS.filter((band) => draft.bands.includes(band)) : base.bands,
@@ -201,9 +209,16 @@ async function rebased(equipmentId: string, draft: FiltersDraft): Promise<Filter
     }
   }
   const byId = new Map(draft.filters.flatMap((f) => (f.id === null ? [] : [[f.id, f] as const])))
+  // A filter added here whose record the list now holds is this dialog's own
+  // earlier save that committed though its reply was lost: it is that record,
+  // never a second one, and never someone else's addition. Matched by its
+  // creation id only, never by equal fields: two people can add identical filters.
+  const ownCreated = new Map(draft.filters.flatMap((f) => (f.id === null && f.createId !== null ? [[f.createId, f] as const] : [])))
   const listed = rig.filters.filters.flatMap((record) => {
     const mine = byId.get(record.id)
     if (mine !== undefined) return [{ ...merged(mine, record), retained: false }]
+    const created = ownCreated.get(record.id)
+    if (created !== undefined) return [{ ...merged({ ...created, id: record.id, createId: null }, record), retained: false }]
     return draft.listed.includes(record.id) ? [] : [filterDraftOf(record)]
   })
   // A filter the user changed that left this rig keeps its edit. Its snapshot
@@ -225,10 +240,10 @@ async function rebased(equipmentId: string, draft: FiltersDraft): Promise<Filter
       // Gone everywhere: the edit is saved as a new filter. The row keeps its
       // last known record and stays marked as kept only for the edit, so
       // undoing that edit drops it instead of adding it as new.
-      return [{ ...f, id: null, retained: true }]
+      return [{ ...f, id: null, createId: crypto.randomUUID(), retained: true }]
     })
   }
-  const additions = draft.filters.filter((f) => f.id === null)
+  const additions = draft.filters.filter((f) => f.id === null && !(f.createId !== null && current.has(f.createId)))
   return { ...draft, filters: [...listed, ...goneElsewhere, ...additions], listRevision: rig.filters.revision, listed: rig.filters.filters.map((f) => f.id) }
 }
 
@@ -247,7 +262,7 @@ export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: 
       filters: values.filters.map((f) => (f.key === key ? { ...f, ...patch, edited: true, touched: [...new Set([...f.touched, ...FIELDS.filter((field) => field in patch)])] } : f)),
     })
   const add = () =>
-    set({ filters: [...values.filters, { key: `new-${values.next}`, id: null, name: "", matchValues: "", bands: [], edited: false, touched: [], base: null, retained: false }], next: values.next + 1 })
+    set({ filters: [...values.filters, { key: `new-${values.next}`, id: null, createId: crypto.randomUUID(), name: "", matchValues: "", bands: [], edited: false, touched: [], base: null, retained: false }], next: values.next + 1 })
   return (
     <FormDialog
       open={open}

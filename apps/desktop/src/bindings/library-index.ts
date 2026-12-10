@@ -1523,13 +1523,14 @@ export const commands = {
 	/**
 	 *  Replace a rig's filter list whole. Each filter selects the filter record
 	 *  of its id, which keeps its saved fields; only a filter sent without an id
-	 *  creates a record, from the fields given. `edits` change listed filters'
+	 *  creates a record, under its `createId` (a retry whose record exists
+	 *  selects it), from the fields given. `edits` change listed filters'
 	 *  records in the same transaction, so a refused save changes no record and
 	 *  no rig's list.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for an invalid list or an edit that leaves any rig's list
-	 *  invalid, `Conflict` for a stale list or record revision or for a filter
+	 *  `InvalidInput` for an invalid list, a new filter without a `createId` or
+	 *  an edit that leaves any rig's list invalid, `Conflict` for a stale list or record revision or for a filter
 	 *  record deleted since it was read (edited or selected by id; current
 	 *  revision 0), `NotFound` for unknown equipment and a retryable
 	 *  `PersistenceFailure` when the save did not commit; the previous list then
@@ -8637,9 +8638,10 @@ export type RigFilterEditInput = {
 	bands: Band[] | null,
 };
 
-/**  One filter on a saved list. `id` is absent for a filter new to the list. */
+/**  One filter on a saved list. `id` is absent for a filter new to the list, which carries `createId`: the id its record takes, chosen when the user added it and sent again on every retry, so a retry of a save that committed selects that record instead of creating a second one. */
 export type RigFilterInput = {
 	id: string | null,
+	createId: string | null,
 	name: string,
 	matchValues: string[],
 	bands: Band[],

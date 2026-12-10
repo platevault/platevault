@@ -34,9 +34,10 @@ CREATE TABLE IF NOT EXISTS filters (
     updated_at TEXT NOT NULL
 ) STRICT;
 
--- Ids of deleted telescope, reducer and filter records. A deleted id is never
--- created again, so a delete or edit read before the delete can never reach
--- a later record under the same id and revision.
+-- Ids of deleted rigs (equipment), cameras and telescope, reducer and filter
+-- records. A deleted id is never created again, so a delete, edit or rig list
+-- save read before the delete can never reach a later record under the same
+-- id and revision.
 CREATE TABLE IF NOT EXISTS deleted_equipment_records (
     id TEXT PRIMARY KEY NOT NULL
 ) STRICT;
