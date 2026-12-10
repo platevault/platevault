@@ -214,11 +214,14 @@ pub async fn mark_ingest_resolution_resolved(
     Ok(())
 }
 
-/// Drain write: resolve a row only while it is still `pending`.
+/// Drain write: resolve a row that has no resolution yet.
 ///
 /// The plan listener and the periodic timer can both select the same pending
-/// row; the guard makes the first writer win. Returns `true` when this call
-/// changed the row, `false` when another drain already settled it.
+/// row. A success supersedes a competing drain's miss (`unresolved`, no
+/// target), so a found target is never lost to write order. It never
+/// overwrites an existing resolution: the first success wins. Returns `true`
+/// when this call changed the row, `false` when another drain already
+/// resolved it.
 ///
 /// # Errors
 ///
@@ -230,7 +233,7 @@ pub async fn resolve_pending_ingest_resolution(
 ) -> DbResult<bool> {
     let res = sqlx::query(
         "UPDATE ingest_resolution SET state = 'resolved', target_id = ?
-         WHERE id = ? AND state = 'pending'",
+         WHERE id = ? AND state IN ('pending', 'unresolved') AND target_id IS NULL",
     )
     .bind(target_id)
     .bind(row_id)

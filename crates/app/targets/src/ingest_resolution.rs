@@ -741,13 +741,19 @@ mod tests {
         pool: SqlitePool,
         bus: audit::EventBus,
         outer: Result<ResolvedIdentity, ResolveError>,
+        /// When `true`, drain B's resolver misses instead of finding M 31.
+        inner_miss: bool,
         inner_summary: std::sync::Mutex<Option<DrainSummary>>,
     }
 
     #[async_trait::async_trait]
     impl Resolver for OverlappingResolver {
         async fn resolve(&self, _query: &str) -> Result<ResolvedIdentity, ResolveError> {
-            let inner = FakeResolver::new().with_response("M 31", m31());
+            let inner = if self.inner_miss {
+                FakeResolver::new().with_default_error(ResolveError::NotFound("M 31".into()))
+            } else {
+                FakeResolver::new().with_response("M 31", m31())
+            };
             let summary =
                 resolve_pending(&self.pool, &inner, Some(&self.bus), true, 50).await.unwrap();
             *self.inner_summary.lock().unwrap() = Some(summary);
@@ -787,6 +793,7 @@ mod tests {
             pool: db.pool().clone(),
             bus: bus.clone(),
             outer: Err(ResolveError::NotFound("M 31".into())),
+            inner_miss: false,
             inner_summary: std::sync::Mutex::new(None),
         };
         let a = resolve_pending(db.pool(), &outer, Some(&bus), true, 50).await.unwrap();
@@ -838,11 +845,64 @@ mod tests {
             pool: db.pool().clone(),
             bus: bus.clone(),
             outer: Ok(m31()),
+            inner_miss: false,
             inner_summary: std::sync::Mutex::new(None),
         };
         let a = resolve_pending(db.pool(), &outer, Some(&bus), true, 50).await.unwrap();
         let b = outer.inner_summary.lock().unwrap().expect("inner drain ran");
         assert_eq!(a.resolved + b.resolved, 1, "one resolution counted once");
         assert_eq!(resolved_events(&db).await, 1, "one resolution announced once");
+    }
+
+    #[tokio::test]
+    async fn late_success_supersedes_overlapping_miss() {
+        let db = setup().await;
+        let bus = audit::EventBus::with_pool(db.pool().clone());
+        let img = make_image(&db, "m31.fits").await;
+        enqueue(db.pool(), &img, "M 31").await.unwrap();
+        let session_id = domain_core::ids::new_id();
+        sqlx::query(
+            "INSERT INTO acquisition_session (id, session_key, frame_ids, created_at)
+             VALUES (?, 'k', ?, '2026-01-01T00:00:00Z')",
+        )
+        .bind(&session_id)
+        .bind(serde_json::json!([img]).to_string())
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        // Drain B misses and writes first; drain A's resolver then succeeds.
+        let outer = OverlappingResolver {
+            pool: db.pool().clone(),
+            bus: bus.clone(),
+            outer: Ok(m31()),
+            inner_miss: true,
+            inner_summary: std::sync::Mutex::new(None),
+        };
+        let a = resolve_pending(db.pool(), &outer, Some(&bus), true, 50).await.unwrap();
+        let b = outer.inner_summary.lock().unwrap().expect("inner drain ran");
+        assert_eq!((b.resolved, b.unresolved), (0, 1), "drain B records its miss");
+        assert_eq!((a.resolved, a.unresolved), (1, 0), "drain A's success supersedes it");
+
+        let winner = cache::get_by_simbad_oid(db.pool(), 1_575_544).await.unwrap().unwrap();
+        let (state, tid): (String, Option<String>) =
+            sqlx::query_as("SELECT state, target_id FROM ingest_resolution WHERE image_id = ?")
+                .bind(&img)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(state, "resolved");
+        assert_eq!(tid.as_deref(), Some(winner.id.to_string().as_str()));
+        assert_eq!(resolved_events(&db).await, 1, "one resolution announced once");
+
+        let linked = crate::ingest_sessions::backfill_session_targets(db.pool()).await.unwrap();
+        assert_eq!(linked, 1);
+        let (session_target,): (Option<String>,) =
+            sqlx::query_as("SELECT canonical_target_id FROM acquisition_session WHERE id = ?")
+                .bind(&session_id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(session_target.as_deref(), Some(winner.id.to_string().as_str()));
     }
 }
