@@ -104,7 +104,7 @@ fn build_mcp_bridge_plugin() -> Result<Option<[tauri::plugin::TauriPlugin<tauri:
         return Ok(None);
     };
     let McpBridgeSetup { bind, addrs, port } = setup;
-    if bind == "127.0.0.1" {
+    if bind.is_loopback() {
         tracing::info!(bind = %bind, "MCP bridge starting (PV_MCP_BRIDGE_ENABLE=1)");
     } else {
         tracing::warn!(
@@ -113,7 +113,7 @@ fn build_mcp_bridge_plugin() -> Result<Option<[tauri::plugin::TauriPlugin<tauri:
              reachable from that address"
         );
     }
-    let mut config = tauri_plugin_mcp_bridge::Config::new(&bind);
+    let mut config = tauri_plugin_mcp_bridge::Config::new(&bind.to_string());
     config.base_port = port.base();
     Ok(Some([
         tauri_plugin_mcp_bridge::init_with_config(config),
@@ -125,17 +125,19 @@ fn build_mcp_bridge_plugin() -> Result<Option<[tauri::plugin::TauriPlugin<tauri:
 #[cfg(feature = "dev-tools")]
 #[derive(Debug)]
 struct McpBridgeSetup {
-    /// The plugin's listen address.
-    bind: String,
+    /// The plugin's listen address, resolved once so the plugin, the port
+    /// check and the probe all use the same one.
+    bind: std::net::Ipv4Addr,
     /// Where the port is proved and how a driver reaches it.
     addrs: mcp_bridge_endpoint::Addresses,
     /// The ports the plugin may serve.
     port: mcp_bridge_endpoint::Port,
 }
 
-/// Decide the bridge's listen address, connect addresses and port. The plugin
-/// listens on `bind` (it binds `"{bind}:{port}"`, so only IPv4 works), so an
-/// exact or `auto` port is checked there: a wildcard bind fails on a port any
+/// Decide the bridge's listen address, connect addresses and port. `bind` is
+/// an IPv4 address or a host name (`localhost`, say) resolved once here. The
+/// plugin is handed that address (it binds `"{bind}:{port}"`, so only IPv4
+/// works), so an exact or `auto` port is checked there: a wildcard bind fails on a port any
 /// interface holds, which a loopback check would miss. The port is proved, and
 /// published, at the connect addresses: loopback for an unspecified bind, plus
 /// the configured publish host for a driver on another machine. `None` when
@@ -150,12 +152,28 @@ fn mcp_bridge_setup(
     let Some(bind) = crate::bootstrap::mcp_bridge_bind_address(enable, bind) else {
         return Ok(None);
     };
-    let Ok(listen) = bind.parse::<std::net::Ipv4Addr>() else {
-        return Err(format!("PV_MCP_BRIDGE_BIND={bind:?} is not an IPv4 address"));
-    };
+    let listen = resolve_bind(bind.trim())?;
     let addrs = mcp_bridge_endpoint::addresses(listen, publish_host)?;
     let port = mcp_bridge_endpoint::requested_port(port, listen)?;
-    Ok(Some(McpBridgeSetup { bind: bind.to_owned(), addrs, port }))
+    Ok(Some(McpBridgeSetup { bind: listen, addrs, port }))
+}
+
+/// The IPv4 address `bind` names: itself, or the first IPv4 address the host
+/// name resolves to.
+#[cfg(feature = "dev-tools")]
+fn resolve_bind(bind: &str) -> Result<std::net::Ipv4Addr, String> {
+    use std::net::ToSocketAddrs as _;
+    if let Ok(addr) = bind.parse() {
+        return Ok(addr);
+    }
+    (bind, 0)
+        .to_socket_addrs()
+        .map_err(|err| format!("PV_MCP_BRIDGE_BIND={bind:?} cannot be resolved: {err}"))?
+        .find_map(|addr| match addr.ip() {
+            std::net::IpAddr::V4(ip) => Some(ip),
+            std::net::IpAddr::V6(_) => None,
+        })
+        .ok_or_else(|| format!("PV_MCP_BRIDGE_BIND={bind:?} has no IPv4 address"))
 }
 
 /// Register the dev MCP bridge when its environment enables it. Without a port
@@ -1118,9 +1136,24 @@ mod tests {
             let setup = mcp_bridge_setup(Some("1"), Some("0.0.0.0"), None, Some(&port))
                 .expect("a free port")
                 .expect("enabled");
-            assert_eq!(setup.bind, "0.0.0.0");
+            assert_eq!(setup.bind, std::net::Ipv4Addr::UNSPECIFIED);
             assert_eq!(setup.addrs.local, std::net::Ipv4Addr::LOCALHOST);
             assert_eq!(setup.port, Port::Exact(port.parse().expect("u16")));
+        }
+
+        /// A bind host name is resolved once and that address is used for the
+        /// plugin, the port check and the probe alike.
+        #[test]
+        fn setup_resolves_a_bind_host_name() {
+            let setup = mcp_bridge_setup(Some("1"), Some(" localhost "), None, Some("auto"))
+                .expect("localhost resolves")
+                .expect("enabled");
+            assert_eq!(setup.bind, std::net::Ipv4Addr::LOCALHOST);
+            assert_eq!(setup.addrs.local, std::net::Ipv4Addr::LOCALHOST);
+            assert!(matches!(setup.port, Port::Scan(_)));
+            let err = mcp_bridge_setup(Some("1"), Some("no-such-host.invalid"), None, None)
+                .expect_err("an unresolvable name is refused");
+            assert!(err.contains("PV_MCP_BRIDGE_BIND"), "{err}");
         }
 
         #[test]

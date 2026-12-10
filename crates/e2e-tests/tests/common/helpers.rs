@@ -244,7 +244,19 @@ pub(super) fn webdriver_command(
     proxy_port: u16,
     native_port: u16,
 ) -> Command {
-    let mut cmd = Command::new("tauri-webdriver");
+    launcher_command("tauri-webdriver".as_ref(), env, bridge, proxy_port, native_port)
+}
+
+/// [`webdriver_command`] with another program in place of `tauri-webdriver`
+/// (a test stand-in), and everything else the same.
+pub(super) fn launcher_command(
+    program: &std::ffi::OsStr,
+    env: &InstanceEnv,
+    bridge: &BridgeRun,
+    proxy_port: u16,
+    native_port: u16,
+) -> Command {
+    let mut cmd = Command::new(program);
     cmd.arg("--port")
         .arg(proxy_port.to_string())
         .arg("--native-port")
@@ -656,7 +668,10 @@ mod window_state_tests {
 
 #[cfg(test)]
 mod launcher_tests {
-    use super::{webdriver_command, BridgeRun, InstanceEnv};
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::process::Stdio;
+
+    use super::{launcher_command, webdriver_command, BridgeRun, InstanceEnv};
 
     fn env_of(cmd: &std::process::Command, key: &str) -> Option<String> {
         cmd.get_envs()
@@ -670,13 +685,8 @@ mod launcher_tests {
     /// retry gets a new token and a new path.
     #[test]
     fn the_launcher_passes_each_spawn_its_own_bridge_identity() {
-        let root = tempfile::tempdir().unwrap();
-        let data = root.path().join("appdata").display().to_string();
-        let env = InstanceEnv {
-            vars: vec![("PV_DATA_DIR", data.clone())],
-            db_path: root.path().join("e2e-test.db"),
-            _root: root,
-        };
+        let env = InstanceEnv::isolated().unwrap();
+        let data = env._root.path().join("appdata").display().to_string();
         let first = BridgeRun::new(&env).unwrap();
         let retry = BridgeRun::new(&env).unwrap();
         assert_ne!(first.token, retry.token, "a retry gets a new token");
@@ -690,5 +700,74 @@ mod launcher_tests {
             );
             assert_eq!(env_of(&cmd, "PV_DATA_DIR"), Some(data.clone()));
         }
+    }
+
+    /// One spawned stand-in: its stdin and the lines it prints.
+    struct Spawned {
+        child: std::process::Child,
+        lines: std::io::Lines<BufReader<std::process::ChildStdout>>,
+    }
+
+    impl Spawned {
+        fn line(&mut self) -> String {
+            self.lines.next().expect("stand-in output").expect("utf-8 line")
+        }
+
+        fn report(mut self) -> std::collections::HashMap<String, String> {
+            writeln!(self.child.stdin.as_mut().expect("stdin")).expect("resume the stand-in");
+            let report = self
+                .lines
+                .by_ref()
+                .map_while(Result::ok)
+                .filter_map(|line| line.split_once('=').map(|(k, v)| (k.into(), v.into())))
+                .collect();
+            assert!(self.child.wait().expect("wait").success(), "stand-in failed");
+            report
+        }
+    }
+
+    /// Two journeys, each in its own process with its own instance, are
+    /// spawned through the production launcher. A stand-in for the app (the
+    /// real one needs `tauri-webdriver` and a display) writes a different
+    /// value under the same storage key in the browser profile the launcher's
+    /// environment gives it, and both read back once both have written. Each
+    /// reads its own value from its own profile: storage is not shared.
+    #[test]
+    fn two_journeys_spawned_by_the_launcher_keep_their_storage_apart() {
+        let standin = std::ffi::OsStr::new(env!("CARGO_BIN_EXE_e2e_launcher_standin"));
+        let envs = [InstanceEnv::isolated().unwrap(), InstanceEnv::isolated().unwrap()];
+        let bridges: Vec<BridgeRun> = envs.iter().map(|env| BridgeRun::new(env).unwrap()).collect();
+        let mut spawned: Vec<Spawned> = envs
+            .iter()
+            .zip(&bridges)
+            .zip(["first", "second"])
+            .map(|((env, bridge), value)| {
+                let mut cmd = launcher_command(standin, env, bridge, 4444, 4445);
+                cmd.env("PV_STANDIN_STORAGE", format!("alm-preferences={value}"))
+                    .stdin(Stdio::piped())
+                    .stderr(Stdio::inherit());
+                let mut child = cmd.spawn().expect("spawn the stand-in");
+                let lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+                Spawned { child, lines }
+            })
+            .collect();
+        for one in &mut spawned {
+            assert_eq!(one.line(), "written");
+        }
+        let reports: Vec<_> = spawned.into_iter().map(Spawned::report).collect();
+        for ((report, value), (env, bridge)) in
+            reports.iter().zip(["first", "second"]).zip(envs.iter().zip(&bridges))
+        {
+            assert_eq!(report["read"], value, "a journey read another's storage: {report:?}");
+            assert!(
+                std::path::Path::new(&report["profile"]).starts_with(env._root.path()),
+                "the profile is outside its instance root: {report:?}"
+            );
+            assert_eq!(report["token"], bridge.token);
+            assert_eq!(report["handoff"], bridge.handoff.display().to_string());
+            assert_eq!(report["args"], "--port 4444 --native-port 4445");
+            assert!(!report["cwd"].is_empty());
+        }
+        assert_ne!(reports[0]["profile"], reports[1]["profile"], "one profile per journey");
     }
 }

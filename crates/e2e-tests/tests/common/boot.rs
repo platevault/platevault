@@ -135,16 +135,11 @@ pub(super) struct InstanceEnv {
 
 impl InstanceEnv {
     pub(super) fn new() -> Result<Self> {
-        let root = tempfile::tempdir().context("failed to create isolated E2E instance dir")?;
-        let db_path = root.path().join("e2e-test.db");
-
+        let env = Self::isolated()?;
         // Pre-warm: copy the once-per-process warmed resolve cache into this
         // instance's appdata dir so the app's `warm_bundled_on_first_run`
         // finds the sentinel and skips the full 13k-row seed load entirely.
-        let appdata = root.path().join("appdata");
-        std::fs::create_dir_all(&appdata)
-            .context("failed to create instance appdata dir for pre-warm copy")?;
-        let dest = appdata.join("simbad-cache.redb");
+        let dest = env._root.path().join("appdata").join("simbad-cache.redb");
         std::fs::copy(&prewarmed_cache().path, &dest).with_context(|| {
             format!(
                 "failed to copy pre-warmed cache {} -> {}",
@@ -152,6 +147,16 @@ impl InstanceEnv {
                 dest.display()
             )
         })?;
+        Ok(env)
+    }
+
+    /// A new isolated root and the environment that points the app at it,
+    /// without the pre-warmed cache ([`Self::new`] adds that).
+    pub(super) fn isolated() -> Result<Self> {
+        let root = tempfile::tempdir().context("failed to create isolated E2E instance dir")?;
+        let db_path = root.path().join("e2e-test.db");
+        let appdata = root.path().join("appdata");
+        std::fs::create_dir_all(&appdata).context("failed to create instance appdata dir")?;
 
         // Issue #1204: the per-OS location vars below are honoured on Linux
         // (`XDG_*`) and macOS (`HOME`), and silently ignored on Windows —

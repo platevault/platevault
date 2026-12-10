@@ -17,13 +17,15 @@
 //! runs them under Xvfb with `e2e,dev-tools` and `PV_REQUIRE_DISPLAY=1`.
 #![cfg(feature = "dev-tools")]
 
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use desktop_shell::library_shell::{CATALOG_FILE, DATA_DIR_ENV};
-use desktop_shell::mcp_bridge_endpoint::{connect, HANDOFF_ENV, PORT_ENV, TOKEN_ENV};
+use desktop_shell::mcp_bridge_endpoint::{
+    connect, BoundedStream, HANDOFF_ENV, PORT_ENV, TOKEN_ENV,
+};
 use tungstenite::{Message, WebSocket};
 
 /// A debug build migrates a fresh catalog before its GUI comes up.
@@ -130,7 +132,7 @@ fn has_display() -> bool {
 
 /// The driver's side: a verified connection to this run's app, checked
 /// against the process the test spawned.
-fn drive(run: &Run, shell: &mut Shell) -> WebSocket<TcpStream> {
+fn drive(run: &Run, shell: &mut Shell) -> WebSocket<BoundedStream> {
     let deadline = Instant::now() + READY;
     loop {
         match connect(&run.handoff, &run.token, false, Duration::from_secs(2)) {
@@ -149,15 +151,30 @@ fn drive(run: &Run, shell: &mut Shell) -> WebSocket<TcpStream> {
 }
 
 /// The working directory of the app on `socket`: its run's own root.
-fn served_cwd(socket: &mut WebSocket<TcpStream>) -> PathBuf {
+fn served_cwd(socket: &mut WebSocket<BoundedStream>) -> PathBuf {
     let request = serde_json::json!({
         "id": "run-marker",
         "command": "invoke_tauri",
         "args": { "command": "plugin:mcp-bridge|get_backend_state", "args": {} },
     });
     socket.send(Message::text(request.to_string())).expect("send");
+    // The verified connection is unbounded; bound this wait.
+    socket.get_ref().get_ref().set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        let message = socket.read().expect("read");
+        assert!(Instant::now() < deadline, "no get_backend_state reply");
+        let message = match socket.read() {
+            Ok(message) => message,
+            Err(tungstenite::Error::Io(err))
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue;
+            }
+            Err(err) => panic!("read: {err}"),
+        };
         let Ok(text) = message.to_text() else { continue };
         let Ok(reply) = serde_json::from_str::<serde_json::Value>(text) else { continue };
         if reply["id"] == "run-marker" {
@@ -234,8 +251,15 @@ fn a_held_exact_port_fails_startup_without_an_endpoint() {
     if !has_display() {
         return;
     }
-    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("hold a port");
-    let port = held.local_addr().expect("port").port();
+    // A port the app would accept as exact (1024 to 65435); the OS may assign
+    // one above that range.
+    let (held, port) = loop {
+        let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("hold a port");
+        let port = held.local_addr().expect("port").port();
+        if (1024..=65435).contains(&port) {
+            break (held, port);
+        }
+    };
     let run = Run::new(App::Library);
     let mut shell = run.spawn(&port.to_string());
     let deadline = Instant::now() + EXIT;

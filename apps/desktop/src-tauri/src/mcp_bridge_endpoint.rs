@@ -30,8 +30,8 @@
 //! here when one ships.
 
 use std::collections::HashSet;
-use std::io::Write as _;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, ToSocketAddrs as _};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -71,8 +71,6 @@ const PORTS: RangeInclusive<u16> = 1024..=65435;
 /// starve the rest of the scan.
 const CONNECT_CAP: Duration = Duration::from_millis(300);
 const STEP_CAP: Duration = Duration::from_secs(2);
-/// How often a non-blocking WebSocket handshake is polled.
-const HANDSHAKE_POLL: Duration = Duration::from_millis(10);
 /// Once a bridge has answered our `emit_event`, our listener has had the event
 /// if this process serves that bridge: the plugin emits before it replies.
 const REPLY_GRACE: Duration = Duration::from_millis(750);
@@ -163,7 +161,7 @@ pub struct Addresses {
 /// remote host, and an unspecified bind publishes no remote endpoint.
 ///
 /// # Errors
-/// A publish host that is not a bare host name or address, or one given for a
+/// A publish host that is not an IP address, or one given for a
 /// loopback bind that no other machine can reach.
 pub fn addresses(bind: Ipv4Addr, publish_host: Option<&str>) -> Result<Addresses, String> {
     let local = if bind.is_unspecified() { Ipv4Addr::LOCALHOST } else { bind };
@@ -175,13 +173,14 @@ pub fn addresses(bind: Ipv4Addr, publish_host: Option<&str>) -> Result<Addresses
                  {bind}"
             ));
         }
-        Some(host)
-            if host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) =>
-        {
-            Some(host.to_owned())
-        }
+        // A driver resolves no host names (see [`connect`]), so only an
+        // address is published.
+        Some(host) if host.parse::<std::net::IpAddr>().is_ok() => Some(host.to_owned()),
         Some(host) => {
-            return Err(format!("{PUBLISH_HOST_ENV}={host:?} is not a host name or IPv4 address"));
+            return Err(format!(
+                "{PUBLISH_HOST_ENV}={host:?} is not an IP address; a driver resolves no host \
+                 names, so publish the address it connects to"
+            ));
         }
         None if bind.is_unspecified() || bind.is_loopback() => None,
         None => Some(bind.to_string()),
@@ -329,15 +328,78 @@ fn is_timeout(err: &std::io::Error) -> bool {
     matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
 }
 
+/// A TCP stream whose every read and write is bounded by a deadline. Each
+/// call first sets the socket's timeout to the time left (a read at most
+/// `read_cap`, so a caller can poll), and fails with `TimedOut` once the
+/// deadline has passed. One WebSocket handshake or message is many transport
+/// reads, so bounding each one is what keeps a response or frame that
+/// trickles in from outlasting the deadline. Without a deadline it is a plain
+/// stream and leaves the socket's own timeouts alone.
+#[derive(Debug)]
+pub struct BoundedStream {
+    stream: TcpStream,
+    deadline: Option<Instant>,
+    read_cap: Duration,
+}
+
+impl BoundedStream {
+    /// The underlying socket.
+    #[must_use]
+    pub const fn get_ref(&self) -> &TcpStream {
+        &self.stream
+    }
+
+    /// The time left for the next call, at most `cap`; `Ok(None)` when
+    /// unbounded.
+    fn time_left(&self, cap: Duration) -> std::io::Result<Option<Duration>> {
+        let Some(deadline) = self.deadline else { return Ok(None) };
+        left(deadline, cap).map(Some).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "the deadline has passed")
+        })
+    }
+
+    /// Drop the deadline and any timeout it left on the socket.
+    fn unbound(&mut self) -> std::io::Result<()> {
+        self.deadline = None;
+        self.stream.set_read_timeout(None)?;
+        self.stream.set_write_timeout(None)
+    }
+}
+
+impl Read for BoundedStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(timeout) = self.time_left(self.read_cap)? {
+            self.stream.set_read_timeout(Some(timeout))?;
+        }
+        self.stream.read(buf)
+    }
+}
+
+impl Write for BoundedStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if let Some(timeout) = self.time_left(Duration::MAX)? {
+            self.stream.set_write_timeout(Some(timeout))?;
+        }
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.time_left(Duration::MAX)?;
+        self.stream.flush()
+    }
+}
+
 /// Why [`open`] gave no socket.
 #[derive(Debug)]
 enum OpenError {
-    /// The deadline passed during connect or handshake, or the peer dropped
-    /// the connection: nothing is known about who serves the port.
+    /// The deadline passed during connect or handshake, or the connection
+    /// dropped before the upgrade finished: nothing is known about who serves
+    /// the port.
     Unanswered(String),
     /// Nothing listens there.
     Closed(String),
-    /// A server answered but refused the WebSocket upgrade: no bridge.
+    /// A server gave a complete answer that refused the WebSocket upgrade: no
+    /// bridge.
     NotBridge(String),
 }
 
@@ -349,16 +411,29 @@ impl std::fmt::Display for OpenError {
     }
 }
 
+/// Whether a failed handshake says nothing about who serves the port: a
+/// transport error, or a connection that ended before the upgrade answer was
+/// complete.
+const fn handshake_unanswered(err: &tungstenite::Error) -> bool {
+    matches!(
+        err,
+        tungstenite::Error::Io(_)
+            | tungstenite::Error::ConnectionClosed
+            | tungstenite::Error::AlreadyClosed
+            | tungstenite::Error::Protocol(tungstenite::error::ProtocolError::HandshakeIncomplete)
+    )
+}
+
 /// Connect and complete the WebSocket handshake at `addr` before `deadline`.
-/// The connect is bounded by the time left (at most `connect_cap`), and the
-/// handshake runs non-blocking and is polled, so the deadline bounds all of
-/// it, not each read. The socket comes back blocking, with no timeouts set.
+/// The connect is bounded by the time left (at most `connect_cap`), and every
+/// handshake read and write by the time left ([`BoundedStream`]), so the
+/// deadline bounds all of it, not each read.
 fn open(
     addr: SocketAddr,
     url: &str,
     deadline: Instant,
     connect_cap: Duration,
-) -> Result<WebSocket<TcpStream>, OpenError> {
+) -> Result<WebSocket<BoundedStream>, OpenError> {
     let spent = || OpenError::Unanswered(format!("{url}: start-up budget spent"));
     let budget = left(deadline, connect_cap).ok_or_else(spent)?;
     let stream = TcpStream::connect_timeout(&addr, budget).map_err(|err| {
@@ -368,45 +443,42 @@ fn open(
             OpenError::Closed(format!("{url}: connect: {err}"))
         }
     })?;
-    stream.set_nonblocking(true).map_err(|err| OpenError::Unanswered(format!("{url}: {err}")))?;
+    let stream = BoundedStream { stream, deadline: Some(deadline), read_cap: Duration::MAX };
     let mut attempt = tungstenite::client(url, stream);
-    let socket = loop {
+    loop {
         match attempt {
-            Ok((socket, _)) => break socket,
+            Ok((socket, _)) => return Ok(socket),
+            // A read timed out (`WouldBlock` on Unix) with time still left.
             Err(tungstenite::HandshakeError::Interrupted(mid)) => {
-                if left(deadline, HANDSHAKE_POLL).is_none() {
+                if left(deadline, POLL).is_none() {
                     return Err(spent());
                 }
-                std::thread::sleep(HANDSHAKE_POLL);
                 attempt = mid.handshake();
             }
-            // A dropped connection says nothing about who serves the port.
-            Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Io(err))) => {
+            Err(tungstenite::HandshakeError::Failure(_)) if left(deadline, POLL).is_none() => {
+                return Err(spent());
+            }
+            Err(tungstenite::HandshakeError::Failure(err)) if handshake_unanswered(&err) => {
                 return Err(OpenError::Unanswered(format!("{url}: handshake: {err}")));
             }
             Err(tungstenite::HandshakeError::Failure(err)) => {
                 return Err(OpenError::NotBridge(format!("{url}: handshake: {err}")));
             }
         }
-    };
-    if left(deadline, HANDSHAKE_POLL).is_none() {
-        return Err(spent());
     }
-    socket
-        .get_ref()
-        .set_nonblocking(false)
-        .map_err(|err| OpenError::Unanswered(format!("{url}: {err}")))?;
-    Ok(socket)
 }
 
-/// Bound the next read by `deadline`, polling every [`POLL`] at most, and the
-/// next write by the time left. `false` once the deadline has passed.
-fn bound_io(socket: &WebSocket<TcpStream>, deadline: Instant) -> bool {
-    let (Some(read), Some(write)) = (left(deadline, POLL), left(deadline, STEP_CAP)) else {
+/// Bound every transport read and write on `socket` by `deadline`, a read
+/// also by [`POLL`] so a caller can poll. `false` once the deadline has
+/// passed.
+fn bound_io(socket: &mut WebSocket<BoundedStream>, deadline: Instant) -> bool {
+    if left(deadline, POLL).is_none() {
         return false;
-    };
-    socket.get_ref().set_read_timeout(Some(read)).is_ok()
-        && socket.get_ref().set_write_timeout(Some(write)).is_ok()
+    }
+    let stream = socket.get_mut();
+    stream.deadline = Some(deadline);
+    stream.read_cap = POLL;
+    true
 }
 
 fn probe(
@@ -438,7 +510,7 @@ fn probe(
 }
 
 fn await_nonce(
-    socket: &mut WebSocket<TcpStream>,
+    socket: &mut WebSocket<BoundedStream>,
     port: u16,
     token: &str,
     rx: &Receiver<String>,
@@ -535,6 +607,17 @@ fn report(
 /// file in the directory is opened. A staged file still waiting when
 /// `deadline` passes is discarded, never renamed.
 fn publish(path: &Path, contents: &str, deadline: Instant) -> std::io::Result<()> {
+    publish_with(path, contents, deadline, || {})
+}
+
+/// [`publish`], calling `before_rename` once the staged file is written and
+/// synced (a test seam to spend the deadline there).
+fn publish_with(
+    path: &Path,
+    contents: &str,
+    deadline: Instant,
+    before_rename: impl FnOnce(),
+) -> std::io::Result<()> {
     let name = path.file_name().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no file name")
     })?;
@@ -542,21 +625,22 @@ fn publish(path: &Path, contents: &str, deadline: Instant) -> std::io::Result<()
     staged.push(name);
     staged.push(format!(".{}.staging", uuid::Uuid::new_v4().simple()));
     let staged = path.with_file_name(staged);
-    let result = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staged)
-        .and_then(|mut file| file.write_all(contents.as_bytes()).and_then(|()| file.sync_all()))
-        .and_then(|()| {
-            if Instant::now() < deadline {
-                std::fs::rename(&staged, path)
-            } else {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "the start-up budget ran out before publication",
-                ))
-            }
-        });
+    // Only a file this call created is ever removed: a name collision fails
+    // here and leaves that file alone.
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&staged)?;
+    let written = file.write_all(contents.as_bytes()).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| {
+        before_rename();
+        if Instant::now() < deadline {
+            std::fs::rename(&staged, path)
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the start-up budget ran out before publication",
+            ))
+        }
+    });
     if result.is_err() {
         let _ = std::fs::remove_file(&staged);
     }
@@ -600,7 +684,7 @@ pub fn connect(
     token: &str,
     remote: bool,
     timeout: Duration,
-) -> Result<(WebSocket<TcpStream>, Handoff), String> {
+) -> Result<(WebSocket<BoundedStream>, Handoff), String> {
     let deadline = Instant::now() + timeout;
     let handoff = loop {
         match read_handoff(path) {
@@ -625,8 +709,7 @@ pub fn connect(
     };
     let host = endpoint.strip_prefix("ws://").ok_or_else(|| format!("{endpoint}: not ws://"))?;
     let url = format!("{endpoint}/");
-    let addrs: Vec<SocketAddr> =
-        host.to_socket_addrs().map_err(|err| format!("{endpoint}: {err}"))?.collect();
+    let addrs = endpoint_addrs(host).map_err(|err| format!("{endpoint}: {err}"))?;
     let mut last = format!("{endpoint}: no address");
     let mut socket = None;
     for addr in addrs {
@@ -640,15 +723,29 @@ pub fn connect(
     }
     let mut socket = socket.ok_or(last)?;
     await_identity(&mut socket, &endpoint, token, handoff.pid, deadline)?;
-    socket.get_ref().set_read_timeout(None).map_err(|err| format!("{endpoint}: {err}"))?;
-    socket.get_ref().set_write_timeout(None).map_err(|err| format!("{endpoint}: {err}"))?;
+    socket.get_mut().unbound().map_err(|err| format!("{endpoint}: {err}"))?;
     Ok((socket, handoff))
+}
+
+/// The addresses of a `host:port` endpoint, with no name lookup: an IP
+/// address, or `localhost`. The bridge is published by address, and a lookup
+/// is a blocking call no deadline can cut short, so any other name is refused.
+fn endpoint_addrs(host: &str) -> Result<Vec<SocketAddr>, String> {
+    if let Ok(addr) = host.parse::<SocketAddr>() {
+        return Ok(vec![addr]);
+    }
+    let (name, port) = host.rsplit_once(':').ok_or("no port")?;
+    let port: u16 = port.parse().map_err(|_| format!("bad port {port:?}"))?;
+    if name.eq_ignore_ascii_case("localhost") {
+        return Ok(vec![(Ipv4Addr::LOCALHOST, port).into(), (Ipv6Addr::LOCALHOST, port).into()]);
+    }
+    Err(format!("{name:?} is not an IP address or localhost; a driver resolves no host names"))
 }
 
 /// Ask the app on `socket` for its token and pid, and check them against the
 /// hand-off, all before `deadline`: an answer that lands later is refused.
 fn await_identity(
-    socket: &mut WebSocket<TcpStream>,
+    socket: &mut WebSocket<BoundedStream>,
     endpoint: &str,
     token: &str,
     pid: u32,
@@ -714,8 +811,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        addresses, challenge_of, connect, identity, probe, publish, report, requested_port, verify,
-        Addresses, Port, Probe, PLUGIN_DEFAULT_PORT,
+        addresses, challenge_of, connect, endpoint_addrs, identity, probe, publish, publish_with,
+        report, requested_port, verify, Addresses, Port, Probe, PLUGIN_DEFAULT_PORT,
     };
 
     const LO: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -760,6 +857,22 @@ mod tests {
         assert_eq!(addresses(LO, None), Ok(Addresses { local: LO, remote: None }));
         assert!(addresses(LO, Some("host.example")).is_err(), "loopback is unreachable remotely");
         assert!(addresses(any, Some("ws://x:1")).is_err());
+        let err = addresses(any, Some("host.example")).unwrap_err();
+        assert!(err.contains("not an IP address"), "a name is never published: {err}");
+    }
+
+    /// A driver looks up no host names: an address or `localhost` only.
+    #[test]
+    fn endpoint_addresses_need_no_lookup() {
+        assert_eq!(endpoint_addrs("127.0.0.1:9223"), Ok(vec!["127.0.0.1:9223".parse().unwrap()]));
+        assert_eq!(endpoint_addrs("[::1]:9223"), Ok(vec!["[::1]:9223".parse().unwrap()]));
+        assert_eq!(
+            endpoint_addrs("LocalHost:9223"),
+            Ok(vec!["127.0.0.1:9223".parse().unwrap(), "[::1]:9223".parse().unwrap()])
+        );
+        let err = endpoint_addrs("bridge.example:9223").unwrap_err();
+        assert!(err.contains("resolves no host names"), "{err}");
+        assert!(endpoint_addrs("127.0.0.1").is_err());
     }
 
     /// A fresh run token, as `plugin` makes one when none is set.
@@ -786,6 +899,11 @@ mod tests {
         failures: Arc<AtomicUsize>,
         /// Send the handshake response four bytes at a time, this far apart.
         per_chunk: Duration,
+        /// Send the identity answer four bytes at a time, this far apart.
+        answer_per_chunk: Duration,
+        /// Drop this many connections midway through the handshake response,
+        /// as a transient disconnect does; shared across connections.
+        drops: Arc<AtomicUsize>,
     }
 
     /// A stream whose writes trickle out four bytes at a time.
@@ -828,6 +946,8 @@ mod tests {
                 identity_delay: Duration::ZERO,
                 failures: Arc::new(AtomicUsize::new(0)),
                 per_chunk: Duration::ZERO,
+                answer_per_chunk: Duration::ZERO,
+                drops: Arc::new(AtomicUsize::new(0)),
             }
         }
 
@@ -844,7 +964,18 @@ mod tests {
             });
         }
 
-        fn session(self, stream: std::net::TcpStream) {
+        fn session(self, mut stream: std::net::TcpStream) {
+            if self
+                .drops
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                // Read the upgrade request, start the answer, then hang up.
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\n");
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                return;
+            }
             let slow = Slow { inner: stream, per_chunk: self.per_chunk };
             let Ok(mut socket) = tungstenite::accept(slow) else { return };
             socket.get_mut().per_chunk = Duration::ZERO;
@@ -859,7 +990,9 @@ mod tests {
                         answer["pvMcpBridgeIdentity"]["pid"] = (*pid).into();
                         let message =
                             serde_json::json!({ "type": "element_pointed", "payload": answer });
+                        socket.get_mut().per_chunk = self.answer_per_chunk;
                         let _ = socket.send(tungstenite::Message::text(message.to_string()));
+                        socket.get_mut().per_chunk = Duration::ZERO;
                     }
                     continue;
                 }
@@ -1128,18 +1261,82 @@ mod tests {
         assert_eq!(handoff.pid, 42);
     }
 
-    /// A publication that is late writes nothing: the staged file is
-    /// discarded and no hand-off appears.
+    /// A publication whose deadline passes between staging and rename writes
+    /// nothing: the staged file is discarded and no hand-off appears. A late
+    /// proof is not reported either.
     #[test]
     fn a_late_publication_writes_no_handoff() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("mcp-bridge.json");
-        let spent = Instant::now();
-        let err = publish(&target, "late\n", spent).unwrap_err();
+        let deadline = within(Duration::from_millis(200));
+        let mut staged = 0;
+        let err = publish_with(&target, "late\n", deadline, || {
+            staged = std::fs::read_dir(dir.path()).unwrap().count();
+            std::thread::sleep(Duration::from_millis(300));
+        })
+        .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(staged, 1, "the hand-off was staged before the deadline passed");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing left behind");
+        let spent = Instant::now();
         let addrs = Addresses { local: LO, remote: None };
         assert!(report(&addrs, 9999, &test_token(), Some(&target), spent).is_err());
         assert!(report(&addrs, 9999, &test_token(), None, spent).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing left behind");
+    }
+
+    /// A rename that fails after staging removes the staged file and
+    /// nothing else.
+    #[test]
+    fn a_failed_rename_removes_only_the_staged_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("mcp-bridge.json");
+        // A directory where the hand-off goes makes the rename fail after
+        // staging; the staged file is ours and is removed.
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("keep"), "x").unwrap();
+        assert!(publish(&target, "x\n", within(Duration::from_secs(5))).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "only the directory");
+        assert!(target.join("keep").exists());
+    }
+
+    /// A dropped connection midway through the handshake says nothing about
+    /// who serves the port: the right exact port is retried and verifies.
+    #[test]
+    fn a_disconnect_during_the_handshake_is_retried() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let listener = TcpListener::bind((LO, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let bridge = Bridge::ours(tx);
+        bridge.drops.store(2, Ordering::SeqCst);
+        let drops = Arc::clone(&bridge.drops);
+        bridge.serve(listener);
+        assert_eq!(
+            verify(LO, Port::Exact(port), &test_token(), &rx, within(Duration::from_secs(15))),
+            Ok(port)
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 0, "both disconnects were seen");
+    }
+
+    /// The deadline bounds each transport read, not each message: an identity
+    /// answer that trickles in across the deadline returns at the deadline.
+    #[test]
+    fn a_frame_trickling_past_the_deadline_cannot_stretch_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = test_token();
+        let listener = TcpListener::bind((LO, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        Bridge {
+            identity: Some((token.clone(), 42)),
+            answer_per_chunk: Duration::from_millis(40),
+            ..Bridge::ours(tx)
+        }
+        .serve(listener);
+        let path = dir.path().join("mcp-bridge.json");
+        write_handoff(&path, port, &token, 42);
+        let started = Instant::now();
+        let err = connect(&path, &token, false, Duration::from_secs(1)).unwrap_err();
+        assert!(started.elapsed() < Duration::from_millis(1400), "{:?}: {err}", started.elapsed());
     }
 }
