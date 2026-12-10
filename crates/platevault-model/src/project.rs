@@ -420,13 +420,13 @@ impl ProjectInput {
     pub fn validate(&self) -> Result<(), LibraryError> {
         validate_project_name(&self.name)?;
         validate_subjects(&self.subjects).map_err(|error| error.within_field("subjects"))?;
-        validate_rigs(&self.rig_ids).map_err(|error| error.within_field("rigIds"))?;
         if self.subjects.is_empty() {
             return Err(LibraryError::invalid_field(
                 "subjects",
                 "a Project needs at least one subject",
             ));
         }
+        validate_rigs(&self.rig_ids).map_err(|error| error.within_field("rigIds"))?;
         if self.rig_ids.is_empty() {
             return Err(LibraryError::invalid_field("rigIds", "a Project needs at least one rig"));
         }

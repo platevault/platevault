@@ -403,8 +403,8 @@ export const commands = {
 	 * 
 	 *  # Errors
 	 *  `Conflict` for a stale revision; `NotFound` for an unknown Project or
-	 *  equipment; `InvalidInput` for an empty or repeated list, or for removing a
-	 *  rig a group of the Project is on.
+	 *  equipment; `InvalidInput` for a repeated rig, or for removing a rig a group
+	 *  of the Project is on. An empty list is accepted while the Project is edited.
 	 */
 	projectSetRigs: (projectId: string, expectedRevision: number, rigIds: string[]) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_set_rigs", { projectId, expectedRevision, rigIds })),
 	/**
@@ -600,7 +600,8 @@ export const commands = {
 	 *  nothing but the hidden probes it removes.
 	 * 
 	 *  # Errors
-	 *  `NotFound` for an unknown Project; catalog errors.
+	 *  `NotFound` for an unknown Project; `InvalidInput` when it has no subject or
+	 *  no rig; catalog errors.
 	 */
 	projectApplyPreview: (projectId: string) => typedError<ApplyPreview_Serialize, ErrorResponse>(__TAURI_INVOKE("project_apply_preview", { projectId })),
 	/**
@@ -616,7 +617,8 @@ export const commands = {
 	 *  `SymlinksUnavailable` when Windows Developer Mode is off and
 	 *  `LinksUnsupported` when the processing location holds no links, for a
 	 *  Symlinks View;
-	 *  `InvalidInput` naming every other blocker; catalog errors.
+	 *  `InvalidInput` when the Project has no subject or no rig, and naming every
+	 *  other blocker; catalog errors.
 	 */
 	projectApply: (request: ApplyRequest) => typedError<ApplyStatus_Serialize, ErrorResponse>(__TAURI_INVOKE("project_apply", { request })),
 	/**
