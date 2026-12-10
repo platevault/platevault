@@ -67,6 +67,13 @@ first Apply builds the Project's View from the original sessions.
 - **Expect (negative):** Skip and Escape add no scan and change no planning criterion after Open library.
 - **Trace:** LIB-FR-01, LIB-FR-27, LIB-FR-31 · LIB-AC-01, LIB-AC-35 · D-W117, D-W170, D-W172
 
+### S3a — Invalid criteria block Open library {#S3a}
+
+- **Do:** On a fresh install, add `Empty/Captures` and clear a saved planning criterion, then click **Open library**. Restore a valid value.
+- **Expect:** Setup stays open. Each invalid field turns invalid (red outline, `aria-invalid`) and the first is focused. No blocked-scan sentence appears.
+- **Expect (negative):** Nothing is saved, no scan starts and setup is not left.
+- **Trace:** LIB-FR-31 · LIB-AC-47 · D-W170
+
 ### S4 — The walk never auto-runs a second time {#S4}
 
 - **Do:** After completing S2 or S3, fully restart the app (quit and relaunch) at least once.

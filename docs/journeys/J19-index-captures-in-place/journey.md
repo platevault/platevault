@@ -94,6 +94,13 @@ opens on Home, the control-panel dashboard. Done means:
 - **Expect (negative):** The denied folder is not reported as empty, and none of its files is labelled Missing. With Home's planning criteria missing or invalid, **Start scan** starts no scan and saves nothing: each missing or invalid field turns invalid (red outline, `aria-invalid`) and the first is focused.
 - **Trace:** flow A3, A4 · LIB-FR-03, LIB-FR-06, LIB-FR-07, LIB-FR-31 · LIB-AC-07, LIB-AC-47 · D-W170
 
+### S5a — Press Start scan and Open library with invalid criteria {#S5a}
+
+- **Do:** Before the valid S5 values are saved, clear Minimum altitude and Shortest window, then click **Start scan**. Click **Open library**. Restore the S5 values.
+- **Expect:** Both clicks leave setup open. Each invalid field turns invalid (red outline, `aria-invalid`) and the first is focused. No blocked-scan sentence appears.
+- **Expect (negative):** No scan starts, nothing is saved and setup is not left.
+- **Trace:** LIB-FR-31 · LIB-AC-47 · D-W170
+
 ### S6 — Browse while indexing runs {#S6}
 
 - **Do:** Before indexing finishes, click **Open library**. The orientation walk opens on its own after setup (J18/S1); skip or finish it (J18/S2, S3). Read Home, the source list and the status bar, then open Sessions.
