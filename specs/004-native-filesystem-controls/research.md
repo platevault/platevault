@@ -133,10 +133,24 @@ a target platform.
   `revealed: true, selection: "directory_only"` in the response so
   the UI can adjust copy.
 
-**Open**: Decide whether to canonicalize symlinks before reveal.
-Default is no — pass the user-visible path through so the file browser
-shows it where the user expects, not at the symlink target. Revisit
-if users report confusion when the symlinked drive is offline.
+**Decided (wre19.4, owner 2026-12-10)**: symlinks are not canonicalized
+before reveal (GRILL_DECISIONS_2026-05-21 line 41). tauri-plugin-opener 2.5.4
+canonicalizes inside `reveal_item_in_dir`, so `app_core::native::reveal_path`
+sends a symlink through `RevealOpener::reveal_link` instead. Mechanism per
+platform (`TauriRevealOpener::reveal_link`):
+
+- **macOS**: `open -R <link>` selects the link entry in Finder.
+- **Windows**: `explorer.exe /select,<link>` selects the link entry.
+- **Linux**: D-Bus `FileManager1.ShowItems` with the unresolved `file://`
+  URI; on failure the parent folder is opened (`directory_only`).
+
+Proof is automated, through the opener seam, for all three callers
+(`native_reveal`, `manifest_reveal_in_os`, `library_reveal`): the path the
+opener receives is the link, never the target (`app_core::native` tests
+`reveal_keeps_a_symlink_path_unresolved`,
+`audited_reveal_hands_the_opener_the_uncanonicalized_link`;
+`library_dialogs` test `a_symlink_reaches_the_opener_uncanonicalized`). The
+owner accepted this in place of a manual Finder check.
 
 ## 4. Cancellation As Non-Error
 

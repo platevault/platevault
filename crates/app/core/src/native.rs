@@ -517,6 +517,28 @@ mod tests {
         assert!(failures[0].contains("os.command_failed"), "{failures:?}");
     }
 
+    /// `native_reveal` and `manifest_reveal_in_os` both reach the OS through
+    /// `reveal_path_with_audit`: the opener gets the link path as given, never
+    /// its canonical target (tauri-plugin-opener would canonicalize).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn audited_reveal_hands_the_opener_the_uncanonicalized_link() {
+        let (bus, _pool) = audit_bus().await;
+        let scratch = tempfile::tempdir().unwrap();
+        let target = scratch.path().join("target.fit");
+        std::fs::write(&target, b"frame").unwrap();
+        let link = scratch.path().join("view-link.fit");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let opener = FakeOpener::default();
+
+        let selection =
+            reveal_path_with_audit(&bus, &opener, &reveal_request("req-link", &link)).await;
+
+        assert_eq!(selection.unwrap(), RevealSelection::Target);
+        assert_eq!(*opener.linked.borrow(), vec![link], "the link itself, not {target:?}");
+        assert!(opener.revealed.borrow().is_empty());
+    }
+
     #[tokio::test]
     async fn audited_reveal_publishes_nothing_on_success() {
         let (bus, pool) = audit_bus().await;

@@ -256,6 +256,37 @@ mod tests {
         assert_eq!(reveal(&Opener { fails: false }, &path).unwrap(), RevealSelection::Target);
     }
 
+    /// `library_reveal` hands the opener the link path as given: the opener
+    /// records which entry point it got and what path.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_reaches_the_opener_uncanonicalized() {
+        struct Recording(std::cell::RefCell<Vec<(&'static str, std::path::PathBuf)>>);
+        impl RevealOpener for Recording {
+            fn reveal_item(&self, path: &Path) -> Result<(), String> {
+                self.0.borrow_mut().push(("item", path.to_path_buf()));
+                Ok(())
+            }
+            fn reveal_link(&self, path: &Path) -> Result<(), String> {
+                self.0.borrow_mut().push(("link", path.to_path_buf()));
+                Ok(())
+            }
+            fn open_directory(&self, _directory: &Path) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let target = scratch.path().join("target.fit");
+        std::fs::write(&target, b"frame").unwrap();
+        let link = scratch.path().join("view-link.fit");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let opener = Recording(std::cell::RefCell::default());
+
+        reveal(&opener, &NativePath::from_path(&link)).unwrap();
+
+        assert_eq!(*opener.0.borrow(), vec![("link", link)]);
+    }
+
     #[test]
     fn a_missing_path_is_not_found_naming_it() {
         let scratch = tempfile::tempdir().unwrap();
