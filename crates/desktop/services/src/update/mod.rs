@@ -56,7 +56,7 @@ use std::time::Duration;
 pub use contracts_core::updates::{UpdateFailure, UpdatePhase, UpdateStatus};
 use reqwest::Url;
 use semver::Version;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 use self::http::{Http, Source};
 pub use self::install::LaunchedApp;
@@ -226,16 +226,14 @@ pub trait UpdatePort: Send + Sync {
 
     /// The one check a button pressed on an earlier run's notification asks
     /// for, with the release preferences of this run's startup check, even
-    /// with automatic checks off. Resolves once that check, or one already
-    /// under way, settled, or when none will run: before the startup
-    /// preferences arrive within [`LAUNCH_CHECK_WAIT`], or after a check
-    /// already settled.
-    fn check_for_launch(&self) -> impl Future<Output = ()> + Send;
+    /// with automatic checks off. It waits for those preferences however long
+    /// the launch takes, so a slow launch never discards the press, then
+    /// checks from Idle or joins the check under way. Resolves with the
+    /// status that check settled on, which the button is judged against, and
+    /// never a later check's; with the status shown when a check had already
+    /// settled; or `None` when the updater ends first.
+    fn check_for_launch(&self) -> impl Future<Output = Option<UpdateStatus>> + Send;
 }
-
-/// The longest [`UpdatePort::check_for_launch`] waits for the startup
-/// check's release preferences.
-pub const LAUNCH_CHECK_WAIT: Duration = Duration::from_secs(60);
 
 /// Why an update step failed. The message is English detail for the log;
 /// the UI shows [`Self::failure`].
@@ -367,6 +365,9 @@ struct Inner {
     /// The release-candidate preference the startup check was given, once
     /// it was ([`UpdatePort::check_for_launch`]).
     startup_preferences: watch::Sender<Option<bool>>,
+    /// Who waits for the result of the check under way
+    /// ([`UpdatePort::check_for_launch`]), told when it leaves Checking.
+    check_waiters: Mutex<Vec<oneshot::Sender<UpdateStatus>>>,
     locale: ActiveLocale,
 }
 
@@ -561,6 +562,7 @@ impl Updater {
                 status,
                 startup_checked: AtomicBool::new(false),
                 startup_preferences: watch::channel(None).0,
+                check_waiters: Mutex::default(),
                 locale: parts.locale,
             }),
         }
@@ -600,21 +602,32 @@ impl Updater {
         }
     }
 
-    async fn launch_check(&self) {
+    async fn launch_check(&self) -> Option<UpdateStatus> {
         let mut preferences = self.inner.startup_preferences.subscribe();
-        let waited = tokio::time::timeout(LAUNCH_CHECK_WAIT, preferences.wait_for(Option::is_some))
-            .await
-            .ok()
-            .and_then(|seen| seen.ok().map(|preferences| (*preferences).unwrap_or_default()));
-        let Some(include_candidates) = waited else {
-            tracing::info!("no startup check: a button from an earlier run checks nothing");
-            return;
+        // No deadline: a launch slow to send the preferences still checks.
+        // The wait ends without one only when the updater ends.
+        let include_candidates =
+            (*preferences.wait_for(Option::is_some).await.ok()?).unwrap_or_default();
+        let waiting = {
+            let mut state = self.lock();
+            match *state {
+                State::Idle => {
+                    self.set(&mut state, State::Checking);
+                    None
+                }
+                State::Checking => {
+                    let (send, result) = oneshot::channel();
+                    self.check_waiters().push(send);
+                    Some(result)
+                }
+                // A check already settled: judge against what it left.
+                _ => return Some(self.current_status()),
+            }
         };
-        let mut status = self.inner.status.subscribe();
-        if self.begin_check_from_idle() {
-            self.finish_check(include_candidates).await;
+        match waiting {
+            None => self.finish_check(include_candidates).await,
+            Some(result) => result.await.ok(),
         }
-        let _ = status.wait_for(|status| status.phase != UpdatePhase::Checking).await;
     }
 
     /// Decide a quit. With an install on quit staged, the quit is held while
@@ -662,23 +675,26 @@ impl Updater {
         true
     }
 
-    /// Enter `next` and publish its status.
+    /// Enter `next` and publish its status. Leaving Checking hands that
+    /// check's result to whoever waits for it.
     fn set(&self, state: &mut State, next: State) {
+        let was_checking = matches!(*state, State::Checking);
         *state = next;
-        if let Some(status) = state.status() {
-            self.inner.status.send_replace(status);
+        let status = state.status();
+        if let Some(status) = &status {
+            self.inner.status.send_replace(status.clone());
+        }
+        if was_checking && !matches!(*state, State::Checking) {
+            for waiter in std::mem::take(&mut *self.check_waiters()) {
+                if let Some(status) = &status {
+                    waiter.send(status.clone()).ok();
+                }
+            }
         }
     }
 
-    /// Enter [`State::Checking`] from [`State::Idle`] only: no check ran yet.
-    fn begin_check_from_idle(&self) -> bool {
-        let mut state = self.lock();
-        if !matches!(*state, State::Idle) {
-            return false;
-        }
-        self.set(&mut state, State::Checking);
-        drop(state);
-        true
+    fn check_waiters(&self) -> MutexGuard<'_, Vec<oneshot::Sender<UpdateStatus>>> {
+        self.inner.check_waiters.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Check using the user's release-candidate preference. Never downloads.
@@ -688,8 +704,8 @@ impl Updater {
         }
     }
 
-    /// The check [`Self::begin_check`] began.
-    async fn finish_check(&self, include_candidates: bool) {
+    /// The check [`Self::begin_check`] began; the status it settled on.
+    async fn finish_check(&self, include_candidates: bool) -> Option<UpdateStatus> {
         let next = match self.fetch_release(include_candidates).await {
             Ok(Some(release)) => {
                 tracing::info!(version = %release.version_text, "update available");
@@ -698,7 +714,9 @@ impl Updater {
             Ok(None) => State::UpToDate,
             Err(error) => State::CheckFailed(error),
         };
-        self.set(&mut self.lock(), next);
+        let mut state = self.lock();
+        self.set(&mut state, next);
+        state.status()
     }
 
     /// The newer release the first answering endpoint announces.
@@ -992,8 +1010,8 @@ impl UpdatePort for Updater {
         self.advance(Intent::InstallOnQuit, Some(version)).await;
     }
 
-    async fn check_for_launch(&self) {
-        self.launch_check().await;
+    async fn check_for_launch(&self) -> Option<UpdateStatus> {
+        self.launch_check().await
     }
 }
 

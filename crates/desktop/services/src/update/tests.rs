@@ -625,6 +625,65 @@ async fn a_launch_check_after_the_startup_check_settled_makes_no_second_request(
 }
 
 #[tokio::test]
+async fn a_launch_check_waits_for_preferences_from_a_slow_launch_and_checks_once() {
+    let signer = Signer::new();
+    let source = FakeSource::release(&signer, b"new AppImage");
+    let rig = Rig::new(&signer, &source, Box::new(FakeInstaller::answering(vec![])));
+
+    let launch = rig.updater.clone();
+    let launched = tokio::spawn(async move { launch.check_for_launch().await });
+    // The webview sends the preferences ten minutes late.
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    tokio::time::resume();
+    assert!(!launched.is_finished(), "the press was given up on a slow launch");
+    rig.updater.check_on_startup(false, false).await;
+    let result = tokio::time::timeout(WAIT, launched).await.expect("settled").expect("task");
+
+    assert_eq!(source.manifest_requests(), 1);
+    assert_eq!(result.map(|status| status.phase), Some(UpdatePhase::Available));
+}
+
+#[tokio::test]
+async fn a_slow_ordinary_launch_with_automatic_checks_off_makes_no_request() {
+    let signer = Signer::new();
+    let source = FakeSource::release(&signer, b"new AppImage");
+    let rig = Rig::new(&signer, &source, Box::new(FakeInstaller::answering(vec![])));
+
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    tokio::time::resume();
+    rig.updater.check_on_startup(false, false).await;
+
+    assert_eq!(source.manifest_requests(), 0);
+    assert_eq!(rig.phase(), UpdatePhase::Idle);
+}
+
+#[tokio::test]
+async fn a_launch_check_that_joins_a_check_returns_that_checks_result_not_a_later_one() {
+    let signer = Signer::new();
+    let source = FakeSource::release(&signer, b"new AppImage");
+    let rig = Rig::new(&signer, &source, Box::new(FakeInstaller::answering(vec![])));
+    rig.updater.check_on_startup(false, false).await;
+    // A check is under way when the press arrives.
+    assert!(rig.updater.begin_check());
+    let launch = rig.updater.clone();
+    let launched = tokio::spawn(async move { launch.check_for_launch().await });
+    while rig.updater.check_waiters().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    // That check finds nothing; a manual check then finds RELEASE, both
+    // before the launch check runs again.
+    rig.updater.set(&mut rig.updater.lock(), super::State::UpToDate);
+    rig.updater.check(false).await;
+    assert_eq!(rig.phase(), UpdatePhase::Available);
+
+    let result = tokio::time::timeout(WAIT, launched).await.expect("settled").expect("task");
+    assert_eq!(result.map(|status| status.phase), Some(UpdatePhase::UpToDate));
+    assert_eq!(source.manifest_requests(), 1, "the launch check made a request of its own");
+}
+
+#[tokio::test]
 async fn a_button_for_another_release_leaves_the_release_now_held_untouched() {
     let signer = Signer::new();
     let source = FakeSource::release(&signer, b"new AppImage");

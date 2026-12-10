@@ -48,14 +48,16 @@
 //! A button pressed on a notification an earlier run of the app posted
 //! reaches this run when the OS relaunches the app to deliver it (macOS,
 //! astro-plan-fzwjn). Its request identifier names its release
-//! ([`version_of`]), so the offer acts on it once a check finds that
-//! release installable, and drops it once the check settles on anything
-//! else (`judge_launched`). The press is itself a request for one check
-//! ([`UpdatePort::check_for_launch`]), even with automatic checks off; the
-//! responses wait for that check alone and are dropped once it is over.
-//! The button installs only the release it was pressed for
-//! ([`UpdatePort::install_release_now`]). The answered release is not
-//! offered again.
+//! ([`version_of`]). A check that already settled judges it at once
+//! (`judge_launched`). Otherwise the press is a request for one check
+//! ([`UpdatePort::check_for_launch`]), even with automatic checks off, which
+//! waits however long the launch takes for the startup preferences and
+//! joins a check under way. The press acts when the result of that check
+//! offers its release and is dropped on any other result, then forgotten: a
+//! later check never revives or decides it. The button installs only the
+//! release it was pressed for ([`UpdatePort::install_release_now`]). The
+//! answered release is not offered again, and a choice on any alert for the
+//! release this run posts withdraws the one still posted.
 //!
 //! [`SystemOffer`] is the seam to the OS ([`platform`]): macOS posts through
 //! `UNUserNotificationCenter` in a category carrying both actions, Windows
@@ -67,6 +69,8 @@
 mod macos;
 #[cfg(not(target_os = "macos"))]
 mod notify;
+#[cfg(any(target_os = "macos", test))]
+mod requests;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
@@ -258,9 +262,9 @@ enum Event {
         version: String,
         action: OfferAction,
     },
-    /// The check the responses from an earlier run asked for is over, or
-    /// none will run.
-    LaunchChecked,
+    /// The check the responses from an earlier run asked for, or joined,
+    /// settled on this status; `None` when the updater ended first.
+    LaunchChecked(Option<UpdateStatus>),
     /// The update status ended with the updater.
     Ended,
 }
@@ -499,7 +503,8 @@ struct Offer<P, S, L> {
     /// The notification for `offered`, while it is posted and unanswered.
     outstanding: Option<Outstanding>,
     /// The button pressed on each release's notification an earlier run
-    /// posted, until the check they asked for settles whether it applies.
+    /// posted, until the result of the check they asked for, or joined,
+    /// settles whether it applies.
     launched: BTreeMap<String, OfferAction>,
     /// Whether that check is under way.
     launch_checking: bool,
@@ -535,14 +540,7 @@ where
                     }
                     Some(Event::HeadsUp { version }) => self.on_heads_up(&version),
                     Some(Event::Launch { version, action }) => self.on_launch(version, action),
-                    Some(Event::LaunchChecked) => {
-                        self.launch_checking = false;
-                        let now = self.status.current();
-                        self.settle_launched(&now);
-                        for (version, action) in std::mem::take(&mut self.launched) {
-                            self.drop_launched(&version, action, &now);
-                        }
-                    }
+                    Some(Event::LaunchChecked(result)) => self.on_launch_checked(result).await,
                     Some(Event::Ended) | None => return,
                 },
                 () = at(self.carried_until()) => self.stop_carrying(),
@@ -551,11 +549,11 @@ where
     }
 
     async fn on_status(&mut self, status: UpdateStatus) {
-        if self.settle_launched(&status) {
-            return;
-        }
         let available = status.version.clone().filter(|_| status.phase == UpdatePhase::Available);
         match available {
+            // A press from an earlier run waits for its own check to say
+            // whether it answered this release: no alert meanwhile.
+            Some(version) if self.launched.contains_key(&version) => {}
             Some(version) if self.offered.as_ref() == Some(&version) => {
                 // Still posted, or answered, closed or withdrawn earlier.
                 if self.carried_until().is_none() {
@@ -611,6 +609,13 @@ where
 
     fn on_response(&mut self, version: &str, response: Response) {
         if self.offered.as_deref() == Some(version) && self.outstanding.take().is_some() {
+            if matches!(response, Response::Chose(_)) {
+                // The user answered an alert for this release, maybe one an
+                // earlier post or run left under the same request: take the
+                // one still posted off screen, so no second alert offers
+                // buttons for a release already answered.
+                self.system.withdraw();
+            }
             self.publish(version, OfferChannel::InApp);
         }
         let Response::Chose(action) = response else { return };
@@ -632,57 +637,59 @@ where
     }
 
     /// A button pressed on the notification for `version` an earlier run
-    /// posted. It waits for one check, which it asks for unless one is
-    /// under way or already settled.
+    /// posted. A check that already settled judges it now; else it waits
+    /// for the result of the one check it asks for, or joins.
     fn on_launch(&mut self, version: String, action: OfferAction) {
-        self.launched.insert(version, action);
         let now = self.status.current();
-        self.settle_launched(&now);
-        if self.launched.is_empty() || self.launch_checking {
+        if judge_launched(&now, &version, action) != Launched::Wait {
+            self.settle_launched(&version, action, &now);
+            return;
+        }
+        self.launched.insert(version, action);
+        if self.launch_checking {
             return;
         }
         self.launch_checking = true;
         let (port, events) = (self.port.clone(), self.events.clone());
         tokio::spawn(async move {
-            port.check_for_launch().await;
-            events.send(Event::LaunchChecked).ok();
+            let result = port.check_for_launch().await;
+            events.send(Event::LaunchChecked(result)).ok();
         });
     }
 
-    /// Run the button pressed on an earlier run's notification whose release
-    /// `status` offers, and drop each `status` rules out; the rest keep
-    /// waiting. True when one ran for the release `status` offers, which is
-    /// then not offered again: the user already answered it.
-    fn settle_launched(&mut self, status: &UpdateStatus) -> bool {
-        let mut acted = false;
+    /// The check the waiting presses asked for, or joined, settled on
+    /// `result`: each press acts or is dropped against that result alone,
+    /// never against a later check, and is then forgotten. Whatever the
+    /// status shows now is offered as usual.
+    async fn on_launch_checked(&mut self, result: Option<UpdateStatus>) {
+        self.launch_checking = false;
+        let result = result.unwrap_or_else(UpdateStatus::idle);
         for (version, action) in std::mem::take(&mut self.launched) {
-            match judge_launched(status, &version, action) {
-                Launched::Wait => {
-                    self.launched.insert(version, action);
-                }
-                Launched::Drop => self.drop_launched(&version, action, status),
-                Launched::Act => {
-                    let offered_now = status.phase == UpdatePhase::Available;
-                    if self.offered.as_deref() == Some(version.as_str()) {
-                        // This run's own alert for the release is still on
-                        // screen: the user answered the earlier one.
-                        self.withdraw();
-                    } else if offered_now {
-                        self.withdraw();
-                        self.offered = Some(version.clone());
-                        self.publish(&version, OfferChannel::InApp);
-                    }
-                    self.on_response(&version, Response::Chose(action));
-                    self.settled_one();
-                    acted |= offered_now;
-                }
-            }
+            self.settle_launched(&version, action, &result);
         }
-        acted
+        let now = self.status.current();
+        self.on_status(now).await;
     }
 
-    fn drop_launched(&self, version: &str, action: OfferAction, status: &UpdateStatus) {
-        tracing::info!(?action, version, phase = ?status.phase, "a stale offer button from an earlier run was ignored");
+    /// Run the button pressed on an earlier run's notification for
+    /// `version` when `result` offers it, else drop it.
+    fn settle_launched(&mut self, version: &str, action: OfferAction, result: &UpdateStatus) {
+        if judge_launched(result, version, action) != Launched::Act {
+            tracing::info!(?action, version, phase = ?result.phase, "a stale offer button from an earlier run was ignored");
+            self.settled_one();
+            return;
+        }
+        if self.offered.as_deref() == Some(version) {
+            // This run's own alert for the release is still on screen: the
+            // user answered the earlier one.
+            self.withdraw();
+        } else if result.phase == UpdatePhase::Available {
+            // Answered already: offered in-app, not posted.
+            self.withdraw();
+            self.offered = Some(version.to_owned());
+            self.publish(version, OfferChannel::InApp);
+        }
+        self.on_response(version, Response::Chose(action));
         self.settled_one();
     }
 
