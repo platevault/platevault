@@ -31,7 +31,7 @@ The user moves library-Unusable frames belonging to Project `NGC 7000 HOO` to th
 ## Steps
 
 ### S1 — Open Project Wrap up and review Trash eligibility {#S1}
-- **Do:** In `NGC 7000 HOO`, open Clean up from Wrap up ▾, select removal of the Project's Symlinks View, review the file list, and confirm. Open Move to Trash and read its rejected-frame offer and refusals.
+- **Do:** In `NGC 7000 HOO`, open Wrap up… from the Project menu, select removal of the Project's Symlinks View in Clean up, review the file list, and proceed. On Move to Trash, read its rejected-frame offer and refusals.
 - **Expect:** Trash offers exactly 10 of this Project's library-Unusable frames: the two 18 Sep frames, four 30 Sep frames other than F-dup, F-ab and F-res, and MX-1 and MX-2. It lists three refusals: F-prep because open Project `NGC 7000 Ha deep` still has it in its View; F-dup because one copy is on `Scratch`, which has no OS Trash; and C-x because `Cold-1 captures` is Offline. F-res is eligible: PlateVault records no Result lineage, and an Output file is not a custody reason.
 - **Expect (negative):** No Usable or Unreviewed frame is offered. The offer includes only Unusable frames in this Project's sessions, not every Unusable frame in the library. No capture moves before confirmation, and no link or copy from another Project's View is moved.
 - **Trace:** PRJ-FR-14, PRJ-FR-15 · STO-FR-14, STO-FR-15 · D-W93, D-W97

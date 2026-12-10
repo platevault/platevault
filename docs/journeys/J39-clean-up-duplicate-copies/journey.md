@@ -1,7 +1,7 @@
 ---
 id: J39
 title: Clean up duplicate copies found through the Duplicates filter in Wrap up
-version: 6
+version: 7
 status: draft
 last_reviewed: 2026-10-12
 actors: [primary-user]
@@ -66,7 +66,7 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
 
 ### S3 — Review the Project's duplicate-copy offer {#S3}
 
-- **Do:** Open Project `NGC 7000 HOO` and its Wrap up ▾. Open Clean up and confirm with nothing selected, so it is Skipped, then open Move to Trash and read its duplicate-copy group.
+- **Do:** Open Project `NGC 7000 HOO` and pick Wrap up… in its Project menu. On Clean up, proceed with nothing selected, so it is Skipped, then read Move to Trash's duplicate-copy group.
 - **Expect:** The offer names each extra copy and the kept copy. The kept copies follow PRJ-FR-15: the registered Captures or Calibration copy is kept in preference to another location, and the earliest-registered such location is kept when there is more than one. For C-1 the kept copy is in `Cold-1 captures`, not `Spare captures`.
 - **Expect (negative):** The Duplicates review itself has no copy-removal action. No file moves while the Trash offer is being reviewed.
 - **Trace:** PRJ-FR-14 (primary), PRJ-FR-15; LIB-FR-22; STO-FR-16
@@ -101,7 +101,7 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
 
 ### S6a — Read the kept copy for a tie inside one location {#S6a}
 
-- **Do:** Outside PlateVault, copy only the M-1 and M-2 files from `Astro-T7/Captures/M33/2026-10-04/` to a new folder `Astro-T7/Captures/M33/2026-10-04 copy/` and set the two copies' file creation and modification times to 2026-09-01 00:00 local, so they are older than the originals. In Settings › Locations, rescan `Astro-T7 captures`. Open Move to Trash from `NGC 7000 HOO`'s Wrap up ▾ and read the duplicate-copy group for M-1 and M-2. Close the dialog with Cancel.
+- **Do:** Outside PlateVault, copy only the M-1 and M-2 files from `Astro-T7/Captures/M33/2026-10-04/` to a new folder `Astro-T7/Captures/M33/2026-10-04 copy/` and set the two copies' file creation and modification times to 2026-09-01 00:00 local, so they are older than the originals. In Settings › Locations, rescan `Astro-T7 captures`. Pick Wrap up… in `NGC 7000 HOO`'s Project menu and on Move to Trash read the duplicate-copy group for M-1 and M-2. Close the dialog with Cancel.
 - **Expect:** M-1 and M-2 each have two copies in `Astro-T7 captures`, the earliest-registered location, so they tie for the kept copy. For each, the original under `M33/2026-10-04/`, which PlateVault catalogued first, is preselected as the kept copy, and the `2026-10-04 copy/` file is offered as an extra copy, although its file is older. M-1's put-back `Spare` copy is offered as well.
 - **Expect (negative):** No file moves, because the user confirmed nothing. The older file times do not make a copy the kept copy.
 - **Trace:** PRJ-FR-15; STO-FR-16; STO-AC-28 · D-W74, D-W116
@@ -156,3 +156,6 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
 - **Δ6** 2026-12-10 · S3, S4, S5, S6a, +G8 · behavior-change
   Move to Trash opens from Wrap up ▾ in its own dialog, and its **Move to Trash** button is the one confirm; there is no Trash step or step strip.
   Evidence: D-W174, PRJ-FR-14, PR #2069 review · by: w1-ui (intent-gated)
+- **Δ7** 2026-12-10 · S3, S4, S5 · behavior-change
+  Move to Trash is the second step of the one Wrap up dialog that Wrap up… in the Project menu opens; its Proceed runs the move, and proceeding with nothing ticked records it Skipped. The Wrap up ▾ dropdown is gone.
+  Evidence: D-W175 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)
