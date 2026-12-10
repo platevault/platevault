@@ -693,9 +693,14 @@ pub async fn backfill_session_targets(pool: &SqlitePool) -> Result<usize, Contra
         let Some(target_id) = frames.iter().find_map(|f| resolved.get(f)) else {
             continue;
         };
-        repo::set_acquisition_session_canonical_target_if_null(pool, &session.id, target_id)
-            .await
-            .map_err(db_err)?;
+        let changed =
+            repo::set_acquisition_session_canonical_target_if_null(pool, &session.id, target_id)
+                .await
+                .map_err(db_err)?;
+        if !changed {
+            // Another pass linked it first; it owns propagation and the count.
+            continue;
+        }
         // T075/FR-052: newly resolved via back-fill → propagate.
         propagate_target_to_projects(pool, &session.id, target_id).await?;
         linked += 1;
