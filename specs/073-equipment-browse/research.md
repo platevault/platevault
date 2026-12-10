@@ -13,7 +13,7 @@ Answers to the questions `astro-plan-v25w` and issue #1370 leave for this spec, 
 - The rebuild has a registered rig per session: the `confirmed` equipment association (`crates/persistence/library/src/schema.sql:283`), named by `equipment.name` (`schema.sql:266`). 064 defines the rig as that association (`specs/064-library-inventory/spec.md:94`, LIB-FR-05; Rig entity at `:146`).
 - The legacy composite `telescop|instrume|focal_length_mm` (`crates/sessions/src/optic_train.rs:31-54`) with its `-` sentinel is an attribution key, not a display name. This spec does not show it.
 - Fallback: a session with no confirmed rig reads "No rig". The string already exists in the UI messages (`apps/desktop-ui/messages/en-GB.json:808`, `session_no_rig`), as does the column header `sessions_column_rig` (`:834`). The session page already shows the rig name or "no rig" (`apps/desktop-ui/src/features/library/session-page.tsx:106`).
-- Open: whether a suggested or needs-review rig shows its name (Q3). In both answers it is not the session's rig: 064 LIB-FR-05 defines the rig as the confirmed association. So Q3 changes display only, through a separate `suggestedRig` field (data-model.md).
+- Open: whether a suggested or needs-review rig shows its name (Q3). In both answers it is not the session's rig: 064 LIB-FR-05 defines the rig as the confirmed association. So Q3 changes display only, through a separate `suggestedRig` field (data-model.md). A needs-review association can carry no equipment id: a regroup that merges two confirmed rigs writes such a conflict (`crates/persistence/library/src/lib.rs:5063-5072`). It has no name to show, so `suggestedRig` is `null` there and the cell reads "No rig" (EQB-FR-20).
 
 ## R3. Filtering never changes identity
 
