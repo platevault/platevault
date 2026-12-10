@@ -1,6 +1,6 @@
 /**
  * View settings: the chosen application, its recorded capability evidence,
- * the View mode and the processing location (J23 S8,
+ * the View mode and the folder (J23 S8,
  * PREP-FR-01, PREP-FR-02, PREP-FR-17).
  */
 import { useQuery } from "@tanstack/react-query"
@@ -86,7 +86,7 @@ export function ViewSettingsSummary({ settings }: { settings: ProjectViewSetting
           // An application with no evidence reads as unknown, never as read-only (PREP-FR-02, PREP-AC-11).
           ...(profile ? [{ label: m.view_input_writes(), value: <StatusBadge kind="write" value={WRITE_STATUS[profile.capabilityEvidence.inputBehavior ?? "unknown"]} /> }] : []),
           { label: m.project_view_mode(), value: modeText(m, settings.mode) },
-          { label: m.project_view_location(), value: settings.parent ? pathText(settings.parent) : m.apply_refused_no_folder(), mono: settings.parent !== null },
+          { label: m.project_view_folder(), value: settings.parent ? pathText(settings.parent) : m.apply_refused_no_folder(), mono: settings.parent !== null },
         ]}
     />
   )

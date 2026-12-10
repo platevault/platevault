@@ -2501,6 +2501,8 @@ export type ApplyPreview_Deserialize = {
 	changedCopies: NativePathWire[],
 	/**  What `View (previous)/` still holds, with its review. */
 	leftovers: PreviousItem_Deserialize[],
+	/**  Each light session's dark settings key: darks match within one key. */
+	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
 };
 
@@ -2531,6 +2533,8 @@ export type ApplyPreview_Serialize = {
 	changedCopies: NativePathWire[],
 	/**  What `View (previous)/` still holds, with its review. */
 	leftovers: PreviousItem_Serialize[],
+	/**  Each light session's dark settings key: darks match within one key. */
+	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
 };
 

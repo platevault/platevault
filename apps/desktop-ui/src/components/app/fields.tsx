@@ -52,6 +52,8 @@ export interface FieldProps {
   description?: ReactNode
   /** Names the field and the problem; several messages show one per line. */
   error?: string | readonly string[]
+  /** Marks the control invalid with no error line, for a host that shows the problem only as the field's state. */
+  invalid?: boolean
   required?: boolean
   /** The control's id; generated when omitted. A SettingsRow supplies its own. */
   id?: string
@@ -73,7 +75,7 @@ export interface FieldProps {
 }
 
 /** The props every concrete field shares with Field. */
-type FieldChrome = Pick<FieldProps, "label" | "description" | "error" | "required" | "id" | "className" | "hideLabel">
+type FieldChrome = Pick<FieldProps, "label" | "description" | "error" | "invalid" | "required" | "id" | "className" | "hideLabel">
 
 const joinIds = (...ids: Array<string | undefined>) => ids.filter(Boolean).join(" ") || undefined
 
@@ -97,15 +99,16 @@ function FieldErrors({ id, errors }: { id: string; errors: readonly string[] }) 
   )
 }
 
-export function Field({ label, description, error, required, id, className, after, hideLabel = false, children }: FieldProps) {
+export function Field({ label, description, error, invalid = false, required, id, className, after, hideLabel = false, children }: FieldProps) {
   const inRow = useInSettingsSection()
   const autoId = useId()
   const errors = toErrors(error)
+  const isInvalid = errors.length > 0 || invalid
   const control = (controlId: string, labelId: string, descriptionId: string | undefined, errorId: string | undefined): FieldControlProps => ({
     id: controlId,
     "aria-labelledby": labelId,
     "aria-describedby": joinIds(descriptionId, errors.length > 0 ? errorId : undefined),
-    "aria-invalid": errors.length > 0 ? true : undefined,
+    "aria-invalid": isInvalid ? true : undefined,
     "aria-required": required ? true : undefined,
   })
 
@@ -132,7 +135,7 @@ export function Field({ label, description, error, required, id, className, afte
     // The in-row control height stands in for the input height inside the cell.
     const field = children(control(base, labelId, undefined, undefined))
     return (
-      <div className={cn("grid min-w-0 [--control-h-md:var(--control-h-sm)]", className)} data-invalid={errors.length > 0 ? true : undefined}>
+      <div className={cn("grid min-w-0 [--control-h-md:var(--control-h-sm)]", className)} data-invalid={isInvalid ? true : undefined}>
         <Label id={labelId} htmlFor={base} className="sr-only">
           {label}
         </Label>
@@ -148,7 +151,7 @@ export function Field({ label, description, error, required, id, className, afte
     )
   }
   return (
-    <div className={cn("grid min-w-0 content-start gap-1.5", className)} data-invalid={errors.length > 0 ? true : undefined}>
+    <div className={cn("grid min-w-0 content-start gap-1.5", className)} data-invalid={isInvalid ? true : undefined}>
       <Label id={labelId} htmlFor={base} className="leading-snug">
         {label}
       </Label>
