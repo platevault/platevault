@@ -7,7 +7,7 @@
  * check is the library's, and a session whose pins are not read yet reads
  * as waiting, never as pinned.
  */
-import type { ApplyPreview_Serialize, CriterionId, InputKind, PinHealth as StoredHealth, PinState_Serialize, ProjectInputs_Serialize, SessionAdmission_Serialize, ViewPlanEntry } from "@/api/ipc"
+import type { ApplyPreview_Serialize, CriterionId, InputKind, InputRef, PinHealth as StoredHealth, PinState_Serialize, ProjectCapture_Serialize, ProjectInputs_Serialize, SessionAdmission_Serialize, ViewPlanEntry } from "@/api/ipc"
 import { formatDate } from "@/lib/format"
 import { type MessageRef, msg, verbatim } from "@/lib/i18n"
 import { calibrationSourceLink } from "./calibration-choices"
@@ -102,23 +102,16 @@ function cell(kind: PinKind, admission: SessionAdmission_Serialize | undefined, 
   return { kind, choice, source: name, link: calibrationSourceLink(source), master: null, evidence: evidenceOf(pin.target, night), health, mixed }
 }
 
-/**
- * Whether sessions of one group with the same settings pin different dark
- * versions: the check's mixed-dark finding, read from the pins, so a refused
- * layout cannot hide it. `settingsOf` names a session's settings (its capture key without the night), or null while unread.
- */
-export function mixedDarkPins(inputs: ProjectInputs_Serialize, admissions: ReadonlyMap<string, SessionAdmission_Serialize>, settingsOf: (sessionId: string) => string | null): boolean {
-  const pins = new Map<string, Set<string>>()
-  for (const member of inputs.desired.sessions) {
-    const pin = admissions.get(member.sessionId)?.calibration.dark
-    const settings = settingsOf(member.sessionId)
-    if (!pin || settings === null || pin.state === "unresolved" || pin.state === "declined") continue
+/** The dark versions the Project's included lights pin, across every filter and raw-set revision; mixed when more than one. */
+export function mixedDarkVersions(lights: readonly Pick<ProjectCapture_Serialize, "sessionId" | "inclusion">[], pins: ReadonlyMap<string, PinState_Serialize>): { mixed: boolean; versions: InputRef[] } {
+  const versions = new Map<string, InputRef>()
+  for (const sessionId of new Set(lights.filter((l) => l.inclusion.state === "included").map((l) => l.sessionId))) {
+    const pin = pins.get(sessionId)
+    if (pin?.state !== "pinned") continue
     const input = pin.target.input
-    const version = input.form === "master" ? `master:${input.masterId}:${input.revision}` : `set:${input.sessionId}`
-    const at = `${member.groupId}|${settings}`
-    pins.set(at, (pins.get(at) ?? new Set<string>()).add(version))
+    versions.set(input.form === "master" ? `master:${input.masterId}:${input.revision}` : `raw_set:${input.sessionId}:${input.groupingRevision}`, input)
   }
-  return [...pins.values()].some((versions) => versions.size > 1)
+  return { mixed: versions.size > 1, versions: [...versions.values()] }
 }
 
 /**

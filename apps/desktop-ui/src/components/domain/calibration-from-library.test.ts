@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest"
 import type { ApplyPreview_Serialize, NativePathWire, PinState_Serialize, ProjectInputs_Serialize, SessionAdmission_Serialize, ViewPlanEntry } from "@/api/ipc"
 import { formatDate } from "@/lib/format"
 import { m, say, verbatim } from "@/lib/i18n"
-import { diagramGroups } from "./calibration-from-library"
+import { diagramGroups, mixedDarkVersions } from "./calibration-from-library"
 
 const P = "p"
 const G1 = "g1"
@@ -164,5 +164,26 @@ describe("diagramGroups", () => {
   it("reads a session whose pins could not be read as unreadable, never as waiting", () => {
     const groups = diagramGroups(inputs(), preview([light("c3", "/p/NGC 7000 HOO/View/NIGHT_2026-09-20/Lights/OIII/c.fits")]), new Map(), words, new Set([S2]))
     expect(groups[0]!.nights[0]!.lights[0]!.calibration.map((c) => c.health)).toEqual(["unreadable", "unreadable", "unreadable"])
+  })
+})
+
+describe("mixedDarkVersions", () => {
+  const capture = (sessionId: string, included = true) => ({ sessionId, inclusion: included ? { state: "included", basis: "default" } : { state: "excluded", basis: "user" } }) as Parameters<typeof mixedDarkVersions>[0][number]
+  const master = (revision: number) => ({ state: "pinned", origin: "automatic", target: { input: { form: "master", masterId: "mst", revision } } }) as unknown as PinState_Serialize
+  const rawSet = (groupingRevision: number) => ({ state: "pinned", origin: "automatic", target: { input: { form: "raw_set", sessionId: "darks", groupingRevision } } }) as unknown as PinState_Serialize
+  const HA = "ha-night-1"
+  const HA2 = "ha-night-2"
+  const OIII = "oiii-night-1"
+  it.each([
+    { name: "same version on all lights", lights: [capture(HA), capture(HA2), capture(OIII)], pins: [[HA, master(3)], [HA2, master(3)], [OIII, master(3)]], mixed: false, versions: 1 },
+    { name: "two versions on the same filter", lights: [capture(HA), capture(HA2)], pins: [[HA, master(3)], [HA2, master(4)]], mixed: true, versions: 2 },
+    { name: "two versions across filters", lights: [capture(HA), capture(OIII)], pins: [[HA, master(3)], [OIII, master(4)]], mixed: true, versions: 2 },
+    { name: "two versions across raw-set revisions", lights: [capture(HA), capture(HA2)], pins: [[HA, rawSet(3)], [HA2, rawSet(4)]], mixed: true, versions: 2 },
+    { name: "the second light excluded", lights: [capture(HA), capture(HA2, false)], pins: [[HA, master(3)], [HA2, master(4)]], mixed: false, versions: 1 },
+    { name: "a refused layout", lights: [capture(HA), capture(OIII)], pins: [[HA, master(3)], [OIII, master(4)]], mixed: true, versions: 2 },
+  ] as const)("$name", ({ lights, pins, mixed, versions }) => {
+    const result = mixedDarkVersions(lights, new Map(pins as unknown as [string, PinState_Serialize][]))
+    expect(result.mixed).toBe(mixed)
+    expect(result.versions).toHaveLength(versions)
   })
 })
