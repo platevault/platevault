@@ -102,15 +102,30 @@ where
 ///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on query failure.
-pub async fn last_scanned_by_root(
-    pool: &SqlitePool,
+/// Connection-level variant of [`last_scanned_by_root`].
+///
+/// # Errors
+/// Returns `persistence_core::DbError::Database` on query failure.
+pub async fn last_scanned_by_root_conn(
+    conn: &mut SqliteConnection,
 ) -> DbResult<std::collections::HashMap<String, String>> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT root_id, MAX(last_scanned_at) FROM inbox_source_groups GROUP BY root_id",
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     Ok(rows.into_iter().collect())
+}
+
+/// Pool variant of [`last_scanned_by_root_conn`]; reads on one pooled connection.
+///
+/// # Errors
+/// Returns `DbError::Database` if the query fails.
+pub async fn last_scanned_by_root(
+    pool: &SqlitePool,
+) -> DbResult<std::collections::HashMap<String, String>> {
+    let mut conn = pool.acquire().await?;
+    last_scanned_by_root_conn(&mut conn).await
 }
 
 // ── InboxItem CRUD ────────────────────────────────────────────────────────────
@@ -262,8 +277,12 @@ pub struct InboxSourceGroupListRow {
 ///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on connection failure.
-pub async fn list_unclassified_source_groups(
-    pool: &SqlitePool,
+/// Connection-level variant of [`list_unclassified_source_groups`].
+///
+/// # Errors
+/// Returns `persistence_core::DbError::Database` on connection failure.
+pub async fn list_unclassified_source_groups_conn(
+    conn: &mut SqliteConnection,
     limit: i64,
 ) -> DbResult<Vec<InboxSourceGroupListRow>> {
     let rows = sqlx::query_as::<_, InboxSourceGroupListRow>(
@@ -287,7 +306,19 @@ pub async fn list_unclassified_source_groups(
          LIMIT ?",
     )
     .bind(limit)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     Ok(rows)
+}
+
+/// Pool variant of [`list_unclassified_source_groups_conn`]; reads on one pooled connection.
+///
+/// # Errors
+/// Returns `DbError::Database` if the query fails.
+pub async fn list_unclassified_source_groups(
+    pool: &SqlitePool,
+    limit: i64,
+) -> DbResult<Vec<InboxSourceGroupListRow>> {
+    let mut conn = pool.acquire().await?;
+    list_unclassified_source_groups_conn(&mut conn, limit).await
 }

@@ -30,10 +30,11 @@ mod tests;
 pub use dependents::{count_root_dependents, relative_paths_for_root};
 pub use source_state::{
     get_source_kind_and_path, get_source_organization_state, get_source_path, list_active_flags,
-    set_source_active, set_source_organization_state, set_source_path,
+    list_active_flags_conn, set_source_active, set_source_organization_state, set_source_path,
 };
 pub use sources::{
-    find_sources_by_path, list_sources, register_source, register_source_batch, remove_source,
+    find_sources_by_path, list_sources, list_sources_conn, register_source, register_source_batch,
+    remove_source,
 };
 pub use wizard_state::{complete_first_run, get_first_run_state, restart_first_run};
 

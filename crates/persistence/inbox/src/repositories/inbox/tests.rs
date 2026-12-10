@@ -2633,3 +2633,35 @@ async fn deleting_an_old_master_row_at_a_folder_keeps_the_folders_group() {
     );
     assert_eq!(ids("SELECT inbox_item_id FROM inbox_classifications").await, ["m-pq"]);
 }
+
+/// `inbox_list` reads items and grouping keys in one read transaction: an item
+/// committed between the reads must not appear in only one of them.
+#[tokio::test]
+async fn inbox_list_reads_share_one_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}/inbox.db?mode=rwc", dir.path().display());
+    let db = Database::connect(&url).await.unwrap();
+    db.migrate().await.unwrap();
+    let pool = db.pool().clone();
+    sqlx::query(
+        "INSERT INTO registered_sources (id, kind, path, created_at, organization_state, created_via) \
+         VALUES ('root-1', 'light_frames', '/r', '2026-01-01T00:00:00Z', 'unorganized', 'first_run')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    insert_inbox_item(&pool, &sample_item_at("item-1", "a")).await.unwrap();
+
+    let mut tx = pool.begin().await.unwrap();
+    let before = list_unacknowledged_across_roots_conn(&mut tx, 500).await.unwrap();
+    insert_inbox_item(&pool, &sample_item_at("item-2", "b")).await.unwrap();
+    let after = list_unacknowledged_across_roots_conn(&mut tx, 500).await.unwrap();
+    let ids: Vec<String> = after.iter().map(|r| r.id.clone()).collect();
+    let keys = grouping_keys_for_items_conn(&mut tx, &ids).await.unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(before.len(), 1);
+    assert_eq!(after.len(), 1, "a second read on the same tx sees the same snapshot");
+    assert!(keys.len() <= 1);
+    assert_eq!(list_unacknowledged_across_roots(&pool, 500).await.unwrap().len(), 2);
+}

@@ -840,3 +840,33 @@ async fn count_root_dependents_counts_plan_items() {
     assert_eq!(counts.plan_items, 1);
     assert_eq!(counts.total(), 1);
 }
+
+/// `roots_list` reads sources and active flags in one read transaction: a root
+/// registered or disabled between the two reads must not show up in only one.
+#[tokio::test]
+async fn sources_and_active_flags_share_one_snapshot() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let url = format!("sqlite://{}/roots.db?mode=rwc", dir.path().display());
+    let db = Database::connect(&url).await.expect("connect");
+    db.migrate().await.expect("migrations");
+    let pool = db.pool().clone();
+    let req = |path: &str| RegisterSourceRequest {
+        kind: SourceKind::LightFrames,
+        path: path.to_owned(),
+        kind_subtype: None,
+        scan_depth: ScanDepth::Recursive,
+        organization_state: OrganizationState::Organized,
+    };
+    let first = register_source(&pool, &req("/astro/a")).await.unwrap();
+
+    let mut tx = pool.begin().await.unwrap();
+    let sources = list_sources_conn(&mut tx).await.unwrap();
+    register_source(&pool, &req("/astro/b")).await.unwrap();
+    set_source_active(&pool, &first.source_id, false).await.unwrap();
+    let flags = list_active_flags_conn(&mut tx).await.unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(sources.len(), 1);
+    assert_eq!(flags.len(), 1, "flags must not include a source the list missed");
+    assert_eq!(flags.get(&first.source_id), Some(&true), "flag must match the snapshot");
+}

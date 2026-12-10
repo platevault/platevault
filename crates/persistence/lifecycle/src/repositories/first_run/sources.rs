@@ -8,7 +8,7 @@ use domain_core::first_run::{
     RegisterSourceBatchResponse, RegisterSourceRequest, RegisterSourceResponse, SourceKind,
 };
 use domain_core::ids::Timestamp;
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
 use persistence_core::{DbError, DbResult};
@@ -183,12 +183,19 @@ pub async fn register_source_batch(
 /// # Errors
 ///
 /// Returns `persistence_core::DbError::Database` on query failure.
-pub async fn list_sources(pool: &SqlitePool) -> DbResult<Vec<RegisterSourceResponse>> {
+/// Connection-level variant of [`list_sources`].
+///
+/// # Errors
+///
+/// Returns `persistence_core::DbError::Database` on query failure.
+pub async fn list_sources_conn(
+    conn: &mut SqliteConnection,
+) -> DbResult<Vec<RegisterSourceResponse>> {
     let rows: Vec<(String, String, String, String, String)> = sqlx::query_as(
         "SELECT id, kind, path, created_at, organization_state \
          FROM registered_sources ORDER BY created_at ASC",
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
 
     Ok(rows
@@ -201,6 +208,15 @@ pub async fn list_sources(pool: &SqlitePool) -> DbResult<Vec<RegisterSourceRespo
             organization_state: str_to_organization_state(&org_state),
         })
         .collect())
+}
+
+/// Pool variant of [`list_sources_conn`]; reads on one pooled connection.
+///
+/// # Errors
+/// Returns `DbError::Database` if the query fails.
+pub async fn list_sources(pool: &SqlitePool) -> DbResult<Vec<RegisterSourceResponse>> {
+    let mut conn = pool.acquire().await?;
+    list_sources_conn(&mut conn).await
 }
 
 /// Remove a registered source by ID.

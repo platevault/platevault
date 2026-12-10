@@ -44,8 +44,8 @@ use contracts_core::plan_apply::PlanApplyResponse;
 use contracts_core::ContractError;
 use domain_core::first_run::OrganizationState;
 use persistence_inbox::repositories::inbox::{
-    grouping_keys_for_items, list_unacknowledged_across_roots, list_unclassified_source_groups,
-    upsert_inbox_source_group, UpsertSourceGroup,
+    grouping_keys_for_items_conn, list_unacknowledged_across_roots_conn,
+    list_unclassified_source_groups_conn, upsert_inbox_source_group, UpsertSourceGroup,
 };
 use persistence_lifecycle::repositories::first_run::get_source_organization_state;
 use persistence_targets::repositories::q_desktop::{
@@ -566,7 +566,11 @@ async fn persist_master_item(
 pub async fn inbox_list(
     pool: tauri::State<'_, SqlitePool>,
 ) -> Result<InboxListResponse, ContractError> {
-    let rows = list_unacknowledged_across_roots(&pool, INBOX_LIST_LIMIT)
+    // One read transaction: items, grouping aggregates and unclassified source
+    // groups come from the same snapshot, so a scan commit between the reads
+    // cannot pair a group with the wrong items.
+    let mut tx = pool.begin().await.map_err(|e| ContractError::internal(e.to_string()))?;
+    let rows = list_unacknowledged_across_roots_conn(&mut tx, INBOX_LIST_LIMIT)
         .await
         .map_err(|e| ContractError::internal(e.to_string()))?;
 
@@ -575,7 +579,7 @@ pub async fn inbox_list(
     // Per-item grouping aggregates for the multi-level grouping UI (spec 041).
     // Single GROUP BY pass over the items we're about to return — no N+1.
     let item_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
-    let mut grouping = grouping_keys_for_items(&pool, &item_ids)
+    let mut grouping = grouping_keys_for_items_conn(&mut tx, &item_ids)
         .await
         .map_err(|e| ContractError::internal(e.to_string()))?;
 
@@ -631,7 +635,7 @@ pub async fn inbox_list(
     // has not yet split. These rows expose no item id and are therefore not
     // confirmable.
     let source_groups: Vec<InboxSourceGroupListItem> =
-        list_unclassified_source_groups(&pool, INBOX_LIST_LIMIT)
+        list_unclassified_source_groups_conn(&mut tx, INBOX_LIST_LIMIT)
             .await
             .map_err(|e| ContractError::internal(e.to_string()))?
             .into_iter()

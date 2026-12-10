@@ -5,7 +5,7 @@
 //! stats, the unacknowledged-item list, and per-item grouping keys.
 
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use persistence_core::DbResult;
 
@@ -188,8 +188,12 @@ pub struct InboxListRow {
 ///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on connection failure.
-pub async fn list_unacknowledged_across_roots(
-    pool: &SqlitePool,
+/// Connection-level variant of [`list_unacknowledged_across_roots`].
+///
+/// # Errors
+/// Returns `persistence_core::DbError::Database` on connection failure.
+pub async fn list_unacknowledged_across_roots_conn(
+    conn: &mut SqliteConnection,
     limit: i64,
 ) -> DbResult<Vec<InboxListRow>> {
     let sql = format!(
@@ -224,9 +228,21 @@ pub async fn list_unacknowledged_across_roots(
     );
     let rows = sqlx::query_as::<_, InboxListRow>(sqlx::AssertSqlSafe(sql))
         .bind(limit)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
     Ok(rows)
+}
+
+/// Pool variant of [`list_unacknowledged_across_roots_conn`]; reads on one pooled connection.
+///
+/// # Errors
+/// Returns `DbError::Database` if the query fails.
+pub async fn list_unacknowledged_across_roots(
+    pool: &SqlitePool,
+    limit: i64,
+) -> DbResult<Vec<InboxListRow>> {
+    let mut conn = pool.acquire().await?;
+    list_unacknowledged_across_roots_conn(&mut conn, limit).await
 }
 
 // ── Per-item grouping aggregates (spec 041 — multi-level grouping UI) ──────────
@@ -321,8 +337,12 @@ fn label_from_distinct(distinct: i64, value: Option<String>) -> Option<String> {
 ///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on connection failure.
-pub async fn grouping_keys_for_items(
-    pool: &SqlitePool,
+/// Connection-level variant of [`grouping_keys_for_items`].
+///
+/// # Errors
+/// Returns `persistence_core::DbError::Database` on connection failure.
+pub async fn grouping_keys_for_items_conn(
+    conn: &mut SqliteConnection,
     item_ids: &[String],
 ) -> DbResult<std::collections::HashMap<String, InboxItemGroupingKeys>> {
     use std::collections::HashMap;
@@ -362,7 +382,7 @@ pub async fn grouping_keys_for_items(
     for id in item_ids {
         meta_q = meta_q.bind(id);
     }
-    for row in meta_q.fetch_all(pool).await? {
+    for row in meta_q.fetch_all(&mut *conn).await? {
         let entry = out.entry(row.inbox_item_id.clone()).or_default();
         entry.group_target = label_from_distinct(row.object_distinct, row.object_min);
         entry.group_date = label_from_distinct(row.date_distinct, row.date_min);
@@ -401,7 +421,7 @@ pub async fn grouping_keys_for_items(
     for id in item_ids {
         ft_q = ft_q.bind(id);
     }
-    for (item_id, eff) in ft_q.fetch_all(pool).await? {
+    for (item_id, eff) in ft_q.fetch_all(&mut *conn).await? {
         out.entry(item_id).or_default().group_frame_type = eff;
     }
 
@@ -416,11 +436,23 @@ pub async fn grouping_keys_for_items(
     for id in item_ids {
         cls_q = cls_q.bind(id);
     }
-    for (item_id, result) in cls_q.fetch_all(pool).await? {
+    for (item_id, result) in cls_q.fetch_all(&mut *conn).await? {
         out.entry(item_id).or_default().classification_result = Some(result);
     }
 
     Ok(out)
+}
+
+/// Pool variant of [`grouping_keys_for_items_conn`]; reads on one pooled connection.
+///
+/// # Errors
+/// Returns `DbError::Database` if the query fails.
+pub async fn grouping_keys_for_items(
+    pool: &SqlitePool,
+    item_ids: &[String],
+) -> DbResult<std::collections::HashMap<String, InboxItemGroupingKeys>> {
+    let mut conn = pool.acquire().await?;
+    grouping_keys_for_items_conn(&mut conn, item_ids).await
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

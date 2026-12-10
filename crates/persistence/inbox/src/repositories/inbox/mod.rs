@@ -54,11 +54,13 @@ pub use plan_links::{
     insert_plan_link_conn, InboxPlanLinkRow,
 };
 pub use projections::{
-    count_distinct_inbox_folders, format_exposure_label, grouping_keys_for_items, inbox_stats,
-    list_unacknowledged_across_roots, InboxItemGroupingKeys, InboxListRow, InboxStatsRow,
+    count_distinct_inbox_folders, format_exposure_label, grouping_keys_for_items,
+    grouping_keys_for_items_conn, inbox_stats, list_unacknowledged_across_roots,
+    list_unacknowledged_across_roots_conn, InboxItemGroupingKeys, InboxListRow, InboxStatsRow,
 };
 pub use source_groups::{
-    delete_unconfirmed_folder_rows_conn, last_scanned_by_root, list_unclassified_source_groups,
+    delete_unconfirmed_folder_rows_conn, last_scanned_by_root, last_scanned_by_root_conn,
+    list_unclassified_source_groups, list_unclassified_source_groups_conn,
     update_source_group_child_count_conn, upsert_inbox_source_group, InboxSourceGroupListRow,
     InboxSourceGroupRow, UpsertSourceGroup,
 };

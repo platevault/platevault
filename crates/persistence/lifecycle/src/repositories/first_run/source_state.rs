@@ -4,7 +4,7 @@
 //! Per-source organization state / path / active-flag get-set.
 
 use domain_core::first_run::{OrganizationState, SourceKind};
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use persistence_core::{DbError, DbResult};
 
@@ -145,12 +145,28 @@ pub async fn set_source_path(pool: &SqlitePool, source_id: &str, new_path: &str)
 /// # Errors
 ///
 /// Returns `persistence_core::DbError::Database` on query failure.
+/// Connection-level variant of [`list_active_flags`].
+///
+/// # Errors
+///
+/// Returns `persistence_core::DbError::Database` on query failure.
+pub async fn list_active_flags_conn(
+    conn: &mut SqliteConnection,
+) -> DbResult<std::collections::HashMap<String, bool>> {
+    let rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT id, active FROM registered_sources").fetch_all(&mut *conn).await?;
+    Ok(rows.into_iter().map(|(id, active)| (id, active != 0)).collect())
+}
+
+/// Pool variant of [`list_active_flags_conn`]; reads on one pooled connection.
+///
+/// # Errors
+/// Returns `DbError::Database` if the query fails.
 pub async fn list_active_flags(
     pool: &SqlitePool,
 ) -> DbResult<std::collections::HashMap<String, bool>> {
-    let rows: Vec<(String, i64)> =
-        sqlx::query_as("SELECT id, active FROM registered_sources").fetch_all(pool).await?;
-    Ok(rows.into_iter().map(|(id, active)| (id, active != 0)).collect())
+    let mut conn = pool.acquire().await?;
+    list_active_flags_conn(&mut conn).await
 }
 
 /// Set a registered source's `active` flag by id (P6b — `sources.set_active`).
