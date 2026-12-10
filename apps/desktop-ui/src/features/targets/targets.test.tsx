@@ -16,7 +16,7 @@ import { AppRoot } from "@/app/root"
 import { gradeStripLabel } from "@/components/domain/grade-badges"
 import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
 import { siteTime, siteTimeRange } from "@/components/domain/sky-lines"
-import { formatNight } from "@/lib/format"
+import { formatCount, formatNight } from "@/lib/format"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createShellRouter } from "@/routes"
 import { candidate, CRITERIA, DARKNESS, host as answers, NIGHT, refuse, row, SITE, targetDetail, targetsPage } from "./__fixtures__/targets-host"
@@ -125,8 +125,8 @@ describe("Targets list", () => {
       const table = screen.getByRole("table", { name: m.nav_targets() })
       expect(await within(table).findByText("M 31")).toBeInTheDocument()
       expect(within(table).getAllByText(`${m.status_unknown()} · ${m.targets_reason_no_criteria()}`).length).toBeGreaterThan(0)
-      // The library reads Home's stored criteria itself: the request carries none.
-      expect(lib.sent("planning_target_rows")[0]?.args.query).not.toHaveProperty("criteria")
+      // The library reads the stored criteria itself: the request carries no edits.
+      expect(lib.sent("planning_target_rows")[0]?.args.query).toMatchObject({ criteria: null })
     },
     TEST_MS,
   )
@@ -151,10 +151,11 @@ describe("Targets list", () => {
       expect(within(table).getByRole("img", { name: m.tonight_spark_peak({ altitude: "71", time: siteTime("2026-10-29T22:00:00.000Z", "Europe/Amsterdam") }) })).toBeInTheDocument()
       // The darkness line: "Dark" beside the window in the site's zone.
       expect(screen.getByText(siteTimeRange(DARKNESS.startUtc, DARKNESS.endUtc, "Europe/Amsterdam")).closest("[data-dark]")).toHaveTextContent(m.plan_dark())
-      expect(screen.getByText(m.tonight_moon())).toBeInTheDocument()
+      // The Moon line, beside the criteria field of the same name.
+      expect(screen.getAllByText(m.tonight_moon()).some((el) => el.closest("label") === null)).toBe(true)
       const query = lib.sent("planning_target_rows")[0]?.args.query
       expect(query).toMatchObject({ show: "my_targets", night: "2026-10-30", siteId: "site-1", sort: { column: "img_time", descending: true }, rigs: { kind: "none" } })
-      expect(query).not.toHaveProperty("criteria")
+      expect(query).toMatchObject({ criteria: null, text: null })
     },
     TEST_MS,
   )
@@ -245,14 +246,14 @@ describe("Targets list", () => {
           return { action: result.inMyTargets ? "open" : "added", target: { candidate: result.target, decisionRevision: 1 } }
         },
       })
-      const { history } = renderAt("/targets")
-      await user.type(await screen.findByRole("searchbox", { name: m.targets_search_label() }), "m 3")
+      const { history } = renderAt("/targets?lookup=1")
+      await user.type(await screen.findByRole("searchbox", { name: m.targets_filter_search_label() }), "m 3")
       const results = await screen.findByRole("table", { name: m.targets_caption_search({ query: "m 3" }) })
       await user.click(await within(results).findByText("M 33"))
       await waitFor(() => expect(lib.sent("targets_search_result_action")).toHaveLength(1))
       expect(lib.sent("targets_search_result_action")[0]?.args.result).toMatchObject({ source: "catalogue", target: { id: "t-m33" } })
       // The search stays open after an add: same field, same results.
-      expect(screen.getByRole("searchbox", { name: m.targets_search_label() })).toHaveValue("m 3")
+      expect(screen.getByRole("searchbox", { name: m.targets_filter_search_label() })).toHaveValue("m 3")
       expect(screen.getByRole("table", { name: m.targets_caption_search({ query: "m 3" }) })).toBeInTheDocument()
       expect(history.location.pathname).toBe("/targets")
       await user.click(within(results).getByText("M 31"))
@@ -274,7 +275,7 @@ describe("Targets list", () => {
           return { action: "added", target: { candidate: M33, decisionRevision: 1 } }
         },
       })
-      renderAt("/targets?q=m%2033")
+      renderAt("/targets?q=m%2033&lookup=1")
       expect(await screen.findByText(m.targets_lookup_not_searched())).toBeInTheDocument()
       // The search failed at Sesame: no line credits (or blames) SIMBAD.
       expect(screen.queryByText(/SIMBAD/)).toBeNull()
@@ -525,7 +526,7 @@ describe("Targets list", () => {
           simbad: { state: "searched" },
         }),
       })
-      renderAt("/targets?q=m%2033")
+      renderAt("/targets?q=m%2033&lookup=1")
       const results = await screen.findByRole("table", { name: m.targets_caption_search({ query: "m 33" }) })
       expect(await within(results).findByText("M 33")).toBeInTheDocument()
       expect(within(results).queryByRole("button", { name: m.verb_add() })).toBeNull()
@@ -807,6 +808,204 @@ describe("Targets planning site", () => {
       await waitFor(() => expect(lib.sent("targets_get").length).toBeGreaterThan(0))
       expect(lib.sent("targets_get")[0]?.args).toMatchObject({ context: { siteId: "remote" } })
       act(() => pickPlanningSite(null))
+    },
+    TEST_MS,
+  )
+})
+
+describe("Targets filter bar", () => {
+  const ngc = (id: string, designation: string) => candidate(id, designation, { provenance: { source: "seed", dataset: "ngc" }, catalogues: [{ catalogue: "ngc", designation, number: 7000 }] })
+  const NGC7000 = ngc("t-n7000", "NGC 7000")
+  const M45 = candidate("t-m45", "M 45", { catalogues: [{ catalogue: "messier", designation: "M 45", number: 45 }] })
+  const three = () => targetsPage([row(M31), row(NGC7000), row(M45)])
+  type Sent = { text?: string | null; catalogues?: string[]; criteria?: { minAltitudeDeg: number; darkness: string } | null; favourite?: boolean | null }
+  const sentQuery = (lib: ReturnType<typeof host>) => lib.sent("planning_target_rows").at(-1)?.args.query as Sent | undefined
+  /** The library's answer to the bar's request: it filters before it pages, so the page holds only matches and `total` counts them all. */
+  const library = (answer: (query: Sent) => ReturnType<typeof targetsPage>) => (args: Record<string, unknown>) => answer(args.query as Sent)
+  const bar = async () => {
+    const found = await screen.findByRole("group", { name: m.targets_filter_criteria() })
+    return found.closest<HTMLElement>("[data-criteria-filter-bar]")!
+  }
+  const listed = async () => {
+    const table = await screen.findByRole("table", { name: m.nav_targets() })
+    await within(table).findAllByRole("rowheader")
+    return within(table)
+      .queryAllByRole("rowheader")
+      .map((cell) => cell.textContent)
+  }
+  const count = (n: number) => m.filter_bar_matches({ count: n, n: formatCount(n) })
+
+  it(
+    "shows each filter control once, in the bar, with the count and no Clear while nothing is filtered",
+    async () => {
+      host({ planning_target_rows: () => three() })
+      renderAt("/targets")
+      const row_ = await bar()
+      await within(row_).findByRole("button", { name: new RegExp(`^${m.filter_bar_presets()}`) })
+      expect(screen.getAllByRole("searchbox")).toHaveLength(1)
+      expect(within(row_).getByRole("searchbox", { name: m.targets_filter_search_label() })).toBeInTheDocument()
+      for (const name of [m.targets_catalogues(), m.domain_suitable_filters(), m.targets_favourite(), m.filter_bar_presets()])
+        expect(screen.getAllByRole("button", { name: new RegExp(`^${name}`) }).filter((b) => b.getAttribute("aria-haspopup") !== null)).toHaveLength(1)
+      for (const name of [m.criteria_min_altitude(), m.criteria_min_duration()]) expect(within(row_).getAllByRole("spinbutton", { name: new RegExp(name) })).toHaveLength(1)
+      expect(within(row_).getByText(count(3))).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: m.filters_clear() })).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "sends the search to the library, which finds a match past the first page, and counts every match",
+    async () => {
+      const user = userEvent.setup()
+      // 1,001 rows: the only NGC 7000 is the last, past the 1,000-row page.
+      const lib = host({ planning_target_rows: library((q) => (q.text ? targetsPage([row(NGC7000)]) : targetsPage([row(M31)], { total: 1001 }))) })
+      renderAt("/targets")
+      expect(await listed()).toEqual(["M 31"])
+      await user.type(within(await bar()).getByRole("searchbox"), "ngc7000")
+      await waitFor(async () => expect(await listed()).toEqual(["NGC 7000"]))
+      expect(sentQuery(lib)).toMatchObject({ text: "ngc7000", criteria: null })
+      expect(within(await bar()).getByText(count(1))).toBeInTheDocument()
+      // The bar's search filters the list; it asks for no online lookup.
+      expect(lib.sent("targets_search")).toEqual([])
+      await user.click(within(await bar()).getByRole("button", { name: m.filters_clear() }))
+      await waitFor(async () => expect(await listed()).toEqual(["M 31"]))
+      expect(sentQuery(lib)).toMatchObject({ text: null })
+      expect(within(await bar()).getByText(count(1001))).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: m.filters_clear() })).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "sends My targets' Catalogues to the library",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({ planning_target_rows: library((q) => ((q.catalogues ?? []).includes("ngc") ? targetsPage([row(NGC7000)]) : three())) })
+      renderAt("/targets")
+      await listed()
+      await user.click(within(await bar()).getByRole("button", { name: new RegExp(`^${m.targets_catalogues()}`) }))
+      await user.click(await screen.findByRole("menuitemcheckbox", { name: "NGC" }))
+      await user.keyboard("{Escape}")
+      await waitFor(async () => expect(await listed()).toEqual(["NGC 7000"]))
+      expect(sentQuery(lib)).toMatchObject({ show: "my_targets", catalogues: ["ngc"] })
+      expect(within(await bar()).getByText(count(1))).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "narrows by Suitable filters and Favourite through the library's request",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({ planning_target_rows: library((q) => ((q.favourite ?? null) === true ? targetsPage([row(M31)]) : three())) })
+      renderAt("/targets")
+      await listed()
+      await user.click(within(await bar()).getByRole("button", { name: new RegExp(`^${m.domain_suitable_filters()}`) }))
+      await user.click(await screen.findByRole("menuitemcheckbox", { name: "Ha" }))
+      await user.keyboard("{Escape}")
+      await waitFor(() => expect(sentQuery(lib)).toMatchObject({ suitableBands: ["Ha"] }))
+      await user.click(within(await bar()).getByRole("button", { name: new RegExp(`^${m.targets_favourite()}`) }))
+      await user.click(await screen.findByRole("menuitemradio", { name: m.targets_favourite_yes() }))
+      await waitFor(async () => expect(await listed()).toEqual(["M 31"]))
+      expect(within(await bar()).getByText(count(1))).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps Suitable filters in the bar with no graded bands",
+    async () => {
+      host({ planning_target_rows: () => targetsPage([row(M31)], { bands: [] }) })
+      renderAt("/targets")
+      expect(within(await bar()).getByRole("button", { name: new RegExp(`^${m.domain_suitable_filters()}`) })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "starts the criteria at the stored ones and sends edits, the chosen darkness level too, to the library without saving",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({ planning_target_rows: library((q) => (q.criteria?.minAltitudeDeg === 50 ? targetsPage([row(M31), row(NGC7000)]) : three())) })
+      renderAt("/targets")
+      await listed()
+      const altitude = within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })
+      expect(altitude).toHaveValue(30)
+      await user.clear(altitude)
+      await user.type(altitude, "50")
+      await waitFor(async () => expect(await listed()).toEqual(["M 31", "NGC 7000"]))
+      expect(within(await bar()).getByText(count(2))).toBeInTheDocument()
+      await user.click(within(await bar()).getByRole("combobox", { name: new RegExp(m.criteria_darkness()) }))
+      await user.click(await screen.findByRole("option", { name: m.criteria_darkness_civil() }))
+      await waitFor(() => expect(sentQuery(lib)?.criteria).toEqual({ ...CRITERIA, minAltitudeDeg: 50, darkness: "civil" }))
+      expect(lib.sent("planning_save_home_criteria")).toEqual([])
+      // Out of range is marked invalid with no message, and the request carries no criteria.
+      await user.clear(altitude)
+      await user.type(altitude, "95")
+      await waitFor(() => expect(altitude).toHaveAttribute("aria-invalid", "true"))
+      await waitFor(() => expect(sentQuery(lib)?.criteria).toBeNull())
+    },
+    TEST_MS,
+  )
+
+  it(
+    "starts the criteria at the list's stored ones when opened from a Project",
+    async () => {
+      const project = { minAltitudeDeg: 45, darkness: "nautical", moon: { kind: "none" }, minDurationMinutes: 90 } as const
+      const lib = host({ planning_target_rows: () => targetsPage([row(M31)], { storedCriteria: project }), planning_home_criteria: () => ({ criteria: CRITERIA, revision: 3 }) })
+      renderAt("/targets?project=prj_cygnus")
+      const altitude = within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })
+      await waitFor(() => expect(altitude).toHaveValue(45))
+      expect(within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_duration()) })).toHaveValue(90)
+      expect(sentQuery(lib)).toMatchObject({ projectId: "prj_cygnus", criteria: null })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "starts the criteria at Home's while the library stores none for the list",
+    async () => {
+      host({
+        planning_target_rows: () => targetsPage([row(M31)], { basis: null, planningUnavailable: "no_site", storedCriteria: null }),
+        planning_home_criteria: () => ({ criteria: { minAltitudeDeg: 25, darkness: "nautical", moon: { kind: "none" }, minDurationMinutes: 45 }, revision: 3 }),
+      })
+      renderAt("/targets")
+      const altitude = within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })
+      await waitFor(() => expect(altitude).toHaveValue(25))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "says when the filters match nothing, with one Clear filters, in the bar",
+    async () => {
+      const user = userEvent.setup()
+      host({ planning_target_rows: library((q) => (q.text ? targetsPage([]) : three())) })
+      renderAt("/targets")
+      await listed()
+      await user.type(within(await bar()).getByRole("searchbox"), "zz")
+      expect(await screen.findByText(m.targets_none_suitable())).toBeInTheDocument()
+      expect(within(await bar()).getByText(count(0))).toBeInTheDocument()
+      const clears = screen.getAllByRole("button", { name: m.filters_clear() })
+      expect(clears).toHaveLength(1)
+      expect(await bar()).toContainElement(clears[0]!)
+      await user.click(clears[0]!)
+      await waitFor(async () => expect(await listed()).toEqual(["M 31", "NGC 7000", "M 45"]))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps the same filters in the Planned view, and Clear Project in the bar, not the table toolbar",
+    async () => {
+      host({ planning_target_rows: () => three(), planning_review_plan_calendar_export: () => planReview([], []) })
+      renderAt("/targets?view=planned&project=prj_cygnus")
+      const row_ = await bar()
+      await within(row_).findByRole("button", { name: new RegExp(`^${m.filter_bar_presets()}`) })
+      for (const name of [m.targets_catalogues(), m.domain_suitable_filters(), m.targets_favourite(), m.filter_bar_presets()])
+        expect(within(row_).getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument()
+      expect(screen.getAllByRole("button", { name: m.targets_clear_project() })).toHaveLength(1)
+      expect(within(row_).getByRole("button", { name: m.targets_clear_project() })).toBeInTheDocument()
     },
     TEST_MS,
   )
