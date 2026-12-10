@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { checkBudget, checkFixture, checkHomeRow, checkHost, checkRoute, LOAD_FAILURES } from "./census.mjs"
+import { checkBudget, checkFixture, checkHomeCards, checkHomeRow, checkHost, checkRoute, LOAD_FAILURES } from "./census.mjs"
 describe("census route budgets", () => {
   const rules = { raw: 0, pill: 0, handRolled: 0, overflowX: 0, rowMisalign: 0, tipMaximum: 1, tipApprovals: [], combosMaximum: 4, pageErrors: 0 }
   const passing = () => ({ route: "/", raw: 0, pill: 0, handRolled: 0, overflowX: 0, rowMisalign: 0, ttl: 1, ttlTruncation: 1, tip: 0, combos: 4, sort: 2, headers: 3, dataHeaders: 2 })
@@ -20,6 +20,21 @@ describe("census route budgets", () => {
     assert.equal(checkHomeRow("/", "1280px", home(["home-pending@637 | home-calendar@740"])).length, 1)
     assert.deepEqual(checkHomeRow("/", "1440px", home([])), [])
     assert.deepEqual(checkHomeRow("/projects", "1280px", home([])), [])
+  })
+
+  it("requires Home's cards at 1280px to be one surface with centred empty states, one header height and a shared title line", () => {
+    const card = (id, over = {}) => ({ id, top: 97, titleTop: 106, header: 32, surfaceGap: 0, emptyOffsets: [0], ...over })
+    const home = (cards) => ({ ...passing(), cards })
+    const good = [card("home-ingestions"), card("home-status"), card("home-pending", { top: 375, titleTop: 384 })]
+    assert.deepEqual(checkHomeCards("/", "1280px", home(good)), [])
+    assert.equal(checkHomeCards("/", "1280px", home([])).length, 1)
+    assert.equal(checkHomeCards("/", "1280px", home([...good, card("home-x", { top: 500, surfaceGap: 103 })])).length, 1)
+    assert.equal(checkHomeCards("/", "1280px", home([...good, card("home-x", { top: 500, emptyOffsets: [51.5] })])).length, 1)
+    assert.deepEqual(checkHomeCards("/", "1280px", home([...good, card("home-x", { top: 500, emptyOffsets: [2] })])), [])
+    assert.equal(checkHomeCards("/", "1280px", home([...good, card("home-x", { top: 500, header: 33 })])).length, 1)
+    assert.equal(checkHomeCards("/", "1280px", home([card("home-ingestions"), card("home-status", { titleTop: 108 })])).length, 1)
+    assert.deepEqual(checkHomeCards("/", "1440px", home([])), [])
+    assert.deepEqual(checkHomeCards("/projects", "1280px", home([])), [])
   })
 
   it("requires every data column to sort, and only data columns", () => {

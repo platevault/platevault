@@ -72,6 +72,28 @@ export function checkHomeRow(route, viewport, result) {
   return gap > 1 || bottoms.some(Number.isNaN) ? [`home: row bottoms differ by ${gap}px (${row.join(" | ")})`] : []
 }
 
+// Home's cards at 1280 px, in the census host's empty data: each card is one surface to its bottom edge,
+// each empty state sits in the middle of the room under its headers, every header is one height and
+// cards that start on one line have their titles on one line.
+export function checkHomeCards(route, viewport, result) {
+  if (route !== "/" || viewport !== "1280px") return []
+  const cards = result?.cards ?? []
+  if (cards.length === 0) return ["home: no cards measured at 1280px"]
+  const violations = []
+  for (const card of cards) {
+    if (card.surfaceGap > 1) violations.push(`home: ${card.id} ends ${card.surfaceGap}px of bare card under its last full-width surface`)
+    for (const offset of card.emptyOffsets) if (offset > 2) violations.push(`home: ${card.id} empty state sits ${offset}px off centre`)
+  }
+  const headers = [...new Set(cards.map((card) => card.header))]
+  if (Math.max(...headers) - Math.min(...headers) > 0.5) violations.push(`home: header heights differ (${cards.map((card) => `${card.id}=${card.header}`).join(", ")})`)
+  for (const card of cards) {
+    const row = cards.filter((other) => Math.abs(other.top - card.top) <= 1)
+    const tops = row.map((other) => other.titleTop)
+    if (row.length > 1 && Math.max(...tops) - Math.min(...tops) > 1 && row[0] === card) violations.push(`home: titles of ${row.map((other) => other.id).join(", ")} differ by ${Math.max(...tops) - Math.min(...tops)}px`)
+  }
+  return violations
+}
+
 export function checkHost(misses) {
   return misses.map((command) => `host has no answer for ${command}; add one to scripts/census-host.ts`)
 }
@@ -195,6 +217,7 @@ async function measure(page, route, label, rules) {
     ...checkRoute(route, result, await page.title(), mainText),
     ...checkBudget(result, rules, errors),
     ...checkHomeRow(route, label, result),
+    ...checkHomeCards(route, label, result),
   ]
   console.log(JSON.stringify({ viewport: label, route, result, errors, misses, violations }))
   return { result, violations }
