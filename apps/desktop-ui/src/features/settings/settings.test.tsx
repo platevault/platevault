@@ -156,6 +156,27 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
     TEST_MS,
   )
   it(
+    "marks an invalid Moon limits cell and focuses it, with no added text and no Retry",
+    async () => {
+      const lib = serve()
+      const { user } = renderAt("/settings/matching")
+      await user.click(await screen.findByRole("button", { name: named(m.tonight_moon_limits()) }))
+      const dialog = await screen.findByRole("dialog", { name: m.tonight_moon_limits() })
+      const cell = within(dialog).getAllByRole("spinbutton")[0] as HTMLElement
+      await user.clear(cell)
+      await user.type(cell, "999")
+      const before = dialog.textContent
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(cell).toHaveAttribute("aria-invalid", "true")
+      await waitFor(() => expect(cell).toHaveFocus())
+      expect(dialog.textContent).toBe(before)
+      expect(within(dialog).queryByRole("button", { name: m.verb_retry() })).toBeNull()
+      expect(within(dialog).getByRole("button", { name: m.settings_save() })).not.toHaveAttribute("aria-disabled", "true")
+      expect(lib.sent("workflow_settings_save") ?? []).toEqual([])
+    },
+    TEST_MS,
+  )
+  it(
     "requires dark and bias window days to be whole numbers",
     async () => {
       serve()
@@ -392,6 +413,35 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       await user.click(await screen.findByRole("menuitem", { name: named(m.verb_repoint()) }))
       await waitFor(() => expect(host.sent("library_review_remap")).toEqual([{ locationId: "loc-2", proposedPath: nativePath("/Volumes/Cold-1/Lights") }]))
       expect(host.sent("library_reselect_location")).toHaveLength(1)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "LIB-FR-21: shows each location's frame count and footprint from the library, and unknown, not zero, when that read fails",
+    async () => {
+      const locations = [location("loc-1", "Lights", "captures"), location("loc-2", "Flats", "calibration")]
+      const footprints = [
+        { locationId: "loc-1", frameCount: 1234, footprintBytes: 61_000_000_000 },
+        { locationId: "loc-2", frameCount: 0, footprintBytes: 0 },
+      ]
+      serve(catalog({ locations, footprints }))
+      renderAt("/settings/locations")
+      const lights = (await screen.findByRole("rowheader", { name: "Lights" })).closest("tr") as HTMLElement
+      expect(screen.getByRole("columnheader", { name: m.location_col_frames() })).toBeInTheDocument()
+      expect(screen.getByRole("columnheader", { name: m.location_col_footprint() })).toBeInTheDocument()
+      expect(await within(lights).findByText(formatCount(1234))).toBeInTheDocument()
+      expect(within(lights).getByText(formatBytes(61_000_000_000))).toBeInTheDocument()
+      const flats = (await screen.findByRole("rowheader", { name: "Flats" })).closest("tr") as HTMLElement
+      expect(within(flats).getByText(formatBytes(0))).toBeInTheDocument()
+      cleanup()
+
+      const host = serve(catalog({ locations, footprints }))
+      host.fail("library_location_footprints", "persistence_failure")
+      renderAt("/settings/locations")
+      const failed = (await screen.findByRole("rowheader", { name: "Lights" })).closest("tr") as HTMLElement
+      expect(within(failed).queryByText(formatCount(1234))).toBeNull()
+      expect(within(failed).queryByText(formatBytes(0))).toBeNull()
     },
     TEST_MS,
   )

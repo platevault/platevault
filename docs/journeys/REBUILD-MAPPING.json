@@ -25,11 +25,11 @@
     {
       "old": "J05",
       "successor": "J20, J24, J26, J27, J34",
-      "recommendation": "Deprecate with pointers once intent is recorded. J20 holds the required-Project setup and J34 the Project's Wrap up stage."
+      "recommendation": "Deprecate with pointers once intent is recorded. J20 holds the required-Project setup and J34 the Project's Wrap up ▾ menu."
     },
     {
       "old": "J06",
-      "successor": "J27 for run Clean up of prepared entries; J34 for rejected raw frames, processing intermediates and a Project's duplicate copies in its Wrap up stage (P-WRAP1, STO-FR-14, STO-FR-16); J39 for library-wide duplicate copies found by the automatic scan; J44 for the library clean-up of Unusable (rejected) frames outside a Project's Wrap up (Round 6)",
+      "successor": "J27 for run Clean up of prepared entries; J34 for rejected raw frames, processing intermediates and a Project's duplicate copies in its Wrap up ▾ menu (P-WRAP1, STO-FR-14, STO-FR-16); J39 for library-wide duplicate copies found by the automatic scan; J44 for the library clean-up of Unusable (rejected) frames outside a Project's Wrap up (Round 6)",
       "recommendation": "Deprecate with pointers to J27, J34, J39 and J44 once intent is recorded."
     },
     {

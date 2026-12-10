@@ -734,7 +734,7 @@ describe("Targets list", () => {
       renderAt("/targets")
       await user.click(await screen.findByRole("button", { name: `${m.tonight_moon_limits()}…` }))
       const dialog = await screen.findByRole("dialog")
-      const separation = within(dialog).getByRole("spinbutton", { name: m.fields_label_unit({ label: m.tonight_curve_separation(), unit: m.criteria_unit_degrees() }) })
+      const separation = within(dialog).getByRole("spinbutton", { name: m.moon_limits_cell({ band: "L", field: m.tonight_curve_separation() }) })
       await user.clear(separation)
       await user.type(separation, "90")
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
@@ -745,6 +745,49 @@ describe("Targets list", () => {
       await waitFor(() => expect(lib.sent("workflow_settings_get").length).toBeGreaterThan(1))
       await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
       await waitFor(() => expect(saves).toBe(2))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "edits each band's Moon limits in place: no filter to select, the edited row saves, an invalid cell is marked and nothing is sent",
+    async () => {
+      const user = userEvent.setup()
+      const curve = { distanceDeg: 120, widthDays: 7 }
+      const record = { settings: { framing: {}, flats: {}, darkBias: {}, keywords: {}, viewMode: "symlinks", calibration: {}, moonAvoidance: { L: curve, R: curve, G: curve, B: curve, Ha: curve, SII: curve, OIII: curve } }, revision: 7 }
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        workflow_settings_get: () => record,
+        workflow_settings_save: (args) => ({ settings: args.settings, revision: 8 }),
+      })
+      renderAt("/targets")
+      await user.click(await screen.findByRole("button", { name: `${m.tonight_moon_limits()}…` }))
+      const dialog = await screen.findByRole("dialog")
+      const cell = (band: string, field: string) => within(dialog).getByRole("spinbutton", { name: m.moon_limits_cell({ band, field }) })
+      expect(within(dialog).queryByRole("combobox")).toBeNull()
+      // Invalid: marked, focused, nothing sent.
+      const oiii = cell("OIII", m.tonight_curve_separation())
+      await user.clear(oiii)
+      await user.type(oiii, "999")
+      const before = dialog.textContent
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(oiii).toHaveAttribute("aria-invalid", "true")
+      // No added text, no Retry: an invalid cell is marked and nothing else changes.
+      expect(dialog.textContent).toBe(before)
+      expect(within(dialog).queryByRole("button", { name: m.verb_retry() })).toBeNull()
+      expect(within(dialog).getByRole("button", { name: m.settings_save() })).not.toHaveAttribute("aria-disabled", "true")
+      expect(cell("L", m.tonight_curve_separation())).not.toHaveAttribute("aria-invalid")
+      await waitFor(() => expect(oiii).toHaveFocus())
+      expect(lib.sent("workflow_settings_save")).toEqual([])
+      // Valid: the edited band saves, the others are unchanged.
+      await user.clear(oiii)
+      await user.type(oiii, "60")
+      expect(oiii).not.toHaveAttribute("aria-invalid")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(lib.sent("workflow_settings_save")).toHaveLength(1))
+      const sent = lib.sent("workflow_settings_save")[0]?.args as { settings: { moonAvoidance: Record<string, unknown> } }
+      expect(sent.settings.moonAvoidance.OIII).toEqual({ distanceDeg: 60, widthDays: 7 })
+      expect(sent.settings.moonAvoidance.L).toEqual(curve)
     },
     TEST_MS,
   )

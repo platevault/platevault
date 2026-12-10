@@ -29,8 +29,8 @@
  *
  * Each location's volume used and free space and Low space badge come from
  * the same read (`library_list_locations`), under the share the Locations
- * page's Low space section saves. The frame count and footprint columns of
- * LIB-FR-21 have no library read yet; the table says so under itself.
+ * page's Low space section saves. Its frame count and footprint (LIB-FR-21)
+ * come from `library_location_footprints`, one read for every row.
  *
  * A running scan is read (`library_scan_status`) until it settles: the row's
  * detail shows its progress, the result is announced, and the reads are
@@ -42,7 +42,7 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { FolderSearch, Play, RotateCw } from "lucide-react"
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react"
-import { type ActionResult, type Availability, library, type LocationRole, type LocationState, type NativePathWire, type RemapBlockReason, type RemapReview_Serialize, type RetireBlock, type RetirePinProject, type ScanOperation, type VolumeKind } from "@/api/ipc"
+import { type ActionResult, type Availability, library, type LocationFootprint, type LocationRole, type LocationState, type NativePathWire, type RemapBlockReason, type RemapReview_Serialize, type RetireBlock, type RetirePinProject, type ScanOperation, type VolumeKind } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -59,7 +59,7 @@ import { formatBytes, formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { useMakeDefault } from "./archive-default"
 import { readError } from "./parts"
-import { invalidateSettingsReads, isConflict, locationsQuery, type ScanHistory, scanFold, scanHistoryQuery, scopeKey, settingsWrite } from "./queries"
+import { footprintsQuery, invalidateSettingsReads, isConflict, locationsQuery, type ScanHistory, scanHistoryQuery, scopeKey, settingsWrite } from "./queries"
 
 export const ROLES: readonly LocationRole[] = ["captures", "calibration", "results"]
 
@@ -67,8 +67,10 @@ export const ROLES: readonly LocationRole[] = ["captures", "calibration", "resul
 export interface LocationRow {
   state: LocationState
   scan: ScanOperation | null
-  /** The location's scan history, folded (`scanHistoryQuery`); without it only `scan` is read. */
+  /** The location's newest scan and unread folders (`scanHistoryQuery`); without it only `scan` is read. */
   history?: ScanHistory
+  /** The location's catalogued frames and their bytes (`library_location_footprints`); `undefined` before that read answers. */
+  footprint?: LocationFootprint | null
 }
 
 export function isScanning(row: LocationRow): boolean {
@@ -78,15 +80,19 @@ export function isScanning(row: LocationRow): boolean {
 /** The registered locations with their newest scans; `null` until every read answered. */
 export function useLocationRows(): { rows: LocationRow[] | null; error: unknown; retry: () => void } {
   const locations = useQuery(locationsQuery())
+  const footprints = useQuery(footprintsQuery())
   const states = locations.data ?? []
   const scans = useQueries({ queries: states.map((state) => scanHistoryQuery(state.location.id)) })
   const retry = () => {
     void locations.refetch()
+    void footprints.refetch()
     for (const scan of scans) void scan.refetch()
   }
   const failed = locations.error ?? scans.find((scan) => scan.isError)?.error ?? null
   if (!locations.data || scans.some((scan) => scan.data === undefined)) return { rows: null, error: failed, retry }
-  return { rows: states.map((state, index) => ({ state, scan: scans[index]?.data?.latest ?? null, history: scans[index]?.data })), error: null, retry }
+  // A footprint read that has not answered or failed leaves its cells unknown; the rows still list.
+  const footprint = (id: string) => (footprints.data ? (footprints.data.find((f) => f.locationId === id) ?? null) : undefined)
+  return { rows: states.map((state, index) => ({ state, scan: scans[index]?.data?.latest ?? null, history: scans[index]?.data, footprint: footprint(state.location.id) })), error: null, retry }
 }
 
 /** A location that needs attention: its access failed, or it is not available (the status bar's `?issues=with-issues`). */
@@ -99,19 +105,11 @@ export function hasIssue(row: LocationRow): boolean {
  * (LIB-FR-06). A finished scan clears what it read (its complete scopes) and adds what it could not, so a retry of one
  * folder leaves the other unread folders as they were; a failed or cancelled scan clears nothing. A folder stays
  * listed until a finished scan reads it or a folder above it, or a finished whole-location scan replaces the list.
- * Read from the scan history, so it holds after reopening.
+ * Read from the library (`library_unread_scopes`), so it holds after reopening.
  */
 export function unreadScopes(row: LocationRow): NativePathWire[] {
   if (!row.scan || isScanning(row)) return []
-  if (row.history) return row.history.unread
-  const fold = scanFold()
-  fold.add(row.scan)
-  return fold.unread()
-}
-
-/** True when the history read stopped before its end, so an older failure may not be listed. */
-function historyCapped(row: LocationRow): boolean {
-  return !isScanning(row) && row.history?.truncated === true
+  return row.history?.unread ?? []
 }
 
 /** How often a running scan's status is read. */
@@ -191,7 +189,7 @@ function ScanWatch({ operationId, name }: { operationId: string; name: string })
 
 /** A row unfolds its recorded access failure, a running scan's progress, and the folders its last scan could not read. */
 export const failureDetail: DataTableExpand<LocationRow> = {
-  isExpandable: (row) => row.state.failure !== null || isScanning(row) || unreadScopes(row).length > 0 || historyCapped(row),
+  isExpandable: (row) => row.state.failure !== null || isScanning(row) || unreadScopes(row).length > 0,
   render: (row) => <FailureDetail row={row} />,
 }
 
@@ -248,7 +246,6 @@ function FailureDetail({ row }: { row: LocationRow }) {
           ]}
         />
       ) : null}
-      {historyCapped(row) ? <p>{m.location_scan_history_capped({ n: formatCount(row.history!.checked) })}</p> : null}
     </div>
   )
 }
@@ -310,14 +307,21 @@ const TIGHT = "px-1.5"
 /** Free and Indexed may wrap onto a second line ("Ainda não indexado", the Low space badge), so the table's narrowest width leaves slack before the pinned Actions column. */
 const WRAP = "px-1.5 whitespace-normal"
 
-/** Name, Role (with `role`), Path, Volume, State, Used and Free (with `space`: the volume's used space, and its free space with the Low space badge) and Indexed. */
-export function locationColumns(m: Messages, { role, space = false }: { role: boolean; space?: boolean }): Column<LocationRow>[] {
+/** Name, Role (with `role`), Path, Volume, State, Frames and Footprint (with `frames`: the frames PlateVault catalogues there and their bytes), Used and Free (with `space`: the volume's used space, and its free space with the Low space badge) and Indexed. */
+export function locationColumns(m: Messages, { role, space = false, frames = false }: { role: boolean; space?: boolean; frames?: boolean }): Column<LocationRow>[] {
   return [
     { id: "name", header: m.location_col_name(), rowHeader: true, truncate: true, sortValue: (r) => r.state.location.name, cell: (r) => r.state.location.name },
     ...(role ? [{ id: "role", className: TIGHT, header: m.location_role(), sortValue: (r: LocationRow) => ROLES.indexOf(r.state.location.role), cell: (r: LocationRow) => <StatusBadge kind="role" value={r.state.location.role} /> }] : []),
     { id: "path", className: TIGHT, header: m.location_path(), truncate: true, sortValue: (r) => r.state.location.path.display, cell: (r) => <PathText path={r.state.location.path.display} truncate /> },
     { id: "volume", className: WRAP, header: m.location_volume(), sortValue: (r) => r.state.location.volumeKind, cell: (r) => volumeText(m, r.state.location.volumeKind) },
     { id: "state", className: TIGHT, header: m.location_col_state(), sortValue: (r) => r.state.location.availability, cell: (r) => <AvailabilityBadge availability={r.state.location.lifecycle === "retired" ? "retired" : r.state.location.availability} /> },
+    ...(frames
+      ? [
+          // Unknown until the footprint read answers, never zero.
+          { id: "frames", className: TIGHT, header: m.location_col_frames(), align: "right" as const, sortValue: (r: LocationRow) => r.footprint?.frameCount ?? null, cell: (r: LocationRow) => (r.footprint ? formatCount(r.footprint.frameCount) : <UnknownValue />) },
+          { id: "footprint", className: TIGHT, header: m.location_col_footprint(), align: "right" as const, sortValue: (r: LocationRow) => r.footprint?.footprintBytes ?? null, cell: (r: LocationRow) => (r.footprint ? formatBytes(r.footprint.footprintBytes) : <UnknownValue />) },
+        ]
+      : []),
     ...(space
       ? [
           // Unknown while offline or unprobeable, never zero; the State column says why.

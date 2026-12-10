@@ -18,6 +18,7 @@ import { resetCloseRuns } from "./close-run"
 import { ProjectPage } from "./project-page"
 import { ProjectsPage } from "./projects-page"
 import { resetArchiveChoices } from "./wrap-up"
+import { openWrapUp } from "./wrap-up.test-utils"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
@@ -94,7 +95,7 @@ const archiveButton = () => within(screen.getByRole("dialog", { name: m.wrapup_a
 /** Opens Archive from the Wrap up menu. */
 async function openArchive() {
   const user = userEvent.setup()
-  await user.click(await screen.findByRole("button", { name: m.wrapup_action() }))
+  await openWrapUp(user)
   await user.click(await screen.findByRole("menuitem", { name: `${m.wrapup_archive_title()}…` }))
   return screen.findByRole("dialog", { name: m.wrapup_archive_title() })
 }
@@ -128,7 +129,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", false), dest("loc-b", "Archive/Long-term", true)],
       project_wrap_up_archive_review: ({ destination }) => review(String(destination)),
     })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     const defaultName = m.wrapup_destination_default({ name: "Archive/Long-term" })
     for (const dismiss of ["escape", "cancel"] as const) {
       const dialog = await openArchive()
@@ -160,7 +161,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
           ],
         }),
     })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     await openArchive()
     expect(await screen.findByText(m.project_reason_write_failed())).toBeInTheDocument()
     await waitFor(() => expect(archiveButton()).not.toHaveAttribute("aria-disabled", "true"))
@@ -176,7 +177,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true, "offline")],
       project_wrap_up_archive_review: () => review("loc-a", { sessions: [{ sessionId: S1, files: [file("a1", "Archive/NGC7000")], keptBy: [], hold: source }] }),
     })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     await openArchive()
     const refusal = m.wrapup_destination_refused({ name: "Archive/NGC7000", reason: m.wrapup_destination_not_online() })
     expect(await screen.findByText(refusal)).toBeInTheDocument()
@@ -193,7 +194,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
       project_wrap_up_archive_review: () => review("loc-a", { sessions }),
     })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     await openArchive()
     await waitFor(() => expect(sent("project_wrap_up_archive_review").length).toBeGreaterThan(0))
     await waitFor(() => expect(archiveButton()).toHaveAttribute("aria-disabled", "true"))

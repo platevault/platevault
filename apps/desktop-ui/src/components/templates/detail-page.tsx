@@ -57,6 +57,8 @@ export interface DetailPageProps {
   statusFeedback?: ReactNode
   actions?: Action[]
   menu?: ObjectMenu
+  /** Named pull-downs before the object menu ("Wrap up ▾"). */
+  menus?: ObjectMenu[]
   views?: PageViews
   notice?: PageNotice | null
   sections: DetailSection[]
@@ -72,7 +74,7 @@ export interface DetailPageProps {
   detail?: PageDetail | null
 }
 
-export function DetailPage({ path, title, level = 1, status, statusFeedback, actions, menu, views, notice, sections, aside = [], alignColumns = false, detail }: DetailPageProps) {
+export function DetailPage({ path, title, level = 1, status, statusFeedback, actions, menu, menus, views, notice, sections, aside = [], alignColumns = false, detail }: DetailPageProps) {
   const m = useMessages()
   const sectionLevel = level === 1 ? 2 : 3
   const wide = sections.filter((s) => s.wide)
@@ -94,7 +96,7 @@ export function DetailPage({ path, title, level = 1, status, statusFeedback, act
   )
   return (
     <div data-template="detail" className="flex min-h-0 flex-1 flex-col">
-      <PageHeader level={level} path={path} title={title} meta={status} actions={headerActions(actions, menu)} feedback={statusFeedback} notice={notice} className={headerBar(level)} />
+      <PageHeader level={level} path={path} title={title} meta={status} actions={headerActions(actions, menu, menus)} feedback={statusFeedback} notice={notice} className={headerBar(level)} />
       <ViewTabs views={views}>
         <DetailDock detail={detail} level={level}>
           <div className="min-h-0 flex-1 overflow-y-auto">

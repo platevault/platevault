@@ -152,6 +152,8 @@ macro_rules! library_commands {
             ipc::library_review_retire_location,
             ipc::library_retire_location,
             ipc::library_list_operations,
+            ipc::library_location_footprints,
+            ipc::library_unread_scopes,
             ipc::activity_list_operations,
             ipc::activity_record,
             ipc::library_new_captures,

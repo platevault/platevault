@@ -1,0 +1,19 @@
+import { render, screen, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { describe, expect, it } from "vitest"
+import { LanguageField } from "./language-field"
+
+describe("LanguageField (061 FR-007)", () => {
+  it("names each language in its own words beside a flag", async () => {
+    const user = userEvent.setup()
+    render(<LanguageField />)
+    const trigger = screen.getByRole("combobox")
+    expect(within(trigger).getByText("English (UK)")).toBeInTheDocument()
+    expect(trigger.querySelector("svg[data-flag='en-GB']")).not.toBeNull()
+
+    await user.click(trigger)
+    const portuguese = await screen.findByRole("option", { name: "Português (Brasil)" })
+    expect(portuguese.querySelector("svg[data-flag='pt-BR']")).not.toBeNull()
+    expect(screen.getByRole("option", { name: "English (UK)" }).querySelector("svg[data-flag='en-GB']")).not.toBeNull()
+  })
+})
