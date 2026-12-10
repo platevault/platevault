@@ -22,20 +22,26 @@ const TEST_MS = 30_000
 const SESSION = "sess-halpha"
 
 /** RedCat with Ha and OIII; its confirmed session `Halpha-test` records FILTER `Halpha`. */
-function serve() {
+function serve(opts: { hiddenGate?: Promise<void>; failUnknown?: () => boolean } = {}) {
   const base = catalog()
   const rig = base.rigs[0] as Rig
   base.rigs = [{ ...rig, filters: { ...rig.filters, filters: [...rig.filters.filters, { id: "f-oiii", name: "OIII", matchValues: ["OIII"], bands: ["OIII"] }] } }]
   const host = settingsHost(base)
-  let hidden: RigHiddenFilter[] = []
+  let hidden: RigHiddenFilter[] = opts.hiddenGate ? [{ equipmentId: "rig-1", value: "Halpha" }] : []
   const unknown = (): RigFilterValues[] =>
     host.state.rigs
       .filter((r) => !r.filters.filters.some((f) => f.matchValues.includes("Halpha")))
       .map((r) => ({ equipmentId: r.equipment.id, rigName: r.equipment.name, values: [{ value: "Halpha", sessionIds: [SESSION] }] }))
-  mockIPC((command, args) => {
+  mockIPC(async (command, args) => {
     const a = (args ?? {}) as { equipmentId?: string; value?: string; hidden?: boolean; filters?: RigFilterInput[] }
-    if (command === "rig_unknown_filters") return unknown()
-    if (command === "rig_hidden_filters") return hidden
+    if (command === "rig_unknown_filters") {
+      if (opts.failUnknown?.()) throw new Error("boom")
+      return unknown()
+    }
+    if (command === "rig_hidden_filters") {
+      await opts.hiddenGate
+      return hidden
+    }
     if (command === "rig_filter_set_hidden") {
       host.calls.push({ command, args: a })
       hidden = hidden.filter((h) => !(h.equipmentId === a.equipmentId && h.value === a.value))
@@ -137,6 +143,37 @@ describe.each(LOCALES)("Settings › Equipment unknown filters in %s", (locale) 
         ],
       })
       await waitFor(() => expect(screen.queryByText(TITLE())).toBeNull())
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers nothing for a value until the hidden read resolves, then only for values that are not hidden",
+    async () => {
+      let release = () => {}
+      serve({ hiddenGate: new Promise<void>((r) => (release = r)) })
+      renderAt("/settings/equipment")
+      await new Promise((r) => setTimeout(r, 500))
+      expect(screen.queryByText(TITLE())).toBeNull()
+      expect(screen.queryByRole("button", { name: m.equipment_not_now() })).toBeNull()
+      release()
+      await screen.findByText(m.equipment_hidden())
+      expect(screen.queryByText(TITLE())).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows the read error with Retry when the unknown-filter read fails, and Retry restores the notice",
+    async () => {
+      let fail = true
+      serve({ failUnknown: () => fail })
+      const user = renderAt("/settings/equipment")
+      const retry = await screen.findByRole("button", { name: m.verb_retry() })
+      expect(screen.queryByText(TITLE())).toBeNull()
+      fail = false
+      await user.click(retry)
+      await notice()
     },
     TEST_MS,
   )

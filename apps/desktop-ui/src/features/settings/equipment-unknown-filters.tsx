@@ -17,11 +17,12 @@ import { type Band, library, type Rig, type RigFilterInput, type RigHiddenFilter
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
-import { Notice } from "@/components/app/feedback"
+import { ActionError, Notice } from "@/components/app/feedback"
 import { ChoiceListField, TextField } from "@/components/app/fields"
 import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
 import { formatCount, formatList } from "@/lib/format"
+import { readError } from "./parts"
 import { settingsWrite } from "./queries"
 
 /** Every band, in `Band` order. */
@@ -53,8 +54,21 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
   const unknown = useQuery(libraryQuery("rigUnknownFilters", null))
   const hidden = useQuery(libraryQuery("rigHiddenFilters"))
   const [adding, setAdding] = useState<{ rig: string; value: string } | null>(null)
-  if (!unknown.data) return null
-  const hiddenRows: RigHiddenFilter[] = hidden.data ?? []
+  const failed = unknown.isError ? unknown : hidden.isError ? hidden : null
+  if (failed) {
+    return (
+      <ActionError
+        message={readError(m, failed.error)}
+        onRetry={() => {
+          if (unknown.isError) void unknown.refetch()
+          if (hidden.isError) void hidden.refetch()
+        }}
+      />
+    )
+  }
+  // Offer no Add filter or Not now for a value until both reads resolve: a hidden value must not show first.
+  if (!unknown.data || !hidden.data) return null
+  const hiddenRows: RigHiddenFilter[] = hidden.data
   const isHidden = (rig: string, value: string) => hiddenRows.some((h) => h.equipmentId === rig && h.value === value)
   const setHidden = (rig: string, value: string, on: boolean) => settingsWrite(client, () => library.rigFilterSetHidden(rig, value, on))
   const rigOf = (id: string) => rigs.find((r) => r.equipment.id === id)
