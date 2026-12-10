@@ -6,10 +6,14 @@
 //!
 //! One journey over a temporary library. Every step is a registered
 //! library-shell command, called as the webview calls it:
-//! 1. Register `Archive/NGC7000`, scan it, confirm the Target and the rig on
-//!    the pointed session and mark its frames Usable.
-//! 2. Retire the location, then try to reselect it.
-//! 3. Register the same folder again and scan it.
+//! 1. Register `Archive/NGC7000`, scan it, correct one pointed session's
+//!    OBJECT, confirm the Target and the rig on every session and mark its
+//!    frames Usable. A Project holds one session.
+//! 2. Retire the location, then try to reselect it. The held frames read
+//!    Retired.
+//! 3. Register the same folder again and scan it. No correction transfers,
+//!    and the Project neither suggests nor counts a new session until its
+//!    Target and rig are confirmed again.
 //!
 //! The archive holds S13's 158 lights: 46 on each of 18, 26 and 30 Sep, pointed
 //! inside NGC 7000's footprint, and 20 on 24 Sep with no pointing. The new
@@ -70,6 +74,10 @@ impl Shell {
                 desktop_shell::commands::library::library_reselect_location,
                 desktop_shell::commands::library::library_review_retire_location,
                 desktop_shell::commands::library::library_retire_location,
+                desktop_shell::commands::library::library_preview_metadata,
+                desktop_shell::commands::library::library_confirm_metadata,
+                desktop_shell::commands::project_inputs::project_inputs,
+                desktop_shell::commands::project_goals::project_candidates,
             ])
             .build(mock_context(noop_assets()))
             .expect("build mock app");
@@ -105,6 +113,40 @@ impl Shell {
     fn detail(&self, session: &Value) -> Value {
         self.call("library_session", &json!({ "sessionId": session }))["detail"].clone()
     }
+
+    /// The session ids Project `project` suggests, from its Sessions step.
+    fn suggested(&self, project: Uuid) -> BTreeSet<String> {
+        let inputs = self.call("project_inputs", &json!({ "projectId": project }));
+        ids(&inputs["suggestions"])
+    }
+
+    /// The session ids Project `project` counts as candidates.
+    fn candidates(&self, project: Uuid) -> BTreeSet<String> {
+        ids(&self.call("project_candidates", &json!({ "projectId": project })))
+    }
+}
+
+fn ids(rows: &Value) -> BTreeSet<String> {
+    rows.as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| row["sessionId"].as_str().expect("session id").to_string())
+        .collect()
+}
+
+fn expected_assets(detail: &Value) -> Vec<Value> {
+    detail["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            json!({
+                "assetId": a["id"],
+                "decisionRevision": a["decisionRevision"],
+                "fingerprint": a["fingerprint"],
+            })
+        })
+        .collect()
 }
 
 impl Ipc for Shell {
@@ -207,6 +249,49 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
     shell.scan(&first);
     let old = shell.sessions(&first);
     assert_eq!(old.len(), 4, "{old:#?}");
+    // A catalog correction on one pointed session's frames, before retirement.
+    let corrected = old
+        .iter()
+        .map(|s| shell.detail(&s["session"]["id"]))
+        .find(|d| {
+            let assets = d["assets"].as_array().unwrap();
+            assets.len() == 46 && assets.iter().all(|a| a["effective"]["object"].is_null())
+        })
+        .expect("a pointed session with no OBJECT");
+    let preview = shell.call(
+        "library_preview_metadata",
+        &json!({
+            "expected": expected_assets(&corrected),
+            "field": "object",
+            "value": "Corrected label",
+        }),
+    );
+    shell.call(
+        "library_confirm_metadata",
+        &json!({ "previewId": preview["id"], "expected": expected_assets(&corrected) }),
+    );
+    let corrected_paths: BTreeSet<String> = corrected["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["relativePath"].to_string())
+        .collect();
+    assert_eq!(corrected_paths.len(), 46);
+    let old = shell.sessions(&first);
+    assert_eq!(old.len(), 4, "the correction regroups nothing: {old:#?}");
+    let after: Vec<Value> = old
+        .iter()
+        .flat_map(|s| shell.detail(&s["session"]["id"])["assets"].as_array().unwrap().clone())
+        .filter(|a| corrected_paths.contains(&a["relativePath"].to_string()))
+        .collect();
+    assert_eq!(after.len(), 46);
+    assert!(
+        after
+            .iter()
+            .all(|a| a["effective"]["object"] == "Corrected label"
+                && a["observed"]["object"].is_null()),
+        "the correction holds on the old copies: {after:#?}"
+    );
     let target = shell.call(
         "library_save_target",
         &json!({
@@ -248,19 +333,13 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
             "library_confirm_equipment",
             &json!({ "expected": [expected(current)], "equipmentId": rig }),
         );
-        let assets: Vec<Value> = shell.detail(&summary["session"]["id"])["assets"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|a| {
-                json!({
-                    "assetId": a["id"],
-                    "decisionRevision": a["decisionRevision"],
-                    "fingerprint": a["fingerprint"],
-                })
-            })
-            .collect();
-        shell.call("library_set_quality", &json!({ "expected": assets, "state": "usable" }));
+        shell.call(
+            "library_set_quality",
+            &json!({
+                "expected": expected_assets(&shell.detail(&summary["session"]["id"])),
+                "state": "usable",
+            }),
+        );
     }
     let coverage = shell.call("library_target_coverage", &json!({ "targetId": target }));
     assert_eq!(seconds(&coverage, "capturedSeconds"), 47_400.0, "{coverage:#}");
@@ -320,6 +399,26 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
             .sessions,
         held
     );
+    // Every frame the Project holds is a copy that now reads Retired.
+    let held_assets: BTreeSet<String> = shell.detail(&json!(held_session))["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            assert_eq!(a["availability"], "retired", "{a:#}");
+            a["id"].as_str().unwrap().to_string()
+        })
+        .collect();
+    let inputs = shell.call("project_inputs", &json!({ "projectId": project }));
+    let held_copies: BTreeSet<String> = inputs["desired"]["captures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|c| c["copies"].as_array().unwrap().clone())
+        .map(|copy| copy["assetId"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!held_copies.is_empty(), "{inputs:#}");
+    assert!(held_copies.is_subset(&held_assets), "{inputs:#}");
 
     // Register the same folder again, as a new location.
     let second = shell.call(
@@ -357,6 +456,13 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
             assert_eq!(target_association["state"], "unresolved", "{detail:#}");
             assert!(target_association["subjectId"].is_null(), "{detail:#}");
             needing_target.push(id.to_string());
+        }
+        // No catalog correction of a retired copy transfers to its new copy.
+        for asset in assets {
+            if corrected_paths.contains(&asset["relativePath"].to_string()) {
+                assert!(asset["effective"]["object"].is_null(), "{asset:#}");
+                assert!(asset["observed"]["object"].is_null(), "{asset:#}");
+            }
         }
         // OBJECT is a label, never Target evidence.
         assert!(
@@ -396,4 +502,44 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
         held
     );
     assert_eq!(tree(&archive), before, "archived files keep their SHA-256 digests");
+
+    // The new copies of the corrected frames were each checked above.
+    let renewed_paths: usize = renewed
+        .iter()
+        .flat_map(|s| shell.detail(&s["session"]["id"])["assets"].as_array().unwrap().clone())
+        .filter(|a| corrected_paths.contains(&a["relativePath"].to_string()))
+        .count();
+    assert_eq!(renewed_paths, 46);
+
+    // No Project suggests a new session while its rig is unconfirmed.
+    let renewed_ids: BTreeSet<String> =
+        renewed.iter().map(|s| s["session"]["id"].as_str().unwrap().to_string()).collect();
+    let suggested = shell.suggested(project);
+    assert!(suggested.is_disjoint(&renewed_ids), "{suggested:?}");
+    let candidates = shell.candidates(project);
+    assert!(candidates.is_disjoint(&renewed_ids), "{candidates:?}");
+    // Control: once one pointed session's Target and rig are confirmed again,
+    // the same read counts it.
+    let pointed = renewed
+        .iter()
+        .find(|s| !needing_target.contains(&s["session"]["id"].as_str().unwrap().to_string()))
+        .unwrap();
+    shell.call(
+        "library_associate_target",
+        &json!({ "expected": [expected(pointed)], "targetId": target }),
+    );
+    let fresh = shell.sessions(&second);
+    let current = fresh.iter().find(|s| s["session"]["id"] == pointed["session"]["id"]).unwrap();
+    shell.call(
+        "library_confirm_equipment",
+        &json!({ "expected": [expected(current)], "equipmentId": rig }),
+    );
+    let pointed_id = pointed["session"]["id"].as_str().unwrap().to_string();
+    let candidates = shell.candidates(project);
+    assert!(candidates.contains(&pointed_id), "{candidates:?}");
+    assert_eq!(
+        candidates.intersection(&renewed_ids).count(),
+        1,
+        "only the reconfirmed session: {candidates:?}"
+    );
 }
