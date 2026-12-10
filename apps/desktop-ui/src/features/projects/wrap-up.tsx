@@ -1,35 +1,35 @@
 /**
- * Wrap up (`?stage=wrap-up&step=`; 065 PRJ-FR-14/15/25/32, 071 STO-FR-01 to
- * 08, 13 to 17): Clean up, Trash and Archive, each reviewed and settled in
- * that order. Each step opens on the library's review of it and its Proceed
- * echoes that review (its revision, generation or digest), so a review that
- * moved is refused with `conflict` and re-read, never carried out blind.
+ * Wrap up (`?stage=wrap-up`; 065 PRJ-FR-14/15/25/32, 071 STO-FR-01 to 08,
+ * 13 to 17; D-W owner 2026-12-10): one Wrap up menu with Clean up, Move to
+ * Trash and Archive. Each item opens its own dialog holding only the settings
+ * that action needs and one confirm button. Each dialog opens on the
+ * library's review of its action and its confirm echoes that review (its
+ * revision, generation or digest), so a review that moved is refused with
+ * `conflict` and re-read, never carried out blind.
  *
- * - Clean up: the entries still in the installed View (Copies ticked,
- *   Symlinks unticked) and the files `View (previous)/` holds (unticked).
- *   A link is deleted, a copy or leftover goes to the OS Trash once it
- *   re-verifies; anything else stays, named with why.
- * - Trash: rejected frames, Processing files and duplicate copies, each a
- *   row moved whole or not at all, with what each refuses.
- * - Archive: Close project…. The sessions laid out for the destination the
- *   user picks; those another open Project keeps stay, named. Without a
- *   destination Close project is unavailable, naming Settings › Locations
- *   (astro-plan-409cm.7): it never records "nothing to archive" then. Skip
- *   closes the Project without archiving, on the user's explicit choice.
+ * - Clean up: which intermediates go: the entries still in the installed
+ *   View (Copies ticked, Symlinks unticked) and the files `View (previous)/`
+ *   holds (unticked). A link is deleted, a copy or leftover goes to the OS
+ *   Trash once it re-verifies; anything else stays, named with why.
+ * - Move to Trash: which groups go (rejected frames, Processing files,
+ *   duplicate copies), each moved whole or not at all.
+ * - Archive: the destination (the library's Default preselected) and what
+ *   happens to the originals (the library retires them to the OS Trash once
+ *   each copy verifies). Confirming closes the Project for good.
  *
- * Proceeding with nothing ticked records the step Skipped. A pending change
- * or a running operation holds the current step (WrapUpBlocker). Closing is
- * for good: a Closing, Closed or Archived Project reads its recorded steps.
- * A running archive offers Stop; the Project stays Closing and the next
- * start resumes it.
+ * The library runs them in order (Clean up, Trash, Archive): an item whose
+ * turn has not come, or that is recorded, is unavailable and says so.
+ * Confirming with nothing ticked records the action Skipped. A pending
+ * change or a running operation holds every item (WrapUpBlocker). A
+ * Closing, Closed or Archived Project reads its recorded steps; a running
+ * archive offers Stop, and the next start resumes it.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Square } from "lucide-react"
 import { type ReactNode, useEffect, useState } from "react"
 import {
-  type ArchiveFile,
   type ArchiveProgress,
-  type ArchiveReview,
+  type ArchiveFile,
   type ArchiveSessionOffer,
   type CleanUpEntry,
   type CleanUpReport,
@@ -46,16 +46,16 @@ import {
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
-import { ActionButton } from "@/components/app/actions"
+import { ActionButton, ActionMenu } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import { DigestText, PathText } from "@/components/app/data"
 import { ActionError, Notice, TableSkeleton, toast } from "@/components/app/feedback"
-import type { Action, Blocker, Column, FileRow, FlowStep, StepFlow, StepLink } from "@/components/app/contracts"
+import { FileReview } from "@/components/app/confirm-dialog"
+import type { Action, Blocker, Column, FileRow, StepLink } from "@/components/app/contracts"
 import { SelectField } from "@/components/app/fields"
+import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
-import { stepEditable } from "@/components/app/step-flow"
 import { DetailPage } from "@/components/templates/detail-page"
-import { StepPage } from "@/components/templates/step-page"
 import { startClose, stopClose, useCloseRun } from "./close-run"
 import { formatBytes, formatCount, formatDateTime } from "@/lib/format"
 import { operationText } from "./apply-words"
@@ -67,104 +67,116 @@ import { pathText, reasonText } from "./words"
 export const WRAP_UP_STEPS: readonly WrapUpStep[] = ["clean_up", "trash", "archive"]
 
 function stepLabel(m: Messages, step: WrapUpStep): string {
-  return step === "clean_up" ? m.wrapup_clean_up() : step === "trash" ? m.wrapup_step_trash() : m.wrapup_archive_title()
+  return step === "clean_up" ? m.wrapup_clean_up() : step === "trash" ? m.common_move_to_trash() : m.wrapup_archive_title()
 }
 
-/** The step strip as the library records it: recorded steps finished or skipped, the current one held by any blocker. */
-export function wrapUpSteps(m: Messages, status: WrapUpStatus, gate: FlowStep["gate"]): FlowStep[] {
-  return WRAP_UP_STEPS.map((step) => {
-    const record = status.records.find((r) => r.step === step)
-    const label = stepLabel(m, step)
-    if (record) return { id: step, label, state: record.outcome === "skipped" ? "skipped" : "finished", optional: true, summary: m.stepflow_finished_on({ date: formatDateTime(record.recordedAt) }) }
-    if (step === status.current) return { id: step, label, state: gate ? "blocked" : "current", optional: true, gate }
-    return { id: step, label, state: "todo", optional: true }
-  })
-}
-
-/** Why the current step can't proceed now, with where it is resolved; null while Wrap up opens. */
-function wrapUpGate(m: Messages, status: WrapUpStatus, viewLink: StepLink): FlowStep["gate"] {
+/** Why no menu item can run now, with where it is resolved; null while Wrap up opens. */
+function wrapUpGate(m: Messages, status: WrapUpStatus, viewLink: StepLink): { reason: string; blockers: Blocker[] } | null {
   const blocker = status.blocker
   if (!blocker || blocker.blocker === "not_open") return null
   if (blocker.blocker === "pending_changes") return { reason: m.flow_wrapup_pending({ count: blocker.count }), blockers: [{ label: m.flow_wrapup_apply_or_discard(), link: viewLink }] }
   return { reason: m.apply_blocker_operation_running({ operation: operationText(m, blocker.kind) }), blockers: [] }
 }
 
-export function WrapUpPage({ header, chrome, search }: ProjectTabProps) {
+/** Why `step` can't open now: held by a gate, recorded, or its turn not come; undefined when it can. */
+export function wrapUpItemUnavailable(m: Messages, status: WrapUpStatus, step: WrapUpStep, gate: ReturnType<typeof wrapUpGate>): Action["unavailable"] {
+  const action = m.actions_blocked({ action: stepLabel(m, step) })
+  const record = status.records.find((r) => r.step === step)
+  if (record) return { action, reason: record.outcome === "skipped" ? m.stepflow_skip() : m.stepflow_finished_on({ date: formatDateTime(record.recordedAt) }), blockers: [] }
+  if (gate) return { action, ...gate }
+  if (step !== status.current) {
+    const before = status.current ?? WRAP_UP_STEPS[WRAP_UP_STEPS.indexOf(step) - 1]!
+    return { action, reason: m.wrapup_after({ step: stepLabel(m, before) }), blockers: [] }
+  }
+  return undefined
+}
+
+export function WrapUpPage({ header, chrome }: ProjectTabProps) {
   const m = useMessages()
   const status = useQuery(wrapUpStatusQuery(header.id))
   // Loading and a failed read keep the Project's header and tabs.
   if (!status.data) return <DetailPage {...chrome} title={header.name} sections={[{ id: "wrap-up", title: m.wrapup_action(), content: <Reviewed read={status}>{() => null}</Reviewed> }]} />
-  return <WrapUpFlow header={header} chrome={chrome} status={status.data} viewing={search.step} />
+  return <WrapUpFlow header={header} chrome={chrome} status={status.data} />
 }
 
-function WrapUpFlow({ header, chrome, status, viewing: requested }: { header: ProjectHeader; chrome: ProjectTabProps["chrome"]; status: WrapUpStatus; viewing: string | undefined }) {
+function WrapUpFlow({ header, chrome, status }: { header: ProjectHeader; chrome: ProjectTabProps["chrome"]; status: WrapUpStatus }) {
   const m = useMessages()
-  const client = useQueryClient()
   const locked = isLocked(status.lifecycle)
-  const link = (step: WrapUpStep): StepLink => ({ to: "/projects/$projectId", params: { projectId: header.id }, search: { stage: "wrap-up", step } })
   const viewLink: StepLink = { to: "/projects/$projectId", params: { projectId: header.id }, search: { stage: "view" } }
-  const current = status.current
-  const viewing: WrapUpStep = WRAP_UP_STEPS.find((s) => s === requested) ?? current ?? "archive"
-  const reads = (step: WrapUpStep) => !locked && (step === viewing || step === current)
-  const byStep: Record<WrapUpStep, WrapUpStepView> = {
-    clean_up: useCleanUpStep(header, reads("clean_up")),
-    trash: useTrashStep(header, reads("trash")),
-    archive: useArchiveStep(header, status, reads("archive")),
-  }
+  const [open, setOpen] = useState<WrapUpStep | null>(null)
   const gate = wrapUpGate(m, status, viewLink)
-  const own = current ? byStep[current] : undefined
-  const nextStep = current ? WRAP_UP_STEPS[WRAP_UP_STEPS.indexOf(current) + 1] : undefined
-  const flow: StepFlow = {
-    steps: wrapUpSteps(m, status, gate),
-    current: current ?? "archive",
-    ordered: true,
-    proceed: locked || !own ? null : own.proceed,
-    skip: own?.skip,
-    next: nextStep ? link(nextStep) : null,
-    reopen: (stepId) => ({
-      id: `reopen-${stepId}`,
-      label: m.stepflow_reopen_step(),
-      run: () => projectWrite(client, () => library.projectReopenWrapUpStep(header.id, stepId as WrapUpStep)),
-    }),
-    linkFor: (stepId) => link(stepId as WrapUpStep),
+  const views: Record<WrapUpStep, WrapUpActionView> = {
+    clean_up: useCleanUpAction(header, !locked && open === "clean_up"),
+    trash: useTrashAction(header, !locked && open === "trash"),
+    archive: useArchiveAction(header, status, !locked && open === "archive"),
   }
-  const closing = byStep.archive.closing
-  const body = locked && !closing ? <WrapUpRecord status={status} /> : byStep[viewing].body(!locked && stepEditable(flow, viewing))
+  const items: Action[] = WRAP_UP_STEPS.map((step) => ({
+    id: `wrap-up-${step}`,
+    label: stepLabel(m, step),
+    opensDialog: true,
+    unavailable: wrapUpItemUnavailable(m, status, step, gate),
+    run: () => setOpen(step),
+  }))
+  const closing = views.archive.closing
+  const content =
+    closing !== null && closing !== undefined ? (
+      views.archive.closingView
+    ) : locked ? (
+      <WrapUpRecord status={status} />
+    ) : (
+      <>
+        <ActionMenu label={m.wrapup_action()} items={items} />
+        {views.clean_up.result}
+        {views.trash.result}
+        {status.records.length > 0 ? <RecordTable status={status} /> : null}
+      </>
+    )
   return (
-    <StepPage
-      path={chrome.path}
-      title={header.name}
-      status={chrome.status}
-      menu={chrome.menu}
-      notice={chrome.notice}
-      views={chrome.views}
-      stepsLabel={m.wrapup_steps()}
-      flow={flow}
-      viewing={viewing}
-      step={body}
-    />
+    <>
+      <DetailPage {...chrome} title={header.name} sections={[{ id: "wrap-up", title: m.wrapup_action(), content }]} />
+      {WRAP_UP_STEPS.map((step) => (
+        <FormDialog
+          key={step}
+          open={open === step}
+          onOpenChange={(next) => setOpen(next ? step : null)}
+          title={stepLabel(m, step)}
+          size="lg"
+          confirm={views[step].confirm}
+        >
+          {open === step ? views[step].fields : null}
+        </FormDialog>
+      ))}
+    </>
   )
 }
 
-/** One step's Proceed and Skip, as the flow footer runs them, and its body. */
-interface WrapUpStepView {
-  proceed: Action
-  skip: Action
-  body: (editable: boolean) => ReactNode
-  /** Archive only: a Close running now, or its settled archive. */
+/** One action's dialog: its confirm and its settings. */
+interface WrapUpActionView {
+  confirm: Action
+  fields: ReactNode
+  /** What a confirmed action left in place, each file with why; stays on the page once the dialog closes (STO-FR-05). */
+  result?: ReactNode
+  /** Archive only: a Close running now, or its settled archive, and how it reads. */
   closing?: ArchiveProgress | "running" | null
+  closingView?: ReactNode
 }
 
-/** A locked Project's Wrap up: each step as recorded, for good. */
-function WrapUpRecord({ status }: { status: WrapUpStatus }) {
+/** The steps recorded so far, each with its outcome and when. */
+function RecordTable({ status }: { status: WrapUpStatus }) {
   const m = useMessages()
-  const stop: Action = { id: "stop-archive", label: m.wrapup_stop_archive(), icon: Square, run: () => stopClose(status.projectId) }
   const rows = status.records.map((r) => ({ ...r, id: r.step }))
   const columns: Column<(typeof rows)[number]>[] = [
     { id: "step", header: m.project_col_step(), cell: (r) => stepLabel(m, r.step), sortValue: (r) => WRAP_UP_STEPS.indexOf(r.step), rowHeader: true },
     { id: "outcome", header: m.dialog_col_status(), cell: (r) => (r.outcome === "skipped" ? m.stepflow_skip() : m.status_done()), sortValue: (r) => r.outcome },
     { id: "at", header: m.wrapup_recorded_at(), cell: (r) => formatDateTime(r.recordedAt), sortValue: (r) => r.recordedAt },
   ]
+  return <BoxTable label={m.wrapup_steps()} rows={rows} columns={columns} getRowId={(r) => r.id} />
+}
+
+/** A locked Project's Wrap up: each step as recorded, for good. */
+function WrapUpRecord({ status }: { status: WrapUpStatus }) {
+  const m = useMessages()
+  const stop: Action = { id: "stop-archive", label: m.wrapup_stop_archive(), icon: Square, run: () => stopClose(status.projectId) }
   return (
     <>
       {status.lifecycle === "closing" ? (
@@ -172,7 +184,7 @@ function WrapUpRecord({ status }: { status: WrapUpStatus }) {
           <ActionButton action={stop} />
         </Notice>
       ) : null}
-      <BoxTable label={m.wrapup_steps()} rows={rows} columns={columns} getRowId={(r) => r.id} />
+      <RecordTable status={status} />
     </>
   )
 }
@@ -261,7 +273,7 @@ function cleanUpSummary(m: Messages, report: CleanUpReport): string {
   return m.wrapup_cleanup_done({ deleted: count("deleted"), trashed: count("trashed"), kept: count("kept") })
 }
 
-function useCleanUpStep(header: ProjectHeader, enabled: boolean): WrapUpStepView {
+function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpActionView {
   const m = useMessages()
   const client = useQueryClient()
   const read = useQuery({ ...libraryQuery("projectCleanUpReview", header.id), enabled })
@@ -269,32 +281,28 @@ function useCleanUpStep(header: ProjectHeader, enabled: boolean): WrapUpStepView
   // Null keeps the review's own preselection (Copies ticked, Symlinks and leftovers not) until the user ticks.
   const [ticked, setTicked] = useState<string[] | null>(null)
   const [report, setReport] = useState<CleanUpReport | null>(null)
+  // Each opening starts from the review's preselection.
+  useEffect(() => {
+    if (enabled) setTicked(null)
+  }, [enabled])
   const selected = ticked ?? review?.entries.filter((e) => e.preselected).map(entryId) ?? []
   const chosen = review?.entries.filter((e) => selected.includes(entryId(e))) ?? []
-  const run = (paths: CleanUpEntry[]) => async () => {
-    if (!review) return
-    const result = await projectWrite(client, () => library.projectCleanUp({ projectId: header.id, desiredRevision: review.desiredRevision, generation: review.generation, selected: paths.map((e) => e.path) }))
-    if (result.ok) {
-      setReport(result.data)
-      setTicked(null)
-      toast({ message: cleanUpSummary(m, result.data) })
-    }
-    return result
-  }
-  const rows: FileRow[] = chosen.map((e) => ({ file: entryId(e), from: entryId(e), action: e.kind.kind === "placed" && e.kind.placement.kind === "symlink" ? "unlink" : "trash", size: e.sizeBytes }))
-  const label = chosen.length > 0 ? m.wrapup_clean_up() : m.stepflow_proceed()
-  const proceed: Action = !review
+  const label = chosen.length > 0 ? m.wrapup_clean_up() : m.stepflow_skip()
+  const confirm: Action = !review
     ? loadingAction(m, "clean-up", label)
     : {
         id: "clean-up",
         label,
-        confirm:
-          chosen.length > 0
-            ? { title: m.wrapup_cleanup_view_title(), summary: formatBytes(chosen.reduce((s, e) => s + e.sizeBytes, 0)), groups: [{ label: m.wrapup_files_of({ name: header.name }), rows, defaultOpen: true }], confirm: { label: m.wrapup_clean_up(), kind: "destructive" } }
-            : undefined,
-        run: run(chosen),
+        kind: chosen.length > 0 ? "destructive" : undefined,
+        run: async () => {
+          const result = await projectWrite(client, () => library.projectCleanUp({ projectId: header.id, desiredRevision: review.desiredRevision, generation: review.generation, selected: chosen.map((e) => e.path) }))
+          if (result.ok) {
+            setReport(result.data)
+            toast({ message: cleanUpSummary(m, result.data) })
+          }
+          return result
+        },
       }
-  const skip: Action = { id: "skip-clean-up", label: m.stepflow_skip(), run: run([]) }
   const columns: Column<CleanUpEntry>[] = [
     { id: "file", header: m.dialog_col_file(), cell: entryId, sortValue: entryId, rowHeader: true, truncate: true },
     { id: "kind", header: m.project_col_kind(), cell: (e) => entryKind(m, e), sortValue: (e) => entryKind(m, e) },
@@ -309,25 +317,27 @@ function useCleanUpStep(header: ProjectHeader, enabled: boolean): WrapUpStepView
   ]
   const referenced = review?.entries.filter((e) => e.otherProjects.length > 0).length ?? 0
   const kept = report?.results.flatMap((r) => (r.outcome.outcome === "kept" ? [{ path: pathText(r.path), reason: reasonText(m, r.outcome.reason.code) }] : [])) ?? []
-  const body = (editable: boolean) => (
+  const fields = (
     <>
-      <KeptNotice kept={kept} />
       {referenced > 0 ? <Notice tone="info" title={m.wrapup_cleanup_referenced_notice({ count: referenced })} /> : null}
       <Reviewed read={read}>
         {(data) => (
-          <BoxTable
-            label={m.wrapup_cleanup_view_title()}
-            rows={data.entries}
-            columns={columns}
-            getRowId={entryId}
-            selection={editable ? { selected, onChange: setTicked, rowLabel: (e) => entryLabel(m, e) } : undefined}
-            empty={m.wrapup_offer_view_none()}
-          />
+          <>
+            <BoxTable
+              label={m.wrapup_cleanup_view_title()}
+              rows={data.entries}
+              columns={columns}
+              getRowId={entryId}
+              selection={{ selected, onChange: setTicked, rowLabel: (e) => entryLabel(m, e) }}
+              empty={m.wrapup_offer_view_none()}
+            />
+            <p>{m.wrapup_entries_to_clean({ count: formatCount(chosen.length) })}</p>
+          </>
         )}
       </Reviewed>
     </>
   )
-  return { proceed, skip, body }
+  return { confirm, fields, result: <KeptNotice kept={kept} /> }
 }
 
 // ---------------------------------------------------------------------------
@@ -351,7 +361,7 @@ function trashRows(m: Messages, group: TrashGroupOffer): FileRow[] {
   )
 }
 
-function useTrashStep(header: ProjectHeader, enabled: boolean): WrapUpStepView {
+function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionView {
   const m = useMessages()
   const client = useQueryClient()
   const read = useQuery({ ...libraryQuery("projectTrashReview", header.id), enabled })
@@ -359,61 +369,59 @@ function useTrashStep(header: ProjectHeader, enabled: boolean): WrapUpStepView {
   const offered = review?.groups.filter((g) => g.items.length > 0) ?? []
   const [ticked, setTicked] = useState<string[] | null>(null)
   const [report, setReport] = useState<TrashReport | null>(null)
+  useEffect(() => {
+    if (enabled) setTicked(null)
+  }, [enabled])
   const selected = ticked ?? offered.filter((g) => g.preselected).map((g) => g.group)
   const chosen = offered.filter((g) => selected.includes(g.group))
-  const run = (groups: TrashGroupOffer[]) => async () => {
-    if (!review) return
-    const result = await projectWrite(client, () => library.projectWrapUpTrash({ projectId: header.id, digest: review.digest, ticked: groups.map((g) => g.group) }))
-    if (result.ok) {
-      setReport(result.data)
-      setTicked(null)
-      toast({ message: m.wrapup_trash_done({ moved: result.data.moved.length, refused: result.data.refused.length }) })
-    }
-    return result
-  }
-  const files = chosen.reduce((n, g) => n + trashRows(m, g).length, 0)
-  const label = chosen.length > 0 ? m.common_move_to_trash() : m.stepflow_proceed()
-  const proceed: Action = !review
+  const label = chosen.length > 0 ? m.common_move_to_trash() : m.stepflow_skip()
+  const confirm: Action = !review
     ? loadingAction(m, "trash", label)
     : {
         id: "trash",
         label,
-        confirm:
-          chosen.length > 0
-            ? { title: m.wrapup_trash_confirm_title({ count: files }), summary: formatBytes(chosen.reduce((s, g) => s + g.sizeBytes, 0)), groups: chosen.map((g) => ({ label: groupLabel(m, g.group), rows: trashRows(m, g), defaultOpen: true })), confirm: { label: m.common_move_to_trash(), kind: "destructive" } }
-            : undefined,
-        run: run(chosen),
+        kind: chosen.length > 0 ? "destructive" : undefined,
+        run: async () => {
+          const result = await projectWrite(client, () => library.projectWrapUpTrash({ projectId: header.id, digest: review.digest, ticked: chosen.map((g) => g.group) }))
+          if (result.ok) {
+            setReport(result.data)
+            toast({ message: m.wrapup_trash_done({ moved: result.data.moved.length, refused: result.data.refused.length }) })
+          }
+          return result
+        },
       }
-  const skip: Action = { id: "skip-trash", label: m.stepflow_skip(), run: run([]) }
   const columns: Column<TrashGroupOffer>[] = [
     { id: "group", header: m.project_col_kind(), cell: (g) => groupLabel(m, g.group), sortValue: (g) => groupLabel(m, g.group), rowHeader: true },
     { id: "items", header: m.wrapup_col_detail(), cell: (g) => m.wrapup_items({ count: g.items.length }), sortValue: (g) => g.items.length, align: "right" },
     { id: "size", header: m.dialog_col_size(), cell: (g) => formatBytes(g.sizeBytes), sortValue: (g) => g.sizeBytes, align: "right" },
     { id: "refused", header: m.wrapup_refused(), cell: (g) => (g.refused.length > 0 ? m.wrapup_items({ count: g.refused.length }) : "–"), sortValue: (g) => g.refused.length, align: "right" },
   ]
-  // What stays: each row's refusals as the review names them, then what the Trash move itself left.
-  const refused = (report?.refused ?? review?.groups.flatMap((g) => g.refused) ?? []).map((r) => ({ path: pathText(r.path), reason: reasonText(m, r.reason.code) }))
-  const body = (editable: boolean) => (
+  // What stays: each row's refusals as the review names them; what the Trash move itself left stays on the page.
+  const refused = (review?.groups.flatMap((g) => g.refused) ?? []).map((r) => ({ path: pathText(r.path), reason: reasonText(m, r.reason.code) }))
+  const left = (report?.refused ?? []).map((r) => ({ path: pathText(r.path), reason: reasonText(m, r.reason.code) }))
+  const fields = (
     <>
       <Reviewed read={read}>
         {(data) => (
           <>
             <BoxTable
-              label={m.wrapup_step_trash()}
+              label={m.common_move_to_trash()}
               rows={data.groups.filter((g) => g.items.length > 0)}
               columns={columns}
               getRowId={(g) => g.group}
-              selection={editable ? { selected, onChange: setTicked, rowLabel: (g) => groupLabel(m, g.group) } : undefined}
+              selection={{ selected, onChange: setTicked, rowLabel: (g) => groupLabel(m, g.group) }}
               empty={m.wrapup_nothing_to_trash()}
             />
             {data.protectedMasters.length > 0 ? <Notice tone="info" title={m.wrapup_protected_masters({ count: data.protectedMasters.length })} /> : null}
+            <p>{m.wrapup_files_to_trash({ count: formatCount(chosen.reduce((n, g) => n + trashRows(m, g).length, 0)) })}</p>
+            {chosen.length > 0 ? <FileReview groups={chosen.map((g) => ({ label: groupLabel(m, g.group), rows: trashRows(m, g), defaultOpen: true }))} /> : null}
           </>
         )}
       </Reviewed>
       <KeptNotice kept={refused} />
     </>
   )
-  return { proceed, skip, body }
+  return { confirm, fields, result: <KeptNotice kept={left} /> }
 }
 
 // ---------------------------------------------------------------------------
@@ -434,8 +442,14 @@ const movable = (s: ArchiveSessionOffer) => s.keptBy.length === 0 && s.hold === 
  */
 const DESTINATION_REFUSALS: ReadonlySet<ReasonCode> = new Set<ReasonCode>(["destination_changed"])
 
-// Each Project's own destination choice, kept across the Project page's remounts (a trip to Settings, J28 S1a).
-// The global Default stays the library's; this only overrides it for one Project.
+/** A kept-View link the archive repoints, with the file it points at. */
+interface LinkRow {
+  link: KeptViewLink
+  file: ArchiveFile
+}
+
+// Each Project's own confirmed destination. The open dialog edits a draft of it, so Escape and Cancel discard a change;
+// only Archive writes it. The global Default stays the library's; this only overrides it for one Project.
 // shortcut: held for the window's life only, not across restarts; persist it if a journey needs that.
 const projectDestinations = new Map<string, string>()
 
@@ -444,12 +458,7 @@ export function resetArchiveChoices() {
   projectDestinations.clear()
 }
 
-interface LinkRow {
-  link: KeptViewLink
-  file: ArchiveFile
-}
-
-function useArchiveStep(header: ProjectHeader, status: WrapUpStatus, enabled: boolean): WrapUpStepView {
+function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: boolean): WrapUpActionView {
   const m = useMessages()
   const durable = useQuery({
     ...closeStatusQuery(header.id),
@@ -464,21 +473,28 @@ function useArchiveStep(header: ProjectHeader, status: WrapUpStatus, enabled: bo
   // The library lists the Active Captures locations an archive can go to, and which is the Default (STO-FR-06).
   const destinations = locations.data ?? []
   const [destination, setDestination] = useState(() => projectDestinations.get(header.id) ?? "")
+  // Null keeps every movable session checked until the user unticks one.
+  const [ticked, setTicked] = useState<string[] | null>(null)
+  // Each opening starts from the confirmed destination and every movable session checked.
+  useEffect(() => {
+    if (!enabled) return
+    setDestination(projectDestinations.get(header.id) ?? "")
+    setTicked(null)
+  }, [enabled, header.id])
   // Until the user picks one, the Default is preselected (J28 S1, S1a).
   const chosen = destinations.some((l) => l.location.id === destination) ? destination : (destinations.find((l) => l.isDefault)?.location.id ?? "")
   const read = useQuery({ ...libraryQuery("projectWrapUpArchiveReview", header.id, chosen), enabled: enabled && chosen !== "" })
   const review = chosen === "" ? undefined : read.data
   const sessions = useSessionSummaries(review?.sessions.map((s) => s.sessionId) ?? [])
-  const [ticked, setTicked] = useState<string[] | null>(null)
   const run = useCloseRun(header.id)
   const durableState: "running" | "stopped" | "settled" | null = status.lifecycle === "closing" ? (durable.data?.state ?? null) : null
   const progress = status.lifecycle === "closing" && durable.data ? durable.data.state === "settled" ? durable.data.report : durable.data.progress : null
   const closing: ArchiveProgress | "running" | null = run?.phase === "running" || durableState === "running" ? "running" : run?.phase === "settled" && run.result.ok ? run.result.data.archive : progress
-  const picked = ticked ?? review?.sessions.filter(movable).map((s) => s.sessionId) ?? []
+  // The checked sessions the archive can move go (all at first); those another Project keeps or a hold stops stay, named.
+  const offered = review?.sessions.filter(movable).map((s) => s.sessionId) ?? []
+  const picked = ticked === null ? offered : offered.filter((id) => ticked.includes(id))
 
-  const close = (archive: { review: ArchiveReview; sessions: string[] } | null) => () =>
-    startClose(client, { projectId: header.id, desiredRevision: status.desiredRevision, archive: archive ? { destination: archive.review.destination, sessions: archive.sessions, digest: archive.review.digest } : null })
-  const label = m.stepflow_close_project()
+  const label = m.wrapup_archive_title()
   const blocked = (reason: string, blockers: Blocker[] = []): Action["unavailable"] => ({ action: m.actions_blocked({ action: label }), reason, blockers })
   const target = destinations.find((l) => l.location.id === chosen)?.location
   // A destination the archive can't write to: told by the location itself (offline), or by a hold only a destination
@@ -491,11 +507,8 @@ function useArchiveStep(header: ProjectHeader, status: WrapUpStatus, enabled: bo
   const refusal = target && reason ? m.wrapup_destination_refused({ name: target.name, reason }) : null
   const archivable = review?.sessions.filter((s) => s.keptBy.length === 0 && s.files.length > 0) ?? []
   const firstHold = archivable.find((s) => s.hold !== null)?.hold ?? null
-  // Every archivable session held: Close project never closes as if nothing needed archiving. A user who unticks every
-  // movable session closes with no archive, which is valid (STO-FR-13).
-  const unmoved = review && picked.length === 0 && archivable.length > 0 && !archivable.some(movable)
-  // Without a destination nothing tells what would stay unmoved, so Close project never closes as "nothing to archive"
-  // then (astro-plan-409cm.7); Skip closes without archiving on the user's explicit choice.
+  // Nothing checked, including nothing archivable: Archive never closes without archiving (STO-FR-13).
+  const unmoved = review && picked.length === 0
   const unavailable: Action["unavailable"] = !locations.data
     ? blocked(m.common_loading())
     : destinations.length === 0
@@ -507,39 +520,33 @@ function useArchiveStep(header: ProjectHeader, status: WrapUpStatus, enabled: bo
           : refusal && archivable.length > 0
             ? blocked(refusal, [{ label: m.common_locations(), link: { to: "/settings/locations" } }])
             : unmoved
-              ? blocked(firstHold ? reasonText(m, firstHold.code) : m.wrapup_choose_sessions())
+              ? blocked(offered.length > 0 ? m.wrapup_choose_sessions() : firstHold ? reasonText(m, firstHold.code) : m.wrapup_nothing_to_archive())
               : undefined
   const moves = review ? review.sessions.filter((s) => picked.includes(s.sessionId)).flatMap((s) => s.files) : []
+  const confirm: Action = {
+    id: "archive",
+    label,
+    unavailable,
+    run: () => {
+      if (!review || picked.length === 0) return
+      projectDestinations.set(header.id, chosen)
+      return startClose(client, {
+        projectId: header.id,
+        desiredRevision: status.desiredRevision,
+        archive: { destination: review.destination, sessions: picked, digest: review.digest },
+      })
+    },
+  }
   // The kept-View links the archive repoints, each from the file's current path to its archive path (J28 S4, D-W111).
   const byAsset = new Map(moves.map((f) => [f.assetId, f]))
   const links: LinkRow[] = (review?.links ?? []).flatMap((link) => {
     const file = byAsset.get(link.assetId)
     return file ? [{ link, file }] : []
   })
-  const proceed: Action = {
-    id: "close-project",
-    label,
-    opensDialog: true,
-    unavailable,
-    confirm: {
-      title: m.stepflow_close_project_title({ name: header.name }),
-      summary: m.wrapup_close_for_good(),
-      groups: moves.length > 0 ? [{ label: m.wrapup_archive_moves(), rows: moves.map((f): FileRow => ({ file: pathText(f.from), from: pathText(f.from), to: pathText(f.to), action: "move", size: f.sizeBytes })), defaultOpen: true }] : [],
-      confirm: { label },
-    },
-    run: close(review && picked.length > 0 ? { review, sessions: picked } : null),
-  }
-  const skip: Action = {
-    id: "close-without-archive",
-    label: m.wrapup_close_without_archive(),
-    confirm: { title: m.stepflow_close_project_title({ name: header.name }), summary: m.wrapup_close_for_good(), confirm: { label: m.wrapup_close_without_archive() } },
-    run: close(null),
-  }
   const columns: Column<ArchiveSessionOffer>[] = [
     { id: "session", header: m.project_col_session(), cell: (s) => labelOf(m, sessions, s.sessionId), sortValue: (s) => labelOf(m, sessions, s.sessionId), rowHeader: true, truncate: true },
     { id: "files", header: m.wrapup_col_detail(), cell: (s) => m.wrapup_items({ count: s.files.length }), sortValue: (s) => s.files.length, align: "right" },
     { id: "size", header: m.dialog_col_size(), cell: (s) => formatBytes(s.files.reduce((t, f) => t + f.sizeBytes, 0)), sortValue: (s) => s.files.reduce((t, f) => t + f.sizeBytes, 0), align: "right" },
-    { id: "status", header: m.dialog_col_status(), cell: (s) => offerStatus(m, s), sortValue: (s) => offerStatus(m, s), truncate: true },
   ]
   const linkColumns: Column<LinkRow>[] = [
     { id: "link", header: m.wrapup_cleanup_link(), cell: (r) => pathText(r.link.link), sortValue: (r) => pathText(r.link.link), rowHeader: true, truncate: true },
@@ -547,49 +554,51 @@ function useArchiveStep(header: ProjectHeader, status: WrapUpStatus, enabled: bo
     { id: "current", header: m.wrapup_link_current(), cell: (r) => pathText(r.file.from), sortValue: (r) => pathText(r.file.from), truncate: true },
     { id: "proposed", header: m.wrapup_link_proposed(), cell: (r) => pathText(r.file.to), sortValue: (r) => pathText(r.file.to), truncate: true },
   ]
-  const body = (editable: boolean) =>
-    closing !== null ? (
-      <ClosingView
-        projectId={header.id}
-        closing={closing}
-        progress={progress}
-        sessionName={(id) => labelOf(m, sessions, id)}
+  // The sessions that stay, each with why.
+  const staying = (review?.sessions ?? []).filter((s) => !movable(s) && s.files.length > 0).map((s) => ({ path: labelOf(m, sessions, s.sessionId), reason: offerStatus(m, s) }))
+  const fields = (
+    <>
+      <SelectField
+        label={m.wrapup_destination()}
+        value={chosen}
+        options={[{ value: "", label: destinations.length === 0 ? m.wrapup_no_archive_location() : m.wrapup_choose_destination() }, ...destinations.map((l) => ({ value: l.location.id, label: l.isDefault ? m.wrapup_destination_default({ name: l.location.name }) : l.location.name }))]}
+        onChange={(value) => {
+          setDestination(value)
+          setTicked(null)
+        }}
+        disabled={destinations.length === 0}
       />
-    ) : (
-      <>
-        <SelectField
-          label={m.wrapup_destination()}
-          value={chosen}
-          options={[{ value: "", label: destinations.length === 0 ? m.wrapup_no_archive_location() : m.wrapup_choose_destination() }, ...destinations.map((l) => ({ value: l.location.id, label: l.isDefault ? m.wrapup_destination_default({ name: l.location.name }) : l.location.name }))]}
-          onChange={(value) => {
-            projectDestinations.set(header.id, value)
-            setDestination(value)
-            setTicked(null)
-          }}
-          disabled={!editable || destinations.length === 0}
-        />
-        {locations.data && destinations.length === 0 ? <Notice tone="warning" title={m.wrapup_no_archive_location()} /> : null}
-        {refusal ? <Notice tone="warning" title={refusal} /> : null}
-        {chosen !== "" ? (
-          <Reviewed read={read}>
-            {(data) => (
-              <>
-                <BoxTable
-                  label={m.wrapup_archive_title()}
-                  rows={data.sessions}
-                  columns={columns}
-                  getRowId={(s) => s.sessionId}
-                  selection={editable ? { selected: picked, onChange: setTicked, rowLabel: (s) => labelOf(m, sessions, s.sessionId), isSelectable: movable } : undefined}
-                  empty={m.wrapup_nothing_to_archive()}
+      {/* shortcut: the library always retires originals to the OS Trash; a keep option waits on astro_plan-zi72k.1. */}
+      <SelectField label={m.wrapup_originals()} value="trash" options={[{ value: "trash", label: m.common_move_to_trash() }]} onChange={() => undefined} disabled />
+      {refusal ? <Notice tone="warning" title={refusal} /> : null}
+      {chosen !== "" ? (
+        <Reviewed read={read}>
+          {(data) => (
+            <>
+              <BoxTable
+                label={m.wrapup_choose_sessions()}
+                rows={data.sessions.filter(movable)}
+                columns={columns}
+                getRowId={(s) => s.sessionId}
+                selection={{ selected: picked, onChange: setTicked, rowLabel: (s) => labelOf(m, sessions, s.sessionId) }}
+                empty={m.wrapup_nothing_to_archive()}
+              />
+              <p>{m.wrapup_files_to_archive({ count: formatCount(moves.length) })}</p>
+              {moves.length > 0 ? (
+                <FileReview
+                  groups={[{ label: m.wrapup_archive_moves(), rows: moves.map((f): FileRow => ({ file: pathText(f.from), from: pathText(f.from), to: pathText(f.to), action: "move", size: f.sizeBytes })), defaultOpen: true }]}
                 />
-                {links.length > 0 ? <BoxTable label={m.wrapup_link_updates()} rows={links} columns={linkColumns} getRowId={(r) => `${r.link.projectId}:${r.link.generation}:${r.link.seq}`} /> : null}
-              </>
-            )}
-          </Reviewed>
-        ) : null}
-      </>
-    )
-  return { proceed, skip, body, closing }
+              ) : null}
+              {links.length > 0 ? <BoxTable label={m.wrapup_link_updates()} rows={links} columns={linkColumns} getRowId={(r) => `${r.link.projectId}:${r.link.generation}:${r.link.seq}`} /> : null}
+              <KeptNotice kept={staying} />
+            </>
+          )}
+        </Reviewed>
+      ) : null}
+    </>
+  )
+  const closingView = closing !== null ? <ClosingView projectId={header.id} closing={closing} progress={progress} sessionName={(id) => labelOf(m, sessions, id)} /> : null
+  return { confirm, fields, closing, closingView }
 }
 
 /** Close running (Stop offered), or its archive's outcome per file once it settled or stopped. */
