@@ -1590,6 +1590,21 @@
   "targets_remove_from_plan": "Remove from Plan",
   "target_no_open_project": "No open Project",
   "target_no_available_session": "No session is available: every copy is offline",
+  "target_add_sessions": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Add {count} session",
+        "countPlural=*": "Add {count} sessions"
+      }
+    }
+  ],
   "target_open_project": "Open Project",
   "plan_list": "Plan list",
   "plan_targets_count": [

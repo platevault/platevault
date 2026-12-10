@@ -1,21 +1,23 @@
 /**
  * Add to Project from a Target page (J20 S1, PRJ-FR-19): the user picks an
- * open Project and one of this Target's sessions, the library says what the
- * addition adds (`project_preview_session_addition`), and Add commits
- * exactly that addition at the revisions the preview read
- * (`project_add_session`). A stale Project or session is refused as
- * `conflict`: every library read refreshes, the dialog stays open with the
- * choice, and the preview reads again.
+ * open Project and any of this Target's sessions (Select all picks every
+ * available one), the library says what each addition adds
+ * (`project_preview_session_addition`), and Add commits exactly those
+ * additions (`project_add_session`), one after another: the first at the
+ * revision the preview read, each next one at the revision the last one
+ * returned. A stale Project or session is refused as `conflict`: every
+ * library read refreshes, the dialog stays open with the choice, and the
+ * previews read again.
  *
  * Features never import each other (I6), so this is the Targets area's own
  * dialog over the same commands Library's session Add to Project uses.
  */
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { type ActionResult, library, type ProjectSummary, type TargetCoverage } from "@/api/ipc"
+import { useQueries, useQueryClient } from "@tanstack/react-query"
+import { type ActionResult, library, type ProjectAdded, type ProjectAddition, type ProjectSummary, type TargetCoverage } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { KeyValueList } from "@/components/app/data"
-import { SelectField } from "@/components/app/fields"
+import { ChoiceListField, SelectField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { ActionError, toast } from "@/components/app/feedback"
 import { sessionLabel } from "@/components/domain/session-label"
@@ -29,12 +31,27 @@ export const openProjectsQuery = () => libraryQuery("projectList", null, false, 
 /** The Projects Add to Project can add to. */
 export const openProjects = (projects: readonly ProjectSummary[] | null | undefined) => (projects ?? []).filter((p) => p.lifecycle === "open")
 
-/** Run the addition and, on success or `conflict`, refresh every library read: the Target's row, Projects and the preview. */
-async function projectWrite<T>(client: ReturnType<typeof useQueryClient>, write: () => Promise<ActionResult<T>>): Promise<ActionResult<T>> {
-  const result = await write()
-  const conflict = !result.ok && result.failure.source === "library" && result.failure.error.code === "conflict"
-  if (result.ok || conflict) await client.invalidateQueries({ queryKey: ["library"] })
-  return result
+/**
+ * Commit the previewed additions in order, each at the Project revision the
+ * last one returned, and stop at the first refusal. Then, on any success or a
+ * `conflict`, refresh every library read: the Target's row, Projects and the previews.
+ */
+async function addAll(client: ReturnType<typeof useQueryClient>, additions: readonly ProjectAddition[]): Promise<ActionResult<ProjectAdded[]>> {
+  const done: ProjectAdded[] = []
+  let revision = additions[0]?.projectRevision ?? 0
+  let failed: ActionResult<ProjectAdded[]> | undefined
+  for (const addition of additions) {
+    const result = await library.projectAddSession(addition.session, addition.projectId, revision)
+    if (!result.ok) {
+      failed = result
+      break
+    }
+    done.push(result.data)
+    revision = result.data.project.revision
+  }
+  const conflict = failed !== undefined && !failed.ok && failed.failure.source === "library" && failed.failure.error.code === "conflict"
+  if (done.length > 0 || conflict) await client.invalidateQueries({ queryKey: ["library"] })
+  return failed ?? { ok: true, data: done }
 }
 
 export function AddToProjectDialog({
@@ -51,18 +68,22 @@ export function AddToProjectDialog({
 }) {
   const m = useMessages()
   const client = useQueryClient()
-  const { values, set } = useDialogForm(open, () => ({ projectId: "", sessionId: "" }))
+  const { values, set } = useDialogForm<{ projectId: string; sessionIds: string[] | null }>(open, () => ({ projectId: "", sessionIds: null }))
   const projectId = values.projectId || projects[0]?.id || ""
   const choices = useSessionChoices(m, coverage, open)
   const sessions = choices.state === "ready" ? choices.options : []
   const offered = sessions.filter((s) => !s.disabled)
-  const picked = offered.find((s) => s.value === values.sessionId)
-  const sessionId = picked?.value ?? offered[0]?.value ?? ""
-  const preview = useQuery({ ...libraryQuery("projectPreviewSessionAddition", sessionId, projectId), enabled: open && projectId !== "" && sessionId !== "" })
-  const addition = preview.data
+  // Until the user picks, the first available session is picked, as the single choice was.
+  const chosen = values.sessionIds ?? offered.slice(0, 1).map((s) => s.value)
+  const picked = offered.filter((s) => chosen.includes(s.value))
+  const previews = useQueries({
+    queries: picked.map((s) => ({ ...libraryQuery("projectPreviewSessionAddition", s.value, projectId), enabled: open && projectId !== "" })),
+  })
+  const additions = previews.flatMap((p) => (p.data ? [p.data] : []))
+  const previewError = previews.find((p) => p.error)?.error
+  const ready = picked.length > 0 && additions.length === picked.length
   const project = projects.find((p) => p.id === projectId)
-  const session = sessions.find((s) => s.value === sessionId)
-  const label = m.session_add_session()
+  const label = picked.length > 1 ? m.target_add_sessions({ count: picked.length }) : m.session_add_session()
   const reason =
     choices.state === "failed"
       ? readFailure(m, choices.error)
@@ -72,10 +93,10 @@ export function AddToProjectDialog({
           ? m.target_no_sessions()
           : offered.length === 0
             ? m.target_no_available_session()
-            : preview.error
-              ? readFailure(m, preview.error)
+            : previewError
+              ? readFailure(m, previewError)
               : m.home_reading()
-  const unavailable = !addition || !session ? { action: m.actions_blocked({ action: label }), reason, blockers: [] } : undefined
+  const unavailable = !ready || !project ? { action: m.actions_blocked({ action: label }), reason, blockers: [] } : undefined
   return (
     <FormDialog
       open={open}
@@ -87,26 +108,40 @@ export function AddToProjectDialog({
         kind: "primary",
         unavailable,
         run: async () => {
-          if (!addition || !project) return
-          const result = await projectWrite(client, () => library.projectAddSession(addition.session, addition.projectId, addition.projectRevision))
-          if (result.ok) toast({ message: m.session_added_to_project({ session: session?.label ?? "", project: project.name }) })
+          if (!ready || !project) return
+          const result = await addAll(client, additions)
+          if (result.ok)
+            toast({
+              message:
+                picked.length > 1
+                  ? m.sessions_added_to_project({ count: picked.length, project: project.name })
+                  : m.session_added_to_project({ session: picked[0]?.label ?? "", project: project.name }),
+            })
           return result
         },
       }}
     >
       <SelectField label={m.nav_projects()} value={projectId} options={projects.map((p) => ({ value: p.id, label: p.name }))} onChange={(next) => set({ projectId: next })} />
-      <SelectField label={m.nav_sessions()} value={sessionId} options={sessions} onChange={(next) => set({ sessionId: next })} />
+      <ChoiceListField
+        label={m.nav_sessions()}
+        value={picked.map((s) => s.value)}
+        options={sessions}
+        selectAll={m.menu_select_all()}
+        onChange={(next) => set({ sessionIds: next })}
+      />
       {choices.state === "failed" ? <ActionError message={reason} onRetry={choices.retry} /> : null}
-      {addition ? (
-        <KeyValueList
-          items={[
-            ...(addition.addsSubject ? [{ label: m.home_adds(), value: m.home_adds_target_subject() }] : []),
-            ...(addition.addedRig ? [{ label: m.home_adds(), value: m.session_adds_rig({ name: addition.addedRig.name }) }] : []),
-          ]}
-        />
-      ) : null}
+      {ready ? <KeyValueList items={additionItems(m, additions)} /> : null}
     </FormDialog>
   )
+}
+
+/** What the additions add, each once: the Target as a subject, and each rig the Project lacks. */
+function additionItems(m: Messages, additions: readonly ProjectAddition[]) {
+  const rigs = [...new Map(additions.flatMap((a) => (a.addedRig ? [[a.addedRig.id, a.addedRig.name] as const] : []))).values()]
+  return [
+    ...(additions.some((a) => a.addsSubject) ? [{ label: m.home_adds(), value: m.home_adds_target_subject() }] : []),
+    ...rigs.map((name) => ({ label: m.home_adds(), value: m.session_adds_rig({ name }) })),
+  ]
 }
 
 /** The coverage read the dialog takes its sessions from. */

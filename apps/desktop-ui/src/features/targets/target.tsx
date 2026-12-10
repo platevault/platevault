@@ -66,11 +66,11 @@ import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog, openProjects, openProjectsQuery } from "./add-to-project"
 import { channelCoverageText, coverageByChannel } from "./coverage"
 import { goalGradesFor } from "./good-tonight"
-import { favouriteAction, notYet, readFailure, Unknown, windowText } from "./parts"
+import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
 import { ExportCalendarDialog, NotificationsPanel, RemindersDialog } from "./planned-tools"
 import { gapsQuery, libraryQueryWhen, PLAN_NIGHTS } from "./queries"
 import { darknessTonight, moonTonight } from "./sky-tonight"
-import { bandGrades, capturedText, imgTimeText, parseRigs, recommendationText, type SearchParams, targetContext } from "./targets-model"
+import { bandGrades, capturedText, imgTimeText, parseRigs, type SearchParams, targetContext } from "./targets-model"
 
 export function TargetPage() {
   const m = useMessages()
@@ -253,7 +253,7 @@ function tonightItems(
         ) : (
           <>
             <GradeBadges grades={bandGrades(row.bands)} wrap />
-            {row.recommendation ? ` ${recommendationText(m, row.recommendation)}` : null}
+            {row.recommendation ? <> <RecommendationBadge recommendation={row.recommendation} /></> : null}
           </>
         ),
     },
