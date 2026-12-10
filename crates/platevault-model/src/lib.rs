@@ -1761,6 +1761,20 @@ pub struct AssetReference {
     pub revision: Revision,
     /// The referenced assets among those asked about.
     pub asset_ids: Vec<Uuid>,
+    /// A View's entries placing those assets, one per entry, by the entry's
+    /// own path relative to `View/`; empty for every other kind.
+    #[serde(default)]
+    pub entries: Vec<ReferenceEntry>,
+}
+
+/// One View entry placing a library copy: the copy and the entry's path
+/// relative to the Project's `View/` folder.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ReferenceEntry {
+    pub asset_id: Uuid,
+    pub path: NativePath,
 }
 
 /// A recorded copy of a location under a Retire location review.

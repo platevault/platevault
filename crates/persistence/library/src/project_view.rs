@@ -1289,7 +1289,7 @@ async fn read_manifest_in(
     }
 }
 
-async fn read_manifest(
+pub async fn read_manifest(
     conn: &mut SqliteConnection,
     project_id: Uuid,
     generation: Revision,

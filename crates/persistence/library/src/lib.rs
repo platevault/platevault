@@ -2845,7 +2845,8 @@ fn require_active(location: &Location, refused: &str) -> Result<()> {
 }
 
 /// One canonical form of references read for a location: each record names only
-/// the location's assets it holds, sorted; records naming none are dropped.
+/// the location's assets it holds (and a View only its entries placing them),
+/// sorted; records naming none are dropped.
 fn canonical_references(read: &LocationReferences) -> LocationReferences {
     let mut references: Vec<AssetReference> = read
         .references
@@ -2858,7 +2859,13 @@ fn canonical_references(read: &LocationReferences) -> LocationReferences {
                 id: reference.id,
                 name: reference.name.clone(),
                 revision: reference.revision,
-                asset_ids: held.into_iter().collect(),
+                asset_ids: held.iter().copied().collect(),
+                entries: reference
+                    .entries
+                    .iter()
+                    .filter(|entry| held.contains(&entry.asset_id))
+                    .cloned()
+                    .collect(),
             })
         })
         .collect();

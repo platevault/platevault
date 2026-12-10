@@ -2864,6 +2864,11 @@ export type AssetReference = {
 	revision: number,
 	/**  The referenced assets among those asked about. */
 	assetIds: string[],
+	/**
+	 *  A View's entries placing those assets, one per entry, by the entry's
+	 *  own path relative to `View/`; empty for every other kind.
+	 */
+	entries?: ReferenceEntry[],
 };
 
 export type Asset_Deserialize = {
@@ -7903,6 +7908,15 @@ export type RecoveryAction =
 "settings" | 
 /**  Repeat activation with the shown values. */
 "retry";
+
+/**
+ *  One View entry placing a library copy: the copy and the entry's path
+ *  relative to the Project's `View/` folder.
+ */
+export type ReferenceEntry = {
+	assetId: string,
+	path: NativePathWire,
+};
 
 /**  Kind of a record outside the library that holds library asset ids. */
 export type ReferenceKind = 

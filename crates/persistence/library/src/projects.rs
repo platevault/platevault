@@ -14,13 +14,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use platevault_model::{
     builtin_goal_templates, counts_as_confirmed, validate_goals, validate_project_name,
     validate_rigs, validate_subjects, ApplicableQuality, Asset, AssetReference, Availability,
-    CaptureInclusion, CaptureMetadata, DuplicateRequest, ExclusionBasis, GoalIdentity, GoalInput,
-    GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput, InclusionBasis,
+    CaptureInclusion, CaptureMetadata, DuplicateRequest, EntrySource, ExclusionBasis, GoalIdentity,
+    GoalInput, GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput, InclusionBasis,
     LibraryError, MeasurementMethod, MeasurementOutcome, MeasurementRecord, MetricId, MetricState,
     MetricValue, Microseconds, Project, ProjectCandidate, ProjectDesired, ProjectGoal,
     ProjectInput, ProjectQuery, ProjectSubject, ProjectSuggestion, ProjectSummary,
-    ProjectViewSettings, QualityCriterion, RecordValidity, ReferenceKind, Revision, SubjectInput,
-    Units,
+    ProjectViewSettings, QualityCriterion, RecordValidity, ReferenceEntry, ReferenceKind, Revision,
+    SubjectInput, Units,
 };
 
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -305,6 +305,7 @@ impl Catalog {
                         name: row.try_get("name")?,
                         revision: revision(row.try_get("revision")?)?,
                         asset_ids: vec![asset],
+                        entries: Vec::new(),
                     },
                 );
             }
@@ -313,47 +314,105 @@ impl Catalog {
     }
 
     /// The Projects whose installed View has an entry placing any of `assets`,
-    /// each naming the asked assets those entries place, at the View's
-    /// generation. A View being built or kept as previous is not the Project's
-    /// View yet or any longer.
+    /// each naming the asked assets those entries place and every such entry
+    /// by its own path, at the View's generation. A View being built or kept
+    /// as previous is not the Project's View yet or any longer; a Project that
+    /// never applied one has no View and names nothing.
     ///
     /// # Errors
-    /// `PersistenceFailure` when the catalog cannot be read.
+    /// `PersistenceFailure` when the catalog cannot be read, or when a View
+    /// placing one of `assets` is damaged: an entry with no View header, or an
+    /// installed entry that does not decode or disagrees with its index. The
+    /// failure names the Project whose View it is.
     pub async fn view_references(&self, assets: &BTreeSet<Uuid>) -> Result<Vec<AssetReference>> {
         if assets.is_empty() {
             return Ok(Vec::new());
         }
+        let ids = json_ids(assets)?;
         let mut conn = self.reader().await?;
+        // Entries whose View header is gone: never read as "no View".
+        let orphan: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT e.project_id, p.name FROM view_manifest_entries e \
+             LEFT JOIN view_manifests m ON m.project_id = e.project_id AND m.generation = e.generation \
+             LEFT JOIN projects p ON p.id = e.project_id \
+             WHERE m.project_id IS NULL AND e.asset_id IN (SELECT value FROM json_each(?1)) LIMIT 1",
+        )
+        .bind(&ids)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some((project, name)) = orphan {
+            return Err(LibraryError::PersistenceFailure(format!(
+                "the View of {} is unreadable: its entries have no View record",
+                name.unwrap_or(project)
+            )));
+        }
         let rows = sqlx::query(
-            "SELECT DISTINCT p.id AS project_id, p.name, m.generation, e.asset_id \
+            "SELECT p.id AS project_id, p.name, m.generation, e.seq, e.asset_id \
              FROM view_manifest_entries e JOIN view_manifests m \
              ON m.project_id = e.project_id AND m.generation = e.generation \
              JOIN projects p ON p.id = e.project_id WHERE m.state = 'installed' \
-             AND e.asset_id IN (SELECT value FROM json_each(?1)) ORDER BY p.id, e.asset_id",
+             AND e.asset_id IN (SELECT value FROM json_each(?1)) ORDER BY p.id, e.seq",
         )
-        .bind(json_ids(assets)?)
+        .bind(&ids)
         .fetch_all(&mut *conn)
         .await?;
-        let mut references: BTreeMap<Uuid, AssetReference> = BTreeMap::new();
+        let mut references: BTreeMap<Uuid, (AssetReference, HashMap<u32, Uuid>)> = BTreeMap::new();
         for row in &rows {
             let id = parse_uuid(&row.try_get::<String, _>("project_id")?)?;
             let asset = parse_uuid(&row.try_get::<String, _>("asset_id")?)?;
-            if let Some(reference) = references.get_mut(&id) {
-                reference.asset_ids.push(asset);
-            } else {
-                references.insert(
-                    id,
+            let seq = u32::try_from(row.try_get::<i64, _>("seq")?)
+                .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
+            let (reference, placed) = match references.entry(id) {
+                std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+                std::collections::btree_map::Entry::Vacant(slot) => slot.insert((
                     AssetReference {
                         kind: ReferenceKind::View,
                         id,
                         name: row.try_get("name")?,
                         revision: revision(row.try_get("generation")?)?,
-                        asset_ids: vec![asset],
+                        asset_ids: Vec::new(),
+                        entries: Vec::new(),
                     },
-                );
+                    HashMap::new(),
+                )),
+            };
+            if !reference.asset_ids.contains(&asset) {
+                reference.asset_ids.push(asset);
             }
+            placed.insert(seq, asset);
         }
-        Ok(references.into_values().collect())
+        // Each View's entries are read through the manifest reader, so an entry
+        // that does not decode fails the review instead of passing as read.
+        for (id, (reference, placed)) in &mut references {
+            let name = reference.name.clone();
+            let damaged = |detail: String| {
+                LibraryError::PersistenceFailure(format!(
+                    "the View of {name} is unreadable: {detail}"
+                ))
+            };
+            let manifest = super::project_view::read_manifest(&mut conn, *id, reference.revision)
+                .await
+                .map_err(|error| damaged(error.to_string()))?;
+            for entry in &manifest.entries {
+                let Some(asset) = placed.remove(&entry.seq) else { continue };
+                let source = match entry.source {
+                    EntrySource::Light { asset_id, .. }
+                    | EntrySource::CalibrationFrame { asset_id, .. } => Some(asset_id),
+                    EntrySource::Master { .. } => None,
+                };
+                if source != Some(asset) {
+                    return Err(damaged(format!("entry {} disagrees with its index", entry.seq)));
+                }
+                reference
+                    .entries
+                    .push(ReferenceEntry { asset_id: asset, path: entry.path.clone() });
+            }
+            if let Some(seq) = placed.keys().next() {
+                return Err(damaged(format!("entry {seq} is missing")));
+            }
+            reference.asset_ids.sort_unstable();
+        }
+        Ok(references.into_values().map(|(reference, _)| reference).collect())
     }
 
     /// The built-in templates in display order, then the user templates by name.
