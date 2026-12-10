@@ -29,4 +29,4 @@ Spec: `specs/043-ui-redesign-platevault/spec.md` (section 3).
 
 ## Exempt
 
-Help pages, the guided tour (`walk_*`, `help_*`) and the component catalogue (`ds_*`, `catalogue_*`) teach by design and keep their text. Every other screen follows the rule.
+Keep explanations only in teaching content the user chose to open: a help article, a guided tour step, or a component catalogue example. This exception covers the teaching text, not the whole page or a message prefix. On working pages, show labels, values, errors, empty-state facts and decision warnings. Do not add descriptions to headings, fields, switches or dialogs.
