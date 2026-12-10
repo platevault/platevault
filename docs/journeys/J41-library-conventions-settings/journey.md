@@ -146,14 +146,14 @@ The user sets how imported files are named, which goals a new Project starts wit
 
 - **Do:** Open Settings › Applications and click **Add application…**. In the dialog, type the name `PixInsight`, leave the application kind as PixInsight / WBPP, click **Locate…**, choose `PixInsight.app` and click **Save**.
 - **Expect:** The dialog shows the located path beside the path label, and the button then reads **Change…**. After Save, the Applications table lists the profile with its application kind, the path `/Applications/PixInsight/PixInsight.app` and "–" for arguments. Saving with an empty name is refused and the dialog stays open.
-- **Expect (negative):** Locating and saving start no PixInsight process and launch nothing. The page offers no Check again action and no way to remove a profile.
+- **Expect (negative):** Locating and saving start no PixInsight process and launch nothing. The profile dialog has no Check again action, and the page has no way to remove a profile.
 - **Trace:** PREP-FR-02 · apps/desktop-ui/src/features/settings/applications-page.tsx (ProfileDialog, locate action) · J23 (Siril)
 - **Gap:** The page has no check that the located bundle still exists, so the Found and Missing states the earlier S15 described are not built. PREP-FR-01 is therefore not traced here.
 
 ### S16 — Edit launch arguments for a profile {#S16}
 
 - **Do:** On the profile row click the row action **Edit**. In Launch arguments type `--input "{view}"` and click **Save**.
-- **Expect:** The Launch arguments field offers the `{view}` token, the only one. After Save, the table's arguments cell reads `--input "{view}"`. A refusal from the library keeps the dialog open with the typed values.
+- **Expect:** The Launch arguments field offers the `{view}` token, the only one. After Save, the table's arguments cell reads `--input {view}`. A refusal from the library keeps the dialog open with the typed values.
 - **Expect (negative):** Saving starts no application. The page has no Save arguments button, no `{viewFolder}` token and no verified-profile note.
 - **Trace:** PREP-FR-02 · apps/desktop-ui/src/features/settings/applications-page.tsx (ProfileDialog, TOKENS, parseArgs)
 
