@@ -429,11 +429,17 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let (data_dir, owner) = claim_startup(&context.config().identifier, |message| {
         probe.refuse(message, native_refusal);
     })?;
-    // The catalog opens right after the claim, before Tauri builds: windows
-    // are created when the event loop starts, so it is open and managed
-    // before any webview can invoke a command.
+    #[cfg(feature = "e2e")]
+    let test_window = test_host::configure(&mut context, std::env::var_os(FRONTEND_URL_ENV))?;
+    let builder = shell_builder()?;
+
+    // Windows are created when the event loop starts, so the catalog is open
+    // and managed before any webview can invoke a command. It opens only once
+    // the GUI is built: opening installs the schema and runs recovery, which a
+    // launch that fails before then (no display, a refused bridge address or
+    // frontend URL) must not do.
+    let app = builder.build(context)?;
     let catalog = data_dir.join(CATALOG_FILE);
-    probe.catalog_opening();
     let library = tauri::async_runtime::block_on(Library::open(&catalog, provider.as_ref()))
         .map_err(|error| format!("cannot open library catalog {}: {error}", catalog.display()))?;
     tracing::info!(
@@ -444,11 +450,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     if probe.hold_after_catalog_open() {
         return Ok(());
     }
-    #[cfg(feature = "e2e")]
-    let test_window = test_host::configure(&mut context, std::env::var_os(FRONTEND_URL_ENV))?;
-    let builder = shell_builder()?;
-
-    let app = builder.build(context)?;
     // Appearance (D-W166): PlateVault's per-user settings store, outside every
     // library. It is managed before any window opens, and each window's first
     // frame paints with it (`FirstFrame`).
@@ -696,10 +697,11 @@ fn refusal_dialog(message: &str) -> gtk::MessageDialog {
 
 /// Test seam of the two-process startup test, read only in debug builds.
 /// With `PV_STARTUP_PROBE=<dir>` set, `run` writes the refusal to
-/// `<dir>/refused-<pid>` instead of showing it, writes `<dir>/open-<pid>`
-/// just before it opens the catalog, and once the catalog is open writes
-/// `<dir>/opened-<pid>`, waits until `<dir>/release` exists (at most two
-/// minutes) and returns before any window exists.
+/// `<dir>/refused-<pid>` instead of showing it, and once the GUI is built and
+/// the catalog open writes `<dir>/opened-<pid>`, waits until `<dir>/release`
+/// exists (at most two minutes) and returns before the event loop starts.
+/// The catalog open itself is recorded by the catalog
+/// (`persistence_library::CATALOG_OPEN_PROBE_ENV`), not here.
 struct StartupProbe(Option<PathBuf>);
 
 /// The probe's environment variable; see [`StartupProbe`].
@@ -727,10 +729,6 @@ impl StartupProbe {
         if self.mark("refused", message).is_none() {
             show(message);
         }
-    }
-
-    fn catalog_opening(&self) {
-        self.mark("open", "");
     }
 
     fn hold_after_catalog_open(&self) -> bool {
@@ -1209,10 +1207,15 @@ mod window_grants {
 mod refusal_tests {
     /// A `%` in the catalog path is shown as written: rfd's GTK backend used
     /// the text as its printf format, so `%s` misprinted and `%n` could
-    /// crash. Needs a display; without one it reports the skip.
+    /// crash. Needs a display; without one it reports the skip, unless
+    /// `PV_REQUIRE_DISPLAY` is set (the CI Xvfb step).
     #[test]
     fn a_percent_in_the_path_shows_verbatim() {
         if gtk::init().is_err() {
+            assert!(
+                std::env::var_os("PV_REQUIRE_DISPLAY").is_none_or(|value| value.is_empty()),
+                "PV_REQUIRE_DISPLAY is set but GTK has no display"
+            );
             eprintln!("skipped: no display for GTK");
             return;
         }
