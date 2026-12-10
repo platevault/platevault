@@ -960,6 +960,10 @@ async fn processing_master_basis_is_one_snapshot() {
         .await
         .unwrap();
     let rounds = 300;
+    // A handshake, not timing: each write starts while a read is in flight,
+    // and the second half waits for a second read, so the reads overlap the
+    // writes on any scheduler, however slow.
+    let (reading, mut read_state) = tokio::sync::watch::channel((0_u32, false));
     let classification = Classification {
         kind: InputKind::Dark,
         master: Some(MasterEvidence {
@@ -974,6 +978,11 @@ async fn processing_master_basis_is_one_snapshot() {
             let options = SqliteConnectOptions::new().filename(&world.db);
             let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
             for round in 1..=rounds {
+                let started = if round > rounds / 2 { 2 } else { 1 };
+                read_state
+                    .wait_for(|&(reads, in_flight)| in_flight && reads >= started)
+                    .await
+                    .unwrap();
                 let parent =
                     NativePath::from_path(&world.temp.path().join(format!("Astro{round}")));
                 sqlx::query("UPDATE projects SET processing_parent = ?2 WHERE id = ?1")
@@ -996,8 +1005,13 @@ async fn processing_master_basis_is_one_snapshot() {
     };
     let mut reads = 0;
     while !writer.is_finished() || reads == 0 {
+        reading.send_modify(|(started, in_flight)| {
+            *started += 1;
+            *in_flight = true;
+        });
         let (basis, offers, _) =
             world.library.catalog().processing_master_basis(world.project).await.unwrap();
+        reading.send_modify(|(_, in_flight)| *in_flight = false);
         let parent = basis.parent.map_or(0, |parent| {
             parent.display().rsplit("Astro").next().unwrap().parse::<u32>().unwrap_or(0)
         });
