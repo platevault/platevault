@@ -102,16 +102,25 @@ function cell(kind: PinKind, admission: SessionAdmission_Serialize | undefined, 
   return { kind, choice, source: name, link: calibrationSourceLink(source), master: null, evidence: evidenceOf(pin.target, night), health, mixed }
 }
 
+/** One dark version a mixed settings key pins, and the sessions that pin it. */
+export interface MixedDarkVersion {
+  input: InputRef
+  sessionIds: string[]
+}
+
 /** Per dark settings key (the Apply preview's `darkKeys`), the dark versions its included lights pin, across every filter and raw-set revision; mixed when one key has more than one. */
-export function mixedDarkVersions(lights: readonly Pick<ProjectCapture_Serialize, "sessionId" | "inclusion">[], pins: ReadonlyMap<string, PinState_Serialize>, darkKeys: Readonly<Record<string, string>>): { mixed: boolean; versions: InputRef[] } {
-  const groups = new Map<string, Map<string, InputRef>>()
+export function mixedDarkVersions(lights: readonly Pick<ProjectCapture_Serialize, "sessionId" | "inclusion">[], pins: ReadonlyMap<string, PinState_Serialize>, darkKeys: Readonly<Record<string, string>>): { mixed: boolean; versions: MixedDarkVersion[] } {
+  const groups = new Map<string, Map<string, MixedDarkVersion>>()
   for (const sessionId of new Set(lights.filter((l) => l.inclusion.state === "included").map((l) => l.sessionId))) {
     const pin = pins.get(sessionId)
     const key = darkKeys[sessionId]
     if (pin?.state !== "pinned" || key === undefined) continue
     const input = pin.target.input
-    const versions = groups.get(key) ?? new Map<string, InputRef>()
-    versions.set(input.form === "master" ? `master:${input.masterId}:${input.revision}` : `raw_set:${input.sessionId}:${input.groupingRevision}`, input)
+    const versions = groups.get(key) ?? new Map<string, MixedDarkVersion>()
+    const id = input.form === "master" ? `master:${input.masterId}:${input.revision}` : `raw_set:${input.sessionId}:${input.groupingRevision}`
+    const seen = versions.get(id)
+    if (seen) seen.sessionIds.push(sessionId)
+    else versions.set(id, { input, sessionIds: [sessionId] })
     groups.set(key, versions)
   }
   const mixed = [...groups.values()].filter((versions) => versions.size > 1)

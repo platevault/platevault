@@ -222,6 +222,16 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     })
     renderView()
     const check = (await screen.findByRole("heading", { name: new RegExp(`^${m.calibrate_check_title()}`) })).closest("section")!
-    expect(await within(check).findByText(m.calibration_diagram_mixed_darks())).toBeInTheDocument()
+    const label = await within(check).findByRole("button", { name: m.calibration_diagram_mixed_darks() })
+    const notice = label.closest("[data-mixed-darks]") as HTMLElement
+    expect(notice.querySelector("svg")).not.toBeNull()
+    expect(notice.className).toContain("warning")
+    // Keyboard focus opens the card: each dark version and the sessions that pin it.
+    act(() => label.focus())
+    const card = await screen.findByLabelText(m.calibration_diagram_mixed_darks(), { selector: "[data-slot=hover-card-content]" })
+    const items = within(card).getAllByRole("listitem")
+    expect(items.map((li) => li.textContent)).toEqual([expect.stringContaining(m.calibrate_dark_revision({ revision: 3 })), expect.stringContaining(m.calibrate_dark_revision({ revision: 4 }))])
+    expect(items[0]!.textContent).toMatch(/Ha/)
+    expect(items[1]!.textContent).toMatch(/OIII/)
   })
 })
