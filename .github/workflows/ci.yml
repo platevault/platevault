@@ -358,12 +358,42 @@ jobs:
       # no-Rust contract-declaration drift gate below. That last one runs on the
       # frontend and spec-contract lanes, so gating this install on `rust` alone
       # left it calling a `just` that was never installed.
+      #
+      # On Windows, `just` is installed by the pwsh step below instead. The
+      # windows-2025-vs2026 image (windows-latest from 2026-12) ships no `unzip`,
+      # and install-action needs it for just's `.zip` asset (main.sh: "unzip:
+      # command not found", then a misleading "bash startup failure" error).
+      # nextest ships a `.tar.gz` for Windows, so install-action still installs it.
+      # shortcut: pinned just version, bump by hand; drop this step once
+      # taiki-e/install-action#2079 lands or the image regains unzip.
+      - name: Install just (Windows, no unzip on image)
+        if: >-
+          runner.os == 'Windows' && (
+          needs.changes.outputs.rust == 'true' || needs.changes.outputs.frontend == 'true' ||
+          needs.changes.outputs.spec_contracts == 'true')
+        shell: pwsh
+        env:
+          JUST_VERSION: 1.59.0
+          # From casey/just SHA256SUMS for 1.59.0; matches install-action's manifest.
+          JUST_SHA256: 9c5463e2d0974e31bee71346aa5cbf19167de1585a4abc1bae7b3b04604ea9c0
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "just-$env:JUST_VERSION-x86_64-pc-windows-msvc.zip"
+          $zip = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest -Uri "https://github.com/casey/just/releases/download/$env:JUST_VERSION/$name" -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($hash -ne $env:JUST_SHA256) { throw "just checksum mismatch: got $hash, want $env:JUST_SHA256" }
+          $dir = Join-Path $env:RUNNER_TEMP 'just-bin'
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+          & (Join-Path $dir 'just.exe') --version
+
       - uses: taiki-e/install-action@v2
         if: >-
           needs.changes.outputs.rust == 'true' || needs.changes.outputs.frontend == 'true' ||
           needs.changes.outputs.spec_contracts == 'true'
         with:
-          tool: just,nextest
+          tool: ${{ runner.os == 'Windows' && 'nextest' || 'just,nextest' }}
 
       - name: Install JS deps
         if: >-
