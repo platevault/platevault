@@ -35,6 +35,7 @@ function preview(over: Partial<ApplyPreview_Serialize> = {}): ApplyPreview_Seria
     foreign: [],
     changedCopies: [],
     leftovers: [],
+    darkKeys: {},
     blockers: [],
     ...over,
   }

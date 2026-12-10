@@ -1190,12 +1190,11 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
-    "asks for Home's criteria with no value filled in, keeps Start scan unavailable until they are set, then saves them, scans and finishes setup on Open library",
+    "asks for Home's criteria with no value filled in, then saves them, scans and finishes setup on Open library",
     async () => {
       const host = serve(catalog({ setup: "not_started", locations: [location("loc-1", "Lights", "captures"), location("loc-2", "Darks", "calibration")] }))
       const { user, history } = renderAt("/setup")
       const start = await screen.findByRole("button", { name: m.setup_start_scan() })
-      expect(start).toBeDisabled()
       const criteria = (await screen.findByRole("heading", { level: 2, name: m.setup_scan_title() })).closest("section") as HTMLElement
       const altitude = within(criteria).getByLabelText(label(m.criteria_min_altitude(), m.criteria_unit_degrees()))
       expect(altitude).toHaveValue(null)
@@ -1204,7 +1203,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       await choose(user, criteria, m.criteria_darkness(), m.criteria_darkness_astronomical())
       await choose(user, criteria, m.criteria_moon(), m.criteria_moon_below_horizon())
       await user.type(within(criteria).getByLabelText(label(m.criteria_min_duration(), m.criteria_unit_minutes())), "60")
-      await waitFor(() => expect(start).not.toBeDisabled())
+      expect(start).not.toBeDisabled()
       await user.click(start)
 
       await waitFor(() => expect(host.sent("library_start_scan")).toEqual([{ locationId: "loc-1" }, { locationId: "loc-2" }]))
@@ -1213,6 +1212,57 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       await waitFor(() => expect(history.location.pathname).toBe("/"))
       expect(host.sent("library_leave_setup")).toEqual([{ exit: "finish" }])
       expect(host.state.setup).toBe("finished")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "marks every missing criterion invalid on Start scan, with no message, focuses the first and starts no scan (astro_plan-iwp5e)",
+    async () => {
+      const host = serve(catalog({ setup: "not_started", locations: [location("loc-1", "Lights", "captures")] }))
+      const { user } = renderAt("/setup")
+      const start = await screen.findByRole("button", { name: m.setup_start_scan() })
+      const criteria = (await screen.findByRole("heading", { level: 2, name: m.setup_scan_title() })).closest("section") as HTMLElement
+      const altitude = within(criteria).getByLabelText(label(m.criteria_min_altitude(), m.criteria_unit_degrees()))
+      expect(start).not.toBeDisabled()
+      expect(screen.queryByText(m.actions_blocked({ action: m.setup_start_scan() }))).toBeNull()
+      await user.click(start)
+
+      const duration = within(criteria).getByLabelText(label(m.criteria_min_duration(), m.criteria_unit_minutes()))
+      await waitFor(() => expect(altitude).toHaveAttribute("aria-invalid", "true"))
+      expect(duration).toHaveAttribute("aria-invalid", "true")
+      expect(within(criteria).getAllByRole("combobox").every((c) => c.getAttribute("aria-invalid") === "true")).toBe(true)
+      expect(altitude).toHaveFocus()
+      expect(within(criteria).queryByText(m.criteria_error_altitude())).toBeNull()
+      expect(within(criteria).queryByText(m.criteria_error_choose())).toBeNull()
+      expect(host.sent("library_start_scan")).toEqual([])
+      expect(host.sent("planning_save_home_criteria")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "marks and focuses only the one invalid criterion on Start scan and starts no scan (astro_plan-iwp5e)",
+    async () => {
+      const host = serve(catalog({ setup: "not_started", locations: [location("loc-1", "Lights", "captures")] }))
+      const { user } = renderAt("/setup")
+      const start = await screen.findByRole("button", { name: m.setup_start_scan() })
+      const criteria = (await screen.findByRole("heading", { level: 2, name: m.setup_scan_title() })).closest("section") as HTMLElement
+      const altitude = within(criteria).getByLabelText(label(m.criteria_min_altitude(), m.criteria_unit_degrees()))
+      const duration = within(criteria).getByLabelText(label(m.criteria_min_duration(), m.criteria_unit_minutes()))
+      await user.type(altitude, "30")
+      await choose(user, criteria, m.criteria_darkness(), m.criteria_darkness_astronomical())
+      await choose(user, criteria, m.criteria_moon(), m.criteria_moon_below_horizon())
+      await user.type(duration, "5000")
+      await user.click(start)
+
+      await waitFor(() => expect(duration).toHaveFocus())
+      expect(duration).toHaveAttribute("aria-invalid", "true")
+      expect(altitude).not.toHaveAttribute("aria-invalid")
+      expect(within(criteria).getAllByRole("combobox").some((c) => c.getAttribute("aria-invalid") === "true")).toBe(false)
+      expect(within(criteria).queryByText(m.criteria_error_duration())).toBeNull()
+      expect(host.sent("library_start_scan")).toEqual([])
+      expect(host.sent("planning_save_home_criteria")).toEqual([])
     },
     TEST_MS,
   )
@@ -1259,6 +1309,27 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       expect(host.sent("library_leave_setup")).toEqual([{ exit: "finish" }])
       expect(host.state.setup).toBe("finished")
       expect(walkIsOpen()).toBe(true)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "marks and focuses a bad duration on Open library, keeps setup open and saves nothing (astro_plan-iwp5e)",
+    async () => {
+      const host = serve(finishable())
+      const { user, history } = renderAt("/setup")
+      const criteria = (await screen.findByRole("heading", { level: 2, name: m.setup_scan_title() })).closest("section") as HTMLElement
+      const duration = await within(criteria).findByLabelText(label(m.criteria_min_duration(), m.criteria_unit_minutes()))
+      await user.clear(duration)
+      await user.type(duration, "5000")
+      await user.click(await screen.findByRole("button", { name: m.setup_open_library() }))
+
+      await waitFor(() => expect(duration).toHaveFocus())
+      expect(duration).toHaveAttribute("aria-invalid", "true")
+      expect(within(criteria).queryByText(m.criteria_error_duration())).toBeNull()
+      expect(history.location.pathname).toBe("/setup")
+      expect(host.sent("library_leave_setup")).toEqual([])
+      expect(host.sent("planning_save_home_criteria")).toEqual([])
     },
     TEST_MS,
   )
