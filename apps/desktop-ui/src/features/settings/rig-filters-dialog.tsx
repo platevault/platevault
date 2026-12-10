@@ -85,6 +85,18 @@ function formatValues(values: readonly string[]): string {
 
 const ESCAPED: Record<string, string> = { n: "\n", r: "\r" }
 
+/**
+ * Trim as the writer does: Rust's `str::trim`, which strips Unicode `White_Space`.
+ * JavaScript's `trim` differs: it also strips U+FEFF and keeps U+0085, so a
+ * saved `"\uFEFFHa"` would read back as `"Ha"`.
+ */
+const RUST_WHITESPACE = "\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000"
+const RUST_TRIM = new RegExp(`^[${RUST_WHITESPACE}]+|[${RUST_WHITESPACE}]+$`, "g")
+
+function rustTrim(text: string): string {
+  return text.replace(RUST_TRIM, "")
+}
+
 /** The inverse of `formatValues` for what the user typed: split on unescaped commas, trim, drop empties. */
 function parseValues(text: string): string[] {
   const values: string[] = []
@@ -101,7 +113,7 @@ function parseValues(text: string): string[] {
     } else current += c
   }
   values.push(current)
-  return values.map((value) => value.trim()).filter(Boolean)
+  return values.map(rustTrim).filter(Boolean)
 }
 
 function fieldsOf(f: FilterFields): FilterFields {
@@ -122,7 +134,7 @@ function inputOf(draft: FilterDraft): RigFilterInput {
   const own = (field: FilterField) => base === null || draft.touched.includes(field)
   return {
     id: draft.id,
-    name: own("name") || base === null ? draft.name.trim() : base.name,
+    name: own("name") || base === null ? rustTrim(draft.name) : base.name,
     matchValues: own("matchValues") || base === null ? parseValues(draft.matchValues) : base.matchValues,
     bands: own("bands") || base === null ? draft.bands : base.bands,
   }
@@ -228,7 +240,10 @@ async function rebased(equipmentId: string, draft: FiltersDraft): Promise<Filter
         const kept = merged(f, fieldsOf(record))
         return kept.touched.length > 0 ? [{ ...kept, retained: true }] : []
       }
-      return [{ ...f, id: null, base: null, touched: [], retained: false }]
+      // Gone everywhere: the edit is saved as a new filter. The row keeps its
+      // last known record and stays marked as kept only for the edit, so
+      // undoing that edit drops it instead of adding it as new.
+      return [{ ...f, id: null, retained: true }]
     })
   }
   const additions = draft.filters.filter((f) => f.id === null)
@@ -241,7 +256,7 @@ export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: 
   const { values, set } = useDialogForm<FiltersDraft>(open, () => draftOf(rig))
   const label = m.settings_save()
   const fieldErrors = (draft: FilterDraft) => ({
-    name: draft.name.trim() ? undefined : m.settings_name_required(),
+    name: rustTrim(draft.name) ? undefined : m.settings_name_required(),
     bands: draft.bands.length > 0 ? undefined : m.equipment_pick_band(),
   })
   const errors: FieldErrors<string> = Object.fromEntries(values.filters.flatMap((draft) => Object.entries(fieldErrors(draft)).map(([field, message]) => [`${draft.key}-${field}`, message])))

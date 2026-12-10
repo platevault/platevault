@@ -534,6 +534,45 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
     TEST_MS,
   )
 
+  it(
+    "appending a FILTER value keeps a saved value's edge characters and trims typed ones as the writer does",
+    async () => {
+      const host = serve()
+      const [rig] = host.state.rigs
+      if (!rig) throw new Error("fixture rig")
+      // U+FEFF is not whitespace to the writer (Rust's trim) but is to JavaScript's trim.
+      host.state.rigs = [{ ...rig, filters: { ...rig.filters, filters: [{ id: "f-ha", name: "Ha", matchValues: ["\uFEFFHa", "Ha\nH-alpha", "H\rb", "a,b", "c\\d"], bands: ["Ha"] }] } }]
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      const values = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_matches_filter() })
+      expect(values).toHaveValue("\uFEFFHa, Ha\\nH-alpha, H\\rb, a\\,b, c\\\\d")
+      // U+0085 is whitespace to the writer but not to JavaScript's trim.
+      await user.type(values, ", new, \u0085x\u0085")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      const saved = ["\uFEFFHa", "Ha\nH-alpha", "H\rb", "a,b", "c\\d", "new", "x"]
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([[{ id: "f-ha", revision: 1, name: null, matchValues: saved, bands: null }]])
+      expect(host.state.rigs[0]?.filters.filters[0]?.matchValues).toEqual(saved)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a renamed filter keeps a leading U+FEFF, as the writer does",
+    async () => {
+      const host = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      const name = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(name)
+      await user.type(name, "\uFEFFH-alpha\u0085")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([[{ id: "f-ha", revision: 1, name: "\uFEFFH-alpha", matchValues: null, bands: null }]])
+    },
+    TEST_MS,
+  )
+
   /** Two rigs share f-ha; this rig's rename of it is refused because another save renamed it to `Ha 3nm` and took it off this rig. */
   async function renamedAndRemovedElsewhere() {
     const host = serve()
@@ -599,6 +638,26 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       expect(host.sent("rig_filters_save").at(-1)).toEqual({ equipmentId: "rig-1", filters: [], expectedRevision: 3, edits: [] })
       expect(host.state.rigs.map((r) => r.filters.filters.map((f) => f.id))).toEqual([[], deleted ? [] : ["f-ha"]])
       expect(host.handler("library_list_filters", {})).toEqual(deleted ? [] : [{ id: "f-ha", name: "Ha 3nm", matchValues: ["Ha"], bands: ["Ha"], revision: 2 }])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "undoing an edit after a second refresh found its filter deleted does not add it as new",
+    async () => {
+      const { host, user, dialog, name, deleteElsewhere, save } = await renamedAndRemovedElsewhere()
+      deleteElsewhere()
+      await save()
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      await waitFor(() => expect(host.sent("library_list_filters").length).toBeGreaterThan(3))
+      expect(name).toHaveValue("H-alpha")
+      await user.clear(name)
+      await user.type(name, "Ha 3nm")
+      await save()
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").at(-1)).toEqual({ equipmentId: "rig-1", filters: [], expectedRevision: 3, edits: [] })
+      expect(host.state.rigs.map((r) => r.filters.filters.map((f) => f.id))).toEqual([[], []])
+      expect(host.handler("library_list_filters", {})).toEqual([])
     },
     TEST_MS,
   )
