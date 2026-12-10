@@ -2058,6 +2058,8 @@ export type ActivityItemOutcome = {
 export type ActivityItemOutcomeKind = "succeeded" | "failed" | "skipped";
 
 export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" | "project_clean_up" | "project_trash" | "project_archive" | "measurement_run" | "import" | "transfer" | 
+/**  A master adoption. */
+"adoption" | 
 /**  An operation the app refused before any effect. */
 "refusal" | 
 /**  A save that did not commit. */
