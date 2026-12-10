@@ -490,11 +490,12 @@ impl FrameReview {
     /// `NotFound` for an unknown asset; `PersistenceFailure`.
     pub async fn frame_stars(&self, asset: Uuid) -> Result<FrameStars, LibraryError> {
         let (basis, imported) = self.shared.record_and_imports(asset).await?;
-        let stars = match valid_record(&basis).map(|record| &record.outcome) {
-            Some(MeasurementOutcome::Measured { stars, .. }) => stars.clone(),
+        let state = state_of(&basis, imported);
+        let valid = basis.validity == RecordValidity::Valid;
+        let stars = match basis.record.filter(|_| valid).map(|record| record.outcome) {
+            Some(MeasurementOutcome::Measured { stars, .. }) => stars,
             _ => Vec::new(),
         };
-        let state = state_of(&basis, imported);
         Ok(FrameStars { asset_id: asset, measurement_id: state.measurement_id, state, stars })
     }
 
