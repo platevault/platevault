@@ -131,7 +131,7 @@ export function AddToProjectDialog({
         },
       }}
     >
-      <SelectField label={m.nav_projects()} value={projectId} options={projects.map((p) => ({ value: p.id, label: p.name }))} onChange={(next) => set({ projectId: next })} />
+      <SelectField label={m.nav_projects()} value={projectId} options={projects.map((p) => ({ value: p.id, label: p.name }))} onChange={(next) => set(next === projectId ? { projectId: next } : { projectId: next, saved: [], sessionIds: null })} />
       <ChoiceListField
         label={m.nav_sessions()}
         value={picked.map((s) => s.value)}

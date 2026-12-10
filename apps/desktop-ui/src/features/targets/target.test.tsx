@@ -667,6 +667,52 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
   )
 
   it(
+    "keeps saved sessions per project: A saved to P1, then P2 gets A, B and C and the toast says three",
+    async () => {
+      const user = userEvent.setup()
+      let refuseB = true
+      const P2 = { ...OPEN, id: "p2", name: "Other Project" }
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }, { sessionId: "s-ha-3" }),
+        library_session: librarySession,
+        project_list: () => [OPEN, P2],
+        project_preview_session_addition: (args: Record<string, unknown>) => preview(args),
+        project_add_session: (args: Record<string, unknown>) => {
+          const id = (args.session as { sessionId: string }).sessionId
+          if (id === "s-ha-2" && refuseB) {
+            refuseB = false
+            return refuse("conflict", "review")
+          }
+          return { project: OPEN, addition: {} }
+        },
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
+      await user.click(sessionBoxes(dialog)[0]!)
+      await user.click(within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 3 }) }))
+      await within(dialog).findByRole("status")
+      const trigger = within(dialog).getByRole("combobox", { name: m.nav_projects() })
+      trigger.focus()
+      await user.keyboard("{ArrowDown}")
+      await user.click(await screen.findByRole("option", { name: "Other Project" }))
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
+      await user.click(sessionBoxes(dialog)[0]!)
+      const before = lib.sent("project_add_session").length
+      expect(trigger).toHaveTextContent("Other Project")
+      const retry = await within(dialog).findByRole("button", { name: m.verb_retry() })
+      await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(retry)
+      await waitFor(() => expect(lib.sent("project_add_session")).toHaveLength(before + 3))
+      const toProject2 = lib.sent("project_add_session").slice(before)
+      expect(toProject2.map((c) => (c.args.session as { sessionId: string }).sessionId)).toEqual(["s-ha", "s-ha-2", "s-ha-3"])
+      expect(await screen.findByText(m.sessions_added_to_project({ count: 3, project: "Other Project" }))).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
     "retries only the sessions that did not save: A saves, B conflicts, the retry sends B and C",
     async () => {
       const user = userEvent.setup()
