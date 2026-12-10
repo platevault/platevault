@@ -1,7 +1,7 @@
 ---
 id: J43
 title: Recover from routine mistakes and failures by retrying interrupted work, changing a wrong Target, acting on a refusal and undoing marks
-version: 5
+version: 6
 status: draft
 last_reviewed: 2026-10-12
 actors: [primary-user]
@@ -120,7 +120,7 @@ Recoveries that other journeys own end to end are referenced, not repeated (G5).
 - G3: (dissolved 2026-10-12): answered by Round 6 "Confirming a Target the pointing disagrees with"; S4 now asserts that confirming IC 1396 is allowed and that the session's Target box shows a mismatch warning, and S5 asserts that the warning clears after changing the Target to NGC 7000.
 - G4: (dissolved 2026-10-12): answered by Round 6 "Quit asks"; S1 now asserts that quitting during the rescan opens a confirmation naming it, that canceling the prompt keeps the rescan running, and that confirming quits, after which S2 and S3 relaunch and Retry as before.
 - G5: Out of scope here, owned end to end elsewhere, with Apply failure and recovery covered in S6:
-  - retrying failed imports and calibration processes (J31, J36);
+  - retrying interrupted imports and failed calibration processes (J31, J36);
   - skipping a Wrap up step or reopening it before Close (J34);
   - restoring a hidden calibration master offer (J36);
   - Put back from the OS Trash after a trash move (J27, J34, J39);
@@ -143,3 +143,6 @@ Recoveries that other journeys own end to end are referenced, not repeated (G5).
 - **Δ5** 2026-10-26 · S2 · behavior-change
   The status-bar counter opens its menu of owning pages for a single issue too, and the restart message reads "Interrupted when PlateVault restarted. Retry continues from the recorded progress."
   Evidence: HARNESS-V5-FEEDBACK-R1.md §Round 11 (OWNER, 2026-10-23) on ui-harness-v5 @ 5dc245244; D-W144, D-W149, FR-032 · by: SpecAmend (intent-gated)
+- **Δ6** 2026-12-10 · Known gaps · trace-only
+  G5 names interrupted imports as the ones Retry resumes. A settled failed or partial import is dismissed on Home instead, and that Dismiss is final.
+  Evidence: 063 FR-032-AC-01 · 065 PRJ-FR-17 · owner's answer, 2026-12-10 · astro-plan-wre19.29 · by: kirocrew-worker
