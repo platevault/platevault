@@ -4,9 +4,10 @@
 //! Library default and Project override planning criteria (D-W175,
 //! `specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md`).
 //!
-//! The library row is seeded when a catalog opens without one: from Home's
-//! recorded criteria and the workflow settings' Moon curves where they hold
-//! valid values, field by field, else from [`PlanCriteriaValues::SEED`]. A
+//! The library row is seeded when a catalog is created, and when a version
+//! 29 catalog is upgraded ([`upgrade_from_29`]): from Home's recorded
+//! criteria and the workflow settings' Moon curves where they hold valid
+//! values, field by field, else from [`PlanCriteriaValues::SEED`]. A
 //! Project's override row is replaced whole on every save and kept when a
 //! save clears every field, so its revision never resets.
 
@@ -19,14 +20,14 @@ use sqlx::{Connection, Row};
 use uuid::Uuid;
 
 use super::{conflict, db_revision, from_json, from_text, now, revision, to_json, to_text};
-use super::{Catalog, Result, SCHEMA_VERSION};
+use super::{Catalog, Result};
 
 /// The identity a Conflict on the library criteria names (contract v2).
 pub const LIBRARY_CRITERIA_ID: Uuid = Uuid::from_u128(0x7a3c_51e0_0072_5000_8000_0000_0000_0004);
 
-/// The one older schema version a catalog is upgraded from (D-W175): main's
-/// version before the plan criteria tables. Every other version is refused.
-/// Whichever schema PR lands last renumbers this and [`SCHEMA_VERSION`].
+/// The oldest schema version a catalog is upgraded from (D-W175): main's
+/// version before the plan criteria tables. Older and unknown versions are
+/// refused.
 pub const UPGRADE_FROM: i64 = 29;
 
 /// Every band, in `Band` order, with its `MoonAvoidance` key.
@@ -152,59 +153,43 @@ impl Catalog {
     }
 }
 
-/// Upgrade an [`UPGRADE_FROM`] catalog in the schema transaction, after the
-/// current DDL created the new tables: seed the library row from Home's
-/// criteria, keep Home's row as `home_criteria_retired` (read by nothing),
-/// and record [`SCHEMA_VERSION`]. Reminder subscriptions are not touched.
+/// Upgrade a version 29 catalog to version 30 in the schema transaction,
+/// before the current DDL runs: create the criteria tables, give
+/// `observing_sites` its obstruction floor (0 for every existing site), seed
+/// the library row from Home's criteria, and keep Home's row as
+/// `home_criteria_retired`, read by nothing. Reminder subscriptions are not
+/// touched. The caller records the new version.
 ///
 /// # Errors
 /// `PersistenceFailure` for an unreadable catalog.
-pub async fn upgrade(conn: &mut SqliteConnection) -> Result<()> {
-    seed_library(conn).await?;
+pub async fn upgrade_from_29(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::raw_sql(include_str!("plan_criteria.sql")).execute(&mut *conn).await?;
+    sqlx::query(
+        "ALTER TABLE observing_sites ADD COLUMN obstruction_floor_deg REAL NOT NULL DEFAULT 0 \
+         CHECK (obstruction_floor_deg >= 0 AND obstruction_floor_deg < 90)",
+    )
+    .execute(&mut *conn)
+    .await?;
+    let home = stored_json(conn, "SELECT criteria FROM home_criteria WHERE id = 1").await?;
+    seed_library(conn, home.as_ref()).await?;
     sqlx::query("ALTER TABLE home_criteria RENAME TO home_criteria_retired")
         .execute(&mut *conn)
         .await?;
-    sqlx::query("UPDATE catalog_meta SET value = ?1 WHERE key = 'schema_version'")
-        .bind(SCHEMA_VERSION)
-        .execute(&mut *conn)
-        .await?;
-    Ok(())
-}
-
-/// Give `observing_sites` its obstruction floor (contract v3): the degrees
-/// above the horizon a Target must clear to count as visible or rising, 0 by
-/// default and in `[0, 90)`. Added here rather than in `planning.sql`, which
-/// other open PRs change; idempotent, so it runs on every open in the schema
-/// transaction and an upgraded catalog gets it too.
-///
-/// # Errors
-/// `PersistenceFailure` for an unreadable catalog.
-pub async fn ensure_site_floor(conn: &mut SqliteConnection) -> Result<()> {
-    let present: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM pragma_table_info('observing_sites') WHERE name = 'obstruction_floor_deg'",
-    )
-    .fetch_optional(&mut *conn)
-    .await?;
-    if present.is_none() {
-        sqlx::query(
-            "ALTER TABLE observing_sites ADD COLUMN obstruction_floor_deg REAL NOT NULL DEFAULT 0 \
-             CHECK (obstruction_floor_deg >= 0 AND obstruction_floor_deg < 90)",
-        )
-        .execute(&mut *conn)
-        .await?;
-    }
     Ok(())
 }
 
 /// Seed the library row when the catalog has none, in the schema
-/// transaction, field by field: Home's recorded criteria give each scalar
-/// field that is valid on its own, and the workflow settings'
+/// transaction, field by field: `home`, Home's recorded criteria, gives each
+/// scalar field that is valid on its own, and the workflow settings'
 /// `moonAvoidance` gives each band whose curve is valid; every other field
 /// and band takes the seed. The per-user `plannerMoonAvoidance` is not read.
 ///
 /// # Errors
 /// `PersistenceFailure` for an unreadable catalog.
-pub async fn seed_library(conn: &mut SqliteConnection) -> Result<()> {
+pub async fn seed_library(
+    conn: &mut SqliteConnection,
+    home: Option<&serde_json::Value>,
+) -> Result<()> {
     let present: Option<i64> =
         sqlx::query_scalar("SELECT revision FROM library_plan_criteria WHERE id = 1")
             .fetch_optional(&mut *conn)
@@ -213,9 +198,8 @@ pub async fn seed_library(conn: &mut SqliteConnection) -> Result<()> {
         return Ok(());
     }
     let mut seed = PlanCriteriaValues::SEED;
-    if let Some(home) = stored_json(conn, "SELECT criteria FROM home_criteria WHERE id = 1").await?
-    {
-        carry_home_fields(&mut seed, &home);
+    if let Some(home) = home {
+        carry_home_fields(&mut seed, home);
     }
     if let Some(moon) = stored_json(conn, "SELECT settings FROM workflow_settings WHERE id = 1")
         .await?
@@ -274,7 +258,7 @@ async fn stored_json(
     Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
 }
 
-async fn write_library(
+pub async fn write_library(
     conn: &mut SqliteConnection,
     criteria: &PlanCriteriaValues,
     revision: Revision,
@@ -298,7 +282,7 @@ async fn write_library(
     Ok(LibraryPlanCriteria { criteria: *criteria, revision })
 }
 
-async fn library_revision(conn: &mut SqliteConnection) -> Result<Revision> {
+pub async fn library_revision(conn: &mut SqliteConnection) -> Result<Revision> {
     let value: Option<i64> =
         sqlx::query_scalar("SELECT revision FROM library_plan_criteria WHERE id = 1")
             .fetch_optional(&mut *conn)

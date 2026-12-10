@@ -42,6 +42,7 @@ fn site(
         revision: 1,
         created_at: "2026-10-01T10:00:00Z".into(),
         updated_at: "2026-10-01T10:00:00Z".into(),
+        obstruction_floor_deg: 0.0,
     }
 }
 

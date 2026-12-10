@@ -132,6 +132,7 @@ async fn site(library: &Library, name: &str, (lat, lon): (f64, f64), zone: &str)
         longitude_deg: lon,
         elevation_m: None,
         time_zone: zone.into(),
+        obstruction_floor_deg: 0.0,
     };
     library.save_site(None, None, &input).await.unwrap().site.id
 }
@@ -744,6 +745,8 @@ async fn img_time_zero_names_altitude_moon_or_darkness() {
         (tromso, date!(2026 - 12 - 01), full),
     ] {
         store_criteria(&library, criteria).await;
+        // The library criteria keep no flat Moon rule: Home reads none.
+        let criteria = PlanCriteria { moon: MoonCriterion::None, ..criteria };
         let page =
             library.target_rows(&query(TargetsShow::MyTargets, Some(site), night)).await.unwrap();
         assert_eq!(page.basis.as_ref().unwrap().criteria, criteria, "the stored criteria");
@@ -939,12 +942,12 @@ async fn the_page_carries_the_darkness_window_of_its_night_and_site() {
     assert!(page.basis.is_some() && page.darkness.is_none());
 }
 
-/// PLAN-TGT-FR-01: the Targets list reads Home's stored criteria, which have
-/// no defaults. Without them My targets still lists, every planning value is
-/// unavailable with the reason, and the page computes no night; the site is
-/// named first when both are missing.
+/// PLAN-TGT-FR-01: the Targets list reads Home's criteria, the library
+/// criteria seeded on creation (contract `plan-criteria-ipc.md` v3). Without
+/// a site, My targets still lists with planning unavailable naming the site;
+/// with one, the seed computes and a saved change is what the page reads.
 #[tokio::test]
-async fn without_stored_criteria_rows_list_with_planning_unavailable() {
+async fn without_a_site_rows_list_with_planning_unavailable() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
     let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
@@ -955,14 +958,9 @@ async fn without_stored_criteria_rows_list_with_planning_unavailable() {
     let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
     let request = query(TargetsShow::MyTargets, Some(backyard), night);
     let page = library.target_rows(&request).await.unwrap();
-    assert_eq!(page.planning_unavailable, Some(PlanningUnknownReason::NoCriteria));
-    assert!(page.basis.is_none() && page.moon.is_none() && page.darkness.is_none());
+    assert_eq!(page.planning_unavailable, None, "the seeded library criteria apply");
     assert_eq!((page.total, designations(&page)), (1, vec!["Andromeda"]));
-    let listed = row(&page, andromeda);
-    assert_eq!(listed.unknown_reason, Some(PlanningUnknownReason::NoCriteria));
-    assert!(listed.max_altitude_deg.is_none() && listed.img_time_minutes.is_none());
-    assert!(listed.bands.is_empty() && listed.altitude_samples_deg.is_empty());
-    assert!(listed.favourite);
+    assert!(row(&page, andromeda).favourite);
 
     store_criteria(&library, criteria(MoonCriterion::None)).await;
     let page = library.target_rows(&request).await.unwrap();

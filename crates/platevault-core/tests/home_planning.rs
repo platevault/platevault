@@ -44,6 +44,7 @@ async fn default_site(library: &Library) -> ObservingSite {
         longitude_deg: BACKYARD.1,
         elevation_m: None,
         time_zone: "Europe/Amsterdam".into(),
+        obstruction_floor_deg: 0.0,
     };
     let site = library.save_site(None, None, &input).await.unwrap().site;
     let revision = library.catalog().list_sites().await.unwrap().settings_revision;
@@ -54,7 +55,10 @@ async fn default_site(library: &Library) -> ObservingSite {
 /// Backyard as the default site, with Home's criteria set.
 async fn home_site(library: &Library) -> ObservingSite {
     let site = default_site(library).await;
-    library.save_home_criteria(0, &criteria()).await.unwrap();
+    library
+        .save_home_criteria(library.home_criteria().await.unwrap().revision, &criteria())
+        .await
+        .unwrap();
     site
 }
 
@@ -427,13 +431,17 @@ async fn target_without_coordinates_is_ungraded() {
     }
 }
 
-/// PLAN-FR-12: the calendar needs the default site and Home's criteria; it
-/// names what is missing and lists no night. Zero nights is refused.
+/// PLAN-FR-12: the calendar needs the default site; it names it when missing
+/// and lists no night. Home's criteria are the library criteria, seeded on
+/// creation, so a default site alone lists nights. Zero nights is refused.
 #[tokio::test]
 async fn calendar_names_missing_site_or_criteria() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
-    library.save_home_criteria(0, &criteria()).await.unwrap();
+    library
+        .save_home_criteria(library.home_criteria().await.unwrap().revision, &criteria())
+        .await
+        .unwrap();
     let none = calendar(&library, FULL, 35).await;
     assert_eq!(none.unavailable_reason, Some(HomePlanningUnavailable::NoSite));
     assert!(none.nights.is_empty() && none.site.is_none());
@@ -441,9 +449,9 @@ async fn calendar_names_missing_site_or_criteria() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
     default_site(&library).await;
-    let unset = calendar(&library, FULL, 35).await;
-    assert_eq!(unset.unavailable_reason, Some(HomePlanningUnavailable::NoCriteria));
-    assert!(unset.nights.is_empty() && unset.criteria.is_none());
+    let seeded = calendar(&library, FULL, 35).await;
+    assert_eq!(seeded.unavailable_reason, None);
+    assert!(seeded.criteria.is_some() && seeded.nights.len() == 35);
 
     let zero = CalendarQuery { first_night: FULL, nights: 0 };
     let error = library.planning_calendar(&zero).await.unwrap_err();

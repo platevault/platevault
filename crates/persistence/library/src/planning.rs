@@ -11,9 +11,10 @@
 
 use platevault_model::{
     validate_lead_minutes, BlockReason, DefaultSiteSaved, DeliveryState, HomeCriteria,
-    LibraryError, ObservingSite, PlanCriteria, PlanningSettings, PlanningSites, ReminderDelivery,
-    ReminderInput, ReminderLeadTime, ReminderSubscription, Revision, SiteInput, SiteSaved,
-    SubscriptionState, TargetPlan, WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
+    LibraryError, MoonCriterion, ObservingSite, PlanCriteria, PlanCriteriaValues, PlanningSettings,
+    PlanningSites, ReminderDelivery, ReminderInput, ReminderLeadTime, ReminderSubscription,
+    Revision, SiteInput, SiteSaved, SubscriptionState, TargetPlan, WindowKey,
+    DEFAULT_REMINDER_LEAD_MINUTES,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -24,8 +25,8 @@ use time::{Date, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 use super::{
-    conflict, db_revision, from_json, load_target, next_revision, now, parse_uuid, revision,
-    to_json, Catalog, Result, MAX_PAGE,
+    conflict, db_revision, from_json, load_target, next_revision, now, parse_uuid, plan_criteria,
+    revision, to_json, Catalog, Result, MAX_PAGE,
 };
 
 /// The identity a Conflict on the planning settings names.
@@ -71,7 +72,7 @@ pub enum DeliveryOutcome {
 }
 
 const SITE_SQL: &str = "SELECT id, name, latitude_deg, longitude_deg, elevation_m, time_zone, \
-                        revision, created_at, updated_at FROM observing_sites";
+                        obstruction_floor_deg, revision, created_at, updated_at FROM observing_sites";
 const SUBSCRIPTION_SQL: &str = "SELECT s.target_id, s.site_id, o.name AS site_name, \
      s.site_revision, s.settings_revision, s.criteria, s.lead_minutes, s.state, s.block_reason, \
      s.revision, s.activated_at, s.updated_at \
@@ -137,11 +138,12 @@ impl Catalog {
             let at = now()?;
             sqlx::query(
                 "INSERT INTO observing_sites (id, name, latitude_deg, longitude_deg, elevation_m, \
-                 time_zone, revision, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8) \
+                 time_zone, obstruction_floor_deg, revision, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9) \
                  ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
                  latitude_deg = excluded.latitude_deg, longitude_deg = excluded.longitude_deg, \
                  elevation_m = excluded.elevation_m, time_zone = excluded.time_zone, \
+                 obstruction_floor_deg = excluded.obstruction_floor_deg, \
                  revision = excluded.revision, updated_at = excluded.updated_at",
             )
             .bind(id.to_string())
@@ -150,6 +152,7 @@ impl Catalog {
             .bind(input.longitude_deg)
             .bind(input.elevation_m)
             .bind(&input.time_zone)
+            .bind(input.obstruction_floor_deg)
             .bind(db_revision(next)?)
             .bind(&at)
             .execute(&mut *conn)
@@ -233,55 +236,61 @@ impl Catalog {
         Ok(saved)
     }
 
-    /// Home's criteria at their revision; none at revision 0 when never saved.
+    /// Home's criteria: the library planning criteria at their revision
+    /// (contract `plan-criteria-ipc.md` v3), as the flat [`PlanCriteria`]
+    /// Home still computes under. Home's flat Moon criterion is not stored:
+    /// the library's per-band Moon curves replace it, so it reads
+    /// [`MoonCriterion::None`].
     ///
     /// # Errors
-    /// `PersistenceFailure` for an unreadable catalog or recorded criteria
-    /// that are not valid.
+    /// `PersistenceFailure` for an unreadable catalog or a recorded library
+    /// row that is missing or not valid.
     pub async fn home_criteria(&self) -> Result<HomeCriteria> {
         let mut conn = self.reader().await?;
-        load_home_criteria(&mut conn).await
+        let library = plan_criteria::read_library(&mut conn).await?;
+        Ok(HomeCriteria {
+            criteria: Some(home_view(&library.criteria)),
+            revision: library.revision,
+        })
     }
 
     /// Home's criteria for the criteria dialog, which repairs them: as
-    /// [`Self::home_criteria`], but recorded criteria that are not valid
-    /// criteria read as none at the row's own revision, so a save at that
-    /// revision replaces them and a competing save still conflicts.
+    /// [`Self::home_criteria`], but a recorded library row that is not valid
+    /// reads as none at the row's own revision, so a save at that revision
+    /// replaces it and a competing save still conflicts.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog or a row whose
     /// revision is not valid.
     pub async fn editable_home_criteria(&self) -> Result<HomeCriteria> {
         let mut conn = self.reader().await?;
-        let row = sqlx::query("SELECT criteria, revision FROM home_criteria WHERE id = 1")
-            .fetch_optional(&mut *conn)
-            .await?;
-        let Some(row) = row else {
-            return Ok(HomeCriteria { criteria: None, revision: 0 });
-        };
-        let revision = revision(row.try_get("revision")?)?;
-        let stored: String = row.try_get("criteria")?;
-        let criteria =
-            from_json::<PlanCriteria>(&stored).ok().filter(|criteria| criteria.validate().is_ok());
+        let revision = plan_criteria::library_revision(&mut conn).await?;
+        let criteria = plan_criteria::read_library(&mut conn)
+            .await
+            .ok()
+            .map(|library| home_view(&library.criteria));
         Ok(HomeCriteria { criteria, revision })
     }
 
-    /// Whether Home's recorded criteria are present but not valid criteria,
-    /// so Home can offer the criteria dialog instead of failing as a whole.
+    /// Whether the recorded library criteria Home reads are present but not
+    /// valid, so Home can offer the criteria dialog instead of failing as a
+    /// whole.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog.
     pub async fn home_criteria_corrupt(&self) -> Result<bool> {
         let mut conn = self.reader().await?;
-        let row = sqlx::query("SELECT criteria FROM home_criteria WHERE id = 1")
-            .fetch_optional(&mut *conn)
-            .await?;
-        let Some(row) = row else { return Ok(false) };
-        let stored: String = row.try_get("criteria")?;
-        Ok(from_json::<PlanCriteria>(&stored).map_or(true, |criteria| criteria.validate().is_err()))
+        if plan_criteria::library_revision(&mut conn).await.unwrap_or(0) == 0 {
+            return Ok(false);
+        }
+        Ok(plan_criteria::read_library(&mut conn).await.is_err())
     }
 
-    /// Save Home's criteria over revision `expected` (0 when never saved).
+    /// Save Home's criteria into the library criteria over revision
+    /// `expected`: the altitude, darkness and minimum duration replace the
+    /// library's, and its Moon curves are kept (a recorded set that is not
+    /// valid takes the seed's). The flat Moon criterion is validated and not
+    /// stored; the reply reads back what was stored.
     ///
     /// # Errors
     /// `InvalidInput` naming an invalid criterion; `Conflict` naming
@@ -296,23 +305,22 @@ impl Catalog {
         let saved = write_txn!(self, |conn| {
             // The revision alone: a corrupt recorded row must not stop the
             // save that replaces it (the criteria dialog is its repair).
-            let current = home_criteria_revision(conn).await?;
+            let current = plan_criteria::library_revision(conn).await?;
             if current != expected {
                 return Err(conflict(HOME_CRITERIA_ID, current));
             }
-            let next = current + 1;
-            sqlx::query(
-                "INSERT INTO home_criteria (id, criteria, revision, updated_at) \
-                 VALUES (1, ?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET \
-                 criteria = excluded.criteria, revision = excluded.revision, \
-                 updated_at = excluded.updated_at",
-            )
-            .bind(to_json(criteria)?)
-            .bind(db_revision(next)?)
-            .bind(now()?)
-            .execute(&mut *conn)
-            .await?;
-            HomeCriteria { criteria: Some(*criteria), revision: next }
+            let moon = match plan_criteria::read_library(conn).await {
+                Ok(library) => library.criteria.moon,
+                Err(_) => PlanCriteriaValues::SEED.moon,
+            };
+            let values = PlanCriteriaValues {
+                min_altitude_deg: criteria.min_altitude_deg,
+                darkness: criteria.darkness,
+                moon,
+                min_duration_minutes: criteria.min_duration_minutes,
+            };
+            let stored = plan_criteria::write_library(conn, &values, current + 1).await?;
+            HomeCriteria { criteria: Some(home_view(&stored.criteria)), revision: stored.revision }
         });
         Ok(saved)
     }
@@ -751,27 +759,14 @@ async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettings> 
     })
 }
 
-/// The recorded revision of Home's criteria without parsing them; 0 when
-/// never saved.
-async fn home_criteria_revision(conn: &mut SqliteConnection) -> Result<Revision> {
-    let row = sqlx::query("SELECT revision FROM home_criteria WHERE id = 1")
-        .fetch_optional(&mut *conn)
-        .await?;
-    row.map_or(Ok(0), |row| revision(row.try_get("revision")?))
-}
-
-async fn load_home_criteria(conn: &mut SqliteConnection) -> Result<HomeCriteria> {
-    let row = sqlx::query("SELECT criteria, revision FROM home_criteria WHERE id = 1")
-        .fetch_optional(&mut *conn)
-        .await?;
-    let Some(row) = row else {
-        return Ok(HomeCriteria { criteria: None, revision: 0 });
-    };
-    let criteria: PlanCriteria = from_json(&row.try_get::<String, _>("criteria")?)?;
-    criteria.validate().map_err(|error| {
-        LibraryError::PersistenceFailure(format!("recorded Home criteria: {error}"))
-    })?;
-    Ok(HomeCriteria { criteria: Some(criteria), revision: revision(row.try_get("revision")?)? })
+/// The library criteria as Home's flat [`PlanCriteria`]: no flat Moon rule.
+fn home_view(values: &PlanCriteriaValues) -> PlanCriteria {
+    PlanCriteria {
+        min_altitude_deg: values.min_altitude_deg,
+        darkness: values.darkness,
+        moon: MoonCriterion::None,
+        min_duration_minutes: values.min_duration_minutes,
+    }
 }
 
 async fn load_lead_time(conn: &mut SqliteConnection) -> Result<ReminderLeadTime> {
@@ -825,6 +820,7 @@ fn site_row(row: &SqliteRow) -> Result<ObservingSite> {
         longitude_deg: row.try_get("longitude_deg")?,
         elevation_m: row.try_get("elevation_m")?,
         time_zone: row.try_get("time_zone")?,
+        obstruction_floor_deg: row.try_get("obstruction_floor_deg")?,
         revision: revision(row.try_get("revision")?)?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
@@ -934,6 +930,7 @@ mod tests {
             longitude_deg: 5.12,
             elevation_m: Some(5.0),
             time_zone: "Europe/Amsterdam".into(),
+            obstruction_floor_deg: 0.0,
         }
     }
 
