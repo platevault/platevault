@@ -1191,3 +1191,47 @@ pub enum RelationEvent {
         accepted_revision_id: CanonicalId,
     },
 }
+
+/// Response of `panel_group.query`: the accepted head plus the requested
+/// revision when the request named one.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelGroupQueryResponse {
+    pub accepted_head: PanelGroupRevision,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_revision: Option<PanelGroupRevision>,
+}
+
+/// Response of `mosaic.query`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MosaicQueryResponse {
+    pub accepted_head: MosaicRevision,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_revision: Option<MosaicRevision>,
+}
+
+/// Item of `panel_group.membership.list`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelMembershipItem {
+    pub session_id: CanonicalId,
+    pub ordinal: u32,
+}
+
+/// Item of `mosaic.panel.list`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MosaicPanelItem {
+    pub panel_group_id: CanonicalId,
+    pub panel_revision_id: CanonicalId,
+    pub ordinal: u32,
+}
+
+/// Item of `mosaic.edge.list`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MosaicEdgeItem {
+    pub edge: MosaicEdge,
+    pub ordinal: u32,
+}

@@ -4108,6 +4108,31 @@ export type ErrorCode = "validation.request_envelope_invalid" | "dev_mode.disabl
  *  (contracts/onboarding-commands.md `invalid_state`).
  */
 "onboarding.invalid_state" | 
+/**
+ *  A panel group ID is unknown
+ *  (062 contracts/sessions-groups-proposals.md `panel_group.not_found`).
+ */
+"panel_group.not_found" | 
+/**
+ *  A panel revision ID is unknown for the group
+ *  (062 contracts/sessions-groups-proposals.md `panel_group.revision_not_found`).
+ */
+"panel_group.revision_not_found" | 
+/**
+ *  A mosaic ID is unknown
+ *  (062 contracts/sessions-groups-proposals.md `mosaic.not_found`).
+ */
+"mosaic.not_found" | 
+/**
+ *  A mosaic revision ID is unknown for the mosaic
+ *  (062 contracts/sessions-groups-proposals.md `mosaic.revision_not_found`).
+ */
+"mosaic.revision_not_found" | 
+/**
+ *  A cursor does not match the query or cannot be decoded
+ *  (062 contracts/README.md `pagination.cursor_invalid`).
+ */
+"pagination.cursor_invalid" | 
 /**  Used when a legacy `String` error is wrapped into `ContractError`. */
 "internal.error";
 

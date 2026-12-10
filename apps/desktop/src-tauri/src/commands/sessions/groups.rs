@@ -1,0 +1,91 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Spec 062 US2 group query commands
+//! (`specs/062-session-heterogeneity/contracts/sessions-groups-proposals.md`).
+//!
+//! Each command takes the contract request as its single `request` argument,
+//! as `features/sessions/sessionsGroupsIpc.ts` sends it.
+
+use app_core::projects::group_queries as uc;
+use contracts_core::sessions::heterogeneity::relations::{
+    MosaicEdgeItem, MosaicObjectEvidenceItem, MosaicPanelItem, MosaicQueryRequest,
+    MosaicQueryResponse, MosaicRevisionPageRequest, PanelGroupQueryRequest,
+    PanelGroupQueryResponse, PanelGroupRevision, PanelGroupRevisionPageRequest, PanelListRequest,
+    PanelMembershipItem,
+};
+use contracts_core::sessions::heterogeneity::Page;
+use contracts_core::ContractError;
+use tauri::State;
+
+use crate::AppState;
+
+/// `panel_group.query`.
+#[tauri::command]
+#[specta::specta]
+pub async fn panel_group_query(
+    state: State<'_, AppState>,
+    request: PanelGroupQueryRequest,
+) -> Result<PanelGroupQueryResponse, ContractError> {
+    uc::panel_group_query(state.repo.pool(), &request).await
+}
+
+/// `panel_group.list`.
+#[tauri::command]
+#[specta::specta]
+pub async fn panel_group_list(
+    state: State<'_, AppState>,
+    request: PanelListRequest,
+) -> Result<Page<PanelGroupRevision>, ContractError> {
+    uc::panel_group_list(state.repo.pool(), &request).await
+}
+
+/// `panel_group.membership.list`.
+#[tauri::command]
+#[specta::specta]
+pub async fn panel_group_membership_list(
+    state: State<'_, AppState>,
+    request: PanelGroupRevisionPageRequest,
+) -> Result<Page<PanelMembershipItem>, ContractError> {
+    uc::panel_group_membership_list(state.repo.pool(), &request).await
+}
+
+/// `mosaic.query`.
+#[tauri::command]
+#[specta::specta]
+pub async fn mosaic_query(
+    state: State<'_, AppState>,
+    request: MosaicQueryRequest,
+) -> Result<MosaicQueryResponse, ContractError> {
+    uc::mosaic_query(state.repo.pool(), &request).await
+}
+
+/// `mosaic.edge.list`.
+#[tauri::command]
+#[specta::specta]
+pub async fn mosaic_edge_list(
+    state: State<'_, AppState>,
+    request: MosaicRevisionPageRequest,
+) -> Result<Page<MosaicEdgeItem>, ContractError> {
+    uc::mosaic_edge_list(state.repo.pool(), &request).await
+}
+
+/// `mosaic.panel.list`.
+#[tauri::command]
+#[specta::specta]
+pub async fn mosaic_panel_list(
+    state: State<'_, AppState>,
+    request: MosaicRevisionPageRequest,
+) -> Result<Page<MosaicPanelItem>, ContractError> {
+    uc::mosaic_panel_list(state.repo.pool(), &request).await
+}
+
+/// `mosaic.object_evidence.list`.
+#[tauri::command]
+#[specta::specta]
+pub async fn mosaic_object_evidence_list(
+    state: State<'_, AppState>,
+    request: MosaicRevisionPageRequest,
+) -> Result<Page<MosaicObjectEvidenceItem>, ContractError> {
+    uc::mosaic_object_evidence_list(state.repo.pool(), &request).await
+}

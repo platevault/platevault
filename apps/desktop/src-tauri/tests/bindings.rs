@@ -131,6 +131,14 @@ fn exports_typescript_bindings() {
         "sessions_calendar",
         "sessions_split",
         "sessions_merge",
+        // spec 062 US2 group queries
+        "panel_group_query",
+        "panel_group_list",
+        "panel_group_membership_list",
+        "mosaic_query",
+        "mosaic_edge_list",
+        "mosaic_panel_list",
+        "mosaic_object_evidence_list",
         // calibration
         "calibration_masters_list",
         "calibration_masters_get",
