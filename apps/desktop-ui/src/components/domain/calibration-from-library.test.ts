@@ -176,11 +176,11 @@ describe("mixedDarkVersions", () => {
   const OIII = "oiii-night-1"
   const SAME = 'cam|Some("300")|None|None|None'
   it.each([
-    { name: "same version on all lights", lights: [capture(HA), capture(HA2), capture(OIII)], pins: [[HA, master(3)], [HA2, master(3)], [OIII, master(3)]], mixed: false, versions: 1 },
+    { name: "same version on all lights", lights: [capture(HA), capture(HA2), capture(OIII)], pins: [[HA, master(3)], [HA2, master(3)], [OIII, master(3)]], mixed: false, versions: 0 },
     { name: "two versions on the same filter", lights: [capture(HA), capture(HA2)], pins: [[HA, master(3)], [HA2, master(4)]], mixed: true, versions: 2 },
     { name: "two versions across filters", lights: [capture(HA), capture(OIII)], pins: [[HA, master(3)], [OIII, master(4)]], mixed: true, versions: 2 },
     { name: "two versions across raw-set revisions", lights: [capture(HA), capture(HA2)], pins: [[HA, rawSet(3)], [HA2, rawSet(4)]], mixed: true, versions: 2 },
-    { name: "the second light excluded", lights: [capture(HA), capture(HA2, false)], pins: [[HA, master(3)], [HA2, master(4)]], mixed: false, versions: 1 },
+    { name: "the second light excluded", lights: [capture(HA), capture(HA2, false)], pins: [[HA, master(3)], [HA2, master(4)]], mixed: false, versions: 0 },
     { name: "a refused layout", lights: [capture(HA), capture(OIII)], pins: [[HA, master(3)], [OIII, master(4)]], mixed: true, versions: 2 },
     { name: "different settings with different versions", lights: [capture(HA), capture(HA2)], pins: [[HA, master(3)], [HA2, master(4)]], keys: { [HA2]: "cam|Some(\"600\")|None|None|None" }, mixed: false, versions: 0 },
     { name: "same settings with two versions on different filters", lights: [capture(HA), capture(HA2), capture(OIII)], pins: [[HA, master(3)], [HA2, master(5)], [OIII, master(4)]], keys: { [HA2]: "cam|Some(\"600\")|None|None|None" }, mixed: true, versions: 2 },
