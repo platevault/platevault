@@ -186,55 +186,53 @@ pub async fn list_recent_since(
     Ok(rows)
 }
 
+/// Parse an RFC 3339 instant into UTC nanoseconds, so bounds and stored
+/// `emitted_at` values compare by instant rather than by text. Writers emit a
+/// variable-length fraction (`...:00Z`, `...:00.9Z`), which text order gets wrong.
+fn instant_nanos(s: &str) -> Option<i128> {
+    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(time::OffsetDateTime::unix_timestamp_nanos)
+}
+
 /// List events whose `emitted_at` falls in `[since, until)` (either bound
-/// optional), oldest first — mirrors the former `log_stream::export_entries`
-/// query shape.
+/// optional), oldest first. Bounds and rows are compared as instants.
+///
+/// shortcut: filters in Rust after reading the table; matches the caller,
+/// which already collects every row. Push down to SQL if export streams.
 ///
 /// # Errors
-/// Returns `persistence_core::DbError::Database` on query failure.
+/// Returns `persistence_core::DbError::Database` on query failure, and
+/// `NotFound` (invalid state) when a bound is not an RFC 3339 instant.
 pub async fn list_by_emitted_at_range(
     pool: &SqlitePool,
     since: Option<&str>,
     until: Option<&str>,
 ) -> DbResult<Vec<EventRow>> {
-    let rows = match (since, until) {
-        (Some(s), Some(u)) => {
-            sqlx::query_as::<_, EventRow>(
-                "SELECT event_id, topic, emitted_at, payload \
-                 FROM events WHERE emitted_at >= ? AND emitted_at < ? ORDER BY event_id ASC",
-            )
-            .bind(s)
-            .bind(u)
-            .fetch_all(pool)
-            .await?
-        }
-        (Some(s), None) => {
-            sqlx::query_as::<_, EventRow>(
-                "SELECT event_id, topic, emitted_at, payload \
-                 FROM events WHERE emitted_at >= ? ORDER BY event_id ASC",
-            )
-            .bind(s)
-            .fetch_all(pool)
-            .await?
-        }
-        (None, Some(u)) => {
-            sqlx::query_as::<_, EventRow>(
-                "SELECT event_id, topic, emitted_at, payload \
-                 FROM events WHERE emitted_at < ? ORDER BY event_id ASC",
-            )
-            .bind(u)
-            .fetch_all(pool)
-            .await?
-        }
-        (None, None) => {
-            sqlx::query_as::<_, EventRow>(
-                "SELECT event_id, topic, emitted_at, payload FROM events ORDER BY event_id ASC",
-            )
-            .fetch_all(pool)
-            .await?
-        }
+    let bound = |b: Option<&str>| -> DbResult<Option<i128>> {
+        b.map(|v| {
+            instant_nanos(v).ok_or_else(|| {
+                persistence_core::DbError::invalid_state(format!("invalid time bound: {v}"))
+            })
+        })
+        .transpose()
     };
-    Ok(rows)
+    let (lo, hi) = (bound(since)?, bound(until)?);
+    let rows = sqlx::query_as::<_, EventRow>(
+        "SELECT event_id, topic, emitted_at, payload FROM events ORDER BY event_id ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+    if lo.is_none() && hi.is_none() {
+        return Ok(rows);
+    }
+    Ok(rows
+        .into_iter()
+        .filter(|r| {
+            instant_nanos(&r.emitted_at)
+                .is_some_and(|t| lo.is_none_or(|l| t >= l) && hi.is_none_or(|h| t < h))
+        })
+        .collect())
 }
 
 /// Exclusive cursor that replays at most the newest `window` rows.
@@ -409,6 +407,42 @@ mod tests {
         .await
         .expect("both bounds");
         assert_eq!(both.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn list_by_emitted_at_range_compares_instants_not_text() {
+        let pool = setup().await;
+        // Both writer formats for the same second: whole-second and fractional.
+        insert_event(&pool, "t.a", "system", "2026-01-01T12:00:00Z", "{}").await.unwrap();
+        insert_event(&pool, "t.a", "system", "2026-01-01T12:00:00.9Z", "{}").await.unwrap();
+        insert_event(&pool, "t.a", "system", "2026-01-01T12:00:01Z", "{}").await.unwrap();
+
+        // since = the second: text order drops ".9Z" ('.' < 'Z'); instants keep it.
+        let since =
+            list_by_emitted_at_range(&pool, Some("2026-01-01T12:00:00Z"), None).await.unwrap();
+        assert_eq!(since.len(), 3);
+
+        // until = the second: nothing at or after it.
+        let until =
+            list_by_emitted_at_range(&pool, None, Some("2026-01-01T12:00:00Z")).await.unwrap();
+        assert!(until.is_empty());
+
+        // [00Z, 00.95Z) holds exactly the first two rows.
+        let both = list_by_emitted_at_range(
+            &pool,
+            Some("2026-01-01T12:00:00Z"),
+            Some("2026-01-01T12:00:00.95Z"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(both.len(), 2);
+
+        // Offsets are instants too.
+        let off =
+            list_by_emitted_at_range(&pool, Some("2026-01-01T13:00:01+01:00"), None).await.unwrap();
+        assert_eq!(off.len(), 1);
+
+        assert!(list_by_emitted_at_range(&pool, Some("garbage"), None).await.is_err());
     }
 
     #[tokio::test]

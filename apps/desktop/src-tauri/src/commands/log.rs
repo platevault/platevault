@@ -107,8 +107,24 @@ pub async fn log_export(
         }
     }
 
-    // Validate time range when both bounds are provided.
-    if let (Some(ref s), Some(ref u)) = (&since, &until) {
+    // Bounds must be RFC 3339 instants; compare as instants, not text, so
+    // `...:00Z` vs `...:00.9Z` orders correctly.
+    let parse = |v: &Option<String>| -> Result<Option<time::OffsetDateTime>, ContractError> {
+        v.as_deref()
+            .map(|s| {
+                time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+                    .map_err(|_| {
+                        ContractError::new(
+                            contracts_core::error_code::ErrorCode::RangeInvalid,
+                            "since/until must be RFC 3339 timestamps",
+                            contracts_core::ErrorSeverity::Blocking,
+                            false,
+                        )
+                    })
+            })
+            .transpose()
+    };
+    if let (Some(s), Some(u)) = (parse(&since)?, parse(&until)?) {
         if s >= u {
             return Err(ContractError::new(
                 contracts_core::error_code::ErrorCode::RangeInvalid,
