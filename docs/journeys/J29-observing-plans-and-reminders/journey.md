@@ -12,7 +12,7 @@ trace: [063-clean-rebuild-contract, 065-project-goals, 072-observing-plans, D07,
 
 ## Goal
 
-The user plans nights on the Targets page, where each night has its own plan.
+The user plans nights on the Targets page, where a Target is planned or not, whatever the night.
 They add NGC 7000 to tonight's plan, read its windows on the Planned view for
 the night the header date picker sets, find tomorrow's plan empty and add
 NGC 7000 to it as well, compare planning sites, and grade each filter against
@@ -26,8 +26,8 @@ leaves every other night's plan unchanged. Reminders need opt-in, a default
 site, criteria and lead time, and each names Backyard and a planned window. A
 delivered reminder is not delivered again after a restart. The saved `.ics`
 contains exactly the upcoming windows of every planned night. When S7 enables
-reminders, tonight's plan and the following night's plan from S3a both exist,
-and S9 exports both. The saved file remains unchanged afterwards. Home's
+reminders, NGC 7000 is planned and S3a shows its windows on the following night,
+and S9 exports both nights' windows. The saved file remains unchanged afterwards. Home's
 Tonight lists NGC 7000 and M 31 at the picked planning site. When reminders
 are on, moving the default site asks first. Planning changes no library,
 Project or session data and starts no indexing.
@@ -57,7 +57,7 @@ Project or session data and starts no indexing.
 
 - **Do:** Set the header date picker to **2026-10-25** and choose Backyard in the site picker. In All, choose **Add to plan** for NGC 7000 on that night. Open **Moon limits**, choose OIII, set **Separation at full Moon** to 60° and **Width** to 7 days, and save, so the baseline does not depend on the build's default OIII curve. Return to the plan view, expand its Per filter sub-rows, and read each band's grade, windows and Img time. Record those baseline values. Open **Moon limits**, choose OIII, raise **Separation at full Moon** from 60° to 90°, and leave **Width** at 7 days. Save and read the recalculated OIII row. Compare the other four rows with their recorded values. In All, choose **Remove from plan** for NGC 7000 on 2026-10-25. Open the Planned view again for that night. Check that it reads `Plan list empty` and the All row offers **Add to plan**. Then set the date picker back to tonight and return to the Planned view.
 - **Expect:** At 2026-10-25, Backyard uses the P1 coordinates, 25° minimum altitude and astronomical darkness. At ui-harness-v5 commit a2ec1297, the seeded NGC 7000 position (RA 314.75°, Dec 44.53°) has a Moon-up reading at 100% illumination, 64.74° separation and age 14.306 days. The 60°/7-day and 90°/7-day OIII curves ask for 59.74° and 89.61° separation at that age. As a reference calculation from that prototype, before the edit OIII is Good with a 440-minute window from 2026-10-25 18:20 UTC through 2026-10-26 01:40 UTC. After the edit OIII is Poor with no window and 0 Img time. Forty-four Moon-up samples fall within the 440-minute dark, above-altitude stretch between the curves. The functions are `skyNight` (planning.ts:489 to 509), `nightImaging` (605 to 646), and `requiredMoonSeparationDeg` (455 to 457); target coordinates are seed.ts:805 and sky.ts:59. Each band has a Per filter row with its grade and Moon-clear windows. The required separation is greatest at full Moon and shrinks as the Moon dims. A sample counts when the Moon is below the horizon or at least that far away.
-- **Expect:** After removal, the 2026-10-25 plan view reads `Plan list empty` and NGC 7000 offers **Add to plan**. Only tonight's plan remains, ready for S3 to recalculate at `Remote site` and S3a to add the following night.
+- **Expect:** After removal, the 2026-10-25 plan view reads `Plan list empty` and NGC 7000 offers **Add to plan**. Only tonight's plan remains, ready for S3 to recalculate at `Remote site` and S3a to read the following night.
 - **Expect (negative):** Immediately before and after saving OIII's curve on 2026-10-25, the grade, windows and Img-time values for R, G, B and Ha are identical. The OIII edit changes 0 of the other 4 bands. The dialog offers no separate maximum-illumination limit. Editing the curve changes no rig filter list or Project goal.
 - **Trace:** flow K · PLAN-FR-02 · PLAN-TGT-FR-06 · PLAN-TGT-AC-18 · D-W88 · HARNESS-V5-FEEDBACK-R1.md Round 9 C6 · prototype `domain/planning.ts` (`skyNight`, `nightImaging`, `requiredMoonSeparationDeg`), `domain/seed.ts`, `domain/sky.ts` and `moon-limits.tsx` at a2ec1297 on ui-harness-v5
 
@@ -68,15 +68,14 @@ Project or session data and starts no indexing.
 - **Expect (negative):** Project subjects, each Project's sessions, and session capture sites are unchanged.
 - **Trace:** flow K, B3 · PLAN-FR-01 · PLAN-AC-01 · root FR-014 · D-W16 · HARNESS-V5-IA.md S11 (a site picker when there are several)
 
-### S3a — Plan another night with its own plan {#S3a}
+### S3a — Read another night of the plan {#S3a}
 
-- **Do:** Set the header date picker to tomorrow's night and read the Planned view. Switch to the All view, read NGC 7000's row and choose **Add to plan** on it, then return to the Planned view. Then set the date picker back to tonight and read the Planned view.
+- **Do:** Set the header date picker to tomorrow's night and read the Planned view. Then set the date picker back to tonight and read the Planned view.
 - **Expect:**
-  - The date picker names tomorrow's night. Tomorrow's Planned view reads `Plan list empty`, and NGC 7000's row menu offers **Add to plan**, although tonight's plan holds it.
+  - The date picker names tomorrow's night. The Planned view lists exactly NGC 7000, and its row offers **Remove from plan**.
   - NGC 7000's best window, Img time, sparkline and Per filter grades are those of tomorrow's night at `Remote site`, with window times on that date.
-  - After **Add to plan**, tomorrow's Planned view lists exactly NGC 7000, with tomorrow's values.
   - Back on tonight, the Planned view lists exactly NGC 7000, and every value equals its S3 value.
-- **Expect (negative):** Changing the night alone writes nothing. Adding NGC 7000 to the next night's plan adds nothing to and removes nothing from tonight's plan, changes no favourite, Project or session record, and starts no indexing.
+- **Expect (negative):** Changing the night alone writes nothing. It changes no plan, favourite, Project or session record, and starts no indexing.
 - **Trace:** HARNESS-V5-FEEDBACK-R1.md Round 5 P-PLAN2 (a date picker in the page header, default tonight, sets the night that suitability, altitude and windows use), Round 6 "Per-night plans" · messages plan_list_empty, targets_add_to_plan @ 4f470775
 
 ### S4 — Try to enable reminders without a default site {#S4}
@@ -102,7 +101,7 @@ Project or session data and starts no indexing.
 ### S7 — Enable reminders {#S7}
 
 - **Do:** Grant the permission in the OS settings and click **Retry**.
-- **Expect:** By S7, S1 created tonight's plan and S3a added the following night's plan. The Planned view header reads notifications on for Backyard. Reminders cover NGC 7000 windows on both planned nights.
+- **Expect:** By S7, S1 planned NGC 7000. The Planned view header reads notifications on for Backyard. Reminders cover NGC 7000 windows on both nights. A denied permission reads as blocked in the header, with Settings and Retry.
 - **Expect (negative):** No reminder is created for `Remote site`, for a night without a plan, or for a Target in no plan. Enabling reminders starts no indexing or processing.
 - **Trace:** flow K · PLAN-FR-03 · PLAN-AC-02, PLAN-AC-05 · D07 · Round 6 "Reminders and calendar export stay" (a notification before a planned window), "Per-night plans"
 
@@ -120,11 +119,11 @@ Project or session data and starts no indexing.
 - **Expect (negative):** No second notification arrives for the S7a target/site/window identity; the OS notification list holds exactly one for it.
 - **Trace:** flow K · PLAN-FR-06 · PLAN-AC-07 · D07
 
-### S9 — Export every planned night to a calendar file {#S9}
+### S9 — Export every planned window to a calendar file {#S9}
 
-- **Do:** After S3a adds NGC 7000 to the following night's plan, set the date picker to tonight and click **Export calendar** in the Planned view header. Read the confirmation of the planning site, date range, time zone and windows. Confirm that scope and save the `.ics` with the native save dialog.
-- **Expect:** After S3a adds NGC 7000 to the following-night plan, the confirmation covers all upcoming planned windows, not only the night in the date picker. It names `Remote site` and its time zone and lists exactly NGC 7000's windows on both planned nights. The saved file contains exactly those windows with the displayed site and time-zone basis.
-- **Expect (negative):** The export leaves out no window from tonight's or the following night's plan. It holds no window of an unplanned Target or a night without a plan. The flow requests no provider account, calendar authorization, or hosted subscription.
+- **Do:** Set the date picker to tonight and click **Export calendar** in the Planned view header. Read the confirmation of the planning site, date range, time zone and windows. Confirm that scope and save the `.ics` with the native save dialog.
+- **Expect:** The header exports every planned Target's windows in one command, over the picker's night and the next six nights. The confirmation names `Remote site` and its time zone and lists each window of NGC 7000 with its night and local times. The saved file contains exactly those windows with the displayed site and time-zone basis.
+- **Expect (negative):** The export leaves out no window of a planned Target in that range. It holds no window of an unplanned Target. The flow requests no provider account, calendar authorization, or hosted subscription.
 - **Trace:** flow K calendar · PLAN-FR-04 · PLAN-AC-03 · root FR-015, D18 · Round 6 "Reminders and calendar export stay" (calendar export of every planned night)
 
 ### S10 — Change criteria after export {#S10}
