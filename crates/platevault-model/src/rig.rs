@@ -245,8 +245,9 @@ mod writer_text_rules {
             std::fs::write(FIXTURE, &rules).expect("fixture written");
         }
         let saved = std::fs::read_to_string(FIXTURE).unwrap_or_default();
+        // A Windows checkout may end the one-line file with CRLF.
         assert!(
-            saved == rules,
+            saved.trim_end() == rules.trim_end(),
             "{FIXTURE} is stale; rerun with PLATEVAULT_WRITE_FIXTURES=1 and update the dialog"
         );
     }
