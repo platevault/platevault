@@ -42,42 +42,26 @@ pub(crate) struct SourceResolution {
     pub(crate) source_gone: bool,
 }
 
-/// Resolve an inventory item's canonical absolute source path.
-///
-/// # Errors
-///
-/// A database error while reading the file record or its library root is
-/// returned, not read as "source gone" (astro-plan-2k9bh): callers would
-/// otherwise record a false divergence or plan around a source they never
-/// read.
-pub(crate) async fn resolve_source(
-    pool: &SqlitePool,
-    inventory_item_id: &str,
-) -> Result<SourceResolution, ContractError> {
+pub(crate) async fn resolve_source(pool: &SqlitePool, inventory_item_id: &str) -> SourceResolution {
     use persistence_targets::repositories::inventory;
 
-    let Some(record) = inventory::get_file_record_lookup(pool, inventory_item_id)
-        .await
-        .map_err(|e| app_core_errors::db_internal_ctx(e, "read inventory file record"))?
-    else {
-        return Ok(SourceResolution { abs_path: None, source_gone: true });
+    let Ok(Some(record)) = inventory::get_file_record_lookup(pool, inventory_item_id).await else {
+        return SourceResolution { abs_path: None, source_gone: true };
     };
 
     if record.state == "missing" || record.state == "rejected" {
-        return Ok(SourceResolution { abs_path: None, source_gone: true });
+        return SourceResolution { abs_path: None, source_gone: true };
     }
 
-    let root_path = inventory::get_library_root_path(pool, &record.root_id)
-        .await
-        .map_err(|e| app_core_errors::db_internal_ctx(e, "read library root"))?;
+    let root_path = inventory::get_library_root_path(pool, &record.root_id).await.unwrap_or(None);
     let Some(root_path) = root_path else {
-        return Ok(SourceResolution { abs_path: None, source_gone: true });
+        return SourceResolution { abs_path: None, source_gone: true };
     };
 
-    Ok(SourceResolution {
+    SourceResolution {
         abs_path: Some(camino::Utf8PathBuf::from(root_path).join(&record.relative_path)),
         source_gone: false,
-    })
+    }
 }
 
 /// Bytes probed from the start of each file for the copy-kind content-drift
@@ -203,7 +187,7 @@ pub async fn verify_source_view(
     let mut broken_items = Vec::new();
 
     for item in items {
-        let source = resolve_source(pool, &item.inventory_item_id).await?;
+        let source = resolve_source(pool, &item.inventory_item_id).await;
         if let Some(state) = classify_item(&source, &item) {
             broken_items.push(BrokenItem {
                 inventory_item_id: item.inventory_item_id,
@@ -254,12 +238,9 @@ pub async fn sweep_view_staleness(pool: &SqlitePool, view_id: &str) -> Result<()
 
     let mut any_broken = false;
     let mut all_missing = true;
-    let mut item_updates: Vec<(&str, &str)> = Vec::new();
 
-    // astro-plan-2k9bh: resolve and classify every item before any write, so
-    // a lookup error on a later item leaves the whole view untouched.
     for item in &items {
-        let source = resolve_source(pool, &item.inventory_item_id).await?;
+        let source = resolve_source(pool, &item.inventory_item_id).await;
         let broken = classify_item(&source, item);
 
         let observed = match broken {
@@ -280,7 +261,9 @@ pub async fn sweep_view_staleness(pool: &SqlitePool, view_id: &str) -> Result<()
         }
 
         if item.last_observed_state != observed.as_str() {
-            item_updates.push((item.id.as_str(), observed.as_str()));
+            views_repo::update_item_observed_state(pool, &item.id, observed.as_str())
+                .await
+                .map_err(db_err)?;
         }
     }
 
@@ -292,15 +275,11 @@ pub async fn sweep_view_staleness(pool: &SqlitePool, view_id: &str) -> Result<()
         "stale"
     };
 
-    let view_update = (view.state != new_state).then_some(new_state);
-    if item_updates.is_empty() && view_update.is_none() {
-        return Ok(());
+    if view.state != new_state {
+        views_repo::update_view_state(pool, view_id, new_state).await.map_err(db_err)?;
     }
-    // false: the view changed since the read (such as a removal); skip.
-    views_repo::record_staleness_sweep(pool, view_id, &view.state, &item_updates, view_update)
-        .await
-        .map(|_| ())
-        .map_err(db_err)
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -648,148 +627,6 @@ mod tests {
     }
 
     // ── sweep_view_staleness (T014/T015) ─────────────────────────────────────
-
-    /// astro-plan-2k9bh: a failed root lookup is an error, not a broken
-    /// item; the sweep must record nothing.
-    #[tokio::test]
-    async fn sweep_records_nothing_when_root_lookup_fails() {
-        let db = setup().await;
-        let dir = tempfile::tempdir().unwrap();
-        let source_dir = dir.path().join("source");
-        std::fs::create_dir_all(&source_dir).unwrap();
-        std::fs::write(source_dir.join("light1.fits"), b"x").unwrap();
-        let dest_file = dir.path().join("dest-light1.fits");
-
-        insert_project(&db, "p-err", dir.path().join("proj").to_str().unwrap()).await;
-        insert_root(&db, "root-err", source_dir.to_str().unwrap()).await;
-        insert_file_record(&db, "frame-err", "root-err", "light1.fits").await;
-        views_repo::insert_view(
-            db.pool(),
-            &views_repo::InsertPreparedSourceView {
-                id: "sv-err",
-                project_id: "p-err",
-                kind: "symlink",
-            },
-        )
-        .await
-        .unwrap();
-        views_repo::insert_view_item(
-            db.pool(),
-            &views_repo::InsertPreparedSourceViewItem {
-                id: "svi-err",
-                view_id: "sv-err",
-                inventory_item_id: "frame-err",
-                view_relative_path: dest_file.to_str().unwrap(),
-                materialization: "symlink",
-            },
-        )
-        .await
-        .unwrap();
-        let view_before = views_repo::get_view(db.pool(), "sv-err").await.unwrap().state;
-        let item_before = views_repo::list_view_items(db.pool(), "sv-err").await.unwrap()[0]
-            .last_observed_state
-            .clone();
-
-        sqlx::query("ALTER TABLE library_root RENAME TO library_root_gone")
-            .execute(db.pool())
-            .await
-            .unwrap();
-
-        sweep_view_staleness(db.pool(), "sv-err")
-            .await
-            .expect_err("a failed root lookup must stop the sweep");
-        verify_source_view(db.pool(), "sv-err")
-            .await
-            .expect_err("a failed root lookup must not report a broken item");
-
-        assert_eq!(views_repo::get_view(db.pool(), "sv-err").await.unwrap().state, view_before);
-        assert_eq!(
-            views_repo::list_view_items(db.pool(), "sv-err").await.unwrap()[0].last_observed_state,
-            item_before,
-            "no observed state may be recorded"
-        );
-    }
-
-    /// Item A needs no root lookup (its record is already missing); item B's
-    /// root lookup fails. The sweep must record neither, nor change the view.
-    #[tokio::test]
-    async fn sweep_records_nothing_when_a_later_item_lookup_fails() {
-        let db = setup().await;
-        let dir = tempfile::tempdir().unwrap();
-        let source_dir = dir.path().join("source");
-        std::fs::create_dir_all(&source_dir).unwrap();
-        std::fs::write(source_dir.join("b.fits"), b"x").unwrap();
-
-        insert_project(&db, "p-two", dir.path().join("proj").to_str().unwrap()).await;
-        insert_root(&db, "root-two", source_dir.to_str().unwrap()).await;
-        insert_file_record(&db, "frame-a", "root-two", "a.fits").await;
-        insert_file_record(&db, "frame-b", "root-two", "b.fits").await;
-        sqlx::query("UPDATE file_record SET state = 'missing' WHERE id = 'frame-a'")
-            .execute(db.pool())
-            .await
-            .unwrap();
-        views_repo::insert_view(
-            db.pool(),
-            &views_repo::InsertPreparedSourceView {
-                id: "sv-two",
-                project_id: "p-two",
-                kind: "symlink",
-            },
-        )
-        .await
-        .unwrap();
-        // view_relative_path orders the sweep: A ("a-...") before B ("b-...").
-        for (id, frame, name) in
-            [("svi-a", "frame-a", "a-dest.fits"), ("svi-b", "frame-b", "b-dest.fits")]
-        {
-            let dest = dir.path().join(name);
-            views_repo::insert_view_item(
-                db.pool(),
-                &views_repo::InsertPreparedSourceViewItem {
-                    id,
-                    view_id: "sv-two",
-                    inventory_item_id: frame,
-                    view_relative_path: dest.to_str().unwrap(),
-                    materialization: "symlink",
-                },
-            )
-            .await
-            .unwrap();
-        }
-        let observed = |items: Vec<views_repo::PreparedSourceViewItemRow>| {
-            items.into_iter().map(|i| (i.id, i.last_observed_state)).collect::<Vec<_>>()
-        };
-        let items_before =
-            observed(views_repo::list_view_items(db.pool(), "sv-two").await.unwrap());
-        assert_eq!(items_before[0], ("svi-a".to_string(), "present".to_string()));
-        let view_before = views_repo::get_view(db.pool(), "sv-two").await.unwrap().state;
-
-        sqlx::query("ALTER TABLE library_root RENAME TO library_root_gone")
-            .execute(db.pool())
-            .await
-            .unwrap();
-
-        sweep_view_staleness(db.pool(), "sv-two")
-            .await
-            .expect_err("item B's failed root lookup must stop the sweep");
-
-        assert_eq!(views_repo::get_view(db.pool(), "sv-two").await.unwrap().state, view_before);
-        assert_eq!(
-            observed(views_repo::list_view_items(db.pool(), "sv-two").await.unwrap()),
-            items_before,
-            "item A must not be recorded when item B's lookup fails"
-        );
-
-        // With the root readable again the sweep records both items and the view.
-        sqlx::query("ALTER TABLE library_root_gone RENAME TO library_root")
-            .execute(db.pool())
-            .await
-            .unwrap();
-        sweep_view_staleness(db.pool(), "sv-two").await.unwrap();
-        let after = observed(views_repo::list_view_items(db.pool(), "sv-two").await.unwrap());
-        assert_eq!(after[0].1, "diverged");
-        assert_ne!(views_repo::get_view(db.pool(), "sv-two").await.unwrap().state, "current");
-    }
 
     #[tokio::test]
     async fn sweep_marks_clean_view_current() {

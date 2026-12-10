@@ -341,12 +341,14 @@ pub(super) fn item_row_to_executor_item(
 // root_id → absolute-path mapping the apply executor uses (T023a), so an
 // archive item's `archive_path` (stored root-relative when `from_root_id`
 // is set) can be turned into a real filesystem path.
-pub async fn try_resolve_root_path(
+//
+// astro-plan-2k9bh: a read error is not a miss. It is returned, so no caller
+// treats an unreadable root as "no root" and skips a safety check. Only a
+// successful miss on `library_root` falls through to `registered_sources`.
+pub async fn resolve_root_path(
     pool: &SqlitePool,
     root_id: &str,
 ) -> Result<Option<String>, DbError> {
-    // A read error is not a miss: propagate it so callers do not treat an
-    // unreadable root as "no root" (and skip safety checks).
     if let Some(path) = inventory_repo::get_library_root_path(pool, root_id).await? {
         return Ok(Some(path));
     }
@@ -366,36 +368,4 @@ pub async fn try_resolve_root_path(
         }
     }
     Ok(loaded)
-}
-
-/// Resolve every distinct root id to its absolute path, in one map.
-///
-/// A root with no row anywhere (a genuine miss) is simply absent from the
-/// map, so callers keep their documented unresolved-root behaviour. A
-/// database error is NOT a miss: it is returned before the caller claims,
-/// moves, trashes, deletes or records anything (astro-plan-2k9bh), so a
-/// half-built map can never send a file to the wrong root.
-///
-/// Takes a slice, not an iterator: a borrowing closure held across the
-/// lookups makes the caller's future not `Send` for every lifetime, which
-/// breaks the desktop shell's spawned tasks and Tauri commands.
-pub async fn try_build_root_map(
-    pool: &SqlitePool,
-    root_ids: &[&str],
-) -> Result<HashMap<String, Utf8PathBuf>, DbError> {
-    let mut root_map = HashMap::new();
-    for &rid in root_ids {
-        if root_map.contains_key(rid) {
-            continue;
-        }
-        match try_resolve_root_path(pool, rid).await? {
-            Some(path) => {
-                root_map.insert(rid.to_owned(), Utf8PathBuf::from(path));
-            }
-            None => {
-                tracing::warn!(root_id = %rid, "plan item references unknown root (not in library_root or registered_sources)");
-            }
-        }
-    }
-    Ok(root_map)
 }

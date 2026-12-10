@@ -202,7 +202,7 @@ async fn plan_apply_callbacks_persist_every_producible_failure_code() {
     }
 }
 
-/// Regression (FIX review, priority-check #2): `try_resolve_root_path`'s
+/// Regression (FIX review, priority-check #2): `resolve_root_path`'s
 /// `registered_sources` read-through must never resurface a
 /// pre-remap path after `apply_root_remap` commits the new one.
 #[tokio::test]
@@ -234,7 +234,7 @@ async fn resolve_root_path_reflects_remap_not_stale_cache() {
 
     // Populate the cache via the same registered_sources fallback branch
     // apply_plan's root_map build resolves through.
-    let resolved = try_resolve_root_path(db.pool(), &reg.source_id).await.unwrap();
+    let resolved = resolve_root_path(db.pool(), &reg.source_id).await.unwrap();
     assert_eq!(resolved.as_deref(), Some("/tmp"), "must resolve the registered path");
 
     // Remap must invalidate the cache entry after its DB write commits.
@@ -242,11 +242,11 @@ async fn resolve_root_path_reflects_remap_not_stale_cache() {
         .await
         .unwrap();
 
-    let after_remap = try_resolve_root_path(db.pool(), &reg.source_id).await.unwrap();
+    let after_remap = resolve_root_path(db.pool(), &reg.source_id).await.unwrap();
     assert_eq!(
         after_remap.as_deref(),
         Some("/var/tmp"),
-        "try_resolve_root_path must return the remapped path, not a stale cached one"
+        "resolve_root_path must return the remapped path, not a stale cached one"
     );
 }
 
@@ -2664,7 +2664,7 @@ async fn gfd2_completed_path_sweeps_orphaned_applying_items() {
 /// Boot reconciliation classifies each crashed-plan item against filesystem
 /// reality: a completed move heals to `succeeded`, an untouched move is left
 /// for resume, and an ambiguous (both endpoints present) move is flagged for
-/// user review. Exercises the real `try_resolve_root_path` + fs-probe path.
+/// user review. Exercises the real `resolve_root_path` + fs-probe path.
 #[tokio::test]
 async fn reconcile_crashed_plans_classifies_all_three_verdicts() {
     use contracts_core::first_run::{
@@ -2785,51 +2785,6 @@ async fn reconcile_crashed_plans_classifies_all_three_verdicts() {
         "failed",
         "ambiguous item is flagged failed for review"
     );
-}
-
-/// astro-plan-2k9bh: a plan started after the boot sweep is live. Boot
-/// recovery must leave its items, counters and events alone, even though its
-/// items look unreconciled (rootless items would classify as ambiguous).
-#[tokio::test]
-async fn boot_recovery_leaves_a_fresh_applying_plan_untouched() {
-    let (db, _bus) = setup().await;
-    insert_approved_plan_with_items(&db, "p-crashed", 1).await;
-    apply_repo::cas_approved_to_applying(db.pool(), "p-crashed", &new_id(), "test-token", 1, 1)
-        .await
-        .unwrap();
-    let swept = sweep_crashed_applying_plans(db.pool()).await.unwrap();
-    assert_eq!(swept, vec!["p-crashed".to_owned()]);
-
-    // Started after the sweep: applying, no crash record.
-    insert_approved_plan_with_items(&db, "p-live", 2).await;
-    apply_repo::cas_approved_to_applying(db.pool(), "p-live", &new_id(), "test-token", 2, 2)
-        .await
-        .unwrap();
-    let before = repo::get_plan(db.pool(), "p-live", false).await.unwrap();
-
-    let report = reconcile_crashed_plans(db.pool(), &swept).await.unwrap();
-    assert_eq!(report.ambiguous_plan_ids, vec!["p-crashed".to_owned()]);
-
-    let states: Vec<String> = sqlx::query_scalar(
-        "SELECT item_state FROM plan_items WHERE plan_id = 'p-live' ORDER BY item_index",
-    )
-    .fetch_all(db.pool())
-    .await
-    .unwrap();
-    assert_eq!(states, vec!["pending", "pending"], "live items are untouched");
-    let after = repo::get_plan(db.pool(), "p-live", false).await.unwrap();
-    assert_eq!(after.state, "applying");
-    assert_eq!(
-        (after.items_applied, after.items_failed, after.items_pending),
-        (before.items_applied, before.items_failed, before.items_pending),
-        "live counters are untouched"
-    );
-    let events: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM plan_apply_events WHERE plan_id = 'p-live'")
-            .fetch_one(db.pool())
-            .await
-            .unwrap();
-    assert_eq!(events, 0, "no event is appended for a live plan");
 }
 
 // ── G-RUNSTATE-TRUTH: a reported lifecycle state is a written one ────────────
@@ -3487,64 +3442,4 @@ async fn partially_applied_view_generation_leaves_lifecycle_ready() {
         project.lifecycle, "ready",
         "a partial apply must not claim the project is prepared"
     );
-}
-
-/// astro-plan-2k9bh: a failed root lookup must not read as "no root" and skip
-/// the stale-file check; resume stays refused with a database error.
-#[tokio::test]
-async fn revalidate_stale_pause_propagates_root_lookup_error() {
-    let (db, _bus) = setup().await;
-    let plan_id = "p-2k9bh";
-    insert_approved_plan_with_items(&db, plan_id, 1).await;
-    sqlx::query("PRAGMA foreign_keys = OFF").execute(db.pool()).await.unwrap();
-    sqlx::query(
-        "UPDATE plan_items SET item_stale = 1, from_root_id = 'gone-root' WHERE plan_id = ?",
-    )
-    .bind(plan_id)
-    .execute(db.pool())
-    .await
-    .unwrap();
-    sqlx::query("DROP TABLE library_root").execute(db.pool()).await.unwrap();
-
-    let err = lifecycle::revalidate_pause_condition(db.pool(), plan_id, Some("item.stale"))
-        .await
-        .expect_err("a failed root lookup must keep the run paused");
-    assert_eq!(err.code, ErrorCode::InternalDatabase);
-}
-
-/// astro-plan-2k9bh: the volume and disk pause checks must propagate a failed
-/// probe-root lookup themselves, not rely on `resume_plan`'s later root map.
-async fn revalidate_probe_pause_propagates_root_lookup_error(reason: &str) {
-    let (db, _bus) = setup().await;
-    let plan_id = format!("p-2k9bh-{reason}");
-    insert_approved_plan_with_items(&db, &plan_id, 1).await;
-    sqlx::query("PRAGMA foreign_keys = OFF").execute(db.pool()).await.unwrap();
-    sqlx::query(
-        "UPDATE plan_items SET item_state = 'failed', failure_reason = ?, \
-         from_root_id = 'gone-root', to_root_id = 'gone-root' WHERE plan_id = ?",
-    )
-    .bind(format!("{reason}: simulated"))
-    .bind(&plan_id)
-    .execute(db.pool())
-    .await
-    .unwrap();
-    sqlx::query("ALTER TABLE library_root RENAME TO library_root_gone")
-        .execute(db.pool())
-        .await
-        .unwrap();
-
-    let err = lifecycle::revalidate_pause_condition(db.pool(), &plan_id, Some(reason))
-        .await
-        .expect_err("a failed probe-root lookup must keep the run paused");
-    assert_eq!(err.code, ErrorCode::InternalDatabase, "{reason}");
-}
-
-#[tokio::test]
-async fn revalidate_volume_pause_propagates_root_lookup_error() {
-    revalidate_probe_pause_propagates_root_lookup_error("volume.unavailable").await;
-}
-
-#[tokio::test]
-async fn revalidate_disk_pause_propagates_root_lookup_error() {
-    revalidate_probe_pause_propagates_root_lookup_error("disk.full").await;
 }

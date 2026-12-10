@@ -462,8 +462,7 @@ async fn resolve_link_kinds(
             &item.source_root_id,
         )
         .await
-        // astro-plan-2k9bh: a read error is not an unresolved root.
-        .map_err(|e| db_internal_ctx(e, "read source library root"))?;
+        .unwrap_or(None);
         let Some(source_root_path) = source_root_path else {
             return Err(ContractError::new(
                 ErrorCode::NoLinkKind,

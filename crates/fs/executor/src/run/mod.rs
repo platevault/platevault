@@ -45,13 +45,11 @@ mod loop_;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use dispatch::ResolvedItemPaths;
 pub use loop_::execute_plan;
 /// Test-only forward-pass item gate. Absent unless the `test-pacing` feature is
 /// on.
 #[cfg(feature = "test-pacing")]
 pub use loop_::pacing;
-pub(crate) use loop_::resolve_item_paths;
 
 // ── Public types ──────────────────────────────────────────────────────────────
 

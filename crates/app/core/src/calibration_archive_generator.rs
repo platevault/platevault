@@ -191,9 +191,7 @@ async fn resolve_master_archive_folder_path(pool: &SqlitePool, plan_id: &str) ->
     let archive_path = item.archive_path.as_deref()?;
     let folder_relative = Utf8Path::new(archive_path).parent()?;
     let root_id = item.from_root_id.as_deref()?;
-    // Read-only Reveal hint: a lookup error just hides the folder, it mutates
-    // nothing (astro-plan-2k9bh keeps errors fatal only on mutating paths).
-    let root_path = crate::plan_apply::try_resolve_root_path(pool, root_id).await.ok().flatten()?;
+    let root_path = crate::plan_apply::resolve_root_path(pool, root_id).await.ok().flatten()?;
     Some(Utf8Path::new(&root_path).join(folder_relative).to_string())
 }
 

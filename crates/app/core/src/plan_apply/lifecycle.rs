@@ -1,11 +1,11 @@
 use super::{
     active_runs, append_plan_transition, apply_repo, audit_item_cancelled, bus_err,
     check_overlap_and_register, compute_plan_path_set, db_err, item_row_to_executor_item,
-    plans_repo, spawn_executor_run, try_build_root_map, try_resolve_root_path, ActiveRun,
-    CancellationToken, CasSnapshot, ContractError, DbError, ErrorCode, ErrorSeverity, EventBus,
-    ExecutorItem, PlanApplyStatus, PlanApplyingResumed, PlanCancelResponse, PlanItemRetryResponse,
-    PlanItemSkipResponse, PlanResumeResponse, RetryQueue, SkipSet, Source, SpawnExecutorParams,
-    SqlitePool, Timestamp, Utf8Path, Utf8PathBuf, TOPIC_PLAN_APPLYING_RESUMED,
+    plans_repo, resolve_root_path, spawn_executor_run, ActiveRun, CancellationToken, CasSnapshot,
+    ContractError, ErrorCode, ErrorSeverity, EventBus, ExecutorItem, HashMap, PlanApplyStatus,
+    PlanApplyingResumed, PlanCancelResponse, PlanItemRetryResponse, PlanItemSkipResponse,
+    PlanResumeResponse, RetryQueue, SkipSet, Source, SpawnExecutorParams, SqlitePool, Timestamp,
+    Utf8Path, Utf8PathBuf, TOPIC_PLAN_APPLYING_RESUMED,
 };
 
 // ── startup sweep ────────────────────────────────────────────────────────────
@@ -199,18 +199,17 @@ pub(super) async fn resolve_item_probe_path(
     pool: &SqlitePool,
     item: &plans_repo::PlanItemRow,
     prefer_source: bool,
-) -> Result<Option<Utf8PathBuf>, DbError> {
+) -> Result<Option<Utf8PathBuf>, persistence_core::DbError> {
     let (first, second) = if prefer_source {
         (item.from_root_id.as_deref(), item.to_root_id.as_deref())
     } else {
         (item.to_root_id.as_deref(), item.from_root_id.as_deref())
     };
 
-    // astro-plan-2k9bh: only a genuine miss moves on to the next candidate. A
-    // lookup error is returned, so resume never skips the check or probes the
-    // wrong disk because the database hiccuped.
+    // astro-plan-2k9bh: only a genuine miss moves on to the next candidate;
+    // a lookup error is returned, so resume never skips the probe.
     for root_id in [first, second].into_iter().flatten() {
-        if let Some(root) = try_resolve_root_path(pool, root_id).await? {
+        if let Some(root) = resolve_root_path(pool, root_id).await? {
             return Ok(Some(Utf8PathBuf::from(root)));
         }
     }
@@ -275,7 +274,9 @@ pub(super) async fn revalidate_pause_condition(
                 return Ok(());
             };
             let Some(root_id) = item.from_root_id.as_deref() else { return Ok(()) };
-            let Some(root) = try_resolve_root_path(pool, root_id).await.map_err(db_err)? else {
+            // astro-plan-2k9bh: a lookup error refuses resume; only a genuine
+            // miss skips the check.
+            let Some(root) = resolve_root_path(pool, root_id).await.map_err(db_err)? else {
                 return Ok(());
             };
             let abs = Utf8PathBuf::from(root).join(&item.from_relative_path);
@@ -408,56 +409,21 @@ pub async fn resume_plan(
     // R-Pause-1 / R-Env-1: refuse resume while the pause condition persists.
     revalidate_pause_condition(pool, plan_id, active_run_row.pause_reason.as_deref()).await?;
 
-    // astro-plan-2k9bh: a crash that no recovery has handled yet may leave a
-    // move done on disk but not in the record. Recover it first, so the
-    // executor runs only items proven not started. Exactly one caller
-    // recovers a crash: a resume that loses the claim, or finds a recovery
-    // running, is refused and the plan stays paused. A recovery error (such
-    // as a root lookup error) or an item whose disk state could not be read
-    // also refuses, leaving the crash unrecovered for the next resume or boot.
-    let recovering = || {
-        ContractError::new(
-            ErrorCode::RunNotPaused,
-            format!("plan {plan_id} is being recovered from a crash; resume again shortly"),
-            ErrorSeverity::Blocking,
-            true,
-        )
-    };
-    match active_run_row.pause_reason.as_deref() {
-        Some(apply_repo::CRASH_REASON) => {
-            let report = super::reconcile::recover_crash(pool, plan_id, run_id)
-                .await
-                .map_err(db_err)?
-                .ok_or_else(recovering)?;
-            if report.unreadable > 0 {
-                return Err(ContractError::new(
-                    ErrorCode::RunNotPaused,
-                    format!(
-                        "plan {plan_id}: {} item(s) could not be read on disk after the crash; \
-                         fix access and resume again",
-                        report.unreadable
-                    ),
-                    ErrorSeverity::Blocking,
-                    true,
-                ));
-            }
-        }
-        Some(apply_repo::RECOVERING_REASON) => return Err(recovering()),
-        _ => {}
-    }
-
     // Load the plan's remaining pending items and rebuild the executor's
     // root map (mirrors apply_plan's item preparation, T023a).
     let item_rows = plans_repo::list_plan_items(pool, plan_id).await.map_err(db_err)?;
 
-    // astro-plan-2k9bh: a lookup error aborts before the resume transition
-    // and the worker launch; see `apply_plan`.
-    let root_ids: Vec<&str> = item_rows
-        .iter()
-        .flat_map(|r| [r.from_root_id.as_deref(), r.to_root_id.as_deref()])
-        .flatten()
-        .collect();
-    let root_map = try_build_root_map(pool, &root_ids).await.map_err(db_err)?;
+    let mut root_map: HashMap<String, Utf8PathBuf> = HashMap::new();
+    for row in &item_rows {
+        for rid in [row.from_root_id.as_ref(), row.to_root_id.as_ref()].into_iter().flatten() {
+            if root_map.contains_key(rid) {
+                continue;
+            }
+            if let Some(path) = resolve_root_path(pool, rid).await.map_err(db_err)? {
+                root_map.insert(rid.clone(), Utf8PathBuf::from(path));
+            }
+        }
+    }
 
     // `pending` items are the genuine remaining work; `failed` items are
     // included too (not for re-execution — `execute_plan`'s forward loop
@@ -855,14 +821,6 @@ pub async fn get_apply_status(
     let active_run = apply_repo::get_active_run(pool, plan_id).await.map_err(db_err)?;
 
     let (run_id, pause_reason) = active_run.map_or((None, None), |r| (Some(r.id), r.pause_reason));
-    // Recovery's internal states of a crash pause still read as a crash.
-    let pause_reason = pause_reason.map(|reason| {
-        if reason.starts_with("crash.") {
-            apply_repo::CRASH_REASON.to_owned()
-        } else {
-            reason
-        }
-    });
 
     Ok(PlanApplyStatus {
         plan_id: plan_id.to_owned(),

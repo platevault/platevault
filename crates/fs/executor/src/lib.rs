@@ -25,7 +25,7 @@ pub mod run;
 pub mod update_view;
 
 pub use failure::{PlanItemFailure, RollbackOutcome};
-pub use reconcile::{classify, reconcile_item, MutationShape, ReconcileVerdict};
+pub use reconcile::{classify, MutationShape, ReconcileVerdict};
 pub use run::{
     ApplyOutcome, CancellationToken, ExecutorCallbacks, ItemProgressEvent, RunConfig,
     TerminalCounts,

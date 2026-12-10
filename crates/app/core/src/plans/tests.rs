@@ -516,7 +516,7 @@ async fn send_archive_to_trash_moves_real_file_or_reports_real_failure() {
 /// production path, not just the `from_root_id: None`/absolute-path shape
 /// every other test above exercises. Registers a real source (mirrors
 /// `plan_apply::resolve_root_path_reflects_remap_not_stale_cache`) so
-/// `try_resolve_root_path`'s `registered_sources` fallback resolves it, then
+/// `resolve_root_path`'s `registered_sources` fallback resolves it, then
 /// exercises BOTH commands against real files anchored under that root.
 #[tokio::test]
 async fn archive_commands_resolve_root_relative_archive_path_via_registered_root() {

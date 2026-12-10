@@ -27,15 +27,15 @@ pub(super) type OpError = (PlanItemFailure, bool, RollbackOutcome, Option<String
 /// item: a second join here disagreed with the gate about which root governs a
 /// destination (astro-plan-3v3r.1.12).
 #[derive(Debug, Clone, Default)]
-pub struct ResolvedItemPaths {
-    pub source: Option<Utf8PathBuf>,
-    pub destination: Option<Utf8PathBuf>,
+pub(super) struct ResolvedItemPaths {
+    pub(super) source: Option<Utf8PathBuf>,
+    pub(super) destination: Option<Utf8PathBuf>,
     /// The archive destination carried by `Archive`/`Trash`, resolved against
     /// the same root as the source.
     ///
     /// A third destination field reached `move_file` unresolved and ungated
     /// while only the two named sides were gated (astro-plan-zboex).
-    pub archive_destination: Option<Utf8PathBuf>,
+    pub(super) archive_destination: Option<Utf8PathBuf>,
 }
 
 pub(super) fn execute_item(item: &ExecutorItem, paths: &ResolvedItemPaths) -> Result<(), OpError> {
