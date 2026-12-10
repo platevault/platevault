@@ -239,14 +239,25 @@ jobs:
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
         with: *tauri-action-inputs
 
-      # Records how the shipped .app is signed. With the self-signed identity
-      # imported, it fails the leg if the bundle is still ad-hoc signed,
-      # carries another authority, or fails `codesign --verify --strict`.
-      # Without it, an ad-hoc bundle is only reported, so a release without the
-      # signing secrets still gets its latest.json.
+      # Records how the shipped .app and .dmg are signed. With the self-signed
+      # identity imported, it fails the leg if either is still ad-hoc signed,
+      # carries another authority or a certificate other than the one pinned
+      # in scripts/release/macos-signing-cert.sha256, or fails
+      # `codesign --verify --strict` (--deep for the .app). Without it, an
+      # ad-hoc bundle is only reported, so a release without the signing
+      # secrets still gets its latest.json.
       - name: Check the macOS app signature
         if: runner.os == 'macOS'
         run: bash scripts/macos-check-app-signature.sh
+
+      # Every updater .sig this leg made must verify against the public key
+      # the app embeds (tauri.conf.json), for the version it was built as.
+      # updater-manifest checks the release's bytes again before publishing
+      # latest.json; this names the failing leg at once.
+      - name: Verify the macOS updater signatures
+        if: runner.os == 'macOS'
+        shell: bash
+        run: node scripts/release/verify-updater-signatures.mjs "$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/release/bundle/macos"
 
       # The import step's keychain holds the private key. Delete it as soon as
       # signing is over, even when an earlier step failed.

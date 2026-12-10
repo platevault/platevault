@@ -1,0 +1,112 @@
+name: Signed build check
+
+# Builds the macOS app the way a release signs it, checks the signatures, and
+# keeps the results as workflow artifacts only. It never publishes: the job
+# token is read-only (contents: read), it calls `tauri build`, not
+# tauri-action, and it creates no release, tag or updater manifest.
+#
+# It proves, without a release, that the signing secrets still work:
+#   - scripts/macos-import-signing-identity.sh imports MACOS_SELF_SIGNED_P12
+#     into a temporary keychain; the bundler signs the .app and .dmg with it;
+#   - scripts/macos-check-app-signature.sh fails the job unless both carry the
+#     certificate pinned in scripts/release/macos-signing-cert.sha256 and pass
+#     `codesign --verify --strict` (--deep for the .app);
+#   - the bundler signs the updater .app.tar.gz with TAURI_SIGNING_PRIVATE_KEY,
+#     and scripts/release/verify-updater-signatures.mjs fails the job unless
+#     its .sig verifies against the public key in tauri.conf.json.
+#
+# Runs on demand, and on pull requests from this repository that change the
+# signing scripts or this workflow. Fork pull requests get no secrets, so they
+# skip the job.
+
+on:
+  workflow_dispatch: {}
+  pull_request:
+    paths:
+      - .github/workflows/signed-build-check.yml
+      - scripts/macos-import-signing-identity.sh
+      - scripts/macos-check-app-signature.sh
+      - scripts/release/macos-signing-cert.sha256
+      - scripts/release/verify-updater-signatures.mjs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: signed-build-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: Signed macOS build (no publish)
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@1.99.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "release-macos-latest"
+          save-if: false
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.17.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Import the self-signed macOS signing identity
+        env:
+          MACOS_SELF_SIGNED_P12: ${{ secrets.MACOS_SELF_SIGNED_P12 }}
+          MACOS_SELF_SIGNED_P12_PASSWORD: ${{ secrets.MACOS_SELF_SIGNED_P12_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+        run: bash scripts/macos-import-signing-identity.sh
+
+      # The import script writes nothing when the secrets are absent, which a
+      # release accepts as ad-hoc signing. This check exists to prove signing,
+      # so an ad-hoc build fails it.
+      - name: Require the imported identity
+        run: |
+          if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "::error::no signing identity was imported; set MACOS_SELF_SIGNED_P12 and MACOS_SELF_SIGNED_P12_PASSWORD"
+            exit 1
+          fi
+
+      - name: Build and sign the app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm --dir apps/desktop tauri build
+
+      - name: Check the macOS app and dmg signatures
+        run: bash scripts/macos-check-app-signature.sh
+
+      - name: Verify the updater signatures
+        shell: bash
+        run: node scripts/release/verify-updater-signatures.mjs "$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/release/bundle/macos"
+
+      - name: Delete the macOS signing keychain
+        if: always()
+        run: security delete-keychain "${RUNNER_TEMP}/platevault-signing.keychain-db" || true
+
+      - name: Keep the signed bundles as workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-macos-${{ github.sha }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/macos/*.app.tar.gz
+            target/release/bundle/macos/*.app.tar.gz.sig

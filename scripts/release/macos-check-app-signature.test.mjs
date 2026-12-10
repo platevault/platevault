@@ -1,0 +1,121 @@
+// Tests for scripts/macos-check-app-signature.sh, the macOS leg's gate on how
+// the .app and .dmg it built are signed. `codesign` is replaced by a stub on
+// PATH, so the cases run on any host with bash and openssl.
+//
+// Run: node scripts/release/macos-check-app-signature.test.mjs
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'macos-check-app-signature.sh');
+const IDENTITY = 'PlateVault Self-Signed';
+const failures = [];
+
+// The stub answers the four codesign forms the script uses, from STUB_* vars.
+const STUB = `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$STUB_LOG"
+target="\${@: -1}"
+is_dmg=false; case "$target" in *.dmg) is_dmg=true ;; esac
+unsigned=false
+if [ "$is_dmg" = true ] && [ -n "\${STUB_DMG_UNSIGNED:-}" ]; then unsigned=true; fi
+for arg in "$@"; do
+  case "$arg" in
+    --verify)
+      if [ "$unsigned" = true ]; then echo "$target: code object is not signed at all" >&2; exit 1; fi
+      case "$target" in *"\${STUB_VERIFY_FAIL:-//none//}"*) echo "$target: invalid signature" >&2; exit 1 ;; esac
+      exit 0 ;;
+    --extract-certificates=*)
+      [ "$unsigned" = true ] && exit 1
+      cp "$STUB_CERT" "\${arg#--extract-certificates=}0"; exit 0 ;;
+    -r-)
+      echo 'designated => identifier "com.platevault.app"'; exit 0 ;;
+  esac
+done
+if [ "$unsigned" = true ]; then echo "$target: code object is not signed at all" >&2; exit 1; fi
+{
+  echo "Executable=$target"
+  echo "Identifier=com.platevault.app"
+  if [ -n "\${STUB_ADHOC:-}" ]; then echo "Signature=adhoc"; else
+    echo "Signature size=1234"
+    echo "Authority=\${STUB_AUTHORITY}"
+  fi
+} >&2
+`;
+
+function makeCert(dir, name) {
+  const der = join(dir, `${name}.der`);
+  const made = spawnSync('openssl', ['req', '-x509', '-newkey', 'ed25519', '-nodes', '-keyout', join(dir, `${name}.key`),
+    '-subj', `/CN=${name}`, '-days', '1', '-outform', 'DER', '-out', der], { encoding: 'utf8' });
+  if (made.status !== 0) throw new Error(made.stderr);
+  const fp = spawnSync('openssl', ['x509', '-inform', 'DER', '-in', der, '-noout', '-fingerprint', '-sha256'], { encoding: 'utf8' });
+  return { der, fingerprint: fp.stdout.trim().split('=')[1] };
+}
+
+const work = mkdtempSync(join(tmpdir(), 'macos-check-sig-'));
+const pinned = makeCert(work, 'pinned');
+const other = makeCert(work, 'other');
+
+function run(name, { env = {}, dmg = true, expectStatus, pattern, logPattern }) {
+  const root = mkdtempSync(join(work, 'case-'));
+  mkdirSync(join(root, 'bin'));
+  writeFileSync(join(root, 'bin', 'codesign'), STUB);
+  chmodSync(join(root, 'bin', 'codesign'), 0o755);
+  mkdirSync(join(root, 'target/release/bundle/macos/PlateVault.app'), { recursive: true });
+  if (dmg) {
+    mkdirSync(join(root, 'target/release/bundle/dmg'), { recursive: true });
+    writeFileSync(join(root, 'target/release/bundle/dmg/PlateVault_0.7.0_aarch64.dmg'), 'dmg');
+  }
+  const pinFile = join(root, 'pin.sha256');
+  writeFileSync(pinFile, `# comment line\n${pinned.fingerprint}\n`);
+  const log = join(root, 'codesign.log');
+  const result = spawnSync('bash', [SCRIPT], {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: `${join(root, 'bin')}:${process.env.PATH}`,
+      STUB_LOG: log,
+      STUB_CERT: pinned.der,
+      STUB_AUTHORITY: IDENTITY,
+      MACOS_SIGNING_CERT_SHA256_FILE: pinFile,
+      APPLE_SIGNING_IDENTITY: IDENTITY,
+      ...env,
+    },
+  });
+  const out = `${result.stdout}${result.stderr}`;
+  const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
+  if (result.status !== expectStatus) failures.push(`${name}: exit ${result.status}, expected ${expectStatus}\n${out}`);
+  if (pattern && !pattern.test(out)) failures.push(`${name}: output does not match ${pattern}\n${out}`);
+  if (logPattern && !logPattern.test(calls)) failures.push(`${name}: codesign calls do not match ${logPattern}\n${calls}`);
+}
+
+run('pinned identity on .app and .dmg passes', {
+  expectStatus: 0,
+  pattern: new RegExp(`signed by '${IDENTITY}' \\(SHA-256 ${pinned.fingerprint}\\)`),
+  logPattern: /--verify --deep --strict[^\n]*PlateVault\.app\n[\s\S]*--verify --strict[^\n]*\.dmg/,
+});
+run('another certificate with the same name fails', {
+  env: { STUB_CERT: other.der },
+  expectStatus: 1,
+  pattern: /expected the pinned certificate/,
+});
+run('another authority fails', { env: { STUB_AUTHORITY: 'Someone Else' }, expectStatus: 1, pattern: /Someone Else/ });
+run('ad-hoc with an imported identity fails', { env: { STUB_ADHOC: '1' }, expectStatus: 1, pattern: /ad-hoc/ });
+run('an unsigned .dmg fails', { env: { STUB_DMG_UNSIGNED: '1' }, expectStatus: 1, pattern: /\.dmg/ });
+run('a .dmg that fails verification fails', { env: { STUB_VERIFY_FAIL: '.dmg' }, expectStatus: 1, pattern: /invalid signature/ });
+run('an .app that fails deep verification fails', { env: { STUB_VERIFY_FAIL: 'PlateVault.app' }, expectStatus: 1 });
+run('a missing .dmg fails when signing', { dmg: false, expectStatus: 1, pattern: /\.dmg/ });
+run('without an identity an ad-hoc build is only reported', {
+  env: { APPLE_SIGNING_IDENTITY: '', STUB_ADHOC: '1' },
+  expectStatus: 0,
+  pattern: /ad-hoc signed/,
+});
+
+rmSync(work, { recursive: true, force: true });
+if (failures.length > 0) {
+  console.error(failures.join('\n\n'));
+  process.exit(1);
+}
+console.log('macos-check-app-signature: all cases passed');

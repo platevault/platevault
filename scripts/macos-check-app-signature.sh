@@ -1,28 +1,35 @@
 #!/usr/bin/env bash
-# Prints how the macOS .app that the Tauri bundler just built is signed, and
-# checks it. Called by the macOS build leg in .github/workflows/release-please.yml
-# after tauri-action, from the repository root.
+# Prints how the macOS .app and .dmg that the Tauri bundler just built are
+# signed, and checks them. Called by the macOS build leg in
+# .github/workflows/build-installers.yml after tauri-action, and by
+# .github/workflows/signed-build-check.yml, from the repository root.
 #
 # Usage: scripts/macos-check-app-signature.sh [PATH/TO/App.app]
-# Without an argument it looks for the one .app under target/**/release/bundle/macos.
+# Without an argument it looks for the one .app under
+# target/**/release/bundle/macos and the .dmg files under
+# target/**/release/bundle/dmg.
 #
 # When APPLE_SIGNING_IDENTITY is set in the environment (the self-signed import
-# step exports it through GITHUB_ENV), the bundle must carry that identity as
-# its first Authority, must not be ad-hoc signed, and must pass
-# `codesign --verify --strict`. Without it, an ad-hoc bundle is only reported:
-# that is the expected result while the signing secrets are absent, and failing
-# here would hold back latest.json for every platform. Any other signature is
-# still verified strictly.
+# step exports it through GITHUB_ENV), the .app and each .dmg must:
+#   - not be ad-hoc signed, and carry that identity as their first Authority;
+#   - be signed by the leaf certificate whose SHA-256 fingerprint is pinned in
+#     scripts/release/macos-signing-cert.sha256 (MACOS_SIGNING_CERT_SHA256_FILE
+#     overrides the path), so another certificate with the same name fails;
+#   - pass `codesign --verify --strict`, with --deep for the .app.
+# At least one .dmg must exist then. Without APPLE_SIGNING_IDENTITY, an ad-hoc
+# bundle is only reported: that is the expected result while the signing
+# secrets are absent, and failing here would hold back latest.json for every
+# platform. Any other signature is still verified strictly.
 set -euo pipefail
 
 if [ "$#" -gt 1 ]; then
   echo "usage: $0 [PATH/TO/App.app]" >&2
   exit 2
 fi
+shopt -s nullglob
 if [ "$#" -eq 1 ]; then
   app="$1"
 else
-  shopt -s nullglob
   apps=(target/release/bundle/macos/*.app target/*/release/bundle/macos/*.app)
   if [ "${#apps[@]}" -ne 1 ]; then
     echo "::error::expected one .app under target/**/release/bundle/macos, found ${#apps[@]}: ${apps[*]:-none}"
@@ -34,36 +41,83 @@ if [ ! -d "${app}" ]; then
   echo "::error::${app} is not an app bundle"
   exit 1
 fi
-
-details="$(codesign -dv --verbose=2 "${app}" 2>&1)"
-echo "codesign -dv ${app}:"
-printf '%s\n' "${details}" | grep -E '^(Identifier|Format|Signature|Authority|TeamIdentifier|Runtime Version|CodeDirectory)' || true
-echo "Designated requirement:"
-codesign -d -r- "${app}" 2>&1 | sed -n 's/^designated => /  /p'
-
-adhoc=false
-if printf '%s\n' "${details}" | grep -q '^Signature=adhoc'; then
-  adhoc=true
-fi
+bundle_root="$(dirname "$(dirname "${app}")")"
+dmgs=("${bundle_root}"/dmg/*.dmg)
 
 expected="${APPLE_SIGNING_IDENTITY:-}"
+pin_file="${MACOS_SIGNING_CERT_SHA256_FILE:-$(dirname "$0")/release/macos-signing-cert.sha256}"
+
+# Prints the signature details of $1 and sets `details`; fails when unsigned.
+describe() {
+  if ! details="$(codesign -dv --verbose=2 "$1" 2>&1)"; then
+    echo "::error::$1 is not signed: ${details}"
+    return 1
+  fi
+  echo "codesign -dv $1:"
+  printf '%s\n' "${details}" | grep -E '^(Identifier|Format|Signature|Authority|TeamIdentifier|Runtime Version|CodeDirectory)' || true
+}
+
+# SHA-256 fingerprint (colon hex) of the leaf certificate that signed $1.
+leaf_fingerprint() {
+  local dir
+  dir="$(mktemp -d)"
+  if ! codesign -d --extract-certificates="${dir}/cert" "$1" >/dev/null 2>&1 || [ ! -f "${dir}/cert0" ]; then
+    rm -rf -- "${dir}"
+    return 1
+  fi
+  openssl x509 -inform DER -in "${dir}/cert0" -noout -fingerprint -sha256 | sed 's/^[^=]*=//'
+  rm -rf -- "${dir}"
+}
+
+# Checks $1 against the imported identity and the pinned certificate.
+check_signed() {
+  local target="$1" authority fingerprint
+  shift
+  describe "${target}" || return 1
+  if printf '%s\n' "${details}" | grep -q '^Signature=adhoc'; then
+    echo "::error::the self-signed identity '${expected}' was imported, but ${target} is ad-hoc signed"
+    return 1
+  fi
+  authority="$(printf '%s\n' "${details}" | sed -n 's/^Authority=//p' | head -n 1)"
+  if [ "${authority}" != "${expected}" ]; then
+    echo "::error::${target} is signed by '${authority:-nobody}', expected '${expected}'"
+    return 1
+  fi
+  if ! fingerprint="$(leaf_fingerprint "${target}")"; then
+    echo "::error::could not extract the signing certificate of ${target}"
+    return 1
+  fi
+  if [ "${fingerprint}" != "${pinned}" ]; then
+    echo "::error::${target} is signed by a certificate with SHA-256 ${fingerprint}; expected the pinned certificate ${pinned} (${pin_file})"
+    return 1
+  fi
+  codesign --verify "$@" --strict --verbose=2 "${target}"
+  echo "${target} is signed by '${authority}' (SHA-256 ${fingerprint})."
+}
+
 if [ -z "${expected}" ]; then
-  if [ "${adhoc}" = true ]; then
+  describe "${app}"
+  if printf '%s\n' "${details}" | grep -q '^Signature=adhoc'; then
     echo "::notice::${app} is ad-hoc signed; no signing identity was imported."
     exit 0
   fi
-  codesign --verify --strict --verbose=2 "${app}"
+  codesign --verify --deep --strict --verbose=2 "${app}"
   exit 0
 fi
 
-if [ "${adhoc}" = true ]; then
-  echo "::error::the self-signed identity '${expected}' was imported, but ${app} is ad-hoc signed"
+pinned="$(grep -v '^[[:space:]]*#' "${pin_file}" | tr -d '[:space:]')"
+if [ -z "${pinned}" ]; then
+  echo "::error::no pinned certificate fingerprint in ${pin_file}"
   exit 1
 fi
-authority="$(printf '%s\n' "${details}" | sed -n 's/^Authority=//p' | head -n 1)"
-if [ "${authority}" != "${expected}" ]; then
-  echo "::error::${app} is signed by '${authority:-nobody}', expected '${expected}'"
+
+echo "Designated requirement:"
+codesign -d -r- "${app}" 2>&1 | sed -n 's/^designated => /  /p'
+check_signed "${app}" --deep
+if [ "${#dmgs[@]}" -eq 0 ]; then
+  echo "::error::no .dmg under ${bundle_root}/dmg to check"
   exit 1
 fi
-codesign --verify --strict --verbose=2 "${app}"
-echo "${app} is signed by '${authority}'."
+for dmg in "${dmgs[@]}"; do
+  check_signed "${dmg}"
+done

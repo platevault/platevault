@@ -68,6 +68,12 @@ Compare the output with this fingerprint:
 E9:6A:01:D4:3D:87:F8:BA:86:94:53:71:09:15:28:B6:BB:A4:E6:D1:38:93:D9:5A:70:9F:41:64:26:33:1B:D9
 ```
 
+The release build fails when the .app or .dmg carries any other certificate
+(`scripts/release/macos-signing-cert.sha256`). To check the signing secrets
+without a release, run the **Signed build check** workflow: it signs and
+verifies a macOS build and keeps it as a workflow artifact, and publishes
+nothing.
+
 ## Certificate rotation
 
 The certificate is valid until 7 October 2051. A new certificate, before
@@ -84,7 +90,8 @@ needs:
    `scripts/macos-signing-identity-create.sh --op-vault Private` (see
    [For maintainers](#for-maintainers)).
 3. A release signed with the new certificate, with the new fingerprint in
-   this page. Users re-grant folder and drive access once, as in the
+   this page and in `scripts/release/macos-signing-cert.sha256`, which the
+   macOS build leg checks every signed .app and .dmg against. Users re-grant folder and drive access once, as in the
    [switch from ad-hoc signing](#folder-and-drive-access-after-the-switch-from-ad-hoc-signing).
 
 If the private key leaks, rotate at once. Updates stay protected meanwhile:
