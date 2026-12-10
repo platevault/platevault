@@ -539,8 +539,11 @@ function ActionItem({ action: declared, runner }: { action: Action; runner: Acti
       aria-label={label}
       aria-describedby={unavailable ? reasonId : undefined}
       data-action={action.id}
-      className={unavailable ? "data-disabled:opacity-100" : undefined}
-      onClick={() => runner.run(action)}
+      // The base item sets pointer-events:none while disabled, which also stops the hover that opens the reason tooltip.
+      className={unavailable ? "data-disabled:pointer-events-auto data-disabled:opacity-100" : undefined}
+      onClick={() => {
+        if (!unavailable) runner.run(action)
+      }}
     >
       {Icon ? <Icon aria-hidden="true" className={unavailable ? "opacity-50" : undefined} /> : null}
       <span className={unavailable ? "flex-1 opacity-50" : "flex-1"}>{label}</span>
