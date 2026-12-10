@@ -64,8 +64,8 @@ use crate::layout::{
 use crate::library::{blocking, Library};
 use crate::patched_copy::{self, HeaderPatch};
 use crate::{
-    ApplyBlocker, ApplyFailure, ApplyJournal, ApplyOutcome, ApplyPhase, ApplyPreview,
-    ApplyProgress, ApplyReport, ApplyRequest, ApplyStatus, ApplyStop, EntryEvidence,
+    require_subjects_and_rigs, ApplyBlocker, ApplyFailure, ApplyJournal, ApplyOutcome, ApplyPhase,
+    ApplyPreview, ApplyProgress, ApplyReport, ApplyRequest, ApplyStatus, ApplyStop, EntryEvidence,
     EntryPlacement, ErrorResponse, ExpectedTree, FileIdentity, ForeignFile, ForeignItem,
     ForeignItemFailure, ForeignItemState, InputKind, ItemReason, LibraryError, ManifestEntry,
     NativePath, PinHealth, PreviousItem, PreviousItemReview, Profile, ReasonCode, Revision,
@@ -520,6 +520,8 @@ impl Library {
     ) -> Result<Started, LibraryError> {
         // An Open that verified the View starts its process first.
         let _open = crate::handoff::view_swap_guard(request.project_id).await;
+        let project = self.catalog().project(request.project_id).await?;
+        require_subjects_and_rigs(project.subjects.len(), project.rig_ids.len())?;
         let inputs = self.catalog().apply_inputs(request.project_id).await?;
         if inputs.desired_revision != request.desired_revision
             || inputs.basis_digest != request.basis_digest
