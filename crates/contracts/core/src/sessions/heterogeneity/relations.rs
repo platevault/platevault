@@ -179,9 +179,49 @@ pub struct MosaicRevision {
     pub successor_mosaic_count: u64,
 }
 
+/// A mosaic edge as a proposal or correction input carries it. Every ID is
+/// strict v7; the read-only [`MosaicEdgeRecord`] accepts stored v4 panel
+/// revision IDs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MosaicEdge {
+    pub edge_id: CanonicalId,
+    pub left_panel_revision_id: CanonicalId,
+    pub right_panel_revision_id: CanonicalId,
+    pub overlap_percent: FiniteDecimal,
+    pub residual_sky_rotation_deg: FiniteDecimal,
+    /// Absent while `mosaic_edge_evidence` stores no allowed interval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_residual_rotation_ranges_deg: Option<BoundedList<ContractRange<FiniteDecimal>, 16>>,
+    pub parity_match: bool,
+    /// Absent while `mosaic_edge_evidence` stores no acquisition-geometry
+    /// result; absence is unknown, never compatible.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acquisition_geometry_compatible: Option<bool>,
+    /// Absent while no `relation_evidence` envelope is stored for the edge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence_id: Option<CanonicalId>,
+    pub stale: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invalidation_reason_code: Option<SafeText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applied_reclassification_plan_revision_id: Option<CanonicalId>,
+}
+
+impl MosaicEdge {
+    #[must_use]
+    pub fn stale_fields_consistent(&self) -> bool {
+        self.stale
+            == (self.invalidation_reason_code.is_some()
+                && self.applied_reclassification_plan_revision_id.is_some())
+    }
+}
+
+/// A stored mosaic edge as `mosaic.edge.list` returns it. The panel revision
+/// IDs may be the v4 IDs the Inbox writes; the edge ID stays strict v7.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MosaicEdgeRecord {
     pub edge_id: CanonicalId,
     pub left_panel_revision_id: LegacyCanonicalId,
     pub right_panel_revision_id: LegacyCanonicalId,
@@ -205,7 +245,7 @@ pub struct MosaicEdge {
     pub applied_reclassification_plan_revision_id: Option<CanonicalId>,
 }
 
-impl MosaicEdge {
+impl MosaicEdgeRecord {
     #[must_use]
     pub fn stale_fields_consistent(&self) -> bool {
         self.stale
@@ -329,12 +369,22 @@ pub enum CoverageState {
     Partial,
 }
 
+/// A panel revision or session that contains a mosaic object, as
+/// `mosaic.object_evidence.list` returns it. Unlike [`EntityRef`], the ID may
+/// be the v4 ID the Inbox writes for sessions and panel revisions.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainmentRef {
+    pub entity_type: SafeText,
+    pub entity_id: LegacyCanonicalId,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MosaicObjectEvidenceItem {
     pub canonical_object_id: CanonicalId,
-    pub panel_containment_refs: BoundedList<EntityRef, 100>,
-    pub session_containment_refs: BoundedList<EntityRef, 100>,
+    pub panel_containment_refs: BoundedList<ContainmentRef, 100>,
+    pub session_containment_refs: BoundedList<ContainmentRef, 100>,
     pub coverage_state: CoverageState,
 }
 
@@ -1248,7 +1298,7 @@ pub struct MosaicPanelItem {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MosaicEdgeItem {
-    pub edge: MosaicEdge,
+    pub edge: MosaicEdgeRecord,
     pub ordinal: u32,
 }
 
@@ -1287,5 +1337,50 @@ mod tests {
         assert!(serde_json::from_value::<PanelGroupQueryRequest>(query(V4)).is_ok());
         assert!(serde_json::from_value::<PanelGroupQueryRequest>(query(V7)).is_ok());
         assert!(serde_json::from_value::<PanelGroupQueryRequest>(query(NIL)).is_err());
+    }
+
+    fn edge(left: &str) -> serde_json::Value {
+        json!({
+            "edgeId": V7,
+            "leftPanelRevisionId": left,
+            "rightPanelRevisionId": V7,
+            "overlapPercent": 12.5,
+            "residualSkyRotationDeg": 0.25,
+            "parityMatch": true,
+            "stale": false,
+        })
+    }
+
+    #[test]
+    fn proposal_edge_input_stays_uuid_v7_only() {
+        assert!(serde_json::from_value::<MosaicEdge>(edge(V7)).is_ok());
+        assert!(serde_json::from_value::<MosaicEdge>(edge(V4)).is_err());
+        let correction =
+            |left: &str| json!({ "edgeOverrides": [edge(left)], "note": "fix the edge" });
+        assert!(serde_json::from_value::<ProposalCorrection>(correction(V7)).is_ok());
+        assert!(serde_json::from_value::<ProposalCorrection>(correction(V4)).is_err());
+    }
+
+    #[test]
+    fn read_edge_and_containment_refs_accept_inbox_v4_ids_but_not_nil() {
+        assert!(serde_json::from_value::<MosaicEdgeRecord>(edge(V4)).is_ok());
+        assert!(serde_json::from_value::<MosaicEdgeRecord>(edge(NIL)).is_err());
+        let mut strict_edge_id = edge(V4);
+        strict_edge_id["edgeId"] = json!(V4);
+        assert!(serde_json::from_value::<MosaicEdgeRecord>(strict_edge_id).is_err());
+
+        let item = |id: &str| {
+            json!({
+                "canonicalObjectId": V7,
+                "panelContainmentRefs": [{ "entityType": "panel_group_revision", "entityId": id }],
+                "sessionContainmentRefs": [{ "entityType": "session", "entityId": id }],
+                "coverageState": "full",
+            })
+        };
+        assert!(serde_json::from_value::<MosaicObjectEvidenceItem>(item(V4)).is_ok());
+        assert!(serde_json::from_value::<MosaicObjectEvidenceItem>(item(NIL)).is_err());
+        let mut strict_object = item(V4);
+        strict_object["canonicalObjectId"] = json!(V4);
+        assert!(serde_json::from_value::<MosaicObjectEvidenceItem>(strict_object).is_err());
     }
 }

@@ -22,7 +22,7 @@ import {
 } from './useGroupsStore';
 import { EvidenceSeverityPill } from './EvidenceSeverityPill';
 import type {
-  MosaicEdge_Serialize as MosaicEdge,
+  MosaicEdgeRecord_Serialize as MosaicEdge,
   MosaicObjectEvidenceItem,
 } from '@/bindings/index';
 

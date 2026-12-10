@@ -21,6 +21,10 @@ use tauri::State;
 use crate::AppState;
 
 /// `panel_group.query`.
+///
+/// # Errors
+///
+/// Returns the `ContractError` from [`uc::panel_group_query`].
 #[tauri::command]
 #[specta::specta]
 pub async fn panel_group_query(
@@ -31,6 +35,10 @@ pub async fn panel_group_query(
 }
 
 /// `panel_group.list`.
+///
+/// # Errors
+///
+/// Returns the `ContractError` from [`uc::panel_group_list`].
 #[tauri::command]
 #[specta::specta]
 pub async fn panel_group_list(
@@ -41,6 +49,10 @@ pub async fn panel_group_list(
 }
 
 /// `panel_group.membership.list`.
+///
+/// # Errors
+///
+/// Returns the `ContractError` from [`uc::panel_group_membership_list`].
 #[tauri::command]
 #[specta::specta]
 pub async fn panel_group_membership_list(
@@ -51,6 +63,10 @@ pub async fn panel_group_membership_list(
 }
 
 /// `mosaic.query`.
+///
+/// # Errors
+///
+/// Returns the `ContractError` from [`uc::mosaic_query`].
 #[tauri::command]
 #[specta::specta]
 pub async fn mosaic_query(
@@ -61,6 +77,10 @@ pub async fn mosaic_query(
 }
 
 /// `mosaic.edge.list`.
+///
+/// # Errors
+///
+/// Returns the `ContractError` from [`uc::mosaic_edge_list`].
 #[tauri::command]
 #[specta::specta]
 pub async fn mosaic_edge_list(
@@ -71,6 +91,10 @@ pub async fn mosaic_edge_list(
 }
 
 /// `mosaic.panel.list`.
+///
+/// # Errors
+///
+/// Returns the `ContractError` from [`uc::mosaic_panel_list`].
 #[tauri::command]
 #[specta::specta]
 pub async fn mosaic_panel_list(
@@ -81,6 +105,10 @@ pub async fn mosaic_panel_list(
 }
 
 /// `mosaic.object_evidence.list`.
+///
+/// # Errors
+///
+/// Returns the `ContractError` from [`uc::mosaic_object_evidence_list`].
 #[tauri::command]
 #[specta::specta]
 pub async fn mosaic_object_evidence_list(

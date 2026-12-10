@@ -3544,6 +3544,16 @@ export type ConeSearchSuggestion_Serialize = {
 /**  Confidence level for inferred or reviewed metadata. */
 export type ConfidenceLevel = "unknown" | "low" | "medium" | "high" | "confirmed" | "rejected";
 
+/**
+ *  A panel revision or session that contains a mosaic object, as
+ *  `mosaic.object_evidence.list` returns it. Unlike [`EntityRef`], the ID may
+ *  be the v4 ID the Inbox writes for sessions and panel revisions.
+ */
+export type ContainmentRef = {
+	entityType: SafeText,
+	entityId: LegacyCanonicalId,
+};
+
 /**  A single request/response pair captured by the recording proxy (spec 021, US2). */
 export type ContractCall = ContractCall_Serialize | ContractCall_Deserialize;
 
@@ -3957,11 +3967,6 @@ export type EntityNamesResponse = {
 	 *  frontend `entityNameKey(ref)` helper.
 	 */
 	names: { [key in string]: string },
-};
-
-export type EntityRef = {
-	entityType: SafeText,
-	entityId: CanonicalId,
 };
 
 /**  A piece of astrophotography equipment. */
@@ -7200,24 +7205,32 @@ export type MoonOppositionTargetInput = {
 	decDeg: number | null,
 };
 
-export type MosaicEdge = MosaicEdge_Serialize | MosaicEdge_Deserialize;
-
 /**  Item of `mosaic.edge.list`. */
 export type MosaicEdgeItem = MosaicEdgeItem_Serialize | MosaicEdgeItem_Deserialize;
 
 /**  Item of `mosaic.edge.list`. */
 export type MosaicEdgeItem_Deserialize = {
-	edge: MosaicEdge_Deserialize,
+	edge: MosaicEdgeRecord_Deserialize,
 	ordinal: number,
 };
 
 /**  Item of `mosaic.edge.list`. */
 export type MosaicEdgeItem_Serialize = {
-	edge: MosaicEdge_Serialize,
+	edge: MosaicEdgeRecord_Serialize,
 	ordinal: number,
 };
 
-export type MosaicEdge_Deserialize = {
+/**
+ *  A stored mosaic edge as `mosaic.edge.list` returns it. The panel revision
+ *  IDs may be the v4 IDs the Inbox writes; the edge ID stays strict v7.
+ */
+export type MosaicEdgeRecord = MosaicEdgeRecord_Serialize | MosaicEdgeRecord_Deserialize;
+
+/**
+ *  A stored mosaic edge as `mosaic.edge.list` returns it. The panel revision
+ *  IDs may be the v4 IDs the Inbox writes; the edge ID stays strict v7.
+ */
+export type MosaicEdgeRecord_Deserialize = {
 	edgeId: CanonicalId,
 	leftPanelRevisionId: LegacyCanonicalId,
 	rightPanelRevisionId: LegacyCanonicalId,
@@ -7238,7 +7251,11 @@ export type MosaicEdge_Deserialize = {
 	appliedReclassificationPlanRevisionId: CanonicalId | null,
 };
 
-export type MosaicEdge_Serialize = {
+/**
+ *  A stored mosaic edge as `mosaic.edge.list` returns it. The panel revision
+ *  IDs may be the v4 IDs the Inbox writes; the edge ID stays strict v7.
+ */
+export type MosaicEdgeRecord_Serialize = {
 	edgeId: CanonicalId,
 	leftPanelRevisionId: LegacyCanonicalId,
 	rightPanelRevisionId: LegacyCanonicalId,
@@ -7261,8 +7278,8 @@ export type MosaicEdge_Serialize = {
 
 export type MosaicObjectEvidenceItem = {
 	canonicalObjectId: CanonicalId,
-	panelContainmentRefs: BoundedList<EntityRef>,
-	sessionContainmentRefs: BoundedList<EntityRef>,
+	panelContainmentRefs: BoundedList<ContainmentRef>,
+	sessionContainmentRefs: BoundedList<ContainmentRef>,
 	coverageState: CoverageState,
 };
 

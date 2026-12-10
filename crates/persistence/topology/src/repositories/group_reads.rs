@@ -167,25 +167,39 @@ pub async fn fetch_panel_revision_view(
     })
 }
 
-/// Whether a panel group created at or before `watermark`, in
-/// `canonical_target_row_id` when given, is retired with no lineage edge.
-/// Such a row has no recorded retirement sequence, so its retirement state at
-/// `watermark` cannot be rebuilt, even when no later sequence was written.
+/// Whether a panel group created at or before `watermark`, in the scope of
+/// `filter` (its target, and its session when its head at `watermark` holds
+/// that session), is retired with no lineage edge. Such a row has no recorded
+/// retirement sequence, so its retirement state at `watermark` cannot be
+/// rebuilt, even when no later sequence was written. `filter.active_only` is
+/// not read: the guard covers both list modes.
 pub async fn untracked_panel_retirement_exists(
     conn: &mut SqliteConnection,
     watermark: i64,
-    canonical_target_row_id: Option<i64>,
+    filter: &PanelHeadFilter,
 ) -> DbResult<bool> {
     let (exists,): (bool,) = sqlx::query_as(
         "SELECT EXISTS (
              SELECT 1 FROM panel_group pg
              WHERE pg.status = 'retired' AND pg.created_sequence <= ?1
                AND (?2 IS NULL OR pg.canonical_target_row_id = ?2)
+               AND (?3 IS NULL OR EXISTS (
+                   SELECT 1 FROM panel_group_head_history h
+                   JOIN panel_revision_session prs
+                     ON prs.panel_revision_row_id = h.head_revision_row_id
+                   WHERE h.panel_group_row_id = pg.row_id
+                     AND h.accepted_sequence <= ?1
+                     AND h.generation = (
+                         SELECT MAX(h2.generation) FROM panel_group_head_history h2
+                         WHERE h2.panel_group_row_id = pg.row_id
+                           AND h2.accepted_sequence <= ?1)
+                     AND prs.session_row_id = ?3))
                AND NOT EXISTS (SELECT 1 FROM panel_group_lineage l
                                WHERE l.predecessor_group_row_id = pg.row_id))",
     )
     .bind(watermark)
-    .bind(canonical_target_row_id)
+    .bind(filter.canonical_target_row_id)
+    .bind(filter.session_row_id)
     .fetch_one(&mut *conn)
     .await?;
     Ok(exists)

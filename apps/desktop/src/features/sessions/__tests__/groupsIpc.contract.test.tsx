@@ -4,7 +4,7 @@
 /**
  * Spec 062 US2: the group store sends the generated binding's full request,
  * with the `page` field Rust requires, and a page in Rust's wire shape (string `watermark`,
- * `EntityRef` containment refs) reads through the store unchanged.
+ * `ContainmentRef` containment refs) reads through the store unchanged.
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
@@ -39,13 +39,13 @@ const rustObjectPage = {
       panelContainmentRefs: [
         {
           entityType: 'panel_group_revision',
-          entityId: '01900000-0000-7000-8000-000000000004',
+          entityId: '2f1c3b5e-8a4d-4c6f-9b2e-1d3f5a7c9e04',
         },
       ],
       sessionContainmentRefs: [
         {
           entityType: 'session',
-          entityId: '01900000-0000-7000-8000-000000000005',
+          entityId: '2f1c3b5e-8a4d-4c6f-9b2e-1d3f5a7c9e05',
         },
       ],
       coverageState: 'full',
@@ -68,9 +68,30 @@ function record(): Array<{ cmd: string; args: unknown }> {
 }
 
 describe('spec 062 group store requests', () => {
-  it('panel list sends the full default request', async () => {
+  it('panel list defaults activeOnly to true when omitted', async () => {
     const calls = record();
     const { result } = renderHook(() => usePanelGroupList(), { wrapper });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(calls[0]).toEqual({
+      cmd: 'panel_group_list',
+      args: {
+        request: {
+          targetId: null,
+          sessionId: null,
+          activeOnly: true,
+          page: PAGE,
+        },
+      },
+    });
+    expect(result.current.data?.watermark).toBe('42');
+  });
+
+  it('panel list sends an explicit activeOnly false', async () => {
+    const calls = record();
+    const { result } = renderHook(
+      () => usePanelGroupList({ activeOnly: false }),
+      { wrapper },
+    );
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(calls[0]).toEqual({
       cmd: 'panel_group_list',
@@ -83,7 +104,6 @@ describe('spec 062 group store requests', () => {
         },
       },
     });
-    expect(result.current.data?.watermark).toBe('42');
   });
 
   it('mosaic edge list sends a default page', async () => {
@@ -98,7 +118,7 @@ describe('spec 062 group store requests', () => {
     });
   });
 
-  it('object evidence reads Rust EntityRef refs and a string watermark', async () => {
+  it('object evidence reads Rust ContainmentRef refs and a string watermark', async () => {
     const calls = record();
     const { result } = renderHook(
       () => useMosaicObjectEvidence(MOSAIC, REVISION),
@@ -111,7 +131,10 @@ describe('spec 062 group store requests', () => {
     const page = result.current.data;
     expect(page?.watermark).toBe('42');
     expect(page?.items[0]?.panelContainmentRefs[0]?.entityId).toBe(
-      '01900000-0000-7000-8000-000000000004',
+      '2f1c3b5e-8a4d-4c6f-9b2e-1d3f5a7c9e04',
+    );
+    expect(page?.items[0]?.sessionContainmentRefs[0]?.entityId).toBe(
+      '2f1c3b5e-8a4d-4c6f-9b2e-1d3f5a7c9e05',
     );
   });
 });

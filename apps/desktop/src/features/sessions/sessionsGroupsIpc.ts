@@ -78,7 +78,9 @@ export async function panelGroupList(args: {
     await commands.panelGroupList({
       targetId: args.targetId ?? null,
       sessionId: args.sessionId ?? null,
-      activeOnly: args.activeOnly ?? false,
+      // The contract defaults `activeOnly` to true: omitting it hides retired
+      // groups.
+      activeOnly: args.activeOnly ?? true,
       page: pageOf(args.page),
     }),
   );

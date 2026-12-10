@@ -22,12 +22,12 @@
 
 use contracts_core::error_code::ErrorCode;
 use contracts_core::sessions::heterogeneity::relations::{
-    CoverageState, MosaicEdge, MosaicEdgeItem, MosaicObjectEvidenceItem, MosaicPanelItem,
-    MosaicQueryRequest, MosaicQueryResponse, MosaicRevision, MosaicRevisionPageRequest,
-    PanelGroupQueryRequest, PanelGroupQueryResponse, PanelGroupRevision,
+    ContainmentRef, CoverageState, MosaicEdgeItem, MosaicEdgeRecord, MosaicObjectEvidenceItem,
+    MosaicPanelItem, MosaicQueryRequest, MosaicQueryResponse, MosaicRevision,
+    MosaicRevisionPageRequest, PanelGroupQueryRequest, PanelGroupQueryResponse, PanelGroupRevision,
     PanelGroupRevisionPageRequest, PanelListRequest, PanelMembershipItem,
 };
-use contracts_core::sessions::heterogeneity::shared::{EntityRef, MAX_RESPONSE_BYTES};
+use contracts_core::sessions::heterogeneity::shared::MAX_RESPONSE_BYTES;
 use contracts_core::sessions::heterogeneity::{
     BoundedList, CanonicalId, Cursor, FiniteDecimal, LegacyCanonicalId, Page, PageBasis,
     PageRequest, Rfc3339Timestamp, SafeText,
@@ -82,7 +82,11 @@ fn filters_digest(filters: &str) -> String {
 #[derive(Clone, Copy)]
 enum KeyPart {
     Timestamp,
+    /// A strict UUIDv7: edge and canonical object IDs.
     Id,
+    /// A v4 or v7 ID the Inbox may have written: panel group, panel revision
+    /// and session IDs.
+    LegacyId,
     Ordinal,
 }
 
@@ -90,7 +94,8 @@ impl KeyPart {
     fn valid(self, value: &str) -> bool {
         match self {
             Self::Timestamp => Rfc3339Timestamp::try_new(value.to_owned()).is_ok(),
-            Self::Id => LegacyCanonicalId::try_new(value.to_owned()).is_ok(),
+            Self::Id => CanonicalId::try_new(value.to_owned()).is_ok(),
+            Self::LegacyId => LegacyCanonicalId::try_new(value.to_owned()).is_ok(),
             Self::Ordinal => value.parse::<u32>().is_ok(),
         }
     }
@@ -361,7 +366,8 @@ pub async fn panel_group_list(
         request.session_id.as_deref(),
         request.active_only
     );
-    let after = decode_cursor(&request.page, QUERY, &filters, &[KeyPart::Timestamp, KeyPart::Id])?;
+    let after =
+        decode_cursor(&request.page, QUERY, &filters, &[KeyPart::Timestamp, KeyPart::LegacyId])?;
     let mut tx = begin_read(pool).await?;
     let watermark = read_watermark(&mut tx, after.as_ref().map(|(w, _)| *w)).await?;
     let filter = reads::PanelHeadFilter {
@@ -387,13 +393,9 @@ pub async fn panel_group_list(
     // cannot tell whether that group was retired when its first page was read,
     // even at the same watermark. Fail closed for any such group in scope.
     if after.is_some()
-        && reads::untracked_panel_retirement_exists(
-            &mut tx,
-            watermark,
-            filter.canonical_target_row_id,
-        )
-        .await
-        .map_err(storage)?
+        && reads::untracked_panel_retirement_exists(&mut tx, watermark, &filter)
+            .await
+            .map_err(storage)?
     {
         return Err(blocking(
             ErrorCode::PaginationSnapshotUnavailable,
@@ -427,7 +429,8 @@ pub async fn panel_group_membership_list(
 ) -> Result<Page<PanelMembershipItem>, ContractError> {
     const QUERY: &str = "panel_group.membership.list";
     let filters = format!("{}|{}", request.panel_group_id.as_str(), request.revision_id.as_str());
-    let after = decode_cursor(&request.page, QUERY, &filters, &[KeyPart::Ordinal, KeyPart::Id])?;
+    let after =
+        decode_cursor(&request.page, QUERY, &filters, &[KeyPart::Ordinal, KeyPart::LegacyId])?;
     let mut tx = begin_read(pool).await?;
     let watermark = read_watermark(&mut tx, after.as_ref().map(|(w, _)| *w)).await?;
     let group = request.panel_group_id.as_str();
@@ -531,7 +534,7 @@ pub async fn mosaic_panel_list(
         request,
         QUERY,
         &filters,
-        &[KeyPart::Ordinal, KeyPart::Id, KeyPart::Id],
+        &[KeyPart::Ordinal, KeyPart::LegacyId, KeyPart::LegacyId],
     )
     .await?;
     let after = key.map(|k| parse_ordinal(&k)).transpose()?;
@@ -559,7 +562,7 @@ pub async fn mosaic_panel_list(
 #[allow(clippy::cast_precision_loss)]
 fn edge_dto(v: reads::MosaicEdgeView) -> Result<MosaicEdgeItem, ContractError> {
     let stale = v.invalidation_reason_code.is_some();
-    let edge = MosaicEdge {
+    let edge = MosaicEdgeRecord {
         edge_id: id(v.edge_id, "edgeId")?,
         left_panel_revision_id: legacy_id(v.left_panel_revision_id, "leftPanelRevisionId")?,
         right_panel_revision_id: legacy_id(v.right_panel_revision_id, "rightPanelRevisionId")?,
@@ -620,14 +623,19 @@ pub async fn mosaic_edge_list(
     build_page(rows, limit, QUERY, &filters, watermark)
 }
 
-fn entity_refs(
+fn containment_refs(
     ids: Vec<String>,
     entity_type: &str,
-) -> Result<BoundedList<EntityRef, 100>, ContractError> {
+) -> Result<BoundedList<ContainmentRef, 100>, ContractError> {
     let entity_type = safe_text(entity_type.to_owned(), "entityType")?;
     let refs = ids
         .into_iter()
-        .map(|i| Ok(EntityRef { entity_type: entity_type.clone(), entity_id: id(i, "entityId")? }))
+        .map(|i| {
+            Ok(ContainmentRef {
+                entity_type: entity_type.clone(),
+                entity_id: legacy_id(i, "entityId")?,
+            })
+        })
         .collect::<Result<Vec<_>, ContractError>>()?;
     BoundedList::try_new(refs).map_err(|_| bad_value("containmentRefs"))
 }
@@ -660,11 +668,11 @@ pub async fn mosaic_object_evidence_list(
             Ok((
                 MosaicObjectEvidenceItem {
                     canonical_object_id: id(o.canonical_object_id, "canonicalObjectId")?,
-                    panel_containment_refs: entity_refs(
+                    panel_containment_refs: containment_refs(
                         o.panel_revision_ids,
                         "panel_group_revision",
                     )?,
-                    session_containment_refs: entity_refs(o.session_ids, "session")?,
+                    session_containment_refs: containment_refs(o.session_ids, "session")?,
                     coverage_state: if o.intersection_state == "full" {
                         CoverageState::Full
                     } else {

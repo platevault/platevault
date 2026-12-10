@@ -61,6 +61,20 @@ async fn seed_panel(db: &Database, created_at: &str) -> Seed {
 
 /// Seed a singleton panel, in `target` (row ID, public ID) or a fresh target.
 async fn seed_panel_in(db: &Database, created_at: &str, target: Option<(i64, String)>) -> Seed {
+    seed_panel_ids(db, created_at, target, &uid7(), &uid7()).await
+}
+
+/// [`seed_panel_in`] with the session and panel revision public IDs given, so a
+/// test can store the v4 IDs the Inbox writes.
+async fn seed_panel_ids(
+    db: &Database,
+    created_at: &str,
+    target: Option<(i64, String)>,
+    session_id: &str,
+    revision_id: &str,
+) -> Seed {
+    let session_id = session_id.to_owned();
+    let revision_id = revision_id.to_owned();
     let pool = db.pool();
     let seq = support::insert_sequence(pool).await;
     let actor = support::insert_actor(pool, &uid7()).await;
@@ -82,11 +96,9 @@ async fn seed_panel_in(db: &Database, created_at: &str, target: Option<(i64, Str
         let id = uid7();
         (support::insert_spec062_target(pool, &id).await, id)
     };
-    let session_id = uid7();
     let (session_row, _) =
         support::insert_light_session(pool, &session_id, &uid7(), op, target, seq, 0).await;
     let group_id = uid7();
-    let revision_id = uid7();
     let group_seq = support::insert_sequence(pool).await;
     let mut conn = pool.acquire().await.unwrap();
     let mut tx = conn.begin().await.unwrap();
@@ -460,7 +472,19 @@ struct MosaicSeed {
 
 /// A mosaic over two panels with `edges` edge evidence rows between them.
 async fn seed_mosaic(db: &Database, edges: usize) -> MosaicSeed {
-    let a = seed_panel(db, "2026-07-21T00:00:00.000000Z").await;
+    seed_mosaic_ids(db, edges, &uid7(), &uid7()).await
+}
+
+/// [`seed_mosaic`] whose left panel has these session and revision public IDs.
+async fn seed_mosaic_ids(
+    db: &Database,
+    edges: usize,
+    left_session_id: &str,
+    left_revision_id: &str,
+) -> MosaicSeed {
+    let a =
+        seed_panel_ids(db, "2026-07-21T00:00:00.000000Z", None, left_session_id, left_revision_id)
+            .await;
     let b =
         seed_panel_in(db, "2026-07-22T00:00:00.000000Z", Some((a.target_row, a.target_id.clone())))
             .await;
@@ -838,4 +862,102 @@ async fn child_list_cursors_store_the_complete_sort_key() {
     let cursor = Cursor::try_new(hex::encode(serde_json::to_vec(&short).unwrap())).unwrap();
     let err = mosaic_edge_list(db.pool(), &edge_req(&m, page(1, Some(cursor)))).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::PaginationCursorInvalid);
+}
+
+const V4_SESSION: &str = "2f1c3b5e-8a4d-4c6f-9b2e-1d3f5a7c9e05";
+const V4_REVISION: &str = "2f1c3b5e-8a4d-4c6f-9b2e-1d3f5a7c9e04";
+
+#[tokio::test]
+async fn mosaic_object_evidence_list_returns_inbox_v4_containment_ids() {
+    let db = support::setup_db().await;
+    let m = seed_mosaic_ids(&db, 0, V4_SESSION, V4_REVISION).await;
+    assert_eq!(m.left.revision_id, V4_REVISION);
+    let object = insert_object(&db, &m, "extended", "full", None).await;
+
+    let p = mosaic_object_evidence_list(db.pool(), &edge_req(&m, page(10, None))).await.unwrap();
+    assert_eq!(p.items.len(), 1);
+    let item = &p.items[0];
+    assert_eq!(item.canonical_object_id.as_str(), object);
+    assert_eq!(item.panel_containment_refs.len(), 1);
+    assert_eq!(item.panel_containment_refs[0].entity_id.as_str(), V4_REVISION);
+    assert_eq!(item.session_containment_refs.len(), 1);
+    assert_eq!(item.session_containment_refs[0].entity_id.as_str(), V4_SESSION);
+}
+
+/// `c` with its sort key replaced by `key`.
+fn with_key(c: &Cursor, key: &[&str]) -> Cursor {
+    let mut wire: serde_json::Value =
+        serde_json::from_slice(&hex::decode(c.as_str()).unwrap()).unwrap();
+    wire["k"] = serde_json::json!(key);
+    Cursor::try_new(hex::encode(serde_json::to_vec(&wire).unwrap())).unwrap()
+}
+
+#[tokio::test]
+async fn strict_cursor_keys_reject_v4_and_legacy_keys_accept_it() {
+    let db = support::setup_db().await;
+    let m = seed_mosaic(&db, 2).await;
+    insert_object(&db, &m, "extended", "full", None).await;
+    insert_object(&db, &m, "extended", "full", None).await;
+
+    // Canonical object IDs are strict v7.
+    let objects =
+        mosaic_object_evidence_list(db.pool(), &edge_req(&m, page(1, None))).await.unwrap();
+    let forged = with_key(objects.next_cursor.as_ref().unwrap(), &[V4_REVISION]);
+    let err = mosaic_object_evidence_list(db.pool(), &edge_req(&m, page(1, Some(forged))))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::PaginationCursorInvalid);
+
+    // Edge IDs are strict v7.
+    let edges = mosaic_edge_list(db.pool(), &edge_req(&m, page(1, None))).await.unwrap();
+    let forged = with_key(edges.next_cursor.as_ref().unwrap(), &["0", V4_REVISION]);
+    let err = mosaic_edge_list(db.pool(), &edge_req(&m, page(1, Some(forged)))).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::PaginationCursorInvalid);
+
+    // Panel revision and panel group IDs may be the Inbox's v4 IDs.
+    let panels = mosaic_panel_list(db.pool(), &edge_req(&m, page(1, None))).await.unwrap();
+    let legacy = with_key(panels.next_cursor.as_ref().unwrap(), &["0", V4_REVISION, V4_SESSION]);
+    let next = mosaic_panel_list(db.pool(), &edge_req(&m, page(1, Some(legacy)))).await.unwrap();
+    assert_eq!(next.items.len(), 1);
+    assert_eq!(next.items[0].ordinal, 1);
+}
+
+#[tokio::test]
+async fn panel_group_list_continuation_ignores_untracked_retirement_outside_session_filter() {
+    let db = support::setup_db().await;
+    let a = seed_panel(&db, "2026-07-21T00:00:00.000000Z").await;
+    let target = Some((a.target_row, a.target_id.clone()));
+    // A second head on the same target that also holds session A.
+    let a2 = seed_panel_in(&db, "2026-07-22T00:00:00.000000Z", target.clone()).await;
+    sqlx::query(
+        "INSERT INTO panel_revision_session (panel_revision_row_id, session_row_id, ordinal)
+         VALUES (?, ?, 1)",
+    )
+    .bind(a2.revision_row)
+    .bind(a.session_row)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    // A third group on the same target that holds only session B.
+    let b = seed_panel_in(&db, "2026-07-23T00:00:00.000000Z", target).await;
+    let req = |p| PanelListRequest {
+        target_id: Some(cid(&a.target_id)),
+        session_id: Some(lid(&a.session_id)),
+        active_only: false,
+        page: p,
+    };
+
+    let first = panel_group_list(db.pool(), &req(page(1, None))).await.unwrap();
+    assert_eq!(first.items[0].panel_group_id.as_str(), a2.group_id);
+    let cursor = first.next_cursor.clone().unwrap();
+
+    retire_untracked(&db, b.group_row).await;
+    let next = panel_group_list(db.pool(), &req(page(1, Some(cursor.clone())))).await.unwrap();
+    assert_eq!(next.items.len(), 1);
+    assert_eq!(next.items[0].panel_group_id.as_str(), a.group_id);
+
+    // A retirement inside the session filter still fails closed.
+    retire_untracked(&db, a2.group_row).await;
+    let err = panel_group_list(db.pool(), &req(page(1, Some(cursor)))).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::PaginationSnapshotUnavailable);
 }
