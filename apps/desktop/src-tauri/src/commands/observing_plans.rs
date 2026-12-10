@@ -100,7 +100,12 @@ pub async fn planning_remove_site(
     expected_next_default_id: Option<Uuid>,
 ) -> Reply<SiteRemoved> {
     library
-        .remove_site(site_id, expected_revision, expected_settings_revision, expected_next_default_id)
+        .remove_site(
+            site_id,
+            expected_revision,
+            expected_settings_revision,
+            expected_next_default_id,
+        )
         .await
         .map_err(fail(Some(site_id)))
 }
