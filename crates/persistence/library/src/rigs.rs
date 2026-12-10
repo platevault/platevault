@@ -102,14 +102,16 @@ impl Catalog {
         edits: &[FilterRecordEdit],
         created: &[Uuid],
     ) -> Result<RigFilters> {
-        self.save_rig_filters_editing_as(
+        // A caller that read no filter records: its deselections carry no revision to check.
+        self.save_rig_filters_txn(
             equipment_id,
             filters,
             expected_revision,
             edits,
-            &[],
+            None,
             created,
             None,
+            |_, filters| filters,
         )
         .await
     }
@@ -137,7 +139,9 @@ impl Catalog {
     /// record revision it read: a record edited or deleted since is a
     /// `Conflict` before any membership changes, so a removal never drops a
     /// rename saved after the caller's read. A removed filter still on
-    /// `filters` is `InvalidInput`.
+    /// `filters` is `InvalidInput`. Every filter the save takes off the list
+    /// must be named in `removed`: one that is not is a `Conflict` at the
+    /// list's current revision, and nothing is written.
     #[allow(clippy::too_many_arguments)]
     pub async fn save_rig_filters_editing_as(
         &self,
@@ -186,20 +190,41 @@ impl Catalog {
         R: serde::Serialize + serde::de::DeserializeOwned,
         F: Fn(Equipment, RigFilters) -> R,
     {
-        if let Some(edit) = edits.iter().find(|edit| filters.iter().all(|f| f.id != edit.id)) {
-            return Err(LibraryError::InvalidInput(format!(
-                "filter {} is edited but not on the list",
-                edit.id
-            )));
-        }
-        if let Some(removal) =
-            removed.iter().find(|removal| filters.iter().any(|f| f.id == removal.id))
-        {
-            return Err(LibraryError::InvalidInput(format!(
-                "filter {} is removed but still on the list",
-                removal.id
-            )));
-        }
+        self.save_rig_filters_txn(
+            equipment_id,
+            filters,
+            expected_revision,
+            edits,
+            Some(removed),
+            created,
+            submission,
+            reply,
+        )
+        .await
+    }
+
+    /// The list save. With `removed` given, every filter the save takes off
+    /// the list must be named there with the record revision the caller read:
+    /// a deselection with no expected revision is a `Conflict`, checked
+    /// before anything is written. `None` is for a caller that read no filter
+    /// records, so it has no revision to send.
+    #[allow(clippy::too_many_arguments)]
+    async fn save_rig_filters_txn<R, F>(
+        &self,
+        equipment_id: Uuid,
+        filters: &[RigFilter],
+        expected_revision: Revision,
+        edits: &[FilterRecordEdit],
+        removed: Option<&[FilterRemoval]>,
+        created: &[Uuid],
+        submission: Option<&crate::Submission>,
+        reply: F,
+    ) -> Result<R>
+    where
+        R: serde::Serialize + serde::de::DeserializeOwned,
+        F: Fn(Equipment, RigFilters) -> R,
+    {
+        check_list_input(filters, edits, removed.unwrap_or(&[]))?;
         let saved = submitted_txn!(self, submission, |conn| {
             let equipment = load_equipment(conn, equipment_id).await?;
             let current: Option<i64> =
@@ -211,9 +236,7 @@ impl Catalog {
             if current != expected_revision {
                 return Err(conflict(equipment_id, current));
             }
-            for removal in removed {
-                records::check_removal(conn, removal).await?;
-            }
+            check_removals(conn, equipment_id, current, filters, removed).await?;
             for edit in edits {
                 records::apply_filter_edit(conn, edit).await?;
             }
@@ -279,6 +302,55 @@ impl Catalog {
         }
         Ok(rigs)
     }
+}
+
+/// `InvalidInput` for an edit of a filter not on `filters` or a removal of
+/// one still on it.
+fn check_list_input(
+    filters: &[RigFilter],
+    edits: &[FilterRecordEdit],
+    removed: &[FilterRemoval],
+) -> Result<()> {
+    if let Some(edit) = edits.iter().find(|edit| filters.iter().all(|f| f.id != edit.id)) {
+        return Err(LibraryError::InvalidInput(format!(
+            "filter {} is edited but not on the list",
+            edit.id
+        )));
+    }
+    if let Some(removal) = removed.iter().find(|removal| filters.iter().any(|f| f.id == removal.id))
+    {
+        return Err(LibraryError::InvalidInput(format!(
+            "filter {} is removed but still on the list",
+            removal.id
+        )));
+    }
+    Ok(())
+}
+
+/// Each removal is checked at the record revision the caller read. With
+/// `removed` given, each filter the save actually takes off the rig must be
+/// a named removal: one with no expected revision could drop a rename saved
+/// after the caller's read, so it is a `Conflict` at the list's current
+/// revision. `None` is a caller that read no filter records: nothing to check.
+async fn check_removals(
+    conn: &mut SqliteConnection,
+    equipment_id: Uuid,
+    current: Revision,
+    filters: &[RigFilter],
+    removed: Option<&[FilterRemoval]>,
+) -> Result<()> {
+    let Some(removed) = removed else { return Ok(()) };
+    for removal in removed {
+        records::check_removal(conn, removal).await?;
+    }
+    let listed = load_rig_filters(conn, equipment_id).await?;
+    let unnamed = listed.filters.iter().any(|old| {
+        filters.iter().all(|f| f.id != old.id) && removed.iter().all(|removal| removal.id != old.id)
+    });
+    if unnamed {
+        return Err(conflict(equipment_id, current));
+    }
+    Ok(())
 }
 
 async fn load_rig_filters(conn: &mut SqliteConnection, equipment_id: Uuid) -> Result<RigFilters> {

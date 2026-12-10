@@ -17,7 +17,7 @@ use calibration_support::dump_tables;
 use persistence_library::{Catalog, Submission};
 use platevault_model::{
     AssociationState, Band, Camera, ColorKind, Equipment, FilterRecord, FilterRecordEdit,
-    LibraryError, Provenance, Reducer, RigFilter, Telescope,
+    FilterRemoval, LibraryError, Provenance, Reducer, RigFilter, Telescope,
 };
 use support::Fixture;
 use uuid::Uuid;
@@ -278,7 +278,7 @@ async fn a_retry_after_a_lost_reply_keeps_a_later_rename_and_deselection() {
             &[],
             saved.revision,
             &[],
-            &[],
+            &[FilterRemoval { id: oiii.id, revision: renamed.revision }],
             &[],
             Some(&submit(Uuid::new_v4(), "rig_filters_save", "deselect")),
         )

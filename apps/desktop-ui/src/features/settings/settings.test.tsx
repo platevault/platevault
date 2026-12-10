@@ -638,6 +638,54 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
     TEST_MS,
   )
 
+  it(
+    "a Retry after a saved list whose reread failed reports a conflict when the user removed a filter another writer renamed",
+    async () => {
+      const host = serve()
+      let failRead = false
+      let saved = false
+      mockIPC((command, args) => {
+        const answer = host.handler(command, args)
+        if (command === "rig_filters_save" && !saved) {
+          saved = true
+          // The save commits and answers; another writer renames the new filter, and the follow-up read fails.
+          const created = host.state.rigs[0]?.filters.filters.find((f) => f.name === "OIII 3nm")
+          if (!created) throw new Error("the save committed")
+          host.handler("library_save_filter", { input: { ...created, name: "Saved elsewhere" }, expectedRevision: 1, submissionId: crypto.randomUUID() })
+          failRead = true
+          return answer
+        }
+        if (command === "library_list_rig_filters" && failRead) {
+          failRead = false
+          throw refusal("persistence_failure")
+        }
+        return answer
+      })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      await addFilter(user, dialog, "OIII 3nm", "OIII")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(host.sent("rig_filters_save")).toHaveLength(1)
+      // The user removes the filter the other writer renamed, then retries the read.
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_remove_filter({ n: "2" }) }))
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(screen.getByRole("dialog")).toBe(dialog)
+      // Both filters stay on the rig, with the rename; the local removal stays.
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha", "Saved elsewhere"])
+      expect(host.sent("rig_filters_save")).toHaveLength(1)
+      expect(within(dialog).queryByDisplayValue("Saved elsewhere")).not.toBeInTheDocument()
+      // Only a later explicit Save, over the rename as read, takes it off.
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      const created = host.sent("rig_filters_save")[0]?.filters as { createId: string | null }[] | undefined
+      expect(host.sent("rig_filters_save")[1]?.removed).toEqual([{ id: created?.[1]?.createId, revision: 2 }])
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha"])
+    },
+    TEST_MS,
+  )
+
   it.each(["camera", "rig", "filters"] as const)(
     "an open %s dialog keeps its record and edits when a refresh no longer lists the record, and says it was deleted elsewhere",
     async (kind) => {

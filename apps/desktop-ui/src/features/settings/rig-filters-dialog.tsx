@@ -380,7 +380,9 @@ export function RigFiltersDialog({ rig, gone, open, onOpenChange }: { rig: Rig; 
     })
   const remove = (draft: FilterDraft) => {
     // A filter added here counts once a save that may have committed sent it: its record may be on the rig.
-    const sent = draft.id === null ? pending.current?.sent.get(draft.key) : undefined
+    // So does one sent by a save that succeeded but whose follow-up read failed: its record is on the rig.
+    const saved = unread.current !== null && unread.current.result.ok ? unread.current.held : null
+    const sent = draft.id === null ? (pending.current ?? saved)?.sent.get(draft.key) : undefined
     const id = draft.id ?? (sent ? draft.createId : null)
     const base = draft.base ?? (sent ? fieldsOf(sent) : null)
     set({

@@ -427,6 +427,51 @@ async fn a_removal_read_before_a_rename_is_a_conflict_and_keeps_the_filter() {
     assert_eq!(saved.filters, Vec::<RigFilter>::new());
 }
 
+/// PLAN-EQ-FR-06: a save that takes a filter off the rig without naming it
+/// as a removal has no record revision to check, so it could drop a rename
+/// saved after the caller's read. It is a conflict, and nothing is written.
+#[tokio::test]
+async fn a_deselection_with_no_expected_revision_is_a_conflict_and_keeps_the_filter() {
+    let (fx, catalog) = open().await;
+    let redcat = rig(&catalog, "RedCat").await;
+    let ha = catalog.save_filter_record(&filter_record("Ha", &["Ha"], &[Band::Ha])).await.unwrap();
+    let oiii =
+        catalog.save_filter_record(&filter_record("OIII", &["OIII"], &[Band::Oiii])).await.unwrap();
+    let both = [as_rig_filter(&ha), as_rig_filter(&oiii)];
+    catalog.save_rig_filters(redcat.id, &both, 0).await.unwrap();
+    let renamed = catalog
+        .save_filter_record(&FilterRecord { name: "OIII 3nm".into(), ..oiii.clone() })
+        .await
+        .unwrap();
+    let before = dump(&fx).await;
+
+    let error = catalog
+        .save_rig_filters_editing_as(redcat.id, &[as_rig_filter(&ha)], 1, &[], &[], &[], None)
+        .await
+        .unwrap_err();
+    assert_eq!(kind(&error), "conflict", "{error}");
+    assert_eq!(dump(&fx).await, before, "an unnamed deselection writes nothing");
+    assert_eq!(
+        catalog.rig_filters(redcat.id).await.unwrap().filters,
+        [as_rig_filter(&ha), as_rig_filter(&renamed)]
+    );
+
+    let current = FilterRemoval { id: oiii.id, revision: renamed.revision };
+    let saved = catalog
+        .save_rig_filters_editing_as(
+            redcat.id,
+            &[as_rig_filter(&ha)],
+            1,
+            &[],
+            &[current],
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved.filters, [as_rig_filter(&ha)]);
+}
+
 /// A record edit saved with a rig's list commits with it: every rig selecting
 /// the record shows the edit, and only the edited fields change.
 #[tokio::test]

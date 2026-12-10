@@ -327,6 +327,11 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
           const current = revisions.get(removal.id) ?? 1
           if (removal.revision !== current) throw refusal("conflict", "review", current)
         }
+        // As in the library: every filter taken off the rig must be a named removal. A direct call
+        // with no `removed` stands for a writer that read no records (the dialog always sends it).
+        const removedIds = new Set(((a.removed ?? []) as RigFilterRemovalInput[]).map((removal) => removal.id))
+        const kept = new Set((a.filters as RigFilterInput[]).map((f) => f.id))
+        if (a.removed !== undefined && old.filters.filters.some((f) => !kept.has(f.id) && !removedIds.has(f.id))) throw refusal("conflict", "review", old.filters.revision)
         for (const edit of edits) {
           const record = records.get(edit.id)
           // A record deleted since it was read is a conflict at revision 0, as in the library.

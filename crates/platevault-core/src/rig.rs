@@ -106,16 +106,12 @@ impl Library {
         edits: &[FilterRecordEdit],
         created: &[Uuid],
     ) -> Result<Rig, LibraryError> {
-        self.save_rig_filters_editing_as(
-            equipment_id,
-            filters,
-            expected_revision,
-            edits,
-            &[],
-            created,
-            None,
-        )
-        .await
+        let filters = self
+            .catalog()
+            .save_rig_filters_editing(equipment_id, filters, expected_revision, edits, created)
+            .await?;
+        let equipment = self.catalog().equipment(equipment_id).await?;
+        Ok(rig(equipment, filters))
     }
 
     /// [`Self::save_rig_filters_editing`] as one user submit: a `submission`
