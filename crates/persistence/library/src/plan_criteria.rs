@@ -341,17 +341,20 @@ pub enum LibraryRow {
     Valid(LibraryPlanCriteria),
 }
 
-/// The library row, fetched once: a query failure or a revision that is not
-/// valid is an error, recorded values that are not valid are
-/// [`LibraryRow::Invalid`].
+/// The library row, fetched once by its named columns: a query failure, such
+/// as a missing column, or a revision that is not valid is an error; recorded
+/// values that are not valid are [`LibraryRow::Invalid`].
 ///
 /// # Errors
-/// `PersistenceFailure` for an unreadable catalog or a revision that is not
-/// valid.
+/// `PersistenceFailure` for an unreadable catalog, a schema without a
+/// required column, or a revision that is not valid.
 pub async fn library_row(conn: &mut SqliteConnection) -> Result<LibraryRow> {
-    let Some(row) = sqlx::query("SELECT * FROM library_plan_criteria WHERE id = 1")
-        .fetch_optional(&mut *conn)
-        .await?
+    let Some(row) = sqlx::query(
+        "SELECT revision, min_altitude_deg, darkness, moon, min_duration_minutes \
+         FROM library_plan_criteria WHERE id = 1",
+    )
+    .fetch_optional(&mut *conn)
+    .await?
     else {
         return Ok(LibraryRow::Missing);
     };
@@ -379,13 +382,13 @@ fn library_values(row: &SqliteRow) -> Result<PlanCriteriaValues> {
 /// library criteria, in the caller's write transaction, until the Settings
 /// writer retires: each band whose curve changed from `before` to `after`
 /// replaces the library's, other bands keep theirs, and the library
-/// revision moves. Nothing changes when no band changed or no library row is
-/// recorded.
+/// revision moves. Nothing changes when no band changed.
 ///
 /// # Errors
-/// `PersistenceFailure` for an unreadable catalog, or a recorded library row
-/// that is not valid when a band changed (repair it through the library
-/// criteria first).
+/// `PersistenceFailure` for an unreadable catalog, or, when a band changed,
+/// a missing library row or a recorded one that is not valid (repair it
+/// through the library criteria first), so the caller's transaction rolls
+/// back the Settings edit too.
 pub async fn sync_workflow_moon(
     conn: &mut SqliteConnection,
     before: &MoonAvoidance,
@@ -399,11 +402,7 @@ pub async fn sync_workflow_moon(
     if changed.is_empty() {
         return Ok(());
     }
-    let mut library = match library_row(conn).await? {
-        LibraryRow::Missing => return Ok(()),
-        LibraryRow::Invalid { error, .. } => return Err(error),
-        LibraryRow::Valid(library) => library,
-    };
+    let mut library = read_library(conn).await?;
     for band in changed {
         library.criteria.moon.set(band, after.curve(band));
     }

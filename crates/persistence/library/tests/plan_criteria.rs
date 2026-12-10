@@ -710,6 +710,51 @@ async fn a_settings_save_without_a_moon_edit_keeps_the_library_curves() {
     assert_eq!(catalog.library_plan_criteria().await.unwrap(), after, "no Moon edit, no write");
 }
 
+/// A Settings Moon edit with no library row to carry it into is refused, and
+/// the transaction keeps the Settings revision and curves as they were.
+#[tokio::test]
+async fn a_settings_moon_edit_without_a_library_row_is_refused_and_rolls_back() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let (mut settings, revision) = catalog.workflow_settings().await.unwrap();
+    let before = settings.clone();
+    let mut conn = raw(&fx.db).await;
+    sqlx::query("DELETE FROM library_plan_criteria WHERE id = 1").execute(&mut conn).await.unwrap();
+    conn.close().await.unwrap();
+
+    settings
+        .moon_avoidance
+        .set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 82.0, width_days: 3.0 });
+    let error = catalog.save_workflow_settings(revision, &settings).await.unwrap_err();
+    assert_eq!(kind(&error), "persistence_failure", "{error:?}");
+    let (after, after_revision) = catalog.workflow_settings().await.unwrap();
+    assert_eq!(after_revision, revision, "the Settings revision did not move");
+    assert_eq!(after.moon_avoidance, before.moon_avoidance, "the Settings curves did not change");
+}
+
+/// A library table without a required column is a broken schema: both Home
+/// reads report it as a persistence failure, never as values to repair.
+#[tokio::test]
+async fn home_reports_a_missing_library_column_as_an_error() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx.db).await;
+    sqlx::query(
+        "ALTER TABLE library_plan_criteria RENAME COLUMN min_duration_minutes TO renamed_minutes",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    for error in [
+        catalog.editable_home_criteria().await.unwrap_err(),
+        catalog.home_criteria_corrupt().await.unwrap_err(),
+    ] {
+        assert_eq!(kind(&error), "persistence_failure", "{error:?}");
+    }
+}
+
 /// A query that fails while Home reads the library row is an error, never a
 /// row to repair.
 #[tokio::test]
