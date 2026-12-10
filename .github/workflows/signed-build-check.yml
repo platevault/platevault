@@ -17,29 +17,44 @@ name: Signed build check
 #     and scripts/release/verify-updater-signatures.mjs fails the job unless
 #     its .sig verifies against the public key in tauri.conf.json.
 #
-# It runs only on demand (workflow_dispatch), never on a pull request: the
-# build runs the checked-out scripts with both signing keys, so only someone
-# with write access starts it, for a ref they name. Pull-request CI stays
-# keyless.
+# It runs only on demand (workflow_dispatch), never on a pull request, and
+# only from a release ref: main, an rc/* branch or an rc/v* candidate tag.
+# The build runs the checked-out scripts with both signing keys, so it builds
+# only reviewed code: the `guard` job refuses any other ref before a step that
+# loads a secret runs, and the build checks out the dispatch's own commit
+# (github.sha), never a ref typed in. Pull-request CI stays keyless.
 
 on:
   workflow_dispatch:
-    inputs:
-      ref:
-        description: The branch, tag or commit to build and sign.
-        type: string
-        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: signed-build-check-${{ inputs.ref }}
+  group: signed-build-check-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # Keyless: it reads no secret and checks out nothing but this script.
+  guard:
+    name: Refuse a non-release ref
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/release/check-dispatch-ref.mjs
+          sparse-checkout-cone-mode: false
+      - name: Require main, rc/* or an rc/v* tag
+        env:
+          REF: ${{ github.ref }}
+        run: node scripts/release/check-dispatch-ref.mjs "$REF"
+
   macos:
     name: Signed macOS build (no publish)
+    needs: guard
     # The signing steps run only on a manual dispatch, whatever triggers are
     # added above later.
     if: github.event_name == 'workflow_dispatch'
@@ -48,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@1.99.0
@@ -115,7 +130,7 @@ jobs:
         shell: bash
         env:
           OUTCOME: ${{ steps.codesign.outcome }}
-          REF: ${{ inputs.ref }}
+          REF: ${{ github.ref }}
         run: |
           {
             echo "### macOS code signatures: ${OUTCOME}"

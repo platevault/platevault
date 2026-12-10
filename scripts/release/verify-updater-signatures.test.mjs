@@ -42,11 +42,11 @@ function signFile(data, fileName, key, version) {
  * `payloads` lists the files, each `{ name, sig, signKey, signedVersion, tamper }`;
  * by default one signed macOS .app.tar.gz.
  */
-function fixture({ appKey, signKey, version = '0.7.0', signedVersion = version, tamper = false, sig = true, leg = 'darwin', payloads }) {
+function fixture({ appKey, signKey, version = '0.7.0', signedVersion = version, tamper = false, sig = true, leg = 'darwin', payloads, dirName = 'bundle' }) {
   const root = mkdtempSync(join(tmpdir(), 'verify-updater-sigs-'));
   const conf = join(root, 'tauri.conf.json');
   writeFileSync(conf, JSON.stringify({ version, plugins: { updater: { pubkey: appKey.pubkey } } }));
-  const dir = join(root, 'bundle');
+  const dir = join(root, dirName);
   const list = payloads ?? [{ name: 'macos/PlateVault.app.tar.gz', sig, signKey, signedVersion, tamper }];
   for (const p of list) {
     const path = join(dir, p.name);
@@ -60,11 +60,12 @@ function fixture({ appKey, signKey, version = '0.7.0', signedVersion = version, 
   // The .app bundle directory and the dmg are no updater payloads.
   mkdirSync(join(dir, 'macos', 'PlateVault.app', 'Contents'), { recursive: true });
   writeFileSync(join(dir, 'macos', 'PlateVault.app', 'Contents', 'x.app.tar.gz'), 'inside the app');
-  return { root, conf, dir, leg };
+  return { root, conf, dir, leg, files: list.map((p) => join(dir, p.name)) };
 }
 
 function run(f) {
-  const result = spawnSync(process.execPath, [SCRIPT, '--leg', f.leg, '--tauri-conf', f.conf, f.dir], {
+  const targets = f.raw ?? (f.json ? f.json.flatMap((list) => ['--paths-json', JSON.stringify(list)]) : [f.dir]);
+  const result = spawnSync(process.execPath, [SCRIPT, '--leg', f.leg, '--tauri-conf', f.conf, ...targets], {
     encoding: 'utf8',
     env: { ...process.env, GITHUB_STEP_SUMMARY: '' },
   });
@@ -104,6 +105,23 @@ expect('a missing expected payload fails', fixture({ appKey, leg: 'linux', paylo
 expect('two payloads of one kind fail', fixture({ appKey, leg: 'linux', payloads: [...linux, { name: 'old/PlateVault_0.6.0_amd64.deb' }] }), 1,
   /expected one \.deb payload, found 2/);
 expect('an unknown leg is a usage error', fixture({ appKey, leg: 'beos' }), 2, /usage/);
+
+// tauri-action's artifactPaths, a JSON array, passed through as JSON: the
+// payloads and their .sig files under a path with spaces, as on Windows.
+const asJson = (f, split = false) => {
+  const paths = f.files.flatMap((file) => [file, `${file}.sig`]);
+  return { ...f, json: split ? [paths.slice(0, 2), paths.slice(2)] : [paths] };
+};
+expect('paths given as JSON under a path with spaces pass',
+  asJson(fixture({ appKey, leg: 'windows', payloads: windows({}), dirName: 'Program Files/release bundle' }), true), 0, /verified 2 updater signature/);
+expect('a JSON path list still needs every payload',
+  asJson(fixture({ appKey, leg: 'windows', payloads: windows({}).slice(0, 1), dirName: 'Program Files/release bundle' })), 1, /expected one \.msi payload, found 0/);
+{
+  const f = fixture({ appKey, leg: 'windows', payloads: windows({}) });
+  expect('a path with a trailing carriage return is not silently fixed',
+    { ...f, json: [[`${f.files[0]}\r`, `${f.files[1]}`]] }, 1, /./);
+}
+expect('a --paths-json that is no array is a usage error', { ...fixture({ appKey }), raw: ['--paths-json', '{"a":1}'] }, 2, /JSON array/);
 
 if (failures.length > 0) {
   console.error(failures.join('\n\n'));

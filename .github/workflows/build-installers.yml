@@ -54,7 +54,9 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     permissions:
-      contents: write # tauri-action publishes the release and uploads bundles
+      # The legs only build, verify, attest and stage. Every release write is
+      # the publish job's, after the whole matrix has passed.
+      contents: read
       id-token: write # OIDC identity that signs the attestation
       attestations: write # publish the attestation to this repo
       # The SignPath connector reads this job's details and downloads its
@@ -180,11 +182,11 @@ jobs:
       # No tagName or releaseId: tauri-action only builds and signs here, and
       # uploads nothing. The caller already published the GitHub Release for
       # this tag (release-please for a release, release-candidate.yml for a
-      # candidate's prerelease). "Upload the bundles
-      # to the release" below uploads the bundles under tauri-action's asset
-      # names, only after "Verify the updater signatures" has checked every
-      # updater payload this leg built, so a bad signature never reaches the
-      # release.
+      # candidate's prerelease). The leg stages its
+      # bundles under tauri-action's asset names only after "Verify the updater
+      # signatures" has checked every updater payload it built, and the publish
+      # job uploads them only once all three legs have, so a bad signature on
+      # any leg never reaches the release.
       #
       # v1 breaking changes that do NOT bite us:
       #   - .app.tar.gz (macOS updater artifact) now embeds the app version in
@@ -270,8 +272,8 @@ jobs:
       # X.Y.Z-rc.N. The bundler would sign the deb before the repack and the
       # rpm for X.Y.Z, so both are bundled without updater artifacts and
       # signed afterwards for X.Y.Z-rc.N, as the Windows signing steps sign
-      # theirs. "Upload the bundles to the release" uploads both, once they
-      # are verified. A release never runs this step.
+      # theirs. The publish job uploads both, once every leg is
+      # verified. A release never runs this step.
       - name: Bundle and sign the candidate's deb and rpm
         id: candidate-packages
         if: runner.os == 'Linux' && inputs.app_version != ''
@@ -332,10 +334,12 @@ jobs:
           ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths || steps.tauri-macos-signed.outputs.artifactPaths }}
           PACKAGE_PATHS: ${{ steps.candidate-packages.outputs.artifactPaths }}
           LEG: ${{ runner.os == 'macOS' && 'darwin' || runner.os == 'Linux' && 'linux' || 'windows' }}
-        run: |
-          set -euo pipefail
-          mapfile -t paths < <(jq -rn --argjson tauri "${ARTIFACT_PATHS:-[]}" --argjson packages "${PACKAGE_PATHS:-[]}" '$tauri + $packages | unique | .[]')
-          node scripts/release/verify-updater-signatures.mjs --leg "${LEG}" "${paths[@]}"
+        # The path lists stay JSON until Node reads them: no shell splits
+        # them, so macOS's Bash 3.2 (no mapfile) and a Windows path with
+        # spaces or a CRLF from jq.exe cannot change a file name.
+        run: >-
+          node scripts/release/verify-updater-signatures.mjs --leg "${LEG}"
+          --paths-json "${ARTIFACT_PATHS:-[]}" --paths-json "${PACKAGE_PATHS:-[]}"
 
       # Build provenance for the bundles this matrix leg produced: a signed statement of
       # which workflow run, at which commit, built these exact bytes. Complements the
@@ -365,9 +369,10 @@ jobs:
           set -euo pipefail
           # Drop .sig sidecars (signatures over the bundles, not artifacts in their own
           # right) and latest.json (a pointer regenerated on every release, so a
-          # provenance claim over it ages out immediately).
+          # provenance claim over it ages out immediately). -b: a native jq.exe
+          # on the Windows leg would otherwise end each path with a CR.
           filter='.[] | select(endswith(".sig") or endswith("latest.json") | not)'
-          subjects="$(jq -rn --argjson tauri "${ARTIFACT_PATHS:-[]}" --argjson packages "${PACKAGE_PATHS:-[]}" \
+          subjects="$(jq -rbn --argjson tauri "${ARTIFACT_PATHS:-[]}" --argjson packages "${PACKAGE_PATHS:-[]}" \
             "\$tauri + \$packages | ${filter}")"
 
           # Fail loud rather than silently attesting nothing. If tauri-action changes its
@@ -391,52 +396,23 @@ jobs:
         with:
           subject-path: ${{ steps.subjects.outputs.paths }}
 
-      # The verified bundles and their .sig files, under the names tauri-action
-      # gave them when it uploaded (its getAssetName): each file's own name,
-      # except the macOS updater archive, which gains the version and arch
-      # (PlateVault.app.tar.gz -> PlateVault_<version>_<arch>.app.tar.gz), the
-      # name scripts/assemble-updater-manifest.mjs matches. The .app bundle
-      # directory is no release asset. --clobber lets a re-run of a failed leg
-      # replace what it uploaded before. First it sets the release's name and
-      # body, as tauri-action did for an existing release: the fallback for
-      # release-please.yml's notes step, should its own edit have failed.
-      - name: Upload the bundles to the release
+      # The verified bundles and their .sig files, staged under the names
+      # tauri-action gave them when it uploaded (its getAssetName): each file's
+      # own name, except the macOS updater archive, which gains the version
+      # and arch (PlateVault.app.tar.gz -> PlateVault_<version>_<arch>.app.tar.gz),
+      # the name scripts/assemble-updater-manifest.mjs matches. The .app bundle
+      # directory is no release asset. Nothing reaches the release here: the
+      # publish job uploads every leg's staged assets once all three legs have
+      # passed.
+      - name: Stage the bundles for the release
         if: runner.os != 'Windows' || vars.ENABLE_WINDOWS_SIGNING != 'true'
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag_name }}
-          RELEASE_BODY: ${{ inputs.release_body }}
           ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths || steps.tauri-macos-signed.outputs.artifactPaths }}
           PACKAGE_PATHS: ${{ steps.candidate-packages.outputs.artifactPaths }}
-        run: |
-          set -euo pipefail
-          gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --title "${TAG}" --notes "${RELEASE_BODY}"
-          version="$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
-          case "$(uname -m)" in arm64 | aarch64) arch=aarch64 ;; *) arch=x64 ;; esac
-          staging="${RUNNER_TEMP}/release-assets"
-          rm -rf -- "${staging}"
-          mkdir -p "${staging}"
-          files=()
-          while IFS= read -r path; do
-            if [ -d "${path}" ]; then continue; fi
-            name="$(basename "${path}")"
-            case "${name}" in
-              *.app.tar.gz | *.app.tar.gz.sig)
-                suffix="${name#*.app.tar.gz}"
-                renamed="${staging}/${name%%.app.tar.gz*}_${version}_${arch}.app.tar.gz${suffix}"
-                cp -- "${path}" "${renamed}"
-                files+=("${renamed}")
-                ;;
-              *) files+=("${path}") ;;
-            esac
-          done < <(jq -rn --argjson tauri "${ARTIFACT_PATHS:-[]}" --argjson packages "${PACKAGE_PATHS:-[]}" '$tauri + $packages | unique | .[]')
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "::error::no bundles to upload"
-            exit 1
-          fi
-          printf 'uploading %s\n' "${files[@]}"
-          gh release upload "${TAG}" "${files[@]}" --repo "${GITHUB_REPOSITORY}" --clobber
+        run: >-
+          node scripts/release/stage-release-assets.mjs --out "${RUNNER_TEMP}/release-assets"
+          --paths-json "${ARTIFACT_PATHS:-[]}" --paths-json "${PACKAGE_PATHS:-[]}"
 
       # Windows Authenticode signing through the SignPath Foundation free
       # open-source code-signing program. docs/development/code-signing.md has
@@ -688,18 +664,63 @@ jobs:
             installers-signed/*.exe
             installers-signed/*.msi
 
-      # tauri-action did not run on this leg, so this is the Windows bundles'
-      # only upload. --clobber lets a re-run of a failed leg replace them.
-      - name: Upload the signed installers to the release
+      # tauri-action did not run on this leg, so these are the Windows bundles'
+      # only release assets.
+      - name: Stage the signed installers for the release
         if: runner.os == 'Windows' && vars.ENABLE_WINDOWS_SIGNING == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          staging="${RUNNER_TEMP}/release-assets"
+          rm -rf -- "${staging}"
+          mkdir -p -- "${staging}"
+          cp -- installers-signed/*.exe installers-signed/*.msi \
+            installers-signed/*.exe.sig installers-signed/*.msi.sig "${staging}/"
+
+      # Each leg's staged assets, for the publish job. overwrite: a re-run of a
+      # failed leg stages under the same name again.
+      - name: Keep the staged release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-${{ matrix.os }}
+          path: ${{ runner.temp }}/release-assets/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # The barrier: the only job that writes the release, and it needs the whole
+  # matrix, so a failed leg (fail-fast is off, so the others still finish)
+  # leaves the release untouched. Re-running the failed jobs re-runs this one
+  # too. It first sets the release's name and body, as tauri-action did for an
+  # existing release: the fallback for release-please.yml's notes step, should
+  # its own edit have failed. upload-release-assets.mjs then uploads every
+  # leg's assets without deleting or replacing any: an asset already there
+  # with the same sha256 is skipped, and one with other bytes stops the job
+  # before anything is uploaded.
+  publish:
+    name: Publish the release assets
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # edit the release and upload its assets
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-assets-*
+          path: ${{ runner.temp }}/release-assets
+
+      - name: Upload the bundles to the release
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag_name }}
+          RELEASE_BODY: ${{ inputs.release_body }}
         run: |
-          gh release upload "${TAG}" \
-            installers-signed/*.exe installers-signed/*.msi \
-            installers-signed/*.exe.sig installers-signed/*.msi.sig \
-            --repo "${GITHUB_REPOSITORY}" \
-            --clobber
-
+          set -euo pipefail
+          gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --title "${TAG}" --notes "${RELEASE_BODY}"
+          node scripts/release/upload-release-assets.mjs --tag "${TAG}" --repo "${GITHUB_REPOSITORY}" "${RUNNER_TEMP}/release-assets"

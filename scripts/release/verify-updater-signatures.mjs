@@ -6,7 +6,8 @@
 //
 // Usage:
 //   node scripts/release/verify-updater-signatures.mjs --leg darwin|linux|windows \
-//     [--tauri-conf apps/desktop/src-tauri/tauri.conf.json] <file-or-dir>...
+//     [--tauri-conf apps/desktop/src-tauri/tauri.conf.json] \
+//     [--paths-json '<JSON array of paths>']... [<file-or-dir>...]
 //
 // The leg's expected payloads come from UPDATER_BUNDLES, one per bundle row of
 // that OS: the macOS .app.tar.gz, the Linux AppImage, deb and rpm, the Windows
@@ -51,6 +52,17 @@ for (let i = 0; i < args.length; i += 1) {
   } else if (args[i] === '--leg') {
     leg = args[i + 1];
     i += 1;
+  } else if (args[i] === '--paths-json') {
+    // A JSON array of paths, as tauri-action's artifactPaths output gives it.
+    // Parsed here, so no shell splits the list: a Windows path keeps its
+    // spaces and gains no carriage return.
+    const list = JSON.parse(args[i + 1] || '[]');
+    if (!Array.isArray(list) || list.some((p) => typeof p !== 'string' || p === '')) {
+      console.error(`--paths-json wants a JSON array of paths, got ${args[i + 1]}`);
+      process.exit(2);
+    }
+    roots.push(...list);
+    i += 1;
   } else {
     roots.push(args[i]);
   }
@@ -66,7 +78,7 @@ const version = conf.version;
 const publicKey = parsePublicKey(conf.plugins?.updater?.pubkey ?? '');
 
 const files = [];
-for (const root of roots) collect(root, files);
+for (const root of new Set(roots)) collect(root, files);
 
 const results = [];
 for (const { bundle } of expected) {

@@ -205,7 +205,7 @@ jobs:
     if: needs.release.outputs.release_created == 'true'
     uses: ./.github/workflows/build-installers.yml
     permissions:
-      contents: write # tauri-action publishes the release and uploads bundles
+      contents: write # the publish job edits the release and uploads bundles
       id-token: write # OIDC identity that signs the attestation
       attestations: write # publish the attestation to this repo
       actions: read # the SignPath connector reads the job's artifacts

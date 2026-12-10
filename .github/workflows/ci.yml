@@ -1070,6 +1070,37 @@ jobs:
   # `just` — so it adds negligible wall-clock time to the post-merge queue.
   # It is NOT a branch-protection required check; it is a canary that surfaces
   # accumulated debt on main before it can block a contributor's PR.
+  # The release publishing scripts on each runner OS the release matrix uses,
+  # keyless: real Windows paths with spaces and CRLF checkouts, and macOS's
+  # runner. It also checks the shape of build-installers.yml and
+  # signed-build-check.yml (one publish job behind the whole matrix, no
+  # mapfile, no --clobber, a keyless ref guard before the signing job). It
+  # reads no secret and writes no release.
+  release-scripts:
+    name: Release scripts (${{ matrix.os }})
+    needs: changes
+    if: >-
+      needs.changes.outputs.scripts == 'true'
+      || contains(needs.changes.outputs.all_files, '.github/workflows/build-installers.yml')
+      || contains(needs.changes.outputs.all_files, '.github/workflows/signed-build-check.yml')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Release publishing tests
+        run: node scripts/release/release-publish.test.mjs
+      - name: Updater signature verifier tests
+        run: node scripts/release/verify-updater-signatures.test.mjs
+
   dead-caller-main:
     name: Dead-caller ratchet (main)
     if: github.event_name == 'push'
