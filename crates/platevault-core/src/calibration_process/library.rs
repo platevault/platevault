@@ -340,7 +340,7 @@ impl Library {
 
     /// The set's included raw frames as they are now, one available copy per
     /// logical member (the inventory leaves Unusable members out), for Stack
-    /// to hand over and Raws to move only while they still hold these bytes.
+    /// to hand over and Raws to record against while they still hold these bytes.
     /// A copy whose bytes differ from its indexed digest, or no member left,
     /// refuses Stack. Also returns the set's effective catalog evidence that
     /// identifies its master (review 4, blocker 1): members that disagree, or
@@ -584,7 +584,7 @@ impl ProcessEffects for Effects<'_> {
             .map_err(step(ProcessReason::ImportFailed))?;
         let root =
             calibration_root(self.library).await.map_err(step(ProcessReason::ImportFailed))?;
-        let mut target = root.clone();
+        let mut target = root.path.clone();
         for segment in resolution.relative_path.split('/').filter(|part| !part.is_empty()) {
             target.push(segment);
         }
@@ -600,7 +600,7 @@ impl ProcessEffects for Effects<'_> {
         // no journal names stays, and so does any unrelated one.
         let planned = NativePath::from_path(&target);
         if process.import_target.as_ref() != Some(&planned) {
-            let (probe, contained_root) = (target.clone(), root.clone());
+            let (probe, contained_root) = (target.clone(), root.path.clone());
             let taken = blocking(move || {
                 if fs::symlink_metadata(&probe).is_err() {
                     return Ok(None);
@@ -629,7 +629,7 @@ impl ProcessEffects for Effects<'_> {
             .map_err(step(ProcessReason::ImportFailed))?;
         let staged = process.import_staged.clone();
         let installed = process.import_installed.clone();
-        let (resume_root, resume_target) = (root.clone(), target.clone());
+        let (resume_root, resume_target) = (root.path.clone(), target.clone());
         let resumed = blocking(move || {
             Ok(resume_install(
                 &resume_root,
@@ -678,8 +678,7 @@ impl ProcessEffects for Effects<'_> {
             })?
             .to_path_buf()
             .map_err(&failed)?;
-        let location = calibration_location(self.library).await.map_err(&failed)?;
-        let root = location.path.to_path_buf().map_err(&failed)?;
+        let location = calibration_root(self.library).await.map_err(&failed)?;
         let (Some(expected), Some(identity)) =
             (process.stored_sha256.clone(), process.stored_fingerprint.clone())
         else {
@@ -689,7 +688,7 @@ impl ProcessEffects for Effects<'_> {
             ));
         };
         let relative = stored
-            .strip_prefix(&root)
+            .strip_prefix(&location.path)
             .map_err(|_| {
                 StepError::new(ProcessReason::RegisterFailed, "the master left its location")
             })?
@@ -703,7 +702,7 @@ impl ProcessEffects for Effects<'_> {
         let source = detected.path.to_path_buf().map_err(&failed)?;
         let read = stored.clone();
         let installed = expected.clone();
-        let output = output_identity.clone();
+        let (output, checked) = (output_identity.clone(), location.clone());
         let (fingerprint, header, sha256) = blocking(move || {
             // The application's output is still the file Detect read and
             // Import copied: its path, identity and bytes (CAL-FR-07).
@@ -716,7 +715,8 @@ impl ProcessEffects for Effects<'_> {
                     source.display()
                 )));
             }
-            require_contained(&root, &read)?;
+            crate::inventory::validate_location_root(&checked.location)?;
+            require_contained(&checked.path, &read)?;
             let fingerprint = InventoryProbe::default().fingerprint(&read)?;
             let header = read_header(&read).map_err(LibraryError::MetadataUnreadable)?;
             let sha256 = sha256_of(&read).ok_or_else(|| {
@@ -747,7 +747,7 @@ impl ProcessEffects for Effects<'_> {
                 )
             })?;
         let master = StoredMaster {
-            location_id: location.id,
+            location_id: location.location.id,
             relative_path: relative,
             fingerprint: crate::ObservationFingerprint {
                 content_sha256: Some(sha256),
@@ -780,7 +780,7 @@ impl Effects<'_> {
     async fn place_guarded(
         &self,
         process: &mut CalibrationProcess,
-        root: PathBuf,
+        root: CalibrationRoot,
         target: PathBuf,
         staged: (PathBuf, crate::ObservationFingerprint),
     ) -> Result<(String, crate::ObservationFingerprint), StepError> {
@@ -846,8 +846,34 @@ async fn calibration_location(library: &Library) -> Result<crate::Location, Libr
         .ok_or_else(|| LibraryError::NotFound("no active Calibration location".into()))
 }
 
-async fn calibration_root(library: &Library) -> Result<PathBuf, LibraryError> {
-    calibration_location(library).await?.path.to_path_buf()
+async fn calibration_root(library: &Library) -> Result<CalibrationRoot, LibraryError> {
+    let location = calibration_location(library).await?;
+    blocking(move || CalibrationRoot::checked(location)).await
+}
+
+/// The active Calibration location and its folder, which every step that
+/// creates, places or registers a file below it checks again: a missing
+/// folder, or another folder at its path (an unplugged drive's mount point),
+/// receives no file and no catalog entry (review 7, blocker 1).
+#[derive(Clone)]
+struct CalibrationRoot {
+    path: PathBuf,
+    location: crate::Location,
+}
+
+impl CalibrationRoot {
+    /// `location`, while its folder is the registered volume and folder.
+    fn checked(location: crate::Location) -> Result<Self, LibraryError> {
+        crate::inventory::validate_location_root(&location)?;
+        Ok(Self { path: location.path.to_path_buf()?, location })
+    }
+
+    /// Refuse unless the folder is still the registered one.
+    fn check(&self) -> Result<(), StepError> {
+        crate::inventory::validate_location_root(&self.location).map(drop).map_err(|error| {
+            import_error(format!("the Calibration location is not its registered folder: {error}"))
+        })
+    }
 }
 
 fn io(what: &'static str) -> impl Fn(std::io::Error) -> LibraryError {
@@ -960,7 +986,7 @@ fn settled_master(
         let relative = NativePath::from_path(Path::new(entry.file_name().as_os_str()));
         let Some(class) = Rules.classify(&header, &relative) else { continue };
         // The name is never master evidence: only a stack count or a master
-        // IMAGETYP in the file authorizes the raws' retirement (review 5,
+        // IMAGETYP in the file makes it the set's master (review 5,
         // blocker 2).
         let Some(master) = class.master.filter(|_| class.kind == kind) else { continue };
         if master.basis == MasterBasis::NameOnly {
@@ -1125,6 +1151,14 @@ fn resume_install(
         (Some(staging), Some(staged)) if same_object(staging, staged) => {
             Ok(Resume::Install(staging.to_path_buf(), staged.clone()))
         }
+        // A journaled stage that is there but not provably this process's:
+        // it stays, and no second full-size copy joins it (review 7,
+        // blocker 3).
+        (Some(staging), _) if fs::symlink_metadata(staging).is_ok() => Err(import_error(format!(
+            "{} is left from an earlier attempt and is not the journaled stage; it stays \
+             until it is removed",
+            staging.display()
+        ))),
         _ => Ok(Resume::Stage),
     }
 }
@@ -1134,19 +1168,34 @@ fn resume_install(
 /// path and its fingerprint with its digest. With no hard link, so a volume
 /// without links (exFAT) takes it.
 fn stage_copy(
-    root: &Path,
+    root: &CalibrationRoot,
     source: &Path,
     target: &Path,
     expected: Option<&str>,
 ) -> Result<(PathBuf, crate::ObservationFingerprint), StepError> {
     let parent = target.parent().ok_or_else(|| import_error("no folder"))?;
+    // The registered folder first, so a missing one is never recreated
+    // (review 7, blocker 1).
+    root.check()?;
     fs::create_dir_all(parent).map_err(import_error)?;
     if !fs::canonicalize(parent)
-        .and_then(|real| Ok(real.starts_with(fs::canonicalize(root)?)))
+        .and_then(|real| Ok(real.starts_with(fs::canonicalize(&root.path)?)))
         .map_err(import_error)?
     {
         return Err(import_error(format!(
             "{} leads outside the Calibration location",
+            parent.display()
+        )));
+    }
+    // The install proves itself by file ID across a restart, so it lands
+    // only on the registered volume, whose IDs registration proved stable
+    // (review 7, blocker 3). A volume mounted below the location (exFAT has
+    // no stable IDs) gets no partial copy, now or on a retry.
+    let folder = crate::inventory::observe_folder_identity(parent).map_err(import_error)?;
+    if !installable(&folder, root) {
+        return Err(import_error(format!(
+            "{} is on another volume than the Calibration location, or one without stable \
+             file IDs; Import installs only on the registered volume",
             parent.display()
         )));
     }
@@ -1180,7 +1229,7 @@ fn stage_copy(
 ///
 /// [`Catalog`]: persistence_library::Catalog
 fn place(
-    root: &Path,
+    root: &CalibrationRoot,
     staging: &Path,
     target: &Path,
     staged: &crate::ObservationFingerprint,
@@ -1192,10 +1241,11 @@ fn place(
     if !journaled {
         return Err(import_error("the journal no longer names this install; the stage stays"));
     }
+    root.check()?;
     let folder = target.parent().ok_or_else(|| import_error("no folder"))?;
-    require_contained(root, staging).map_err(import_error)?;
+    require_contained(&root.path, staging).map_err(import_error)?;
     let inside = fs::canonicalize(folder)
-        .and_then(|real| Ok(real.starts_with(fs::canonicalize(root)?)))
+        .and_then(|real| Ok(real.starts_with(fs::canonicalize(&root.path)?)))
         .map_err(import_error)?;
     if !inside {
         return Err(import_error(format!(
@@ -1209,8 +1259,12 @@ fn place(
             staging.display()
         )));
     }
-    let moved = match crate::custody::transfer::move_noreplace(staging, target) {
-        Ok(moved) => moved,
+    // A rename keeps the staged identity, which the journal recorded before
+    // the move: a stop before the catalog commits still finds this object at
+    // the target as its own (review 7, blocker 2). A volume that could only
+    // publish a copy, with an identity known only after it appears, refuses.
+    match crate::custody::transfer::rename_keeping_identity(staging, target) {
+        Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             return Err(StepError::new(
                 ProcessReason::NameTaken,
@@ -1218,12 +1272,8 @@ fn place(
             ));
         }
         Err(error) => return Err(import_error(error)),
-    };
-    let expected = match moved {
-        crate::custody::transfer::Moved::Renamed => staged.identity.clone(),
-        #[cfg(unix)]
-        crate::custody::transfer::Moved::Copied(identity) => identity,
-    };
+    }
+    let expected = staged.identity.clone();
     let now = InventoryProbe::default().fingerprint(target).map_err(import_error)?;
     if now.identity != expected {
         return Err(import_error(format!(
@@ -1239,27 +1289,108 @@ fn place(
     Ok(next)
 }
 
-/// The placed install's last checks: below the Calibration location,
-/// flushed with its folder, and holding the master's bytes. Returns its
-/// digest and fingerprint.
+/// The placed install's last checks, on the journaled object itself: below
+/// the registered Calibration location, the `installed` identity before and
+/// after its bytes are read through one handle, flushed with its folder, and
+/// holding the master's bytes (review 7, blocker 4). Returns its digest and
+/// the journaled identity, which Register then holds the file to.
 fn finish_install(
-    root: &Path,
+    root: &CalibrationRoot,
     target: &Path,
     installed: &crate::ObservationFingerprint,
 ) -> Result<(String, crate::ObservationFingerprint), StepError> {
-    require_contained(root, target).map_err(import_error)?;
+    root.check()?;
+    require_contained(&root.path, target).map_err(import_error)?;
+    let is_installed = || {
+        InventoryProbe::default().fingerprint(target).is_ok_and(|now| {
+            now.identity.file_id.is_some()
+                && now.identity == installed.identity
+                && now.size_bytes == installed.size_bytes
+        })
+    };
+    let not_installed =
+        || import_error(format!("{} is not the object this process installed", target.display()));
+    if !is_installed() {
+        return Err(not_installed());
+    }
+    let handle = fs::File::open(target).map_err(import_error)?;
     sync_install(target)?;
-    let sha256 = sha256_of(target).ok_or_else(|| import_error("the master is unreadable"))?;
+    let sha256 = sha256_of_file(&handle).map_err(import_error)?;
+    if !is_installed() || !handle_names(&handle, target) {
+        return Err(not_installed());
+    }
     if installed.content_sha256.as_deref() != Some(sha256.as_str()) {
         return Err(import_error(format!("{} does not hold the master's bytes", target.display())));
     }
-    let fingerprint = InventoryProbe::default().fingerprint(target).map_err(import_error)?;
-    Ok((sha256, fingerprint))
+    Ok((sha256, installed.clone()))
+}
+
+/// Whether a folder observed as `folder` can hold an install: on the
+/// registered volume, with a stable file ID (review 7, blocker 3).
+fn installable(folder: &crate::FileIdentity, root: &CalibrationRoot) -> bool {
+    folder.volume == root.location.identity.volume && folder.file_id.is_some()
+}
+
+/// The SHA-256 of the bytes `file` holds, read from its start.
+fn sha256_of_file(mut file: &fs::File) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek};
+    file.seek(std::io::SeekFrom::Start(0))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 1 << 20];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(hex::encode(hasher.finalize()));
+        }
+        hasher.update(&buffer[..read]);
+    }
+}
+
+/// Whether `path` still names the file `handle` holds: on Unix by device and
+/// inode, elsewhere by the size and modification time a replacement would
+/// have to match (the identity checks around it carry the file ID).
+fn handle_names(handle: &fs::File, path: &Path) -> bool {
+    let (Ok(held), Ok(named)) = (handle.metadata(), fs::symlink_metadata(path)) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        held.dev() == named.dev() && held.ino() == named.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        held.len() == named.len() && held.modified().ok() == named.modified().ok()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `folder` as a registered Calibration location.
+    fn root_at(folder: &Path) -> CalibrationRoot {
+        let identity = crate::inventory::observe_folder_identity(folder).unwrap();
+        CalibrationRoot {
+            path: folder.to_path_buf(),
+            location: crate::Location {
+                id: Uuid::new_v4(),
+                name: "Calibration".into(),
+                path: NativePath::from_path(folder),
+                role: LocationRole::Calibration,
+                identity,
+                decision_revision: 1,
+                availability: Availability::Available,
+                free_bytes: None,
+                used_bytes: None,
+                low_space: None,
+                last_observed_at: None,
+                lifecycle: LocationLifecycle::Active,
+                volume_kind: crate::VolumeKind::Local,
+            },
+        }
+    }
 
     /// The process journal an install of `staging` at `target` runs under.
     fn journaled(
@@ -1277,11 +1408,17 @@ mod tests {
     fn staged_master(folder: &Path) -> (PathBuf, PathBuf, crate::ObservationFingerprint) {
         let (source, target) = (folder.join("source.fits"), folder.join("Masters/master.fits"));
         fs::write(&source, b"master bytes").unwrap();
-        let (staging, staged) = stage_copy(folder, &source, &target, None).unwrap();
-        let placed =
-            place(folder, &staging, &target, &staged, &journaled(&target, &staging, &staged))
-                .unwrap();
-        finish_install(folder, &target, placed.import_installed.as_ref().unwrap()).unwrap();
+        let (staging, staged) = stage_copy(&root_at(folder), &source, &target, None).unwrap();
+        let placed = place(
+            &root_at(folder),
+            &staging,
+            &target,
+            &staged,
+            &journaled(&target, &staging, &staged),
+        )
+        .unwrap();
+        finish_install(&root_at(folder), &target, placed.import_installed.as_ref().unwrap())
+            .unwrap();
         (source, target, staged)
     }
 
@@ -1309,10 +1446,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
         fs::write(&source, b"master bytes").unwrap();
-        let (staging, staged) = stage_copy(temp.path(), &source, &target, None).unwrap();
+        let (staging, staged) = stage_copy(&root_at(temp.path()), &source, &target, None).unwrap();
         fs::write(&target, b"someone else's").unwrap();
         let process = journaled(&target, &staging, &staged);
-        let error = place(temp.path(), &staging, &target, &staged, &process).unwrap_err();
+        let error = place(&root_at(temp.path()), &staging, &target, &staged, &process).unwrap_err();
         assert_eq!(error.reason, ProcessReason::NameTaken);
         assert_eq!(fs::read(&target).unwrap(), b"someone else's");
     }
@@ -1353,7 +1490,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
         fs::write(&source, b"master bytes").unwrap();
-        let (staging, staged) = stage_copy(temp.path(), &source, &target, None).unwrap();
+        let (staging, staged) = stage_copy(&root_at(temp.path()), &source, &target, None).unwrap();
         // The copy fallback: a new object at the target, the stage gone.
         fs::copy(&staging, &target).unwrap();
         fs::remove_file(&staging).unwrap();
@@ -1401,10 +1538,15 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
         fs::write(&source, b"master bytes").unwrap();
-        let (staging, staged) = stage_copy(temp.path(), &source, &target, None).unwrap();
-        let placed =
-            place(temp.path(), &staging, &target, &staged, &journaled(&target, &staging, &staged))
-                .unwrap();
+        let (staging, staged) = stage_copy(&root_at(temp.path()), &source, &target, None).unwrap();
+        let placed = place(
+            &root_at(temp.path()),
+            &staging,
+            &target,
+            &staged,
+            &journaled(&target, &staging, &staged),
+        )
+        .unwrap();
         let installed = placed.import_installed.expect("the install is journaled");
         assert_eq!(
             installed.identity,
@@ -1421,19 +1563,149 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
         fs::write(&source, b"master bytes").unwrap();
-        let (staging, staged) = stage_copy(temp.path(), &source, &target, None).unwrap();
+        let (staging, staged) = stage_copy(&root_at(temp.path()), &source, &target, None).unwrap();
         let process = journaled(&target, &staging, &staged);
 
         let mut moved_on = process.clone();
         moved_on.import_staging = Some(NativePath::from_path(&temp.path().join("other.partial")));
-        assert!(place(temp.path(), &staging, &target, &staged, &moved_on).is_err());
+        assert!(place(&root_at(temp.path()), &staging, &target, &staged, &moved_on).is_err());
         assert!(staging.exists() && !target.exists());
 
         fs::remove_file(&staging).unwrap();
         fs::write(&staging, b"other bytes!").unwrap();
-        let error = place(temp.path(), &staging, &target, &staged, &process).unwrap_err();
+        let error = place(&root_at(temp.path()), &staging, &target, &staged, &process).unwrap_err();
         assert_eq!(error.reason, ProcessReason::ImportFailed, "{}", error.detail);
         assert_eq!(fs::read(&staging).unwrap(), b"other bytes!");
         assert!(!target.exists());
+    }
+
+    /// Review 7, blocker 1: a missing Calibration folder is not recreated,
+    /// and neither it nor a replacement folder at its path gets a stage or
+    /// an install.
+    #[test]
+    fn only_the_registered_folder_takes_an_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("Calibration");
+        fs::create_dir(&folder).unwrap();
+        let (source, target) = (temp.path().join("source.fits"), folder.join("Masters/m.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        let root = root_at(&folder);
+        fs::rename(&folder, temp.path().join("unplugged")).unwrap();
+        assert!(stage_copy(&root, &source, &target, None).is_err());
+        assert!(!folder.exists(), "the missing folder is not recreated");
+        fs::create_dir(&folder).unwrap();
+        assert!(stage_copy(&root, &source, &target, None).is_err());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "the replacement gets nothing");
+
+        // Replaced after staging: the placement refuses and the stage stays.
+        let (folder, target) =
+            (temp.path().join("unplugged"), temp.path().join("unplugged/m.fits"));
+        let root = root_at(&folder);
+        let (staging, staged) = stage_copy(&root, &source, &target, None).unwrap();
+        let journal = journaled(&target, &staging, &staged);
+        let aside = temp.path().join("aside");
+        fs::rename(&folder, &aside).unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::rename(aside.join(staging.file_name().unwrap()), &staging).unwrap();
+        assert!(place(&root, &staging, &target, &staged, &journal).is_err());
+        assert!(!target.exists(), "the replacement gets no install");
+    }
+
+    /// Review 7, blocker 2: the install is the journaled stage under its new
+    /// name, so a stop after the move and before the catalog commits its
+    /// receipt still resumes it as this process's; the same bytes under
+    /// another identity stay `NameTaken`.
+    #[test]
+    fn a_stop_before_the_receipt_commits_resumes_the_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        let root = root_at(temp.path());
+        let (staging, staged) = stage_copy(&root, &source, &target, None).unwrap();
+        // The placement ran; its saved journal never committed.
+        place(&root, &staging, &target, &staged, &journaled(&target, &staging, &staged)).unwrap();
+        let resumed =
+            resume_install(temp.path(), &target, Some(&staging), Some(&staged), None, sync_install)
+                .unwrap();
+        let Resume::Installed(_, identity) = resumed else { panic!("the install resumes") };
+        assert_eq!(identity.identity, staged.identity);
+
+        let moved = temp.path().join("moved.fits");
+        fs::rename(&target, &moved).unwrap();
+        fs::copy(&moved, &target).unwrap();
+        let error =
+            resume_install(temp.path(), &target, Some(&staging), Some(&staged), None, sync_install)
+                .err()
+                .expect("equal bytes are not this install");
+        assert_eq!(error.reason, ProcessReason::NameTaken);
+    }
+
+    /// Review 7, blocker 3: a folder on another volume than the registered
+    /// one (a volume without stable file IDs mounted below it) gets no
+    /// partial copy, and a retry beside a journaled stage it cannot prove
+    /// its own adds no second one.
+    #[test]
+    fn an_unprovable_volume_or_stage_gets_no_partial_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) = (temp.path().join("source.fits"), temp.path().join("m/master.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        let partials = || {
+            fs::read_dir(temp.path().join("m")).map_or(0, |entries| {
+                entries
+                    .filter(|entry| {
+                        entry.as_ref().unwrap().file_name().to_string_lossy().ends_with(".partial")
+                    })
+                    .count()
+            })
+        };
+        let root = root_at(temp.path());
+        let folder = crate::inventory::observe_folder_identity(temp.path()).unwrap();
+        assert!(installable(&folder, &root));
+        let without_ids = crate::FileIdentity { file_id: None, ..folder.clone() };
+        let mut other = folder;
+        other.volume.stable_id = Some("ANOTHER-VOLUME".into());
+        assert!(!installable(&without_ids, &root), "a volume without stable IDs (exFAT)");
+        assert!(!installable(&other, &root), "another volume mounted below the location");
+
+        let mut elsewhere = root_at(temp.path());
+        elsewhere.location.identity.volume.stable_id = Some("ANOTHER-VOLUME".into());
+        let error = stage_copy(&elsewhere, &source, &target, None).unwrap_err();
+        assert_eq!(error.reason, ProcessReason::ImportFailed, "{}", error.detail);
+        assert_eq!(partials(), 0);
+
+        let (staging, mut staged) =
+            stage_copy(&root_at(temp.path()), &source, &target, None).unwrap();
+        staged.identity.file_id = None; // what restart evidence holds on exFAT
+        let error =
+            resume_install(temp.path(), &target, Some(&staging), Some(&staged), None, sync_install)
+                .err()
+                .expect("an unprovable stage is not restaged beside");
+        assert_eq!(error.reason, ProcessReason::ImportFailed, "{}", error.detail);
+        assert_eq!(partials(), 1, "no second partial");
+        assert!(staging.exists(), "the stage stays");
+    }
+
+    /// Review 7, blocker 4: a file with the master's bytes that replaced the
+    /// install between placement and final verification is not registered;
+    /// verification returns the journaled identity, never the replacement's.
+    #[test]
+    fn a_replacement_before_final_verification_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        let root = root_at(temp.path());
+        let (staging, staged) = stage_copy(&root, &source, &target, None).unwrap();
+        let placed =
+            place(&root, &staging, &target, &staged, &journaled(&target, &staging, &staged))
+                .unwrap();
+        let installed = placed.import_installed.unwrap();
+        let held = temp.path().join("held.fits");
+        fs::rename(&target, &held).unwrap();
+        fs::write(&target, b"master bytes").unwrap();
+        assert!(finish_install(&root, &target, &installed).is_err(), "the replacement is refused");
+        fs::remove_file(&target).unwrap();
+        fs::rename(&held, &target).unwrap();
+        let (_, verified) = finish_install(&root, &target, &installed).unwrap();
+        assert_eq!(verified, installed, "Register gets the journaled identity");
     }
 }

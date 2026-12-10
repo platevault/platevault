@@ -954,3 +954,38 @@ async fn the_full_flow_never_moves_a_raw() {
         assert_eq!(asset.availability, Availability::Available, "the catalog keeps it in place");
     }
 }
+
+// ── Review 7 (w2r2-review-2038-7) ────────────────────────────────────────────
+
+/// Blocker 1: once Stack ran, a Calibration folder that went missing, or
+/// another folder at its path (an unplugged drive's mount point), gets no
+/// master and no catalog entry; the folder is never recreated.
+#[tokio::test]
+async fn import_installs_nothing_without_the_registered_calibration_folder() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let root = fx.world.calibration.path.to_path_buf().unwrap();
+    let aside = root.with_file_name("calibration-unplugged");
+    for replaced in [false, true] {
+        fs::rename(&root, &aside).unwrap();
+        if replaced {
+            fs::create_dir(&root).unwrap();
+        }
+        fx.library().calibration_watch(&fx.host, false).await.unwrap();
+        let process = fx.library().catalog().calibration_process(id).await.unwrap();
+        assert_ne!(process.status(), ProcessStatus::Done, "replaced: {replaced}");
+        assert!(process.master_id.is_none(), "no catalog entry (replaced: {replaced})");
+        if replaced {
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 0, "the replacement gets no file");
+            fs::remove_dir(&root).unwrap();
+        } else {
+            assert!(!root.exists(), "the missing folder is not recreated");
+        }
+        fs::rename(&aside, &root).unwrap();
+    }
+    assert!(!root.join("masters").exists(), "nothing was installed in the real folder either");
+    assert!(fx.raws_untouched());
+    let done = fx.library().calibration_retry(id, &fx.host).await.unwrap();
+    assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.failure());
+}

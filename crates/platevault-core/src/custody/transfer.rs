@@ -515,6 +515,20 @@ pub(crate) enum Moved {
 /// [`rename_noreplace`], telling whether the entry was renamed or, on a
 /// volume without a no-replace rename or hard links, copied.
 pub(crate) fn move_noreplace(from: &Path, to: &Path) -> std::io::Result<Moved> {
+    move_noreplace_with(from, to, true)
+}
+
+/// [`move_noreplace`] without its copy fallback: `to` is `from` under its new
+/// name, with its identity, or nothing moves. A volume with neither a
+/// no-replace rename nor hard links answers `Unsupported`. A caller that
+/// journals the identity before the move uses it, so the object published at
+/// `to` is always the journaled one (review 7, blocker 2).
+pub(crate) fn rename_keeping_identity(from: &Path, to: &Path) -> std::io::Result<()> {
+    move_noreplace_with(from, to, false).map(drop)
+}
+
+#[cfg_attr(windows, allow(unused_variables))]
+fn move_noreplace_with(from: &Path, to: &Path, copy: bool) -> std::io::Result<Moved> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         use rustix::fs::{renameat_with, RenameFlags, CWD};
@@ -526,7 +540,7 @@ pub(crate) fn move_noreplace(from: &Path, to: &Path) -> std::io::Result<Moved> {
                 if [Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS]
                     .contains(&errno) =>
             {
-                without_noreplace(from, to)
+                without_noreplace(from, to, copy)
             }
             Err(error) => Err(error.into()),
         }
@@ -537,7 +551,7 @@ pub(crate) fn move_noreplace(from: &Path, to: &Path) -> std::io::Result<Moved> {
     }
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
     {
-        without_noreplace(from, to)
+        without_noreplace(from, to, copy)
     }
 }
 
@@ -546,9 +560,10 @@ pub(crate) fn move_noreplace(from: &Path, to: &Path) -> std::io::Result<Moved> {
 /// existing name atomically, and where the volume has no hard links either
 /// is copied by [`copy_onto_new`] and then removed. A folder goes
 /// [`over_placeholder`] once `mkdir` claimed `to`, which fails when anything
-/// is there.
+/// is there. Without `copy`, a file on a volume without hard links is not
+/// moved: `Unsupported`.
 #[cfg(unix)]
-fn without_noreplace(from: &Path, to: &Path) -> std::io::Result<Moved> {
+fn without_noreplace(from: &Path, to: &Path, copy: bool) -> std::io::Result<Moved> {
     let metadata = fs::symlink_metadata(from)?;
     if metadata.is_dir() {
         fs::create_dir(to)?;
@@ -560,6 +575,12 @@ fn without_noreplace(from: &Path, to: &Path) -> std::io::Result<Moved> {
     match moving.persist_noclobber(to) {
         Ok(()) => Ok(Moved::Renamed),
         Err(failure) if metadata.is_file() && lacks_links(&failure.error) => {
+            if !copy {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "this volume has neither a no-replace rename nor hard links",
+                ));
+            }
             let copied = copy_onto_new(from, to)?;
             remove_source(from, to, copied).map(Moved::Copied)
         }
@@ -1263,7 +1284,7 @@ mod tests {
     /// [`without_noreplace`] as a [`Rename`](crate::apply::files::Rename).
     #[cfg(unix)]
     fn without_primitive(from: &Path, to: &Path) -> io::Result<()> {
-        without_noreplace(from, to).map(drop)
+        without_noreplace(from, to, true).map(drop)
     }
 
     /// `View/` holding one file, and the name beside it a rename targets.
@@ -1327,7 +1348,7 @@ mod tests {
     fn without_the_primitive_a_folder_moves_onto_a_free_name() {
         let temp = tempfile::tempdir().unwrap();
         let (view, previous) = view_in(&temp);
-        without_noreplace(&view, &previous).unwrap();
+        without_noreplace(&view, &previous, true).unwrap();
         assert!(!view.exists());
         kept(&previous);
     }
@@ -1338,10 +1359,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (view, previous) = view_in(&temp);
         fs::create_dir(&previous).unwrap();
-        let error = without_noreplace(&view, &previous).unwrap_err();
+        let error = without_noreplace(&view, &previous, true).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "onto an empty folder: {error}");
         fs::write(previous.join("theirs.txt"), b"theirs").unwrap();
-        let error = without_noreplace(&view, &previous).unwrap_err();
+        let error = without_noreplace(&view, &previous, true).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "onto a folder with files: {error}");
         kept(&view);
         assert_eq!(fs::read(previous.join("theirs.txt")).unwrap(), b"theirs");
@@ -1406,11 +1427,11 @@ mod tests {
         let (from, to) = (temp.path().join("a.fits"), temp.path().join("b.fits"));
         fs::write(&from, b"ours").unwrap();
         fs::write(&to, b"theirs").unwrap();
-        let error = without_noreplace(&from, &to).unwrap_err();
+        let error = without_noreplace(&from, &to, true).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
         assert_eq!(fs::read(&to).unwrap(), b"theirs");
         fs::remove_file(&to).unwrap();
-        without_noreplace(&from, &to).unwrap();
+        without_noreplace(&from, &to, true).unwrap();
         assert!(!from.exists());
         assert_eq!(fs::read(&to).unwrap(), b"ours");
     }
