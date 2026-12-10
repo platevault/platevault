@@ -27,7 +27,13 @@ async function launch(page: Page, singleKey = true) {
     }
     const pointer: string[] = []
     w.__pointerEvents = pointer
-    const types = ["pointerover", "pointerenter", "pointerdown", "pointermove", "pointerup", "pointercancel", "pointerout", "pointerleave", "mouseover", "mouseenter", "mousedown", "mousemove", "mouseup", "mouseout", "mouseleave", "click", "dblclick", "auxclick", "contextmenu", "wheel"]
+    // Derived from the page's own on<type> handlers, so no Pointer or Mouse event type is missed
+    // (pointerrawupdate, gotpointercapture, lostpointercapture, wheel, ...).
+    const types = Object.getOwnPropertyNames(window)
+      .filter((k) => k.startsWith("on"))
+      .map((k) => k.slice(2))
+      .filter((t) => /^(pointer|mouse|gotpointercapture$|lostpointercapture$)/.test(t) || ["click", "dblclick", "auxclick", "contextmenu", "wheel"].includes(t))
+    w.__recordedTypes = types
     for (const type of types) window.addEventListener(type, (e) => {
         // A keyboard activation (Enter or Space on a button) dispatches a click with detail 0; a pointer click has detail >= 1.
         if (type === "click" && (e as MouseEvent).detail === 0) return
@@ -133,6 +139,16 @@ test.describe("J42 keyboard-first", () => {
     await page.mouse.move(200, 200)
     await page.mouse.move(240, 260)
     expect(await pointerEvents(page)).toContain("mousemove")
+  })
+
+  // Each type must be recorded: a synthetic event of that type must land in the recorder, so dropping one from the derived list fails here.
+  test("the pointer recorder covers every Pointer and Mouse event type", async ({ page }) => {
+    await launch(page)
+    const required = ["pointerover", "pointerenter", "pointerdown", "pointermove", "pointerup", "pointercancel", "pointerout", "pointerleave", "pointerrawupdate", "gotpointercapture", "lostpointercapture", "mouseover", "mouseenter", "mousedown", "mousemove", "mouseup", "mouseout", "mouseleave", "click", "dblclick", "auxclick", "contextmenu", "wheel"]
+    for (const type of required) {
+      await page.evaluate((t) => document.body.dispatchEvent(new Event(t, { bubbles: true })), type)
+      expect(await pointerEvents(page), `records ${type}`).toContain(type)
+    }
   })
 
   test("S8: the switch turns single-key shortcuts off by keyboard, G P does nothing, Ctrl+K still works, and it turns back on", async ({ page }) => {
