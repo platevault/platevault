@@ -263,4 +263,4 @@ The user archives the sessions of Project `NGC 7000 HOO` from Finish in its Wrap
   Evidence: D-W174, PRJ-FR-14, PR #2069 review · by: w1-ui (intent-gated)
 - **Δ12** 2026-12-10 · S1, S2, S3, S4, S5 · behavior-change
   Archive is Finish's choice in the one Wrap up dialog that Wrap up… in the Project menu opens, after Clean up and Move to Trash; its button reads **Archive and close**. Close without archive reads **Close project** and moves no files. The Wrap up ▾ dropdown is gone.
-  Evidence: D-W175 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)
+  Evidence: D-W180 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)

@@ -1,5 +1,5 @@
 /**
- * Wrap up… (D-W175): one item in the Project menu opens one guided dialog,
+ * Wrap up… (D-W180): one item in the Project menu opens one guided dialog,
  * Clean up, Move to Trash and Finish, resuming at the step the library has
  * not recorded. Each step shows only its settings, with one Proceed and Back;
  * Finish preselects the Default destination for Archive and close; confirm

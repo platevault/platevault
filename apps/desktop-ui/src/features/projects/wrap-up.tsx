@@ -1,5 +1,5 @@
 /**
- * Wrap up (065 PRJ-FR-14/15/25/32, 071 STO-FR-01 to 08, 13 to 17; D-W175):
+ * Wrap up (065 PRJ-FR-14/15/25/32, 071 STO-FR-01 to 08, 13 to 17; D-W180):
  * one Wrap up… item in the Project menu opens one guided dialog
  * (`wrap-up-flow.tsx`): Clean up, Move to Trash, then Finish; there is no
  * Wrap up stage. Each step holds only the settings it needs and one Proceed.
@@ -467,7 +467,7 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
   const offered = review?.sessions.filter(movable).map((s) => s.sessionId) ?? []
   const picked = ticked === null ? offered : offered.filter((id) => ticked.includes(id))
 
-  // Archive is Wrap up's Finish step, and its confirm reads Archive and close (D-W175).
+  // Archive is Wrap up's Finish step, and its confirm reads Archive and close (D-W180).
   const label = m.projects_wrap_up_archive_and_close()
   const blocked = (reason: string, blockers: Blocker[] = []): Action["unavailable"] => ({ action: m.actions_blocked({ action: label }), reason, blockers })
   const target = destinations.find((l) => l.location.id === chosen)?.location

@@ -232,7 +232,7 @@ The user wraps up Project `NGC 7000 HOO` after its View changes have been applie
 - G7: Out of scope for this journey: approving Clean up's View removal is not exercised, because S3b skips it so that the View's symlinks remain for Archive to repoint. J27 covers View removal.
 - G8: (dissolved 2026-10-12): answered by Round 8 P-TRASH2. S4 refuses F-prep while the View of open Project `NGC 7000 Ha deep` links it. The Project's own View holds no link to its library-Unusable frames once their Library removals are applied (P3), so S6 moves no View entry.
 - G9: Rests on provisional F4 copy, pending the owner's confirmation in PR #1804: "Project closed · Duplicate ▸" (PRJ-FR-25, S11a), "Move N processing files to Trash (size)" (PRJ-FR-15, S4 to S6) and the Clean up offer with Copies ticked and Symlinks unticked (D-W97, S3b). If the owner changes them, those steps change.
-- G11: (dissolved 2026-12-10): D-W175 records Move to Trash once per pass, and Back reopens it, so S9 and S9a each run their group as a new pass after Back.
+- G11: (dissolved 2026-12-10): D-W180 records Move to Trash once per pass, and Back reopens it, so S9 and S9a each run their group as a new pass after Back.
 - G10: D-W130 is observed only in part: no session in this journey has every frame Trashed, so no step shows that a Trashed session can't be edited (LIB-FR-18, LIB-FR-28; D-W130; owner's answer, 2026-10-20). Blocks readiness until a fixture does.
 
 ## Delta log
@@ -269,4 +269,4 @@ The user wraps up Project `NGC 7000 HOO` after its View changes have been applie
   Evidence: D-W174, PRJ-FR-14, PR #2069 review · by: w1-ui (intent-gated)
 - **Δ11** 2026-12-10 · S1, S2, S3, S3a, S3b, S4, S5, S6, S9, S9a, S11, S11a, S12, SC1, G11 · behavior-change
   The Wrap up ▾ dropdown and its four items are gone: **Wrap up…** in the Project menu opens one dialog with the steps Clean up, Move to Trash and Finish, one Proceed each. S9 and S9a use Back to reopen Move to Trash for their groups, and Finish's Archive confirm reads **Archive and close**.
-  Evidence: D-W175 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)
+  Evidence: D-W180 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)

@@ -219,4 +219,4 @@ Done means:
   Evidence: D-W174 (owner's rulings of 2026-12-10, astro_plan-ub0s1), 063 FR-024, PRJ-FR-14, STO-FR-13 · by: w1-ui (intent-gated)
 - **Δ7** 2026-12-10 · S9, S14 · behavior-change
   The Wrap up ▾ dropdown is gone. S14 opens **Wrap up…** from the Project menu with the keyboard: one dialog on Clean up with the steps Clean up, Move to Trash and Finish, where Escape closes it and focus returns to the Project menu button.
-  Evidence: D-W175 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)
+  Evidence: D-W180 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)

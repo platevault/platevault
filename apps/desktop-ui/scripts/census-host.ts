@@ -173,7 +173,7 @@ const ANSWERS: LibraryAnswers = {
   project_rows: () => [{ ...PROJECT, work: null }],
   project_inputs: () => INPUTS,
   project_progress: () => ({ projectId: PROJECT_ID, revision: 4, goals: [], warnings: [] }),
-  // Wrap up… in the Project menu (D-W175): an open Project at its first step.
+  // Wrap up… in the Project menu (D-W180): an open Project at its first step.
   project_wrap_up_status: () => ({ projectId: PROJECT_ID, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up" }) satisfies WrapUpStatus,
   // Its first step's review: one copy in the View, ticked.
   project_clean_up_review: () =>

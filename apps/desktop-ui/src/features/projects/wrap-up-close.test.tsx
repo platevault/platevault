@@ -1,5 +1,5 @@
 /**
- * Wrap up… in the Project menu (D-W175): one guided dialog, no Wrap up ▾
+ * Wrap up… in the Project menu (D-W180): one guided dialog, no Wrap up ▾
  * dropdown and no Wrap up stage; the old stage link redirects. Finish offers
  * Archive, read Archive and close, or Close without archive, read Close
  * project, which closes with `archive: null` and leaves every file where it

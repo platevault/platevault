@@ -196,4 +196,4 @@ The user wraps up the open Project `NGC 7000 HOO` through Clean up, Trash and Ar
   Evidence: D-W174, PRJ-FR-14, PR #2069 review · by: w1-ui (intent-gated)
 - **Δ9** 2026-12-10 · S1, S2, S3, S11a, S12, S13, S14 · behavior-change
   The Wrap up ▾ dropdown and its four items are gone. **Wrap up…** in the Project menu opens one dialog with the steps Clean up, Move to Trash and Finish, one Proceed per step and Back to reopen the step before; it opens on the first step not yet recorded. Finish offers Archive, whose button reads **Archive and close**, or Close without archive, whose button reads **Close project**.
-  Evidence: D-W175 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-022, FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)
+  Evidence: D-W180 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-022, FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)

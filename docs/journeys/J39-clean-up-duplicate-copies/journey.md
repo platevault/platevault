@@ -158,4 +158,4 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
   Evidence: D-W174, PRJ-FR-14, PR #2069 review · by: w1-ui (intent-gated)
 - **Δ7** 2026-12-10 · S3, S4, S5 · behavior-change
   Move to Trash is the second step of the one Wrap up dialog that Wrap up… in the Project menu opens; its Proceed runs the move, and proceeding with nothing ticked records it Skipped. The Wrap up ▾ dropdown is gone.
-  Evidence: D-W175 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)
+  Evidence: D-W180 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)

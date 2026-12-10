@@ -119,7 +119,7 @@ function ProjectView({ header, search, developerMode }: { header: ProjectHeader;
     setDuplicating(true)
     void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: withoutKey(search, "duplicate"), replace: true })
   }, [duplicateLinked, header.id, navigate, search])
-  // The Wrap up stage is gone (D-W175): an old link lands on the Project page.
+  // The Wrap up stage is gone (D-W180): an old link lands on the Project page.
   const wrapUpLinked = search.stage === "wrap-up"
   useEffect(() => {
     if (!wrapUpLinked) return
