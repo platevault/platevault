@@ -451,7 +451,7 @@ fn set_details_keeps_a_results_kind_and_channel() {
     );
     let kept: Vec<OutputObservation> =
         from(shell.invoke("project_output_rescan", &project).expect("Rescan"));
-    assert_eq!(kept[0].kind, Some(OutputKind::ChannelProduct), "a refusal changed nothing");
+    assert_eq!(kept[0].kind, Some(OutputKind::AssembledMosaic), "a refusal changed nothing");
     block_on(shell.app.state::<OutputWatch>().shutdown());
 }
 
