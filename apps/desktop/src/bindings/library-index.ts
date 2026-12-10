@@ -1510,15 +1510,18 @@ export const commands = {
 	rigFiltersGet: (equipmentId: string) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_get", { equipmentId })),
 	/**
 	 *  Replace a rig's filter list whole. Each filter selects the filter record
-	 *  of its id, which keeps its saved fields; only a new id creates a record,
-	 *  from the fields given. `edits` change listed filters' records in the same
-	 *  transaction, so a refused save changes no record and no rig's list.
+	 *  of its id, which keeps its saved fields; only a filter sent without an id
+	 *  creates a record, from the fields given. `edits` change listed filters'
+	 *  records in the same transaction, so a refused save changes no record and
+	 *  no rig's list.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for an invalid list or an edit that leaves any rig's list
-	 *  invalid, `Conflict` for a stale list or record revision,
-	 *  `NotFound` for unknown equipment and a retryable `PersistenceFailure` when
-	 *  the save did not commit; the previous list then stays in effect.
+	 *  invalid, `Conflict` for a stale list or record revision or for a filter
+	 *  record deleted since it was read (edited or selected by id; current
+	 *  revision 0), `NotFound` for unknown equipment and a retryable
+	 *  `PersistenceFailure` when the save did not commit; the previous list then
+	 *  stays in effect.
 	 */
 	rigFiltersSave: (equipmentId: string, filters: RigFilterInput[], expectedRevision: number, edits: RigFilterEditInput[]) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_save", { equipmentId, filters, expectedRevision, edits })),
 	/**
