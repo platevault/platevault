@@ -224,7 +224,7 @@ async fn adoption_rows_read_as_their_outcome() {
         assert_eq!(rows.iter().filter(|r| r.id == id).count(), 1, "{id} is listed once");
     }
     assert_eq!(row(&rows, failed).reasons, vec!["copy failed".to_string()]);
-    assert!(row(&rows, done).reasons.is_empty());
+    assert_eq!(row(&rows, done).reasons.len(), 0);
 }
 
 #[tokio::test]
