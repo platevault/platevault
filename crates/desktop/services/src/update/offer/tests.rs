@@ -15,7 +15,8 @@ use contracts_core::updates::{UpdatePhase, UpdateStatus};
 use tokio::sync::{oneshot, watch};
 
 use super::{
-    allows, Delivery, OfferAction, OfferChannel, OfferText, Offers, Refusal, Responder, Response,
+    allows, judge_launched, request_for, version_of, Delivery, LaunchQueue, LaunchResponder,
+    Launched, OfferAction, OfferChannel, OfferText, Offers, Refusal, Responder, Response,
     SystemOffer, UpdateOffer, OFFER_DEADLINE, PERSISTENT_OFFER_TIMEOUT,
 };
 use crate::channels::{Feed as _, Latest};
@@ -117,11 +118,19 @@ struct FakeSystem {
     posted: Arc<Mutex<Vec<(OfferText, Responder)>>>,
     pending: Arc<Mutex<Option<oneshot::Sender<Result<Delivery, Refusal>>>>>,
     withdrawn: Arc<Mutex<usize>>,
+    /// Where a response to an alert from an earlier run goes.
+    launch: Arc<Mutex<Option<LaunchResponder>>>,
 }
 
 impl FakeSystem {
     fn new(answer: Answer) -> Self {
-        Self { answer, posted: Arc::default(), pending: Arc::default(), withdrawn: Arc::default() }
+        Self {
+            answer,
+            posted: Arc::default(),
+            pending: Arc::default(),
+            withdrawn: Arc::default(),
+            launch: Arc::default(),
+        }
     }
 
     fn posted(&self) -> Vec<OfferText> {
@@ -153,6 +162,16 @@ impl FakeSystem {
         self.posted.lock().unwrap()[index].1.heads_up();
     }
 
+    /// The user presses `action` on the alert of `version` that an earlier
+    /// run of the app posted, which relaunched the app.
+    fn answer_from_earlier_run(&self, version: &str, action: &str) {
+        let launch = self.launch.lock().unwrap();
+        launch
+            .as_ref()
+            .expect("the offer attached")
+            .respond_identifier(&request_for(version), action);
+    }
+
     /// The OS answers the pending post.
     fn decide(&self, result: Result<Delivery, Refusal>) {
         let pending = self.pending.lock().unwrap().take().expect("a post is pending");
@@ -180,6 +199,10 @@ impl SystemOffer for FakeSystem {
 
     fn withdraw(&self) {
         *self.withdrawn.lock().unwrap() += 1;
+    }
+
+    fn attach_launch(&self, responder: LaunchResponder) {
+        *self.launch.lock().unwrap() = Some(responder);
     }
 }
 
@@ -527,6 +550,142 @@ async fn the_offer_speaks_the_locale_it_reads_at_the_time() {
             install_now: "Instalar agora".to_owned(),
             install_on_quit: "Instalar ao sair".to_owned(),
         }]
+    );
+}
+
+// astro-plan-fzwjn: a button pressed on an alert an earlier run posted
+// relaunches the app, which acts on it for its own release.
+
+#[tokio::test]
+async fn install_now_on_an_alert_from_an_earlier_run_installs_once_the_release_is_found() {
+    let (port, system, offers) = started(Answer::Now(Ok(Delivery::Persistent)));
+    system.answer_from_earlier_run("0.7.0", OfferAction::InstallNow.identifier());
+    port.publish(UpdatePhase::Checking, "0.7.0");
+    port.publish(UpdatePhase::Available, "0.7.0");
+    assert_eq!(port.first_calls().await, ["install_now"]);
+    published(&offers, &offer("0.7.0", OfferChannel::InApp)).await;
+    assert_eq!(system.posts(), 0, "the answered release was offered again");
+}
+
+#[tokio::test]
+async fn install_on_quit_on_an_alert_from_an_earlier_run_marks_install_on_quit() {
+    let (port, system, _offers) = started(Answer::Now(Ok(Delivery::Persistent)));
+    system.answer_from_earlier_run("0.7.0", OfferAction::InstallOnQuit.identifier());
+    port.publish(UpdatePhase::Available, "0.7.0");
+    assert_eq!(port.first_calls().await, ["install_on_quit"]);
+}
+
+#[tokio::test]
+async fn a_response_from_an_earlier_run_after_the_release_was_found_still_acts() {
+    let (port, system, offers) = on_screen().await;
+    system.answer_from_earlier_run("0.7.0", OfferAction::InstallNow.identifier());
+    assert_eq!(port.first_calls().await, ["install_now"]);
+    published(&offers, &offer("0.7.0", OfferChannel::InApp)).await;
+}
+
+#[tokio::test]
+async fn an_alert_from_an_earlier_run_for_an_older_release_is_ignored() {
+    let (port, system, offers) = started(Answer::Now(Ok(Delivery::Persistent)));
+    system.answer_from_earlier_run("0.6.9", OfferAction::InstallNow.identifier());
+    port.publish(UpdatePhase::Available, "0.7.0");
+    published(&offers, &offer("0.7.0", OfferChannel::System)).await;
+    assert_eq!(system.posts(), 1, "the newer release was not offered");
+    // A later status does not revive the dropped response.
+    port.publish(UpdatePhase::Available, "0.6.9");
+    published(&offers, &offer("0.6.9", OfferChannel::System)).await;
+    assert_eq!(port.calls(), NO_CALLS);
+}
+
+#[tokio::test]
+async fn an_alert_from_an_earlier_run_is_dropped_once_a_check_settles_on_up_to_date() {
+    let (port, system, offers) = started(Answer::Now(Ok(Delivery::Persistent)));
+    port.publish(UpdatePhase::UpToDate, "0.6.9");
+    system.answer_from_earlier_run("0.7.0", OfferAction::InstallNow.identifier());
+    // The response is judged before this status, which it precedes in the
+    // queue, and a later offer of its release does not revive it.
+    port.publish(UpdatePhase::Available, "0.7.1");
+    published(&offers, &offer("0.7.1", OfferChannel::System)).await;
+    port.publish(UpdatePhase::Available, "0.7.0");
+    published(&offers, &offer("0.7.0", OfferChannel::System)).await;
+    assert_eq!(port.calls(), NO_CALLS);
+}
+
+#[tokio::test]
+async fn a_body_click_on_an_alert_from_an_earlier_run_does_nothing() {
+    let (port, system, offers) = started(Answer::Now(Ok(Delivery::Persistent)));
+    system.answer_from_earlier_run("0.7.0", "com.apple.UNNotificationDefaultActionIdentifier");
+    port.publish(UpdatePhase::Available, "0.7.0");
+    published(&offers, &offer("0.7.0", OfferChannel::System)).await;
+    assert_eq!(port.calls(), NO_CALLS);
+}
+
+#[test]
+fn a_launch_response_waits_for_the_check_and_acts_only_for_its_installable_release() {
+    let status = |phase, version: &str| UpdateStatus {
+        phase,
+        version: Some(version.to_owned()),
+        body: None,
+        error: None,
+    };
+    let idle = UpdateStatus::idle();
+    assert_eq!(judge_launched(&idle, "0.7.0", OfferAction::InstallNow), Launched::Wait);
+    for action in OfferAction::ALL {
+        assert_eq!(
+            judge_launched(&status(UpdatePhase::Checking, "0.7.0"), "0.7.0", action),
+            Launched::Wait
+        );
+        assert_eq!(
+            judge_launched(&status(UpdatePhase::Available, "0.7.0"), "0.7.0", action),
+            Launched::Act
+        );
+        for phase in [
+            UpdatePhase::UpToDate,
+            UpdatePhase::CheckFailed,
+            UpdatePhase::Downloading,
+            UpdatePhase::Installing,
+        ] {
+            assert_eq!(judge_launched(&status(phase, "0.7.0"), "0.7.0", action), Launched::Drop);
+        }
+        assert_eq!(
+            judge_launched(&status(UpdatePhase::Available, "0.7.1"), "0.7.0", action),
+            Launched::Drop,
+            "{action:?} for a stale release"
+        );
+    }
+    let staged = status(UpdatePhase::InstallOnQuit, "0.7.0");
+    assert_eq!(judge_launched(&staged, "0.7.0", OfferAction::InstallNow), Launched::Act);
+    assert_eq!(judge_launched(&staged, "0.7.0", OfferAction::InstallOnQuit), Launched::Drop);
+}
+
+#[test]
+fn an_offer_request_names_its_release_and_nothing_else_does() {
+    assert_eq!(request_for("0.7.0"), "update-offer-0.7.0");
+    assert_eq!(version_of(&request_for("0.7.0-rc.1")), Some("0.7.0-rc.1"));
+    for other in ["update-offer", "update-offer-", "reminder-window-3", ""] {
+        assert_eq!(version_of(other), None, "{other}");
+    }
+}
+
+#[test]
+fn launch_responses_queue_until_the_offer_attaches_then_pass_straight_through() {
+    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let mut queue = LaunchQueue::default();
+    queue.deliver(&request_for("0.7.0"), OfferAction::InstallNow.identifier());
+    queue.deliver("reminder-window-3", OfferAction::InstallNow.identifier());
+    queue.attach(LaunchResponder { events });
+    queue.deliver(&request_for("0.7.1"), OfferAction::InstallOnQuit.identifier());
+    let delivered: Vec<_> = std::iter::from_fn(|| received.try_recv().ok())
+        .map(|event| match event {
+            super::Event::Launch { version, action } => (version, action),
+            _ => panic!("a launch response was reported as something else"),
+        })
+        .collect();
+    assert_eq!(
+        delivered,
+        [
+            ("0.7.0".to_owned(), OfferAction::InstallNow),
+            ("0.7.1".to_owned(), OfferAction::InstallOnQuit)
+        ]
     );
 }
 

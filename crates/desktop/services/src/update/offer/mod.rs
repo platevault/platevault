@@ -45,6 +45,14 @@
 //! The offer is made from the check result alone, so nothing downloads
 //! before a click.
 //!
+//! A button pressed on a notification an earlier run of the app posted
+//! reaches this run when the OS relaunches the app to deliver it (macOS,
+//! astro-plan-fzwjn). Its request identifier names its release
+//! ([`version_of`]), so the offer acts on it once the startup check finds
+//! that release installable, and drops it once the check settles on
+//! anything else (`judge_launched`). The answered release is not offered
+//! again.
+//!
 //! [`SystemOffer`] is the seam to the OS ([`platform`]): macOS posts through
 //! `UNUserNotificationCenter` in a category carrying both actions, Windows
 //! shows a toast under the `AppUserModelID` the installer registers, and
@@ -76,6 +84,23 @@ use super::UpdatePort;
 use crate::channels::{Feed as _, Latest};
 use crate::locale::{self, ShippedLocale};
 use crate::AppIdentity;
+
+/// The request identifier prefix of an offer notification, which the
+/// release's version follows.
+const REQUEST_PREFIX: &str = "update-offer-";
+
+/// The request identifier of the offer notification for `version`.
+#[must_use]
+pub fn request_for(version: &str) -> String {
+    format!("{REQUEST_PREFIX}{version}")
+}
+
+/// The release the offer notification `request` was posted for; `None` for
+/// any other notification.
+#[must_use]
+pub fn version_of(request: &str) -> Option<&str> {
+    request.strip_prefix(REQUEST_PREFIX).filter(|version| !version.is_empty())
+}
 
 /// The longest the OS may take to accept the offer, an unanswered macOS
 /// permission prompt included, before the in-app notice takes over.
@@ -222,6 +247,12 @@ enum Event {
     HeadsUp {
         version: String,
     },
+    /// A button on the notification for `version` that an earlier run of the
+    /// app posted.
+    Launch {
+        version: String,
+        action: OfferAction,
+    },
     /// The update status ended with the updater.
     Ended,
 }
@@ -259,6 +290,78 @@ impl Responder {
     }
 }
 
+/// Reports a button pressed on an offer notification that an earlier run of
+/// the app posted, from any thread.
+#[derive(Clone, Debug)]
+pub struct LaunchResponder {
+    events: mpsc::UnboundedSender<Event>,
+}
+
+impl LaunchResponder {
+    /// The notification `request` reported `identifier`. Only a button on an
+    /// offer notification counts: a body click, a close or another
+    /// notification changes nothing.
+    pub fn respond_identifier(&self, request: &str, identifier: &str) {
+        let (Some(version), Response::Chose(action)) =
+            (version_of(request), Response::from_identifier(identifier))
+        else {
+            return;
+        };
+        // A closed channel means the offer task ended with the updater.
+        self.events.send(Event::Launch { version: version.to_owned(), action }).ok();
+    }
+}
+
+/// Responses the OS delivers before the offer attaches, held until it does.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct LaunchQueue {
+    queued: Vec<(String, String)>,
+    responder: Option<LaunchResponder>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl LaunchQueue {
+    /// The notification `request` reported `identifier`.
+    fn deliver(&mut self, request: &str, identifier: &str) {
+        match &self.responder {
+            Some(responder) => responder.respond_identifier(request, identifier),
+            None => self.queued.push((request.to_owned(), identifier.to_owned())),
+        }
+    }
+
+    /// Pass every queued response, and each later one, to `responder`.
+    fn attach(&mut self, responder: LaunchResponder) {
+        for (request, identifier) in self.queued.drain(..) {
+            responder.respond_identifier(&request, &identifier);
+        }
+        self.responder = Some(responder);
+    }
+}
+
+/// What becomes of a button pressed on an earlier run's notification under
+/// the port's status.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Launched {
+    /// The in-app notice offers the button for its release: run it.
+    Act,
+    /// No check has settled yet.
+    Wait,
+    /// Stale: the release is not installable, another release is offered,
+    /// or the step already runs or is staged.
+    Drop,
+}
+
+fn judge_launched(status: &UpdateStatus, version: &str, action: OfferAction) -> Launched {
+    if allows(status, version, action) {
+        Launched::Act
+    } else if matches!(status.phase, UpdatePhase::Idle | UpdatePhase::Checking) {
+        Launched::Wait
+    } else {
+        Launched::Drop
+    }
+}
+
 /// The OS side of the offer: a system notification with both buttons.
 pub trait SystemOffer: Send + Sync + 'static {
     /// Show `text` with an Install now and an Install on quit button, and
@@ -275,6 +378,11 @@ pub trait SystemOffer: Send + Sync + 'static {
     /// Take the notification [`Self::post`] showed, or is still showing, off
     /// screen, where the OS allows it.
     fn withdraw(&self);
+
+    /// Report each button pressed on an offer notification that an earlier
+    /// run of the app posted to `responder`, those delivered already first.
+    /// Where the OS does not relaunch the app to deliver one, nothing.
+    fn attach_launch(&self, _responder: LaunchResponder) {}
 }
 
 #[cfg(target_os = "macos")]
@@ -327,6 +435,7 @@ impl Offers {
         let published = Arc::new(published);
         let (events, received) = mpsc::unbounded_channel();
         let statuses = forward_statuses(port.status(), events.clone());
+        system.attach_launch(LaunchResponder { events: events.clone() });
         let offer = Offer {
             status: port.status(),
             port,
@@ -336,6 +445,7 @@ impl Offers {
             published: Arc::clone(&published),
             offered: None,
             outstanding: None,
+            launched: None,
         };
         let task = async move {
             tokio::join!(statuses, offer.run(received));
@@ -379,6 +489,9 @@ struct Offer<P, S, L> {
     offered: Option<String>,
     /// The notification for `offered`, while it is posted and unanswered.
     outstanding: Option<Outstanding>,
+    /// A button pressed on an earlier run's notification, until a check
+    /// settles whether it still applies.
+    launched: Option<(String, OfferAction)>,
 }
 
 /// A posted notification the user has not answered.
@@ -408,6 +521,11 @@ where
                         self.on_response(&version, response);
                     }
                     Some(Event::HeadsUp { version }) => self.on_heads_up(&version),
+                    Some(Event::Launch { version, action }) => {
+                        self.launched = Some((version, action));
+                        let now = self.status.current();
+                        self.settle_launched(&now);
+                    }
                     Some(Event::Ended) | None => return,
                 },
                 () = at(self.carried_until()) => self.stop_carrying(),
@@ -416,6 +534,9 @@ where
     }
 
     async fn on_status(&mut self, status: UpdateStatus) {
+        if self.settle_launched(&status) {
+            return;
+        }
         let available = status.version.clone().filter(|_| status.phase == UpdatePhase::Available);
         match available {
             Some(version) if self.offered.as_ref() == Some(&version) => {
@@ -489,6 +610,34 @@ where
                 OfferAction::InstallOnQuit => port.install_on_quit().await,
             }
         });
+    }
+
+    /// Run the button pressed on an earlier run's notification once `status`
+    /// allows it, or drop it once `status` rules it out. True when it ran for
+    /// the release `status` offers, which is then not offered again: the
+    /// user already answered it.
+    fn settle_launched(&mut self, status: &UpdateStatus) -> bool {
+        let Some((version, action)) = self.launched.take() else { return false };
+        match judge_launched(status, &version, action) {
+            Launched::Wait => {
+                self.launched = Some((version, action));
+                false
+            }
+            Launched::Drop => {
+                tracing::info!(?action, version, phase = ?status.phase, "a stale offer button from an earlier run was ignored");
+                false
+            }
+            Launched::Act => {
+                let offered_now = status.phase == UpdatePhase::Available;
+                if offered_now && self.offered.as_deref() != Some(version.as_str()) {
+                    self.withdraw();
+                    self.offered = Some(version.clone());
+                    self.publish(&version, OfferChannel::InApp);
+                }
+                self.on_response(&version, Response::Chose(action));
+                offered_now
+            }
+        }
     }
 
     fn on_heads_up(&mut self, version: &str) {

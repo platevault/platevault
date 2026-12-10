@@ -20,7 +20,10 @@
 //!   chosen action's identifier: a button's, the default action's for a
 //!   click on the body, or the dismiss action's for a close (the categories
 //!   carry `CustomDismissAction`). A response to any other notification is
-//!   only acknowledged, as before.
+//!   only acknowledged, as before. A category with a listener
+//!   ([`listen`]) and no registration yet sends its responses to the
+//!   listener: a response that relaunched the app arrives before the app
+//!   registers anything (astro-plan-fzwjn).
 
 use std::collections::HashMap;
 use std::ptr::NonNull;
@@ -60,9 +63,13 @@ struct Category {
     on_present: Presenter,
 }
 
-/// The registered categories, by identifier.
+/// The registered categories, and the listeners for categories not
+/// registered yet, by identifier.
 #[derive(Default)]
-pub struct Categories(HashMap<String, Category>);
+pub struct Categories {
+    registered: HashMap<String, Category>,
+    listeners: HashMap<String, Handler>,
+}
 
 impl Categories {
     fn insert(
@@ -72,7 +79,11 @@ impl Categories {
         on_action: Handler,
         on_present: Presenter,
     ) {
-        self.0.insert(identifier.to_owned(), Category { actions, on_action, on_present });
+        self.registered.insert(identifier.to_owned(), Category { actions, on_action, on_present });
+    }
+
+    fn listen(&mut self, identifier: &str, on_action: Handler) {
+        self.listeners.insert(identifier.to_owned(), on_action);
     }
 
     /// How a notification in `category` shows while the app is frontmost, on
@@ -83,7 +94,7 @@ impl Categories {
         category: &str,
         banner_options: bool,
     ) -> UNNotificationPresentationOptions {
-        if !self.0.contains_key(category) {
+        if !self.registered.contains_key(category) {
             UNNotificationPresentationOptions::empty()
         } else if banner_options {
             UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List
@@ -93,21 +104,26 @@ impl Categories {
         }
     }
 
-    /// The handler for a response to a notification in `category`.
+    /// The handler for a response to a notification in `category`: its
+    /// registration's, else its listener.
     pub fn handler(&self, category: &str) -> Option<Handler> {
-        self.0.get(category).map(|category| Arc::clone(&category.on_action))
+        self.registered
+            .get(category)
+            .map(|category| &category.on_action)
+            .or_else(|| self.listeners.get(category))
+            .map(Arc::clone)
     }
 
     /// Who learns that a notification in `category` is shown while the app
     /// is frontmost.
     pub fn presenter(&self, category: &str) -> Option<Presenter> {
-        self.0.get(category).map(|category| Arc::clone(&category.on_present))
+        self.registered.get(category).map(|category| Arc::clone(&category.on_present))
     }
 
     /// Every registered category, as the framework takes them.
     fn built(&self) -> Retained<NSSet<UNNotificationCategory>> {
         let built: Vec<_> = self
-            .0
+            .registered
             .iter()
             .map(|(identifier, category)| build(identifier, &category.actions))
             .collect();
@@ -145,6 +161,22 @@ fn build(identifier: &str, actions: &[Action]) -> Retained<UNNotificationCategor
         &NSArray::new(),
         UNNotificationCategoryOptions::CustomDismissAction,
     )
+}
+
+/// Install the process's center delegate now, and send each response to a
+/// notification in `category` to `on_action` while `category` is not
+/// registered ([`NotificationCenter::register_category`]), with the
+/// notification's request identifier and the action identifier. Call it
+/// before the app finishes launching: the framework delivers a response
+/// that relaunched the app only to a delegate installed by then. It runs on
+/// a framework queue, so it must return promptly. False, and nothing
+/// installed, in a process without a bundle identifier.
+pub fn listen(category: &str, on_action: impl Fn(&str, &str) + Send + Sync + 'static) -> bool {
+    if NotificationCenter::current().is_none() {
+        return false;
+    }
+    registry().listen(category, Arc::new(on_action));
+    true
 }
 
 impl NotificationCenter {
@@ -277,6 +309,35 @@ mod tests {
         let handler = categories.handler(OFFER).expect("registered");
         handler("update-offer-0.7.0", "install-on-quit");
         assert_eq!(*seen.lock().unwrap(), ["update-offer-0.7.0:install-on-quit"]);
+    }
+
+    #[test]
+    fn a_listener_gets_responses_until_its_category_is_registered() {
+        let heard = Seen::default();
+        let mut categories = Categories::default();
+        let listened = Arc::clone(&heard);
+        categories.listen(
+            OFFER,
+            Arc::new(move |request, action| {
+                listened.lock().unwrap().push(format!("{request}:{action}"));
+            }),
+        );
+        categories.handler(OFFER).expect("listened")("update-offer-0.7.0", "install-now");
+        assert_eq!(*heard.lock().unwrap(), ["update-offer-0.7.0:install-now"]);
+        // A listener shows nothing while the app is frontmost, and adds no
+        // category for the framework.
+        assert_eq!(
+            categories.presentation(OFFER, true),
+            UNNotificationPresentationOptions::empty()
+        );
+        assert!(categories.presenter(OFFER).is_none());
+        assert!(categories.registered.is_empty());
+
+        let seen = Seen::default();
+        register(&mut categories, Vec::new(), &seen);
+        categories.handler(OFFER).expect("registered")("update-offer-0.7.1", "install-now");
+        assert_eq!(*seen.lock().unwrap(), ["update-offer-0.7.1:install-now"]);
+        assert_eq!(heard.lock().unwrap().len(), 1, "the listener still heard a response");
     }
 
     #[test]
