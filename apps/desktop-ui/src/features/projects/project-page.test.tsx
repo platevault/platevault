@@ -735,7 +735,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
       await waitFor(() => expect(edit).not.toHaveAttribute("aria-disabled", "true"))
       await user.click(edit)
       const dialog = await screen.findByRole("dialog", { name: m.project_goals_edit() })
-      const field = within(within(dialog).getByRole("region", { name: "NGC 7000" })).getByRole("spinbutton", { name: m.goal_usable_hours() })
+      const field = within(within(dialog).getByRole("region", { name: "NGC 7000" })).getByRole("spinbutton", { name: m.goal_hours() })
       await user.clear(field)
       await user.type(field, hours)
       await save(dialog, user)
