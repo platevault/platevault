@@ -152,6 +152,13 @@ impl UpdatePort for FakePort {
     fn check_for_launch(&self) -> LaunchCheck {
         let (send, checked) = oneshot::channel();
         let mut under_way = self.launch_checked.lock().unwrap();
+        let now = self.status.borrow().clone();
+        if under_way.is_none() && !matches!(now.phase, UpdatePhase::Idle | UpdatePhase::Checking) {
+            // A check already settled: the press is judged against it.
+            send.send(now).ok();
+            let settled = u64::try_from(*self.launch_checks.lock().unwrap()).unwrap();
+            return LaunchCheck::new(settled, checked);
+        }
         let (check, bound) = under_way.get_or_insert_with(|| {
             let mut started = self.launch_checks.lock().unwrap();
             *started += 1;
@@ -714,7 +721,9 @@ async fn a_response_from_an_earlier_run_after_the_release_was_found_acts_and_wit
 async fn an_alert_from_an_earlier_run_for_an_older_release_is_ignored() {
     let (port, system, offers) = started(Answer::Now(Ok(Delivery::Persistent)));
     system.answer_from_earlier_run("0.6.9", OfferAction::InstallNow.identifier());
+    until("the launch check", || port.launch_checks() == 1).await;
     port.publish(UpdatePhase::Available, "0.7.0");
+    port.finish_launch_check(Some(status_of(UpdatePhase::Available, "0.7.0")));
     published(&offers, &offer("0.7.0", OfferChannel::System)).await;
     assert_eq!(system.posts(), 1, "the newer release was not offered");
     // A later status does not revive the dropped response.
@@ -791,6 +800,58 @@ async fn a_press_after_its_check_ended_but_before_that_result_is_handled_waits_f
     until("both presses settled", || offers.launches_settled() == 2).await;
     assert_eq!(port.calls(), ["install_on_quit"], "the first press acted on B's result");
     assert_eq!(port.releases(), ["0.7.0"]);
+}
+
+#[tokio::test]
+async fn a_press_is_bound_on_receipt_though_the_offer_task_runs_after_a_later_check() {
+    // The offer is built but its task held: the press arrives first.
+    let port = FakePort::new();
+    let system = FakeSystem::new(Answer::Now(Ok(Delivery::Persistent)));
+    let (offers, task) = Offers::new(port.clone(), system.clone(), base);
+    system.answer_from_earlier_run("0.7.0", OfferAction::InstallNow.identifier());
+    assert_eq!(port.launch_checks(), 1, "the press was not bound on receipt");
+    // Startup check A finds nothing; manual check B finds the release the
+    // press was for, all before the offer task first runs.
+    port.publish(UpdatePhase::Checking, "0.6.9");
+    port.publish(UpdatePhase::UpToDate, "0.6.9");
+    port.finish_launch_check(Some(status_of(UpdatePhase::UpToDate, "0.6.9")));
+    port.publish(UpdatePhase::Checking, "0.6.9");
+    port.publish(UpdatePhase::Available, "0.7.0");
+    tokio::spawn(task);
+
+    until("the press dropped", || offers.launches_settled() == 1).await;
+    published(&offers, &offer("0.7.0", OfferChannel::System)).await;
+    assert_eq!(port.calls(), NO_CALLS, "B's result installed a press bound to A");
+    assert_eq!(port.releases(), Vec::<String>::new());
+    assert_eq!(system.posts(), 1);
+}
+
+#[tokio::test]
+async fn an_older_checks_result_leaves_a_newer_checks_alert_alone() {
+    let (port, system, offers) = started(Answer::OnDemand);
+    system.answer_from_earlier_run("0.7.0", OfferAction::InstallNow.identifier());
+    until("the launch check", || port.launch_checks() == 1).await;
+    // Check A found V, which waits for the press; its result is not
+    // handled before check B finds W, which is posted and then dismissed.
+    port.publish(UpdatePhase::Available, "0.7.0");
+    port.publish(UpdatePhase::Checking, "0.7.0");
+    port.publish(UpdatePhase::Available, "0.7.1");
+    until("W posted", || system.posts() == 1).await;
+    system.decide(Ok(Delivery::Persistent));
+    published(&offers, &offer("0.7.1", OfferChannel::System)).await;
+    system.answer_last(Response::Dismissed);
+    published(&offers, &offer("0.7.1", OfferChannel::InApp)).await;
+    port.finish_launch_check(Some(status_of(UpdatePhase::Available, "0.7.0")));
+
+    until("the press dropped", || offers.launches_settled() == 1).await;
+    // Let the offer task handle anything it queued after the result.
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(system.posts(), 1, "W was posted again");
+    assert_eq!(system.withdrawn(), 0, "V's result withdrew W");
+    assert_eq!(offers.current(), offer("0.7.1", OfferChannel::InApp));
+    assert_eq!(port.calls(), NO_CALLS);
 }
 
 #[tokio::test]

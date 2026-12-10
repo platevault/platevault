@@ -235,25 +235,50 @@ pub trait UpdatePort: Send + Sync {
     /// press, never a second request. The handle resolves with the status
     /// that check settled on, which the button is judged against, and never
     /// a later check's; with the status shown when a check had already
-    /// settled; or `None` when the updater ends first.
+    /// settled; or `None` when the updater ends first. A check it starts
+    /// runs where the handle is awaited, so it may be called from a native
+    /// thread without a runtime.
     fn check_for_launch(&self) -> LaunchCheck;
 }
 
 /// The one check a press from an earlier run's notification is bound to
 /// ([`UpdatePort::check_for_launch`]). Resolves with the status that check
-/// settled on, or `None` when the updater ended first.
-#[derive(Debug)]
+/// settled on, or `None` when the updater ended first. A check the binding
+/// started runs while this is awaited, on the awaiting task's runtime, not
+/// on the thread that bound it.
 pub struct LaunchCheck {
     /// Which check: presses bound to the same check share it.
     pub check: u64,
+    /// The check this binding started, run to its end before the result is
+    /// read.
+    start: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
     result: oneshot::Receiver<UpdateStatus>,
+}
+
+impl fmt::Debug for LaunchCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LaunchCheck")
+            .field("check", &self.check)
+            .field("starts", &self.start.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl LaunchCheck {
     /// The handle of check `check`, told its status through `result`.
     #[must_use]
     pub const fn new(check: u64, result: oneshot::Receiver<UpdateStatus>) -> Self {
-        Self { check, result }
+        Self { check, start: None, result }
+    }
+
+    /// The handle of check `check`, which `start` runs once awaited.
+    #[must_use]
+    pub fn starting(
+        check: u64,
+        start: impl Future<Output = ()> + Send + 'static,
+        result: oneshot::Receiver<UpdateStatus>,
+    ) -> Self {
+        Self { check, start: Some(Box::pin(start)), result }
     }
 }
 
@@ -261,6 +286,12 @@ impl Future for LaunchCheck {
     type Output = Option<UpdateStatus>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if let Some(start) = &mut self.start {
+            if start.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            self.start = None;
+        }
         Pin::new(&mut self.result).poll(cx).map(Result::ok)
     }
 }
@@ -670,11 +701,13 @@ impl Updater {
                 self.set(&mut state, State::Checking);
                 self.check_waiters().push(send);
                 drop(state);
+                // Not spawned here: this may run on a native callback
+                // thread. The fetch runs where the handle is awaited.
                 let updater = self.clone();
-                tokio::spawn(async move {
+                let start = async move {
                     updater.finish_check(include_candidates).await;
-                });
-                LaunchCheck::new(latest + 1, result)
+                };
+                LaunchCheck::starting(latest + 1, start, result)
             }
             // A check already settled: judge against what it left.
             _ => {

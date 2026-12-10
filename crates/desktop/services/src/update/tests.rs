@@ -701,6 +701,24 @@ async fn a_press_after_a_check_settled_is_bound_to_the_check_then_under_way() {
 }
 
 #[tokio::test]
+async fn a_press_bound_on_a_thread_without_a_runtime_runs_its_check_where_it_is_awaited() {
+    let signer = Signer::new();
+    let source = FakeSource::release(&signer, b"new AppImage");
+    let rig = Rig::new(&signer, &source, Box::new(FakeInstaller::answering(vec![])));
+    rig.updater.check_on_startup(false, false).await;
+    // The native callback thread binds the press: it has no runtime.
+    let native = rig.updater.clone();
+    let bound = std::thread::spawn(move || native.check_for_launch())
+        .join()
+        .expect("binding on a thread without a runtime panicked");
+    assert_eq!(rig.phase(), UpdatePhase::Checking, "the press was not bound on receipt");
+
+    let result = tokio::time::timeout(WAIT, bound).await.expect("settled");
+    assert_eq!(result.map(|status| status.phase), Some(UpdatePhase::Available));
+    assert_eq!(source.manifest_requests(), 1);
+}
+
+#[tokio::test]
 async fn a_press_before_the_preferences_reserves_the_automatic_startup_check() {
     let signer = Signer::new();
     let source = FakeSource::release(&signer, b"new AppImage");

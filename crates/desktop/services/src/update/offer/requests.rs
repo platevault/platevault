@@ -52,13 +52,16 @@ impl Responders {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use contracts_core::updates::{UpdatePhase, UpdateStatus};
-    use tokio::sync::mpsc;
+    use tokio::sync::{mpsc, oneshot};
 
     use super::super::{
         allows, request_for, Event, LaunchResponder, OfferAction, Responder, Response,
     };
     use super::Responders;
+    use crate::update::LaunchCheck;
 
     #[test]
     fn a_response_to_an_older_alert_answers_for_its_own_release_and_is_dropped() {
@@ -119,12 +122,14 @@ mod tests {
     #[test]
     fn a_response_no_post_of_this_run_made_goes_to_the_launch_responder() {
         let (events, mut received) = mpsc::unbounded_channel();
+        let bind = Arc::new(|| LaunchCheck::new(7, oneshot::channel().1));
         let responders =
-            Responders { launch: Some(LaunchResponder { events }), ..Responders::default() };
+            Responders { launch: Some(LaunchResponder { events, bind }), ..Responders::default() };
         responders.respond(&request_for("0.7.0"), OfferAction::InstallOnQuit.identifier());
-        let Ok(Event::Launch { version, action }) = received.try_recv() else {
+        let Ok(Event::Launch { version, action, bound }) = received.try_recv() else {
             panic!("the response did not reach the launch responder");
         };
         assert_eq!((version.as_str(), action), ("0.7.0", OfferAction::InstallOnQuit));
+        assert_eq!(bound.check, 7, "the press was not bound on receipt");
     }
 }

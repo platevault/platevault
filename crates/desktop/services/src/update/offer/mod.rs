@@ -80,6 +80,7 @@ mod windows;
 mod xdg;
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -90,7 +91,7 @@ use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use super::UpdatePort;
+use super::{LaunchCheck, UpdatePort};
 use crate::channels::{Feed as _, Latest};
 use crate::locale::{self, ShippedLocale};
 use crate::AppIdentity;
@@ -258,10 +259,11 @@ enum Event {
         version: String,
     },
     /// A button on the notification for `version` that an earlier run of the
-    /// app posted.
+    /// app posted, bound on receipt to the check that judges it.
     Launch {
         version: String,
         action: OfferAction,
+        bound: LaunchCheck,
     },
     /// Check `check`, which responses from an earlier run are bound to,
     /// settled on this status; `None` when the updater ended first.
@@ -308,23 +310,34 @@ impl Responder {
 
 /// Reports a button pressed on an offer notification that an earlier run of
 /// the app posted, from any thread.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct LaunchResponder {
     events: mpsc::UnboundedSender<Event>,
+    /// The port's [`UpdatePort::check_for_launch`].
+    bind: Arc<dyn Fn() -> LaunchCheck + Send + Sync>,
+}
+
+impl fmt::Debug for LaunchResponder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LaunchResponder").finish_non_exhaustive()
+    }
 }
 
 impl LaunchResponder {
     /// The notification `request` reported `identifier`. Only a button on an
     /// offer notification counts: a body click, a close or another
-    /// notification changes nothing.
+    /// notification changes nothing. The press is bound to its check here,
+    /// on receipt, under the updater's lock: however late the offer task
+    /// handles it, no later check judges it.
     pub fn respond_identifier(&self, request: &str, identifier: &str) {
         let (Some(version), Response::Chose(action)) =
             (version_of(request), Response::from_identifier(identifier))
         else {
             return;
         };
+        let bound = (self.bind)();
         // A closed channel means the offer task ended with the updater.
-        self.events.send(Event::Launch { version: version.to_owned(), action }).ok();
+        self.events.send(Event::Launch { version: version.to_owned(), action, bound }).ok();
     }
 }
 
@@ -432,7 +445,11 @@ impl Offers {
         let statuses = forward_statuses(port.status(), events.clone());
         // The buttons' words; the version is not part of them.
         match OfferText::new(locale(), "") {
-            Ok(text) => system.attach_launch(LaunchResponder { events: events.clone() }, &text),
+            Ok(text) => {
+                let binder = port.clone();
+                let bind = Arc::new(move || binder.check_for_launch());
+                system.attach_launch(LaunchResponder { events: events.clone(), bind }, &text);
+            }
             Err(error) => {
                 tracing::warn!(%error, "a button pressed on an earlier run's alert cannot reach the offer");
             }
@@ -540,7 +557,9 @@ where
                         self.on_response(&version, response);
                     }
                     Some(Event::HeadsUp { version }) => self.on_heads_up(&version),
-                    Some(Event::Launch { version, action }) => self.on_launch(version, action),
+                    Some(Event::Launch { version, action, bound }) => {
+                        self.on_launch(version, action, bound);
+                    }
                     Some(Event::LaunchChecked { check, result }) => {
                         self.on_launch_checked(check, result).await;
                     }
@@ -641,24 +660,14 @@ where
     }
 
     /// A button pressed on the notification for `version` an earlier run
-    /// posted. A check that already settled judges it now; else the updater
-    /// binds it to one check before anything else runs, and it waits for
-    /// that check's result.
-    fn on_launch(&mut self, version: String, action: OfferAction) {
-        let now = self.status.current();
-        if judge_launched(&now, &version, action) != Launched::Wait {
-            self.settle_launched(&version, action, &now);
-            return;
-        }
-        let bound = self.port.check_for_launch();
+    /// posted, bound on receipt to `bound`: it waits for that check's result
+    /// alone, which a check settled before the press already holds.
+    fn on_launch(&mut self, version: String, action: OfferAction, bound: LaunchCheck) {
         let check = bound.check;
-        let presses = self.launched.entry(check).or_default();
-        let first = presses.is_empty();
-        presses.insert(version, action);
-        if !first {
-            // An earlier press bound to the same check already waits for it.
-            return;
-        }
+        self.launched.entry(check).or_default().insert(version, action);
+        // One wait per press: a handle that started its check runs it to
+        // the end, here on the app's runtime. Only the first result for a
+        // check settles its presses.
         let events = self.events.clone();
         tokio::spawn(async move {
             let result = bound.await;
@@ -671,8 +680,9 @@ where
     /// is then forgotten. Presses bound to another check keep waiting.
     /// Whatever the status shows now is offered as usual.
     async fn on_launch_checked(&mut self, check: u64, result: Option<UpdateStatus>) {
+        let Some(presses) = self.launched.remove(&check) else { return };
         let result = result.unwrap_or_else(UpdateStatus::idle);
-        for (version, action) in self.launched.remove(&check).unwrap_or_default() {
+        for (version, action) in presses {
             self.settle_launched(&version, action, &result);
         }
         let now = self.status.current();
@@ -680,10 +690,18 @@ where
     }
 
     /// Run the button pressed on an earlier run's notification for
-    /// `version` when `result` offers it, else drop it.
+    /// `version` when `result` offers it, else drop it. A result a newer
+    /// check has since replaced touches neither the release offered nor its
+    /// alert.
     fn settle_launched(&mut self, version: &str, action: OfferAction, result: &UpdateStatus) {
         if judge_launched(result, version, action) != Launched::Act {
             tracing::info!(?action, version, phase = ?result.phase, "a stale offer button from an earlier run was ignored");
+            self.settled_one();
+            return;
+        }
+        let now = self.status.current();
+        if !allows(&now, version, action) {
+            tracing::info!(?action, version, phase = ?now.phase, "a newer check replaced the release an earlier run's button was for");
             self.settled_one();
             return;
         }
