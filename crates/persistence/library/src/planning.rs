@@ -265,12 +265,16 @@ impl Catalog {
     /// revision is not valid.
     pub async fn editable_home_criteria(&self) -> Result<HomeCriteria> {
         let mut conn = self.reader().await?;
-        let revision = plan_criteria::library_revision(&mut conn).await?;
-        let criteria = plan_criteria::read_library(&mut conn)
-            .await
-            .ok()
-            .map(|library| home_view(&library.criteria));
-        Ok(HomeCriteria { criteria, revision })
+        Ok(match plan_criteria::library_row(&mut conn).await? {
+            plan_criteria::LibraryRow::Missing => HomeCriteria { criteria: None, revision: 0 },
+            plan_criteria::LibraryRow::Invalid { revision, .. } => {
+                HomeCriteria { criteria: None, revision }
+            }
+            plan_criteria::LibraryRow::Valid(library) => HomeCriteria {
+                criteria: Some(home_view(&library.criteria)),
+                revision: library.revision,
+            },
+        })
     }
 
     /// Whether the recorded library criteria Home reads are present but not
@@ -278,13 +282,14 @@ impl Catalog {
     /// whole.
     ///
     /// # Errors
-    /// `PersistenceFailure` for an unreadable catalog.
+    /// `PersistenceFailure` for an unreadable catalog or a row whose
+    /// revision is not valid.
     pub async fn home_criteria_corrupt(&self) -> Result<bool> {
         let mut conn = self.reader().await?;
-        if plan_criteria::library_revision(&mut conn).await.unwrap_or(0) == 0 {
-            return Ok(false);
-        }
-        Ok(plan_criteria::read_library(&mut conn).await.is_err())
+        Ok(matches!(
+            plan_criteria::library_row(&mut conn).await?,
+            plan_criteria::LibraryRow::Invalid { .. }
+        ))
     }
 
     /// Save Home's criteria into the library criteria over revision

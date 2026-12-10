@@ -654,3 +654,155 @@ async fn a_site_keeps_its_obstruction_floor_and_an_old_site_reads_zero() {
         .await;
     assert!(refused.is_err(), "the floor stays below 90");
 }
+
+/// Until the Settings writer retires, a Moon edit saved through it after the
+/// upgrade lands in the library criteria in the same transaction.
+#[tokio::test]
+async fn a_settings_moon_edit_after_the_upgrade_reaches_the_library_criteria() {
+    let fx = Fixture::new();
+    version_29_catalog(&fx.db, None, Some(seed_moon_with(&[]))).await;
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let before = catalog.library_plan_criteria().await.unwrap();
+
+    let (mut settings, revision) = catalog.workflow_settings().await.unwrap();
+    let edited = MoonAvoidanceCurve { distance_deg: 82.0, width_days: 3.0 };
+    settings.moon_avoidance.set(Band::Oiii, edited);
+    catalog.save_workflow_settings(revision, &settings).await.unwrap();
+
+    let after = catalog.library_plan_criteria().await.unwrap();
+    assert_eq!(after.criteria.moon.curve(Band::Oiii), edited);
+    assert_eq!(after.revision, before.revision + 1);
+    let mut expected = before.criteria;
+    expected.moon.set(Band::Oiii, edited);
+    assert_eq!(after.criteria, expected, "only the edited band changes");
+    let project = insert_project(&fx.db, "open").await;
+    let effective = catalog.project_plan_criteria(project).await.unwrap().effective;
+    assert_eq!(effective.values.moon.curve(Band::Oiii), edited);
+}
+
+/// A Settings save that leaves the Moon curves as they were does not undo a
+/// newer library edit.
+#[tokio::test]
+async fn a_settings_save_without_a_moon_edit_keeps_the_library_curves() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let library = catalog.library_plan_criteria().await.unwrap();
+    let mut values = library.criteria;
+    let newer = MoonAvoidanceCurve { distance_deg: 90.0, width_days: 4.0 };
+    values.moon.set(Band::Oiii, newer);
+    let saved = catalog.save_library_plan_criteria(library.revision, &values).await.unwrap();
+
+    let (mut settings, revision) = catalog.workflow_settings().await.unwrap();
+    settings
+        .moon_avoidance
+        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 50.0, width_days: 6.0 });
+    catalog.save_workflow_settings(revision, &settings).await.unwrap();
+    let after = catalog.library_plan_criteria().await.unwrap();
+    assert_eq!(after.criteria.moon.curve(Band::Oiii), newer, "OIII was not edited in Settings");
+    assert_eq!(
+        after.criteria.moon.curve(Band::Ha),
+        MoonAvoidanceCurve { distance_deg: 50.0, width_days: 6.0 }
+    );
+    assert_eq!(after.revision, saved.revision + 1);
+
+    let (settings, revision) = catalog.workflow_settings().await.unwrap();
+    catalog.save_workflow_settings(revision, &settings).await.unwrap();
+    assert_eq!(catalog.library_plan_criteria().await.unwrap(), after, "no Moon edit, no write");
+}
+
+/// A query that fails while Home reads the library row is an error, never a
+/// row to repair.
+#[tokio::test]
+async fn home_reports_a_failed_library_query_as_an_error() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx.db).await;
+    // The view fails only when the values are read: the revision alone
+    // still reads.
+    sqlx::raw_sql(
+        "ALTER TABLE library_plan_criteria RENAME TO library_plan_criteria_real; \
+         CREATE VIEW library_plan_criteria AS SELECT id, min_altitude_deg, darkness, \
+         abs(-9223372036854775808) AS moon, min_duration_minutes, revision, updated_at \
+         FROM library_plan_criteria_real;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    for error in [
+        catalog.editable_home_criteria().await.unwrap_err(),
+        catalog.home_criteria_corrupt().await.unwrap_err(),
+        catalog.home_criteria().await.unwrap_err(),
+    ] {
+        assert_eq!(kind(&error), "persistence_failure", "{error:?}");
+    }
+}
+
+/// Home's editor reads its criteria and their revision from one row, so a
+/// save landing between reads never pairs one revision with another's values.
+#[tokio::test]
+async fn home_never_pairs_a_revision_with_another_saves_values() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let altitude = |revision: u64| 10.0 + f64::from(u32::try_from(revision).unwrap());
+    let writes = async {
+        for _ in 0..40 {
+            let current = catalog.editable_home_criteria().await.unwrap().revision;
+            let criteria = PlanCriteria {
+                min_altitude_deg: altitude(current + 1),
+                darkness: Darkness::Nautical,
+                moon: MoonCriterion::None,
+                min_duration_minutes: 30,
+            };
+            catalog.save_home_criteria(current, &criteria).await.unwrap();
+            tokio::task::yield_now().await;
+        }
+    };
+    let reads = async {
+        for _ in 0..400 {
+            let read = catalog.editable_home_criteria().await.unwrap();
+            if read.revision > 1 {
+                let criteria = read.criteria.expect("a valid row");
+                assert_eq!(criteria.min_altitude_deg, altitude(read.revision));
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::join!(writes, reads);
+}
+
+async fn stored_override(db: &Path, project: Uuid, moon: &str) {
+    let mut conn = raw(db).await;
+    sqlx::query(
+        "INSERT INTO project_plan_criteria_override (project_id, moon, revision, updated_at) \
+         VALUES (?1, ?2, 1, 'x')",
+    )
+    .bind(project.to_string())
+    .bind(moon)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+}
+
+/// A stored band left out inherits; a band stored as null or a key naming no
+/// band is not a valid record and is refused, not read as inheritance.
+#[tokio::test]
+async fn a_stored_project_moon_override_refuses_null_and_unknown_bands() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+
+    let absent = insert_project(&fx.db, "open").await;
+    stored_override(&fx.db, absent, r#"{"OIII":{"distanceDeg":80.0,"widthDays":6.0}}"#).await;
+    let read = catalog.project_plan_criteria(absent).await.unwrap();
+    assert_eq!(read.effective.sources.moon.get(Band::Ha), CriteriaSource::Library);
+    assert_eq!(read.effective.sources.moon.get(Band::Oiii), CriteriaSource::Project);
+
+    for moon in [r#"{"Ha":null}"#, r#"{"HA":{"distanceDeg":80.0,"widthDays":6.0}}"#] {
+        let project = insert_project(&fx.db, "open").await;
+        stored_override(&fx.db, project, moon).await;
+        let error = catalog.project_plan_criteria(project).await.unwrap_err();
+        assert_eq!(kind(&error), "persistence_failure", "{moon}: {error:?}");
+    }
+}
