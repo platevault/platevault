@@ -235,7 +235,7 @@ quantize
 set_integer
 write_xisf
 
-# astro_plan-z88xu: the desktop pages now read through the `*_conn` variants
+# astro-plan-z88xu: the desktop pages now read through the `*_conn` variants
 # inside one read transaction. These pool wrappers stay as the public API for
 # tests and non-snapshot callers.
 count_audit_entries
