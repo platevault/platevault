@@ -1646,7 +1646,7 @@ export const commands = {
 	 *  # Errors
 	 *  `InvalidInput` naming `night` when it is not a date.
 	 */
-	planningPlan: (night: string) => typedError<PlanRecord, ErrorResponse>(__TAURI_INVOKE("planning_plan", { night })),
+	planningPlan: (night: string) => typedError<PlanRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("planning_plan", { night })),
 	/**
 	 *  Add a saved Target to a night's plan (Add to plan) or remove it (Remove
 	 *  from plan) at the plan's revision. The Target record and its decision
@@ -1656,7 +1656,7 @@ export const commands = {
 	 *  `InvalidInput` naming `night` when it is not a date; `NotFound` for an
 	 *  unknown Target; `Conflict` naming the night's plan for a stale revision.
 	 */
-	planningSetPlanned: (targetId: string, night: string, planned: boolean, expectedRevision: number) => typedError<PlanRecord, ErrorResponse>(__TAURI_INVOKE("planning_set_planned", { targetId, night, planned, expectedRevision })),
+	planningSetPlanned: (targetId: string, night: string, planned: boolean, expectedRevision: number) => typedError<PlanRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("planning_set_planned", { targetId, night, planned, expectedRevision })),
 	/**
 	 *  Clear a night's plan at its revision; the plan keeps its moved revision.
 	 * 
@@ -1664,7 +1664,7 @@ export const commands = {
 	 *  `InvalidInput` naming `night` when it is not a date; `Conflict` naming
 	 *  the night's plan for a stale revision.
 	 */
-	planningDeletePlan: (night: string, expectedRevision: number) => typedError<PlanRecord, ErrorResponse>(__TAURI_INVOKE("planning_delete_plan", { night, expectedRevision })),
+	planningDeletePlan: (night: string, expectedRevision: number) => typedError<PlanRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("planning_delete_plan", { night, expectedRevision })),
 	/**
 	 *  Review reminder activation against the default site. Writes nothing.
 	 * 
@@ -7074,7 +7074,30 @@ export type PlanCriteria = {
  *  plan keeps its revision after its last Target leaves. Writing it never
  *  changes a Target record.
  */
-export type PlanRecord = {
+export type PlanRecord = PlanRecord_Serialize | PlanRecord_Deserialize;
+
+/**
+ *  A night's plan (D-W151, PLAN-TGT-FR-18): the Targets Add to plan put on
+ *  that site-local evening date, in schedule order, under the plan's own
+ *  revision. A night with no stored plan reads empty at revision 0, and a
+ *  plan keeps its revision after its last Target leaves. Writing it never
+ *  changes a Target record.
+ */
+export type PlanRecord_Deserialize = {
+	night: string,
+	targets: string[],
+	revision: number,
+	updatedAt: string | null,
+};
+
+/**
+ *  A night's plan (D-W151, PLAN-TGT-FR-18): the Targets Add to plan put on
+ *  that site-local evening date, in schedule order, under the plan's own
+ *  revision. A night with no stored plan reads empty at revision 0, and a
+ *  plan keeps its revision after its last Target leaves. Writing it never
+ *  changes a Target record.
+ */
+export type PlanRecord_Serialize = {
 	night: string,
 	targets: string[],
 	revision: number,
