@@ -242,9 +242,10 @@ function importedFwhmColumn(m: Messages): Column<Frame> {
     align: "right",
     sortValue: (f) => importedFwhm(f)?.value ?? null,
     cell: (f) => {
-      const newest = f.state.imported[0]
-      if (!newest) return "–"
       const current = importedFwhm(f)
+      // The note describes the import the cell's value came from; without a current FWHM, the newest import.
+      const newest = current ?? f.state.imported[0]
+      if (!newest) return "–"
       const latest = f.state.imported.filter((v) => v.importId === newest.importId)
       const source = newest.source.kind === "imported" ? [newest.source.moduleVersion, newest.source.psfType].filter(Boolean).join(" · ") : ""
       const rows = [

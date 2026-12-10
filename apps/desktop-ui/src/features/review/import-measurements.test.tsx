@@ -7,7 +7,7 @@ import { afterEach, beforeAll, afterAll, describe, expect, it, vi } from "vitest
 import { createQueryClient } from "@/api/query"
 import { m } from "@/lib/i18n"
 import { commandsSent, importReview, type ReviewHost, refusalOf, reviewHost, SESSION_ID } from "./__fixtures__/review-host"
-import { importedFwhm } from "./columns"
+import { frameColumns, importedFwhm } from "./columns"
 import { type ReviewCommands, useReviewCommands } from "./commands"
 import { SessionReview } from "./review-workspace"
 
@@ -231,6 +231,25 @@ describe("Review Import measurements (PIX-FR-06/07, J22 S14, S15)", () => {
     // The frame's bytes changed after import: the old FWHM is history, not current.
     const differs = { ...host.frames[0]!, state: { ...host.frames[0]!.state, imported: host.frames[0]!.state.imported.map((v) => ({ ...v, drift: "differs" as const })) } }
     expect(importedFwhm(differs)).toBeNull()
+  })
+
+  it("keeps the FWHM cell and its note on the same import when a later import has no FWHM", async () => {
+    const { host, user } = await open()
+    const dialog = await reviewMapping(user)
+    await user.click(within(dialog).getByRole("button", { name: m.importdlg_import_rows({ count: 2 }) }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: m.importdlg_title() })).toBeNull())
+    const [a] = host.frames[0]!.state.imported.filter((v) => v.column === "FWHM")
+    expect(a).toBeDefined()
+    // Import B (newer, other method) carries Stars only; A still supplies the displayed FWHM.
+    const b = { ...a!, importId: "import-b", column: "Stars", value: 42, raw: "42", units: null, importedAt: "2026-10-14T09:01:00Z", source: { kind: "imported" as const, format: "subframe_selector_csv" as const, moduleVersion: "B-method", psfType: null } }
+    const frame = { ...host.frames[0]!, state: { ...host.frames[0]!.state, imported: [b, ...host.frames[0]!.state.imported] } }
+    const column = frameColumns(m).find((c) => c.id === "fwhm-imported")!
+    const { container } = render(<>{column.cell(frame)}</>)
+    expect(container.textContent).toContain("2.81")
+    const marker = within(container).getByRole("button", { name: m.tips_note_named({ number: 1, label: m.review_col_fwhm_imported() }) })
+    expect(marker).not.toHaveAccessibleDescription(/B-method/)
+    expect(marker).not.toHaveAccessibleDescription(/Stars/)
+    expect(marker).toHaveAccessibleDescription(/Eccentricity: 0\.42/)
   })
 
   it("cancels the picker and the mapping review without importing anything", async () => {
