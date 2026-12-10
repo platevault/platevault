@@ -3202,7 +3202,6 @@ export type CalendarExportReview_Serialize = {
 	suggestedFileName: string,
 } & CalendarSnapshot_Serialize;
 
-/**  The synced calendar file an export wrote. */
 export type CalendarFile = {
 	path: NativePathWire,
 	byteCount: number,
@@ -10442,7 +10441,7 @@ export type WindowBasis = {
 /**  A planned window's separation from the Moon at the window's midpoint. */
 export type WindowMoonSeparation = {
 	key: string,
-	moonSeparationDeg: number,
+	moonSeparationDeg: number | null,
 };
 
 /**
