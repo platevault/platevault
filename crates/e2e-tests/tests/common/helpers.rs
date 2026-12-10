@@ -461,6 +461,23 @@ pub(super) fn window_state_path(vars: &[(&'static str, String)]) -> Option<PathB
 }
 
 /// Look up `key` in an [`InstanceEnv::vars`]-shaped override list.
+/// Whether the app can open a window here. Linux needs `DISPLAY` or
+/// `WAYLAND_DISPLAY` (CI's E2E job runs under Xvfb); other OSes always have a
+/// desktop. Without one this says so and returns `false`, unless
+/// `PV_REQUIRE_DISPLAY` is set, which turns the skip into a failure.
+pub fn has_display() -> bool {
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if set("DISPLAY") || set("WAYLAND_DISPLAY") {
+        return true;
+    }
+    assert!(!set("PV_REQUIRE_DISPLAY"), "PV_REQUIRE_DISPLAY is set but there is no display");
+    eprintln!("skipped: the app needs a display (run under xvfb-run)");
+    false
+}
+
 pub(super) fn lookup<'a>(vars: &'a [(&'static str, String)], key: &str) -> Option<&'a str> {
     vars.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_str())
 }
@@ -726,6 +743,15 @@ mod launcher_tests {
         }
     }
 
+    /// The stand-in binary: from nextest's runtime variable, which points at
+    /// the binary where an extracted archive put it, else Cargo's build-time
+    /// path (`cargo test`, where the build tree is still there).
+    fn standin_path() -> std::ffi::OsString {
+        std::env::var_os("NEXTEST_BIN_EXE_e2e_launcher_standin")
+            .filter(|path| !path.is_empty())
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_e2e_launcher_standin").into())
+    }
+
     /// Two journeys, each in its own process with its own instance, are
     /// spawned through the production launcher. A stand-in for the app (the
     /// real one needs `tauri-webdriver` and a display) writes a different
@@ -734,15 +760,19 @@ mod launcher_tests {
     /// reads its own value from its own profile: storage is not shared.
     #[test]
     fn two_journeys_spawned_by_the_launcher_keep_their_storage_apart() {
-        let standin = std::ffi::OsStr::new(env!("CARGO_BIN_EXE_e2e_launcher_standin"));
+        let standin = standin_path();
+        let standin = standin.as_os_str();
         let envs = [InstanceEnv::isolated().unwrap(), InstanceEnv::isolated().unwrap()];
         let bridges: Vec<BridgeRun> = envs.iter().map(|env| BridgeRun::new(env).unwrap()).collect();
+        // Distinct ports per journey, as the launcher gets them in a real run.
+        let ports: [(u16, u16); 2] = [(4444, 4445), (4446, 4447)];
         let mut spawned: Vec<Spawned> = envs
             .iter()
             .zip(&bridges)
+            .zip(ports)
             .zip(["first", "second"])
-            .map(|((env, bridge), value)| {
-                let mut cmd = launcher_command(standin, env, bridge, 4444, 4445);
+            .map(|(((env, bridge), (proxy, native)), value)| {
+                let mut cmd = launcher_command(standin, env, bridge, proxy, native);
                 cmd.env("PV_STANDIN_STORAGE", format!("alm-preferences={value}"))
                     .stdin(Stdio::piped())
                     .stderr(Stdio::inherit());
@@ -755,8 +785,8 @@ mod launcher_tests {
             assert_eq!(one.line(), "written");
         }
         let reports: Vec<_> = spawned.into_iter().map(Spawned::report).collect();
-        for ((report, value), (env, bridge)) in
-            reports.iter().zip(["first", "second"]).zip(envs.iter().zip(&bridges))
+        for (((report, value), (env, bridge)), (proxy, native)) in
+            reports.iter().zip(["first", "second"]).zip(envs.iter().zip(&bridges)).zip(ports)
         {
             assert_eq!(report["read"], value, "a journey read another's storage: {report:?}");
             assert!(
@@ -765,7 +795,7 @@ mod launcher_tests {
             );
             assert_eq!(report["token"], bridge.token);
             assert_eq!(report["handoff"], bridge.handoff.display().to_string());
-            assert_eq!(report["args"], "--port 4444 --native-port 4445");
+            assert_eq!(report["args"], format!("--port {proxy} --native-port {native}"));
             assert!(!report["cwd"].is_empty());
         }
         assert_ne!(reports[0]["profile"], reports[1]["profile"], "one profile per journey");

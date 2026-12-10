@@ -135,7 +135,7 @@ struct McpBridgeSetup {
 }
 
 /// Decide the bridge's listen address, connect addresses and port. `bind` is
-/// an IPv4 address or a host name (`localhost`, say) resolved once here. The
+/// an IPv4 address or `localhost`; no name is looked up (see [`resolve_bind`]). The
 /// plugin is handed that address (it binds `"{bind}:{port}"`, so only IPv4
 /// works), so an exact or `auto` port is checked there: a wildcard bind fails on a port any
 /// interface holds, which a loopback check would miss. The port is proved, and
@@ -158,22 +158,20 @@ fn mcp_bridge_setup(
     Ok(Some(McpBridgeSetup { bind: listen, addrs, port }))
 }
 
-/// The IPv4 address `bind` names: itself, or the first IPv4 address the host
-/// name resolves to.
+/// The IPv4 address `bind` names: a numeric IPv4 address, or `localhost` for
+/// loopback. Any other name is refused: a lookup is a blocking call that runs
+/// before the start-up deadline exists, so nothing could cut it short.
 #[cfg(feature = "dev-tools")]
 fn resolve_bind(bind: &str) -> Result<std::net::Ipv4Addr, String> {
-    use std::net::ToSocketAddrs as _;
-    if let Ok(addr) = bind.parse() {
-        return Ok(addr);
+    if bind.eq_ignore_ascii_case("localhost") {
+        return Ok(std::net::Ipv4Addr::LOCALHOST);
     }
-    (bind, 0)
-        .to_socket_addrs()
-        .map_err(|err| format!("PV_MCP_BRIDGE_BIND={bind:?} cannot be resolved: {err}"))?
-        .find_map(|addr| match addr.ip() {
-            std::net::IpAddr::V4(ip) => Some(ip),
-            std::net::IpAddr::V6(_) => None,
-        })
-        .ok_or_else(|| format!("PV_MCP_BRIDGE_BIND={bind:?} has no IPv4 address"))
+    bind.parse().map_err(|_| {
+        format!(
+            "PV_MCP_BRIDGE_BIND={bind:?} is not an IPv4 address or localhost; the bridge \
+             looks up no host names, so give the address"
+        )
+    })
 }
 
 /// Register the dev MCP bridge when its environment enables it. Without a port
@@ -1141,19 +1139,26 @@ mod tests {
             assert_eq!(setup.port, Port::Exact(port.parse().expect("u16")));
         }
 
-        /// A bind host name is resolved once and that address is used for the
-        /// plugin, the port check and the probe alike.
+        /// Setup looks up no bind name: `localhost` (any case) is loopback,
+        /// an IPv4 address is itself, and any other name is refused before a
+        /// resolver could be asked, even one that would resolve.
         #[test]
-        fn setup_resolves_a_bind_host_name() {
-            let setup = mcp_bridge_setup(Some("1"), Some(" localhost "), None, Some("auto"))
-                .expect("localhost resolves")
-                .expect("enabled");
-            assert_eq!(setup.bind, std::net::Ipv4Addr::LOCALHOST);
-            assert_eq!(setup.addrs.local, std::net::Ipv4Addr::LOCALHOST);
-            assert!(matches!(setup.port, Port::Scan(_)));
-            let err = mcp_bridge_setup(Some("1"), Some("no-such-host.invalid"), None, None)
-                .expect_err("an unresolvable name is refused");
-            assert!(err.contains("PV_MCP_BRIDGE_BIND"), "{err}");
+        fn setup_looks_up_no_bind_name() {
+            for bind in [" localhost ", "LocalHost", "127.0.0.1"] {
+                let setup = mcp_bridge_setup(Some("1"), Some(bind), None, Some("auto"))
+                    .expect("no lookup needed")
+                    .expect("enabled");
+                assert_eq!(setup.bind, std::net::Ipv4Addr::LOCALHOST, "{bind}");
+                assert_eq!(setup.addrs.local, std::net::Ipv4Addr::LOCALHOST);
+                assert!(matches!(setup.port, Port::Scan(_)));
+            }
+            // `localhost.` and `ip6-localhost` resolve on most hosts; they
+            // are refused all the same, so the answer is not a lookup's.
+            for bind in ["localhost.", "ip6-localhost", "no-such-host.invalid", "::1"] {
+                let err = mcp_bridge_setup(Some("1"), Some(bind), None, None)
+                    .expect_err("a name is refused");
+                assert!(err.contains("looks up no host names"), "{bind}: {err}");
+            }
         }
 
         #[test]

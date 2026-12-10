@@ -225,6 +225,39 @@ impl InstanceEnv {
     }
 }
 
+impl InstanceEnv {
+    /// The variable that places the webview's profile (its localStorage and
+    /// the rest of its website data) on this OS.
+    const WEBVIEW_PROFILE_VAR: &'static str = if cfg!(target_os = "windows") {
+        "WEBVIEW2_USER_DATA_FOLDER"
+    } else if cfg!(target_os = "macos") {
+        // WKWebView names its store after the data directory, not `HOME`;
+        // there is no profile variable to share.
+        ""
+    } else {
+        // WebKitGTK keeps website data under `app_local_data_dir`, which
+        // Tauri resolves from `XDG_DATA_HOME`.
+        "XDG_DATA_HOME"
+    };
+
+    /// Point this instance's webview profile at `other`'s, leaving its data,
+    /// catalog, database and config its own. Only for a negative control.
+    pub(super) fn share_webview_profile(&mut self, other: &Self) -> Result<()> {
+        let var = Self::WEBVIEW_PROFILE_VAR;
+        anyhow::ensure!(!var.is_empty(), "no webview profile variable on this OS");
+        let value = super::helpers::lookup(&other.vars, var)
+            .with_context(|| format!("{var} is not set for the other instance"))?
+            .to_owned();
+        let slot = self
+            .vars
+            .iter_mut()
+            .find(|(key, _)| *key == var)
+            .with_context(|| format!("{var} is not set for this instance"))?;
+        slot.1 = value;
+        Ok(())
+    }
+}
+
 /// One spawn's dev MCP bridge identity: a fresh token and a hand-off path no
 /// earlier spawn used. With `PV_MCP_BRIDGE_ENABLE=1` the app proves which port
 /// it serves and writes it, with this token, to this file; a driver connects

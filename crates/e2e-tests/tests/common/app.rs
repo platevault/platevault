@@ -20,7 +20,7 @@ use thirtyfour::prelude::*;
 
 use super::boot::{app_url, DEFAULT_FIND_TIMEOUT};
 use super::boot::{
-    instance_env, pick_port_pair, BridgeRun, LAUNCH_TIMEOUT, SCRIPT_TIMEOUT,
+    instance_env, pick_port_pair, BridgeRun, InstanceEnv, LAUNCH_TIMEOUT, SCRIPT_TIMEOUT,
     SCRIPT_TIMEOUT_PAGE_LOAD,
 };
 use super::helpers::{
@@ -90,6 +90,9 @@ pub struct E2eApp {
     native_port: u16,
     /// This spawn's dev MCP bridge token and hand-off path ([`BridgeRun`]).
     bridge: BridgeRun,
+    /// The isolated instance this app runs on: the process-wide one, or its
+    /// own for an app launched alongside another ([`Self::launch_alongside`]).
+    env: &'static InstanceEnv,
 }
 
 /// Label of the app's main window: the `WebDriver` handle the session binds to
@@ -231,9 +234,29 @@ impl E2eApp {
         Self::launch_with(ResetScope::PreserveWebviewStorage).await
     }
 
+    /// Launch an app on an isolated instance of its own, alive at the same
+    /// time as others in this process, through the same launcher and with its
+    /// own ports. `share_profile_with` points its webview profile at another
+    /// app's instead: the negative control for a storage-isolation check,
+    /// never what a journey wants. Its webview storage is never reset, so a
+    /// shared profile keeps what the other app wrote.
+    pub async fn launch_alongside(share_profile_with: Option<&Self>) -> Result<Self> {
+        let mut env = InstanceEnv::new()?;
+        if let Some(other) = share_profile_with {
+            env.share_webview_profile(other.env)?;
+        }
+        // One leak per app launched this way, freed at process exit: the
+        // handle must outlive the app, as the process-wide instance does.
+        let env: &'static InstanceEnv = Box::leak(Box::new(env));
+        Self::launch_in(env, ResetScope::PreserveWebviewStorage).await
+    }
+
     async fn launch_with(scope: ResetScope) -> Result<Self> {
+        Self::launch_in(instance_env(), scope).await
+    }
+
+    async fn launch_in(env: &'static InstanceEnv, scope: ResetScope) -> Result<Self> {
         preflight()?;
-        let env = instance_env();
         reset_database(&env.db_path)?;
         if matches!(scope, ResetScope::Full | ResetScope::PreserveWindowState) {
             reset_webview_storage(&env.vars);
@@ -424,6 +447,7 @@ impl E2eApp {
                 proc_log,
                 native_port,
                 bridge,
+                env,
             });
         }
 
@@ -1839,7 +1863,7 @@ impl E2eApp {
     /// [`ShutdownReport`]. It never hangs a journey; whether a non-orderly
     /// exit fails the journey is the caller's call.
     pub async fn graceful_shutdown(self) -> Result<ShutdownReport> {
-        let marker = clean_shutdown_marker(&instance_env().vars);
+        let marker = clean_shutdown_marker(&self.env.vars);
         // Boot consumes the marker long before a journey gets here; removing a
         // leftover anyway stops a stale one from vouching for this exit.
         if let Some(marker) = &marker {

@@ -18,11 +18,11 @@ capability file grants one of its permissions.
 | Variable | Default | Effect |
 |---|---|---|
 | `PV_MCP_BRIDGE_ENABLE` | unset | `1` starts the bridge. Every other value, including `0`, `true`, and empty, leaves the port closed. |
-| `PV_MCP_BRIDGE_BIND` | `127.0.0.1` | IPv4 address or host name to bind. A name such as `localhost` resolves once at start-up. The plugin, port check and probe share that address. Blank falls back to the default. |
+| `PV_MCP_BRIDGE_BIND` | `127.0.0.1` | IPv4 address to bind, or `localhost` for loopback. No other name is accepted: start-up looks up no host names. The plugin, port check and probe share that address. Blank falls back to the default. |
 | `PV_MCP_BRIDGE_PORT` | plugin default (9223) | Both shells. `auto` scans from a free port picked for this run, so concurrent runs start apart. A number is exact: it must be free on the listen address at start-up, and if another process serves it the app exits nonzero instead of falling back. |
 | `PV_MCP_BRIDGE_TOKEN` | random | Token echoed in the hand-off file. Set a new one for every launch. |
 | `PV_MCP_BRIDGE_HANDOFF` | unset | File the app writes once it has proved which port it serves: `{"endpoint", "remote_endpoint"?, "port", "token", "pid"}`. `endpoint` is for a driver on the same host (loopback when the bind is `0.0.0.0`). Written to a new staging file in the same directory, then renamed into place. |
-| `PV_MCP_BRIDGE_PUBLISH_HOST` | unset | IP address a driver on another machine reaches this one by (the Windows host's address as WSL sees it under NAT networking). Published as `remote_endpoint` with the verified port. Needs a bind off loopback; a specific non-loopback bind is its own remote host. |
+| `PV_MCP_BRIDGE_PUBLISH_HOST` | unset | IP address (IPv4 or IPv6) a driver on another machine reaches this one by (the Windows host's address as WSL sees it under NAT networking). Published as `remote_endpoint` with the verified port. Needs a bind off loopback; a specific non-loopback bind is its own remote host. |
 
 The plugin has no strict-bind option and accepts no listener, so the app
 cannot bind once. After the plugin starts, the app sends each port it may serve

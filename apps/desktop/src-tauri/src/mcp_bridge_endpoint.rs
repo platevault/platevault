@@ -31,7 +31,7 @@
 
 use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -153,7 +153,7 @@ pub struct Addresses {
     /// loopback for an unspecified bind, else the bind address.
     pub local: Ipv4Addr,
     /// Host a driver on another machine connects to, when there is one.
-    pub remote: Option<String>,
+    pub remote: Option<IpAddr>,
 }
 
 /// Connect addresses for a bridge bound on `bind`. `publish_host` is
@@ -175,15 +175,14 @@ pub fn addresses(bind: Ipv4Addr, publish_host: Option<&str>) -> Result<Addresses
         }
         // A driver resolves no host names (see [`connect`]), so only an
         // address is published.
-        Some(host) if host.parse::<std::net::IpAddr>().is_ok() => Some(host.to_owned()),
-        Some(host) => {
-            return Err(format!(
+        Some(host) => Some(host.parse::<IpAddr>().map_err(|_| {
+            format!(
                 "{PUBLISH_HOST_ENV}={host:?} is not an IP address; a driver resolves no host \
                  names, so publish the address it connects to"
-            ));
-        }
+            )
+        })?),
         None if bind.is_unspecified() || bind.is_loopback() => None,
-        None => Some(bind.to_string()),
+        None => Some(bind.into()),
     };
     Ok(Addresses { local, remote })
 }
@@ -582,7 +581,8 @@ fn report(
     deadline: Instant,
 ) -> Result<(), String> {
     let endpoint = format!("ws://{}:{port}", addrs.local);
-    let remote = addrs.remote.as_ref().map(|host| format!("ws://{host}:{port}"));
+    // `SocketAddr` brackets an IPv6 host, so the reader can parse it back.
+    let remote = addrs.remote.map(|host| format!("ws://{}", SocketAddr::new(host, port)));
     if let Some(path) = handoff {
         let mut body = serde_json::json!({
             "endpoint": endpoint,
@@ -812,7 +812,7 @@ mod tests {
 
     use super::{
         addresses, challenge_of, connect, endpoint_addrs, identity, probe, publish, publish_with,
-        report, requested_port, verify, Addresses, Port, Probe, PLUGIN_DEFAULT_PORT,
+        read_handoff, report, requested_port, verify, Addresses, Port, Probe, PLUGIN_DEFAULT_PORT,
     };
 
     const LO: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -847,13 +847,10 @@ mod tests {
         assert_eq!(addresses(any, None), Ok(Addresses { local: LO, remote: None }));
         assert_eq!(
             addresses(any, Some(" 172.20.0.1 ")),
-            Ok(Addresses { local: LO, remote: Some("172.20.0.1".into()) })
+            Ok(Addresses { local: LO, remote: Some(Ipv4Addr::new(172, 20, 0, 1).into()) })
         );
         let lan = Ipv4Addr::new(192, 168, 1, 5);
-        assert_eq!(
-            addresses(lan, None),
-            Ok(Addresses { local: lan, remote: Some(lan.to_string()) })
-        );
+        assert_eq!(addresses(lan, None), Ok(Addresses { local: lan, remote: Some(lan.into()) }));
         assert_eq!(addresses(LO, None), Ok(Addresses { local: LO, remote: None }));
         assert!(addresses(LO, Some("host.example")).is_err(), "loopback is unreachable remotely");
         assert!(addresses(any, Some("ws://x:1")).is_err());
@@ -873,6 +870,26 @@ mod tests {
         let err = endpoint_addrs("bridge.example:9223").unwrap_err();
         assert!(err.contains("resolves no host names"), "{err}");
         assert!(endpoint_addrs("127.0.0.1").is_err());
+    }
+
+    /// The remote endpoint `report` publishes for each publish host is one
+    /// the driver's reader parses back to that host and port: an IPv6 host is
+    /// bracketed.
+    #[test]
+    fn a_published_remote_endpoint_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let any = Ipv4Addr::UNSPECIFIED;
+        for (host, expected) in
+            [("2001:db8::1", "[2001:db8::1]:9223"), ("172.20.0.1", "172.20.0.1:9223")]
+        {
+            let path = dir.path().join(format!("{}.json", host.replace(':', "_")));
+            let addrs = addresses(any, Some(host)).unwrap();
+            report(&addrs, 9223, &test_token(), Some(&path), within(Duration::from_secs(5)))
+                .unwrap();
+            let remote = read_handoff(&path).unwrap().remote_endpoint.unwrap();
+            let authority = remote.strip_prefix("ws://").unwrap();
+            assert_eq!(endpoint_addrs(authority), Ok(vec![expected.parse().unwrap()]), "{remote}");
+        }
     }
 
     /// A fresh run token, as `plugin` makes one when none is set.
