@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Historical for the key plannerMoonAvoidance: retired by D-W175 (2026-12-10); the library criteria replace it. See specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md.",
   "$id": "https://astro-plan/contracts/settings.restore-defaults.json",
   "title": "settings.restore-defaults",
   "description": "Restore one, several, or all v1 settings keys to their in-code defaults by writing the literal default value as an explicit row (A3). Empty 'keys' restores all keys. Keys already at default return status='noop' with no row write and no audit event (R-3.1, cross-ref spec 002 noop pattern).",
