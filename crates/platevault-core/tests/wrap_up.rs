@@ -1002,10 +1002,11 @@ async fn archive_target_folder_uses_confirmed_target_not_object() {
     );
 }
 
-/// D-W129: a session without a confirmed Target archives under Unclassified,
-/// even when its OBJECT label names a Target.
+/// D-W129: a session without a confirmed Target archives with `{target}` left
+/// out (STO-IMP-FR-07, ruling 2026-12-10), even when its OBJECT label names a
+/// Target.
 #[tokio::test]
-async fn archive_unclassified_target_uses_unclassified_folder_not_object() {
+async fn archive_unclassified_target_leaves_target_out_not_object() {
     let world = world(ViewMode::Copies).await;
     world.correct(OIII[0], &[("object", serde_json::json!("M31"))]).await;
     let session = world.session_of(&world.captures, OIII[0]).await;
@@ -1031,8 +1032,8 @@ async fn archive_unclassified_target_uses_unclassified_folder_not_object() {
         file.to
             .to_path_buf()
             .unwrap()
-            .ends_with(Path::new("unclassified").join("OIII/2026-10-13/light/Light_001.fits")),
-        "an Unclassified session uses the import fallback, not its M31 OBJECT label: {}",
+            .ends_with(Path::new("Archive-T7").join("OIII/2026-10-13/light/Light_001.fits")),
+        "an Unclassified session leaves {{target}} out, never its M31 OBJECT label: {}",
         file.to.display()
     );
 }

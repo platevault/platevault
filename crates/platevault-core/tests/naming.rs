@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use platevault_core::library::Library;
-use platevault_core::{LibraryError, NamingFallback, NamingFrameType, NamingMetadata};
+use platevault_core::{LibraryError, NamingFrameType, NamingMetadata};
 
 async fn open(path: &Path) -> Arc<Library> {
     Library::open(&path.join("library.sqlite"), None).await.unwrap()
@@ -137,10 +137,7 @@ async fn dotdot_and_reserved_names_refused_on_save_and_resolve() {
             library.save_naming_template(NamingFrameType::Light, template).await,
             needle,
         );
-        assert_invalid(
-            Library::preview_naming(NamingFrameType::Light, template, None, &[]),
-            needle,
-        );
+        assert_invalid(Library::preview_naming(NamingFrameType::Light, template, None), needle);
     }
     assert!(library.catalog().naming_overrides().await.unwrap().is_empty(), "nothing was saved");
 
@@ -187,48 +184,34 @@ async fn overlong_templates_and_paths_refused() {
 }
 
 #[tokio::test]
-async fn preview_names_fallback_tokens() {
+async fn preview_names_left_out_tokens() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(temp.path()).await;
     let sample = NamingMetadata { filter: None, date: None, ..light_metadata() };
-    let preview = Library::preview_naming(
-        NamingFrameType::Light,
-        "{target}/{date}/{filter}/",
-        Some(sample),
-        &[],
-    )
-    .unwrap();
-    assert_eq!(preview.relative_path, "M31/undated/nofilter");
-    assert_eq!(
-        preview.fallbacks,
-        [
-            NamingFallback { token: "date".into(), value: "undated".into() },
-            NamingFallback { token: "filter".into(), value: "nofilter".into() },
-        ]
-    );
-
-    // Every one of the nine tokens has its fallback.
-    let all =
-        "{target}/{filter}/{date}/{frame_type}/{camera}/{exposure}/{gain}/{binning}/{set_temp}/";
     let preview =
-        Library::preview_naming(NamingFrameType::Light, all, Some(NamingMetadata::default()), &[])
+        Library::preview_naming(NamingFrameType::Light, "{target}/{date}/{filter}/", Some(sample))
             .unwrap();
-    assert_eq!(
-        preview.relative_path,
-        "unclassified/nofilter/undated/unknown/unknown-camera/unknown-exposure/unknown-gain/1x1/untempered"
-    );
-    assert_eq!(preview.fallbacks.len(), 9);
+    assert_eq!(preview.relative_path, "M31");
+    assert_eq!(preview.omitted, ["date", "filter"]);
+    assert!(preview.fallbacks.is_empty(), "{:?}", preview.fallbacks);
+
+    // With every one of the nine tokens missing, only literal text names a
+    // folder.
+    let all =
+        "raw/{target}/{filter}/{date}/{frame_type}/{camera}/{exposure}/{gain}/{binning}/{set_temp}/";
+    let preview =
+        Library::preview_naming(NamingFrameType::Light, all, Some(NamingMetadata::default()))
+            .unwrap();
+    assert_eq!(preview.relative_path, "raw");
+    assert_eq!(preview.omitted.len(), 9);
 
     // Without a sample the built-in sample of the frame type is used: a flat
-    // carries no Target, so `{target}` falls back.
+    // carries no Target, so `{target}` is left out.
     let preview =
-        Library::preview_naming(NamingFrameType::Flat, "flats/{target}/{frame_type}/", None, &[])
+        Library::preview_naming(NamingFrameType::Flat, "flats/{target}/{frame_type}/", None)
             .unwrap();
-    assert_eq!(preview.relative_path, "flats/unclassified/flat");
-    assert_eq!(
-        preview.fallbacks,
-        [NamingFallback { token: "target".into(), value: "unclassified".into() }]
-    );
+    assert_eq!(preview.relative_path, "flats/flat");
+    assert_eq!(preview.omitted, ["target"]);
     // Previewing stores nothing.
     assert_eq!(
         library.catalog().naming_overrides().await.unwrap(),

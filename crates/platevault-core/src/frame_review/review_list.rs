@@ -188,7 +188,7 @@ fn display_name(
             let frame_type =
                 classify(&asset.effective, &asset.relative_path).unwrap_or(NamingFrameType::Light);
             let metadata = naming_metadata(&asset.effective, frame_type);
-            let resolved = Library::preview_naming(frame_type, template, Some(metadata), &[])?;
+            let resolved = Library::preview_naming(frame_type, template, Some(metadata))?;
             (resolved.relative_path, resolved.fallbacks)
         }
     };

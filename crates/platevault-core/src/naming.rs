@@ -12,21 +12,15 @@
 //! are sanitized and lengths are capped. Only overridden types are stored.
 
 use patterns::{
-    default_pattern, resolve_pattern_str, validate_pattern_str, FrameTypeClass, MetadataBundle,
-    V1_REGISTRY,
+    default_pattern, resolve_pattern_str, resolve_token_value, validate_pattern_str,
+    FrameTypeClass, MetadataBundle,
 };
 
 use crate::library::Library;
-use crate::{
-    LibraryError, NamingFallback, NamingFrameType, NamingMetadata, NamingResolution, NamingTemplate,
-};
+use crate::{LibraryError, NamingFrameType, NamingMetadata, NamingResolution, NamingTemplate};
 
 /// Longest template accepted, matching the resolver's relative path cap.
 const MAX_TEMPLATE_CHARS: usize = 200;
-
-/// The nine tokens, in Settings > Naming order.
-const TOKENS: [&str; 9] =
-    ["target", "filter", "date", "frame_type", "camera", "exposure", "gain", "binning", "set_temp"];
 
 impl Library {
     /// Every frame type's effective template beside its default.
@@ -73,8 +67,8 @@ impl Library {
     }
 
     /// Live preview: validate an unsaved template and resolve it against
-    /// `sample`, or the frame type's built-in sample, naming every fallback
-    /// token used. Stores nothing.
+    /// `sample`, or the frame type's built-in sample, naming every token left
+    /// out for having no value. Stores nothing.
     ///
     /// # Errors
     /// `InvalidInput` naming the problem, as for [`Self::save_naming_template`].
@@ -82,51 +76,11 @@ impl Library {
         frame_type: NamingFrameType,
         template: &str,
         sample: Option<NamingMetadata>,
-        omitted: &[String],
     ) -> Result<NamingResolution, LibraryError> {
         let template = template.trim();
         check_template(frame_type, template)?;
         let sample = sample.unwrap_or_else(|| sample_metadata(frame_type));
-        resolve_template(frame_type, template, &sample, omitted)
-    }
-
-    /// The tokens set to be left out when their value is unavailable, in
-    /// Settings > Naming token order.
-    ///
-    /// # Errors
-    /// `PersistenceFailure` when the catalog cannot be read.
-    pub async fn naming_omitted_tokens(&self) -> Result<Vec<String>, LibraryError> {
-        let stored = self.catalog().naming_omitted_tokens().await?;
-        Ok(TOKENS
-            .iter()
-            .filter(|token| stored.iter().any(|s| s == *token))
-            .map(|t| (*t).to_owned())
-            .collect())
-    }
-
-    /// Replace the left-out set: one global set, not per template. Names are
-    /// trimmed and deduplicated and returned in token order.
-    ///
-    /// # Errors
-    /// `InvalidInput` naming an unknown token; nothing is stored.
-    /// `PersistenceFailure` when the write cannot commit.
-    pub async fn save_naming_omitted_tokens(
-        &self,
-        tokens: &[String],
-    ) -> Result<Vec<String>, LibraryError> {
-        let tokens: Vec<&str> = tokens.iter().map(|token| token.trim()).collect();
-        if let Some(unknown) = tokens.iter().find(|token| !TOKENS.contains(token)) {
-            return Err(LibraryError::InvalidInput(format!(
-                "left-out naming tokens: unknown token: {unknown}"
-            )));
-        }
-        let ordered: Vec<String> = TOKENS
-            .iter()
-            .filter(|token| tokens.contains(token))
-            .map(|token| (*token).to_owned())
-            .collect();
-        self.catalog().set_naming_omitted_tokens(&ordered).await?;
-        Ok(ordered)
+        resolve_template(frame_type, template, &sample)
     }
 
     /// Resolve a frame's relative destination folder from its type's effective
@@ -144,8 +98,7 @@ impl Library {
         let overrides = self.catalog().naming_overrides().await?;
         let template = template_of(frame_type, &overrides).template;
         check_template(frame_type, &template)?;
-        let omitted = self.catalog().naming_omitted_tokens().await?;
-        resolve_template(frame_type, &template, metadata, &omitted)
+        resolve_template(frame_type, &template, metadata)
     }
 }
 
@@ -203,98 +156,97 @@ fn check_template(frame_type: NamingFrameType, template: &str) -> Result<(), Lib
     Ok(())
 }
 
+/// The one naming resolver: Settings preview, Frame Review token names and the
+/// Import and Archive destinations all come through here (STO-IMP-FR-07).
+///
+/// A token with no value, as the shared resolver decides it (absent, empty or
+/// emptied by sanitization), drops together with one adjacent separator inside
+/// its own path component: the one before it, or else the one after it (owner
+/// ruling 2026-12-10). Literal text stays, a component left empty drops, and a
+/// template that then names no folder is refused. An unsafe value stays an
+/// error. No fallback is written.
 fn resolve_template(
     frame_type: NamingFrameType,
     template: &str,
     metadata: &NamingMetadata,
-    omitted: &[String],
 ) -> Result<NamingResolution, LibraryError> {
     let bundle = bundle(metadata);
-    let (kept, omitted) = leave_out_unavailable(template, &bundle, omitted);
-    if kept.split('/').all(|segment| segment.trim().is_empty()) {
+    let mut omitted: Vec<String> = Vec::new();
+    let mut components: Vec<String> = Vec::new();
+    for component in template.split('/') {
+        let kept = leave_out_missing(component, &bundle, &mut omitted)
+            .map_err(|error| invalid(frame_type, error))?;
+        if !kept.is_empty() {
+            components.push(kept);
+        }
+    }
+    if components.is_empty() {
         return Err(invalid(
             frame_type,
-            "every token was left out, so the template names no folder",
+            "every token is missing a value, so the template names no folder",
         ));
     }
-    let resolved =
-        resolve_pattern_str(&kept, &bundle).map_err(|error| invalid(frame_type, error))?;
-    let mut fallbacks: Vec<NamingFallback> = Vec::with_capacity(resolved.missing_tokens.len());
-    for token in resolved.missing_tokens {
-        if fallbacks.iter().any(|used| used.token == token) {
-            continue;
-        }
-        let value = V1_REGISTRY.get(&token).map(|definition| definition.fallback.to_owned());
-        let value = value.ok_or_else(|| invalid(frame_type, format!("unknown token: {token}")))?;
-        fallbacks.push(NamingFallback { token, value });
-    }
+    let resolved = resolve_pattern_str(&components.join("/"), &bundle)
+        .map_err(|error| invalid(frame_type, error))?;
     Ok(NamingResolution {
         template: template.to_owned(),
         relative_path: resolved.relative_path,
-        fallbacks,
+        // Every token left in has a value, so no fallback is ever used.
+        fallbacks: Vec::new(),
         omitted,
     })
 }
 
 const fn is_separator(c: char) -> bool {
-    matches!(c, '/' | '-' | '_' | ' ')
+    matches!(c, '-' | '_' | ' ')
 }
 
-/// Rewrite `template` without each left-out token that has no value in
-/// `bundle`, and one adjacent separator: the one before it, or the one after it
-/// when nothing precedes it (owner ruling 2026-12-10). This never leaves a
-/// doubled, leading or trailing separator where a token was. Returns the
-/// rewritten template and the dropped token names in template order.
-fn leave_out_unavailable(
-    template: &str,
+/// Rewrite one path component without each token that has no value and one
+/// adjacent separator: the one before it, or the one after it when none comes
+/// before. Tokens that have a value are kept as `{token}` for the resolver.
+/// Dropped token names are appended to `omitted` once each, in template order.
+fn leave_out_missing(
+    component: &str,
     bundle: &MetadataBundle,
-    omitted: &[String],
-) -> (String, Vec<String>) {
-    let unavailable = |token: &str| {
-        omitted.iter().any(|name| name == token)
-            && V1_REGISTRY.get(token).is_some_and(|definition| {
-                bundle.get(definition.source_field).is_none_or(String::is_empty)
-            })
-    };
-    let mut kept = String::with_capacity(template.len());
-    let mut dropped: Vec<String> = Vec::new();
-    // Set after a token dropped with nothing before it: the next separator goes.
+    omitted: &mut Vec<String>,
+) -> Result<String, patterns::ResolveError> {
+    let mut kept = String::with_capacity(component.len());
+    // Set after a token dropped with no separator before it.
     let mut drop_next_separator = false;
     let push_literal = |kept: &mut String, literal: &str, drop_next: &mut bool| {
         let mut literal = literal;
-        if *drop_next {
-            if let Some(first) = literal.chars().next() {
-                if is_separator(first) {
-                    literal = &literal[first.len_utf8()..];
-                }
-                *drop_next = false;
+        if *drop_next && !literal.is_empty() {
+            if literal.starts_with(is_separator) {
+                literal = &literal[1..];
             }
+            *drop_next = false;
         }
         kept.push_str(literal);
     };
-    let mut rest = template;
+    let mut rest = component;
     while let Some(open) = rest.find('{') {
         let Some(close) = rest[open..].find('}').map(|close| open + close) else {
             break;
         };
         push_literal(&mut kept, &rest[..open], &mut drop_next_separator);
         let token = &rest[open + 1..close];
-        if unavailable(token) {
-            if !dropped.iter().any(|name| name == token) {
-                dropped.push(token.to_owned());
+        if resolve_token_value(token, bundle)?.is_some() {
+            kept.push_str(&rest[open..=close]);
+            drop_next_separator = false;
+        } else {
+            if !omitted.iter().any(|name| name == token) {
+                omitted.push(token.to_owned());
             }
             if kept.ends_with(is_separator) {
                 kept.pop();
+            } else {
+                drop_next_separator = true;
             }
-            drop_next_separator = kept.is_empty();
-        } else {
-            kept.push_str(&rest[open..=close]);
-            drop_next_separator = false;
         }
         rest = &rest[close + 1..];
     }
     push_literal(&mut kept, rest, &mut drop_next_separator);
-    (kept, dropped)
+    Ok(kept)
 }
 
 fn bundle(metadata: &NamingMetadata) -> MetadataBundle {

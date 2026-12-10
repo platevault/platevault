@@ -12,14 +12,3 @@ CREATE TABLE IF NOT EXISTS naming_templates (
     )),
     template TEXT NOT NULL CHECK (length(trim(template)) > 0)
 ) STRICT;
-
--- Tokens the user set to be left out when their value is unavailable, instead
--- of writing the fallback (STO-IMP-FR-07, owner ruling 2026-12-10). One global
--- set, not per template; the application validates each name against the
--- token registry before it is stored.
-CREATE TABLE IF NOT EXISTS naming_omitted_tokens (
-    token TEXT PRIMARY KEY NOT NULL CHECK (token IN (
-        'target', 'filter', 'date', 'frame_type', 'camera', 'exposure', 'gain',
-        'binning', 'set_temp'
-    ))
-) STRICT;

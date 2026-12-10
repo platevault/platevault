@@ -338,6 +338,27 @@ fn resolve_segment(
 
 /// Resolve a single `{token}` to its string value, mirroring the token branch
 /// of [`resolve`] (lookup → transform → sanitize → fallback + missing report).
+///
+/// Returns `None` when the token has no value: absent, empty, or consumed
+/// entirely by sanitization. These are the same cases [`resolve_pattern_str`]
+/// reports in `missing_tokens`; callers that leave a missing token out instead
+/// of writing its fallback use this so both agree on what is missing.
+///
+/// # Errors
+///
+/// [`ResolveError::UnknownToken`] for an unregistered token, and the sanitizer's
+/// errors for an unsafe value (path traversal, reserved name, confusable).
+pub fn resolve_token_value(
+    token_name: &str,
+    bundle: &MetadataBundle,
+) -> Result<Option<String>, ResolveError> {
+    let mut missing_tokens = Vec::new();
+    let value = resolve_one_token(token_name, bundle, &V1_REGISTRY, &mut missing_tokens)?;
+    Ok(missing_tokens.is_empty().then_some(value))
+}
+
+/// Resolve a single `{token}` to its string value, mirroring the token branch
+/// of [`resolve`] (lookup → transform → sanitize → fallback + missing report).
 fn resolve_one_token(
     token_name: &str,
     bundle: &MetadataBundle,

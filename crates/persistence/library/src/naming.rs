@@ -80,33 +80,4 @@ impl Catalog {
         });
         Ok(())
     }
-
-    /// The stored left-out tokens, in no particular order.
-    ///
-    /// # Errors
-    /// `PersistenceFailure` when the catalog cannot be read.
-    pub async fn naming_omitted_tokens(&self) -> Result<Vec<String>> {
-        let mut conn = self.reader().await?;
-        let rows =
-            sqlx::query("SELECT token FROM naming_omitted_tokens").fetch_all(&mut *conn).await?;
-        rows.iter().map(|row| Ok(row.try_get("token")?)).collect()
-    }
-
-    /// Replace the whole left-out set with `tokens` in one transaction.
-    ///
-    /// # Errors
-    /// `PersistenceFailure` when the write cannot commit, including a token
-    /// outside the nine.
-    pub async fn set_naming_omitted_tokens(&self, tokens: &[String]) -> Result<()> {
-        write_txn!(self, |conn| {
-            sqlx::query("DELETE FROM naming_omitted_tokens").execute(&mut *conn).await?;
-            for token in tokens {
-                sqlx::query("INSERT INTO naming_omitted_tokens (token) VALUES (?1)")
-                    .bind(token)
-                    .execute(&mut *conn)
-                    .await?;
-            }
-        });
-        Ok(())
-    }
 }

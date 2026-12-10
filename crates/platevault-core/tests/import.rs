@@ -303,10 +303,11 @@ async fn preview_routes_lights_and_calibration_with_templated_paths() {
     assert_eq!(preview.state, ImportState::Previewed);
     assert_eq!(preview.items.len(), 6, "every source frame is listed");
     // The lights have no pointing, so their session has no Target and OBJECT
-    // never names their folder (D-W129, J31 S3).
+    // never names their folder (D-W129, J31 S3): `{target}` is left out with
+    // its separator (STO-IMP-FR-07, ruling 2026-12-10).
     for (relative, expected) in [
-        ("lights/NGC7000_Ha_001.fits", "unclassified/Ha/2026-04-12/light/NGC7000_Ha_001.fits"),
-        ("lights/NGC7000_Ha_002.fits", "unclassified/Ha/2026-04-12/light/NGC7000_Ha_002.fits"),
+        ("lights/NGC7000_Ha_001.fits", "Ha/2026-04-12/light/NGC7000_Ha_001.fits"),
+        ("lights/NGC7000_Ha_002.fits", "Ha/2026-04-12/light/NGC7000_Ha_002.fits"),
     ] {
         let light = item(&preview, relative);
         assert_eq!(light.phase, ImportItemPhase::Ready, "{relative}");
@@ -314,11 +315,7 @@ async fn preview_routes_lights_and_calibration_with_templated_paths() {
         assert_eq!(light.role, Some(LocationRole::Captures));
         assert_eq!(light.destination_location_id, Some(fixture.captures_id));
         assert_eq!(destination_text(light), rel(expected).display(), "lights keep their basename");
-        assert_eq!(
-            light.fallbacks,
-            vec![NamingFallback { token: "target".into(), value: "unclassified".into() }],
-            "only the Target's fallback: OBJECT never fills {{target}}"
-        );
+        assert_eq!(light.fallbacks, [], "OBJECT never fills {{target}} and no fallback is written");
         assert_eq!(light.sha256.as_deref(), Some(digest(&card.join(relative)).as_str()));
     }
     let flat = item(&preview, "flats/flat_Ha_001.fits");
@@ -386,11 +383,8 @@ async fn unclassified_held_until_typed() {
     assert_eq!(a.user_type, Some(NamingFrameType::Flat));
     assert_eq!(a.phase, ImportItemPhase::Ready, "a typed frame routes and is offered");
     assert_eq!(a.destination_location_id, fixture.calibration_id);
-    assert_eq!(destination_text(a), rel("flats/nofilter/2026-04-12/frame_a.fits").display());
-    assert!(
-        a.fallbacks.iter().any(|fallback| fallback.token == "filter"),
-        "the preview names the fallback it used"
-    );
+    assert_eq!(destination_text(a), rel("flats/2026-04-12/frame_a.fits").display());
+    assert_eq!(a.fallbacks, [], "the missing filter is left out, not written as a fallback");
     assert_eq!(item(&typed, "frame_b.fits").phase, ImportItemPhase::Unclassified);
     let stale = fixture
         .library
@@ -559,8 +553,7 @@ async fn collision_with_different_bytes_blocks_item() {
     let one = light(&card.join("light_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
     let two = light(&card.join("light_002.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:05:00");
     light(&card.join("light_003.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:10:00");
-    let folder =
-        fixture.captures.join("unclassified/Ha/2026-04-12/light".split('/').collect::<PathBuf>());
+    let folder = fixture.captures.join("Ha/2026-04-12/light".split('/').collect::<PathBuf>());
     fs::create_dir_all(&folder).unwrap();
     let occupant = folder.join("light_001.fits");
     fs::write(&occupant, b"a different frame that happens to share the name").unwrap();
@@ -597,7 +590,7 @@ async fn collision_with_different_bytes_blocks_item() {
     let moved_on = fixture.preview().await;
     let free = item(&moved_on, "light_001.fits");
     assert_eq!(free.phase, ImportItemPhase::Ready);
-    assert_eq!(destination_text(free), rel("unclassified/2026-04-12/Ha/light_001.fits").display());
+    assert_eq!(destination_text(free), rel("2026-04-12/Ha/light_001.fits").display());
     assert_eq!(digest(&one), free.sha256.clone().unwrap());
 }
 
@@ -850,15 +843,8 @@ async fn imported_lights_appear_in_sessions_without_inbox() {
 
     let preview = fixture.preview().await;
     let mystery = item(&preview, "mystery_001.fits");
-    assert_eq!(
-        destination_text(mystery),
-        rel("unclassified/OIII/2026-04-12/light/mystery_001.fits").display()
-    );
-    assert_eq!(
-        mystery.fallbacks,
-        vec![NamingFallback { token: "target".into(), value: "unclassified".into() }],
-        "the preview names the fallback"
-    );
+    assert_eq!(destination_text(mystery), rel("OIII/2026-04-12/light/mystery_001.fits").display());
+    assert_eq!(mystery.fallbacks, [], "the missing Target is left out, not a fallback");
 
     let trash = fixture.trash();
     let done = fixture.run(&preview, ImportMode::Copy, &trash).await;
@@ -1419,7 +1405,11 @@ async fn several_pointing_matches_keep_unclassified_and_recommend_the_nearest() 
     let recommended = session.recommended.as_ref().expect("the nearer Target is recommended");
     assert_eq!((recommended.id, recommended.designation.as_str()), (near.id, "Zeta Near"));
     for light in &preview.items {
-        assert!(destination_text(light).starts_with("unclassified"), "nothing files under it");
+        let destination = destination_text(light);
+        assert!(
+            !destination.starts_with("Zeta Near") && !destination.starts_with("Alpha Far"),
+            "nothing files under it: {destination}"
+        );
         assert_eq!(light.target_id, None);
     }
 
@@ -1497,11 +1487,10 @@ async fn a_session_with_no_pointing_or_no_match_imports_under_unclassified() {
         assert_eq!(session.object.as_deref(), Some("NGC7000"), "OBJECT stays a hint");
     }
     for light in &preview.items {
-        assert!(destination_text(light).starts_with("unclassified"), "{}", destination_text(light));
-        assert_eq!(
-            light.fallbacks,
-            vec![NamingFallback { token: "target".into(), value: "unclassified".into() }]
-        );
+        let destination = destination_text(light);
+        assert!(!destination.starts_with("NGC7000"), "OBJECT names no folder: {destination}");
+        assert_eq!(destination.split(['/', '\\']).nth(1), Some("2026-10-14"), "{destination}");
+        assert_eq!(light.fallbacks, [], "the missing Target is left out, not a fallback");
     }
     assert_eq!(preview.summary.ready, 4, "Import is available with no Target chosen");
 
@@ -1550,7 +1539,7 @@ async fn choosing_a_target_files_that_session_under_it() {
         rel("Pelican West/Ha/2026-10-14/light/plain_2.fits").display(),
         "the whole session moves under the chosen Target at once"
     );
-    assert!(destination_text(item(&chosen, "pointed_1.fits")).starts_with("unclassified"));
+    assert!(!destination_text(item(&chosen, "pointed_1.fits")).starts_with("Pelican West"));
 
     fixture.run(&chosen, ImportMode::Copy, &fixture.trash()).await;
     let mut confirmed = confirmed_targets(&fixture).await;

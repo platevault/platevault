@@ -1350,12 +1350,11 @@ export const commands = {
 	namingRestoreDefaults: () => typedError<NamingTemplate[], ErrorResponse>(__TAURI_INVOKE("naming_restore_defaults")),
 	/**
 	 *  Live preview of an unsaved template against `sample`, or the frame type's
-	 *  built-in sample, with the stored left-out tokens applied, naming every
-	 *  fallback token used and every token left out. Stores nothing.
+	 *  built-in sample, naming every token left out for having no value. Stores
+	 *  nothing.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput`, as for [`naming_save`]. `PersistenceFailure` when the
-	 *  left-out tokens cannot be read.
+	 *  `InvalidInput`, as for [`naming_save`].
 	 */
 	namingPreview: (frameType: NamingFrameType, template: string, sample: {
 	target?: string | null,
@@ -1368,21 +1367,6 @@ export const commands = {
 	binning?: string | null,
 	setTemp?: string | null,
 } | null) => typedError<NamingResolution, ErrorResponse>(__TAURI_INVOKE("naming_preview", { frameType, template, sample })),
-	/**
-	 *  The tokens set to be left out, with one adjacent separator, when their
-	 *  value is unavailable, instead of writing their fallback. One global set.
-	 * 
-	 *  # Errors
-	 *  `PersistenceFailure` when the catalog cannot be read.
-	 */
-	namingOmittedGet: () => typedError<string[], ErrorResponse>(__TAURI_INVOKE("naming_omitted_get")),
-	/**
-	 *  Replace the left-out token set and return it in token order.
-	 * 
-	 *  # Errors
-	 *  `InvalidInput` naming an unknown token; nothing is stored.
-	 */
-	namingOmittedSave: (tokens: string[]) => typedError<string[], ErrorResponse>(__TAURI_INVOKE("naming_omitted_save", { tokens })),
 	/**
 	 *  Every saved source with whether its folder is mounted now.
 	 * 
@@ -6383,16 +6367,21 @@ export type NamingMetadata = {
 };
 
 /**
- *  A template resolved against metadata: the forward-slash relative folder,
- *  every fallback used and every left-out token dropped, in template order.
+ *  A template resolved against metadata: the forward-slash relative folder and
+ *  every token left out for having no value, in template order.
  */
 export type NamingResolution = {
 	template: string,
 	relativePath: string,
+	/**
+	 *  Always empty since the 2026-12-10 ruling: a missing token is left out,
+	 *  never written as its fallback. Kept for the Import and Review rows that
+	 *  carry it.
+	 */
 	fallbacks: NamingFallback[],
 	/**
-	 *  Tokens set to be left out that had no value, so they and one adjacent
-	 *  separator were dropped instead of writing their fallback.
+	 *  Tokens that had no value, so they and one adjacent separator were
+	 *  dropped (STO-IMP-FR-07).
 	 */
 	omitted: string[],
 };

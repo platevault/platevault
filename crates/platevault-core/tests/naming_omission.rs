@@ -125,9 +125,12 @@ fn missing_tokens_are_reported_and_no_fallback_is_written() {
 #[test]
 fn a_value_sanitization_empties_counts_as_missing() {
     let blank = NamingMetadata { filter: Some("   ".into()), ..metadata() };
-    let resolved =
-        Library::preview_naming(NamingFrameType::Light, "{target}_{filter}_{exposure}", Some(blank))
-            .unwrap();
+    let resolved = Library::preview_naming(
+        NamingFrameType::Light,
+        "{target}_{filter}_{exposure}",
+        Some(blank),
+    )
+    .unwrap();
     assert_eq!(resolved.relative_path, "M42_300s");
     assert_eq!(resolved.omitted, ["filter"]);
 }
@@ -153,7 +156,10 @@ async fn a_fresh_catalog_omits_missing_tokens_after_save_and_reopen() {
     let resolved = library.resolve_naming(NamingFrameType::Light, &sample).await.unwrap();
     assert_eq!(resolved.relative_path, "M42/2026-10-04/light");
 
-    library.save_naming_template(NamingFrameType::Light, "{target}_{filter}_{exposure}").await.unwrap();
+    library
+        .save_naming_template(NamingFrameType::Light, "{target}_{filter}_{exposure}")
+        .await
+        .unwrap();
     drop(library);
     let library = open(temp.path()).await;
     let resolved = library.resolve_naming(NamingFrameType::Light, &sample).await.unwrap();

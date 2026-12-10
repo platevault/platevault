@@ -64,28 +64,3 @@ async fn naming_override_rows_set_replace_and_clear() {
     .await;
     assert!(refused.is_err(), "an unknown frame type is refused");
 }
-
-#[tokio::test]
-async fn naming_omitted_tokens_replace_round_trip_and_refuse_unknown() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("catalog.sqlite");
-    let catalog = Catalog::open(&path).await.unwrap();
-    assert_eq!(catalog.naming_omitted_tokens().await.unwrap(), [] as [String; 0]);
-
-    catalog.set_naming_omitted_tokens(&["filter".into(), "gain".into()]).await.unwrap();
-    catalog.set_naming_omitted_tokens(&["target".into(), "filter".into()]).await.unwrap();
-    let mut stored = catalog.naming_omitted_tokens().await.unwrap();
-    stored.sort();
-    assert_eq!(stored, ["filter", "target"], "a save replaces the whole set");
-
-    // A token outside the nine is refused and the previous set is kept.
-    assert!(catalog.set_naming_omitted_tokens(&["telescope".into()]).await.is_err());
-    catalog.close().await.unwrap();
-
-    let catalog = Catalog::open(&path).await.unwrap();
-    let mut stored = catalog.naming_omitted_tokens().await.unwrap();
-    stored.sort();
-    assert_eq!(stored, ["filter", "target"], "the set survives a reopen");
-    catalog.set_naming_omitted_tokens(&[]).await.unwrap();
-    assert_eq!(catalog.naming_omitted_tokens().await.unwrap(), [] as [String; 0]);
-}
