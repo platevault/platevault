@@ -9,7 +9,7 @@
  * and Projects tests seed. Every answer is fixed, so a run measures the same
  * records on every machine.
  */
-import type { HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
+import type { Profile, HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
 import { reviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
 import { catalog, refusal, settingsHost } from "@/features/settings/__fixtures__/settings-host"
 import { candidate, CRITERIA, DARKNESS, NIGHT, row, SITE, targetDetail, targetsPage, host as targetsHost } from "@/features/targets/__fixtures__/targets-host"
@@ -43,6 +43,7 @@ const LIBRARY_SESSION: LibrarySession_Serialize = {
   targetAssessments: [{ candidate: M31, state: "suggested", evidence: [{ kind: "alias", normalized: "m31", agrees: true }], provenance: { source: "user" } }],
 }
 
+const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", executable: path("/Applications/PixInsight.app"), args: ["{view}"], capabilityEvidence: {}, revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" }
 const PROJECT: ProjectSummary = { id: PROJECT_ID, name: "Cygnus HOO", lifecycle: "open", revision: 4, subjects: ["NGC 7000"], rigCount: 1, goalCount: 0 }
 const GROUP = "33333333-3333-3333-3333-333333333333"
 const INPUTS: ProjectInputs_Serialize = {
@@ -174,7 +175,7 @@ const ANSWERS: LibraryAnswers = {
   project_progress: () => ({ projectId: PROJECT_ID, revision: 4, goals: [], warnings: [] }),
   project_previous_items: () => [],
   archive_destinations: () => [],
-  prepare_profiles: () => [],
+  prepare_profiles: () => [PROFILE],
   planning_target_rows: () => targetsPage([row(M31)]),
   planning_project_windows: () => ({
     projectId: PROJECT_ID,

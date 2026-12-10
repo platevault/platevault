@@ -5,7 +5,7 @@
  */
 import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, cleanup, render, screen } from "@testing-library/react"
+import { act, cleanup, render, screen, within } from "@testing-library/react"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { ApplyPreview_Serialize, NativePathWire, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
@@ -19,6 +19,7 @@ import { ProjectPage } from "./project-page"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
+const S2 = "44444444-4444-4444-4444-444444444444"
 const G1 = "33333333-3333-3333-3333-333333333333"
 const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
 const TEST_MS = 30_000
@@ -46,7 +47,7 @@ function inputs(profileId: string | null): ProjectInputs_Serialize {
 }
 
 
-const preview: ApplyPreview_Serialize = { projectId: P, desiredRevision: 4, appliedGeneration: 1, basisDigest: "d", projectFolder: path("/p/Cygnus HOO"), mode: "copies", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], blockers: [] }
+const preview: ApplyPreview_Serialize = { projectId: P, desiredRevision: 4, appliedGeneration: 1, basisDigest: "d", projectFolder: path("/p/Cygnus HOO"), mode: "copies", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], darkKeys: { [S1]: "dark", [S2]: "dark" }, blockers: [] }
 
 type Answer = (args: Record<string, unknown>) => unknown
 
@@ -186,5 +187,41 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     await act(() => client.refetchQueries())
     expect(await screen.findAllByText(m.status_offline())).toHaveLength(3)
     expect(screen.queryByText(master)).not.toBeInTheDocument()
+  })
+
+  it("names what the check counts: the master version, and the files the View gets", async () => {
+    const master = { path: path("/p/Cygnus HOO/View/Darks/300s/d.xisf"), source: { source: "master", kind: "dark", masterId: "mst", revision: 2 }, placement: { kind: "symlink" }, sizeBytes: 10 }
+    const withMaster: ApplyPreview_Serialize = { ...planned, entries: [...planned.entries, master, master, master] as unknown as ApplyPreview_Serialize["entries"] }
+    host({ project_apply_preview: () => withMaster, project_inputs: () => withCapture(), pix_session_intake: () => admission() })
+    renderView()
+    const table = await screen.findByRole("table", { name: m.calibrate_check_title() })
+    const headers = within(table).getAllByRole("columnheader").map((h) => h.textContent)
+    expect(headers).toEqual(expect.arrayContaining([m.calibrate_col_master_version(), m.calibrate_col_view_files()]))
+    expect(headers).not.toContain(m.view_entries())
+    const row = within(table).getByRole("rowheader", { name: m.calibration_kind_dark() }).closest("tr")!
+    expect(within(row).getByText(m.calibrate_master())).toBeInTheDocument()
+    expect(within(row).getByText("2")).toBeInTheDocument()
+    expect(within(row).getByText("3")).toBeInTheDocument()
+    expect(within(table).queryByText(m.calibrate_master_revision({ revision: 2 }))).not.toBeInTheDocument()
+  })
+
+  it("warns in the check when included lights pin two dark versions under a refused layout", async () => {
+    const i = withCapture()
+    i.desired.sessions = [i.desired.sessions[0]!, { ...i.desired.sessions[0]!, sessionId: S2 }]
+    i.desired.captures = [...i.desired.captures, { ...i.desired.captures[0]!, captureKey: "c2", sessionId: S2 }]
+    const keyed = (id: string) => ({ detail: { summary: { session: { id, key: `capture-v1|type=light|night=2026-09-18|filter=${id === S1 ? "Ha" : "OIII"}|exposure_s=300` } } } })
+    const darkAt = (revision: number): SessionAdmission_Serialize => {
+      const base = admission()
+      return { ...base, calibration: { ...base.calibration, dark: { state: "pinned", origin: "automatic", target: { ...target, input: { form: "master", masterId: "mst", revision } } } } as unknown as SessionAdmission_Serialize["calibration"] }
+    }
+    host({
+      project_apply_preview: () => ({ ...planned, entries: [] }),
+      project_inputs: () => i,
+      library_session: (a: Record<string, unknown>) => keyed(String(a.sessionId)),
+      pix_session_intake: (a: Record<string, unknown>) => darkAt(String(a.sessionId) === S1 ? 3 : 4),
+    })
+    renderView()
+    const check = (await screen.findByRole("heading", { name: new RegExp(`^${m.calibrate_check_title()}`) })).closest("section")!
+    expect(await within(check).findByText(m.calibration_diagram_mixed_darks())).toBeInTheDocument()
   })
 })

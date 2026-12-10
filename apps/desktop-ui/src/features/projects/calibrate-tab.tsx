@@ -15,14 +15,14 @@ import { useQueries, useQuery } from "@tanstack/react-query"
 import { failureOf, type InputRef, type SessionAdmission_Serialize, type SettledPin_Serialize, type ViewPlanEntry } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { CalibrationDiagram } from "@/components/domain/calibration-diagram"
-import { diagramGroups } from "@/components/domain/calibration-from-library"
+import { diagramGroups, mixedDarkVersions } from "@/components/domain/calibration-from-library"
 import { keyParts } from "@/components/domain/session-label"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { BoxTable } from "@/components/app/box"
 import type { Blocker, Column } from "@/components/app/contracts"
 import { useFollowLink } from "@/components/app/links"
-import { ActionError, TableSkeleton } from "@/components/app/feedback"
+import { ActionError, Notice, TableSkeleton } from "@/components/app/feedback"
 import { failureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { formatCount } from "@/lib/format"
@@ -37,6 +37,8 @@ interface SourceRow {
   kind: string
   source: string
   sessionId: string | null
+  /** The adopted master's version; null for raw frames. */
+  version: number | null
   files: number
 }
 
@@ -50,8 +52,9 @@ function calibrationSources(m: Messages, entries: readonly ViewPlanEntry[], sess
     const row = rows.get(id) ?? {
       id,
       kind: kindText(m, source.kind),
-      source: source.source === "master" ? m.calibrate_master_revision({ revision: source.revision }) : sessionName(source.sessionId),
+      source: source.source === "master" ? m.calibrate_master() : sessionName(source.sessionId),
       sessionId: source.source === "master" ? null : source.sessionId,
+      version: source.source === "master" ? source.revision : null,
       files: 0,
     }
     row.files += 1
@@ -111,7 +114,8 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
   const sourceColumns: Column<SourceRow>[] = [
     { id: "kind", header: m.project_col_kind(), cell: (r) => r.kind, sortValue: (r) => r.kind, rowHeader: true },
     { id: "source", header: m.calibrate_source(), cell: (r) => r.source, sortValue: (r) => r.source, truncate: true },
-    { id: "files", header: m.view_entries(), cell: (r) => formatCount(r.files), sortValue: (r) => r.files, align: "right" },
+    { id: "version", header: m.calibrate_col_master_version(), cell: (r) => (r.version === null ? "–" : formatCount(r.version)), sortValue: (r) => r.version ?? -1, align: "right" },
+    { id: "files", header: m.calibrate_col_view_files(), cell: (r) => formatCount(r.files), sortValue: (r) => r.files, align: "right" },
   ]
   const sections: DetailSection[] = []
   const diagramFailure = inputs.error ? failureOf(inputs.error) : null
@@ -124,6 +128,8 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
         },
       }, unreadable)
     : []
+  const darks = inputs.data ? mixedDarkVersions(inputs.data.desired.captures, new Map([...admissions].map(([id, a]) => [id, a.calibration.dark])), preview.data.darkKeys) : null
+  const mixed = [...(darks?.mixed ? (["dark"] as const) : []), ...(diagram.some((g) => g.mixed.includes("bias")) ? (["bias"] as const) : [])]
   if (problems.length > 0)
     sections.push({
       id: "calibration-problems",
@@ -159,15 +165,20 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
     count: sources.length,
     flush: true,
     content: (
-      <BoxTable
-        label={m.calibrate_check_title()}
-        rows={sources}
-        columns={sourceColumns}
-        getRowId={(r) => r.id}
-        rowLabel={(r) => `${r.kind} · ${r.source}`}
-        rowActions={(r) => (r.sessionId ? [{ id: "open-session", label: m.project_open_session(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: r.sessionId! } }) }] : [])}
-        empty={m.calibrate_none_placed()}
-      />
+      <>
+        {mixed.map((kind) => (
+          <Notice key={kind} tone="warning" className="m-2" title={kind === "dark" ? m.calibration_diagram_mixed_darks() : m.calibration_diagram_mixed_bias()} />
+        ))}
+        <BoxTable
+          label={m.calibrate_check_title()}
+          rows={sources}
+          columns={sourceColumns}
+          getRowId={(r) => r.id}
+          rowLabel={(r) => `${r.kind} · ${r.source}`}
+          rowActions={(r) => (r.sessionId ? [{ id: "open-session", label: m.project_open_session(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: r.sessionId! } }) }] : [])}
+          empty={m.calibrate_none_placed()}
+        />
+      </>
     ),
   })
   return <DetailPage {...chrome} title={header.name} sections={sections} />

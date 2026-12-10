@@ -52,7 +52,7 @@ function profile(inputBehavior: "read_only" | "write_prone" | "unknown"): Profil
   return { id: PROFILE, name: "Siril", kind: "siril", executable: path("/usr/bin/siril"), args: [], capabilityEvidence: { inputBehavior }, revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" }
 }
 
-const preview: ApplyPreview_Serialize = { projectId: P, desiredRevision: 4, appliedGeneration: 1, basisDigest: "d", projectFolder: path("/p/Cygnus HOO"), mode: "copies", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], blockers: [] }
+const preview: ApplyPreview_Serialize = { projectId: P, desiredRevision: 4, appliedGeneration: 1, basisDigest: "d", projectFolder: path("/p/Cygnus HOO"), mode: "copies", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [] }
 
 type Answer = (args: Record<string, unknown>) => unknown
 
@@ -161,6 +161,17 @@ describe("View step", { timeout: TEST_MS }, () => {
     const list = await screen.findByRole("list", { name: m.view_open_changed_entries() })
     const rows = within(list).getAllByRole("listitem").map((item) => item.textContent)
     expect(rows).toEqual([...entries, ...(more > 0 ? [m.view_open_changed_more({ n: String(more) })] : [])])
+  })
+
+  it("labels the folder in the Edit View settings dialog as Folder, and offers Not chosen as a selected application", async () => {
+    const user = userEvent.setup()
+    host({ prepare_profiles: () => [profile("read_only")] })
+    renderView()
+    await user.click(await screen.findByRole("button", { name: new RegExp(m.view_edit_settings()) }))
+    const dialog = await screen.findByRole("dialog")
+    expect(within(dialog).getByText(m.project_view_folder())).toBeInTheDocument()
+    expect(within(dialog).queryByText(m.project_view_location())).toBeNull()
+    expect(within(dialog).getByRole("combobox", { name: m.apps_col_application() })).toHaveTextContent(m.project_view_no_application())
   })
 
   // The library's refusals carry no typed reason: one code covers several causes, so the words claim none.

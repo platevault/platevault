@@ -5856,6 +5856,7 @@
   "project_tab_sessions": "Sessions",
   "project_tab_view": "View",
   "project_view_location": "Processing location",
+  "project_view_folder": "Folder",
   "project_view_location_fixed": "Fixed by the first Apply",
   "project_view_mode": "Input mode",
   "project_view_no_application": "Not chosen",
@@ -7638,6 +7639,9 @@
   "calibrate_master_revision": "Master (revision {revision})",
   "calibrate_declined": "None: declined",
   "calibrate_source": "Source",
+  "calibrate_master": "Master",
+  "calibrate_col_master_version": "Master version",
+  "calibrate_col_view_files": "Files in View",
   "calibrate_none_placed": "No calibration files in the next View",
   "calibrate_frozen_title": "Calibration used at Close",
   "output_name_preview": "Output/{name}",
@@ -7766,7 +7770,6 @@
   "settings_volume_local": "Internal disk",
   "settings_volume_network": "Network share",
   "settings_volume_removable": "Removable disk",
-  "setup_criteria_needed": "Set the planning criteria",
   "walk_stop_activity": "Activity lists the scans, measurements and adoptions PlateVault ran.",
   "walk_stop_calibration": "Calibration keeps your darks, flats, bias and masters.",
   "walk_stop_home": "Home shows what needs you, tonight's plan and what came in.",
@@ -7875,5 +7878,27 @@
   "project_apply_readd_view": "Re-add View in your tool",
   "import_move_trashes_sources": "Source files to Trash: {count}",
   "project_goals_unsaved_lost": "Unsaved edits will be lost",
-  "equipment_matches_example": "Ha, SII"
+  "equipment_matches_example": "Ha, SII",
+  "targets_planned_empty": "Nothing planned",
+  "targets_planned_windows": "Planned windows",
+  "targets_export_plan_title": "Export the plan's calendar",
+  "targets_plan_notifications_title": "Notify me of every planned Target's windows",
+  "targets_plan_notifications_targets": "Targets",
+  "targets_plan_no_window": "No window in these nights",
+  "targets_plan_windows_count": [
+    {
+      "declarations": [
+        "input count",
+        "input targets",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} window of {targets} Targets",
+        "countPlural=*": "{count} windows of {targets} Targets"
+      }
+    }
+  ]
 }

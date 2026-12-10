@@ -9,8 +9,11 @@
  *   the night's darkness window and Moon, once (PLAN-TGT-FR-07). Actions:
  *   Moon limits….
  * - Views: My targets (the default), Browse catalogues (`?mode=browse`) and
- *   Planned (`?view=planned`). The night's plan has no library read yet
- *   (astro-plan-wre19.14), so Planned shows that it isn't available.
+ *   Planned (`?view=planned`): every window of every Planned Target over
+ *   the page's night and the six after it, grouped by night
+ *   (`planning_review_plan_calendar_export`). Its header adds Export
+ *   calendar… (one `.ics` of all of them) and Enable notifications… (every
+ *   Planned Target's reminders at one lead time).
  * - Toolbar: search over My targets, the library, the bundled catalogues and
  *   the online lookup (`?q=`); the facets Catalogues (Browse), Suitable filters and
  *   Favourite; Presets ▾; with a Project context (`?project=`, "Open in
@@ -31,9 +34,9 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { CalendarClock, Check, Crosshair, MoonStar, Search, Star, Telescope } from "lucide-react"
+import { BellRing, CalendarArrowDown, CalendarClock, Check, Crosshair, MoonStar, Search, Star, Telescope } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
-import { library, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
+import { library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
@@ -46,11 +49,12 @@ import { MoonLimitsDialog } from "@/components/domain/moon-limits"
 import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
 import { AltitudeSpark, DarkLine, MoonLine, type Darkness } from "@/components/domain/sky-lines"
 import { ListPage } from "@/components/templates/list-page"
-import { formatCount, formatDegrees, formatList } from "@/lib/format"
+import { formatCount, formatDegrees, formatList, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { suitableFacet } from "./good-tonight"
-import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown } from "./parts"
-import { equipmentQuery, libraryQueryWhen, presetsQuery, sitesQuery, targetsWrite } from "./queries"
+import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
+import { ExportPlanCalendarDialog, PlanRemindersDialog, usePlanNotificationsNotice } from "./planned-tools"
+import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite } from "./queries"
 import { useResultAction } from "./search"
 import { darknessTonight, moonTonight, sparkNight, sparkOf } from "./sky-tonight"
 import {
@@ -104,14 +108,19 @@ export function TargetsPage() {
   const searching = query.length >= MIN_QUERY
 
   const sites = useQuery(sitesQuery())
-  const listed = state.view !== "planned" && !searching
-  const page = useQuery(libraryQueryWhen("planningTargetRows", listed ? [targetsQuery(state)] : null))
+  const planned = state.view === "planned"
+  // The Planned view reads the page too, for its site, night and criteria.
+  const page = useQuery(libraryQueryWhen("planningTargetRows", searching ? null : [targetsQuery(state)]))
+  const pageBasis = page.data?.basis ?? null
+  const planQuery: PlanCalendarQuery_Deserialize | null =
+    planned && pageBasis ? { siteId: pageBasis.site.id, firstNight: pageBasis.night, nights: PLAN_NIGHTS, criteria: pageBasis.criteria, moonCurves: state.rigs } : null
+  const plan = useQuery(libraryQueryWhen("planningReviewPlanCalendarExport", planQuery ? [planQuery] : null))
   const presets = useQuery(presetsQuery(state.rigs))
   const equipment = useQuery(equipmentQuery())
   const results = useQuery(libraryQueryWhen("targetsSearch", searching ? [query] : null))
   // Tonight's date at the default site, for Today, only while another night is chosen.
   const tonight = useQuery(libraryQueryWhen("planningTonight", state.night ? [{ night: null }] : null))
-  const [dialog, setDialog] = useState<"moon" | "rename" | null>(null)
+  const [dialog, setDialog] = useState<"moon" | "rename" | "plan-export" | "plan-reminders" | null>(null)
   const settings = useQuery(libraryQueryWhen("workflowSettingsGet", dialog === "moon" ? [] : null))
 
   const setParams = (patch: SearchParams) => void navigate({ to: "/targets", search: cleaned({ ...search, ...patch }), replace: true })
@@ -205,6 +214,7 @@ export function TargetsPage() {
     </>
   )
 
+  const planNotice = usePlanNotificationsNotice(plan.data?.planned.map((t) => t.targetId) ?? [], planned)
   const notice = pageNotice(m, {
     result,
     presetFailure: writes.failure,
@@ -213,10 +223,35 @@ export function TargetsPage() {
     simbadSkipped: searching && (results.data?.simbad.state === "not_searched" || results.data?.simbad.state === "off"),
     onAddSite: () => void navigate({ to: "/settings/sites" }),
     onSetCriteria: () => void navigate({ to: "/" }),
-  })
+  }) ?? planNotice
 
   const actions: Action[] = [{ id: "moon-limits", label: m.tonight_moon_limits(), icon: MoonStar, opensDialog: true, run: () => setDialog("moon") }]
   if (activeSaved) actions.push({ id: "rename-preset", label: m.targets_rename_preset(), opensDialog: true, run: () => setDialog("rename") })
+  const planRows = planWindows(plan.data)
+  if (planned) {
+    const why = (action: string, reason: string): Action["unavailable"] => ({ action: m.actions_blocked({ action }), reason, blockers: [] })
+    const waiting = plan.error ? readFailure(m, plan.error) : page.error ? readFailure(m, page.error) : m.common_loading()
+    const exportLabel = m.plan_export_calendar()
+    const notifyLabel = m.targets_enable_notifications()
+    actions.push(
+      {
+        id: "plan-export",
+        label: exportLabel,
+        icon: CalendarArrowDown,
+        opensDialog: true,
+        run: () => setDialog("plan-export"),
+        unavailable: !plan.data ? why(exportLabel, waiting) : planRows.length === 0 ? why(exportLabel, plan.data.planned.length === 0 ? m.targets_planned_empty() : m.plan_nothing_upcoming()) : undefined,
+      },
+      {
+        id: "plan-reminders",
+        label: notifyLabel,
+        icon: BellRing,
+        opensDialog: true,
+        run: () => setDialog("plan-reminders"),
+        unavailable: !plan.data ? why(notifyLabel, waiting) : plan.data.planned.length === 0 ? why(notifyLabel, m.targets_planned_empty()) : undefined,
+      },
+    )
+  }
   const searchBox = useSearchBox(search.q ?? "", (q) => setParams({ q: q || undefined }))
   const presetMenu = presets.data
     ? {
@@ -250,6 +285,16 @@ export function TargetsPage() {
         />
       ) : null}
       {activeSaved ? <RenamePresetDialog preset={activeSaved} open={dialog === "rename"} onOpenChange={(open) => setDialog(open ? "rename" : null)} /> : null}
+      {planQuery ? <ExportPlanCalendarDialog query={planQuery} open={dialog === "plan-export"} onOpenChange={(open) => setDialog(open ? "plan-export" : null)} /> : null}
+      {planQuery && plan.data ? (
+        <PlanRemindersDialog
+          targets={plan.data.planned}
+          criteria={planQuery.criteria}
+          open={dialog === "plan-reminders"}
+          onOpenChange={(open) => setDialog(open ? "plan-reminders" : null)}
+          onManageSites={() => void navigate({ to: "/settings/sites" })}
+        />
+      ) : null}
     </>
   )
 
@@ -280,6 +325,31 @@ export function TargetsPage() {
     )
   }
 
+  if (planned) {
+    return (
+      <>
+        <ListPage
+          {...header}
+          table={{
+            label: m.targets_planned_windows(),
+            rows: planRows,
+            columns: planColumns(m),
+            getRowId: (r) => r.window.key,
+            onRowClick: (r) => openTarget(r.targetId),
+            rowLabel: (r) => r.designation,
+            groups: { key: (r) => r.window.night, label: (night) => formatNight(night, true) },
+            loading: page.isLoading || plan.isLoading,
+            error: plan.error ? { message: readFailure(m, plan.error), onRetry: () => void plan.refetch() } : page.error ? { message: readFailure(m, page.error), onRetry: () => void page.refetch() } : undefined,
+            toolbar: { matchCount: planRows.length },
+            empty: <EmptyState icon={CalendarClock} title={plan.data && plan.data.planned.length > 0 ? m.plan_nothing_upcoming() : m.targets_planned_empty()} action={null} />,
+            columnsId: "targets-planned",
+          }}
+        />
+        {dialogs}
+      </>
+    )
+  }
+
   const sort = state.sort ? { columnId: state.sort.column, direction: state.sort.descending ? ("desc" as const) : ("asc" as const) } : null
   // A built-in preset states its definition while it is on (PLAN-TGT-FR-09), worded from the catalogue by id.
   const summary = data ? [listSummary(m, data, projectName), state.preset ? presetDefinition(m, state.preset) : null].filter(Boolean).join(" · ") : undefined
@@ -290,7 +360,7 @@ export function TargetsPage() {
         summary={summary}
         table={{
           label: m.nav_targets(),
-          rows: state.view === "planned" ? [] : shown,
+          rows: shown,
           columns,
           getRowId: (v) => v.row.target.id,
           onRowClick: (v) => activate(v.row),
@@ -320,7 +390,7 @@ export function TargetsPage() {
             actions: toolbarActions,
             matchCount: shown.length,
           },
-          empty: emptyState(m, { state, data, filtered: state.favourite !== "" || state.suitableBands.length > 0, setParams }),
+          empty: emptyState(m, { data, filtered: state.favourite !== "" || state.suitableBands.length > 0, setParams }),
           columnsId: "targets",
           stickyFirstColumn: true,
         }}
@@ -409,10 +479,8 @@ function pageNotice(
   return null
 }
 
-function emptyState(m: Messages, input: { state: TargetsState; data: TargetsPage_Serialize | undefined; filtered: boolean; setParams: (patch: SearchParams) => void }) {
-  const { state, data, setParams } = input
-  // astro-plan-wre19.14: the night's plan has no library read yet.
-  if (state.view === "planned") return <EmptyState icon={CalendarClock} title={m.home_unavailable({ what: m.targets_view_planned() })} action={null} />
+function emptyState(m: Messages, input: { data: TargetsPage_Serialize | undefined; filtered: boolean; setParams: (patch: SearchParams) => void }) {
+  const { data, setParams } = input
   if (data?.needsCatalogueOrPreset)
     return <EmptyState icon={Telescope} title={m.targets_choose_catalogue()} action={<ActionButton action={{ id: "browse-messier", label: m.targets_browse_messier(), run: () => setParams({ cat: "messier" }) }} />} />
   if (input.filtered) return <EmptyState icon={Crosshair} title={m.targets_none_suitable()} action={<ActionButton action={{ id: "clear-filters", label: m.targets_clear_filter(), run: () => setParams({ fav: undefined, good: undefined }) }} />} />
@@ -532,5 +600,25 @@ function resultColumns(m: Messages, pending: string | null): Column<TargetsSearc
       static: true,
       cell: (r) => (r.inMyTargets ? <Check role="img" aria-label={m.targets_in_my_targets()} className="size-3.5 text-success" /> : null),
     },
+  ]
+}
+
+/** One planned window: a Planned Target's window as the plan review lists it. */
+interface PlanRow {
+  targetId: string
+  designation: string
+  window: ObservingWindow_Serialize
+}
+
+/** Every window of every Planned Target, in time order. */
+function planWindows(review: { snapshots: { targetId: string; designation: string; windows: ObservingWindow_Serialize[] }[] } | undefined): PlanRow[] {
+  const rows = (review?.snapshots ?? []).flatMap((s) => s.windows.map((window) => ({ targetId: s.targetId, designation: s.designation, window })))
+  return rows.sort((a, b) => a.window.startUtc.localeCompare(b.window.startUtc))
+}
+
+function planColumns(m: Messages): Column<PlanRow>[] {
+  return [
+    { id: "designation", header: m.targets_designation(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (r) => r.designation, cell: (r) => r.designation },
+    { id: "window", header: m.targets_planned_windows(), sortValue: (r) => r.window.startUtc, cell: (r) => windowText(m, r.window) },
   ]
 }

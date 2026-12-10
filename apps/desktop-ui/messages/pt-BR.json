@@ -6272,6 +6272,7 @@
   "project_tab_sessions": "Sessões",
   "project_tab_view": "View",
   "project_view_location": "Local de processamento",
+  "project_view_folder": "Pasta",
   "project_view_location_fixed": "Definido pelo primeiro Aplicar",
   "project_view_mode": "Modo de entrada",
   "project_view_no_application": "Não escolhido",
@@ -8170,6 +8171,9 @@
   "calibrate_master_revision": "Master (revisão {revision})",
   "calibrate_declined": "Nenhum: recusado",
   "calibrate_source": "Origem",
+  "calibrate_master": "Master",
+  "calibrate_col_master_version": "Versão do master",
+  "calibrate_col_view_files": "Arquivos na View",
   "calibrate_none_placed": "Nenhum arquivo de calibração na próxima View",
   "calibrate_frozen_title": "Calibração usada no encerramento",
   "output_name_preview": "Output/{name}",
@@ -8312,7 +8316,6 @@
   "settings_volume_local": "Disco interno",
   "settings_volume_network": "Compartilhamento de rede",
   "settings_volume_removable": "Disco removível",
-  "setup_criteria_needed": "Defina os critérios de planejamento",
   "walk_stop_activity": "Atividade lista as varreduras, medições e adoções que o PlateVault executou.",
   "walk_stop_calibration": "Calibração guarda seus darks, flats, bias e masters.",
   "walk_stop_home": "Início mostra o que precisa de você, o plano desta noite e o que chegou.",
@@ -8423,5 +8426,27 @@
   "project_apply_readd_view": "Adicione o View de novo na sua ferramenta",
   "import_move_trashes_sources": "Arquivos de origem para a Lixeira: {count}",
   "project_goals_unsaved_lost": "As edições não salvas serão perdidas",
-  "equipment_matches_example": "Ha, SII"
+  "equipment_matches_example": "Ha, SII",
+  "targets_planned_empty": "Nada planejado",
+  "targets_planned_windows": "Janelas planejadas",
+  "targets_export_plan_title": "Exportar o calendário do plano",
+  "targets_plan_notifications_title": "Avisar sobre as janelas de todos os Alvos planejados",
+  "targets_plan_notifications_targets": "Alvos",
+  "targets_plan_no_window": "Sem janela nestas noites",
+  "targets_plan_windows_count": [
+    {
+      "declarations": [
+        "input count",
+        "input targets",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} janela de {targets} Alvos",
+        "countPlural=*": "{count} janelas de {targets} Alvos"
+      }
+    }
+  ]
 }

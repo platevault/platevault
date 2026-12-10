@@ -8,9 +8,10 @@
 
 use platevault_model::{Availability, LibraryError, NativePath, StorageOperation};
 use serde::{Deserialize, Serialize};
-use sqlx::Row;
+use sqlx::{Connection, Row, SqliteConnection};
 use uuid::Uuid;
 
+use super::storage::load_operation;
 use super::{from_text, parse_uuid, path_from_key, Catalog, Result};
 
 /// One live physical copy that shares its SHA-256 with another live copy.
@@ -91,37 +92,52 @@ impl Catalog {
     /// # Errors
     /// `PersistenceFailure` when the journal cannot be read.
     pub async fn archive_transfers(&self) -> Result<Vec<VerifiedTransfer>> {
-        let rows = {
-            let mut conn = self.reader().await?;
-            sqlx::query(
-                "SELECT o.id, m.storage_operation_id AS archive, m.project_id, \
-                 p.name AS project_name FROM storage_operations o \
-                 LEFT JOIN (SELECT DISTINCT storage_operation_id, project_id FROM archive_moves) m \
-                 ON m.storage_operation_id = o.id \
-                 LEFT JOIN projects p ON p.id = m.project_id \
-                 WHERE o.kind IN ('copy', 'move') \
-                 AND NOT EXISTS (SELECT 1 FROM import_transfers t WHERE t.storage_op_id = o.id) \
-                 ORDER BY o.created_at DESC, o.id",
-            )
-            .fetch_all(&mut *conn)
-            .await?
-        };
-        let mut transfers = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let archive = match (
-                row.try_get::<Option<String>, _>("archive")?,
-                row.try_get::<Option<String>, _>("project_id")?,
-            ) {
-                (None, _) => None,
-                (Some(_), None) => Some(ArchiveOwner::Sessions),
-                (Some(_), Some(project_id)) => Some(ArchiveOwner::Project {
-                    project_id: parse_uuid(&project_id)?,
-                    project_name: row.try_get("project_name")?,
-                }),
-            };
-            let operation = self.storage_operation(parse_uuid(row.try_get("id")?)?).await?;
-            transfers.push(VerifiedTransfer { operation, archive });
-        }
-        Ok(transfers)
+        let mut conn = self.reader().await?;
+        read_archive_transfers(&mut conn, || async {}).await
     }
+}
+
+// The transfer list and every operation in it, read in one read transaction, so
+// a commit between the reads cannot pair a row with an operation from another
+// moment. `between` runs after the rows are read; production passes a no-op.
+pub async fn read_archive_transfers<F, Fut>(
+    conn: &mut SqliteConnection,
+    between: F,
+) -> Result<Vec<VerifiedTransfer>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let rows = sqlx::query(
+        "SELECT o.id, m.storage_operation_id AS archive, m.project_id, \
+         p.name AS project_name FROM storage_operations o \
+         LEFT JOIN (SELECT DISTINCT storage_operation_id, project_id FROM archive_moves) m \
+         ON m.storage_operation_id = o.id \
+         LEFT JOIN projects p ON p.id = m.project_id \
+         WHERE o.kind IN ('copy', 'move') \
+         AND NOT EXISTS (SELECT 1 FROM import_transfers t WHERE t.storage_op_id = o.id) \
+         ORDER BY o.created_at DESC, o.id",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    between().await;
+    let mut transfers = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let archive = match (
+            row.try_get::<Option<String>, _>("archive")?,
+            row.try_get::<Option<String>, _>("project_id")?,
+        ) {
+            (None, _) => None,
+            (Some(_), None) => Some(ArchiveOwner::Sessions),
+            (Some(_), Some(project_id)) => Some(ArchiveOwner::Project {
+                project_id: parse_uuid(&project_id)?,
+                project_name: row.try_get("project_name")?,
+            }),
+        };
+        let operation = load_operation(&mut tx, parse_uuid(row.try_get("id")?)?).await?;
+        transfers.push(VerifiedTransfer { operation, archive });
+    }
+    tx.commit().await?;
+    Ok(transfers)
 }
