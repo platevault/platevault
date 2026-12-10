@@ -27,6 +27,7 @@ import type {
   MatchingSettings,
   SettingsValidation,
   Page,
+  PageRequest,
   ManualRelationReview,
   RelationEvidence,
 } from './groupsTypes';
@@ -55,9 +56,11 @@ export async function panelGroupList(args: {
   targetId?: string;
   sessionId?: string;
   activeOnly?: boolean;
-  page?: { cursor?: string; limit?: number };
+  page?: PageRequest;
 }): Promise<Page<PanelGroupRevision>> {
-  return invoke('panel_group_list', { request: args });
+  return invoke('panel_group_list', {
+    request: { ...args, page: args.page ?? {} },
+  });
 }
 
 /**
@@ -67,9 +70,11 @@ export async function panelGroupList(args: {
 export async function panelGroupMembershipList(args: {
   panelGroupId: string;
   revisionId: string;
-  page?: { cursor?: string; limit?: number };
+  page?: PageRequest;
 }): Promise<Page<{ sessionId: string; ordinal: number }>> {
-  return invoke('panel_group_membership_list', { request: args });
+  return invoke('panel_group_membership_list', {
+    request: { ...args, page: args.page ?? {} },
+  });
 }
 
 // ── Mosaic queries ─────────────────────────────────────────────────────────────
@@ -93,9 +98,11 @@ export async function mosaicQuery(args: {
 export async function mosaicEdgeList(args: {
   mosaicId: string;
   revisionId: string;
-  page?: { cursor?: string; limit?: number };
+  page?: PageRequest;
 }): Promise<Page<{ edge: MosaicEdge; ordinal: number }>> {
-  return invoke('mosaic_edge_list', { request: args });
+  return invoke('mosaic_edge_list', {
+    request: { ...args, page: args.page ?? {} },
+  });
 }
 
 /**
@@ -104,11 +111,13 @@ export async function mosaicEdgeList(args: {
 export async function mosaicPanelList(args: {
   mosaicId: string;
   revisionId: string;
-  page?: { cursor?: string; limit?: number };
+  page?: PageRequest;
 }): Promise<
   Page<{ panelGroupId: string; panelRevisionId: string; ordinal: number }>
 > {
-  return invoke('mosaic_panel_list', { request: args });
+  return invoke('mosaic_panel_list', {
+    request: { ...args, page: args.page ?? {} },
+  });
 }
 
 /**
@@ -119,9 +128,11 @@ export async function mosaicPanelList(args: {
 export async function mosaicObjectEvidenceList(args: {
   mosaicId: string;
   revisionId: string;
-  page?: { cursor?: string; limit?: number };
+  page?: PageRequest;
 }): Promise<Page<MosaicObjectEvidenceItem>> {
-  return invoke('mosaic_object_evidence_list', { request: args });
+  return invoke('mosaic_object_evidence_list', {
+    request: { ...args, page: args.page ?? {} },
+  });
 }
 
 // ── Relation proposal queries ──────────────────────────────────────────────────

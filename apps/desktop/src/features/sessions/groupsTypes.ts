@@ -101,7 +101,8 @@ export interface PanelGroupRevision {
   sessionCount: number;
   representativeSessionId: string;
   representativeEvidenceId?: string;
-  matchingSettingsRevision: number;
+  /** Absent until a revision stores its matching-settings link. */
+  matchingSettingsRevision?: number;
   acceptedAt: string;
   acceptedBy: string;
   decisionReason?: string;
@@ -123,7 +124,8 @@ export interface MosaicRevision {
   panelCount: number;
   edgeCount: number;
   capturedUnionEvidenceId?: string;
-  matchingSettingsRevision: number;
+  /** Absent until a revision stores its matching-settings link. */
+  matchingSettingsRevision?: number;
   acceptedAt: string;
   acceptedBy: string;
   decisionReason?: string;
@@ -137,19 +139,27 @@ export interface MosaicEdge {
   rightPanelRevisionId: string;
   overlapPercent: number;
   residualSkyRotationDeg: number;
-  allowedResidualRotationRangesDeg: Array<{ min: number; max: number }>;
+  /** Absent while edge evidence stores no allowed interval. */
+  allowedResidualRotationRangesDeg?: Array<{ min: number; max: number }>;
   parityMatch: boolean;
-  acquisitionGeometryCompatible: boolean;
-  evidenceId: string;
+  /** Absent means unknown, never compatible. */
+  acquisitionGeometryCompatible?: boolean;
+  evidenceId?: string;
   stale: boolean;
   invalidationReasonCode?: string;
   appliedReclassificationPlanRevisionId?: string;
 }
 
+/** Contract `EntityRef` (contracts/README.md). */
+export interface EntityRef {
+  entityType: string;
+  entityId: string;
+}
+
 export interface MosaicObjectEvidenceItem {
   canonicalObjectId: string;
-  panelContainmentRefs: string[];
-  sessionContainmentRefs: string[];
+  panelContainmentRefs: EntityRef[];
+  sessionContainmentRefs: EntityRef[];
   coverageState: 'full' | 'partial';
 }
 
@@ -239,10 +249,21 @@ export interface RelationProposal {
 
 // ── Pagination ─────────────────────────────────────────────────────────────────
 
+/** Contract `PageRequest`; `limit` defaults to 100 on the Rust side. */
+export interface PageRequest {
+  cursor?: string;
+  limit?: number;
+}
+
+/**
+ * Contract `Page<T>`. A page carries exactly one of `snapshotId` or
+ * `watermark`; the watermark is opaque text, never a number.
+ */
 export interface Page<T> {
   items: T[];
+  snapshotId?: string;
+  watermark?: string;
   nextCursor?: string;
-  readWatermark: number;
 }
 
 // ── Matching settings DTOs ─────────────────────────────────────────────────────
