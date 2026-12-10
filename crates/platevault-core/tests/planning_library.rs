@@ -781,6 +781,128 @@ async fn calendar_export_writes_exactly_the_reviewed_snapshot() {
     worked.assert_originals();
 }
 
+/// A user galaxy at the given coordinates.
+fn galaxy(designation: &str, ra_deg: f64, dec_deg: f64) -> TargetCandidate {
+    TargetCandidate {
+        id: Uuid::new_v4(),
+        designation: designation.into(),
+        aliases: Vec::new(),
+        common_name: None,
+        object_type: "galaxy".into(),
+        coordinates: Some(SkyCoordinates { ra_deg, dec_deg, frame: ICRS_FRAME.into() }),
+        provenance: Provenance::User,
+        provider_id: None,
+        angular_size: None,
+        catalogues: Vec::new(),
+    }
+}
+
+/// An instant as an iCalendar UTC `DATE-TIME`.
+fn ics_utc(at: OffsetDateTime) -> String {
+    let s = at.to_offset(time::UtcOffset::UTC);
+    format!(
+        "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+        s.year(),
+        u8::from(s.month()),
+        s.day(),
+        s.hour(),
+        s.minute(),
+        s.second()
+    )
+}
+
+/// PLAN-FR-04, J29 S9: the Planned view's export holds every window of every
+/// Planned Target across its nights in one `.ics`, in time order, and no
+/// window of a Target that is not Planned.
+#[tokio::test]
+async fn a_plan_calendar_export_holds_every_planned_targets_windows_in_one_file() {
+    let worked = Worked::new().await;
+    let library = &worked.library;
+    let (backyard, _athens) = worked.sites().await;
+    let m31 = library.catalog().save_target(&galaxy("M 31", 10.68, 41.27), None).await.unwrap();
+    let m33 = library.catalog().save_target(&galaxy("M 33", 23.46, 30.66), None).await.unwrap();
+    let query = PlanCalendarQuery {
+        site_id: backyard.id,
+        first_night: date!(2026 - 10 - 21),
+        nights: 2,
+        criteria: criteria(),
+        moon_curves: None,
+    };
+    let planned = [worked.target.candidate.id, m31.candidate.id];
+    let mut expected = Vec::new();
+    for id in planned {
+        let windows: Vec<ObservingWindow> = library
+            .compute_windows(&query.for_target(id))
+            .await
+            .unwrap()
+            .windows()
+            .cloned()
+            .collect();
+        assert!(!windows.is_empty(), "a window for {id}");
+        expected.extend(windows);
+    }
+    assert!(
+        library
+            .compute_windows(&query.for_target(m33.candidate.id))
+            .await
+            .unwrap()
+            .windows()
+            .next()
+            .is_some(),
+        "M 33 has windows but is not Planned"
+    );
+    expected.sort_by_key(|window| (window.start_utc, window.key));
+    let nights: std::collections::BTreeSet<_> = expected.iter().map(|w| w.night).collect();
+    assert_eq!(nights.len(), 2, "windows on both nights");
+
+    // Nothing Planned: nothing to review and nothing to export.
+    let empty = library.review_plan_calendar_export(&query).await.unwrap();
+    assert_eq!(empty.snapshots, [] as [CalendarSnapshot; 0]);
+    let error =
+        library.prepare_plan_calendar_export(&query, &empty.snapshot_digest).await.unwrap_err();
+    assert_eq!(kind(&error), "invalid_input", "{error}");
+
+    for id in planned {
+        library.catalog().set_target_planned(id, true, 0).await.unwrap();
+    }
+    let rows = worked.planning_rows().await;
+    let review = library.review_plan_calendar_export(&query).await.unwrap();
+    let mut reviewed: Vec<Uuid> = review.snapshots.iter().map(|s| s.target_id).collect();
+    let mut want_ids = planned.to_vec();
+    reviewed.sort();
+    want_ids.sort();
+    assert_eq!(reviewed, want_ids, "every Planned Target, and only those");
+    let mut listed: Vec<Uuid> = review.planned.iter().map(|p| p.target_id).collect();
+    listed.sort();
+    assert_eq!(listed, want_ids);
+    assert_eq!(review.suggested_file_name, "Plan-Backyard-2026-10-21-to-2026-10-22.ics");
+    assert_eq!(worked.planning_rows().await, rows, "a review writes nothing");
+
+    let path = worked.temp.path().join("plan.ics");
+    let prepared =
+        library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await.unwrap();
+    assert_eq!(prepared.suggested_file_name(), review.suggested_file_name);
+    let outcome = library.write_calendar_export(prepared, path.clone()).await.unwrap();
+    let file = outcome.file.unwrap();
+    assert_eq!(file.window_count as usize, expected.len());
+    let text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap().replace("\r\n ", "");
+    assert_eq!(text.matches("BEGIN:VCALENDAR").count(), 1, "one calendar");
+    let starts: Vec<&str> = text.lines().filter_map(|line| line.strip_prefix("DTSTART:")).collect();
+    let want: Vec<String> = expected.iter().map(|w| ics_utc(w.start_utc)).collect();
+    assert_eq!(starts, want, "every window of both Planned Targets, in time order");
+    assert!(text.contains("SUMMARY:NGC 7000 observing window"));
+    assert!(text.contains("SUMMARY:M 31 observing window"));
+    assert!(!text.contains("M 33"), "no window of a Target that is not Planned");
+    assert!(text.contains("X-WR-CALNAME:Observing plan from Backyard"));
+
+    // A changed plan makes the reviewed digest stale.
+    library.catalog().set_target_planned(m31.candidate.id, false, 1).await.unwrap();
+    let error =
+        library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await.unwrap_err();
+    assert_eq!(kind(&error), "conflict", "{error}");
+    worked.assert_originals();
+}
+
 /// contracts/planning.md: a selected key absent from the recomputed set, as
 /// after a site edit shifted a window, is a Conflict naming that key and the
 /// site with the Target's current revision, at review and at export.

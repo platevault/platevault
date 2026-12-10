@@ -1707,6 +1707,26 @@ export const commands = {
 	 */
 	planningExportCalendar: (selection: ExportSelection_Deserialize, snapshotDigest: string) => typedError<CalendarExportOutcome, ErrorResponse>(__TAURI_INVOKE("planning_export_calendar", { selection, snapshotDigest })),
 	/**
+	 *  Review the Planned view's export: every window of every Planned Target at
+	 *  one site over one night range, for one `.ics`. Writes nothing.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown site; the errors of
+	 *  `planning_review_calendar_export` for each Planned Target.
+	 */
+	planningReviewPlanCalendarExport: (query: PlanCalendarQuery_Deserialize) => typedError<PlanCalendarReview_Serialize, ErrorResponse>(__TAURI_INVOKE("planning_review_plan_calendar_export", { query })),
+	/**
+	 *  Recompute the reviewed plan export, refuse a different digest before any
+	 *  dialog opens, then ask for the file in the native save dialog and write
+	 *  one calendar. A canceled dialog writes nothing.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` naming `query` when no Planned Target has a window;
+	 *  `Conflict` naming a Target for a stale digest; the write failures of
+	 *  [`Library::write_calendar_export`], naming the path.
+	 */
+	planningExportPlanCalendar: (query: PlanCalendarQuery_Deserialize, snapshotDigest: string) => typedError<CalendarExportOutcome, ErrorResponse>(__TAURI_INVOKE("planning_export_plan_calendar", { query, snapshotDigest })),
+	/**
 	 *  Home's Tonight at the default site under Home's stored criteria: every
 	 *  unfinished goal of an open Project graded for tonight under its band's
 	 *  Moon-avoidance curve, best first, with when they are next suited; the
@@ -7038,6 +7058,73 @@ export type PinnedFile_Serialize = {
 	fingerprint: ObservationFingerprint_Serialize,
 };
 
+/**
+ *  The Planned view's export request (PLAN-FR-04): every Planned Target's
+ *  windows at one site over one night range, under explicit criteria.
+ */
+export type PlanCalendarQuery = PlanCalendarQuery_Serialize | PlanCalendarQuery_Deserialize;
+
+/**
+ *  The Planned view's export request (PLAN-FR-04): every Planned Target's
+ *  windows at one site over one night range, under explicit criteria.
+ */
+export type PlanCalendarQuery_Deserialize = {
+	siteId: string,
+	firstNight: string,
+	nights: number,
+	criteria: PlanCriteria,
+	/**  As [`WindowQuery::moon_curves`]. */
+	moonCurves?: RigSelection | null,
+};
+
+/**
+ *  The Planned view's export request (PLAN-FR-04): every Planned Target's
+ *  windows at one site over one night range, under explicit criteria.
+ */
+export type PlanCalendarQuery_Serialize = {
+	siteId: string,
+	firstNight: string,
+	nights: number,
+	criteria: PlanCriteria,
+	/**  As [`WindowQuery::moon_curves`]. */
+	moonCurves: RigSelection | null,
+};
+
+/**
+ *  A read-only review of the Planned view's export (PLAN-FR-04): one snapshot
+ *  per Planned Target with a window, all at one site and night range, written
+ *  as one `.ics`. Export repeats the request with its digest.
+ */
+export type PlanCalendarReview = PlanCalendarReview_Serialize | PlanCalendarReview_Deserialize;
+
+/**
+ *  A read-only review of the Planned view's export (PLAN-FR-04): one snapshot
+ *  per Planned Target with a window, all at one site and night range, written
+ *  as one `.ics`. Export repeats the request with its digest.
+ */
+export type PlanCalendarReview_Deserialize = {
+	/**  Every Planned Target, with a window in these nights or not, in id order. */
+	planned: PlannedTarget[],
+	/**  One per Planned Target with a window; each snapshot's windows in time order. */
+	snapshots: CalendarSnapshot_Deserialize[],
+	snapshotDigest: string,
+	suggestedFileName: string,
+};
+
+/**
+ *  A read-only review of the Planned view's export (PLAN-FR-04): one snapshot
+ *  per Planned Target with a window, all at one site and night range, written
+ *  as one `.ics`. Export repeats the request with its digest.
+ */
+export type PlanCalendarReview_Serialize = {
+	/**  Every Planned Target, with a window in these nights or not, in id order. */
+	planned: PlannedTarget[],
+	/**  One per Planned Target with a window; each snapshot's windows in time order. */
+	snapshots: CalendarSnapshot_Serialize[],
+	snapshotDigest: string,
+	suggestedFileName: string,
+};
+
 /**  Explicit astronomical criteria; every field is required and none defaults. */
 export type PlanCriteria = {
 	/**  Geometric target altitude above a flat horizon, without refraction. */
@@ -7074,6 +7161,12 @@ export type PlaneSummary = {
 	 *  A display stretch never changes it (PIX-FR-03).
 	 */
 	histogram: number[],
+};
+
+/**  A Planned Target by id and designation. */
+export type PlannedTarget = {
+	targetId: string,
+	designation: string,
 };
 
 /**

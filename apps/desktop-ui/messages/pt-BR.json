@@ -8426,5 +8426,27 @@
   "project_apply_readd_view": "Adicione o View de novo na sua ferramenta",
   "import_move_trashes_sources": "Arquivos de origem para a Lixeira: {count}",
   "project_goals_unsaved_lost": "As edições não salvas serão perdidas",
-  "equipment_matches_example": "Ha, SII"
+  "equipment_matches_example": "Ha, SII",
+  "targets_planned_empty": "Nada planejado",
+  "targets_planned_windows": "Janelas planejadas",
+  "targets_export_plan_title": "Exportar o calendário do plano",
+  "targets_plan_notifications_title": "Avisar sobre as janelas de todos os Alvos planejados",
+  "targets_plan_notifications_targets": "Alvos",
+  "targets_plan_no_window": "Sem janela nestas noites",
+  "targets_plan_windows_count": [
+    {
+      "declarations": [
+        "input count",
+        "input targets",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} janela de {targets} Alvos",
+        "countPlural=*": "{count} janelas de {targets} Alvos"
+      }
+    }
+  ]
 }
