@@ -164,8 +164,12 @@ impl Library {
         id: Uuid,
         expected: Revision,
         expected_settings: Revision,
+        expected_next_default: Option<Uuid>,
     ) -> Result<SiteRemoved, LibraryError> {
-        let removed = self.catalog().remove_site(id, expected, expected_settings).await?;
+        let removed = self
+            .catalog()
+            .remove_site(id, expected, expected_settings, expected_next_default)
+            .await?;
         self.sync_reminders().await;
         Ok(removed)
     }

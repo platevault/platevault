@@ -245,15 +245,22 @@ impl Catalog {
     /// rather than cascading, because deliveries are kept history; revisit
     /// when the spec says what removal does to them.
     ///
+    /// `expected_next_default` is the successor the caller confirmed when the
+    /// default is removed; adding or renaming another site can change it
+    /// without changing either revision, so a different successor refuses as
+    /// a settings conflict. It is ignored when another site is removed.
+    ///
     /// # Errors
     /// `NotFound` for an unknown site; `Conflict` for a stale site or settings
-    /// revision; `InvalidInput` naming `site` when reminders name it. Nothing
-    /// is written on failure.
+    /// revision or a successor other than `expected_next_default`;
+    /// `InvalidInput` naming `site` when reminders name it. Nothing is written
+    /// on failure.
     pub async fn remove_site(
         &self,
         id: Uuid,
         expected: Revision,
         expected_settings: Revision,
+        expected_next_default: Option<Uuid>,
     ) -> Result<SiteRemoved> {
         let removed = write_txn!(self, |conn| {
             let site = load_site(conn, id).await?;
@@ -287,6 +294,9 @@ impl Catalog {
                 .fetch_optional(&mut *conn)
                 .await?;
                 let next_default = next_default.as_deref().map(parse_uuid).transpose()?;
+                if next_default != expected_next_default {
+                    return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
+                }
                 let next = settings.revision + 1;
                 sqlx::query(
                     "UPDATE planning_settings SET default_site_id = ?1, revision = ?2, \

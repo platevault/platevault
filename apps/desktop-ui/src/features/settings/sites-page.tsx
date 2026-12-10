@@ -9,7 +9,11 @@
  * - Remove asks first, then removes the site over both revisions
  *   (`planning_remove_site`). Removing the default makes the first remaining
  *   site by name the default (J15 journey, S5c), and the confirmation names
- *   it, or "No default site" when none remains.
+ *   it, or "No default site" when none remains. The name order is the
+ *   library's, so the dialog takes the first remaining site of its list and
+ *   sends it; a different successor at removal refuses and reads again.
+ * - The site dialog shows no map until Show map, so opening it sends no tile
+ *   request (installer privacy notice); place search runs on Search or Enter.
  * - The site dialog takes its coordinates from `SiteLocationField`: the
  *   fields are the record, and the map, place search and Use my location
  *   write into them; offline, "Map unavailable" replaces the map.
@@ -65,11 +69,16 @@ function siteColumns(m: Messages, defaultId: string | null): Column<ObservingSit
   ]
 }
 
-/** The default after removing `site`: unchanged, or the first remaining site by name (the list's own order), or none (J15 S5c, S5d). */
+/** The default after removing the default `site`: the first remaining site in the library's own order (by name), or none (J15 S5c, S5d). */
+function nextDefault(data: PlanningSites, site: ObservingSite): ObservingSite | null {
+  if (site.id !== data.defaultSiteId) return null
+  return data.sites.find((s) => s.id !== site.id) ?? null
+}
+
 function removeSummary(m: Messages, data: PlanningSites, site: ObservingSite): string {
   const removed = m.project_remove_named({ name: site.name })
   if (site.id !== data.defaultSiteId) return removed
-  const next = data.sites.filter((s) => s.id !== site.id).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))[0]
+  const next = nextDefault(data, site)
   return m.settings_joined({ first: removed, second: next ? m.settings_default_named({ name: next.name }) : m.site_no_default() })
 }
 
@@ -112,7 +121,7 @@ export function SitesPage() {
       label: m.settings_remove(),
       kind: "destructive",
       confirm: { title: m.settings_remove_title({ name: site.name }), summary: removeSummary(m, data, site), confirm: { label: m.site_remove_confirm(), kind: "destructive" } },
-      run: () => settingsWrite(client, () => library.planningRemoveSite(site.id, site.revision, data.settingsRevision)),
+      run: () => settingsWrite(client, () => library.planningRemoveSite(site.id, site.revision, data.settingsRevision, nextDefault(data, site)?.id ?? null)),
     },
   ]
   return (

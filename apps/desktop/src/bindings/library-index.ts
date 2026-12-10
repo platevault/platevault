@@ -1651,13 +1651,14 @@ export const commands = {
 	planningSetDefaultSite: (siteId: string | null, expectedRevision: number) => typedError<DefaultSiteSaved, ErrorResponse>(__TAURI_INVOKE("planning_set_default_site", { siteId, expectedRevision })),
 	/**
 	 *  Remove a site at its revision and the settings revision read with it.
-	 *  Removing the default makes the first remaining site by name the default.
+	 *  Removing the default makes the first remaining site by name the default;
+	 *  `expected_next_default_id` is the one the user confirmed.
 	 * 
 	 *  # Errors
-	 *  `NotFound` for an unknown site; `Conflict` for a stale revision;
-	 *  `InvalidInput` when a reminder names the site.
+	 *  `NotFound` for an unknown site; `Conflict` for a stale revision or a
+	 *  different next default; `InvalidInput` when a reminder names the site.
 	 */
-	planningRemoveSite: (siteId: string, expectedRevision: number, expectedSettingsRevision: number) => typedError<SiteRemoved, ErrorResponse>(__TAURI_INVOKE("planning_remove_site", { siteId, expectedRevision, expectedSettingsRevision })),
+	planningRemoveSite: (siteId: string, expectedRevision: number, expectedSettingsRevision: number, expectedNextDefaultId: string | null) => typedError<SiteRemoved, ErrorResponse>(__TAURI_INVOKE("planning_remove_site", { siteId, expectedRevision, expectedSettingsRevision, expectedNextDefaultId })),
 	/**
 	 *  Home's stored criteria at their revision, for the criteria dialogs: none
 	 *  at revision 0 until the user sets them, because no criterion has a

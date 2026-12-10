@@ -84,11 +84,12 @@ pub async fn planning_set_default_site(
 }
 
 /// Remove a site at its revision and the settings revision read with it.
-/// Removing the default makes the first remaining site by name the default.
+/// Removing the default makes the first remaining site by name the default;
+/// `expected_next_default_id` is the one the user confirmed.
 ///
 /// # Errors
-/// `NotFound` for an unknown site; `Conflict` for a stale revision;
-/// `InvalidInput` when a reminder names the site.
+/// `NotFound` for an unknown site; `Conflict` for a stale revision or a
+/// different next default; `InvalidInput` when a reminder names the site.
 #[tauri::command]
 #[specta::specta]
 pub async fn planning_remove_site(
@@ -96,9 +97,10 @@ pub async fn planning_remove_site(
     site_id: Uuid,
     expected_revision: Revision,
     expected_settings_revision: Revision,
+    expected_next_default_id: Option<Uuid>,
 ) -> Reply<SiteRemoved> {
     library
-        .remove_site(site_id, expected_revision, expected_settings_revision)
+        .remove_site(site_id, expected_revision, expected_settings_revision, expected_next_default_id)
         .await
         .map_err(fail(Some(site_id)))
 }
