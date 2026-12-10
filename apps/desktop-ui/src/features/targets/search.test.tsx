@@ -41,4 +41,44 @@ describe("useResultAction", () => {
     await waitFor(() => expect(result.current.pending).toBeNull())
     expect(result.current.failed).toBeNull()
   })
+
+  it("never commits an older query's failure, in any render", async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mockIPC(
+      host({
+        targets_search_result_action: async () => {
+          await gate
+          refuse("provider_unavailable")
+        },
+      }).handler,
+    )
+    const client = createQueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const seen: string[] = []
+    const { result, rerender } = renderHook(
+      ({ q }) => {
+        const r = useResultAction(() => {}, q)
+        seen.push(`${q}:${r.failed ? "failed" : "none"}`)
+        return r
+      },
+      { wrapper, initialProps: { q: "M 31" } },
+    )
+    const old = { target: candidate("t-m31", "M 31"), source: "catalogue", inMyTargets: false, matchedAlias: null } as TargetsSearchResult
+    let acting: Promise<void> = Promise.resolve()
+    act(() => {
+      acting = result.current.act(old)
+    })
+    // One batch: the query changes and the old add fails before effects can run.
+    await act(async () => {
+      rerender({ q: "M 33" })
+      release()
+      await acting
+    })
+    expect(seen.filter((s) => s.startsWith("M 33:")).every((s) => s === "M 33:none")).toBe(true)
+    expect(seen.some((s) => s === "M 31:failed")).toBe(false)
+    expect(result.current.failed).toBeNull()
+  })
 })

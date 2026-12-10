@@ -29,31 +29,33 @@ export function useResultAction(open: (targetId: string) => void, query: string)
   const m = useMessages()
   const client = useQueryClient()
   const [pending, setPending] = useState<string | null>(null)
-  const [failed, setFailed] = useState<ResultAction["failed"]>(null)
+  const [failure, setFailure] = useState<{ result: TargetsSearchResult; failure: LibraryFailure; query: string } | null>(null)
   // A ref as well as the state, so a second click before the re-render is ignored too.
   const running = useRef(false)
-  // Bumped on every new search: a failure from an action that began under an older one is dropped.
-  const generation = useRef(0)
+  // The newest query, for an action that finishes after it changed.
+  const latest = useRef(query)
   useEffect(() => {
-    generation.current += 1
-    setFailed(null)
+    latest.current = query
+    setFailure(null)
   }, [query])
+  // Derived while rendering: a failure from an older query is never committed, not even for one frame.
+  const failed = failure && failure.query === query ? { result: failure.result, failure: failure.failure } : null
   async function act(result: TargetsSearchResult) {
     if (running.current) return
     running.current = true
-    const started = generation.current
+    const started = query
     setPending(result.target.id)
-    setFailed(null)
+    setFailure(null)
     const outcome = await targetsWrite(client, () => library.targetsSearchResultAction(result))
     running.current = false
     setPending(null)
     if (!outcome.ok) {
-      if (started !== generation.current) return
-      setFailed({ result, failure: outcome.failure })
+      if (started !== latest.current) return
+      setFailure({ result, failure: outcome.failure, query: started })
       return
     }
     if (outcome.data.action === "open") open(outcome.data.target.candidate.id)
     else toast({ message: m.store_saved_added_to_my_targets({ name: outcome.data.target.candidate.designation }) })
   }
-  return { act, pending, failed, dismiss: () => setFailed(null) }
+  return { act, pending, failed, dismiss: () => setFailure(null) }
 }
