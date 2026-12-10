@@ -84,7 +84,7 @@ export function ProjectsPage() {
         { id: "open", label: m.verb_open(), icon: Eye, run: () => open(p) },
         { separator: true },
         { id: "duplicate", label: m.project_duplicate(), icon: Copy, opensDialog: true, run: () => setDuplicating(p) },
-        { id: "wrap-up", label: m.wrapup_action(), icon: PackageCheck, run: () => open(p, { stage: "wrap-up" }) },
+        { id: "wrap-up", label: m.wrapup_action(), icon: PackageCheck, run: () => open(p) },
       ],
       issues.of(p.id),
       issues.callbacks,

@@ -120,21 +120,21 @@ moves or trashes no source file.
 - **Do:** Open NGC 7000's Target page, read its OIII integration, and return to the `30 Sep` session's Review step. Press **⌥1** to list every frame. Make each of the six trailed 30 Sep frames current in turn and press **X**. Then read NGC 7000's Target page again and return to the session's Review step.
 - **Expect:** Each **X** applies at once: the frame reads "Rejected · Library" and the next frame becomes current. After the sixth, the session Review lists six Rejected and 42 Unreviewed frames. On the Target page, NGC 7000's Unreviewed OIII integration is 0h 30m lower than before S8, and its usable OIII integration is unchanged. The session is not Ready until its remaining frames are reviewed.
 - **Expect (negative):** No **X** asks for confirmation. The six files stay on disk at their paths and nothing goes to the OS Trash: the manifest still matches P4. No Project holds this session yet, so this step creates no Project pending change.
-- **Trace:** PIX-FR-13, PIX-FR-14, PIX-FR-18 · PIX-AC-12, PIX-AC-20 · LIB-FR-20 · D-W78, D-W79
+- **Trace:** PIX-FR-13 (primary), PIX-FR-14, PIX-FR-18 · PIX-AC-12, PIX-AC-20 · LIB-FR-20 · D-W78, D-W79
 
 ### S9 — Find and restore a rejected frame {#S9}
 
 - **Do:** Press **⌥3** and read the list. Press **⌥1**, turn auto-advance off, make one of the six rejected frames current and press **U**. Read its library quality, then press **X** on it again. Turn auto-advance back on.
 - **Expect:** **⌥3** lists exactly the six frames, each "Rejected · Library". After **U** the frame reads Unreviewed and stays current. After **X** it reads "Rejected · Library" again. The session has six Rejected and 42 Unreviewed frames throughout the step.
 - **Expect (negative):** Neither mark asks for confirmation. The restored frame's file never moved, and neither mark creates a Project membership revision or changes a Project View.
-- **Trace:** PIX-FR-13, PIX-FR-14, PIX-FR-18 · PIX-AC-12 · LIB-FR-20 · D-W78, D-W79
+- **Trace:** PIX-FR-13 (primary), PIX-FR-14, PIX-FR-18 · PIX-AC-12 · LIB-FR-20 · D-W78, D-W79
 
 ### S9a — Mark a hand-picked selection without a confirmation {#S9a}
 
 - **Do:** With **⌥1** listing every frame, ⌘-click (Ctrl-click off macOS) two of the six rejected frames so that only they are selected, and press **U**. Select the same two frames again the same way and press **X**.
 - **Expect:** Neither mark asks for confirmation. After **U** both frames read Unreviewed, and after **X** both read "Rejected · Library" again. The session again lists six Rejected and 42 Unreviewed frames.
 - **Expect (negative):** No confirmation opens for a selection picked by hand. Neither file moves, and no Project changes, because no Project holds this session yet.
-- **Trace:** PIX-FR-13, PIX-FR-14, PIX-FR-15 · PIX-AC-16, PIX-AC-21 · LIB-FR-20 · D-W118
+- **Trace:** PIX-FR-13 (primary), PIX-FR-14, PIX-FR-15 · PIX-AC-16, PIX-AC-21 · LIB-FR-20 · D-W118
 
 ### S10 — Finish reviewing the session's remaining frames {#S10}
 
@@ -155,7 +155,7 @@ moves or trashes no source file.
 - **Do:** Open the Ready 28 Sep session and reopen its Review step. In the table make F1 current and press **X**. Press **⌥3**, then **⌥1**. Make F1 current again. Turn auto-advance off and press **P**, then **Shift+P**. Turn auto-advance back on.
 - **Expect:** **X** applies at once: F1 reads "Rejected · Library", and F2 becomes current. Project `NGC 7000 HOO` shows one pending removal labelled with the Library rejection as its source; its View is unchanged until Apply. **⌥3** lists F1 only, because 28 Sep has no other rejected frame, and **⌥1** lists every frame of the session. With auto-advance off, **P** makes F1 Picked again, F1 stays current, and the Project's pending removal for F1 clears. **Shift+P** keeps F1 Picked and makes F2 current.
 - **Expect (negative):** No single-frame P, X or U mark asks for confirmation. F1's file stays on disk and nothing goes to the OS Trash. The Project's View does not change before Apply.
-- **Trace:** PIX-FR-13, PIX-FR-14, PIX-FR-18 · PIX-AC-12 · LIB-FR-20 · VSEL-FR-12, VSEL-FR-15 · D-W78, D-W79, D-W100
+- **Trace:** PIX-FR-13 (primary), PIX-FR-14, PIX-FR-18 · PIX-AC-12 · LIB-FR-20 · VSEL-FR-12, VSEL-FR-15 · D-W78, D-W79, D-W100
 
 ### S11b — Check Project quality controls {#S11b}
 
@@ -176,7 +176,7 @@ moves or trashes no source file.
 - **Do:** Reopen the Ready 28 Sep session's Review step. Press **G**, make F1 current and press **X**, then press **⌥3**. Return to the table view. Leave Review, reopen the 28 Sep session's Review step, make F1 current and press **P**.
 - **Expect:** In the grid, **X** applies at once: F1 reads "Rejected · Library" in the session, and its library quality changes immediately. The open Project shows a pending removal labelled with its source, while the View stays unchanged until Apply. **⌥3** lists F1, the session's only rejected frame. The table and grid keep the same selection, current frame, filter and sort; cached thumbnails show no pending state. After Review is reopened, **P** makes F1 Picked again, and the Project's pending removal for F1 clears.
 - **Expect (negative):** There is no Project-only rejection, run draft, or saved membership revision. The library rejection does not change the View before Apply, and no file moves.
-- **Trace:** PIX-FR-11, PIX-FR-12, PIX-FR-13, PIX-FR-14, PIX-FR-18 · PIX-AC-12, PIX-AC-16 · LIB-FR-20 · VSEL-FR-12, VSEL-FR-15 · PRJ-FR-04 · D-W78, D-W79, D-W100
+- **Trace:** PIX-FR-11 (primary), PIX-FR-12, PIX-FR-13, PIX-FR-14, PIX-FR-18 · PIX-AC-12, PIX-AC-16 · LIB-FR-20 · VSEL-FR-12, VSEL-FR-15 · PRJ-FR-04 · D-W78, D-W79, D-W100
 
 ### S14 — Import measurements {#S14}
 

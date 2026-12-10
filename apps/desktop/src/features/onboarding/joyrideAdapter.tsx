@@ -63,6 +63,11 @@ function toJoyrideStep(step: OnboardingStep): Step {
     title: step.title,
     content: step.content,
     placement: step.placement,
+    // Side is chosen by the caller; the floater must never flip it.
+    floatingOptions: { flipOptions: false },
+    // Callers bring the target into view first; a joyride scroll moves the
+    // target after the floater was placed.
+    skipScroll: true,
     ...(step.skipBeacon !== undefined && { skipBeacon: step.skipBeacon }),
   };
 }

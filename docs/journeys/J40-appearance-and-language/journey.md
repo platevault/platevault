@@ -46,7 +46,7 @@ The user chooses how PlateVault looks and reads: they set its appearance mode, c
 - **Do:** Choose Nord, then open Home, Sessions and the `NGC 7000 HOO` Project page. Return to Appearance and choose Catppuccin Latte, then Solarized Light.
 - **Expect:** Each choice repaints the whole window, including the toolbar, source list and status bar, before the next action, with no reload. Nord, Catppuccin Latte and Solarized Light each match their swatch. In every theme chosen, body text and status-pill text measure at least 4.5:1 against the surface behind them, and UI glyphs and control borders at least 3:1.
 - **Expect (negative):** Activity gains no entry. Home, Sessions and the Project page show the same sessions, counts and goals as before the switch.
-- **Trace:** Feedback §Shell 5 (4.5:1 on every surface) · themes-contrast.md §Summary · preferences.ts setTheme
+- **Trace:** LIB-FR-21 · Feedback §Shell 5 (4.5:1 on every surface) · themes-contrast.md §Summary · preferences.ts setTheme
 
 ### S4 — Follow the OS appearance {#S4}
 

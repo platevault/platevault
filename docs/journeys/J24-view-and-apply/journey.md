@@ -41,7 +41,7 @@ Done means:
 - **Do:** Open the View step of Project `NGC 7000 HOO`. Read the application and input-mode controls, then choose Siril.
 - **Expect:** The application dropdown lists only detected or added applications, including Siril. The View step shows the selected application, Symlinks as the Settings default, and Copies as the alternative. The mode descriptions distinguish links to originals (`Linked · 0 B`) from copies (`N frames copied · X GB`); on a clone-capable volume, the copy footprint says `(cloned)`.
 - **Expect (negative):** The View step offers no Direct-source, file-list, Automatic or separate Clone mode. Changing the mode does not write a file or silently change another mode.
-- **Trace:** PREP-FR-01, PREP-FR-02, PREP-FR-04 · VSEL-FR-16 · D-W83, D-W98, D-W100
+- **Trace:** PREP-FR-01 (primary), PREP-FR-02, PREP-FR-04 · VSEL-FR-16 · D-W83, D-W98, D-W100
 
 ### S1a — Meet the Windows Developer Mode refusal {#S1a}
 
@@ -68,14 +68,14 @@ Done means:
 
 - **Do:** Choose `Work/Processing` as the processing location.
 - **Expect:** The proposed Project path is `Work/Processing/NGC 7000 HOO/`, marked new. Its layout preview contains `View/`, `Processing/Siril/` and `Output/`.
-- **Trace:** PREP-FR-06, PREP-FR-07 · RES-FR-01 · D-W98
+- **Trace:** PREP-FR-06 (primary), PREP-FR-07 · RES-FR-01 · D-W98
 
 ### S7 — Read the View and Output layout {#S7}
 
 - **Do:** Read the Project layout preview.
 - **Expect:** `View/` is the input folder. `Processing/Siril/` is Siril's working and output folder. `Output/` is the Project's Results folder; every file saved there is a Result, and no tool writes there.
 - **Expect (negative):** No separate per-session processing folder, shared Results folder or output-as-input path is proposed.
-- **Trace:** PREP-FR-06, PREP-FR-07 · RES-FR-01 · D-W93, D-W98
+- **Trace:** PREP-FR-06 (primary), PREP-FR-07 · RES-FR-01 · D-W93, D-W98
 
 ### S8 — Review the first Apply sheet {#S8}
 
@@ -103,7 +103,7 @@ Done means:
 - **Do:** Confirm **Apply** and wait for the operation to settle.
 - **Expect:** PlateVault builds `View (building)/` from the originals, verifies each entry and source snapshot, then installs the complete folder as `View/`. The operation ends Applied only after the swap. The 208 light entries match the selected inputs; Symlinks entries resolve to their verified originals and the footprint reads `Linked · 0 B`.
 - **Expect (negative):** No original is moved, patched or changed. An acknowledgement or partial build does not read as Applied.
-- **Trace:** PREP-FR-06, PREP-FR-09 · VSEL-FR-16 · D-W98, D-W100
+- **Trace:** PREP-FR-06 (primary), PREP-FR-09 · VSEL-FR-16 · D-W98, D-W100
 
 ### S10 — Open with a missing application {#S10}
 
@@ -166,14 +166,14 @@ Done means:
 - **Do:** Hold the same View entry open again, confirm Apply, and release the file handle while Apply reads "Waiting for a tool to release a file in View".
 - **Expect:** Apply continues by itself once the file is released, with no further confirmation, and swaps the new View into place. The old View becomes `View (previous)/`; old symlinks are removed with no-follow checks.
 - **Expect (negative):** Apply does not move or reuse entries from the old View or change an original.
-- **Trace:** PREP-FR-06, PREP-FR-09 · STO-FR-10 · D-W100
+- **Trace:** PREP-FR-06 (primary), PREP-FR-09 · STO-FR-10 · D-W100
 
 ### S17 — Verify the rebuilt group layout and copies {#S17}
 
 - **Do:** Inspect the new View tree and the Project's Apply details.
 - **Expect:** The tree has `GROUP_` folders for RedCat and `RedCat · 2`, then hyphenated `NIGHT_` folders with `Lights/Ha_300s/` and assigned `Flats/Ha/`. `Darks/` and `Bias/` are shared at the top for the one camera. Copies are fresh copies from originals and are clones on the fixture volume that supports clones. The previous View is removed after its recorded entries are safely removed.
 - **Expect (negative):** No View entry is a hard link, to an original or to another copy, and no Result is inside View or written into Output by Siril.
-- **Trace:** PREP-FR-04, PREP-FR-06, PREP-FR-16 · STO-FR-10 · D-W81, D-W98, D-W99, D-W100
+- **Trace:** PREP-FR-04 (primary), PREP-FR-06, PREP-FR-16 · STO-FR-10 · D-W81, D-W98, D-W99, D-W100
 
 ## Success criteria
 

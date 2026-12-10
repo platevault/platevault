@@ -1,0 +1,97 @@
+/**
+ * The Planned view's calendar (J29 S1, astro_plan-wht8p): the plan's nights
+ * as one NightWeek, each night listing its planned windows in time order.
+ *
+ * - A line names the Target, the band the night was planned under (when a
+ *   Moon-avoidance curve set it) and the window in the site's time, over a
+ *   bar that places the window inside the night's dark period.
+ * - Each Planned Target keeps one chart colour on every night, by its place
+ *   in the plan.
+ * - A line opens the Target; its card (hover and keyboard focus) gives the
+ *   window, the band, the peak altitude, the Moon separation and the site.
+ */
+import type { ReactNode } from "react"
+import type { ObservingWindow_Serialize, PlanCalendarReview_Serialize } from "@/api/ipc"
+import { useMessages } from "@/app/preferences"
+import { KeyValueList } from "@/components/app/data"
+import { darkPlacement, NightWeek, type WeekNight } from "@/components/domain/night-calendar"
+import { siteTimeRange } from "@/components/domain/sky-lines"
+import { formatHours } from "@/lib/format"
+import type { Messages } from "@/lib/i18n"
+
+export interface PlannedLine {
+  targetId: string
+  designation: string
+  window: ObservingWindow_Serialize
+  /** The band the night was planned under, from the Target's Moon-avoidance curve. */
+  band: string | null
+  moonSeparationDeg: number | null
+  /** The Target's place in the plan: its colour on every night. */
+  colour: number
+}
+
+export interface PlannedNight {
+  night: string
+  /** The night's dark period in UTC; null on a night never dark. */
+  dark: { startUtc: string; endUtc: string } | null
+  lines: PlannedLine[]
+}
+
+/** The plan's nights in order, each with its windows in time order. */
+export function plannedNights(review: PlanCalendarReview_Serialize): PlannedNight[] {
+  const colour = new Map(review.planned.map((t, i) => [t.targetId, i]))
+  const separation = new Map(review.moonSeparations.map((s) => [s.key, s.moonSeparationDeg]))
+  const nights = new Map<string, PlannedNight>()
+  for (const n of review.nights) nights.set(n.night, { night: n.night, dark: n.darkness ? { startUtc: n.darkness.startUtc, endUtc: n.darkness.endUtc } : null, lines: [] })
+  for (const s of review.snapshots) {
+    const bands = new Map(s.moonLimits.map((l) => [l.night, l.band]))
+    for (const window of s.windows) {
+      const night = nights.get(window.night) ?? { night: window.night, dark: null, lines: [] }
+      nights.set(window.night, night)
+      night.lines.push({
+        targetId: s.targetId,
+        designation: s.designation,
+        window,
+        band: bands.get(window.night) ?? null,
+        moonSeparationDeg: separation.get(window.key) ?? null,
+        colour: colour.get(s.targetId) ?? 0,
+      })
+    }
+  }
+  const sorted = [...nights.values()].sort((a, b) => a.night.localeCompare(b.night))
+  for (const n of sorted) n.lines.sort((a, b) => a.window.startUtc.localeCompare(b.window.startUtc))
+  return sorted
+}
+
+function lineCard(m: Messages, line: PlannedLine, range: string): ReactNode {
+  const { window } = line
+  const items: { label: string; value: ReactNode }[] = [{ label: m.targets_planned_windows(), value: `${range} · ${formatHours(window.durationMinutes * 60)}` }]
+  if (line.band) items.push({ label: m.plan_calendar_band(), value: line.band })
+  items.push(
+    { label: m.tonight_altitude(), value: window.peakAltitudeDeg === null ? "–" : m.plan_event_max_alt({ altitude: Math.round(window.peakAltitudeDeg) }) },
+    { label: m.criteria_min_separation(), value: line.moonSeparationDeg === null ? "–" : m.plan_moon_away({ separation: Math.round(line.moonSeparationDeg) }) },
+    { label: m.plan_reminders_site(), value: window.siteName },
+  )
+  return <KeyValueList items={items} />
+}
+
+export function PlannedCalendar({ label, nights, onOpenTarget }: { label: string; nights: PlannedNight[]; onOpenTarget: (targetId: string) => void }) {
+  const m = useMessages()
+  const week: WeekNight[] = nights.map((n) => ({
+    night: n.night,
+    lines: n.lines.map((line) => {
+      const range = siteTimeRange(line.window.startUtc, line.window.endUtc, line.window.timeZone)
+      return {
+        id: line.window.key,
+        name: line.designation,
+        detail: line.band,
+        time: range,
+        colour: line.colour,
+        bar: n.dark ? darkPlacement(line.window, n.dark) : null,
+        card: lineCard(m, line, range),
+        onOpen: () => onOpenTarget(line.targetId),
+      }
+    }),
+  }))
+  return <NightWeek label={label} nights={week} />
+}

@@ -395,6 +395,20 @@ impl Catalog {
         load_plan(&mut conn, target).await
     }
 
+    /// Every Planned Target's id, in id order.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the marks cannot be read.
+    pub async fn planned_target_ids(&self) -> Result<Vec<Uuid>> {
+        let mut conn = self.reader().await?;
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT target_id FROM target_plans WHERE planned = 1 ORDER BY target_id",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        ids.iter().map(|id| parse_uuid(id)).collect()
+    }
+
     /// Mark or unmark a saved Target as Planned at the expected mark revision.
     /// The Target record and its decision revision stay unchanged.
     ///
