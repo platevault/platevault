@@ -333,6 +333,31 @@ async fn clean_up_counts_other_projects_pins_and_only_the_previous_entries_that_
     assert!(dark.preselected, "{dark:#?}");
 }
 
+/// Protection is judged per pin: while another Project's flat (or bias) is
+/// unresolved, so the session is unsettled, as a regroup's successor can be,
+/// its unchanged dark pin still references and protects the dark copy.
+#[tokio::test]
+async fn an_unresolved_pin_does_not_drop_the_protection_of_a_still_pinned_one() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let other = other_project(&world, "Sadr region").await;
+    let gain_0 = world.admissible(HA_GAIN_0).await.id;
+    let expected = world.catalog().project_desired(other.project).await.unwrap().revision;
+    let adds = [SessionToAdd { session_id: gain_0, expected: None }];
+    world.library.add_project_sessions(other.project, expected, &adds, None).await.unwrap();
+    let sadr = [CleanUpReference { project_id: other.project, name: "Sadr region".into() }];
+
+    for kinds in [&["flat"][..], &["flat", "bias"][..]] {
+        for kind in kinds {
+            other.pin(gain_0, kind, &PinState::Unresolved).await;
+        }
+        let review = world.library.clean_up_review(world.project).await.unwrap();
+        let dark = row_of(&review, &world.calibration_file(DARKS[0]));
+        assert_eq!(dark.other_projects, sadr, "{kinds:?} unresolved: {dark:#?}");
+        assert!(!dark.preselected, "{kinds:?} unresolved: {dark:#?}");
+    }
+}
+
 /// A leftover an earlier Apply placed (an edited copy) keeps its history:
 /// the original it was placed from and the Projects that still reference
 /// that original, distinct from a file the user added, and never claimed

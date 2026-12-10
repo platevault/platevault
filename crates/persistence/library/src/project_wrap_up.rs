@@ -26,9 +26,9 @@ use platevault_model::{
     ArchiveProgress, Asset, AssociationState, Availability, CleanUpReference, ClosePolicy,
     ClosedSnapshot, EvidenceItem, FileIdentity, InputRef, ItemChange, ItemOutcome, ItemPhase,
     ItemReason, KeptViewLink, LibraryError, Location, ManifestEntry, MeasurementMethod, NativePath,
-    ObservationFingerprint, ProjectLifecycle, ProjectOperation, ProjectOperationKind, Revision,
-    SettledPin, StorageItemDraft, StorageOperationKind, TrashGroup, WrapUpBlocker, WrapUpOutcome,
-    WrapUpRecord, WrapUpStatus, WrapUpStep,
+    ObservationFingerprint, PinState, PinTarget, ProjectLifecycle, ProjectOperation,
+    ProjectOperationKind, Revision, StorageItemDraft, StorageOperationKind, TrashGroup,
+    WrapUpBlocker, WrapUpOutcome, WrapUpRecord, WrapUpStatus, WrapUpStep,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -494,19 +494,28 @@ async fn remaining_previous(
     rows.into_iter().map(|(project, key)| Ok((parse_uuid(&project)?, key))).collect()
 }
 
-/// The raw calibration frames and masters the settled pins of `session` use.
+/// The target of every `Pinned` kind of `session`. Each kind stands on its
+/// own: an unresolved, suggested or declined kind never drops the
+/// protection a still-pinned sibling gives its copy.
+async fn pinned_targets(conn: &mut SqliteConnection, session: Uuid) -> Result<Vec<PinTarget>> {
+    let calibration = admission::read_calibration(conn, session).await?;
+    Ok([calibration.dark, calibration.flat, calibration.bias]
+        .into_iter()
+        .filter_map(|pin| match pin {
+            PinState::Pinned { target, .. } => Some(target),
+            _ => None,
+        })
+        .collect())
+}
+
+/// The raw calibration frames and masters the pinned kinds of `session` use.
 async fn pinned_inputs(conn: &mut SqliteConnection, session: Uuid) -> Result<BTreeSet<Uuid>> {
     let mut inputs = BTreeSet::new();
-    let Some(settled) = admission::read_calibration(conn, session).await?.settled() else {
-        return Ok(inputs);
-    };
-    for pin in [&settled.dark, &settled.flat, &settled.bias] {
-        if let SettledPin::Pinned { target } = pin {
-            if let InputRef::Master { master_id, .. } = target.input {
-                inputs.insert(master_id);
-            }
-            inputs.extend(target.files.iter().filter_map(|file| file.asset_id));
+    for target in pinned_targets(conn, session).await? {
+        if let InputRef::Master { master_id, .. } = target.input {
+            inputs.insert(master_id);
         }
+        inputs.extend(target.files.iter().filter_map(|file| file.asset_id));
     }
     Ok(inputs)
 }
@@ -1299,13 +1308,8 @@ async fn project_frames(conn: &mut SqliteConnection, project_id: Uuid) -> Result
 async fn pinned_frames(conn: &mut SqliteConnection, project_id: Uuid) -> Result<BTreeSet<Uuid>> {
     let mut frames = BTreeSet::new();
     for session in project_desired_sessions(conn, project_id).await? {
-        let Some(settled) = admission::read_calibration(conn, session).await?.settled() else {
-            continue;
-        };
-        for pin in [&settled.dark, &settled.flat, &settled.bias] {
-            if let SettledPin::Pinned { target } = pin {
-                frames.extend(target.files.iter().filter_map(|file| file.asset_id));
-            }
+        for target in pinned_targets(conn, session).await? {
+            frames.extend(target.files.iter().filter_map(|file| file.asset_id));
         }
     }
     Ok(frames)
