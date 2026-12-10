@@ -138,12 +138,7 @@ async fn transfer(
 
 // An adoption operation row. Its review, master and location are not needed to
 // read the feed, so the foreign keys are off for the insert.
-async fn adoption(
-    conn: &mut SqliteConnection,
-    state: &str,
-    error: Option<&str>,
-    at: &str,
-) -> Uuid {
+async fn adoption(conn: &mut SqliteConnection, state: &str, error: Option<&str>, at: &str) -> Uuid {
     let id = Uuid::new_v4();
     let finished = (state != "running").then_some(at);
     let master = (state == "completed").then(|| Uuid::new_v4().to_string());
