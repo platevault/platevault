@@ -2,25 +2,30 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Library default and Project override planning criteria IPC (D-W175,
-//! `specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md` v2,
+//! `specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md` v3,
 //! Commands, New).
 //!
 //! Registered only by the rebuilt shell ([`crate::library_shell`]). Every save
 //! names the expected revision, validates every field before anything is
 //! stored, and returns the committed record. A library Conflict names
 //! [`LIBRARY_CRITERIA_ID`]; a Project override Conflict names the Project.
+//! Arguments and replies take their v3 wire shape from [`wire`].
+
+mod wire;
 
 use std::sync::Arc;
 
 use persistence_library::LIBRARY_CRITERIA_ID;
 use platevault_core::library::Library;
-use platevault_core::{
-    LibraryPlanCriteria, PlanCriteriaOverride, PlanCriteriaValues, ProjectPlanCriteria, Revision,
-};
+use platevault_core::Revision;
 use tauri::State;
 use uuid::Uuid;
 
 use super::library::{fail, Reply};
+use wire::{ts, Raw, Wired};
+
+type LibraryReply = Reply<Wired<wire::LibraryCriteria, ts::LibraryCriteria>>;
+type ProjectReply = Reply<Wired<wire::ProjectCriteria, ts::ProjectCriteria>>;
 
 /// The library's planning criteria at their revision. A catalog always holds
 /// them: they are seeded at revision 1.
@@ -29,10 +34,9 @@ use super::library::{fail, Reply};
 /// `PersistenceFailure` for an unreadable catalog.
 #[tauri::command]
 #[specta::specta]
-pub async fn planning_library_criteria(
-    library: State<'_, Arc<Library>>,
-) -> Reply<LibraryPlanCriteria> {
-    library.catalog().library_plan_criteria().await.map_err(fail(Some(LIBRARY_CRITERIA_ID)))
+pub async fn planning_library_criteria(library: State<'_, Arc<Library>>) -> LibraryReply {
+    let read = library.catalog().library_plan_criteria().await;
+    read.map(Wired::new).map_err(fail(Some(LIBRARY_CRITERIA_ID)))
 }
 
 /// Save the library's criteria over `expected_revision`.
@@ -44,13 +48,15 @@ pub async fn planning_library_criteria(
 #[specta::specta]
 pub async fn planning_save_library_criteria(
     library: State<'_, Arc<Library>>,
-    criteria: PlanCriteriaValues,
+    criteria: Raw<wire::Values, ts::Values>,
     expected_revision: Revision,
-) -> Reply<LibraryPlanCriteria> {
+) -> LibraryReply {
+    let criteria = criteria.decode("criteria").map_err(fail(Some(LIBRARY_CRITERIA_ID)))?.into();
     library
         .catalog()
         .save_library_plan_criteria(expected_revision, &criteria)
         .await
+        .map(Wired::new)
         .map_err(fail(Some(LIBRARY_CRITERIA_ID)))
 }
 
@@ -64,11 +70,12 @@ pub async fn planning_save_library_criteria(
 pub async fn planning_reset_library_criteria(
     library: State<'_, Arc<Library>>,
     expected_revision: Revision,
-) -> Reply<LibraryPlanCriteria> {
+) -> LibraryReply {
     library
         .catalog()
         .reset_library_plan_criteria(expected_revision)
         .await
+        .map(Wired::new)
         .map_err(fail(Some(LIBRARY_CRITERIA_ID)))
 }
 
@@ -82,28 +89,33 @@ pub async fn planning_reset_library_criteria(
 pub async fn project_plan_criteria(
     library: State<'_, Arc<Library>>,
     project_id: Uuid,
-) -> Reply<ProjectPlanCriteria> {
-    library.catalog().project_plan_criteria(project_id).await.map_err(fail(Some(project_id)))
+) -> ProjectReply {
+    let read = library.catalog().project_plan_criteria(project_id).await;
+    read.map(Wired::new).map_err(fail(Some(project_id)))
 }
 
 /// Replace a Project's whole override over its `expected_revision`: a `null`
 /// field or a band left out of `moon` inherits the library value from then on.
+/// The override is decoded before anything is replaced, so an unknown band or
+/// field is refused and the stored override stays.
 ///
 /// # Errors
 /// `NotFound` for an unknown Project; `InvalidInput` naming the field
-/// (`moon.Ha.widthDays`), or `projectId` for a Closed or Archived Project;
+/// (`moon.Ha.widthDays`, `moon.Oiii` for an unknown band), or `projectId` for a Closed or Archived Project;
 /// `Conflict` for a stale override revision. Nothing is stored on failure.
 #[tauri::command]
 #[specta::specta]
 pub async fn project_save_plan_criteria(
     library: State<'_, Arc<Library>>,
     project_id: Uuid,
-    r#override: PlanCriteriaOverride,
+    r#override: Raw<wire::Override, ts::Override>,
     expected_revision: Revision,
-) -> Reply<ProjectPlanCriteria> {
+) -> ProjectReply {
+    let r#override = r#override.decode("override").map_err(fail(Some(project_id)))?.into();
     library
         .catalog()
         .save_project_plan_criteria(project_id, expected_revision, &r#override)
         .await
+        .map(Wired::new)
         .map_err(fail(Some(project_id)))
 }

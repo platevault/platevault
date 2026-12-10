@@ -495,17 +495,19 @@ export const commands = {
 	 *  # Errors
 	 *  `NotFound` for an unknown Project; `PersistenceFailure`.
 	 */
-	projectPlanCriteria: (projectId: string) => typedError<ProjectPlanCriteria_Serialize, ErrorResponse>(__TAURI_INVOKE("project_plan_criteria", { projectId })),
+	projectPlanCriteria: (projectId: string) => typedError<ProjectPlanCriteria, ErrorResponse>(__TAURI_INVOKE("project_plan_criteria", { projectId })),
 	/**
 	 *  Replace a Project's whole override over its `expected_revision`: a `null`
 	 *  field or a band left out of `moon` inherits the library value from then on.
+	 *  The override is decoded before anything is replaced, so an unknown band or
+	 *  field is refused and the stored override stays.
 	 * 
 	 *  # Errors
 	 *  `NotFound` for an unknown Project; `InvalidInput` naming the field
-	 *  (`moon.Ha.widthDays`), or `projectId` for a Closed or Archived Project;
+	 *  (`moon.Ha.widthDays`, `moon.Oiii` for an unknown band), or `projectId` for a Closed or Archived Project;
 	 *  `Conflict` for a stale override revision. Nothing is stored on failure.
 	 */
-	projectSavePlanCriteria: (projectId: string, override: PlanCriteriaOverride_Deserialize, expectedRevision: number) => typedError<ProjectPlanCriteria_Serialize, ErrorResponse>(__TAURI_INVOKE("project_save_plan_criteria", { projectId, override, expectedRevision })),
+	projectSavePlanCriteria: (projectId: string, override: PlanCriteriaOverride, expectedRevision: number) => typedError<ProjectPlanCriteria, ErrorResponse>(__TAURI_INVOKE("project_save_plan_criteria", { projectId, override, expectedRevision })),
 	/**
 	 *  The Project's goal progress, in goal order, and its warnings. Read-only.
 	 * 
@@ -4198,12 +4200,9 @@ export type EffectivePlanCriteria = {
 	sources: CriteriaSources,
 	/**  The library row's revision the values were merged from. */
 	libraryRevision: number,
-	/**  The Project the values were merged for; absent for a library-only read. */
+	/**  The Project the values were merged for; `null` for a library-only read. */
 	projectId: string | null,
-	/**
-	 *  That Project's override revision (0 before its first save); absent
-	 *  when `project_id` is.
-	 */
+	/**  That Project's override revision; `null` when `projectId` is. */
 	overrideRevision: number | null,
 };
 
@@ -6087,10 +6086,7 @@ export type LibraryErrorCode = "invalid_input" | "not_found" | "conflict" | "ide
  */
 "input_write_risk";
 
-/**
- *  The library's stored criteria at their revision. A catalog always holds
- *  one row, seeded at revision 1.
- */
+/**  The library's stored criteria at their revision. */
 export type LibraryPlanCriteria = {
 	criteria: PlanCriteriaValues,
 	revision: number,
@@ -6424,31 +6420,6 @@ export type MoonAvoidanceCurve = {
 	distanceDeg: number | null,
 	/**  The half width in days from full Moon, in [0.5, 30]. */
 	widthDays: number | null,
-};
-
-/**  The bands a Project overrides; a band left out inherits the library's curve. */
-export type MoonAvoidanceOverride = MoonAvoidanceOverride_Serialize | MoonAvoidanceOverride_Deserialize;
-
-/**  The bands a Project overrides; a band left out inherits the library's curve. */
-export type MoonAvoidanceOverride_Deserialize = {
-	L?: MoonAvoidanceCurve | null,
-	R?: MoonAvoidanceCurve | null,
-	G?: MoonAvoidanceCurve | null,
-	B?: MoonAvoidanceCurve | null,
-	Ha?: MoonAvoidanceCurve | null,
-	SII?: MoonAvoidanceCurve | null,
-	OIII?: MoonAvoidanceCurve | null,
-};
-
-/**  The bands a Project overrides; a band left out inherits the library's curve. */
-export type MoonAvoidanceOverride_Serialize = {
-	L?: MoonAvoidanceCurve | null,
-	R?: MoonAvoidanceCurve | null,
-	G?: MoonAvoidanceCurve | null,
-	B?: MoonAvoidanceCurve | null,
-	Ha?: MoonAvoidanceCurve | null,
-	SII?: MoonAvoidanceCurve | null,
-	OIII?: MoonAvoidanceCurve | null,
 };
 
 /**
@@ -7163,36 +7134,57 @@ export type PlanCriteria = {
 	minDurationMinutes: number,
 };
 
-/**  A Project's overrides: `None` (or a band left out) inherits. */
-export type PlanCriteriaOverride = PlanCriteriaOverride_Serialize | PlanCriteriaOverride_Deserialize;
-
-/**  A Project's overrides: `None` (or a band left out) inherits. */
-export type PlanCriteriaOverride_Deserialize = {
+/**  A Project's overrides: `null`, or a band left out of `moon`, inherits. */
+export type PlanCriteriaOverride = {
 	minAltitudeDeg: number | null,
 	darkness: Darkness | null,
-	/**  Only the bands the Project overrides; a band left out inherits. */
-	moon?: MoonAvoidanceOverride_Deserialize,
-	minDurationMinutes: number | null,
-};
-
-/**  A Project's overrides: `None` (or a band left out) inherits. */
-export type PlanCriteriaOverride_Serialize = {
-	minAltitudeDeg: number | null,
-	darkness: Darkness | null,
-	/**  Only the bands the Project overrides; a band left out inherits. */
-	moon: MoonAvoidanceOverride_Serialize,
+	/**  Only the bands the Project overrides; `{}` overrides none. */
+	moon: PlanMoonOverride,
 	minDurationMinutes: number | null,
 };
 
 /**  A full criteria set: the library's, or the effective one after a merge. */
 export type PlanCriteriaValues = {
 	/**  Geometric altitude above a flat horizon, without refraction, in [0, 90). */
-	minAltitudeDeg: number | null,
+	minAltitudeDeg: number,
 	darkness: Darkness,
-	/**  The Moon rule of every band: one Moon-avoidance curve per band (spec 047 FR-009/010). */
-	moon: MoonAvoidance,
+	/**  The input Moon rule of every band. */
+	moon: PlanMoonAvoidance,
 	/**  Shortest window kept after inward rounding, 1 to 1440. */
 	minDurationMinutes: number,
+};
+
+/**  Every band's Moon-avoidance curve. */
+export type PlanMoonAvoidance = {
+	L: PlanMoonCurve,
+	R: PlanMoonCurve,
+	G: PlanMoonCurve,
+	B: PlanMoonCurve,
+	Ha: PlanMoonCurve,
+	SII: PlanMoonCurve,
+	OIII: PlanMoonCurve,
+};
+
+/**  One band's Moon-avoidance curve (spec 047 FR-009/010). */
+export type PlanMoonCurve = {
+	/**  The separation required at full Moon, in [0, 180] degrees. */
+	distanceDeg: number,
+	/**  The half width in days from full Moon, in [0.5, 30]. */
+	widthDays: number,
+};
+
+/**
+ *  The bands a Project overrides: each optional, never `null`; a band
+ *  left out inherits the library's curve.
+ */
+export type PlanMoonOverride = {
+	L?: PlanMoonCurve,
+	R?: PlanMoonCurve,
+	G?: PlanMoonCurve,
+	B?: PlanMoonCurve,
+	Ha?: PlanMoonCurve,
+	SII?: PlanMoonCurve,
+	OIII?: PlanMoonCurve,
 };
 
 /**  The plane a value was measured on or a preview shows. */
@@ -7784,32 +7776,10 @@ export type ProjectOperationKind = "apply" | "copy_to_output" |
 export type ProjectOperationState = "active" | "settled";
 
 /**  A Project's stored override and the criteria it plans under. */
-export type ProjectPlanCriteria = ProjectPlanCriteria_Serialize | ProjectPlanCriteria_Deserialize;
-
-/**  A Project's stored override and the criteria it plans under. */
-export type ProjectPlanCriteria_Deserialize = {
+export type ProjectPlanCriteria = {
 	projectId: string,
-	/**  What the Project stores; every field unset when it overrides nothing. */
-	override: PlanCriteriaOverride_Deserialize,
-	/**
-	 *  The override's own revision: 0 until the first save, and kept when a
-	 *  save clears every field. Saving it stales no other Project edit, and
-	 *  no Project edit stales it.
-	 */
-	revision: number,
-	effective: EffectivePlanCriteria,
-};
-
-/**  A Project's stored override and the criteria it plans under. */
-export type ProjectPlanCriteria_Serialize = {
-	projectId: string,
-	/**  What the Project stores; every field unset when it overrides nothing. */
-	override: PlanCriteriaOverride_Serialize,
-	/**
-	 *  The override's own revision: 0 until the first save, and kept when a
-	 *  save clears every field. Saving it stales no other Project edit, and
-	 *  no Project edit stales it.
-	 */
+	override: PlanCriteriaOverride,
+	/**  The override's own revision: 0 until the first save. */
 	revision: number,
 	effective: EffectivePlanCriteria,
 };

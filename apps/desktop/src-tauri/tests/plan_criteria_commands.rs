@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! IPC tests for the plan criteria commands (D-W175, contract
-//! `plan-criteria-ipc.md` v2): the library default and a Project's override,
+//! `plan-criteria-ipc.md` v3): the library default and a Project's override,
 //! run through Tauri's mock runtime with the JSON the webview sends.
 
 mod support;
@@ -114,12 +114,13 @@ fn the_library_criteria_read_save_and_reset_with_revisions() {
     assert_eq!(saved, json!({ "criteria": changed, "revision": 2 }));
     assert_eq!(shell.call("planning_library_criteria", &json!({})), saved);
 
-    shell.refuses(
+    let stale = shell.refusal(
         "planning_save_library_criteria",
         &json!({ "criteria": changed, "expectedRevision": 1 }),
         LibraryErrorCode::Conflict,
         library_id(),
     );
+    assert_eq!(stale["currentRevision"], json!(2), "{stale}");
     let mut invalid = changed.clone();
     invalid["moon"]["SII"] = json!({ "distanceDeg": 60.0, "widthDays": 0.0 });
     let refused = shell.refusal(
@@ -210,4 +211,149 @@ fn a_project_override_reads_saves_and_carries_per_field_sources() {
     );
     assert_eq!(back["revision"], json!(2), "a clearing save keeps its row");
     assert_eq!(back["effective"]["sources"]["minAltitudeDeg"], json!("library"));
+}
+
+/// Tauri decodes a typed argument before the handler runs, so a minute count
+/// `u32` cannot hold would fail there without a field. The saves decode it
+/// themselves: `InvalidInput` naming `minDurationMinutes`, nothing stored.
+#[test]
+fn negative_or_fractional_minutes_are_refused_by_field_through_both_saves() {
+    let shell = Shell::new();
+    let before = shell.call("planning_library_criteria", &json!({}));
+    let project = shell.open_project();
+    let set = json!({
+        "minAltitudeDeg": null, "darkness": null, "moon": {}, "minDurationMinutes": 90,
+    });
+    let stored = shell.call(
+        "project_save_plan_criteria",
+        &json!({ "projectId": project, "override": set, "expectedRevision": 0 }),
+    );
+    for minutes in [json!(-1), json!(1.5)] {
+        let mut criteria = before["criteria"].clone();
+        criteria["minDurationMinutes"] = minutes.clone();
+        let refused = shell.refusal(
+            "planning_save_library_criteria",
+            &json!({ "criteria": criteria, "expectedRevision": 1 }),
+            LibraryErrorCode::InvalidInput,
+            library_id(),
+        );
+        assert_eq!(refused["field"], json!("minDurationMinutes"), "{minutes}: {refused}");
+        assert_eq!(shell.call("planning_library_criteria", &json!({})), before, "{minutes}");
+
+        let mut fractional = set.clone();
+        fractional["minDurationMinutes"] = minutes.clone();
+        let refused = shell.refusal(
+            "project_save_plan_criteria",
+            &json!({ "projectId": project, "override": fractional, "expectedRevision": 1 }),
+            LibraryErrorCode::InvalidInput,
+            project,
+        );
+        assert_eq!(refused["field"], json!("minDurationMinutes"), "{minutes}: {refused}");
+        let read = shell.call("project_plan_criteria", &json!({ "projectId": project }));
+        assert_eq!(read, stored, "{minutes}: value and revision unchanged");
+        assert_eq!(read["override"]["minDurationMinutes"], json!(90));
+        assert_eq!(read["revision"], json!(1));
+    }
+}
+
+/// A save replaces the whole override, so a band or field the decoder does
+/// not know must be refused before the replacement: dropping it would clear
+/// the stored curve under a new revision.
+#[test]
+fn an_unknown_band_or_field_leaves_the_stored_override_and_revision() {
+    let shell = Shell::new();
+    let project = shell.open_project();
+    let oiii = json!({ "distanceDeg": 120.0, "widthDays": 10.0 });
+    let set = json!({
+        "minAltitudeDeg": null, "darkness": null, "moon": { "OIII": oiii },
+        "minDurationMinutes": null,
+    });
+    let stored = shell.call(
+        "project_save_plan_criteria",
+        &json!({ "projectId": project, "override": set, "expectedRevision": 0 }),
+    );
+    assert_eq!(stored["override"]["moon"]["OIII"], oiii);
+
+    let misspelled = json!({ "Oiii": { "distanceDeg": 32.0, "widthDays": 5.0 } });
+    let unknown_field = json!({ "OIII": { "distanceDeg": 32.0, "widthDays": 5.0, "x": 1 } });
+    let cases = [
+        (
+            json!({ "minAltitudeDeg": null, "darkness": null, "moon": misspelled, "minDurationMinutes": null }),
+            "moon.Oiii",
+        ),
+        (
+            json!({ "minAltitudeDeg": null, "darkness": null, "moon": { "OIII": null }, "minDurationMinutes": null }),
+            "moon.OIII",
+        ),
+        (
+            json!({ "minAltitudeDeg": null, "darkness": null, "moon": unknown_field, "minDurationMinutes": null }),
+            "moon.OIII.x",
+        ),
+        (
+            json!({ "minAltitudeDeg": null, "darkness": null, "moon": {}, "minDurationMinutes": null, "minAlt": 40 }),
+            "minAlt",
+        ),
+        (
+            json!({ "minAltitudeDeg": null, "darkness": null, "minDurationMinutes": null }),
+            "override",
+        ),
+    ];
+    for (sent, field) in cases {
+        let refused = shell.refusal(
+            "project_save_plan_criteria",
+            &json!({ "projectId": project, "override": sent, "expectedRevision": 1 }),
+            LibraryErrorCode::InvalidInput,
+            project,
+        );
+        assert_eq!(refused["field"], json!(field), "{sent}: {refused}");
+        let read = shell.call("project_plan_criteria", &json!({ "projectId": project }));
+        assert_eq!(read, stored, "{sent}: the OIII override and revision 1 stay");
+    }
+
+    let library = shell.call("planning_library_criteria", &json!({}));
+    let mut criteria = library["criteria"].clone();
+    criteria["moon"]["Oiii"] = json!({ "distanceDeg": 32.0, "widthDays": 5.0 });
+    let refused = shell.refusal(
+        "planning_save_library_criteria",
+        &json!({ "criteria": criteria, "expectedRevision": 1 }),
+        LibraryErrorCode::InvalidInput,
+        library_id(),
+    );
+    assert_eq!(refused["field"], json!("moon.Oiii"), "{refused}");
+    assert_eq!(shell.call("planning_library_criteria", &json!({})), library);
+}
+
+/// A stale override save names the stored revision, and `moon: {}` still
+/// clears an overridden band.
+#[test]
+fn a_stale_override_save_names_the_revision_and_an_empty_moon_clears() {
+    let shell = Shell::new();
+    let project = shell.open_project();
+    let set = json!({
+        "minAltitudeDeg": null, "darkness": null,
+        "moon": { "OIII": { "distanceDeg": 120.0, "widthDays": 10.0 } },
+        "minDurationMinutes": null,
+    });
+    shell.call(
+        "project_save_plan_criteria",
+        &json!({ "projectId": project, "override": set, "expectedRevision": 0 }),
+    );
+    let stale = shell.refusal(
+        "project_save_plan_criteria",
+        &json!({ "projectId": project, "override": set, "expectedRevision": 0 }),
+        LibraryErrorCode::Conflict,
+        project,
+    );
+    assert_eq!(stale["currentRevision"], json!(1), "{stale}");
+
+    let cleared = json!({
+        "minAltitudeDeg": null, "darkness": null, "moon": {}, "minDurationMinutes": null,
+    });
+    let back = shell.call(
+        "project_save_plan_criteria",
+        &json!({ "projectId": project, "override": cleared, "expectedRevision": 1 }),
+    );
+    assert_eq!(back["revision"], json!(2), "{back}");
+    assert_eq!(back["override"]["moon"], json!({}), "`moon: {{}}` clears the OIII curve");
+    assert_eq!(back["effective"]["sources"]["moon"]["OIII"], json!("library"));
 }
