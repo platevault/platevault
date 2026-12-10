@@ -320,6 +320,7 @@ macro_rules! library_commands {
             crate::commands::rigs::library_save_reducer,
             crate::commands::rigs::library_delete_reducer,
             crate::commands::rigs::library_list_filters,
+            crate::commands::rigs::library_normalize_filter_values,
             crate::commands::rigs::library_save_filter,
             crate::commands::rigs::library_delete_filter,
             crate::commands::observing_plans::planning_list_sites,

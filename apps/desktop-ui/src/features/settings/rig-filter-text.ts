@@ -1,11 +1,15 @@
 /**
- * The text rules of Settings › Equipment › Edit filters…, matching the
- * library's writer (`normalize_rig_filters` in `platevault-model`): what the
- * dialog compares and sends is what the library would save. The one-line
- * fields show a saved name or FILTER value with `\\`, `\n` and `\r` escapes,
- * so editing it never drops a line break. `__fixtures__/writer-text-rules.json`,
- * written by the Rust model's tests, holds the writer's trim set and
- * comparison keys; `rig-filter-text.test.ts` checks these against it.
+ * The text rules of Settings › Equipment › Edit filters…: the one-line fields
+ * show a saved name or FILTER value with `\\`, `\n` and `\r` escapes (and
+ * `\,` inside a value), so editing it never drops a line break. Only those
+ * escapes are read back; a backslash before any other character stays as
+ * typed. Names are trimmed as the library's writer trims them (Rust's
+ * `str::trim`); `__fixtures__/writer-text-rules.json`, written by the Rust
+ * model's tests, holds that trim set and `rig-filter-text.test.ts` checks
+ * `rustTrim` against it. FILTER values are not keyed here: whether a typed
+ * list changes a saved one is asked of the library
+ * (`library_normalize_filter_values`), since its Unicode tables can differ
+ * from the webview's.
  */
 
 /**
@@ -29,7 +33,10 @@ function escapeChar(c: string): string {
   return ESCAPE[c] ?? c
 }
 
-const ESCAPED: Record<string, string> = { n: "\n", r: "\r" }
+/** The escapes a name reads back; any other `\x` stays as typed. */
+const NAME_ESCAPES: Record<string, string> = { "\\": "\\", n: "\n", r: "\r" }
+/** A FILTER value's escapes: a name's, and `\,` for a comma inside a value. */
+const VALUE_ESCAPES: Record<string, string> = { ...NAME_ESCAPES, ",": "," }
 
 /**
  * Trim as the writer does: Rust's `str::trim`, which strips Unicode `White_Space`.
@@ -43,21 +50,20 @@ export function rustTrim(text: string): string {
   return text.replace(RUST_TRIM, "")
 }
 
-/** The library's comparison key for a FILTER value: trimmed, NFC-normalized, lowercased. */
-export function filterKey(value: string): string {
-  return rustTrim(value).normalize("NFC").toLowerCase()
-}
-
-/** The inverse of `formatName`: `\n`, `\r` and `\\` unescaped, any other `\x` read as `x`. */
-function unescapeText(text: string, split: boolean): string[] {
+/**
+ * The inverse of `formatName` and `formatValues`: each escape in `escapes`
+ * read back in one pass; a backslash before any other character, or at the
+ * end, kept with it, so typed or pasted `Ha\X` stays `Ha\X`.
+ */
+function unescapeText(text: string, escapes: Record<string, string>, split: boolean): string[] {
   const parts: string[] = []
   let current = ""
   for (let i = 0; i < text.length; i++) {
     const c = text.charAt(i)
-    if (c === "\\" && i + 1 < text.length) {
+    const decoded = c === "\\" ? escapes[text.charAt(i + 1)] : undefined
+    if (decoded !== undefined) {
       i += 1
-      const next = text.charAt(i)
-      current += ESCAPED[next] ?? next
+      current += decoded
     } else if (split && c === ",") {
       parts.push(current)
       current = ""
@@ -69,21 +75,15 @@ function unescapeText(text: string, split: boolean): string[] {
 
 /** A typed name as the library saves it: unescaped, then trimmed. */
 export function parseName(text: string): string {
-  return rustTrim(unescapeText(text, false)[0] ?? "")
+  return rustTrim(unescapeText(text, NAME_ESCAPES, false)[0] ?? "")
 }
 
-/** Values as the library saves them: trimmed, empties dropped, a repeated key kept at its first spelling. */
-export function normalizeValues(values: readonly string[]): string[] {
-  const keys = new Set<string>()
-  return values.map(rustTrim).filter((value) => {
-    const key = filterKey(value)
-    if (key === "" || keys.has(key)) return false
-    keys.add(key)
-    return true
-  })
-}
-
-/** The inverse of `formatValues` for what the user typed, normalized as the library saves it. */
+/**
+ * The inverse of `formatValues` for what the user typed: each value
+ * unescaped, as typed. `library_normalize_filter_values` then gives the list
+ * as the library would save it (trimmed, empty values dropped, a repeated
+ * key kept at its first spelling).
+ */
 export function parseValues(text: string): string[] {
-  return normalizeValues(unescapeText(text, true))
+  return unescapeText(text, VALUE_ESCAPES, true)
 }

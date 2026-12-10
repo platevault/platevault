@@ -114,6 +114,24 @@ pub struct RigFilterValues {
     pub values: Vec<RigFilterValue>,
 }
 
+/// FILTER values as the writer keeps them: trimmed, empty values dropped and
+/// a value whose comparison key repeats kept at its first spelling. The Edit
+/// filters dialog asks the library for this (`library_normalize_filter_values`)
+/// instead of applying its own Unicode tables, so its no-op test is the
+/// writer's on any webview.
+#[must_use]
+pub fn writer_match_values(values: &[String]) -> Vec<String> {
+    let mut keys = HashSet::new();
+    values
+        .iter()
+        .filter(|value| {
+            let key = filter_key(value);
+            !key.is_empty() && keys.insert(key)
+        })
+        .map(|value| value.trim().to_owned())
+        .collect()
+}
+
 /// Validate a filter list for saving and return it normalized: names and
 /// values trimmed, repeated values of one filter dropped, bands deduplicated in
 /// [`Band`] order.
@@ -177,7 +195,16 @@ pub fn normalize_rig_filters(filters: &[RigFilter]) -> Result<Vec<RigFilter>, Li
 /// Run with `PLATEVAULT_WRITE_FIXTURES=1` to rewrite it after a rule change.
 #[cfg(test)]
 mod writer_text_rules {
-    use super::filter_key;
+    use super::{filter_key, writer_match_values};
+
+    #[test]
+    fn the_dialog_s_values_are_kept_as_the_writer_keeps_them() {
+        let typed: Vec<String> =
+            ["He\u{301}", " Hé ", "", " ", "HÉ", "\u{16EBB}", "\u{16EA0}", "IR"]
+                .map(String::from)
+                .into();
+        assert_eq!(writer_match_values(&typed), ["He\u{301}", "\u{16EBB}", "IR"]);
+    }
 
     const FIXTURE: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),

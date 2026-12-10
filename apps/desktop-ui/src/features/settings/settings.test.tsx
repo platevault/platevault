@@ -575,8 +575,8 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
   )
 
   /** Two rigs share f-ha, saved as `saved`; the dialog of rig-1 is open. */
-  async function sharedFilter(saved: Partial<RigFilter>) {
-    const host = serve()
+  async function sharedFilter(saved: Partial<RigFilter>, fold: ReadonlyMap<string, string> = new Map()) {
+    const host = serve(undefined, fold)
     const [rig] = host.state.rigs
     if (!rig) throw new Error("fixture rig")
     const ha: RigFilter = { id: "f-ha", name: "Ha", matchValues: ["Ha"], bands: ["Ha"], ...saved }
@@ -622,6 +622,44 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       await save()
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
       expect(host.state.rigs.map((r) => r.filters.filters.map((f) => f.id))).toEqual([[], ["f-ha"]])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a spelling only the writer's newer Unicode tables fold changes nothing, and Retry keeps a value added elsewhere",
+    async () => {
+      // The writer folds U+E000 into U+E001; this webview's tables keep them
+      // apart, as a Unicode 16 webview keeps U+16EA0 and U+16EBB apart.
+      const { host, user, dialog, group, save, record } = await sharedFilter({ matchValues: ["\uE001"] }, new Map([["\uE000", "\uE001"]]))
+      await user.type(group.getByRole("textbox", { name: m.equipment_matches_filter() }), ", \uE000")
+      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha", matchValues: ["\uE001", "IR"], bands: ["Ha"] }, expectedRevision: 1 })
+      host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [{ id: "f-ha", name: "Ha", matchValues: ["\uE001", "IR"], bands: ["Ha"] }], expectedRevision: 2, edits: [] })
+      await save()
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      await waitFor(() => expect(group.getByRole("textbox", { name: m.equipment_matches_filter() })).toHaveValue("\uE001, IR"))
+      await save()
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").at(-1)?.edits).toEqual([])
+      expect(record().find((f) => f.id === "f-ha")?.matchValues).toEqual(["\uE001", "IR"])
+      expect(host.state.rigs.map((r) => r.filters.filters.map((f) => f.matchValues))).toEqual([[["\uE001", "IR"]], [["\uE001", "IR"]]])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a typed or pasted backslash before an undefined escape is saved as typed, in a name and a FILTER value",
+    async () => {
+      const { host, user, group, record } = await sharedFilter({})
+      await user.type(group.getByRole("textbox", { name: m.equipment_name() }), "\\X")
+      const values = group.getByRole("textbox", { name: m.equipment_matches_filter() })
+      await user.click(values)
+      ;(values as HTMLInputElement).setSelectionRange(2, 2)
+      await user.paste(", O\\III\\")
+      await user.click(screen.getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([[{ id: "f-ha", revision: 1, name: "Ha\\X", matchValues: ["Ha", "O\\III\\"], bands: null }]])
+      expect(record().find((f) => f.id === "f-ha")).toMatchObject({ name: "Ha\\X", matchValues: ["Ha", "O\\III\\"] })
     },
     TEST_MS,
   )

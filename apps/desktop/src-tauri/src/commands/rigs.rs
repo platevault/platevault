@@ -13,6 +13,7 @@
 use std::sync::Arc;
 
 use platevault_core::library::Library;
+use platevault_core::writer_match_values;
 use platevault_core::{
     Band, Camera, FilterRecord, FilterRecordEdit, LibraryError, Reducer, Revision, Rig, RigFilter,
     RigFilterValues, RigVersion, Telescope,
@@ -343,6 +344,17 @@ pub async fn library_delete_reducer(
 #[specta::specta]
 pub async fn library_list_filters(library: State<'_, Arc<Library>>) -> Reply<Vec<FilterRecord>> {
     library.catalog().filter_records().await.map_err(fail(None))
+}
+
+/// Each list of FILTER values as the library saves it: trimmed, empty values
+/// dropped, a repeated comparison key kept at its first spelling. Edit
+/// filters compares a typed list with the saved one through this, so the
+/// webview's own Unicode tables never decide whether a list changed.
+#[tauri::command]
+#[specta::specta]
+#[must_use]
+pub fn library_normalize_filter_values(values: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    values.into_iter().map(|list| writer_match_values(&list)).collect()
 }
 
 /// Create a filter record or edit it at its expected revision; every rig

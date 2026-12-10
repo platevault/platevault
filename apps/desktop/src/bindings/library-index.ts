@@ -1656,6 +1656,13 @@ export const commands = {
 	 */
 	libraryListFilters: () => typedError<FilterRecord[], ErrorResponse>(__TAURI_INVOKE("library_list_filters")),
 	/**
+	 *  Each list of FILTER values as the library saves it: trimmed, empty values
+	 *  dropped, a repeated comparison key kept at its first spelling. Edit
+	 *  filters compares a typed list with the saved one through this, so the
+	 *  webview's own Unicode tables never decide whether a list changed.
+	 */
+	libraryNormalizeFilterValues: (values: string[][]) => __TAURI_INVOKE<string[][]>("library_normalize_filter_values", { values }),
+	/**
 	 *  Create a filter record or edit it at its expected revision; every rig
 	 *  selecting it shows the edit, and no rig list's revision changes.
 	 * 

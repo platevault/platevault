@@ -5,11 +5,11 @@
  * break, which the one-line field cannot hold, `\\` for a backslash), the
  * FITS FILTER values it matches (comma-separated, escaped as the name, and
  * `\,` for a comma inside a value) and the bands it passes, at least one.
- * What is compared and sent is what the library saves: names and values
- * trimmed as Rust trims, a value repeated in one filter (same trimmed,
- * NFC-normalized, lowercased key) dropped after its first spelling, bands in
- * `Band` order. `writer-text-rules.json`, written by the Rust model's tests,
- * holds the trim set and comparison keys this is tested against.
+ * What is compared and sent is what the library saves: names trimmed as
+ * Rust trims, bands in `Band` order, and FILTER values as the library itself
+ * normalizes them (`library_normalize_filter_values`: trimmed, empties
+ * dropped, a value repeated in one filter kept at its first spelling), so the
+ * webview's Unicode tables never decide whether a list changed.
  *
  * A filter is a record other rigs may select too. The list save selects
  * records by id and keeps their saved fields, so a listed filter's edit goes
@@ -93,14 +93,26 @@ function draftOf(rig: Rig): FiltersDraft {
   return { filters: rig.filters.filters.map(filterDraftOf), next: 1, listRevision: rig.filters.revision, listed: rig.filters.filters.map((f) => f.id) }
 }
 
+/** The FILTER values each draft typed, keyed by draft key, as the library would save them. */
+type WriterValues = ReadonlyMap<string, string[]>
+
+/** Asks the library to normalize every typed FILTER value list, in one call. */
+async function writerValues(filters: readonly FilterDraft[]): Promise<ActionResult<WriterValues>> {
+  const typed = filters.filter((f) => f.base === null || f.touched.includes("matchValues"))
+  if (typed.length === 0) return { ok: true, data: new Map() }
+  const read = await library.libraryNormalizeFilterValues(typed.map((f) => parseValues(f.matchValues)))
+  if (!read.ok) return read
+  return { ok: true, data: new Map(typed.map((f, i) => [f.key, read.data[i] ?? []])) }
+}
+
 /** What the list save sends for a filter: a listed filter's untouched fields exactly as read, never parsed again. */
-function inputOf(draft: FilterDraft): RigFilterInput {
+function inputOf(draft: FilterDraft, writer: WriterValues): RigFilterInput {
   const base = draft.base
   const own = (field: FilterField) => base === null || draft.touched.includes(field)
   return {
     id: draft.id,
     name: own("name") || base === null ? parseName(draft.name) : base.name,
-    matchValues: own("matchValues") || base === null ? parseValues(draft.matchValues) : base.matchValues,
+    matchValues: own("matchValues") || base === null ? (writer.get(draft.key) ?? []) : base.matchValues,
     bands: own("bands") || base === null ? BANDS.filter((band) => draft.bands.includes(band)) : base.bands,
   }
 }
@@ -127,10 +139,13 @@ function changedFields(draft: FilterDraft, input: RigFilterInput): FilterField[]
  * `conflict`.
  */
 async function saveFilters(equipmentId: string, draft: FiltersDraft): Promise<ActionResult<Rig>> {
+  const writer = await writerValues(draft.filters)
+  if (!writer.ok) return writer
+  const inputFor = (f: FilterDraft) => inputOf(f, writer.data)
   // A filter kept only for an edit the user has since undone is not selected again.
-  const filters = draft.filters.filter((f) => !f.retained || changedFields(f, inputOf(f)).length > 0)
+  const filters = draft.filters.filter((f) => !f.retained || changedFields(f, inputFor(f)).length > 0)
   const changed = filters.flatMap((f) => {
-    const input = inputOf(f)
+    const input = inputFor(f)
     const fields = changedFields(f, input)
     return fields.length > 0 && f.id !== null && f.base !== null ? [{ input, id: f.id, base: f.base, fields }] : []
   })
@@ -150,7 +165,7 @@ async function saveFilters(equipmentId: string, draft: FiltersDraft): Promise<Ac
       }
     })
   }
-  return library.rigFiltersSave(equipmentId, filters.map(inputOf), draft.listRevision, edits)
+  return library.rigFiltersSave(equipmentId, filters.map(inputFor), draft.listRevision, edits)
 }
 
 /**
@@ -168,9 +183,11 @@ async function rebased(equipmentId: string, draft: FiltersDraft): Promise<Filter
   const read = await library.libraryListRigFilters()
   const rig = read.ok ? read.data.find((r) => r.equipment.id === equipmentId) : undefined
   if (rig === undefined) return undefined
+  const writer = await writerValues(draft.filters)
+  if (!writer.ok) return undefined
   const current = new Map(rig.filters.filters.map((f) => [f.id, f]))
   const merged = (f: FilterDraft, record: FilterFields | undefined): FilterDraft => {
-    const input = inputOf(f)
+    const input = inputOf(f, writer.data)
     const touched = f.base === null ? f.touched : f.touched.filter((field) => !sameField(input, f.base as FilterFields, field))
     if (record === undefined) return { ...f, touched }
     const mine = (field: FilterField) => touched.includes(field)

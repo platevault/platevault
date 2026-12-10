@@ -6,7 +6,7 @@
  * refusal instead.
  */
 import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, ScanOperation, SetupState, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
-import { filterKey, normalizeValues } from "../rig-filter-text"
+import { filterKey, normalizeValues } from "./writer-model"
 
 export const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "below_horizon" }, minDurationMinutes: 60 }
 
@@ -143,8 +143,12 @@ export function refusal(code: ErrorResponse["code"], retry: ErrorResponse["retry
   return { code, identity: null, scope: null, retry, currentRevision, successors: [], window: null, correction: null, field, drift: null }
 }
 
-/** The stateful host over `state`; a test installs `handler` with `mockIPC`. */
-export function settingsHost(state: Catalog = catalog()) {
+/**
+ * The stateful host over `state`; a test installs `handler` with `mockIPC`.
+ * `fold` plays a writer whose Unicode tables fold characters this runtime
+ * keeps apart (see `writer-model.ts`).
+ */
+export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<string, string> = new Map()) {
   const calls: { command: string; args: Record<string, unknown> }[] = []
   const failures = new Map<string, ErrorResponse>()
   let exitedElsewhere = false
@@ -156,7 +160,7 @@ export function settingsHost(state: Catalog = catalog()) {
   const unlisted = new Map<string, RigFilter>()
   // As the library's writer (rules checked against Rust's in rig-filter-text.test.ts):
   // a value repeated in one filter keeps its first spelling.
-  const writerValues = normalizeValues
+  const writerValues = (values: readonly string[]) => normalizeValues(values, fold)
   const filterRecords = () => new Map([...unlisted, ...state.rigs.flatMap((r) => r.filters.filters).map((f) => [f.id, f] as const)])
   const handler = (command: string, args?: unknown): unknown => {
     const a = (args ?? {}) as Record<string, unknown>
@@ -308,7 +312,7 @@ export function settingsHost(state: Catalog = catalog()) {
             : { ...r, filters: { ...r.filters, filters: r.filters.filters.map((f) => records.get(f.id) ?? f) } },
         )
         for (const rig of rigs) {
-          const values = rig.filters.filters.flatMap((f) => f.matchValues.map(filterKey))
+          const values = rig.filters.filters.flatMap((f) => f.matchValues.map((value) => filterKey(value, fold)))
           if (new Set(values).size !== values.length) throw refusal("invalid_input", "none")
         }
         filterRevisions.clear()
@@ -319,6 +323,8 @@ export function settingsHost(state: Catalog = catalog()) {
         for (const [id, record] of records) if (!selected.has(id)) unlisted.set(id, record)
         return rigs.find((r) => r.equipment.id === old.equipment.id)
       }
+      case "library_normalize_filter_values":
+        return (a.values as string[][]).map(writerValues)
       case "library_list_filters":
         return [...filterRecords().values()].map((f) => ({ ...f, revision: filterRevisions.get(f.id) ?? 1 }))
       case "library_delete_filter": {
