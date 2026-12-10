@@ -35,28 +35,28 @@ Project counts those sessions "in project" and its matching suggestions as
 - **Do:** Open Project `NGC 7000 HOO`. Read the tabs Sessions, Calibrate, View and Output. On Sessions, toggle **Sky coverage** on and off; open Calibrate and read its diagram, then return to Sessions.
 - **Expect:** The Project page lists Sessions, Calibrate, View and Output, with Wrap up ▾ in its header. Calibrate is a read-only check with a WBPP-style diagram of the groups, nights and pinned calibration or No choices. **Sky coverage** shows and hides the linked spatial view. View holds the application, the input mode and **Apply…**; Symlinks is the default mode.
 - **Expect (negative):** Reading Project steps or the calibration diagram makes no calibration assignment, changes no source file and builds no View. Moving between steps creates no membership revision and computes no measurement.
-- **Trace:** PRJ-FR-07, PRJ-FR-27, PRJ-FR-31 · CAL-FR-09 · VSEL-FR-02, VSEL-FR-07 · FR-033, FR-035 · D-W94, D-W95, D-W101
+- **Trace:** PRJ-FR-07 (primary), PRJ-FR-27, PRJ-FR-31 · CAL-FR-09 · VSEL-FR-02, VSEL-FR-07 · FR-033, FR-035 · D-W94, D-W95, D-W101
 
 ### S2 — Read the Project identity {#S2}
 
 - **Do:** Read the Project name, subjects, rigs and goals.
 - **Expect:** The Project is named `NGC 7000 HOO`, has subject NGC 7000, rigs `RedCat` and `Esprit`, and goals Ha 10h and OIII 12h. Sessions, groups and suggestions belong to the Project; neither a per-session Project membership revision nor a separate per-rig processing workspace exists.
 - **Expect (negative):** Adding or removing a subject or rig changes suggestions only. Sessions already held by the Project remain in their groups.
-- **Trace:** PRJ-FR-01, PRJ-FR-02, PRJ-FR-08, PRJ-FR-27 · VSEL-FR-01 · D-W94, D-W96
+- **Trace:** PRJ-FR-01 (primary), PRJ-FR-02, PRJ-FR-08, PRJ-FR-27 · VSEL-FR-01 · D-W94, D-W96
 
 ### S3 — Read the suggestions {#S3}
 
 - **Do:** On Sessions, open **Add sessions…** and read the suggestions.
 - **Expect:** The suggestions list has five RedCat sessions and the Esprit session, each with its match reason. It does not select or add them automatically. 12 Sep is Offline with 24 last-observed OIII frames. Each row shows session, date/time, channel, exposure, frame count, integration, availability, distance and footprint evidence. Sessions with a footprint sort by overlap and angular separation; 18 Sep (pointing only) follows them, and 24 Sep (Position unknown) comes last. The available RedCat sessions total 166 lights / 13h 50m.
 - **Expect (negative):** No suggestion joins the Project until the user adds it. The `Cygnus field` OBJECT label neither changes its Target nor removes the session from suggestions. The 30 Sep session is not listed, because it still needs review.
-- **Trace:** PRJ-FR-08, PRJ-FR-09, PRJ-FR-27, PRJ-FR-31 · VSEL-FR-03, VSEL-FR-04, VSEL-FR-08 · LIB-FR-20, LIB-FR-23 · D-W94, D-W95, D-W96, D-W105
+- **Trace:** PRJ-FR-08 (primary), PRJ-FR-09, PRJ-FR-27, PRJ-FR-31 · VSEL-FR-03, VSEL-FR-04, VSEL-FR-08 · LIB-FR-20, LIB-FR-23 · D-W94, D-W95, D-W96, D-W105
 
 ### S4 — Inspect geometry evidence {#S4}
 
 - **Do:** Open the geometry evidence of 28 Sep, 18 Sep and 24 Sep in **Add sessions…**.
 - **Expect:** 28 Sep shows **FOV from confirmed equipment** with its inputs (image dimensions, effective focal length, pixel scale, binning). 18 Sep shows a distance from its pointing and no footprint. 24 Sep reads **Position unknown** and has no distance value. Missing geometry does not prevent adding a suggestion to the Project.
 - **Expect (negative):** Neither 18 Sep nor 24 Sep shows a distance of 0 or a footprint derived from its Target or an OBJECT label. Geometry never removes a suggestion.
-- **Trace:** VSEL-FR-03, VSEL-FR-04 · VSEL-AC-02 · PRJ-FR-31 · D-W95, D-W96
+- **Trace:** VSEL-FR-03 (primary), VSEL-FR-04 · VSEL-AC-02 · PRJ-FR-31 · D-W95, D-W96
 
 ### S5 — Filter and sort {#S5}
 
@@ -90,7 +90,7 @@ Project counts those sessions "in project" and its matching suggestions as
 - **Do:** Confirm adding the four selected sessions to Project `NGC 7000 HOO`. On View, choose **Apply…**, review the change list and folder tree, then apply. Read the Project's sessions, groups and goals.
 - **Expect:** The Project's Sessions step lists the four added RedCat sessions in groups by rig and framing. The Apply sheet lists the additions and the resulting View tree; after Apply, `NGC 7000 HOO/View/` holds the four sessions. Ha reads `9h15 in project · 12h35 captured · goal 10h` and OIII reads `4h35 in project · 6h35 captured · goal 12h`. "captured" is unchanged from P1 because these sessions were already suggestions. Both goals stay unmet.
 - **Expect (negative):** Apply makes no change if any original it needs is Offline; this Apply needs only the four online originals. It changes no library quality state and creates no folder beside or from the original captures. 12 Sep, 30 Sep and the Esprit session are not held by the Project. No goal reads "in project" above "captured".
-- **Trace:** PRJ-FR-04, PRJ-FR-07, PRJ-FR-08, PRJ-FR-27, PRJ-FR-31 · VSEL-FR-12, VSEL-FR-14, VSEL-FR-16 · FR-033, FR-034 · D-W94, D-W95, D-W96, D-W100
+- **Trace:** PRJ-FR-04 (primary), PRJ-FR-07, PRJ-FR-08, PRJ-FR-27, PRJ-FR-31 · VSEL-FR-12, VSEL-FR-14, VSEL-FR-16 · FR-033, FR-034 · D-W94, D-W95, D-W96, D-W100
 
 ## Success criteria
 

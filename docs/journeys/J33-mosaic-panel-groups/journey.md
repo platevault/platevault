@@ -59,7 +59,7 @@ The user organizes the seven in-scope Veil sessions in Project `Veil Mosaic HOO`
 - **Do:** Move 15 Aug to Panel 2 and move 17 Aug from Framing unknown to Panel 3. Do not add 16 Aug.
 - **Expect:** The seven sessions are grouped as P3 specifies: 10 and 11 Aug in Panel 1, 12 and 15 Aug in Panel 2, 13 and 17 Aug in Panel 3, and 14 Aug in Panel 4. Unknown pointing is not treated as zero distance.
 - **Expect (negative):** Moving sessions between groups changes no capture metadata or library quality. Each move takes a whole session, and no control moves single frames of a session to another panel.
-- **Trace:** PRJ-FR-08, PRJ-FR-31, PRJ-FR-27, PRJ-AC-47, VSEL-FR-04, VSEL-FR-12 · D-W95, D-W107
+- **Trace:** PRJ-FR-08 (primary), PRJ-FR-31, PRJ-FR-27, PRJ-AC-47, VSEL-FR-04, VSEL-FR-12 · D-W95, D-W107
 
 ### S2 — Check panel goals and progress {#S2}
 - **Do:** Read each panel's Ha and OIII goals and progress on the Project page.
@@ -102,12 +102,12 @@ The user organizes the seven in-scope Veil sessions in Project `Veil Mosaic HOO`
 - **Do:** Choose Apply… on View and read the folder tree and space estimate.
 - **Expect:** The Project folder contains `View/`, `Processing/WBPP/` and `Output/`. With four groups, the View tree uses `PANEL_Panel-1/` through `PANEL_Panel-4/`, with hyphenated `NIGHT_` folders, light folders named by filter and exposure, such as `Lights/Ha_300s/`, and assigned `Flats/<filter>/`. The Apply sheet lists the inputs and calibration layout and reads `Linked · 0 B`.
 - **Expect (negative):** No file changes before approval. Tools do not write into `Output/`, and no panel-specific processing or Results folder is created.
-- **Trace:** PREP-FR-06, PREP-FR-07, PREP-FR-16, PRJ-FR-28 · D-W98 to D-W100
+- **Trace:** PREP-FR-06 (primary), PREP-FR-07, PREP-FR-16, PRJ-FR-28 · D-W98 to D-W100
 
 ### S9 — Refuse an Apply with unavailable originals {#S9}
 - **Do:** After the first Apply, rename Panel 4 to `Panel Four`. Open Apply…, remove read permission from Q1 and Q2, and approve the change.
 - **Expect:** Apply names the unavailable originals and fails without swapping the View. The existing panel folder and entries remain unchanged; the rename is still pending.
-- **Trace:** PREP-FR-06, PREP-FR-09, VSEL-FR-14 · D-W100
+- **Trace:** PREP-FR-06 (primary), PREP-FR-09, VSEL-FR-14 · D-W100
 
 ### S10 — Apply the reviewed layout and open PixInsight {#S10}
 - **Do:** Restore read permission on Q1 and Q2, Apply again and choose Open in PixInsight.

@@ -40,7 +40,7 @@ The user moves library-Unusable frames belonging to Project `NGC 7000 HOO` to th
 - **Do:** With Trash's review open, use the P5 helper to change F-drift in place. Confirm the selected rejected-frame move. Read progress, Activity and the summary, then restore F-drift's recorded bytes and mtime with the helper.
 - **Expect:** The review lists each selected frame's physical copies, identities and SHA-256. MX-1 lists both copies. Re-verification refuses F-drift because its bytes changed after review; the other nine frames move, comprising ten physical files because both MX-1 copies move. The summary names nine moved frames, one drift refusal and no permanent deletion. No View links are moved with these captures.
 - **Expect (negative):** Nothing outside registered Captures locations moves. Both copies of F-dup, F-prep and C-x remain at their original paths. No other file changes.
-- **Trace:** STO-FR-14, STO-FR-15 · STO-AC-18, STO-AC-19 · PRJ-FR-15 · D19, D-W43
+- **Trace:** STO-FR-14 (primary), STO-FR-15 · STO-AC-18, STO-AC-19 · PRJ-FR-15 · D19, D-W43
 
 ### S3 — Confirm the Trashed records are hidden {#S3}
 - **Do:** Read Sessions, Targets, the affected Project's totals and frame review for `4 Oct M 33`; rescan `Astro-T7/Captures` and `Backup/Captures`.

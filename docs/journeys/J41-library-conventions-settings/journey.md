@@ -1,7 +1,7 @@
 ---
 id: J41
 title: Set library and Project conventions in Settings for naming, goals, grouping, locations and applications
-version: 8
+version: 9
 status: draft
 last_reviewed: 2026-10-12
 actors: [primary-user]
@@ -26,7 +26,7 @@ The user sets how imported files are named, which goals a new Project starts wit
 - P2: Settings › Naming holds every default template. Settings › Goal templates holds only the built-in templates. No application profile has a located executable.
 - P3: Three Archive locations are registered and online: `Archive` (volume `Archive`, the Default), `Backup archive` (`Backup/Archive`) and `Cold-1 archive` (`Cold-1/Archive`). In `IC 1396 Ha`'s Wrap up, the Archive step's destination was changed to `Cold-1 archive`. `Astro-T7 captures` and `Cold-1 captures` (`Cold-1/Captures`, holding the J19/P3 `12 Sep` session) are the Captures locations and `Astro-T7/Calibration` the Calibration location.
 - P4: Removable volume `Card-2` holds the J31/P4 lights and has not been imported.
-- P5: PixInsight is installed at `/Applications/PixInsight/PixInsight.app`, and its bundle can be renamed and renamed back outside PlateVault for S15 (a stand-in bundle at that path is acceptable). PixInsight is not running.
+- P5: PixInsight is installed at `/Applications/PixInsight/PixInsight.app`, and can be chosen in the file picker for S15 (a stand-in bundle at that path is acceptable). PixInsight is not running.
 - P6: Manifests (relative path, size, SHA-256) of `Astro-T7`, `Cold-1`, `Backup`, `Archive` and `Card-2`, recorded outside PlateVault before S1.
 - P7: On volume `Cold-1`, `Captures/` holds only the 24 `12 Sep` OIII lights, each 52,191,360 bytes (1,252,592,640 bytes in all, every one catalogued), and `Archive/` holds no file. `Cold-1/Other/backup.dmg`, a 1,000,000,000-byte file outside every registered location, is not catalogued. Immediately before S13 the validator records `Cold-1`'s free space as the OS reports it (for example `df -k`), and nothing writes to `Cold-1` between that reading and S13.
 - P8: Settings › Applications' Default Project input mode reads Symlinks. On the `desktop-ui` (Windows) lane, Windows Developer Mode is off at the start, and the validator can turn it on in Windows Settings. The `desktop-ui-macos` lane has no Developer Mode prerequisite.
@@ -64,7 +64,7 @@ The user sets how imported files are named, which goals a new Project starts wit
 - **Do:** In the As text field, change the template to `{rig}/../{date}/` without saving.
 - **Expect:** Typing `{rig}` shows an inline validation error because it is not a listed token, and the template cannot be saved. The `..` in the same template also shows an inline error and cannot be saved. Discard restores `{target}/{date}/{filter}/`.
 - **Expect (negative):** The saved template does not change and no Activity entry is recorded.
-- **Trace:** templates.ts validateNamingTemplate · settings-naming.tsx (inline refusal)
+- **Trace:** STO-IMP-FR-07 · templates.ts validateNamingTemplate · settings-naming.tsx (inline refusal)
 
 ### S5 — Read the Master bias template {#S5}
 
@@ -85,13 +85,13 @@ The user sets how imported files are named, which goals a new Project starts wit
 
 - **Do:** Back in Settings › Naming, choose Lights and click **Restore default**.
 - **Expect:** The template reads `{target}/{filter}/{date}/light/` again, the pill reads "Default", and Activity records `Naming default restored`.
-- **Trace:** settings.ts setNamingTemplate(type, null)
+- **Trace:** STO-IMP-FR-07 · settings.ts setNamingTemplate(type, null)
 
 ### S8 — Read the goal templates {#S8}
 
 - **Do:** Open Settings › Goal templates.
 - **Expect:** A Built-in box lists exactly five templates with their goals as channel chips and kinds: HOO (Ha 10h, OIII 10h); SHO (Ha 10h, OIII 10h, SII 10h); LRGB (L 6h with quality "Usable, FWHM ≤ 3″", R, G and B 2h each); OSC broadband (OSC 10h); OSC dual-band (Dual-band 15h). Every channel other than L reads quality Usable. Built-in rows offer only **Duplicate**. A Yours box reads "No templates of yours" with **New template**. No column or row names the Projects a template was applied in.
-- **Trace:** Feedback §Domain and seed (goal kinds, structured channels, no Applied in) · D-W30 · D-W47 · templates.ts BUILT_IN_GOAL_TEMPLATES
+- **Trace:** PRJ-FR-12 · Feedback §Domain and seed (goal kinds, structured channels, no Applied in) · D-W30 · D-W47 · templates.ts BUILT_IN_GOAL_TEMPLATES
 
 ### S9 — Create time and frame-count template goals {#S9}
 
@@ -133,7 +133,7 @@ The user sets how imported files are named, which goals a new Project starts wit
   - `Cold-1 captures` reads 1,252,592,640 bytes catalogued, shown at the display's rounding (`1.25 GB` to three significant figures), and `Cold-1 archive` reads zero bytes catalogued.
   - Both `Cold-1` rows show the same free space, equal at display rounding to the P7 reading.
 - **Expect (negative):** Neither `Cold-1` row counts `backup.dmg`: `Cold-1 captures` does not read 2.25 GB or more, and `Cold-1 archive` does not read 1 GB. No row shows the volume's used space in place of the catalogued bytes. Opening Locations starts no rescan or index.
-- **Trace:** HARNESS-V5-FEEDBACK-R1.md §Round 6 "Disk use per location: bytes PlateVault catalogues there, plus the volume's free space" · IA §Screens S16 (Locations: several archive locations, one Default pill, Make default) · Feedback §Round 5 P-STO2 · P-ARC1 · locations-page.tsx
+- **Trace:** LIB-FR-21 · HARNESS-V5-FEEDBACK-R1.md §Round 6 "Disk use per location: bytes PlateVault catalogues there, plus the volume's free space" · IA §Screens S16 (Locations: several archive locations, one Default pill, Make default) · Feedback §Round 5 P-STO2 · P-ARC1 · locations-page.tsx
 
 ### S14 — Make `Backup archive` the Default {#S14}
 
@@ -142,19 +142,20 @@ The user sets how imported files are named, which goals a new Project starts wit
 - **Expect (negative):** `IC 1396 Ha`'s chosen destination does not change. Nothing is archived or moved; the Archive step stays unapproved.
 - **Trace:** P-ARC1 · settings.ts setDefaultArchiveLocation · projects.ts setProjectArchiveLocation · J34
 
-### S15 — Locate and check PixInsight {#S15}
+### S15 — Add an application profile and locate PixInsight {#S15}
 
-- **Do:** Open Settings › Applications. On PixInsight / WBPP click **Locate…**, choose `PixInsight.app` and confirm. Outside PlateVault, rename the bundle away, then click **Check again**; rename it back and click **Check again**.
-- **Expect:** Applications lists four profiles in order: PixInsight / WBPP, Siril, SETI Astro Suite Pro and Open in…. Each names its capability claims as label and value rows with a profile badge, and an Application row that reads "Not configured" with "No application located". After locating, PixInsight / WBPP's Application row reads "Found" with `/Applications/PixInsight/PixInsight.app`, and its buttons read **Check again** and **Change…**. With the bundle renamed away, Check again shows "Missing"; with it back, "Found".
-- **Expect (negative):** Locating and checking start no PixInsight process and launch nothing.
-- **Trace:** IA §Screens S16 (Applications) · applications.tsx · settings.ts locateExecutable, checkExecutable · J23 (Siril)
+- **Do:** Open Settings › Applications and click **Add application…**. In the dialog, type the name `PixInsight`, leave the application kind as PixInsight / WBPP, click **Locate…**, choose `PixInsight.app` and click **Save**.
+- **Expect:** The dialog shows the located path beside the path label, and the button then reads **Change…**. After Save, the Applications table lists the profile with its application kind, the path `/Applications/PixInsight/PixInsight.app` and "–" for arguments. Saving with an empty name is refused and the dialog stays open.
+- **Expect (negative):** Locating and saving start no PixInsight process and launch nothing. The profile dialog has no Check again action, and the page has no way to remove a profile.
+- **Trace:** PREP-FR-02 · apps/desktop-ui/src/features/settings/applications-page.tsx (ProfileDialog, locate action) · J23 (Siril)
+- **Gap:** The page has no check that the located bundle still exists, so the Found and Missing states the earlier S15 described are not built. PREP-FR-01 is therefore not traced here.
 
-### S16 — Save launch arguments for Open in… {#S16}
+### S16 — Edit launch arguments for a profile {#S16}
 
-- **Do:** On Open in…, type `--input "{viewFolder}"` in Launch arguments and click **Save arguments**.
-- **Expect:** Save arguments is disabled until the field differs from the saved value. After saving, the field holds `--input "{viewFolder}"` and Save arguments is disabled again. The ⓘ beside Open in… states that it is not a verified preparation profile.
-- **Expect (negative):** Saving starts no application.
-- **Trace:** applications.tsx LaunchArguments · settings.ts setLaunchArgs
+- **Do:** On the profile row click the row action **Edit**. In Launch arguments type `--input "{view}"` and click **Save**.
+- **Expect:** The Launch arguments field offers the `{view}` token, the only one. After Save, the table's arguments cell reads `--input {view}`. A refusal from the library keeps the dialog open with the typed values.
+- **Expect (negative):** Saving starts no application. The page has no Save arguments button, no `{viewFolder}` token and no verified-profile note.
+- **Trace:** PREP-FR-02 · apps/desktop-ui/src/features/settings/applications-page.tsx (ProfileDialog, TOKENS, parseArgs)
 
 ### S16a — Set the default Project input mode and check Windows Developer Mode {#S16a}
 
@@ -171,14 +172,14 @@ The user sets how imported files are named, which goals a new Project starts wit
 - **Do:** Open Settings › Matching and read the framing and mosaic-panel thresholds. Then open Settings › Naming and read its Group keywords rows.
 - **Expect:** Settings › Matching shows one table of Setting, Value and Unit, grouped Framing, Flats, Darks and Bias. The same-framing defaults are coverage of at least 90 %, a centre limit of 5′ and rotation within 5°, and each is adjustable. The mosaic-panel overlap default is 5 % to 40 %. Settings › Naming has a Group keywords row for Group, reading GROUP, and one for Mosaic panel, reading PANEL, each with its own Edit…. A Project can also change both keyword names. The group folder level appears only when a Project has several groups, so a one-group Project has none, even when its group is a mosaic panel.
 - **Expect (negative):** Reading these defaults changes no existing Project group or View.
-- **Trace:** PRJ-FR-31 · PRJ-FR-28 · PRJ-FR-29 · PREP-FR-16 · CAL-FR-24 · STO-IMP-FR-09 · D-W95 · D-W100 · D-W114 · D-W146 · D-W148
+- **Trace:** PRJ-FR-31 (primary) · PRJ-FR-28 · PRJ-FR-29 · PREP-FR-16 · CAL-FR-24 · STO-IMP-FR-09 · D-W95 · D-W100 · D-W114 · D-W146 · D-W148
 
 ### S17 — Confirm nothing changed on disk {#S17}
 
 - **Do:** Recompute the P6 manifests, outside PlateVault, with PixInsight's bundle back at its path.
 - **Expect:** Every path, size and SHA-256 matches P6.
 - **Expect (negative):** No Settings change in S1 to S16b wrote, moved, renamed or trashed a file.
-- **Trace:** HLD trust rules · README §Product rules (every move is proposed as a plan first)
+- **Trace:** STO-FR-03 · HLD trust rules · README §Product rules (every move is proposed as a plan first)
 
 ## Success criteria
 
@@ -188,7 +189,7 @@ The user sets how imported files are named, which goals a new Project starts wit
 - SC4: S8 lists exactly 5 built-in templates with the D-W47 values, and 0 Applied in references.
 - SC5: `IC 1396 HOO deep` reads Ha 15h and OIII 120 frames with FWHM ≤ 3.5″ after S11, after the S12 edit and after the S12 delete.
 - SC6: After S14, exactly 1 Archive location carries the Default pill (`Backup archive`) and `IC 1396 Ha`'s destination is `Cold-1 archive`.
-- SC7: After S15 and S16, PixInsight / WBPP reads Found and Open in… holds the saved arguments, with 0 application processes started.
+- SC7: After S15 and S16, the PixInsight profile lists the located path and the edited profile holds the saved arguments, with 0 application processes started.
 - SC8: S17 manifests match P6 for 100% of files.
 - SC9: At S13, `Cold-1 captures` shows 1,252,592,640 catalogued bytes and `Cold-1 archive` 0, both at display rounding, and both show the P7 free space.
 - SC10: After S16a the Default Project input mode reads Symlinks, and no existing Project changes its input mode. On the `desktop-ui` lane, the Developer Mode row reads On only after **Check again**.
@@ -231,3 +232,6 @@ The user sets how imported files are named, which goals a new Project starts wit
 - **Δ8** 2026-10-26 · S16b · behavior-change
   The framing and mosaic-panel thresholds live on Settings › Matching, and the GROUP and PANEL keyword names on Settings › Naming, one row each.
   Evidence: HARNESS-V5-FEEDBACK-R1.md §Round 11 (OWNER, 2026-10-23) on ui-harness-v5 @ 5dc245244; D-W146, D-W148, CAL-FR-24, STO-IMP-FR-09 · by: SpecAmend (intent-gated)
+- **Δ9** 2026-12-10 · S15, S16 · behavior-change
+  S15 and S16 now trace the Add application… and Edit dialog that apps/desktop-ui/src/features/settings/applications-page.tsx builds (routes.tsx:113 routes /applications there). The Locate, Check again, Save arguments and {viewFolder} controls they described do not exist.
+  Evidence: applications-page.tsx:91-110, 153-164 · by: SpecAmend (intent-gated)

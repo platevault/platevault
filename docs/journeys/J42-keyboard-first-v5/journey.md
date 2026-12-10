@@ -141,7 +141,7 @@ Done means:
 - **Do:** Tab to the Project's **Sessions** step and press Enter.
 - **Expect:** Sessions lists the Project's five sessions in its group. The rows show session and frame counts, and the group belongs to rig RedCat.
 - **Expect (negative):** Opening the step adds no suggested session and changes no Project membership.
-- **Trace:** PRJ-FR-07 · PRJ-FR-09 · PRJ-FR-27 · VSEL-FR-02 · D-W94 to D-W96
+- **Trace:** PRJ-FR-07 (primary) · PRJ-FR-09 · PRJ-FR-27 · VSEL-FR-02 · D-W94 to D-W96
 
 ### S11 — Read the Calibrate step {#S11}
 
@@ -178,7 +178,7 @@ Done means:
 - **Do:** Outside PlateVault, recompute the J19/P5 manifest.
 - **Expect:** Every path, size and SHA-256 matches.
 - **Expect (negative):** No library or user file was written, moved or trashed by any step; only PlateVault's own settings store changed.
-- **Trace:** root SC-002 · LIB-AC-45 · D-W166 · J40 S12
+- **Trace:** STO-FR-03 · root SC-002 · LIB-AC-45 · D-W166 · J40 S12
 
 ## Success criteria
 
