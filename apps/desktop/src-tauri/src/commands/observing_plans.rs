@@ -28,7 +28,8 @@ use platevault_core::{
     CalendarExportOutcome, CalendarExportReview, DefaultSiteSaved, EnableReminders, ErrorResponse,
     ExportSelection, HomeCriteria, LibraryError, PlanCalendarQuery, PlanCalendarReview,
     PlanCriteria, PlanningSites, ReminderInput, ReminderLeadTime, ReminderReview, ReminderStatus,
-    ReminderSubscription, Revision, SiteInput, SiteSaved, TargetPlan, WindowQuery, WindowSet,
+    ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved, TargetPlan, WindowQuery,
+    WindowSet,
 };
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -80,6 +81,26 @@ pub async fn planning_set_default_site(
     expected_revision: Revision,
 ) -> Reply<DefaultSiteSaved> {
     library.set_default_site(site_id, expected_revision).await.map_err(fail(site_id))
+}
+
+/// Remove a site at its revision and the settings revision read with it.
+/// Removing the default makes the first remaining site by name the default.
+///
+/// # Errors
+/// `NotFound` for an unknown site; `Conflict` for a stale revision;
+/// `InvalidInput` when a reminder names the site.
+#[tauri::command]
+#[specta::specta]
+pub async fn planning_remove_site(
+    library: State<'_, Arc<Library>>,
+    site_id: Uuid,
+    expected_revision: Revision,
+    expected_settings_revision: Revision,
+) -> Reply<SiteRemoved> {
+    library
+        .remove_site(site_id, expected_revision, expected_settings_revision)
+        .await
+        .map_err(fail(Some(site_id)))
 }
 
 /// Home's stored criteria at their revision, for the criteria dialogs: none

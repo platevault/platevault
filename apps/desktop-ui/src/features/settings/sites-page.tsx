@@ -6,6 +6,13 @@
  *   Make default sets the default over the settings revision
  *   (`planning_set_default_site`). Either may move reminder subscriptions to
  *   reconfirmation; the library names them and Targets shows them.
+ * - Remove asks first, then removes the site over both revisions
+ *   (`planning_remove_site`). Removing the default makes the first remaining
+ *   site by name the default (J15 journey, S5c), and the confirmation names
+ *   it, or "No default site" when none remains.
+ * - The site dialog takes its coordinates from `SiteLocationField`: the
+ *   fields are the record, and the map, place search and Use my location
+ *   write into them; offline, "Map unavailable" replaces the map.
  * - Planning criteria: the values Home's Tonight and calendar use, the same
  *   ones setup's Index step asks for, with no defaults. Set criteria… saves
  *   them over the revision read (`planning_save_home_criteria`).
@@ -21,9 +28,10 @@ import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
-import { NumberField, TextField } from "@/components/app/fields"
+import { TextField } from "@/components/app/fields"
 import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
+import { SiteLocationField } from "@/components/app/pickers"
 import { StatusBadge } from "@/components/app/status"
 import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
@@ -55,6 +63,14 @@ function siteColumns(m: Messages, defaultId: string | null): Column<ObservingSit
     { id: "elevation", header: m.site_elevation(), align: "right", sortValue: (s) => s.elevationM, cell: (s) => (s.elevationM === null ? "–" : m.site_elevation_value({ metres: numberText(s.elevationM) })) },
     { id: "zone", header: m.site_time_zone(), sortValue: (s) => s.timeZone, cell: (s) => s.timeZone },
   ]
+}
+
+/** The default after removing `site`: unchanged, or the first remaining site by name (the list's own order), or none (J15 S5c, S5d). */
+function removeSummary(m: Messages, data: PlanningSites, site: ObservingSite): string {
+  const removed = m.project_remove_named({ name: site.name })
+  if (site.id !== data.defaultSiteId) return removed
+  const next = data.sites.filter((s) => s.id !== site.id).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))[0]
+  return m.settings_joined({ first: removed, second: next ? m.settings_default_named({ name: next.name }) : m.site_no_default() })
 }
 
 function criteriaItems(m: Messages, criteria: PlanCriteria) {
@@ -90,6 +106,14 @@ export function SitesPage() {
       run: () => settingsWrite(client, () => library.planningSetDefaultSite(site.id, data.settingsRevision)),
     },
     { id: "edit-site", label: m.settings_edit(), opensDialog: true, run: () => setEditing(site.id) },
+    { separator: true },
+    {
+      id: "remove-site",
+      label: m.settings_remove(),
+      kind: "destructive",
+      confirm: { title: m.settings_remove_title({ name: site.name }), summary: removeSummary(m, data, site), confirm: { label: m.site_remove_confirm(), kind: "destructive" } },
+      run: () => settingsWrite(client, () => library.planningRemoveSite(site.id, site.revision, data.settingsRevision)),
+    },
   ]
   return (
     <SettingsPage title={m.settings_sites()}>
@@ -174,9 +198,11 @@ function SiteDialog({ site, open, onOpenChange }: { site: ObservingSite | null; 
       }}
     >
       <TextField label={m.site_name()} placeholder={m.site_name_placeholder()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
-      <NumberField label={m.site_latitude_field()} min={-90} max={90} step={0.0001} value={values.latitudeDeg} onChange={(latitudeDeg) => set({ latitudeDeg })} error={shown(errors, "latitudeDeg")} />
-      <NumberField label={m.site_longitude_field()} min={-180} max={180} step={0.0001} value={values.longitudeDeg} onChange={(longitudeDeg) => set({ longitudeDeg })} error={shown(errors, "longitudeDeg")} />
-      <NumberField label={m.site_elevation_field()} step={1} value={values.elevationM} onChange={(elevationM) => set({ elevationM })} error={shown(errors, "elevationM")} />
+      <SiteLocationField
+        value={{ latitude: values.latitudeDeg, longitude: values.longitudeDeg, elevation: values.elevationM }}
+        onChange={(next) => set({ latitudeDeg: next.latitude, longitudeDeg: next.longitude, elevationM: next.elevation })}
+        errors={{ latitude: shown(errors, "latitudeDeg"), longitude: shown(errors, "longitudeDeg"), elevation: shown(errors, "elevationM") }}
+      />
       <TextField label={m.site_time_zone()} placeholder={m.site_time_zone_placeholder()} value={values.timeZone} onChange={(timeZone) => set({ timeZone })} error={shown(errors, "timeZone")} />
     </FormDialog>
   )

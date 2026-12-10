@@ -360,6 +360,50 @@ async fn subscriptions_need_the_current_default_site_and_revisions_or_store_noth
     );
 }
 
+/// J15 S5c/S5d: removing the default site makes the first remaining site by
+/// name the default; removing another site moves no default; removing the last
+/// one leaves none. A stale revision or a site a reminder names stores nothing.
+#[tokio::test]
+async fn removing_the_default_site_makes_the_first_remaining_by_name_default() {
+    let Planning { fx, catalog, ngc, backyard, athens, .. } = planning().await;
+    let alpha = catalog
+        .save_site(None, None, &SiteInput { name: "Alpha".into(), ..backyard_input() })
+        .await
+        .unwrap()
+        .site;
+    catalog.set_default_site(Some(backyard.id), 0).await.unwrap();
+
+    let before = dump(&fx.db, &PLANNING_TABLES).await;
+    conflict_at(&catalog.remove_site(backyard.id, 2, 1).await.unwrap_err(), backyard.id, 1);
+    conflict_at(
+        &catalog.remove_site(backyard.id, 1, 0).await.unwrap_err(),
+        PLANNING_SETTINGS_ID,
+        1,
+    );
+    assert_eq!(kind(&catalog.remove_site(Uuid::new_v4(), 1, 1).await.unwrap_err()), "not_found");
+    catalog.put_reminder_subscription(&write(&ngc, &backyard, 1)).await.unwrap();
+    let named = dump(&fx.db, &PLANNING_TABLES).await;
+    assert_eq!(kind(&catalog.remove_site(backyard.id, 1, 1).await.unwrap_err()), "invalid_input");
+    assert_eq!(dump(&fx.db, &PLANNING_TABLES).await, named);
+    let mut conn = raw(&fx.db).await;
+    sqlx::query("DELETE FROM reminder_subscriptions").execute(&mut conn).await.unwrap();
+    conn.close().await.unwrap();
+    assert_eq!(dump(&fx.db, &PLANNING_TABLES).await, before);
+
+    // Alpha sorts first by name, although Athens was saved before it.
+    let removed = catalog.remove_site(backyard.id, 1, 1).await.unwrap();
+    assert_eq!(
+        (removed.site_id, removed.settings.default_site_id, removed.settings.revision),
+        (backyard.id, Some(alpha.id), 2)
+    );
+    let other = catalog.remove_site(athens.id, 1, 2).await.unwrap();
+    assert_eq!((other.settings.default_site_id, other.settings.revision), (Some(alpha.id), 2));
+    let last = catalog.remove_site(alpha.id, 1, 2).await.unwrap();
+    assert_eq!((last.settings.default_site_id, last.settings.revision), (None, 3));
+    let sites = catalog.list_sites().await.unwrap();
+    assert_eq!((sites.sites.len(), sites.default_site_id), (0, None));
+}
+
 /// PLAN-FR-06: a reminder's lead time, and the default one a new reminder
 /// starts from, is longer than 30 minutes and at most 7 days, in the write's
 /// validation and in each table's CHECK, which a write around the

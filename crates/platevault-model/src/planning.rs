@@ -226,6 +226,18 @@ pub struct DefaultSiteSaved {
     pub needs_reconfirmation: Vec<Uuid>,
 }
 
+/// A committed site removal: the planning settings after it (the default moves
+/// to the first remaining site by name when the default was removed) and the
+/// Targets whose subscriptions it moved to `needs_reconfirmation`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct SiteRemoved {
+    pub site_id: Uuid,
+    pub settings: PlanningSettings,
+    pub needs_reconfirmation: Vec<Uuid>,
+}
+
 /// The Planned mark of a saved Target. A Target without a stored mark reads not
 /// Planned at revision 0. Writing it never changes the Target record.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
