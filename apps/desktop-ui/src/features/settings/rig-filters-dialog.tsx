@@ -48,7 +48,7 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { useRef } from "react"
 import { Plus, X } from "lucide-react"
-import { type ActionResult, type Band, library, type Rig, type RigFilter, type RigFilterEditInput, type RigFilterInput } from "@/api/ipc"
+import { type ActionResult, type Band, library, type Rig, type RigFilter, type RigFilterEditInput, type RigFilterInput, type RigFilterRemovalInput } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton, IconButton } from "@/components/app/actions"
 import { Box } from "@/components/app/box"
@@ -103,8 +103,11 @@ interface FiltersDraft {
   /**
    * The listed filters the user removed here, each with its record as last
    * read (or as the settled save sent it). A field saved since as another
-   * value is a conflict, reported before any list write; the removal stays
-   * and the next Save, over the record as read then, takes the filter off.
+   * value is a conflict, reported before any list write. Save sends each
+   * removal at its record's revision as read, and the library checks it in
+   * the write, so a rename saved after that read is a conflict too. The
+   * removal stays and the next Save, over the record as read then, takes the
+   * filter off.
    */
   removed: Removal[]
 }
@@ -179,16 +182,19 @@ function editedSinceRemoved(record: FilterFields, removal: Removal): boolean {
  * `conflict`.
  */
 async function saveFilters(equipmentId: string, draft: FiltersDraft): Promise<ActionResult<Omit<Pending, "submissionId" | "draft">>> {
+  let removed: RigFilterRemovalInput[] = []
   if (draft.removed.length > 0) {
     // A filter the user removed that another save edited since: a conflict, and no list write.
-    const read = await library.libraryListRigFilters()
+    // Otherwise each removal goes at the record revision read, and the library
+    // checks it in the write, so a rename saved after this read is a conflict too.
+    const read = await library.libraryListFilters()
     if (!read.ok) return read
-    const onRig = new Map((read.data.find((r) => r.equipment.id === equipmentId)?.filters.filters ?? []).map((f) => [f.id, f]))
-    const editedElsewhere = draft.removed.some((removal) => {
-      const record = onRig.get(removal.id)
-      return record !== undefined && editedSinceRemoved(record, removal)
-    })
-    if (editedElsewhere) return conflictOf("rigFiltersSave", equipmentId, null)
+    const records = new Map(read.data.map((r) => [r.id, r]))
+    if (draft.removed.some((removal) => { const record = records.get(removal.id); return record !== undefined && editedSinceRemoved(record, removal) })) {
+      return conflictOf("rigFiltersSave", equipmentId, null)
+    }
+    // A record gone since goes at revision 0, which no saved record has: the library answers `conflict`.
+    removed = draft.removed.map((removal) => ({ id: removal.id, revision: records.get(removal.id)?.revision ?? 0 }))
   }
   const writer = await writerValues(draft.filters)
   if (!writer.ok) return writer
@@ -218,7 +224,7 @@ async function saveFilters(equipmentId: string, draft: FiltersDraft): Promise<Ac
   }
   const sent = new Map(filters.map((f) => [f.key, inputFor(f)]))
   const inputs = [...sent.values()]
-  return { ok: true, data: { sent, send: (submissionId) => library.rigFiltersSave(equipmentId, inputs, draft.listRevision, edits, submissionId) } }
+  return { ok: true, data: { sent, send: (submissionId) => library.rigFiltersSave(equipmentId, inputs, draft.listRevision, edits, removed, submissionId) } }
 }
 
 /**

@@ -429,6 +429,7 @@ async fn a_replayed_rig_filter_submit_answers_the_recorded_rig() {
             std::slice::from_ref(&ha),
             0,
             &[],
+            &[],
             &created,
             Some(&submission),
         )

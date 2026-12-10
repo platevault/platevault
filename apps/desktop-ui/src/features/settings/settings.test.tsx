@@ -251,6 +251,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
           ],
           expectedRevision: 2,
           edits: [],
+          removed: [],
         },
       ])
 
@@ -598,6 +599,40 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["H-alpha"])
       await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.filters.filters).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "reports a conflict and keeps the filter on the rig when another writer renames it after the dialog read, before the write",
+    async () => {
+      const host = serve()
+      let renamed = false
+      mockIPC((command, args) => {
+        // The rename lands after every read the dialog made, just before the host write.
+        if (command === "rig_filters_save" && !renamed) {
+          renamed = true
+          const ha = host.state.rigs[0]?.filters.filters[0]
+          if (!ha) throw new Error("the rig lists Ha")
+          host.handler("library_save_filter", { input: { ...ha, name: "H-alpha" }, expectedRevision: 1, submissionId: crypto.randomUUID() })
+        }
+        return host.handler(command, args)
+      })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_remove_filter({ n: "1" }) }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(screen.getByRole("dialog")).toBe(dialog)
+      // The removal went with the record revision the dialog read; the rig keeps the renamed filter.
+      expect(host.sent("rig_filters_save")[0]?.removed).toEqual([{ id: "f-ha", revision: 1 }])
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["H-alpha"])
+      // The local removal stays; an explicit Save over the rename as read takes the filter off.
+      expect(within(dialog).queryByDisplayValue("H-alpha")).not.toBeInTheDocument()
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save")[1]?.removed).toEqual([{ id: "f-ha", revision: 2 }])
       expect(host.state.rigs[0]?.filters.filters).toEqual([])
     },
     TEST_MS,
@@ -1131,6 +1166,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
         filters: [{ id: null, createId: expect.any(String), name: "H-alpha", matchValues: ["Ha"], bands: ["Ha"] }],
         expectedRevision: 3,
         edits: [],
+        removed: [],
       })
       expect(host.state.rigs.map((r) => r.filters.filters.map((f) => f.name))).toEqual([["H-alpha"], []])
       expect(host.state.rigs[0]?.filters.filters[0]?.id).not.toBe("f-ha")
@@ -1150,7 +1186,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       if (deleted) deleteElsewhere()
       await save()
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
-      expect(host.sent("rig_filters_save").at(-1)).toEqual({ equipmentId: "rig-1", filters: [], expectedRevision: 3, edits: [] })
+      expect(host.sent("rig_filters_save").at(-1)).toEqual({ equipmentId: "rig-1", filters: [], expectedRevision: 3, edits: [], removed: [] })
       expect(host.state.rigs.map((r) => r.filters.filters.map((f) => f.id))).toEqual([[], deleted ? [] : ["f-ha"]])
       expect(host.handler("library_list_filters", {})).toEqual(deleted ? [] : [{ id: "f-ha", name: "Ha 3nm", matchValues: ["Ha"], bands: ["Ha"], revision: 2 }])
     },
@@ -1170,7 +1206,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       await user.type(name, "Ha 3nm")
       await save()
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
-      expect(host.sent("rig_filters_save").at(-1)).toEqual({ equipmentId: "rig-1", filters: [], expectedRevision: 3, edits: [] })
+      expect(host.sent("rig_filters_save").at(-1)).toEqual({ equipmentId: "rig-1", filters: [], expectedRevision: 3, edits: [], removed: [] })
       expect(host.state.rigs.map((r) => r.filters.filters.map((f) => f.id))).toEqual([[], []])
       expect(host.handler("library_list_filters", {})).toEqual([])
     },
@@ -1199,6 +1235,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
         filters: [{ id: null, createId: expect.any(String), name: "H-alpha", matchValues: ["Ha"], bands: ["Ha"] }],
         expectedRevision: 3,
         edits: [],
+        removed: [],
       })
       expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["H-alpha"])
     },
@@ -1233,6 +1270,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
           filters: [{ ...comma, createId: null }, { id: null, createId: expect.any(String), name: "OIII", matchValues: ["O,3", "OIII"], bands: ["OIII"] }],
           expectedRevision: 2,
           edits: [],
+          removed: [],
         },
       ])
       expect(host.state.rigs.map((r) => r.filters.filters[0])).toEqual([comma, comma])

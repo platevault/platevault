@@ -5,7 +5,7 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, ScanOperation, SetupState, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, ScanOperation, SetupState, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import { filterKey, normalizeValues } from "./writer-model"
 
 export const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "below_horizon" }, minDurationMinutes: 60 }
@@ -309,6 +309,14 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         const edits = (a.edits ?? []) as RigFilterEditInput[]
         const records = filterRecords()
         const revisions = new Map(filterRevisions)
+        // As in the library: each removal is checked at the record revision the
+        // caller read, so a rename saved since is a conflict and the rig keeps it.
+        for (const removal of (a.removed ?? []) as RigFilterRemovalInput[]) {
+          if ((a.filters as RigFilterInput[]).some((f) => f.id === removal.id)) throw refusal("invalid_input", "none")
+          if (!records.has(removal.id)) throw refusal("conflict", "review", 0)
+          const current = revisions.get(removal.id) ?? 1
+          if (removal.revision !== current) throw refusal("conflict", "review", current)
+        }
         for (const edit of edits) {
           const record = records.get(edit.id)
           // A record deleted since it was read is a conflict at revision 0, as in the library.

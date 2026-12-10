@@ -9,7 +9,8 @@
 //! `inventory`, refused while a rig or rig version uses it.
 
 use platevault_model::{
-    normalize_rig_filters, FilterRecord, FilterRecordEdit, LibraryError, Reducer, Telescope,
+    normalize_rig_filters, FilterRecord, FilterRecordEdit, FilterRemoval, LibraryError, Reducer,
+    Telescope,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -275,6 +276,20 @@ pub(super) async fn apply_filter_edit(
     .normalized()?;
     write_filter(conn, &changed).await?;
     Ok(changed)
+}
+
+/// Refuse a removal read before its record changed: a `Conflict` at the
+/// record's current revision (0 once deleted), so a rename saved after the
+/// caller's read is never dropped from a rig without a word.
+pub(super) async fn check_removal(
+    conn: &mut SqliteConnection,
+    removal: &FilterRemoval,
+) -> Result<()> {
+    match find_filter(conn, removal.id).await? {
+        Some(record) if record.revision == removal.revision => Ok(()),
+        Some(record) => Err(crate::conflict(removal.id, record.revision)),
+        None => Err(crate::conflict(removal.id, 0)),
+    }
 }
 
 /// Insert or overwrite a filter record at its revision.

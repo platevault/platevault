@@ -20,8 +20,9 @@ use calibration_support::dump_tables;
 
 use persistence_library::Catalog;
 use platevault_model::{
-    AssociationState, Band, ColorKind, Equipment, FilterRecord, FilterRecordEdit, LibraryError,
-    OpticsSignature, Provenance, Reducer, RigFilter, RigVersion, RotatorPresence, Telescope,
+    AssociationState, Band, ColorKind, Equipment, FilterRecord, FilterRecordEdit, FilterRemoval,
+    LibraryError, OpticsSignature, Provenance, Reducer, RigFilter, RigVersion, RotatorPresence,
+    Telescope,
 };
 use support::{kind, Fixture};
 use time::macros::date;
@@ -384,6 +385,46 @@ fn rename(record: &FilterRecord, name: &str) -> FilterRecordEdit {
         revision: record.revision,
         ..FilterRecordEdit::default()
     }
+}
+
+/// PLAN-EQ-FR-06: a removal read before another writer renamed the record
+/// is a conflict inside the write, and the rig keeps the renamed filter. The
+/// rename does not move the list revision, so only the removal's record
+/// revision can catch it. Over the record as read now, the removal saves.
+#[tokio::test]
+async fn a_removal_read_before_a_rename_is_a_conflict_and_keeps_the_filter() {
+    let (fx, catalog) = open().await;
+    let redcat = rig(&catalog, "RedCat").await;
+    let ha = catalog.save_filter_record(&filter_record("Ha", &["Ha"], &[Band::Ha])).await.unwrap();
+    catalog.save_rig_filters(redcat.id, &[as_rig_filter(&ha)], 0).await.unwrap();
+    // The dialog reads Ha; another writer then renames it.
+    let read = FilterRemoval { id: ha.id, revision: ha.revision };
+    let renamed = catalog
+        .save_filter_record(&FilterRecord { name: "H-alpha".into(), ..ha.clone() })
+        .await
+        .unwrap();
+    let before = dump(&fx).await;
+
+    let error = catalog
+        .save_rig_filters_editing_as(redcat.id, &[], 1, &[], &[read], &[], None)
+        .await
+        .unwrap_err();
+    assert_eq!(kind(&error), "conflict", "{error}");
+    assert_eq!(dump(&fx).await, before, "a refused removal writes nothing");
+    assert_eq!(catalog.rig_filters(redcat.id).await.unwrap().filters, [as_rig_filter(&renamed)]);
+
+    let still_listed = catalog
+        .save_rig_filters_editing_as(redcat.id, &[as_rig_filter(&ha)], 1, &[], &[read], &[], None)
+        .await
+        .unwrap_err();
+    assert_eq!(kind(&still_listed), "invalid_input", "{still_listed}");
+
+    let current = FilterRemoval { id: ha.id, revision: renamed.revision };
+    let saved = catalog
+        .save_rig_filters_editing_as(redcat.id, &[], 1, &[], &[current], &[], None)
+        .await
+        .unwrap();
+    assert_eq!(saved.filters, Vec::<RigFilter>::new());
 }
 
 /// A record edit saved with a rig's list commits with it: every rig selecting

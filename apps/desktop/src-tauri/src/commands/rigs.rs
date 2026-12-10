@@ -22,8 +22,8 @@ use persistence_library::Submission;
 use platevault_core::library::Library;
 use platevault_core::writer_match_values;
 use platevault_core::{
-    Band, Camera, FilterRecord, FilterRecordEdit, LibraryError, Reducer, Revision, Rig, RigFilter,
-    RigFilterValues, RigVersion, Telescope,
+    Band, Camera, FilterRecord, FilterRecordEdit, FilterRemoval, LibraryError, Reducer, Revision,
+    Rig, RigFilter, RigFilterValues, RigVersion, Telescope,
 };
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -53,6 +53,15 @@ pub struct RigFilterEditInput {
     pub name: Option<String>,
     pub match_values: Option<Vec<String>>,
     pub bands: Option<Vec<Band>>,
+}
+
+/// A listed filter the user took off the list, at the record revision read.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(specta::Type)]
+pub struct RigFilterRemovalInput {
+    pub id: Uuid,
+    pub revision: Revision,
 }
 
 /// Editable fields for one camera create or update.
@@ -446,7 +455,9 @@ pub async fn library_delete_filter(
 /// creates a record, under its `createId` (a retry whose record exists
 /// selects it), from the fields given. `edits` change listed filters'
 /// records in the same transaction, so a refused save changes no record and
-/// no rig's list.
+/// no rig's list. `removed` names each listed filter the user took off, at
+/// the record revision read: a record edited since is a conflict, and the
+/// list keeps it.
 ///
 /// # Errors
 /// `InvalidInput` for an invalid list, a new filter without a `createId` or
@@ -463,13 +474,18 @@ pub async fn rig_filters_save(
     filters: Vec<RigFilterInput>,
     expected_revision: Revision,
     edits: Vec<RigFilterEditInput>,
+    removed: Vec<RigFilterRemovalInput>,
     submission_id: Uuid,
 ) -> Reply<Rig> {
     let submission = submission(
         submission_id,
         "rig_filters_save",
-        &(equipment_id, &filters, expected_revision, &edits),
+        &(equipment_id, &filters, expected_revision, &edits, &removed),
     )?;
+    let removed: Vec<FilterRemoval> = removed
+        .into_iter()
+        .map(|removal| FilterRemoval { id: removal.id, revision: removal.revision })
+        .collect();
     let edits: Vec<FilterRecordEdit> = edits
         .into_iter()
         .map(|edit| FilterRecordEdit {
@@ -512,6 +528,7 @@ pub async fn rig_filters_save(
             &filters,
             expected_revision,
             &edits,
+            &removed,
             &created,
             Some(&submission),
         )

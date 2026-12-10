@@ -19,7 +19,7 @@ pub mod versions;
 pub use records::refuse_deleted;
 
 use platevault_model::{
-    normalize_rig_filters, Equipment, FilterRecord, FilterRecordEdit, LibraryError,
+    normalize_rig_filters, Equipment, FilterRecord, FilterRecordEdit, FilterRemoval, LibraryError,
     OpticsSignature, Revision, RigFilter, RigFilterValue, RigFilterValues, RigFilters,
 };
 use sqlx::sqlite::SqliteConnection;
@@ -107,6 +107,7 @@ impl Catalog {
             filters,
             expected_revision,
             edits,
+            &[],
             created,
             None,
         )
@@ -131,12 +132,20 @@ impl Catalog {
     /// longer exists) for an edit read at a stale revision, an edit of a
     /// deleted filter or a selection of a deleted filter not in `created`. A
     /// missing rig stays `NotFound`.
+    ///
+    /// `removed` names each filter the caller took off the list, at the
+    /// record revision it read: a record edited or deleted since is a
+    /// `Conflict` before any membership changes, so a removal never drops a
+    /// rename saved after the caller's read. A removed filter still on
+    /// `filters` is `InvalidInput`.
+    #[allow(clippy::too_many_arguments)]
     pub async fn save_rig_filters_editing_as(
         &self,
         equipment_id: Uuid,
         filters: &[RigFilter],
         expected_revision: Revision,
         edits: &[FilterRecordEdit],
+        removed: &[FilterRemoval],
         created: &[Uuid],
         submission: Option<&crate::Submission>,
     ) -> Result<RigFilters> {
@@ -145,6 +154,7 @@ impl Catalog {
             filters,
             expected_revision,
             edits,
+            removed,
             created,
             submission,
             |_, filters| filters,
@@ -167,6 +177,7 @@ impl Catalog {
         filters: &[RigFilter],
         expected_revision: Revision,
         edits: &[FilterRecordEdit],
+        removed: &[FilterRemoval],
         created: &[Uuid],
         submission: Option<&crate::Submission>,
         reply: F,
@@ -181,6 +192,14 @@ impl Catalog {
                 edit.id
             )));
         }
+        if let Some(removal) =
+            removed.iter().find(|removal| filters.iter().any(|f| f.id == removal.id))
+        {
+            return Err(LibraryError::InvalidInput(format!(
+                "filter {} is removed but still on the list",
+                removal.id
+            )));
+        }
         let saved = submitted_txn!(self, submission, |conn| {
             let equipment = load_equipment(conn, equipment_id).await?;
             let current: Option<i64> =
@@ -191,6 +210,9 @@ impl Catalog {
             let current = current.map(revision).transpose()?.unwrap_or(0);
             if current != expected_revision {
                 return Err(conflict(equipment_id, current));
+            }
+            for removal in removed {
+                records::check_removal(conn, removal).await?;
             }
             for edit in edits {
                 records::apply_filter_edit(conn, edit).await?;

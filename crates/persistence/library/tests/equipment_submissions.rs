@@ -234,6 +234,7 @@ async fn a_retry_after_a_lost_reply_keeps_a_later_rename_and_deselection() {
             std::slice::from_ref(&oiii),
             0,
             &[],
+            &[],
             &[oiii.id],
             Some(&first),
         )
@@ -256,6 +257,7 @@ async fn a_retry_after_a_lost_reply_keeps_a_later_rename_and_deselection() {
             std::slice::from_ref(&oiii),
             0,
             &[],
+            &[],
             &[oiii.id],
             Some(&first),
         )
@@ -277,6 +279,7 @@ async fn a_retry_after_a_lost_reply_keeps_a_later_rename_and_deselection() {
             saved.revision,
             &[],
             &[],
+            &[],
             Some(&submit(Uuid::new_v4(), "rig_filters_save", "deselect")),
         )
         .await
@@ -287,6 +290,7 @@ async fn a_retry_after_a_lost_reply_keeps_a_later_rename_and_deselection() {
             rig.id,
             std::slice::from_ref(&oiii),
             0,
+            &[],
             &[],
             &[oiii.id],
             Some(&first),
@@ -305,6 +309,7 @@ async fn a_retry_after_a_lost_reply_keeps_a_later_rename_and_deselection() {
             rig.id,
             std::slice::from_ref(&oiii),
             0,
+            &[],
             &[],
             &[oiii.id],
             Some(&first),
@@ -329,6 +334,7 @@ async fn an_edit_with_the_retried_payload_but_a_new_submission_conflicts() {
             std::slice::from_ref(&oiii),
             0,
             &[],
+            &[],
             &[oiii.id],
             Some(&submit(Uuid::new_v4(), "rig_filters_save", "a")),
         )
@@ -348,6 +354,7 @@ async fn an_edit_with_the_retried_payload_but_a_new_submission_conflicts() {
             std::slice::from_ref(&oiii),
             0,
             &[edit],
+            &[],
             &[],
             Some(&submit(Uuid::new_v4(), "rig_filters_save", "a")),
         )

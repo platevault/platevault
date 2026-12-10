@@ -1530,7 +1530,9 @@ export const commands = {
 	 *  creates a record, under its `createId` (a retry whose record exists
 	 *  selects it), from the fields given. `edits` change listed filters'
 	 *  records in the same transaction, so a refused save changes no record and
-	 *  no rig's list.
+	 *  no rig's list. `removed` names each listed filter the user took off, at
+	 *  the record revision read: a record edited since is a conflict, and the
+	 *  list keeps it.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for an invalid list, a new filter without a `createId` or
@@ -1540,7 +1542,7 @@ export const commands = {
 	 *  `PersistenceFailure` when the save did not commit; the previous list then
 	 *  stays in effect.
 	 */
-	rigFiltersSave: (equipmentId: string, filters: RigFilterInput[], expectedRevision: number, edits: RigFilterEditInput[], submissionId: string) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_save", { equipmentId, filters, expectedRevision, edits, submissionId })),
+	rigFiltersSave: (equipmentId: string, filters: RigFilterInput[], expectedRevision: number, edits: RigFilterEditInput[], removed: RigFilterRemovalInput[], submissionId: string) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_save", { equipmentId, filters, expectedRevision, edits, removed, submissionId })),
 	/**
 	 *  FILTER values on sessions confirmed to a rig that none of its filters
 	 *  match, for one rig or, without `equipment_id`, every rig.
@@ -8746,6 +8748,12 @@ export type RigFilterInput = {
 	name: string,
 	matchValues: string[],
 	bands: Band[],
+};
+
+/**  A listed filter the user took off the list, at the record revision read. */
+export type RigFilterRemovalInput = {
+	id: string,
+	revision: number,
 };
 
 /**  One FILTER value observed on live frames of sessions confirmed to a rig. */

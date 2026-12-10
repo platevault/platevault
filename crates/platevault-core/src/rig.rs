@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use crate::library::Library;
 use crate::{
-    Band, ColorKind, Equipment, FieldOfView, FilterRecordEdit, LibraryError, Revision, Rig,
-    RigFilter, RigFilterValues, RigFilters,
+    Band, ColorKind, Equipment, FieldOfView, FilterRecordEdit, FilterRemoval, LibraryError,
+    Revision, Rig, RigFilter, RigFilterValues, RigFilters,
 };
 
 /// Bands a rig captures: R, G and B without a filter on an OSC camera, plus
@@ -111,6 +111,7 @@ impl Library {
             filters,
             expected_revision,
             edits,
+            &[],
             created,
             None,
         )
@@ -124,12 +125,14 @@ impl Library {
     ///
     /// # Errors
     /// As for [`persistence_library::Catalog::save_rig_filters_editing_as`].
+    #[allow(clippy::too_many_arguments)]
     pub async fn save_rig_filters_editing_as(
         &self,
         equipment_id: Uuid,
         filters: &[RigFilter],
         expected_revision: Revision,
         edits: &[FilterRecordEdit],
+        removed: &[FilterRemoval],
         created: &[Uuid],
         submission: Option<&persistence_library::Submission>,
     ) -> Result<Rig, LibraryError> {
@@ -139,6 +142,7 @@ impl Library {
                 filters,
                 expected_revision,
                 edits,
+                removed,
                 created,
                 submission,
                 rig,

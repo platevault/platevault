@@ -131,6 +131,15 @@ pub struct FilterRecordEdit {
     pub revision: Revision,
 }
 
+/// A filter the user took off a rig's list, saved with the list: the record
+/// revision the removal was read at. A record edited since is a conflict, so
+/// a removal never silently drops a rename saved after the caller's read.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FilterRemoval {
+    pub id: Uuid,
+    pub revision: Revision,
+}
+
 fn record_name(name: &str, what: &str) -> Result<String, LibraryError> {
     let name = name.trim();
     if name.is_empty() {
