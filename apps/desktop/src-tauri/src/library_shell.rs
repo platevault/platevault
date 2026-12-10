@@ -178,6 +178,12 @@ macro_rules! library_commands {
             crate::commands::project_goals::goal_template_list,
             crate::commands::project_goals::goal_template_save,
             crate::commands::project_goals::goal_template_delete,
+            // plan criteria (D-W175)
+            crate::commands::plan_criteria::planning_library_criteria,
+            crate::commands::plan_criteria::planning_save_library_criteria,
+            crate::commands::plan_criteria::planning_reset_library_criteria,
+            crate::commands::plan_criteria::project_plan_criteria,
+            crate::commands::plan_criteria::project_save_plan_criteria,
             crate::commands::project_progress::project_progress,
             // project inputs (065 PRJ-FR-07/08/27/29/31, 066 VSEL-FR-02/10/15)
             crate::commands::project_inputs::project_inputs,
