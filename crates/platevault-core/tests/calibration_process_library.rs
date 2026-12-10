@@ -654,8 +654,11 @@ async fn a_relaunch_pass_leaves_a_live_stack_claim_alone() {
         library.calibration_stack(process.id, profile, output, &stack_host).await
     });
     tokio::task::spawn_blocking(move || entered_rx.recv().unwrap()).await.unwrap();
-    fx.library().calibration_watch(&fx.host, true).await.unwrap();
+    // Review 9, blocker 6: the busy process is reported, so the relaunch
+    // stays pending, and left alone.
+    let pass = fx.library().calibration_watch(&fx.host, true).await;
     release_tx.send(()).unwrap();
+    assert!(pass.is_err(), "a busy process is reported, not counted as recovered");
     assert!(stack.await.unwrap().is_err());
     let after = fx.library().catalog().calibration_process(process.id).await.unwrap();
     assert_eq!(after.status(), ProcessStatus::AwaitingStack, "{:?}", after.steps);
@@ -1092,4 +1095,74 @@ async fn register_reuses_only_its_own_receipt() {
         }
         assert!(fx.raws_in_place(), "no raw moved");
     }
+}
+
+/// Review 9, blocker 5: the stored master replaced after Register's last
+/// check and before the catalog writer is free (a busy writer) is refused
+/// inside the writer's transaction; no master is registered. Run with
+/// `--features test-pacing`.
+#[cfg(feature = "test-pacing")]
+#[tokio::test]
+async fn a_master_replaced_while_register_waits_for_the_writer_is_refused() {
+    use platevault_core::calibration_process::pacing;
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let root = fx.world.calibration.path.to_path_buf().unwrap();
+    let swapped = Arc::new(Mutex::new(false));
+    let seen = swapped.clone();
+    pacing::set_before_register_writer(Some(Box::new(move |path: &Path| {
+        let mut done = seen.lock().unwrap();
+        if path.starts_with(&root) && !*done {
+            // The same bytes under a new identity: another file by that name.
+            let bytes = fs::read(path).unwrap();
+            let other = path.with_extension("swap");
+            fs::write(&other, bytes).unwrap();
+            fs::rename(&other, path).unwrap();
+            *done = true;
+        }
+    })));
+    let _ = fx.library().calibration_watch(&fx.host, false).await;
+    pacing::set_before_register_writer(None);
+    assert!(*swapped.lock().unwrap(), "Register reached the writer");
+    let after = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(after.failure().map(|f| f.step), Some(ProcessStep::Register), "{:?}", after.steps);
+    assert!(after.master_id.is_none(), "nothing registered");
+    assert!(fx.raws_in_place(), "no raw moved");
+}
+
+/// Review 9, blocker 6: a relaunch pass that finds a process busy (another
+/// operation holds its claim) leaves it untouched, reports it, and keeps the
+/// relaunch pending; the next, free pass recovers the interrupted Import.
+#[cfg(feature = "test-pacing")]
+#[tokio::test]
+async fn a_busy_process_stays_pending_until_a_free_relaunch_pass() {
+    use platevault_core::calibration_process::pacing;
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let catalog = fx.library().catalog();
+    let mut process = catalog.calibration_process(id).await.unwrap();
+    let done = StepRecord {
+        state: StepState::Done,
+        at: Some("2026-12-10T00:00:00Z".into()),
+        ..StepRecord::todo()
+    };
+    process.steps.stack = done.clone();
+    process.steps.detect = done;
+    process.steps.import = StepRecord { state: StepState::Running, ..StepRecord::todo() };
+    catalog.save_calibration_process(&mut process).await.unwrap();
+    let before = catalog.calibration_process(id).await.unwrap();
+
+    let claim = pacing::hold_claim(id).expect("free");
+    let busy = fx.library().calibration_watch(&fx.host, true).await;
+    assert!(busy.is_err(), "a busy process is reported, not counted as recovered");
+    let untouched = catalog.calibration_process(id).await.unwrap();
+    assert_eq!(untouched.revision, before.revision, "left untouched");
+    assert_eq!(untouched.steps.import.state, StepState::Running);
+    drop(claim);
+
+    fx.library().calibration_watch(&fx.host, true).await.unwrap();
+    let after = catalog.calibration_process(id).await.unwrap();
+    assert_ne!(after.steps.import.state, StepState::Running, "the free pass examined it");
 }

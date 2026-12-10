@@ -116,6 +116,19 @@ pub fn begin_stack(
     if process.steps.register.state == StepState::Done {
         return Err(refuse("the process already registered its master"));
     }
+    // A failed Import or Register still holds file receipts: a journaled
+    // target, a partial or staged copy, or an installed master. A new Stack
+    // would forget them and strand those files, so it refuses until Retry
+    // finishes or the attempt is resolved (review 9, blocker 4).
+    if process.import_target.is_some()
+        || process.import_staging.is_some()
+        || process.import_staged.is_some()
+        || process.import_installed.is_some()
+    {
+        return Err(refuse(
+            "the last attempt still holds Import files; retry it or resolve it first",
+        ));
+    }
     process.profile_id = Some(profile_id);
     process.output_folder = Some(output_folder);
     process.detected = None;
@@ -317,4 +330,31 @@ pub async fn stack<E: ProcessEffects, S: ProcessStore>(
     launched(&mut next, Some(now.to_owned()));
     *process = next;
     store.save(process).await
+}
+
+/// Lets a test act in Register's gap between its last file check and the
+/// catalog writer (review 9, blocker 5). Behind the `test-pacing` feature,
+/// which only `[dev-dependencies]` edges enable.
+#[cfg(feature = "test-pacing")]
+pub mod pacing {
+    use std::path::Path;
+    use std::sync::{Mutex, PoisonError};
+
+    pub use super::library::hold_claim_for_test as hold_claim;
+
+    type Hook = Box<dyn Fn(&Path) + Send>;
+    static BEFORE_REGISTER_WRITER: Mutex<Option<Hook>> = Mutex::new(None);
+
+    /// Run `hook` with the stored master's path each time Register has
+    /// checked it and is about to wait for the catalog writer; `None` clears.
+    pub fn set_before_register_writer(hook: Option<Hook>) {
+        *BEFORE_REGISTER_WRITER.lock().unwrap_or_else(PoisonError::into_inner) = hook;
+    }
+
+    pub(crate) fn before_register_writer(path: &Path) {
+        if let Some(hook) = &*BEFORE_REGISTER_WRITER.lock().unwrap_or_else(PoisonError::into_inner)
+        {
+            hook(path);
+        }
+    }
 }

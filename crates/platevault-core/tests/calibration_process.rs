@@ -323,3 +323,40 @@ async fn stack_is_refused_while_a_step_is_in_flight() {
         .expect_err("in flight");
     assert_eq!(fx.launches.get(), 0);
 }
+
+// ── Review probes (w2r2-review-2038-9, blocker 4) ────────────────────────────
+
+/// A process whose Import or Register failed with its file receipts kept.
+fn failed_with_receipts(failed: ProcessStep) -> CalibrationProcess {
+    let mut p = process();
+    p.output_folder = Some(out());
+    p.steps.stack.state = StepState::Done;
+    p.steps.detect.state = StepState::Done;
+    p.steps.import.state =
+        if failed == ProcessStep::Import { StepState::Failed } else { StepState::Done };
+    if failed == ProcessStep::Register {
+        p.steps.register.state = StepState::Failed;
+        p.stored = Some(NativePath::from_path("/cal/Darks/master.xisf".as_ref()));
+    }
+    p.import_target = Some(NativePath::from_path("/cal/Darks/master.xisf".as_ref()));
+    p.import_staging =
+        Some(NativePath::from_path("/cal/Darks/.platevault-import-1.partial".as_ref()));
+    p
+}
+
+#[tokio::test]
+async fn stack_keeps_a_failed_import_or_register_journal() {
+    for failed in [ProcessStep::Import, ProcessStep::Register] {
+        let (fx, store) = (Fake::default(), Store::default());
+        let mut p = failed_with_receipts(failed);
+        let before = p.clone();
+        stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), BTreeMap::new(), T2)
+            .await
+            .expect_err("receipts outstanding");
+        assert_eq!(p.import_target, before.import_target, "{failed:?}: target kept");
+        assert_eq!(p.import_staging, before.import_staging, "{failed:?}: stage kept");
+        assert_eq!(p.stored, before.stored, "{failed:?}: stored kept");
+        assert_eq!(p.revision, before.revision, "{failed:?}: nothing saved");
+        assert_eq!(fx.launches.get(), 0);
+    }
+}

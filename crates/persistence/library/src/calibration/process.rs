@@ -233,16 +233,33 @@ impl Catalog {
     /// `InvalidInput` without a content digest or outside a Calibration
     /// location; `IdentityConflict` for another master at the path or one
     /// another process registered.
-    pub async fn register_process_master(
+    ///
+    /// `check` runs inside the transaction, with the writer held, before
+    /// anything is read or written: the caller re-verifies the stored file
+    /// there, so a file changed while the writer was busy is refused (review
+    /// 9, blocker 5). Its error aborts the transaction with nothing written.
+    pub async fn register_process_master<C>(
         &self,
         process_id: Uuid,
         stored: &StoredMaster,
-    ) -> Result<Uuid> {
+        check: C,
+    ) -> Result<Uuid>
+    where
+        C: FnOnce() -> Result<()> + Send + 'static,
+    {
         let sha256 = stored.fingerprint.content_sha256.clone().ok_or_else(|| {
             LibraryError::InvalidInput("the stored master has no content digest".into())
         })?;
         let at = now()?;
+        let mut check = Some(check);
         let id = write_txn!(self, |conn| {
+            if let Some(check) = check.take() {
+                tokio::task::spawn_blocking(check).await.map_err(|error| {
+                    LibraryError::PersistenceFailure(format!(
+                        "the stored master check did not finish: {error}"
+                    ))
+                })??;
+            }
             let existing: Option<(String, Option<String>)> = sqlx::query_as(
                 "SELECT id, json_extract(provenance, '$.toolOutput.processId') FROM adopted_masters \
                  WHERE location_id = ?1 AND path_key = ?2 AND content_sha256 = ?3",
