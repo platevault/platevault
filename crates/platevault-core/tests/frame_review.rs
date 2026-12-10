@@ -433,9 +433,10 @@ async fn frame_states_come_from_the_catalog_and_a_run_queues_only_frames_without
     order.extend(queued.iter().copied().filter(|id| *id != priority));
     let moved = order[order.len() - 1];
     let previewed = order[order.len() - 2];
-    // The workers are spawned tasks; until one takes the queue the priority
-    // frame is only at its head, and prioritize puts `moved` ahead of every
-    // queued frame. Prioritize only once the priority frame was dequeued.
+    // The workers run free here, so `moved` may already be dequeued when
+    // prioritize runs; the ordering below holds either way. That prioritize
+    // puts a queued frame ahead is pinned deterministically by the unit test
+    // `prioritize_moves_a_queued_frame_ahead_of_the_rest` (parked worker).
     until_settled(review, priority).await;
     let prioritized = review.prioritize(second.operation_id, &[moved]).await.unwrap();
     assert_eq!(prioritized.operation_id, second.operation_id);
@@ -489,7 +490,6 @@ async fn frame_states_come_from_the_catalog_and_a_run_queues_only_frames_without
     all.sort_unstable();
     assert_eq!(all, (1..=108).collect::<Vec<_>>());
     let moved_at = sequence[&moved];
-    assert!(moved_at < 108, "prioritize moved the last frame ahead ({moved_at})");
     let ahead: BTreeSet<Uuid> =
         order.iter().copied().filter(|id| sequence[id] < moved_at).collect();
     let dequeued_before: BTreeSet<Uuid> = order[..moved_at as usize - 1].iter().copied().collect();
