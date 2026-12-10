@@ -5,7 +5,7 @@
  */
 import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, cleanup, render, screen } from "@testing-library/react"
+import { act, cleanup, render, screen, within } from "@testing-library/react"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { ApplyPreview_Serialize, NativePathWire, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
@@ -186,5 +186,39 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     await act(() => client.refetchQueries())
     expect(await screen.findAllByText(m.status_offline())).toHaveLength(3)
     expect(screen.queryByText(master)).not.toBeInTheDocument()
+  })
+
+  it("names what the check counts: the master version, and the files the View gets", async () => {
+    const master = { path: path("/p/Cygnus HOO/View/Darks/300s/d.xisf"), source: { source: "master", kind: "dark", masterId: "mst", revision: 2 }, placement: { kind: "symlink" }, sizeBytes: 10 }
+    const withMaster: ApplyPreview_Serialize = { ...planned, entries: [...planned.entries, master, master, master] as unknown as ApplyPreview_Serialize["entries"] }
+    host({ project_apply_preview: () => withMaster, project_inputs: () => withCapture(), pix_session_intake: () => admission() })
+    renderView()
+    const table = await screen.findByRole("table", { name: m.calibrate_check_title() })
+    const headers = within(table).getAllByRole("columnheader").map((h) => h.textContent)
+    expect(headers).toEqual(expect.arrayContaining([m.calibrate_col_master_version(), m.calibrate_col_view_files()]))
+    expect(headers).not.toContain(m.view_entries())
+    const row = within(table).getByRole("rowheader", { name: m.calibration_kind_dark() }).closest("tr")!
+    expect(within(row).getByText(m.calibrate_master())).toBeInTheDocument()
+    expect(within(row).getByText("2")).toBeInTheDocument()
+    expect(within(row).getByText("3")).toBeInTheDocument()
+    expect(within(table).queryByText(m.calibrate_master_revision({ revision: 2 }))).not.toBeInTheDocument()
+  })
+
+  it("warns in the check when the View puts dark versions in night folders", async () => {
+    const nightDark = { path: path("/p/Cygnus HOO/View/NIGHT_2026-09-18/Darks/300s/d.xisf"), source: { source: "master", kind: "dark", masterId: "mst", revision: 2 }, placement: { kind: "symlink" }, sizeBytes: 10 }
+    const mixed: ApplyPreview_Serialize = { ...planned, entries: [...planned.entries, nightDark] as unknown as ApplyPreview_Serialize["entries"] }
+    host({ project_apply_preview: () => mixed, project_inputs: () => withCapture(), pix_session_intake: () => admission() })
+    renderView()
+    const check = (await screen.findByRole("heading", { name: new RegExp(`^${m.calibrate_check_title()}`) })).closest("section")!
+    expect(await within(check).findByText(m.calibration_diagram_mixed_darks())).toBeInTheDocument()
+  })
+
+  it("has no mixed-dark warning in the check when darks sit outside night folders", async () => {
+    const topDark = { path: path("/p/Cygnus HOO/View/Darks/300s/d.xisf"), source: { source: "master", kind: "dark", masterId: "mst", revision: 2 }, placement: { kind: "symlink" }, sizeBytes: 10 }
+    host({ project_apply_preview: () => ({ ...planned, entries: [...planned.entries, topDark] as unknown as ApplyPreview_Serialize["entries"] }), project_inputs: () => withCapture(), pix_session_intake: () => admission() })
+    renderView()
+    const check = (await screen.findByRole("heading", { name: new RegExp(`^${m.calibrate_check_title()}`) })).closest("section")!
+    await within(check).findByRole("table")
+    expect(within(check).queryByText(m.calibration_diagram_mixed_darks())).not.toBeInTheDocument()
   })
 })
