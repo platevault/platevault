@@ -359,14 +359,14 @@ jobs:
       # frontend and spec-contract lanes, so gating this install on `rust` alone
       # left it calling a `just` that was never installed.
       #
-      # On Windows, `just` is installed by the pwsh step below instead. The
-      # windows-2025-vs2026 image (windows-latest from 2026-12) ships no `unzip`,
-      # and install-action needs it for just's `.zip` asset (main.sh: "unzip:
-      # command not found", then a misleading "bash startup failure" error).
-      # nextest ships a `.tar.gz` for Windows, so install-action still installs it.
-      # shortcut: pinned just version, bump by hand; drop this step once
-      # taiki-e/install-action#2079 lands or the image regains unzip.
-      - name: Install just (Windows, no unzip on image)
+      # On Windows, `just` and `nextest` are installed by the pwsh step below,
+      # and install-action is not used at all. The windows-2025-vs2026 image
+      # (windows-latest from 2026-12) ships no `unzip`, and install-action
+      # starts Bash for every tool (action.yml runs main.sh), which fails there
+      # with a misleading "bash startup failure" error.
+      # shortcut: pinned just and nextest versions, bump by hand; drop this
+      # step once taiki-e/install-action#2079 lands or the image regains unzip.
+      - name: Install just and nextest (Windows, no Bash)
         if: >-
           runner.os == 'Windows' && (
           needs.changes.outputs.rust == 'true' || needs.changes.outputs.frontend == 'true' ||
@@ -376,6 +376,9 @@ jobs:
           JUST_VERSION: 1.59.0
           # From casey/just SHA256SUMS for 1.59.0; matches install-action's manifest.
           JUST_SHA256: 9c5463e2d0974e31bee71346aa5cbf19167de1585a4abc1bae7b3b04604ea9c0
+          NEXTEST_VERSION: 0.9.152
+          # From the release's cargo-nextest-0.9.152-x86_64-pc-windows-msvc.sha256.
+          NEXTEST_SHA256: cc6bf4b6a7ac18e462cd6c9bae67e26921b888249c2988c6acabf3df387ed9d6
         run: |
           $ErrorActionPreference = 'Stop'
           $name = "just-$env:JUST_VERSION-x86_64-pc-windows-msvc.zip"
@@ -388,12 +391,23 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $dir
           & (Join-Path $dir 'just.exe') --version
 
-      - uses: taiki-e/install-action@v2
+          $name = "cargo-nextest-$env:NEXTEST_VERSION-x86_64-pc-windows-msvc.zip"
+          $zip = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest -Uri "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$env:NEXTEST_VERSION/$name" -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($hash -ne $env:NEXTEST_SHA256) { throw "nextest checksum mismatch: got $hash, want $env:NEXTEST_SHA256" }
+          $dir = Join-Path $env:RUNNER_TEMP 'nextest-bin'
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+          & (Join-Path $dir 'cargo-nextest.exe') nextest --version
+
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         if: >-
+          runner.os != 'Windows' && (
           needs.changes.outputs.rust == 'true' || needs.changes.outputs.frontend == 'true' ||
-          needs.changes.outputs.spec_contracts == 'true'
+          needs.changes.outputs.spec_contracts == 'true')
         with:
-          tool: ${{ runner.os == 'Windows' && 'nextest' || 'just,nextest' }}
+          tool: just,nextest
 
       - name: Install JS deps
         if: >-
