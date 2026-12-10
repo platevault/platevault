@@ -8497,5 +8497,9 @@
   "targets_filter_criteria": "Critérios de planejamento",
   "targets_filter_search_label": "Filtrar por nome ou ID de catálogo",
   "targets_filter_search_placeholder": "Nome ou ID de catálogo",
-  "targets_filter_lookup": "Pesquisar online"
+  "targets_filter_lookup": "Pesquisar online",
+  "projects_wrap_up_finish": "Concluir",
+  "projects_wrap_up_back": "Voltar",
+  "projects_wrap_up_close_without_archive": "Fechar sem arquivar",
+  "projects_wrap_up_archive_and_close": "Arquivar e fechar"
 }

@@ -7949,5 +7949,9 @@
   "targets_filter_criteria": "Planning criteria",
   "targets_filter_search_label": "Filter by name or catalogue ID",
   "targets_filter_search_placeholder": "Name or catalogue ID",
-  "targets_filter_lookup": "Search online"
+  "targets_filter_lookup": "Search online",
+  "projects_wrap_up_finish": "Finish",
+  "projects_wrap_up_back": "Back",
+  "projects_wrap_up_close_without_archive": "Close without archive",
+  "projects_wrap_up_archive_and_close": "Archive and close"
 }
