@@ -57,8 +57,6 @@ specta-typescript = { workspace = true }
 sqlx = { workspace = true }
 tauri = { workspace = true, features = ["tray-icon"] }
 tauri-plugin-dialog = { workspace = true }
-# Pre-event-loop refusal box for a second instance (same rfd the dialog plugin uses).
-rfd = { version = "0.16", default-features = false, features = ["gtk3"] }
 dirs = "7"
 tauri-plugin-opener = { workspace = true }
 # Agent-driven UI automation surface — ONLY compiled when `dev-tools` is
@@ -91,6 +89,18 @@ futures-util = { workspace = true }
 # through the dedicated FFI crate, never the notification plugin.
 [target.'cfg(target_os = "macos")'.dependencies]
 platevault_notify_macos = { path = "../../../crates/platevault-notify-macos" }
+
+# Pre-event-loop refusal box for a second instance (same rfd the dialog plugin
+# uses). NSAlert and TaskDialogIndirect take the text as data.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+rfd = { version = "0.16", default-features = false }
+
+# Linux refusal box through gtk-rs (the gtk tao already links): its
+# MessageDialog passes the text through a fixed "%s" format, where rfd's GTK
+# backend uses it as the printf format, and `gtk::init` reports a missing
+# display instead of rfd's worker exiting while its caller waits.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
 
 # astro-plan-ef440: a removable Captures drive ejects while discovery watches
 # it, through the Windows removal notices of the dedicated FFI crate.

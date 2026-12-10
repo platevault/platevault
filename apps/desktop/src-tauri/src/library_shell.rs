@@ -425,13 +425,29 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // handle exists: a second instance shows the refusal and stops here,
     // before Wrap up recovery, Open or Clean up can touch the library.
     // The lock lives until the process exits.
-    let (data_dir, owner) = claim_startup(&context.config().identifier, native_refusal)?;
+    let probe = StartupProbe::from_env();
+    let (data_dir, owner) = claim_startup(&context.config().identifier, |message| {
+        probe.refuse(message, native_refusal);
+    })?;
+    // The catalog opens right after the claim, before Tauri builds: windows
+    // are created when the event loop starts, so it is open and managed
+    // before any webview can invoke a command.
+    let catalog = data_dir.join(CATALOG_FILE);
+    probe.catalog_opening();
+    let library = tauri::async_runtime::block_on(Library::open(&catalog, provider.as_ref()))
+        .map_err(|error| format!("cannot open library catalog {}: {error}", catalog.display()))?;
+    tracing::info!(
+        catalog = %catalog.display(),
+        online_provider = provider.is_some(),
+        "library catalog opened"
+    );
+    if probe.hold_after_catalog_open() {
+        return Ok(());
+    }
     #[cfg(feature = "e2e")]
     let test_window = test_host::configure(&mut context, std::env::var_os(FRONTEND_URL_ENV))?;
     let builder = shell_builder()?;
 
-    // Windows are created when the event loop starts, so the catalog is open
-    // and managed before any webview can invoke a command.
     let app = builder.build(context)?;
     // Appearance (D-W166): PlateVault's per-user settings store, outside every
     // library. It is managed before any window opens, and each window's first
@@ -440,14 +456,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     app.manage(managed_data_directory(&data_dir));
     // Managed state holds the lock until the app exits.
     app.manage(owner);
-    let catalog = data_dir.join(CATALOG_FILE);
-    let library = tauri::async_runtime::block_on(Library::open(&catalog, provider.as_ref()))
-        .map_err(|error| format!("cannot open library catalog {}: {error}", catalog.display()))?;
-    tracing::info!(
-        catalog = %catalog.display(),
-        online_provider = provider.is_some(),
-        "library catalog opened"
-    );
     let notifier = crate::library_notifier::platform_notifier();
     let clock = Arc::new(platevault_core::notifier::SystemClock);
     tauri::async_runtime::block_on(library.attach_notifier(notifier, clock))
@@ -625,8 +633,8 @@ fn context() -> tauri::Context {
 }
 
 /// Resolve the data directory and claim its catalog, before any GUI exists.
-/// `refuse` shows the refusal to the user (a native dialog in the app; a
-/// recorder in tests) and runs only when another app already owns the catalog.
+/// `refuse` shows the refusal to the user and runs only when another app
+/// already owns the catalog.
 ///
 /// # Errors
 /// The data directory cannot be resolved or created, another app owns the
@@ -646,14 +654,95 @@ pub fn claim_startup(
 }
 
 /// The user-facing refusal: a native message box, which needs no event loop
-/// and works where the Windows release hides the console.
+/// and works where the Windows release hides the console. Without a display
+/// it shows nothing and returns; `run` then logs the refusal and the process
+/// exits non-zero.
 fn native_refusal(message: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        if gtk::init().is_err() {
+            tracing::error!(%message, "no display for the refusal message");
+            return;
+        }
+        let dialog = refusal_dialog(message);
+        gtk::prelude::DialogExt::run(&dialog);
+        gtk::prelude::WidgetExt::hide(&dialog);
+    }
+    #[cfg(any(target_os = "macos", windows))]
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title("PlateVault")
         .set_description(message)
         .set_buttons(rfd::MessageButtons::Ok)
         .show();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    tracing::error!(%message, "no native refusal message on this platform");
+}
+
+/// The Linux refusal box. gtk-rs passes `message` through a fixed `"%s"`
+/// format, so a `%` in the catalog path shows as written. Needs `gtk::init`.
+#[cfg(target_os = "linux")]
+fn refusal_dialog(message: &str) -> gtk::MessageDialog {
+    let dialog = gtk::MessageDialog::new(
+        None::<&gtk::Window>,
+        gtk::DialogFlags::MODAL,
+        gtk::MessageType::Error,
+        gtk::ButtonsType::Ok,
+        message,
+    );
+    gtk::prelude::GtkWindowExt::set_title(&dialog, "PlateVault");
+    dialog
+}
+
+/// Test seam of the two-process startup test, read only in debug builds.
+/// With `PV_STARTUP_PROBE=<dir>` set, `run` writes the refusal to
+/// `<dir>/refused-<pid>` instead of showing it, writes `<dir>/open-<pid>`
+/// just before it opens the catalog, and once the catalog is open writes
+/// `<dir>/opened-<pid>`, waits until `<dir>/release` exists (at most two
+/// minutes) and returns before any window exists.
+struct StartupProbe(Option<PathBuf>);
+
+/// The probe's environment variable; see [`StartupProbe`].
+pub const STARTUP_PROBE_ENV: &str = "PV_STARTUP_PROBE";
+
+impl StartupProbe {
+    fn from_env() -> Self {
+        if cfg!(debug_assertions) {
+            Self(std::env::var_os(STARTUP_PROBE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from))
+        } else {
+            Self(None)
+        }
+    }
+
+    fn mark(&self, name: &str, text: &str) -> Option<PathBuf> {
+        let dir = self.0.as_ref()?;
+        let path = dir.join(format!("{name}-{}", std::process::id()));
+        if let Err(error) = std::fs::write(&path, text) {
+            tracing::error!(%error, path = %path.display(), "cannot write the startup probe");
+        }
+        Some(path)
+    }
+
+    fn refuse(&self, message: &str, show: impl FnOnce(&str)) {
+        if self.mark("refused", message).is_none() {
+            show(message);
+        }
+    }
+
+    fn catalog_opening(&self) {
+        self.mark("open", "");
+    }
+
+    fn hold_after_catalog_open(&self) -> bool {
+        let Some(dir) = self.0.as_ref() else { return false };
+        self.mark("opened", "");
+        let release = dir.join("release");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while !release.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        true
+    }
 }
 
 /// [`DATA_DIR_ENV`] verbatim, else `<user data>/<identifier>/library-rebuild`
@@ -1113,5 +1202,23 @@ mod window_grants {
             assert!(granted(command, "main"), "default.json grants window main {command}");
             assert!(!granted(command, &label), "window {label} must not hold {command}");
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod refusal_tests {
+    /// A `%` in the catalog path is shown as written: rfd's GTK backend used
+    /// the text as its printf format, so `%s` misprinted and `%n` could
+    /// crash. Needs a display; without one it reports the skip.
+    #[test]
+    fn a_percent_in_the_path_shows_verbatim() {
+        if gtk::init().is_err() {
+            eprintln!("skipped: no display for GTK");
+            return;
+        }
+        let message = "PlateVault is already open for /tmp/a%s%n%d%%/library-rebuild";
+        let dialog = super::refusal_dialog(message);
+        let shown = gtk::prelude::MessageDialogExt::text(&dialog);
+        assert_eq!(shown.as_deref(), Some(message));
     }
 }

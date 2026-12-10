@@ -1534,6 +1534,7 @@ dependencies = [
  "fs_inventory",
  "fs_pathsafe",
  "futures-util",
+ "gtk",
  "hex",
  "persistence_core",
  "persistence_inbox",
