@@ -1626,8 +1626,13 @@ mod tests {
             Ok(probed)
         }
 
-        fn handle_volume_id(&self, _path: &Path) -> Option<String> {
-            Some(self.mounted.lock().unwrap().clone())
+        fn handle_volume(
+            &self,
+            _path: &Path,
+            _meta: &std::fs::Metadata,
+        ) -> Option<crate::inventory::HandleVolume> {
+            let id = self.mounted.lock().unwrap().clone();
+            Some(crate::inventory::HandleVolume { id, mount: String::new() })
         }
     }
 
