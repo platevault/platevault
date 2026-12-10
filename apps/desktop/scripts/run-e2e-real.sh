@@ -76,52 +76,85 @@ is_preview_pid() {
   return 1
 }
 
-# One "address pid" line per owner of each :5173 listener, address normalized
-# so ss and lsof agree (wildcards 0.0.0.0, [::] and * all become *). A
-# listener whose owner a tool cannot name gets pid "-". lsof is always asked,
-# not only when ss names nobody: ss may name the owner of one socket and not
-# of another.
-listener_records() {
+# Normalize a socket-table address so ss, netstat and lsof agree: strip the
+# port (":5173", or macOS netstat's ".5173") and any "%iface" zone, map every
+# wildcard (0.0.0.0, ::, *) to "*", bracket IPv6, then append ":5173".
+normalize_addresses() {
+  awk -v port="${e2e_port}" '{
+    a = $1; sub("[:.]" port "$", "", a); gsub(/[][]/, "", a); sub(/%.*$/, "", a)
+    if (a == "0.0.0.0" || a == "::" || a == "*" || a == "") a = "*"
+    else if (index(a, ":")) a = "[" a "]"
+    $1 = a ":" port; print
+  }'
+}
+
+# Every :5173 listening address, one per line, read from the kernel socket
+# table: `ss -ltn` on Linux, `netstat -an` on macOS or wherever ss is missing
+# or refused. Neither depends on seeing the owning process, so a listener whose
+# owner lsof cannot see still shows up. Fails when no socket table can be read.
+listening_addresses() {
+  # ss puts the state first; netstat puts it last.
+  local out tool
+  if command -v ss >/dev/null 2>&1 && out="$(ss -ltn 2>/dev/null)"; then
+    tool=ss
+  elif command -v netstat >/dev/null 2>&1 && out="$(netstat -an 2>/dev/null)"; then
+    tool=netstat
+  else
+    return 1
+  fi
+  awk -v port="${e2e_port}" -v tool="$tool" '
+    (tool == "ss" ? $1 : $NF) == "LISTEN" && $4 ~ ("[:.]" port "$") { print $4 }' <<<"$out" |
+    normalize_addresses | sort -u
+}
+
+# One "address pid" line per owner of each :5173 listener that ss or lsof can
+# name. These only say who owns an address; which addresses exist comes from
+# listening_addresses. lsof is always asked, not only when ss names nobody: ss
+# may name the owner of one socket and not of another.
+listener_owners() {
   {
     if command -v ss >/dev/null 2>&1; then
       ss -ltnp 2>/dev/null | awk -v port=":${e2e_port}" '
         substr($4, length($4) - length(port) + 1) == port {
-          n = 0; s = $0
+          s = $0
           while (match(s, /pid=[0-9]+/)) {
-            print $4, substr(s, RSTART + 4, RLENGTH - 4); n++
+            print $4, substr(s, RSTART + 4, RLENGTH - 4)
             s = substr(s, RSTART + RLENGTH)
           }
-          if (!n) print $4, "-"
         }'
     fi
     if command -v lsof >/dev/null 2>&1; then
       lsof -nP -iTCP:"${e2e_port}" -sTCP:LISTEN -Fpn 2>/dev/null |
         awk '/^p/ { pid = substr($0, 2) } /^n/ { print substr($0, 2), pid }'
     fi
-  } | awk -v port="${e2e_port}" '{
-    a = $1; sub(/:[0-9]+$/, "", a); sub(/%[^]]*$/, "", a)
-    if (a == "0.0.0.0" || a == "[::]" || a == "*") a = "*"
-    print a ":" port, ($2 == "" ? "-" : $2)
-  }'
+  } | normalize_addresses
 }
 
 # Ready = our child is alive, it owns the intended listener 127.0.0.1:5173, and
 # every other :5173 listener is ours too. A foreign or unnamed listener on
 # [::1] or a wildcard can answer the app's `localhost:5173` instead of ours, so
-# it blocks readiness as surely as a foreign owner of 127.0.0.1 does: keep
-# waiting until the timeout.
+# it blocks readiness as surely as a foreign owner of 127.0.0.1 does. Returns 2
+# when no socket table can be read: then nothing can prove ownership.
 preview_ready() {
   kill -0 "$preview_pid" 2>/dev/null || return 1
-  local records addr pids pid
-  records="$(listener_records)"
-  grep -q "^127\.0\.0\.1:${e2e_port} " <<<"$records" || return 1
+  local addrs owners addr pids pid
+  addrs="$(listening_addresses)" || return 2
+  owners="$(listener_owners)"
+  # An address lsof or ss reports is a listener too, even if the table missed it.
+  addrs="$(printf '%s\n%s\n' "$addrs" "$(awk '{ print $1 }' <<<"$owners")" | sed '/^$/d' | sort -u)"
+  grep -qx "127\.0\.0\.1:${e2e_port}" <<<"$addrs" || return 1
   while read -r addr; do
-    pids="$(awk -v a="$addr" '$1 == a && $2 != "-" { print $2 }' <<<"$records")"
+    pids="$(awk -v a="$addr" '$1 == a && $2 != "" { print $2 }' <<<"$owners")"
     [ -n "$pids" ] || return 1
     for pid in $pids; do
       is_preview_pid "$pid" || return 1
     done
-  done < <(awk '{ print $1 }' <<<"$records" | sort -u)
+  done <<<"$addrs"
+}
+
+no_socket_table() {
+  echo "ERROR: cannot read the socket table (need a working 'ss' or 'netstat'), so ownership of :${e2e_port} cannot be proven; not running the suite." >&2
+  exit 1
 }
 
 ready=0
@@ -131,7 +164,9 @@ for _ in $(seq 1 "${E2E_PREVIEW_WAIT_TENTHS:-300}"); do
     echo "ERROR: vite preview exited before serving on :${e2e_port}; not running the suite." >&2
     exit 1
   fi
-  if preview_ready; then ready=1; break; fi
+  rc=0; preview_ready || rc=$?
+  [ "$rc" = 2 ] && no_socket_table
+  if [ "$rc" = 0 ]; then ready=1; break; fi
   sleep 0.1
 done
 if [ "$ready" != 1 ]; then
@@ -144,7 +179,9 @@ cargo build -p desktop_shell --features e2e
 # Re-run the full ownership check, not only a liveness check: a foreign server
 # can bind [::1]:5173 or a wildcard during the build without disturbing ours,
 # and the app's `localhost:5173` may then reach it instead.
-preview_ready || {
+rc=0; preview_ready || rc=$?
+[ "$rc" = 2 ] && no_socket_table
+[ "$rc" = 0 ] || {
   echo "ERROR: vite preview no longer owns every :${e2e_port} listener after the build; not running the suite." >&2
   exit 1
 }
@@ -153,7 +190,8 @@ PV_DB_URL="${PV_DB_URL:-sqlite://./e2e-test.db?mode=rwc}" \
   cargo nextest run -p e2e_tests --profile e2e --run-ignored all --no-tests=warn ||
   nextest_status=$?
 # A suite that passed against a dead or displaced preview tested nothing real.
-# A failing suite keeps its own status.
+# A failing suite keeps its own status; an unreadable socket table counts as
+# not proven.
 preview_ready || {
   echo "ERROR: vite preview died or lost sole ownership of :${e2e_port} during the suite; its results are not trustworthy." >&2
   [ "$nextest_status" -ne 0 ] && exit "$nextest_status"

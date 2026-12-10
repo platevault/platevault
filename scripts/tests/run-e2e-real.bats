@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
-# Socket inspection (ss, lsof), pnpm and cargo are all stubs on PATH, so these
+# Socket inspection (ss, netstat, lsof), pnpm and cargo are all stubs on PATH, so these
 # tests never depend on the host's tools or on who holds port 5173.
+
+bats_require_minimum_version 1.5.0
 
 setup() {
   SCRIPT="$BATS_TEST_DIRNAME/../../apps/desktop/scripts/run-e2e-real.sh"
@@ -10,10 +12,19 @@ setup() {
   : >"$CALLS"
   mkdir -p "$TEST_ROOT/bin"
 
-  # ss prints the fixture the preview stub wrote, or nothing.
+  # ss prints the fixture the preview stub wrote, or nothing; SS_MODE=fail
+  # makes it fail as a sandbox that refuses netlink would.
   cat >"$TEST_ROOT/bin/ss" <<'EOF'
 #!/usr/bin/env bash
+[ "${SS_MODE:-}" = fail ] && exit 1
 cat "$TEST_ROOT/ss.out" 2>/dev/null || true
+EOF
+  # netstat -an prints a macOS-style socket table fixture; NETSTAT_MODE=fail
+  # makes it fail.
+  cat >"$TEST_ROOT/bin/netstat" <<'EOF'
+#!/usr/bin/env bash
+[ "${NETSTAT_MODE:-}" = fail ] && exit 1
+cat "$TEST_ROOT/netstat.out" 2>/dev/null || true
 EOF
   # lsof -F prints the fixture (p<pid> and n<address> lines); the preflight
   # form succeeds only when the fixture names a listener.
@@ -32,8 +43,8 @@ line="LISTEN 0 511 127.0.0.1:5173 0.0.0.0:*"
 own="$line users:((\"node\",pid=$$,fd=20))"
 v6="LISTEN 0 511 [::1]:5173 [::]:*"
 any="LISTEN 0 511 *:5173 *:*"
-case "${PREVIEW_MODE:-exit}" in
-  exit) exit 1 ;;
+case "${PREVIEW_MODE:-'exit'}" in
+  'exit') exit 1 ;;
   own) echo "$own" >"$TEST_ROOT/ss.out" ;;
   foreign) echo "$line users:((\"node\",pid=1,fd=20))" >"$TEST_ROOT/ss.out" ;;
   nopid) echo "$line" >"$TEST_ROOT/ss.out" ;;
@@ -52,6 +63,9 @@ case "${PREVIEW_MODE:-exit}" in
   both-own) printf '%s\n%s users:(("node",pid=%s,fd=21))\n' "$own" "$v6" $$ >"$TEST_ROOT/ss.out" ;;
   # Ours only on [::1]: the intended 127.0.0.1 listener is missing.
   v6-only) printf '%s users:(("node",pid=%s,fd=21))\n' "$v6" $$ >"$TEST_ROOT/ss.out" ;;
+  # No ss: the macOS socket table lists ours, lsof names us as owner.
+  netstat-own) printf 'tcp4 0 0 127.0.0.1.5173 *.* LISTEN\n' >"$TEST_ROOT/netstat.out"
+    printf 'p%s\nf20\nn127.0.0.1:5173\n' $$ >"$TEST_ROOT/lsof.out" ;;
   hang) ;;
 esac
 sleep 30 >/dev/null 2>&1 &
@@ -67,6 +81,9 @@ echo "cargo $*" >>"$TEST_ROOT/calls"
 foreign='LISTEN 0 511 [::1]:5173 [::]:* users:(("node",pid=1,fd=21))'
 if [ "$1" = build ]; then
   [ "${BUILD_MODE:-}" = foreign ] && echo "$foreign" >>"$TEST_ROOT/ss.out"
+  # A [::1] listener only the socket table shows: lsof does not list it.
+  [ "${BUILD_MODE:-}" = netstat-foreign ] &&
+    echo 'tcp6 0 0 ::1.5173 *.* LISTEN' >>"$TEST_ROOT/netstat.out"
   exit 0
 fi
 [ "$1" = nextest ] || exit 0
@@ -91,31 +108,31 @@ teardown() {
 }
 
 @test "preview exiting before readiness stops the script before cargo" {
-  PREVIEW_MODE=exit run bash "$SCRIPT"
+  PREVIEW_MODE='exit' run bash "$SCRIPT"
   [ "$status" -eq 1 ]
   [[ "$output" == *"exited before serving"* ]]
-  ! grep -q '^cargo' "$CALLS"
+  run ! grep -q '^cargo' "$CALLS"
 }
 
 @test "preview that never listens times out before cargo" {
   PREVIEW_MODE=hang run bash "$SCRIPT"
   [ "$status" -eq 1 ]
   [[ "$output" == *"did not own"* ]]
-  ! grep -q '^cargo' "$CALLS"
+  run ! grep -q '^cargo' "$CALLS"
 }
 
 @test "listener owned by another process times out before cargo" {
   PREVIEW_MODE=foreign run bash "$SCRIPT"
   [ "$status" -eq 1 ]
   [[ "$output" == *"did not own"* ]]
-  ! grep -q '^cargo' "$CALLS"
+  run ! grep -q '^cargo' "$CALLS"
 }
 
 @test "listener whose owner neither ss nor lsof can name times out before cargo" {
   PREVIEW_MODE=nopid run bash "$SCRIPT"
   [ "$status" -eq 1 ]
   [[ "$output" == *"did not own"* ]]
-  ! grep -q '^cargo' "$CALLS"
+  run ! grep -q '^cargo' "$CALLS"
 }
 
 @test "lsof names the owner when ss cannot" {
@@ -155,7 +172,7 @@ teardown() {
   [ "$status" -ne 0 ]
   [[ "$output" == *"after the build"* ]]
   grep -q '^cargo build' "$CALLS"
-  ! grep -q '^cargo nextest' "$CALLS"
+  run ! grep -q '^cargo nextest' "$CALLS"
 }
 
 @test "a passing suite with a competing listener still present is not a success" {
@@ -174,26 +191,26 @@ teardown() {
   PREVIEW_MODE=mixed-foreign run bash "$SCRIPT"
   [ "$status" -eq 1 ]
   [[ "$output" == *"did not own"* ]]
-  ! grep -q '^cargo' "$CALLS"
+  run ! grep -q '^cargo' "$CALLS"
 }
 
 @test "lsof names a competing [::1] owner that ss leaves unnamed; cargo never starts" {
   PREVIEW_MODE=mixed-lsof run bash "$SCRIPT"
   [ "$status" -eq 1 ]
   [[ "$output" == *"did not own"* ]]
-  ! grep -q '^cargo' "$CALLS"
+  run ! grep -q '^cargo' "$CALLS"
 }
 
 @test "an unidentified [::1] listener beside ours keeps cargo from starting" {
   PREVIEW_MODE=mixed-unnamed run bash "$SCRIPT"
   [ "$status" -eq 1 ]
-  ! grep -q '^cargo' "$CALLS"
+  run ! grep -q '^cargo' "$CALLS"
 }
 
 @test "an unidentified wildcard listener beside ours keeps cargo from starting" {
   PREVIEW_MODE=wildcard run bash "$SCRIPT"
   [ "$status" -eq 1 ]
-  ! grep -q '^cargo' "$CALLS"
+  run ! grep -q '^cargo' "$CALLS"
 }
 
 @test "preview owning both 127.0.0.1 and [::1] is ready" {
@@ -205,5 +222,26 @@ teardown() {
 @test "preview listening only on [::1] lacks the intended listener" {
   PREVIEW_MODE=v6-only run bash "$SCRIPT"
   [ "$status" -eq 1 ]
-  ! grep -q '^cargo' "$CALLS"
+  run ! grep -q '^cargo' "$CALLS"
+}
+
+@test "without ss, a netstat listener owned by the preview is ready" {
+  SS_MODE=fail PREVIEW_MODE=netstat-own run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  grep -q '^cargo nextest' "$CALLS"
+}
+
+@test "a [::1] listener in the socket table but absent from lsof stops the run before nextest" {
+  SS_MODE=fail PREVIEW_MODE=netstat-own BUILD_MODE=netstat-foreign run bash "$SCRIPT"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"after the build"* ]]
+  grep -q '^cargo build' "$CALLS"
+  run ! grep -q '^cargo nextest' "$CALLS"
+}
+
+@test "no readable socket table fails closed before cargo" {
+  SS_MODE=fail NETSTAT_MODE=fail PREVIEW_MODE=netstat-own run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot read the socket table"* ]]
+  run ! grep -q '^cargo' "$CALLS"
 }
