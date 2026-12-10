@@ -171,7 +171,7 @@ The user sets how imported files are named, which goals a new Project starts wit
 - **Do:** Open Settings › Matching and read the framing and mosaic-panel thresholds. Then open Settings › Naming and read its Group keywords rows.
 - **Expect:** Settings › Matching shows one table of Setting, Value and Unit, grouped Framing, Flats, Darks and Bias. The same-framing defaults are coverage of at least 90 %, a centre limit of 5′ and rotation within 5°, and each is adjustable. The mosaic-panel overlap default is 5 % to 40 %. Settings › Naming has a Group keywords row for Group, reading GROUP, and one for Mosaic panel, reading PANEL, each with its own Edit…. A Project can also change both keyword names. The group folder level appears only when a Project has several groups, so a one-group Project has none, even when its group is a mosaic panel.
 - **Expect (negative):** Reading these defaults changes no existing Project group or View.
-- **Trace:** PRJ-FR-31 · PRJ-FR-28 · PRJ-FR-29 · PREP-FR-16 · CAL-FR-24 · STO-IMP-FR-09 · D-W95 · D-W100 · D-W114 · D-W146 · D-W148
+- **Trace:** PRJ-FR-31 (primary) · PRJ-FR-28 · PRJ-FR-29 · PREP-FR-16 · CAL-FR-24 · STO-IMP-FR-09 · D-W95 · D-W100 · D-W114 · D-W146 · D-W148
 
 ### S17 — Confirm nothing changed on disk {#S17}
 

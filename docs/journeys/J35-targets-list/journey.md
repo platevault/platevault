@@ -146,7 +146,7 @@ data except Favourite and adding a Target from a catalogue result.
 - **Do:** Open the `Summer nebulae` Project page and click **Planner** in its Planning section. Apply Mosaic candidates, then Fits nicely. Then clear the Project context.
 - **Expect:** The Targets page opens scoped to the Project (`?project=`): the list is limited to IC 1396, with the `Summer nebulae` context shown and the rig selector reading "This Project's rigs (2)". Fit shows two values, labeled `RedCat` and `Esprit`. The Filters strip shows R, G, B, Ha and OIII, the union of both rigs' bands. Both Mosaic candidates and Fits nicely list IC 1396, because it matches on either rig. Clearing the context returns the list to My targets.
 - **Expect (negative):** NGC 7000 is not listed while the `Summer nebulae` context is shown. Opening the scoped page writes no Project record.
-- **Trace:** Targets list · PLAN-FR-10, PLAN-TGT-FR-06, PLAN-TGT-FR-11, PLAN-TGT-FR-12 · PLAN-TGT-AC-14 · PRJ-FR-02 · D-W16, D-W37, D-W62 · HARNESS-V5-IA.md S3 (Planning), S10 (rig selector, `?project=` the default there)
+- **Trace:** Targets list · PLAN-FR-10 (primary), PLAN-TGT-FR-06, PLAN-TGT-FR-11, PLAN-TGT-FR-12 · PLAN-TGT-AC-14 · PRJ-FR-02 · D-W16, D-W37, D-W62 · HARNESS-V5-IA.md S3 (Planning), S10 (rig selector, `?project=` the default there)
 
 ### S13 — Add a dual-band filter to the OSC rig {#S13}
 

@@ -53,7 +53,7 @@ Recoveries that other journeys own end to end are referenced, not repeated (G5).
 - **Do:** Click **Retry** in Home's Work box and wait until it finishes. Open Sessions.
 - **Expect:** The rescan resumes from its recorded progress and settles once, with one outcome in Activity. Sessions lists one new session, `6 Oct` (Ha, 10 frames, `RedCat`), in Needs a Target. It is not suggested to a Project until its Target, rig, frame review and calibration are settled. The Duplicates filter shows no duplicate badge for it.
 - **Expect (negative):** No session is listed twice and no frame is counted twice: every other session's frame count equals P4, and the 10 new frames appear once. No file is written or moved.
-- **Trace:** D09 · LIB-FR-20, LIB-FR-22 · PRJ-FR-09
+- **Trace:** D09 · LIB-FR-20 (primary), LIB-FR-22 · PRJ-FR-09
 
 ### S4 — Confirm the wrong Target {#S4}
 
@@ -88,7 +88,7 @@ Recoveries that other journeys own end to end are referenced, not repeated (G5).
 - **Do:** In the session's frame review, select F-a and F-b and press **X**. Use the offered **Undo** action.
 - **Expect:** X marks both frames Unusable immediately. Undo restores their previous Usable quality and removes the resulting pending changes from open Projects that hold the session.
 - **Expect (negative):** No review draft or revision is created, and no file moves or reaches the OS Trash.
-- **Trace:** root FR-029 · PIX-FR-13, PIX-FR-14, PIX-FR-18 · VSEL-FR-12
+- **Trace:** root FR-029 · PIX-FR-13 (primary), PIX-FR-14, PIX-FR-18 · VSEL-FR-12
 
 ### S9 — Undo a mistaken Unusable mark {#S9}
 

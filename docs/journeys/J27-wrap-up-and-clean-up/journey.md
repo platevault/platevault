@@ -39,7 +39,7 @@ The user wraps up the open Project `NGC 7000 HOO` through Clean up, Trash and Ar
 - **Do:** With two group moves pending, open Wrap up and read the gate. Choose its link to View, discard both pending changes, then open Wrap up again.
 - **Expect:** Before the changes are cleared, Wrap up reads "Apply or discard 2 changes first ▸" and leads to View. Once no change or Project operation is pending, **Wrap up ▾** in the header lists Close, Clean up, Move to Trash and Archive, and only Clean up is available.
 - **Expect (negative):** Move to Trash, Archive and Close stay disabled before Clean up is Finished or Skipped. There is no Wrap up tab or step strip.
-- **Trace:** PRJ-FR-14, PRJ-FR-32 · VSEL-FR-12 · D-W80, D-W97
+- **Trace:** PRJ-FR-14 (primary), PRJ-FR-32 · VSEL-FR-12 · D-W80, D-W97
 
 ### S2 — Review Copy-mode cleanup offers {#S2}
 
@@ -60,7 +60,7 @@ The user wraps up the open Project `NGC 7000 HOO` through Clean up, Trash and Ar
 - **Do:** Expand the selected View row and inspect its entries before changing the selection.
 - **Expect:** Each entry shows its path, role, other Project references, retained-original evidence and estimated bytes. Each copy is its own entry with its own size, and no entry is a hard link (PREP-FR-04).
 - **Expect (negative):** Link sizes are not presented as guaranteed reclaim, and files outside the View and `View (previous)/` are not included.
-- **Trace:** STO-FR-01, STO-FR-02 · STO-AC-08 · PREP-FR-04 · D-W81, D-W97
+- **Trace:** STO-FR-01 (primary), STO-FR-02 · STO-AC-08 · PREP-FR-04 · D-W81, D-W97
 
 ### S5 — Choose View entries for cleanup {#S5}
 
@@ -123,7 +123,7 @@ The user wraps up the open Project `NGC 7000 HOO` through Clean up, Trash and Ar
 - **Do:** In the same Move to Trash dialog, review the other groups for the Project in P7 and the duplicate-copy fixture in P8.
 - **Expect:** The step offers `Processing/` files and eligible duplicate copies as separate groups. Its file list identifies the kept library copy for a duplicate. For the P8 frame, the kept copy is the one in location A, the earlier-registered Captures location, and the B copy is listed as not selectable with a "Linked by" reason that names the other open Project, whose Symlinks View links it. `Output/` Results are excluded; the generated source of an adopted master is identified as a duplicate and names the kept library copy.
 - **Expect (negative):** No file in `Output/` or protected candidate-master source is offered, the P8 frame's B copy is not offered for the move, and no duplicate is moved unless the kept copy re-verifies.
-- **Trace:** PRJ-FR-14, PRJ-FR-15 · PRJ-AC-30 · STO-FR-16 · STO-AC-21, STO-AC-23 · RES-FR-06 · D-W74, D-W97, D-W98
+- **Trace:** PRJ-FR-14 (primary), PRJ-FR-15 · PRJ-AC-30 · STO-FR-16 · STO-AC-21, STO-AC-23 · RES-FR-06 · D-W74, D-W97, D-W98
 
 ### S14 — Archive sessions and close the Project {#S14}
 
@@ -137,7 +137,7 @@ The user wraps up the open Project `NGC 7000 HOO` through Clean up, Trash and Ar
 - **Do:** Open the Closed or Archived Project's menu and inspect its available actions.
 - **Expect:** The Project is read-only and has no Reopen action. **Duplicate…** is available as the route to continue working from its sessions and settings.
 - **Expect (negative):** Library or calibration changes do not edit the Closed or Archived Project, and it cannot be reopened.
-- **Trace:** PRJ-FR-25, PRJ-FR-30 · STO-FR-13 · D-W96, D-W97
+- **Trace:** PRJ-FR-25 (primary), PRJ-FR-30 · STO-FR-13 · D-W96, D-W97
 
 ### S14b — Duplicate the finished Project without files {#S14b}
 

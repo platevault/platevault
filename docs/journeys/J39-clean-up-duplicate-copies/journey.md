@@ -69,7 +69,7 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
 - **Do:** Open Project `NGC 7000 HOO` and its Wrap up ▾. Open Clean up and confirm with nothing selected, so it is Skipped, then open Move to Trash and read its duplicate-copy group.
 - **Expect:** The offer names each extra copy and the kept copy. The kept copies follow PRJ-FR-15: the registered Captures or Calibration copy is kept in preference to another location, and the earliest-registered such location is kept when there is more than one. For C-1 the kept copy is in `Cold-1 captures`, not `Spare captures`.
 - **Expect (negative):** The Duplicates review itself has no copy-removal action. No file moves while the Trash offer is being reviewed.
-- **Trace:** PRJ-FR-14, PRJ-FR-15; LIB-FR-22; STO-FR-16
+- **Trace:** PRJ-FR-14 (primary), PRJ-FR-15; LIB-FR-22; STO-FR-16
 
 ### S4 — Move one duplicate copy to the OS Trash {#S4}
 
@@ -97,7 +97,7 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
 - **Do:** In the OS Trash, put back the `Spare` copy of M-1. In Settings › Locations, rescan `Spare captures`. Then open Sessions' Duplicates filter.
 - **Expect:** The M-1 row shows the extra copy again, and its badge opens the Duplicates review. The M-1 kept copy remains `Astro-T7 captures`, and the S-1 duplicate is still listed.
 - **Expect (negative):** The put-back file matches its P5 manifest entry. M-1's session count and quality are unchanged, and no new session appears. `Card-3` remains unregistered and contributes no copy.
-- **Trace:** LIB-FR-22; LIB-FR-18; PRJ-FR-15; STO-FR-16
+- **Trace:** LIB-FR-22 (primary); LIB-FR-18; PRJ-FR-15; STO-FR-16
 
 ### S6a — Read the kept copy for a tie inside one location {#S6a}
 
