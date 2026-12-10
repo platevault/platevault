@@ -332,7 +332,8 @@ pub async fn panel_group_query(
 ///
 /// `target.not_found` / `session.not_found` for unknown filter IDs,
 /// `pagination.cursor_invalid` for a foreign cursor,
-/// `validation.payload_too_large`, `internal.*` otherwise.
+/// `pagination.snapshot_unavailable` when a continuation's watermark cannot be
+/// rebuilt, `validation.payload_too_large`, `internal.*` otherwise.
 pub async fn panel_group_list(
     pool: &SqlitePool,
     request: &PanelListRequest,
@@ -347,6 +348,17 @@ pub async fn panel_group_list(
     let after = decode_cursor(&request.page, QUERY, &filters, &[KeyPart::Timestamp, KeyPart::Id])?;
     let mut tx = begin_read(pool).await?;
     let watermark = read_watermark(&mut tx, after.as_ref().map(|(w, _)| *w)).await?;
+    // A retirement with no lineage edge has no sequence, so a continuation at
+    // an older watermark cannot tell whether that group was retired yet.
+    if after.is_some()
+        && watermark < reads::current_watermark(&mut tx).await.map_err(storage)?
+        && reads::untracked_panel_retirement_exists(&mut tx, watermark).await.map_err(storage)?
+    {
+        return Err(blocking(
+            ErrorCode::PaginationSnapshotUnavailable,
+            "the page snapshot is no longer available",
+        ));
+    }
     let filter = reads::PanelHeadFilter {
         canonical_target_row_id: match &request.target_id {
             Some(t) => Some(
@@ -393,7 +405,7 @@ pub async fn panel_group_membership_list(
 ) -> Result<Page<PanelMembershipItem>, ContractError> {
     const QUERY: &str = "panel_group.membership.list";
     let filters = format!("{}|{}", request.panel_group_id.as_str(), request.revision_id.as_str());
-    let after = decode_cursor(&request.page, QUERY, &filters, &[KeyPart::Ordinal])?;
+    let after = decode_cursor(&request.page, QUERY, &filters, &[KeyPart::Ordinal, KeyPart::Id])?;
     let mut tx = begin_read(pool).await?;
     let watermark = read_watermark(&mut tx, after.as_ref().map(|(w, _)| *w)).await?;
     let group = request.panel_group_id.as_str();
@@ -412,12 +424,13 @@ pub async fn panel_group_membership_list(
     let rows = members
         .into_iter()
         .map(|(session, ordinal)| {
+            let key = vec![ordinal.to_string(), session.clone()];
             Ok((
                 PanelMembershipItem {
                     session_id: id(session, "sessionId")?,
                     ordinal: u32_of(ordinal, "ordinal")?,
                 },
-                vec![ordinal.to_string()],
+                key,
             ))
         })
         .collect::<Result<Vec<_>, ContractError>>()?;
@@ -491,8 +504,14 @@ pub async fn mosaic_panel_list(
     const QUERY: &str = "mosaic.panel.list";
     let filters = revision_filters(request);
     let mut tx = begin_read(pool).await?;
-    let (watermark, revision_row, key) =
-        open_mosaic_list(&mut tx, request, QUERY, &filters, &[KeyPart::Ordinal]).await?;
+    let (watermark, revision_row, key) = open_mosaic_list(
+        &mut tx,
+        request,
+        QUERY,
+        &filters,
+        &[KeyPart::Ordinal, KeyPart::Id, KeyPart::Id],
+    )
+    .await?;
     let after = key.map(|k| parse_ordinal(&k)).transpose()?;
     let limit = request.page.limit;
     let panels = reads::list_mosaic_panels(&mut tx, revision_row, after, limit + 1)
@@ -501,13 +520,14 @@ pub async fn mosaic_panel_list(
     let rows = panels
         .into_iter()
         .map(|(group, revision, ordinal)| {
+            let key = vec![ordinal.to_string(), revision.clone(), group.clone()];
             Ok((
                 MosaicPanelItem {
                     panel_group_id: id(group, "panelGroupId")?,
                     panel_revision_id: id(revision, "panelRevisionId")?,
                     ordinal: u32_of(ordinal, "ordinal")?,
                 },
-                vec![ordinal.to_string()],
+                key,
             ))
         })
         .collect::<Result<Vec<_>, ContractError>>()?;
@@ -561,7 +581,8 @@ pub async fn mosaic_edge_list(
     let filters = revision_filters(request);
     let mut tx = begin_read(pool).await?;
     let (watermark, revision_row, key) =
-        open_mosaic_list(&mut tx, request, QUERY, &filters, &[KeyPart::Ordinal]).await?;
+        open_mosaic_list(&mut tx, request, QUERY, &filters, &[KeyPart::Ordinal, KeyPart::Id])
+            .await?;
     let after = key.map(|k| parse_ordinal(&k)).transpose()?;
     let limit = request.page.limit;
     let edges = reads::list_mosaic_edges(&mut tx, revision_row, after, limit + 1, watermark)
@@ -570,7 +591,7 @@ pub async fn mosaic_edge_list(
     let rows = edges
         .into_iter()
         .map(|e| {
-            let key = vec![e.ordinal.to_string()];
+            let key = vec![e.ordinal.to_string(), e.edge_id.clone()];
             Ok((edge_dto(e)?, key))
         })
         .collect::<Result<Vec<_>, ContractError>>()?;

@@ -2978,6 +2978,7 @@
   "err_mosaic_not_found": "Esse mosaico não existe mais.",
   "err_mosaic_revision_not_found": "Não foi possível encontrar essa versão do mosaico.",
   "err_pagination_cursor_invalid": "A lista mudou enquanto você navegava. Recarregue-a para continuar.",
+  "err_pagination_snapshot_unavailable": "Esta lista mudou demais para continuar. Recarregue-a para recomeçar.",
   "err_validation_payload_too_large": "Um item desta lista é grande demais para ser exibido.",
   "err_onboarding_item_unknown": "Esse item de primeiros passos não está mais disponível.",
   "onboarding_section_title": "Primeiros passos",

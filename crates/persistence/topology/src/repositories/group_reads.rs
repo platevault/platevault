@@ -167,6 +167,26 @@ pub async fn fetch_panel_revision_view(
     })
 }
 
+/// Whether a panel group created at or before `watermark` is retired with no
+/// lineage edge. Such a row has no recorded retirement sequence, so its
+/// retirement state at an older watermark cannot be rebuilt.
+pub async fn untracked_panel_retirement_exists(
+    conn: &mut SqliteConnection,
+    watermark: i64,
+) -> DbResult<bool> {
+    let (exists,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS (
+             SELECT 1 FROM panel_group pg
+             WHERE pg.status = 'retired' AND pg.created_sequence <= ?
+               AND NOT EXISTS (SELECT 1 FROM panel_group_lineage l
+                               WHERE l.predecessor_group_row_id = pg.row_id))",
+    )
+    .bind(watermark)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(exists)
+}
+
 /// Whether a panel group with this public ID exists at `watermark`.
 pub async fn panel_group_exists(
     conn: &mut SqliteConnection,

@@ -532,6 +532,10 @@ pub enum ErrorCode {
     /// (062 contracts/README.md `pagination.cursor_invalid`).
     #[serde(rename = "pagination.cursor_invalid")]
     PaginationCursorInvalid,
+    /// A cursor's read watermark can no longer be rebuilt
+    /// (062 contracts/sessions-groups-proposals.md `pagination.snapshot_unavailable`).
+    #[serde(rename = "pagination.snapshot_unavailable")]
+    PaginationSnapshotUnavailable,
     /// A single list item cannot fit the 4 MiB response budget
     /// (062 contracts/README.md `validation.payload_too_large`).
     #[serde(rename = "validation.payload_too_large")]
@@ -575,6 +579,10 @@ mod tests {
         assert_eq!(wire(ErrorCode::MosaicNotFound), r#""mosaic.not_found""#);
         assert_eq!(wire(ErrorCode::MosaicRevisionNotFound), r#""mosaic.revision_not_found""#);
         assert_eq!(wire(ErrorCode::PaginationCursorInvalid), r#""pagination.cursor_invalid""#);
+        assert_eq!(
+            wire(ErrorCode::PaginationSnapshotUnavailable),
+            r#""pagination.snapshot_unavailable""#
+        );
         assert_eq!(wire(ErrorCode::ValidationPayloadTooLarge), r#""validation.payload_too_large""#);
         assert_eq!(wire(ErrorCode::LaunchFailed), r#""launch.failed""#);
         assert_eq!(wire(ErrorCode::ProjectNotFound), r#""project.not_found""#);

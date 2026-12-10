@@ -714,3 +714,64 @@ async fn mosaic_object_evidence_list_excludes_zero_intersection_across_pages() {
     assert_eq!(seen, expected);
     assert!(!seen.iter().any(|(id, _)| id == &zero || id == &outside));
 }
+
+#[tokio::test]
+async fn panel_group_list_continuation_over_untracked_retirement_is_unavailable() {
+    let db = support::setup_db().await;
+    let older = seed_panel(&db, "2026-07-21T00:00:00.000000Z").await;
+    seed_panel(&db, "2026-07-22T00:00:00.000000Z").await;
+
+    let first = panel_group_list(db.pool(), &list_req(page(1, None))).await.unwrap();
+    let cursor = first.next_cursor.clone().unwrap();
+
+    // A retirement with no lineage edge records no sequence.
+    support::insert_sequence(db.pool()).await;
+    sqlx::query("UPDATE panel_group SET status = 'retired', retired_at = ? WHERE row_id = ?")
+        .bind(TS)
+        .bind(older.group_row)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    let err = panel_group_list(db.pool(), &list_req(page(1, Some(cursor)))).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::PaginationSnapshotUnavailable);
+
+    // A fresh first page reads the live state at the current watermark.
+    let fresh = panel_group_list(db.pool(), &list_req(page(10, None))).await.unwrap();
+    let retired = fresh.items.iter().find(|g| g.panel_group_id.as_str() == older.group_id);
+    assert!(retired.is_some_and(|g| g.retired));
+}
+
+/// The `k` sort key a cursor carries.
+fn cursor_key(c: &Cursor) -> Vec<String> {
+    let wire: serde_json::Value =
+        serde_json::from_slice(&hex::decode(c.as_str()).unwrap()).unwrap();
+    serde_json::from_value(wire["k"].clone()).unwrap()
+}
+
+#[tokio::test]
+async fn child_list_cursors_store_the_complete_sort_key() {
+    let db = support::setup_db().await;
+    let m = seed_mosaic(&db, 2).await;
+
+    let panels = mosaic_panel_list(db.pool(), &edge_req(&m, page(1, None))).await.unwrap();
+    assert_eq!(
+        cursor_key(panels.next_cursor.as_ref().unwrap()),
+        vec!["0".to_owned(), m.left.revision_id.clone(), m.left.group_id.clone()]
+    );
+
+    let edges = mosaic_edge_list(db.pool(), &edge_req(&m, page(1, None))).await.unwrap();
+    assert_eq!(
+        cursor_key(edges.next_cursor.as_ref().unwrap()),
+        vec!["0".to_owned(), edges.items[0].edge.edge_id.as_str().to_owned()]
+    );
+
+    // The same cursor cut to its ordinal (the earlier shape) is not a complete key.
+    let real = edges.next_cursor.as_ref().unwrap();
+    let mut short: serde_json::Value =
+        serde_json::from_slice(&hex::decode(real.as_str()).unwrap()).unwrap();
+    short["k"] = serde_json::json!(["0"]);
+    let cursor = Cursor::try_new(hex::encode(serde_json::to_vec(&short).unwrap())).unwrap();
+    let err = mosaic_edge_list(db.pool(), &edge_req(&m, page(1, Some(cursor)))).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::PaginationCursorInvalid);
+}

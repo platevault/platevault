@@ -4134,6 +4134,11 @@ export type ErrorCode = "validation.request_envelope_invalid" | "dev_mode.disabl
  */
 "pagination.cursor_invalid" | 
 /**
+ *  A cursor's read watermark can no longer be rebuilt
+ *  (062 contracts/sessions-groups-proposals.md `pagination.snapshot_unavailable`).
+ */
+"pagination.snapshot_unavailable" | 
+/**
  *  A single list item cannot fit the 4 MiB response budget
  *  (062 contracts/README.md `validation.payload_too_large`).
  */
