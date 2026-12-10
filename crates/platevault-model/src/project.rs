@@ -178,7 +178,9 @@ pub enum QualityCriterion {
 }
 
 impl QualityCriterion {
-    const fn name(&self) -> &'static str {
+    /// The stored criterion name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
         match self {
             Self::UsableOnly => "usable_only",
             Self::MaxFwhmMedian { .. } => "max_fwhm_median",
@@ -189,7 +191,9 @@ impl QualityCriterion {
 /// One goal's kind and value. A channel is the frames' effective FILTER text;
 /// `None` is the channel of frames that record no FILTER, as one-shot-colour
 /// frames usually do. Goals are whole seconds or whole light frames. There is
-/// no exposure-preference, equipment, Moon or spread goal (D-W29).
+/// no exposure-preference, equipment, Moon or spread goal (D-W29). Each goal
+/// carries its own quality bars, at most one per criterion; a frame counts
+/// toward the goal only when every one of them admits it (PRJ-FR-03, D-W90).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -197,14 +201,14 @@ pub enum GoalSpec {
     Integration {
         channel: Option<String>,
         goal_seconds: u64,
+        #[serde(default)]
+        quality_bars: Vec<QualityCriterion>,
     },
     FrameCount {
         channel: Option<String>,
         goal_frames: u64,
-    },
-    /// Applies to every goal of its subject, or of its panel.
-    QualityBar {
-        criterion: QualityCriterion,
+        #[serde(default)]
+        quality_bars: Vec<QualityCriterion>,
     },
 }
 
@@ -212,7 +216,7 @@ pub enum GoalSpec {
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct GoalIdentity {
     pub kind: &'static str,
-    /// The trimmed channel, or the quality bar's criterion name.
+    /// The trimmed channel.
     pub key: Option<String>,
 }
 
@@ -223,7 +227,6 @@ impl GoalSpec {
         match self {
             Self::Integration { .. } => "integration",
             Self::FrameCount { .. } => "frame_count",
-            Self::QualityBar { .. } => "quality_bar",
         }
     }
 
@@ -234,19 +237,22 @@ impl GoalSpec {
             Self::Integration { channel, .. } | Self::FrameCount { channel, .. } => {
                 channel.as_deref().map(str::trim)
             }
-            Self::QualityBar { .. } => None,
         }
     }
 
-    /// Integration and frame-count goals count frames; a quality bar only limits
-    /// which frames count.
+    /// The goal's own quality bars; a frame counts toward it only when every
+    /// one admits it.
     #[must_use]
-    pub const fn counts_frames(&self) -> bool {
-        !matches!(self, Self::QualityBar { .. })
+    pub fn quality_bars(&self) -> &[QualityCriterion] {
+        match self {
+            Self::Integration { quality_bars, .. } | Self::FrameCount { quality_bars, .. } => {
+                quality_bars
+            }
+        }
     }
 
     /// Whether `in_project` meets this integration or frame-count goal. Goal
-    /// met reads "in project" only (D-W36); a quality bar is never met.
+    /// met reads "in project" only (D-W36).
     #[must_use]
     pub fn met_by(&self, in_project: &GoalTally) -> bool {
         match self {
@@ -255,36 +261,32 @@ impl GoalSpec {
                     .is_some_and(|goal| in_project.seconds >= goal)
             }
             Self::FrameCount { goal_frames, .. } => in_project.frames >= *goal_frames,
-            Self::QualityBar { .. } => false,
         }
     }
 
     #[must_use]
     pub fn identity(&self) -> GoalIdentity {
-        let key = match self {
-            Self::QualityBar { criterion } => Some(criterion.name().to_owned()),
-            _ => self.channel().map(str::to_owned),
-        };
-        GoalIdentity { kind: self.kind_name(), key }
+        GoalIdentity { kind: self.kind_name(), key: self.channel().map(str::to_owned) }
     }
 
     /// The same goal with its channel trimmed, as it is stored.
     #[must_use]
     pub fn normalized(&self) -> Self {
         let channel = self.channel().map(str::to_owned);
+        let quality_bars = self.quality_bars().to_vec();
         match self {
             Self::Integration { goal_seconds, .. } => {
-                Self::Integration { channel, goal_seconds: *goal_seconds }
+                Self::Integration { channel, goal_seconds: *goal_seconds, quality_bars }
             }
             Self::FrameCount { goal_frames, .. } => {
-                Self::FrameCount { channel, goal_frames: *goal_frames }
+                Self::FrameCount { channel, goal_frames: *goal_frames, quality_bars }
             }
-            Self::QualityBar { criterion } => Self::QualityBar { criterion: criterion.clone() },
         }
     }
 
     /// Validate the value: a non-blank channel when given, at least one second or
-    /// frame within the catalog's integer range, a positive finite FWHM limit.
+    /// frame within the catalog's integer range, and quality bars with a
+    /// positive finite FWHM limit, each criterion at most once.
     ///
     /// # Errors
     /// `InvalidInput` naming the kind and field.
@@ -313,15 +315,23 @@ impl GoalSpec {
                     ));
                 }
             }
-            Self::QualityBar { criterion: QualityCriterion::MaxFwhmMedian { max_arcsec } } => {
+        }
+        let mut criteria = BTreeSet::new();
+        for (index, bar) in self.quality_bars().iter().enumerate() {
+            if !criteria.insert(bar.name()) {
+                return Err(LibraryError::invalid_field(
+                    &format!("qualityBars.{index}"),
+                    format!("{kind} lists the quality bar {} twice", bar.name()),
+                ));
+            }
+            if let QualityCriterion::MaxFwhmMedian { max_arcsec } = bar {
                 if !max_arcsec.is_finite() || *max_arcsec <= 0.0 {
                     return Err(LibraryError::invalid_field(
-                        "criterion.maxArcsec",
+                        &format!("qualityBars.{index}.maxArcsec"),
                         format!("quality bar maxArcsec {max_arcsec} must be above 0"),
                     ));
                 }
             }
-            Self::QualityBar { criterion: QualityCriterion::UsableOnly } => {}
         }
         Ok(())
     }
@@ -329,7 +339,7 @@ impl GoalSpec {
 
 /// A goal to set, naming its subject by Target and, for a mosaic panel, the
 /// Project's panel group by id (PRJ-FR-03/29): groups, not names, scope panel
-/// goals. A quality bar without a group applies to every panel.
+/// goals.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -475,7 +485,7 @@ pub struct ProjectSubject {
 }
 
 /// A stored goal; its id stays across edits while its subject, panel group,
-/// kind and channel (or criterion) stay. A removed subject's goals are hidden
+/// kind and channel stay. A removed subject's goals are hidden
 /// and return with their ids when its Target is added back (D-W128).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -613,8 +623,8 @@ pub struct GoalProgress {
     /// (provisional), Trashed frames aside (D-W66).
     pub captured: GoalTally,
     pub met: bool,
-    /// The quality bars of the goal's subject or panel; a frame counts in
-    /// project only when every one admits it.
+    /// The goal's own quality bars; a frame counts in project only when
+    /// every one admits it.
     pub quality_bars: Vec<QualityCriterion>,
     /// Frames otherwise in project that a bar cannot judge because the
     /// measurement it needs is missing; they count toward no goal.
@@ -655,7 +665,11 @@ pub struct ProjectProgress {
 const HOUR: u64 = 3600;
 
 fn hours(channel: Option<&str>, count: u64) -> GoalSpec {
-    GoalSpec::Integration { channel: channel.map(str::to_owned), goal_seconds: count * HOUR }
+    GoalSpec::Integration {
+        channel: channel.map(str::to_owned),
+        goal_seconds: count * HOUR,
+        quality_bars: Vec::new(),
+    }
 }
 
 /// The built-in goal templates (D-W47), in display order. Their ids are fixed

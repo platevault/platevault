@@ -369,7 +369,11 @@ async fn a_removed_subjects_goals_count_nowhere_until_it_is_added_back() {
     let goals = [ngc, ic].map(|target_id| GoalInput {
         target_id,
         group_id: None,
-        goal: GoalSpec::FrameCount { channel: Some("Ha".into()), goal_frames: 50 },
+        goal: GoalSpec::FrameCount {
+            channel: Some("Ha".into()),
+            goal_frames: 50,
+            quality_bars: Vec::new(),
+        },
     });
     let project = catalog.set_project_goals(project.id, project.revision, &goals).await.unwrap();
     let shown = counting(&project, vec![ngc, ic]);
@@ -537,7 +541,11 @@ async fn project_rows_timing_for_fifty_open_projects() {
             goals: vec![GoalInput {
                 target_id: subject,
                 group_id: None,
-                goal: GoalSpec::FrameCount { channel: Some("Ha".into()), goal_frames: 50 },
+                goal: GoalSpec::FrameCount {
+                    channel: Some("Ha".into()),
+                    goal_frames: 50,
+                    quality_bars: Vec::new(),
+                },
             }],
         };
         catalog.create_project(&input).await.unwrap();
