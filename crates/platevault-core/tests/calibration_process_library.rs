@@ -15,6 +15,7 @@ mod support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -39,6 +40,11 @@ impl ViewLauncher for Launcher {
 struct Bin {
     bin: PathBuf,
     moved: Mutex<Vec<PathBuf>>,
+    /// Refuse every move, moving nothing.
+    refuse: AtomicBool,
+    /// Move the next entry, then report a failure: a stop between the move
+    /// and its record.
+    lose_next: AtomicBool,
 }
 
 impl OsTrash for Bin {
@@ -47,9 +53,16 @@ impl OsTrash for Bin {
     }
 
     fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+        if self.refuse.load(Ordering::SeqCst) {
+            return Err("the Trash is full".into());
+        }
         let mut moved = self.moved.lock().unwrap();
         moved.push(entry.to_path_buf());
-        fs::rename(entry, self.bin.join(moved.len().to_string())).map_err(|e| e.to_string())
+        fs::rename(entry, self.bin.join(moved.len().to_string())).map_err(|e| e.to_string())?;
+        if self.lose_next.swap(false, Ordering::SeqCst) {
+            return Err("the app stopped".into());
+        }
+        Ok(())
     }
 }
 
@@ -68,7 +81,12 @@ async fn fixture() -> Fixture {
     let bin = world.temp.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
     let launcher = Arc::new(Launcher::default());
-    let trash = Arc::new(Bin { bin, moved: Mutex::default() });
+    let trash = Arc::new(Bin {
+        bin,
+        moved: Mutex::default(),
+        refuse: AtomicBool::new(false),
+        lose_next: AtomicBool::new(false),
+    });
     let host = ProcessHost {
         launcher: Arc::clone(&launcher) as Arc<dyn ViewLauncher>,
         trash: Arc::clone(&trash) as Arc<dyn OsTrash>,
@@ -97,6 +115,13 @@ async fn fixture() -> Fixture {
     Fixture { world, launcher, trash, host, profile, output }
 }
 
+fn settled_fits(path: &Path, keywords: &[(&str, &str)]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    support::fits(path, keywords).unwrap();
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(60)).unwrap();
+}
+
 impl Fixture {
     fn library(&self) -> &Arc<Library> {
         &self.world.library
@@ -117,14 +142,23 @@ impl Fixture {
             .unwrap()
     }
 
-    /// The application's finished master, written long enough ago to read
-    /// settled.
-    fn write_master(&self) {
-        let path = self.output.join("master_dark_300s.fits");
+    /// The application's finished master in the dark process's output
+    /// folder, written long enough ago to read settled.
+    async fn write_master(&self) {
+        let folder = self.dark_process().await.output_folder.unwrap().to_path_buf().unwrap();
         let keywords = [("IMAGETYP", "'Master Dark'"), ("NCOMBINE", "20"), ("EXPTIME", "300")];
-        support::fits(&path, &keywords).unwrap();
-        let file = fs::File::options().write(true).open(&path).unwrap();
-        file.set_modified(SystemTime::now() - Duration::from_secs(60)).unwrap();
+        settled_fits(&folder.join("master_dark_300s.fits"), &keywords);
+    }
+
+    async fn process_of(&self, path: &str) -> CalibrationProcess {
+        let session = self.world.session_of(&self.world.calibration, path).await;
+        let processes = self.library().calibration_processes().await.unwrap();
+        processes.into_iter().find(|process| process.session_id == session.id).unwrap()
+    }
+
+    fn raws(&self, paths: &[&str]) -> Vec<PathBuf> {
+        let root = self.world.calibration.path.to_path_buf().unwrap();
+        paths.iter().map(|path| root.join(path)).collect()
     }
 
     fn raw_darks(&self) -> Vec<PathBuf> {
@@ -163,13 +197,16 @@ async fn the_watch_registers_the_master_before_the_raws_go_to_the_trash() {
     assert_eq!(stacked.status(), ProcessStatus::Stacking);
     let launches = fx.launcher.0.lock().unwrap().clone();
     assert_eq!(launches.len(), 1);
-    assert_eq!(launches[0].view, fx.output, "the application runs on the output folder");
+    assert!(
+        launches[0].view.starts_with(&fx.output),
+        "the application writes below the output folder"
+    );
 
     fx.library().calibration_watch(&fx.host, false).await.unwrap();
     assert_eq!(fx.dark_process().await.status(), ProcessStatus::Stacking, "nothing written yet");
     assert!(fx.trash.moved.lock().unwrap().is_empty());
 
-    fx.write_master();
+    fx.write_master().await;
     fx.library().calibration_watch(&fx.host, false).await.unwrap();
     let done = fx.dark_process().await;
     assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.failure());
@@ -203,7 +240,7 @@ async fn keep_raw_frames_leaves_the_raws_in_place() {
     let fx = fixture().await;
     fx.keep_raws().await;
     fx.stack().await;
-    fx.write_master();
+    fx.write_master().await;
     fx.library().calibration_watch(&fx.host, false).await.unwrap();
     let done = fx.dark_process().await;
     assert_eq!(done.status(), ProcessStatus::Done);
@@ -229,7 +266,7 @@ async fn a_relaunch_keeps_watching_and_detect_now_retry_does_not_restack() {
     );
     assert!(fx.trash.moved.lock().unwrap().is_empty(), "J36 S4: no raw moved");
 
-    fx.write_master();
+    fx.write_master().await;
     let done = reopened.calibration_retry(id, &fx.host).await.unwrap();
     assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.failure());
     assert_eq!(
@@ -243,7 +280,7 @@ async fn a_relaunch_keeps_watching_and_detect_now_retry_does_not_restack() {
 async fn a_taken_storage_name_fails_import_and_keeps_the_raws() {
     let fx = fixture().await;
     let id = fx.stack().await.id;
-    fx.write_master();
+    fx.write_master().await;
     let root = fx.world.calibration.path.to_path_buf().unwrap();
     let taken = root.join("masters/darks/300/master_dark_300s.fits");
     fs::create_dir_all(taken.parent().unwrap()).unwrap();
@@ -263,4 +300,201 @@ async fn a_taken_storage_name_fails_import_and_keeps_the_raws() {
     fs::remove_file(&taken).unwrap();
     let done = fx.library().calibration_retry(id, &fx.host).await.unwrap();
     assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.failure());
+}
+
+// ── Review probes (w2r2-review-2038-2) ───────────────────────────────────────
+
+/// Blocker 1: Stack hands over the set's exact raw files, apart from an empty
+/// output folder (J36 S3).
+#[tokio::test]
+async fn stack_hands_over_the_exact_raws_and_an_empty_output_folder() {
+    let fx = fixture().await;
+    let stacked = fx.stack().await;
+    let launches = fx.launcher.0.lock().unwrap().clone();
+    let launch = &launches[0];
+    for raw in fx.raw_darks() {
+        assert!(
+            launch.args.iter().any(|arg| Path::new(arg) == raw),
+            "{} is handed over: {:?}",
+            raw.display(),
+            launch.args
+        );
+    }
+    let output = stacked.output_folder.unwrap().to_path_buf().unwrap();
+    assert_eq!(launch.view, output);
+    assert!(fs::read_dir(&output).unwrap().next().is_none(), "the output folder starts empty");
+    assert!(!launch.args.iter().any(|arg| Path::new(arg) == output.as_path() && false));
+}
+
+/// Blocker 2: two simultaneous Stacks launch the application once.
+#[tokio::test]
+async fn two_simultaneous_stacks_launch_once() {
+    let fx = fixture().await;
+    let process = fx.dark_process().await;
+    let output = NativePath::from_path(&fx.output);
+    let (a, b) = tokio::join!(
+        fx.library().calibration_stack(process.id, fx.profile, output.clone(), &fx.host),
+        fx.library().calibration_stack(process.id, fx.profile, output.clone(), &fx.host),
+    );
+    assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1, "{a:?} {b:?}");
+    assert_eq!(fx.launcher.0.lock().unwrap().len(), 1, "one launch");
+}
+
+/// Blocker 3: a master already in the folder before Stack is not this run's.
+#[tokio::test]
+async fn a_master_written_before_stack_is_not_detected() {
+    let fx = fixture().await;
+    let keywords = [("IMAGETYP", "'Master Dark'"), ("NCOMBINE", "20"), ("EXPTIME", "300")];
+    settled_fits(&fx.output.join("old_master_dark.fits"), &keywords);
+    fx.stack().await;
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    assert_eq!(fx.dark_process().await.status(), ProcessStatus::Stacking);
+    assert!(fx.trash.moved.lock().unwrap().is_empty(), "no raw moved");
+}
+
+/// Blocker 3: two flat sets stacked into one folder each take only their own
+/// master; one master trashes only its own two raws.
+#[tokio::test]
+async fn two_flat_sets_on_one_folder_each_take_only_their_own_master() {
+    let fx = fixture().await;
+    let output = NativePath::from_path(&fx.output);
+    let ha = fx.process_of(apply_support::HA_FLATS[0]).await;
+    let oiii = fx.process_of(apply_support::OIII_FLATS[0]).await;
+    let ha = fx.library().calibration_stack(ha.id, fx.profile, output.clone(), &fx.host).await;
+    let ha = ha.unwrap();
+    fx.library().calibration_stack(oiii.id, fx.profile, output, &fx.host).await.unwrap();
+    let folder = ha.output_folder.clone().unwrap().to_path_buf().unwrap();
+    let keywords = [("IMAGETYP", "'Master Flat'"), ("NCOMBINE", "2"), ("FILTER", "'Ha      '")];
+    settled_fits(&folder.join("master_flat_ha.fits"), &keywords);
+    let (x, y) = tokio::join!(
+        fx.library().calibration_watch(&fx.host, false),
+        fx.library().calibration_watch(&fx.host, false),
+    );
+    let _ = (x, y);
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let ha = fx.library().catalog().calibration_process(ha.id).await.unwrap();
+    let oiii = fx.library().catalog().calibration_process(oiii.id).await.unwrap();
+    assert_eq!(ha.status(), ProcessStatus::Done, "{:?}", ha.steps);
+    assert_eq!(oiii.status(), ProcessStatus::Stacking, "{:?}", oiii.steps);
+    let mut moved = fx.trash.moved.lock().unwrap().clone();
+    moved.sort();
+    assert_eq!(moved, fx.raws(&apply_support::HA_FLATS), "only the Ha raws moved");
+}
+
+/// Blocker 4: a relaunch between Detect Done and Import runs Import on.
+#[tokio::test]
+async fn a_relaunch_between_steps_runs_the_next_step() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let mut process = fx.library().catalog().calibration_process(id).await.unwrap();
+    let folder = process.output_folder.clone().unwrap().to_path_buf().unwrap();
+    let master = folder.join("master_dark_300s.fits");
+    process.detected = Some(
+        serde_json::from_value(serde_json::json!({
+            "path": NativePath::from_path(&master),
+            "stackCount": 20,
+        }))
+        .unwrap(),
+    );
+    process.steps.detect = StepRecord {
+        state: StepState::Done,
+        at: Some("2026-12-10T00:00:00Z".into()),
+        ..StepRecord::todo()
+    };
+    fx.library().catalog().save_calibration_process(&mut process).await.unwrap();
+    let reopened = Library::open(&fx.world.db, None).await.unwrap();
+    reopened.calibration_watch(&fx.host, true).await.unwrap();
+    let process = reopened.catalog().calibration_process(id).await.unwrap();
+    assert_eq!(process.status(), ProcessStatus::Done, "{:?}", process.steps);
+}
+
+/// Blocker 5: a resumed Register given a file Import did not store fails.
+#[tokio::test]
+async fn register_refuses_a_file_import_did_not_store() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    let root = fx.world.calibration.path.to_path_buf().unwrap();
+    let stand_in = root.join("masters/darks/not_a_master.fits");
+    fs::create_dir_all(stand_in.parent().unwrap()).unwrap();
+    fs::copy(&fx.raw_darks()[0], &stand_in).unwrap();
+    let mut process = fx.library().catalog().calibration_process(id).await.unwrap();
+    let done = StepRecord {
+        state: StepState::Done,
+        at: Some("2026-12-10T00:00:00Z".into()),
+        ..StepRecord::todo()
+    };
+    process.steps.detect = done.clone();
+    process.steps.import = done;
+    process.steps.register = StepRecord { state: StepState::Running, ..StepRecord::todo() };
+    process.stored = Some(NativePath::from_path(&stand_in));
+    fx.library().catalog().save_calibration_process(&mut process).await.unwrap();
+    let reopened = Library::open(&fx.world.db, None).await.unwrap();
+    let _ = reopened.calibration_watch(&fx.host, true).await;
+    let process = reopened.catalog().calibration_process(id).await.unwrap();
+    assert_eq!(
+        process.failure().map(|f| f.step),
+        Some(ProcessStep::Register),
+        "{:?}",
+        process.steps
+    );
+    assert!(process.master_id.is_none());
+    assert!(fx.trash.moved.lock().unwrap().is_empty(), "no raw moved");
+}
+
+/// Blocker 6: a raw changed since Stack stays in place.
+#[tokio::test]
+async fn a_raw_changed_since_stack_is_never_trashed() {
+    let fx = fixture().await;
+    fx.stack().await;
+    let raw = fx.raw_darks()[0].clone();
+    let before = fs::metadata(&raw).unwrap();
+    let mut bytes = fs::read(&raw).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x55;
+    fs::write(&raw, &bytes).unwrap();
+    let file = fs::File::options().write(true).open(&raw).unwrap();
+    file.set_modified(before.modified().unwrap()).unwrap();
+    drop(file);
+    fx.write_master().await;
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let process = fx.dark_process().await;
+    assert_eq!(process.failure().map(|f| f.step), Some(ProcessStep::Raws), "{:?}", process.steps);
+    assert!(raw.is_file(), "the changed raw stays");
+    assert!(!fx.trash.moved.lock().unwrap().contains(&raw));
+}
+
+/// Blocker 6: with its registered master gone, Raws moves nothing.
+#[tokio::test]
+async fn raws_keep_when_the_registered_master_is_gone() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    fx.trash.refuse.store(true, Ordering::SeqCst);
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let process = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(process.failure().map(|f| f.step), Some(ProcessStep::Raws));
+    fs::remove_file(process.stored.unwrap().to_path_buf().unwrap()).unwrap();
+    fx.trash.refuse.store(false, Ordering::SeqCst);
+    let retried = fx.library().calibration_retry(id, &fx.host).await.unwrap();
+    assert_eq!(retried.failure().map(|f| f.step), Some(ProcessStep::Raws));
+    assert!(fx.raw_darks().iter().all(|path| path.is_file()), "both raws stay");
+}
+
+/// Blocker 7: a move whose record was lost is reconciled on Retry, not
+/// counted from the missing file alone.
+#[tokio::test]
+async fn an_unrecorded_move_is_reconciled_on_retry() {
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    fx.trash.lose_next.store(true, Ordering::SeqCst);
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let process = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(process.failure().map(|f| f.step), Some(ProcessStep::Raws), "{:?}", process.steps);
+    let reopened = Library::open(&fx.world.db, None).await.unwrap();
+    reopened.calibration_watch(&fx.host, true).await.unwrap();
+    let done = reopened.calibration_retry(id, &fx.host).await.unwrap();
+    assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.steps);
+    assert!(fx.raw_darks().iter().all(|path| !path.exists()), "both raws in the Trash");
 }

@@ -25,13 +25,16 @@ struct Fake {
     name_taken: Cell<bool>,
     refuse_launch: Cell<bool>,
     launches: Cell<u32>,
+    /// The revision of the process each launch was handed.
+    launched_at: RefCell<Vec<u64>>,
     /// Every effect call in order, with whether Register had read Done.
     calls: RefCell<Vec<String>>,
 }
 
 #[allow(clippy::unused_async_trait_impl)] // the fakes answer at once
 impl ProcessEffects for Fake {
-    async fn launch(&self, _: &CalibrationProcess) -> Result<(), LibraryError> {
+    async fn launch(&self, process: &CalibrationProcess) -> Result<(), LibraryError> {
+        self.launched_at.borrow_mut().push(process.revision);
         if self.refuse_launch.get() {
             return Err(LibraryError::SourceUnavailable("Siril not set up".into()));
         }
@@ -248,4 +251,46 @@ async fn open_work_counts_steps_and_names_the_failure() {
     assert_eq!(row.steps_total, 5);
     assert_eq!(row.project_ids, vec![project]);
     assert_eq!(row.failure.map(|f| f.step), Some(ProcessStep::Detect));
+}
+
+// ── Review probes (w2r2-review-2038-2, blocker 2) ────────────────────────────
+
+#[tokio::test]
+async fn stack_saves_its_claim_before_the_launch() {
+    let (fx, store, mut p) = (Fake::default(), Store::default(), process());
+    let before = p.revision;
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect("stack");
+    assert_eq!(*fx.launched_at.borrow(), vec![before + 1], "the claim is saved first");
+    assert_eq!(p.status(), ProcessStatus::Stacking);
+}
+
+#[tokio::test]
+async fn a_refused_launch_saves_the_process_back_to_awaiting_stack() {
+    let (fx, store, mut p) = (Fake::default(), Store::default(), process());
+    fx.refuse_launch.set(true);
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect_err("refused");
+    assert_eq!(p.status(), ProcessStatus::AwaitingStack);
+    assert_eq!(p.steps.stack.state, StepState::Todo);
+}
+
+#[tokio::test]
+async fn a_stop_after_the_launch_watches_without_launching_again() {
+    let (fx, store, mut p) = (Fake::default(), Store::default(), process());
+    p.steps.stack.state = StepState::Running;
+    p.output_folder = Some(out());
+    assert!(recover(&mut p));
+    assert_eq!(p.steps.stack.state, StepState::Done);
+    assert_eq!(p.steps.detect.state, StepState::Running, "the watch takes over");
+    assert_eq!(fx.launches.get(), 0);
+    let _ = store;
+}
+
+#[tokio::test]
+async fn stack_is_refused_while_a_step_is_in_flight() {
+    let (fx, store, mut p) = (Fake::default(), Store::default(), process());
+    p.steps.stack.state = StepState::Done;
+    p.steps.detect.state = StepState::Done;
+    p.steps.import.state = StepState::Running;
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), T1).await.expect_err("in flight");
+    assert_eq!(fx.launches.get(), 0);
 }
