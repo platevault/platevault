@@ -389,6 +389,20 @@ impl FrameReview {
         self.shared.catalog.list_measurement_runs(offset, limit).await
     }
 
+    /// Stop every worker at its next frame until the permit drops, by holding
+    /// the whole decode budget. Frames already admitted finish first, so wait
+    /// for the permit before starting the run to hold.
+    ///
+    /// shortcut: a test seam, not a pause control; add a real pause when a
+    /// caller needs one.
+    #[doc(hidden)]
+    pub async fn hold_decoding(&self) -> OwnedSemaphorePermit {
+        Arc::clone(&self.shared.budget)
+            .acquire_many_owned(DECODE_BUDGET_MIB)
+            .await
+            .expect("the decode budget is never closed")
+    }
+
     /// Snapshots of settled frames and run state changes. Events can be lost;
     /// `measurement_status` and `frame_states` are the durable truth.
     #[must_use]

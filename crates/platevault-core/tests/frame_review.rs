@@ -532,15 +532,17 @@ async fn cancel_keeps_committed_records_and_reopening_marks_the_running_run_inte
     indexed.assert_manifest();
 
     // A new start queues only the frames without a record.
+    // The gate holds every worker, so the run cannot finish before the reopen.
+    let gate = review.hold_decoding().await;
     let restart = review.start_measurement(&assets, &[]).await.unwrap();
     assert_ne!(restart.operation_id, run.operation_id);
     assert_eq!(restart.counters.already_cached, cached.len() as u64);
     assert_eq!(restart.counters.remaining, (assets.len() - cached.len()) as u64);
-    settled_frame(&mut progress, restart.operation_id).await;
     drop(progress);
 
     // Reopening the library mid-run reads Interrupted.
     indexed.reopen().await;
+    drop(gate);
     let review = indexed.review();
     let interrupted = review.measurement_status(restart.operation_id).await.unwrap();
     assert_eq!(interrupted.state, RunState::Interrupted);
@@ -554,7 +556,7 @@ async fn cancel_keeps_committed_records_and_reopening_marks_the_running_run_inte
     );
     let states = review.frame_states(&assets).await.unwrap();
     let cached_now = states.iter().filter(|state| state.state == FrameStateKind::Cached).count();
-    assert!(cached_now > cached.len());
+    assert_eq!(cached_now, cached.len(), "the held run committed nothing");
     assert!(states
         .iter()
         .all(|state| matches!(state.state, FrameStateKind::Cached | FrameStateKind::NotMeasured)));
