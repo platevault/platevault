@@ -11,10 +11,12 @@ mod support;
 
 use std::path::Path;
 
-use persistence_library::{Catalog, LIBRARY_CRITERIA_ID};
+use persistence_library::{
+    Catalog, HOME_CRITERIA_ID, LIBRARY_CRITERIA_ID, SCHEMA_VERSION, UPGRADE_FROM,
+};
 use platevault_model::{
-    Band, CriteriaSource, Darkness, LibraryError, MoonAvoidance, MoonAvoidanceCurve,
-    PlanCriteriaOverride, PlanCriteriaValues,
+    Band, CriteriaSource, Darkness, HomeCriteria, LibraryError, MoonAvoidance, MoonAvoidanceCurve,
+    MoonCriterion, PlanCriteria, PlanCriteriaOverride, PlanCriteriaValues, SiteInput,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
@@ -66,76 +68,42 @@ async fn a_fresh_catalog_reads_the_seed_at_revision_1() {
     assert_eq!(catalog.library_plan_criteria().await.unwrap().revision, 1);
 }
 
-#[tokio::test]
-async fn the_seed_carries_valid_home_fields_and_the_workflow_moon_curves() {
-    let fx = Fixture::new();
-    let catalog = Catalog::open(&fx.db).await.unwrap();
-    let (mut settings, revision) = catalog.workflow_settings().await.unwrap();
-    let ha = MoonAvoidanceCurve { distance_deg: 33.0, width_days: 3.0 };
-    settings.moon_avoidance.set(Band::Ha, ha);
-    catalog.save_workflow_settings(revision, &settings).await.unwrap();
-    catalog.close().await.unwrap();
+/// Every schema version a catalog is upgraded from, each with a catalog as
+/// that version created it: the schema modules of the commit that shipped it,
+/// joined in `SCHEMA` order (`fixtures/catalog_v<N>.sql`). A new version adds
+/// its predecessor here.
+const KNOWN_VERSIONS: [(i64, &str); 1] = [(29, include_str!("fixtures/catalog_v29.sql"))];
 
-    let mut conn = raw(&fx.db).await;
-    sqlx::query("DELETE FROM library_plan_criteria").execute(&mut conn).await.unwrap();
+/// The site [`old_catalog`] saves.
+const OLD_SITE: Uuid = Uuid::from_u128(0x5);
+
+/// A catalog at schema `version`, created from that version's own DDL, with
+/// one saved site and `home_criteria` and the workflow settings as given.
+async fn old_catalog(db: &Path, version: i64, home: Option<&str>, moon: Option<serde_json::Value>) {
+    let (_, ddl) = KNOWN_VERSIONS
+        .iter()
+        .find(|(known, _)| *known == version)
+        .unwrap_or_else(|| panic!("no fixture for version {version}"));
+    let options = SqliteConnectOptions::new().filename(db).create_if_missing(true);
+    let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::raw_sql(*ddl).execute(&mut conn).await.unwrap();
+    let recorded: i64 =
+        sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(recorded, version, "the fixture records its own version");
     sqlx::query(
-        "INSERT INTO home_criteria (id, criteria, revision, updated_at) VALUES (1, ?1, 3, 'x')",
+        "INSERT INTO observing_sites (id, name, latitude_deg, longitude_deg, time_zone, \
+         revision, created_at, updated_at) VALUES (?1, 'Backyard', 52, 5, 'UTC', 1, 'x', 'x')",
     )
-    .bind(
-        r#"{"minAltitudeDeg":40.0,"darkness":"nautical","moon":{"kind":"below_horizon"},"minDurationMinutes":120}"#,
-    )
+    .bind(OLD_SITE.to_string())
     .execute(&mut conn)
     .await
     .unwrap();
-    conn.close().await.unwrap();
-
-    let catalog = Catalog::open(&fx.db).await.unwrap();
-    let library = catalog.library_plan_criteria().await.unwrap();
-    assert_eq!(library.revision, 1);
-    assert!((library.criteria.min_altitude_deg - 40.0).abs() < f64::EPSILON);
-    assert_eq!(library.criteria.darkness, Darkness::Nautical);
-    assert_eq!(library.criteria.min_duration_minutes, 120);
-    assert_eq!(library.criteria.moon, settings.moon_avoidance);
-}
-
-#[tokio::test]
-async fn an_invalid_home_field_takes_the_seed_and_keeps_the_valid_ones() {
-    let fx = Fixture::new();
-    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
-    let mut conn = raw(&fx.db).await;
-    sqlx::query("DELETE FROM library_plan_criteria").execute(&mut conn).await.unwrap();
-    sqlx::query(
-        "INSERT INTO home_criteria (id, criteria, revision, updated_at) VALUES (1, ?1, 1, 'x')",
-    )
-    .bind(r#"{"minAltitudeDeg":95.0,"darkness":"civil","moon":"garbage","minDurationMinutes":0}"#)
-    .execute(&mut conn)
-    .await
-    .unwrap();
-    conn.close().await.unwrap();
-
-    let catalog = Catalog::open(&fx.db).await.unwrap();
-    let library = catalog.library_plan_criteria().await.unwrap().criteria;
-    assert!((library.min_altitude_deg - 30.0).abs() < f64::EPSILON);
-    assert_eq!(library.darkness, Darkness::Civil);
-    assert_eq!(library.min_duration_minutes, 60);
-    assert_eq!(library.moon, MoonAvoidance::default());
-}
-
-/// A fresh catalog set back to the version before the plan criteria tables:
-/// the library row removed and version 29 recorded, with `home_criteria` and
-/// the workflow settings as given. The new tables stay, empty: their DDL is
-/// `IF NOT EXISTS`, so the upgrade reads the same either way.
-async fn version_29_catalog(db: &Path, home: Option<&str>, moon: Option<serde_json::Value>) {
-    Catalog::open(db).await.unwrap().close().await.unwrap();
-    let mut conn = raw(db).await;
-    sqlx::query("DELETE FROM library_plan_criteria").execute(&mut conn).await.unwrap();
-    sqlx::query("UPDATE catalog_meta SET value = 29 WHERE key = 'schema_version'")
-        .execute(&mut conn)
-        .await
-        .unwrap();
     if let Some(home) = home {
         sqlx::query(
-            "INSERT INTO home_criteria (id, criteria, revision, updated_at) VALUES (1, ?1, 3, 'x')",
+            "INSERT INTO home_criteria (id, criteria, revision, updated_at) VALUES (1, ?1, 1, 'x')",
         )
         .bind(home)
         .execute(&mut conn)
@@ -156,6 +124,146 @@ async fn version_29_catalog(db: &Path, home: Option<&str>, moon: Option<serde_js
         .unwrap();
     }
     conn.close().await.unwrap();
+}
+
+async fn version_29_catalog(db: &Path, home: Option<&str>, moon: Option<serde_json::Value>) {
+    old_catalog(db, 29, home, moon).await;
+}
+
+async fn recorded_version(db: &Path) -> i64 {
+    let mut conn = raw(db).await;
+    let version = sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    version
+}
+
+/// Every version from `UPGRADE_FROM` up to the current one has a fixture,
+/// and a catalog at each opens at the current version with its site kept at
+/// floor 0 and the library seeded; a second open changes nothing.
+#[tokio::test]
+async fn a_catalog_at_every_known_version_upgrades_to_the_current_one() {
+    let known: Vec<i64> = KNOWN_VERSIONS.iter().map(|(version, _)| *version).collect();
+    let expected: Vec<i64> = (UPGRADE_FROM..SCHEMA_VERSION).collect();
+    assert_eq!(known, expected, "every upgradable version needs a fixture");
+    for (version, _) in KNOWN_VERSIONS {
+        let fx = Fixture::new();
+        old_catalog(&fx.db, version, None, None).await;
+        let catalog = Catalog::open(&fx.db).await.unwrap();
+        assert_eq!(catalog.library_plan_criteria().await.unwrap().revision, 1, "v{version}");
+        let sites = catalog.list_sites().await.unwrap().sites;
+        assert_eq!(sites.len(), 1, "v{version}");
+        assert!(sites[0].obstruction_floor_deg.abs() < f64::EPSILON, "v{version}");
+        catalog.close().await.unwrap();
+        assert_eq!(recorded_version(&fx.db).await, SCHEMA_VERSION, "v{version}");
+        Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
+    }
+}
+
+/// The reviewer's case: Home saved 25°, nautical, 45 minutes at revision 1 on
+/// a version 29 catalog. After the upgrade Home reads those values at that
+/// revision, a Home save lands in the library criteria, and both survive a
+/// reopen.
+#[tokio::test]
+async fn home_reads_and_saves_its_criteria_across_the_upgrade() {
+    let fx = Fixture::new();
+    let home = r#"{"minAltitudeDeg":25.0,"darkness":"nautical","moon":{"kind":"below_horizon"},"minDurationMinutes":45}"#;
+    version_29_catalog(&fx.db, Some(home), None).await;
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let read = catalog.home_criteria().await.unwrap();
+    let carried = PlanCriteria {
+        min_altitude_deg: 25.0,
+        darkness: Darkness::Nautical,
+        moon: MoonCriterion::None,
+        min_duration_minutes: 45,
+    };
+    assert_eq!(read, HomeCriteria { criteria: Some(carried), revision: 1 });
+    assert_eq!(catalog.editable_home_criteria().await.unwrap(), read);
+    assert!(!catalog.home_criteria_corrupt().await.unwrap());
+
+    let changed = PlanCriteria { min_altitude_deg: 35.0, darkness: Darkness::Civil, ..carried };
+    let stale = catalog.save_home_criteria(0, &changed).await.unwrap_err();
+    assert_eq!(conflict(&stale), (HOME_CRITERIA_ID, 1));
+    let saved = catalog.save_home_criteria(1, &changed).await.unwrap();
+    assert_eq!(saved, HomeCriteria { criteria: Some(changed), revision: 2 });
+    let library = catalog.library_plan_criteria().await.unwrap();
+    assert_eq!(library.revision, 2);
+    assert!((library.criteria.min_altitude_deg - 35.0).abs() < f64::EPSILON);
+    assert_eq!(library.criteria.darkness, Darkness::Civil);
+    assert_eq!(library.criteria.moon, MoonAvoidance::default(), "Home's save keeps the curves");
+    catalog.close().await.unwrap();
+
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    assert_eq!(catalog.home_criteria().await.unwrap(), saved);
+    assert_eq!(catalog.library_plan_criteria().await.unwrap(), library);
+    catalog.close().await.unwrap();
+    let mut conn = raw(&fx.db).await;
+    let retired: String =
+        sqlx::query_scalar("SELECT criteria FROM home_criteria_retired WHERE id = 1")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(retired, home, "Home's save never writes the retired row");
+    let leftover: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'home_criteria'",
+    )
+    .fetch_optional(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(leftover, None, "no empty Home table is left behind");
+}
+
+/// A library save is what Home reads next.
+#[tokio::test]
+async fn home_reads_the_library_criteria() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut values = PlanCriteriaValues::SEED;
+    values.min_altitude_deg = 15.0;
+    values.min_duration_minutes = 20;
+    catalog.save_library_plan_criteria(1, &values).await.unwrap();
+    let home = catalog.home_criteria().await.unwrap();
+    assert_eq!(home.revision, 2);
+    let criteria = home.criteria.unwrap();
+    assert!((criteria.min_altitude_deg - 15.0).abs() < f64::EPSILON);
+    assert_eq!(criteria.min_duration_minutes, 20);
+}
+
+/// An upgrade seeds from Home's valid fields and the catalog's own Moon
+/// curves, not the defaults.
+#[tokio::test]
+async fn an_upgrade_carries_valid_home_fields_and_the_workflow_moon_curves() {
+    let fx = Fixture::new();
+    let moon =
+        seed_moon_with(&[("Ha", serde_json::json!({ "distanceDeg": 33.0, "widthDays": 3.0 }))]);
+    let home = r#"{"minAltitudeDeg":40.0,"darkness":"nautical","moon":{"kind":"below_horizon"},"minDurationMinutes":120}"#;
+    version_29_catalog(&fx.db, Some(home), Some(moon)).await;
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let library = catalog.library_plan_criteria().await.unwrap();
+    assert_eq!(library.revision, 1);
+    assert!((library.criteria.min_altitude_deg - 40.0).abs() < f64::EPSILON);
+    assert_eq!(library.criteria.darkness, Darkness::Nautical);
+    assert_eq!(library.criteria.min_duration_minutes, 120);
+    assert_eq!(
+        library.criteria.moon.curve(Band::Ha),
+        MoonAvoidanceCurve { distance_deg: 33.0, width_days: 3.0 }
+    );
+}
+
+#[tokio::test]
+async fn an_upgrade_with_garbage_home_fields_takes_the_seed_and_keeps_the_valid_ones() {
+    let fx = Fixture::new();
+    let home =
+        r#"{"minAltitudeDeg":95.0,"darkness":"civil","moon":"garbage","minDurationMinutes":0}"#;
+    version_29_catalog(&fx.db, Some(home), None).await;
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let library = catalog.library_plan_criteria().await.unwrap().criteria;
+    assert!((library.min_altitude_deg - 30.0).abs() < f64::EPSILON);
+    assert_eq!(library.darkness, Darkness::Civil);
+    assert_eq!(library.min_duration_minutes, 60);
+    assert_eq!(library.moon, MoonAvoidance::default());
 }
 
 fn seed_moon_with(changes: &[(&str, serde_json::Value)]) -> serde_json::Value {
@@ -403,34 +511,67 @@ async fn a_library_save_moves_every_inheriting_project_field() {
     assert_eq!(read.revision, 1);
 }
 
+/// The obstruction floor survives a save and a list; a request without it
+/// saves 0; a value outside [0, 90) is refused naming the field; a site from
+/// a version 29 catalog, saved before the column existed, reads 0.
 #[tokio::test]
-async fn sites_carry_an_obstruction_floor_of_zero_after_create_and_upgrade() {
-    for upgraded in [false, true] {
-        let fx = Fixture::new();
-        if upgraded {
-            version_29_catalog(&fx.db, None, None).await;
-        }
-        Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
-        let mut conn = raw(&fx.db).await;
-        sqlx::query(
-            "INSERT INTO observing_sites (id, name, latitude_deg, longitude_deg, time_zone, \
-             revision, created_at, updated_at) VALUES ('s', 'Home', 52, 5, 'UTC', 1, 'x', 'x')",
+async fn a_site_keeps_its_obstruction_floor_and_an_old_site_reads_zero() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let input = SiteInput {
+        name: "Ridge".into(),
+        latitude_deg: 52.0,
+        longitude_deg: 5.0,
+        elevation_m: None,
+        time_zone: "UTC".into(),
+        obstruction_floor_deg: 10.0,
+    };
+    let saved = catalog.save_site(None, None, &input).await.unwrap().site;
+    assert!((saved.obstruction_floor_deg - 10.0).abs() < f64::EPSILON);
+    assert!((saved.basis().obstruction_floor_deg - 10.0).abs() < f64::EPSILON);
+    let listed = catalog.list_sites().await.unwrap().sites;
+    assert!((listed[0].obstruction_floor_deg - 10.0).abs() < f64::EPSILON);
+    for bad in [90.0, -1.0, f64::NAN] {
+        let error = catalog
+            .save_site(
+                Some(saved.id),
+                Some(saved.revision),
+                &SiteInput { obstruction_floor_deg: bad, ..input.clone() },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(field(&error), "obstructionFloorDeg", "{bad}");
+    }
+    let lowered = catalog
+        .save_site(
+            Some(saved.id),
+            Some(saved.revision),
+            &SiteInput { obstruction_floor_deg: 0.0, ..input.clone() },
         )
-        .execute(&mut conn)
         .await
         .unwrap();
-        let floor: f64 =
-            sqlx::query_scalar("SELECT obstruction_floor_deg FROM observing_sites WHERE id = 's'")
-                .fetch_one(&mut conn)
-                .await
-                .unwrap();
-        assert!(floor.abs() < f64::EPSILON, "upgraded={upgraded}");
-        let refused = sqlx::query("UPDATE observing_sites SET obstruction_floor_deg = 90")
-            .execute(&mut conn)
-            .await;
-        assert!(refused.is_err(), "the floor stays below 90");
-        conn.close().await.unwrap();
-        // A second open finds the column and changes nothing.
-        Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
-    }
+    assert_eq!(lowered.site.revision, saved.revision + 1);
+    assert!(lowered.site.obstruction_floor_deg.abs() < f64::EPSILON);
+    let wire: SiteInput = serde_json::from_value(serde_json::json!({
+        "name": "Ridge", "latitudeDeg": 52.0, "longitudeDeg": 5.0, "timeZone": "UTC"
+    }))
+    .unwrap();
+    assert!(wire.obstruction_floor_deg.abs() < f64::EPSILON, "a request without it saves 0");
+    catalog.close().await.unwrap();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    assert_eq!(catalog.list_sites().await.unwrap().sites, vec![lowered.site]);
+    catalog.close().await.unwrap();
+
+    let old = Fixture::new();
+    version_29_catalog(&old.db, None, None).await;
+    let catalog = Catalog::open(&old.db).await.unwrap();
+    let site = catalog.site(OLD_SITE).await.unwrap();
+    assert!(site.obstruction_floor_deg.abs() < f64::EPSILON);
+    assert_eq!(site.revision, 1);
+    catalog.close().await.unwrap();
+    let mut conn = raw(&old.db).await;
+    let refused = sqlx::query("UPDATE observing_sites SET obstruction_floor_deg = 90")
+        .execute(&mut conn)
+        .await;
+    assert!(refused.is_err(), "the floor stays below 90");
 }

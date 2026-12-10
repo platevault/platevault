@@ -6650,6 +6650,11 @@ export type ObservingSite = {
 	longitudeDeg: number | null,
 	elevationM: number | null,
 	timeZone: string,
+	/**
+	 *  The site's obstruction floor in degrees, as stored; 0 for a site
+	 *  saved before the floor existed.
+	 */
+	obstructionFloorDeg: number | null,
 	revision: number,
 	createdAt: string,
 	updatedAt: string,
@@ -9090,6 +9095,8 @@ export type SiteBasis = {
 	latitudeDeg: number | null,
 	longitudeDeg: number | null,
 	elevationM: number | null,
+	/**  The obstruction floor the basis was computed under. */
+	obstructionFloorDeg: number | null,
 };
 
 /**
@@ -9103,6 +9110,12 @@ export type SiteInput = {
 	longitudeDeg: number | null,
 	elevationM?: number | null,
 	timeZone: string,
+	/**
+	 *  Degrees above the horizon a Target must clear to count as visible or
+	 *  rising (contract `plan-criteria-ipc.md` v3); a request without it
+	 *  saves 0.
+	 */
+	obstructionFloorDeg?: number | null,
 };
 
 /**
