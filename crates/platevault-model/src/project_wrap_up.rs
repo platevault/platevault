@@ -18,7 +18,8 @@ use uuid::Uuid;
 
 use crate::{
     ClosedSnapshot, EntryPlacement, ItemReason, Location, NativePath, PreviousItemReason,
-    ProjectLifecycle, ProjectOperationKind, Revision, WrapUpRecord, WrapUpStep,
+    ProjectLifecycle, ProjectOperationKind, Revision, VolumeIdentity, WrapUpRecord, WrapUpStep,
+    Writability,
 };
 
 /// Why Wrap up doesn't open, or one of its steps can't run now.
@@ -332,8 +333,31 @@ pub struct ArchiveReview {
     pub destination: Uuid,
     pub sessions: Vec<ArchiveSessionOffer>,
     pub links: Vec<KeptViewLink>,
+    /// The destination as the review checked it (STO-FR-06).
+    pub destination_check: ArchiveDestinationCheck,
+    /// The destination's own refusal (offline, unwritable, or another volume
+    /// or folder at its path); while set nothing moves. Session holds never
+    /// carry it.
+    pub destination_refusal: Option<ItemReason>,
     /// SHA-256 of the review; archiving refuses one that no longer matches.
     pub digest: String,
+}
+
+/// The archive destination's volume, free space and writability, read
+/// without writing (STO-FR-06).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ArchiveDestinationCheck {
+    /// The volume the location was registered on.
+    pub volume: VolumeIdentity,
+    /// Whether the root is still the registered folder on that volume;
+    /// `None` when offline or it could not be observed.
+    pub identity_matches: Option<bool>,
+    /// Free bytes on the destination volume; `None` when unknown or the
+    /// identity does not match.
+    pub free_bytes: Option<u64>,
+    pub writability: Writability,
 }
 
 /// One place an archive can go (STO-FR-06): an Active Captures location, and

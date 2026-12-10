@@ -45,7 +45,7 @@ const dest = (id: string, name: string, isDefault: boolean, availability = "avai
 const file = (assetId: string, root: string) => ({ assetId, from: path(`/Astro-T7/Captures/${assetId}.fit`), to: path(`/${root}/${assetId}.fit`), sizeBytes: 5 })
 
 function review(destination: string, over: Partial<ArchiveReview> = {}): ArchiveReview {
-  return { projectId: P, destination, sessions: [{ sessionId: S1, files: [file("a1", destination)], keptBy: [], hold: null }], links: [], digest: "d", ...over }
+  return { projectId: P, destination, sessions: [{ sessionId: S1, files: [file("a1", destination)], keptBy: [], hold: null }], links: [], destinationCheck: { volume: { filesystem: "ext4", stableId: "uuid-t7", fileIdsStable: true, case: "sensitive", normalization: "sensitive" }, identityMatches: true, freeBytes: 2_000_000, writability: { state: "writable" } }, destinationRefusal: null, digest: "d", ...over }
 }
 
 type Answer = (args: Record<string, unknown>) => unknown

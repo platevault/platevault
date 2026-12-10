@@ -32,15 +32,16 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Square } from "lucide-react"
 import { type ReactNode, useEffect, useState } from "react"
 import {
+  type ArchiveDestinationCheck,
   type ArchiveProgress,
   type ArchiveFile,
   type ArchiveSessionOffer,
   type CleanUpEntry,
+  type ItemReason,
   type CleanUpReport,
   failureOf,
   type KeptViewLink,
   library,
-  type ReasonCode,
   type TrashGroup,
   type TrashGroupOffer,
   type TrashReport,
@@ -52,7 +53,7 @@ import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
-import { DigestText, PathText } from "@/components/app/data"
+import { DigestText, KeyValueList, PathText } from "@/components/app/data"
 import { ActionError, Notice, TableSkeleton, toast } from "@/components/app/feedback"
 import { FileReview } from "@/components/app/confirm-dialog"
 import type { Action, Blocker, Column, FileRow, StepLink } from "@/components/app/contracts"
@@ -426,11 +427,23 @@ function offerStatus(m: Messages, offer: ArchiveSessionOffer): string {
 
 const movable = (s: ArchiveSessionOffer) => s.keptBy.length === 0 && s.hold === null && s.files.length > 0
 
-/**
- * Hold codes only the destination itself produces (STO-FR-06). `write_failed` is not one: the planner also uses it for a
- * file it can't name (archive.rs), so it says nothing about the destination on its own.
- */
-const DESTINATION_REFUSALS: ReadonlySet<ReasonCode> = new Set<ReasonCode>(["destination_changed"])
+/** The destination's own refusal, in its words: another volume at its path, not writable, or its reason code. */
+function destinationReason(m: Messages, refusal: ItemReason, check: ArchiveDestinationCheck): string {
+  if (check.identityMatches === false) return m.wrapup_destination_other_volume()
+  if (check.writability.state !== "writable" && check.identityMatches === true) return m.wrapup_destination_not_writable({ detail: check.writability.detail })
+  return reasonText(m, refusal.code)
+}
+
+/** The destination's volume, identity, free space against the checked sessions, and writability (J28 S2, S3). */
+function destinationFacts(m: Messages, check: ArchiveDestinationCheck, needed: number) {
+  const { volume, identityMatches, freeBytes, writability } = check
+  return [
+    { label: m.wrapup_volume(), value: [volume.filesystem, volume.stableId].filter(Boolean).join(" · "), mono: true },
+    { label: m.wrapup_volume_identity(), value: identityMatches === null ? m.status_not_checked() : identityMatches ? m.wrapup_identity_matches() : m.wrapup_identity_differs() },
+    { label: m.run_check_space(), value: m.wrapup_free_needed({ free: freeBytes === null ? "—" : formatBytes(freeBytes), needed: formatBytes(needed) }) },
+    { label: m.import_writable(), value: writability.state === "writable" ? m.import_writable() : writability.state === "not_writable" ? m.import_not_writable() : m.wrapup_writable_unknown() },
+  ]
+}
 
 /** A kept-View link the archive repoints, with the file it points at. */
 interface LinkRow {
@@ -487,13 +500,11 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
   const label = m.wrapup_archive_title()
   const blocked = (reason: string, blockers: Blocker[] = []): Action["unavailable"] => ({ action: m.actions_blocked({ action: label }), reason, blockers })
   const target = destinations.find((l) => l.location.id === chosen)?.location
-  // A destination the archive can't write to: told by the location itself (offline), or by a hold only a destination
-  // gives. A session's own hold (a naming error, a source offline) never blames it, and can't hide it (J28 S2).
-  // shortcut: an online but unwritable destination shows only as per-session write_failed holds; the planner should
-  // name a destination refusal itself (astro_plan-rdq5a).
-  const held = review?.sessions.find((s) => s.keptBy.length === 0 && s.hold !== null && DESTINATION_REFUSALS.has(s.hold.code))?.hold
+  // A destination the archive can't write to: told by the location itself (offline), or by the review's own
+  // destination refusal. A session's own hold (a naming error, a source offline) never blames it (J28 S2).
+  const own = review?.destinationRefusal ?? null
   const offline = target !== undefined && target.availability !== "available"
-  const reason = offline ? m.wrapup_destination_not_online() : held ? reasonText(m, held.code) : null
+  const reason = offline ? m.wrapup_destination_not_online() : own && review ? destinationReason(m, own, review.destinationCheck) : null
   const refusal = target && reason ? m.wrapup_destination_refused({ name: target.name, reason }) : null
   const archivable = review?.sessions.filter((s) => s.keptBy.length === 0 && s.files.length > 0) ?? []
   const firstHold = archivable.find((s) => s.hold !== null)?.hold ?? null
@@ -507,7 +518,7 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
         ? blocked(m.wrapup_choose_destination())
         : !review
           ? blocked(m.common_loading())
-          : refusal && archivable.length > 0
+          : refusal && (archivable.length > 0 || own)
             ? blocked(refusal, [{ label: m.common_locations(), link: { to: "/settings/locations" } }])
             : unmoved
               ? blocked(offered.length > 0 ? m.wrapup_choose_sessions() : firstHold ? reasonText(m, firstHold.code) : m.wrapup_nothing_to_archive())
@@ -560,6 +571,7 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
       />
       {/* shortcut: the library always retires originals to the OS Trash; a keep option waits on astro_plan-zi72k.1. */}
       <SelectField label={m.wrapup_originals()} value="trash" options={[{ value: "trash", label: m.common_move_to_trash() }]} onChange={() => undefined} disabled />
+      {review ? <KeyValueList items={destinationFacts(m, review.destinationCheck, moves.reduce((t, f) => t + f.sizeBytes, 0))} /> : null}
       {refusal ? <Notice tone="warning" title={refusal} /> : null}
       {chosen !== "" ? (
         <Reviewed read={read}>
