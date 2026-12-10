@@ -18,6 +18,7 @@ import { resetCloseRuns } from "./close-run"
 import { ProjectPage } from "./project-page"
 import { ProjectsPage } from "./projects-page"
 import { resetArchiveChoices } from "./wrap-up"
+import { openWrapUp } from "./wrap-up.test-utils"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
@@ -141,27 +142,30 @@ const trashReview: TrashReview = {
 
 const menuButton = () => screen.getByRole("button", { name: m.wrapup_action() })
 async function openItem(user: ReturnType<typeof userEvent.setup>, label: string) {
-  await user.click(await screen.findByRole("button", { name: m.wrapup_action() }))
+  await openWrapUp(user)
   await user.click(await screen.findByRole("menuitem", { name: `${label}…` }))
   return screen.findByRole("dialog", { name: label })
 }
 
 describe("Wrap up menu", { timeout: TEST_MS }, () => {
-  it("offers exactly Clean up, Move to Trash and Archive in a keyboard menu, and no step strip", async () => {
+  it("offers exactly Close, Clean up, Move to Trash and Archive in the header's keyboard menu, and no step strip", async () => {
     const user = userEvent.setup()
     atStep("clean_up")
     host({})
-    renderAt(`/projects/${P}?stage=wrap-up`)
-    const trigger = await screen.findByRole("button", { name: m.wrapup_action() })
+    renderAt(`/projects/${P}`)
+    await openWrapUp(user)
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
+    const trigger = screen.getByRole("button", { name: m.wrapup_action() })
     expect(screen.queryByRole("navigation", { name: m.wrapup_steps() })).toBeNull()
     trigger.focus()
     await user.keyboard("{Enter}")
     const menu = await screen.findByRole("menu")
     const items = within(menu).getAllByRole("menuitem")
-    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual([`${m.wrapup_clean_up()}…`, `${m.common_move_to_trash()}…`, `${m.wrapup_archive_title()}…`])
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual([`${m.wrapup_close_title()}…`, `${m.wrapup_clean_up()}…`, `${m.common_move_to_trash()}…`, `${m.wrapup_archive_title()}…`])
     // Not yet their turn: reachable, but disabled with what comes first.
-    expect(items[1]).toHaveAttribute("aria-disabled", "true")
-    expect(items[1]).toHaveAccessibleDescription(m.wrapup_after({ step: m.wrapup_clean_up() }))
+    expect(items[2]).toHaveAttribute("aria-disabled", "true")
+    expect(items[2]).toHaveAccessibleDescription(m.wrapup_after({ step: m.wrapup_clean_up() }))
     await user.keyboard("{Escape}")
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
     expect(trigger).toHaveFocus()
@@ -171,7 +175,7 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     const user = userEvent.setup()
     atStep("clean_up")
     const { sent } = host({ project_clean_up_review: () => cleanUpReview, project_clean_up: () => ({ results: [] }) })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     const dialog = await openItem(user, m.wrapup_clean_up())
     expect(await within(dialog).findByText("/p/Cygnus HOO/View/a.fit")).toBeInTheDocument()
     expect(within(dialog).queryByRole("combobox")).toBeNull()
@@ -185,7 +189,7 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     const user = userEvent.setup()
     atStep("trash")
     const { sent } = host({ project_trash_review: () => trashReview, project_wrap_up_trash: () => ({ moved: [], refused: [] }) })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     const dialog = await openItem(user, m.common_move_to_trash())
     expect(await within(dialog).findByText(m.wrapup_files_to_trash({ count: "2" }))).toBeInTheDocument()
     expect(within(dialog).queryByRole("combobox")).toBeNull()
@@ -201,7 +205,7 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", false), dest("loc-b", "Archive/Long-term", true)],
       project_wrap_up_archive_review: ({ destination }) => review(String(destination)),
     })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     const dialog = await openItem(user, m.wrapup_archive_title())
     expect(await within(dialog).findByRole("combobox", { name: m.wrapup_destination() })).toHaveTextContent(m.wrapup_destination_default({ name: "Archive/Long-term" }))
     expect(within(dialog).getByRole("combobox", { name: m.wrapup_originals() })).toHaveTextContent(m.common_move_to_trash())
@@ -221,7 +225,7 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
       archive_destinations: () => [dest("loc-b", "Archive/Long-term", true)],
       project_wrap_up_archive_review: ({ destination }) => review(String(destination)),
     })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     let dialog = await openItem(user, m.wrapup_archive_title())
     await within(dialog).findByText(m.wrapup_files_to_archive({ count: "1" }))
     await user.keyboard("{Escape}")
@@ -238,7 +242,7 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     const user = userEvent.setup()
     atStep("archive")
     const { sent } = host({ archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true, "offline")], project_wrap_up_archive_review: () => review("loc-a") })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     const dialog = await openItem(user, m.wrapup_archive_title())
     const refusal = m.wrapup_destination_refused({ name: "Archive/NGC7000", reason: m.wrapup_destination_not_online() })
     expect(await within(dialog).findByText(refusal)).toBeInTheDocument()
@@ -259,7 +263,7 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
     const two = (destination: string) =>
       review(destination, { sessions: [{ sessionId: S1, files: [file("a1", destination)], keptBy: [], hold: null }, { sessionId: OTHER, files: [file("b1", destination)], keptBy: [], hold: null }] })
     const { sent } = host({ archive_destinations: () => [dest("loc-b", "Archive/Long-term", true)], project_wrap_up_archive_review: ({ destination }) => two(String(destination)) })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     const dialog = await openItem(user, m.wrapup_archive_title())
     await waitFor(() => expect(within(dialog).getAllByRole("checkbox", { checked: true }).length).toBeGreaterThanOrEqual(2))
     const rows = () => within(dialog).getAllByRole("checkbox").filter((b) => b.getAttribute("aria-label") !== m.table_select_all({ count: 2 }))
@@ -283,7 +287,7 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
     const user = userEvent.setup()
     atStep("archive")
     host({ archive_destinations: () => [dest("loc-b", "Archive/Long-term", true)], project_wrap_up_archive_review: ({ destination }) => review(String(destination)) })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     const dialog = await openItem(user, m.wrapup_archive_title())
     expect((await within(dialog).findAllByText("/Astro-T7/Captures/a1.fit")).length).toBeGreaterThan(0)
     expect(within(dialog).getByText("/loc-b/a1.fit")).toBeInTheDocument()
@@ -300,7 +304,7 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
       ],
     }
     host({ project_trash_review: () => dupes })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     const dialog = await openItem(user, m.common_move_to_trash())
     expect((await within(dialog).findAllByText("/A/r1.fit")).length).toBeGreaterThan(0)
     expect(within(dialog).getAllByText("/A/dup.fit").length).toBeGreaterThan(0)
@@ -314,7 +318,7 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
       project_clean_up_review: () => cleanUpReview,
       project_clean_up: () => ({ results: [{ path: path("/p/Cygnus HOO/View/a.fit"), outcome: { outcome: "kept", reason: naming } }] }),
     })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     const dialog = await openItem(user, m.wrapup_clean_up())
     await user.click(await within(dialog).findByRole("button", { name: m.wrapup_clean_up() }))
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
@@ -326,7 +330,7 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
     const user = userEvent.setup()
     atStep("trash")
     host({ project_trash_review: () => trashReview, project_wrap_up_trash: () => ({ moved: [path("/A/r1.fit")], refused: [{ path: path("/A/r2.fit"), reason: naming }] }) })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     const dialog = await openItem(user, m.common_move_to_trash())
     await user.click(await within(dialog).findByRole("button", { name: m.common_move_to_trash() }))
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
