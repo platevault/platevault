@@ -52,6 +52,8 @@ export interface FieldProps {
   description?: ReactNode
   /** Names the field and the problem; several messages show one per line. */
   error?: string | readonly string[]
+  /** Marks the control invalid with no error line, for a host that shows the problem only as the field's state. */
+  invalid?: boolean
   required?: boolean
   /** The control's id; generated when omitted. A SettingsRow supplies its own. */
   id?: string
@@ -73,7 +75,7 @@ export interface FieldProps {
 }
 
 /** The props every concrete field shares with Field. */
-type FieldChrome = Pick<FieldProps, "label" | "description" | "error" | "required" | "id" | "className" | "hideLabel">
+type FieldChrome = Pick<FieldProps, "label" | "description" | "error" | "invalid" | "required" | "id" | "className" | "hideLabel">
 
 const joinIds = (...ids: Array<string | undefined>) => ids.filter(Boolean).join(" ") || undefined
 
@@ -97,15 +99,16 @@ function FieldErrors({ id, errors }: { id: string; errors: readonly string[] }) 
   )
 }
 
-export function Field({ label, description, error, required, id, className, after, hideLabel = false, children }: FieldProps) {
+export function Field({ label, description, error, invalid = false, required, id, className, after, hideLabel = false, children }: FieldProps) {
   const inRow = useInSettingsSection()
   const autoId = useId()
   const errors = toErrors(error)
+  const isInvalid = errors.length > 0 || invalid
   const control = (controlId: string, labelId: string, descriptionId: string | undefined, errorId: string | undefined): FieldControlProps => ({
     id: controlId,
     "aria-labelledby": labelId,
     "aria-describedby": joinIds(descriptionId, errors.length > 0 ? errorId : undefined),
-    "aria-invalid": errors.length > 0 ? true : undefined,
+    "aria-invalid": isInvalid ? true : undefined,
     "aria-required": required ? true : undefined,
   })
 
@@ -132,7 +135,7 @@ export function Field({ label, description, error, required, id, className, afte
     // The in-row control height stands in for the input height inside the cell.
     const field = children(control(base, labelId, undefined, undefined))
     return (
-      <div className={cn("grid min-w-0 [--control-h-md:var(--control-h-sm)]", className)} data-invalid={errors.length > 0 ? true : undefined}>
+      <div className={cn("grid min-w-0 [--control-h-md:var(--control-h-sm)]", className)} data-invalid={isInvalid ? true : undefined}>
         <Label id={labelId} htmlFor={base} className="sr-only">
           {label}
         </Label>
@@ -148,7 +151,7 @@ export function Field({ label, description, error, required, id, className, afte
     )
   }
   return (
-    <div className={cn("grid min-w-0 content-start gap-1.5", className)} data-invalid={errors.length > 0 ? true : undefined}>
+    <div className={cn("grid min-w-0 content-start gap-1.5", className)} data-invalid={isInvalid ? true : undefined}>
       <Label id={labelId} htmlFor={base} className="leading-snug">
         {label}
       </Label>
@@ -171,6 +174,8 @@ export function Field({ label, description, error, required, id, className, afte
 export interface FieldOption<V extends string = string> {
   value: V
   label: string
+  /** Decorative mark shown before the label (a flag); the label alone names the option. */
+  icon?: ReactNode
   disabled?: boolean
 }
 
@@ -341,6 +346,16 @@ export function SliderField({ value, onChange, min, max, step, format, valueText
   )
 }
 
+function OptionLabel({ option, fallback }: { option: FieldOption | undefined; fallback: string }) {
+  if (!option?.icon) return <>{option?.label ?? fallback}</>
+  return (
+    <span className="flex items-center gap-2">
+      {option.icon}
+      {option.label}
+    </span>
+  )
+}
+
 export interface SelectFieldProps<V extends string> extends FieldChrome {
   value: V
   options: readonly FieldOption<V>[]
@@ -355,12 +370,12 @@ export function SelectField<V extends string>({ value, options, onChange, disabl
       {(control) => (
         <Select items={options} value={value} onValueChange={(next) => next !== null && onChange(next as V)} disabled={disabled}>
           <SelectTrigger {...control} className="w-full">
-            <SelectValue />
+            <SelectValue>{(chosen: V) => <OptionLabel option={options.find((option) => option.value === chosen)} fallback={chosen} />}</SelectValue>
           </SelectTrigger>
           <SelectContent>
             {options.map((option) => (
               <SelectItem key={option.value} value={option.value} disabled={option.disabled}>
-                {option.label}
+                <OptionLabel option={option} fallback={option.value} />
               </SelectItem>
             ))}
           </SelectContent>

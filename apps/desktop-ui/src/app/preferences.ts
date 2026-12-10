@@ -61,7 +61,8 @@ function chosen(stored: AppearancePreferences): Chosen {
   return {
     theme: stored.theme.mode === "system" ? "system" : stored.theme.theme,
     systemThemes: stored.systemThemes,
-    locale: stored.language,
+    // A stored language this build does not ship reads as English (UK); nothing is written back.
+    locale: isLocale(stored.language) ? stored.language : DEFAULT_LOCALE,
     singleKeyShortcuts: stored.singleKeyShortcuts,
   }
 }

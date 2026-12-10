@@ -22,6 +22,7 @@ import { resetCloseRuns } from "./close-run"
 import { ProjectPage } from "./project-page"
 import { ProjectsPage } from "./projects-page"
 import { pathText } from "./words"
+import { openWrapUp } from "./wrap-up.test-utils"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
@@ -50,7 +51,7 @@ const INPUTS: ProjectInputs_Serialize = {
 }
 
 function preview(over: Partial<ApplyPreview_Serialize> = {}): ApplyPreview_Serialize {
-  return { projectId: P, desiredRevision: 4, appliedGeneration: null, basisDigest: "digest-a", projectFolder: path("/p/Cygnus HOO"), mode: "symlinks", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], blockers: [], ...over }
+  return { projectId: P, desiredRevision: 4, appliedGeneration: null, basisDigest: "digest-a", projectFolder: path("/p/Cygnus HOO"), mode: "symlinks", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [], ...over }
 }
 
 function report(over: Partial<ApplyReport_Serialize> = {}): ApplyReport_Serialize {
@@ -347,8 +348,8 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
   it("holds Archive without an archive destination, naming where to add one", async () => {
     const user = userEvent.setup()
     const { sent } = host({ project_wrap_up_status: () => status({ records: [recorded("clean_up"), recorded("trash")], current: "archive" }) })
-    renderAt(`/projects/${P}?stage=wrap-up`)
-    await user.click(await screen.findByRole("button", { name: m.wrapup_action() }))
+    renderAt(`/projects/${P}`)
+    await openWrapUp(user)
     await user.click(await screen.findByRole("menuitem", { name: `${m.wrapup_archive_title()}…` }))
     const dialog = await screen.findByRole("dialog", { name: m.wrapup_archive_title() })
     await waitFor(() => expect(sent("library_list_locations").length).toBeGreaterThan(0))
@@ -373,7 +374,7 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
           return statusReads === 2 ? { state: "running", progress: archiveProgress } : { state: "stopped", progress: archiveProgress }
         },
       })
-      renderAt(`/projects/${P}?stage=wrap-up`)
+      renderAt(`/projects/${P}`)
       await waitFor(() => expect(sent("project_close_status")).toHaveLength(1))
       // Check halfway between polls: shouldAdvanceTime also moves the clock with real time,
       // so margins stay far wider than that drift.
@@ -408,7 +409,7 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
           return closeStatusReads === 1 ? { state: "running", progress: archiveProgress } : { state: "settled", report: { ...archiveProgress, settled: true } }
         },
       })
-      renderAt(`/projects/${P}?stage=wrap-up`)
+      renderAt(`/projects/${P}`)
 
       expect(await screen.findByText(m.wrapup_closing())).toBeInTheDocument()
       await act(() => vi.advanceTimersByTimeAsync(2000))
@@ -428,7 +429,7 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
       project_wrap_up_status: () => status({ lifecycle: "closing", blocker: { blocker: "not_open", lifecycle: "closing" }, records: [recorded("clean_up"), recorded("trash"), recorded("archive")], current: null }),
       project_close_status: () => ({ state: "running", progress: archiveProgress }),
     })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
 
     expect(await screen.findByText(m.wrapup_closing())).toBeInTheDocument()
     expect(await screen.findByText(m.operation_progress_count({ done: "1", total: "2", unit: m.op_unit_files() }))).toBeInTheDocument()
@@ -441,8 +442,11 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
       project_list: () => [summary("closing")],
       project_wrap_up_status: () => status({ lifecycle: "closing", blocker: { blocker: "not_open", lifecycle: "closing" }, records: [recorded("clean_up"), recorded("trash"), recorded("archive")], current: null }),
     })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     expect(await screen.findByText(m.wrapup_closing_state())).toBeInTheDocument()
+    // The notice sits above the tabs; the Sessions tab settling remounts it, so click the Stop on screen now.
+    await screen.findByRole("tab", { name: new RegExp(m.project_tab_sessions()) })
+    await waitFor(() => expect(screen.queryByLabelText(m.common_loading())).toBeNull())
     await user.click(screen.getByRole("button", { name: m.wrapup_stop_archive() }))
     await waitFor(() => expect(sent("project_close_stop")).toHaveLength(1))
   })
@@ -707,6 +711,50 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     await save(dialog, user)
     await waitFor(() => expect(sent("project_set_goals")).toHaveLength(1))
     expect(sent("project_set_goals")[0]!.args).toMatchObject({ goals: [{ channel: "Ha", goalSeconds: 43_200 }] })
+  })
+
+  it("reads unmet, met, unmet as a goal goes 10 h, 9 h, 10 h, and the Project stays open (J22 S12)", async () => {
+    const user = userEvent.setup()
+    const IN_PROJECT_SECONDS = 34_200
+    let goalSeconds = 36_000
+    const tally = { frames: 114, seconds: IN_PROJECT_SECONDS, unknownExposureFrames: 0, unknownImageTypeFrames: 0 }
+    const { sent } = host(
+      answers({
+        project_get: () => ({ ...record, goals: [{ ...record.goals[0]!, goalSeconds }] }),
+        project_set_goals: (fields) => {
+          goalSeconds = (fields.goals as { goalSeconds: number }[])[0]!.goalSeconds
+          return { ...record, revision: 5 }
+        },
+        project_progress: () => ({
+          projectId: P,
+          revision: 4,
+          warnings: [],
+          goals: [{ goal: { ...record.goals[0]!, goalSeconds }, inProject: tally, captured: tally, met: IN_PROJECT_SECONDS >= goalSeconds, qualityBars: [], unknownForBar: 0 }],
+        }),
+      }),
+    )
+    const status = () => within(screen.getByRole("table", { name: m.project_goals_of({ name: "Cygnus HOO" }) })).queryByText(m.status_done())
+    const setHours = async (hours: string) => {
+      const edit = await screen.findByRole("button", { name: `${m.project_goals_edit()}…` })
+      await waitFor(() => expect(edit).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(edit)
+      const dialog = await screen.findByRole("dialog", { name: m.project_goals_edit() })
+      const field = within(within(dialog).getByRole("region", { name: "NGC 7000" })).getByRole("spinbutton", { name: m.goal_hours() })
+      await user.clear(field)
+      await user.type(field, hours)
+      await save(dialog, user)
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: m.project_goals_edit() })).toBeNull())
+    }
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    await waitFor(() => expect(sent("project_progress").length).toBeGreaterThan(0))
+    expect(status()).toBeNull()
+    await setHours("9")
+    await waitFor(() => expect(status()).not.toBeNull())
+    await setHours("10")
+    await waitFor(() => expect(status()).toBeNull())
+    expect(sent("project_set_goals").map((c) => (c.args.goals as { goalSeconds: number }[])[0]!.goalSeconds)).toEqual([32_400, 36_000])
+    expect(sent("project_close")).toEqual([])
   })
 
   it("asks before a template replaces the goals, then shows what the library kept", async () => {

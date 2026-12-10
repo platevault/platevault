@@ -196,4 +196,16 @@ describe("preferences", () => {
     await Promise.resolve()
     expect(calls).toEqual([])
   })
+
+  it("boots in English (UK) and writes nothing when the stored language is not shipped", async () => {
+    const calls = inShell(() => view({ ...stored, language: "xx-YY" as AppearancePreferences["language"] }))
+    window.__PLATEVAULT_PREFERENCES__ = view({ ...stored, language: "xx-YY" as AppearancePreferences["language"] })
+    const { getPreferences } = await load()
+
+    expect(getPreferences().locale).toBe("en-GB")
+    expect(document.documentElement.lang).toBe("en-GB")
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls.map(([command]) => command)).toEqual(["library_preferences"])
+    expect(getPreferences().locale).toBe("en-GB")
+  })
 })

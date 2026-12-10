@@ -60,7 +60,7 @@ Done means:
 - **Do:** Open `Cygnus HOO` from the Target page's Projects box. On Sessions, open **Add sessions…**, select the five available RedCat sessions dated 18, 24, 26, 28 and 30 Sep, and add them. Open View, keep the default **Symlinks** mode, choose **Apply…**, review the changes and folder tree, then apply.
 - **Expect:** The Project has subjects NGC 6888 and NGC 7000, rig `RedCat`, and the five chosen sessions in groups by rig and framing. The Sessions step shows the other matching RedCat suggestion as Offline, not added. The Apply sheet lists the five additions and the new View folder tree. After applying, `Cygnus HOO/View/` contains the five sessions in the layout for their groups and nights. NGC 7000's goals read Ha `9h15 in project · 9h15 captured · goal 10h` and OIII `8h35 in project · 10h35 captured · goal 10h`; both are unmet.
 - **Expect (negative):** The Project adds no session without the user's action. The offline 12 Sep original is not needed by this Apply; no original is moved, renamed or modified, and no quality state changes. The Project stays Open, and no goal reads "in project" above "captured".
-- **Trace:** PRJ-FR-04, PRJ-FR-07, PRJ-FR-08, PRJ-FR-27, PRJ-FR-31 · VSEL-FR-03, VSEL-FR-12, VSEL-FR-14, VSEL-FR-16 · FR-033, FR-034 · D-W94, D-W95, D-W96, D-W100
+- **Trace:** PRJ-FR-04 (primary), PRJ-FR-07, PRJ-FR-08, PRJ-FR-27, PRJ-FR-31 · VSEL-FR-03, VSEL-FR-12, VSEL-FR-14, VSEL-FR-16 · FR-033, FR-034 · D-W94, D-W95, D-W96, D-W100
 
 ### S2c — Change a subject's Target to one with hidden goals {#S2c}
 
@@ -74,14 +74,14 @@ Done means:
 - **Do:** On the Project's Sessions step, read the groups, their sessions and the suggestions.
 - **Expect:** The Project's Sessions step lists the five added RedCat sessions in their rig and framing groups. The 12 Sep RedCat session remains an Offline suggestion with its last-observed values. The other-camera session is not suggested while `Esprit` is absent from the Project's rig list.
 - **Expect (negative):** Suggestions do not become Project sessions until the user adds them. No action on this page changes the source files or library quality.
-- **Trace:** PRJ-FR-07, PRJ-FR-08, PRJ-FR-09, PRJ-FR-27, PRJ-FR-31 · VSEL-FR-03, VSEL-FR-09 · LIB-FR-17, LIB-FR-20, LIB-FR-23 · D-W94, D-W95, D-W96, D-W105
+- **Trace:** PRJ-FR-07 (primary), PRJ-FR-08, PRJ-FR-09, PRJ-FR-27, PRJ-FR-31 · VSEL-FR-03, VSEL-FR-09 · LIB-FR-17, LIB-FR-20, LIB-FR-23 · D-W94, D-W95, D-W96, D-W105
 
 ### S6 — Check the link from both sides and rename {#S6}
 
 - **Do:** Open Targets on My targets, then open NGC 7000's Target page and choose `Cygnus HOO` in its Projects box. On the Project header, choose **Edit…**, change the name to `Cygnus HOO bicolour` and save, then open NGC 7000's Target page again. Open **Projects**, open the `Cygnus HOO bicolour` row's menu, choose **Edit…**, change the name back to `Cygnus HOO` and save.
 - **Expect:** My targets lists NGC 7000 as a favourite, with the badge `Project Cygnus HOO`. The Target page lists the Project, and choosing it opens the Project page with NGC 7000 among its subjects. **Edit…** offers the Project's name and notes from the header and row menu. After each rename, the Project header, My targets badge and Target page's Projects box show the new name; its subjects, groups and sessions remain linked to the same Project identity.
 - **Expect (negative):** Renaming leaves the subject and its Target attached because the link is by identity. Neither rename changes the Project's notes, goals, groups or sessions. The View does not change before Apply.
-- **Trace:** PRJ-FR-01, PRJ-FR-05, PRJ-FR-07 · PLAN-TGT-FR-01 · D-W94, D-W97, D-W100
+- **Trace:** PRJ-FR-01 (primary), PRJ-FR-05, PRJ-FR-07 · PLAN-TGT-FR-01 · D-W94, D-W97, D-W100
 
 ### S7 — Add the other-camera session from Not in any Project {#S7}
 

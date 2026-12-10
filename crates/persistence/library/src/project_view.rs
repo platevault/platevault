@@ -811,10 +811,6 @@ async fn held_basis(
             if readiness != SessionReadiness::Ready {
                 basis.not_ready.push((session_id, readiness));
             }
-            let Some(settled) = calibration.settled() else {
-                basis.unsettled.push((session_id, calibration.unsettled_kinds()));
-                continue;
-            };
             let captures = held.captures.remove(&session_id).unwrap_or_default();
             let live: Vec<&Asset> = captures
                 .iter()
@@ -822,9 +818,14 @@ async fn held_basis(
                 .flat_map(|capture| &capture.copies)
                 .filter_map(|copy| held.live.get(&copy.asset_id))
                 .collect();
+            // Light metadata feeds the dark settings key; an unresolved flat or bias must not hide it.
             if let Some(first) = live.first() {
                 basis.metadata.insert(session_id, first.effective.clone());
             }
+            let Some(settled) = calibration.settled() else {
+                basis.unsettled.push((session_id, calibration.unsettled_kinds()));
+                continue;
+            };
             for asset in live.into_iter().filter(|asset| asset.observed != asset.effective) {
                 basis.corrected.insert(
                     asset.id,

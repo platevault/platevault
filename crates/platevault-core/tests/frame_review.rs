@@ -157,9 +157,10 @@ async fn finished(review: &FrameReview, run: Uuid) -> MeasurementRun {
     }
 }
 
-/// Wait until `run` publishes a settled frame.
+/// Wait until `run` publishes a settled frame, allowing more than the 90 s a worker
+/// settles a frame in (see `finished`).
 async fn settled_frame(progress: &mut broadcast::Receiver<MeasurementProgress>, run: Uuid) {
-    tokio::time::timeout(Duration::from_secs(60), async {
+    tokio::time::timeout(Duration::from_secs(120), async {
         loop {
             match progress.recv().await {
                 Ok(event) if event.operation_id == run && event.asset_id.is_some() => {
@@ -335,6 +336,9 @@ async fn multichannel_measurement_failure_has_its_own_stable_ipc_code() {
     let wire = serde_json::to_value(detail.record.unwrap()).unwrap();
     assert_eq!(wire["outcome"], "failed");
     assert_eq!(wire["code"], "multichannel_unqualified");
+    let stars = indexed.review().frame_stars(indexed.id("colour.fits")).await.unwrap();
+    assert_eq!(stars.state.state, FrameStateKind::Failed);
+    assert_eq!(stars.stars, []);
     assert_eq!(run.counters.failed, 1);
 }
 
@@ -499,19 +503,34 @@ async fn frame_states_come_from_the_catalog_and_a_run_queues_only_frames_without
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn cancel_keeps_committed_records_and_reopening_marks_the_running_run_interrupted() {
-    let mut indexed = Indexed::new(|root| write_frames(root, 64)).await;
+async fn cancel_keeps_committed_records_and_a_new_start_queues_only_the_rest() {
+    let indexed = Indexed::new(|root| write_frames(root, 64)).await;
     let assets = indexed.assets();
     let before = indexed.library_state().await;
     let review = indexed.review();
     let mut progress = review.subscribe_measurement_progress();
     let run = review.start_measurement(&assets, &[]).await.unwrap();
     settled_frame(&mut progress, run.operation_id).await;
-    let requested = review.cancel_measurement(run.operation_id).await.unwrap();
-    assert_eq!(requested.operation_id, run.operation_id);
-    let canceled = finished(review, run.operation_id).await;
-    assert_eq!(canceled.state, RunState::Canceled);
-    assert!(canceled.finished_at.is_some());
+    drop(progress);
+    let ended = match review.cancel_measurement(run.operation_id).await {
+        // An acknowledged cancel holds the run: it must end Canceled.
+        Ok(requested) => {
+            assert_eq!(requested.operation_id, run.operation_id);
+            let ended = finished(review, run.operation_id).await;
+            assert_eq!(ended.state, RunState::Canceled);
+            ended
+        }
+        // On a fast host the last frame can settle before the cancel lands;
+        // the unit test in `src/frame_review.rs` covers a cancel with work left.
+        Err(LibraryError::Conflict { id, .. }) => {
+            assert_eq!(id, run.operation_id);
+            let ended = review.measurement_status(run.operation_id).await.unwrap();
+            assert_eq!(ended.state, RunState::Completed);
+            ended
+        }
+        Err(error) => panic!("cancel failed: {error:?}"),
+    };
+    assert!(ended.finished_at.is_some());
 
     let states = review.frame_states(&assets).await.unwrap();
     let cached: BTreeSet<Uuid> = states
@@ -520,8 +539,10 @@ async fn cancel_keeps_committed_records_and_reopening_marks_the_running_run_inte
         .map(|state| state.asset_id)
         .collect();
     assert!(!cached.is_empty(), "committed records stay");
-    assert!(cached.len() < assets.len(), "cancel left frames unmeasured");
-    assert_eq!(canceled.counters.measured, cached.len() as u64);
+    if ended.state == RunState::Completed {
+        assert_eq!(cached.len(), assets.len(), "a completed run cached every frame");
+    }
+    assert_eq!(ended.counters.measured, cached.len() as u64);
     for state in &states {
         if !cached.contains(&state.asset_id) {
             assert_eq!(state.state, FrameStateKind::NotMeasured);
@@ -536,35 +557,74 @@ async fn cancel_keeps_committed_records_and_reopening_marks_the_running_run_inte
     assert_ne!(restart.operation_id, run.operation_id);
     assert_eq!(restart.counters.already_cached, cached.len() as u64);
     assert_eq!(restart.counters.remaining, (assets.len() - cached.len()) as u64);
-    settled_frame(&mut progress, restart.operation_id).await;
-    drop(progress);
+    let restart = finished(review, restart.operation_id).await;
+    assert_eq!(restart.state, RunState::Completed);
+    let states = review.frame_states(&assets).await.unwrap();
+    assert!(states.iter().all(|state| state.state == FrameStateKind::Cached));
+    assert_eq!(indexed.library_state().await, before);
+    indexed.assert_manifest();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reopening_marks_the_running_run_interrupted_and_keeps_its_committed_records() {
+    let mut indexed = Indexed::new(|root| write_frames(root, 2)).await;
+    let assets = indexed.assets();
+    let (committed, pending) = (assets[0], assets[1]);
+    let before = indexed.library_state().await;
+
+    // A measured record for the committed frame, from a completed run.
+    let review = indexed.review();
+    let first = review.start_measurement(&[committed], &[]).await.unwrap();
+    let first = finished(review, first.operation_id).await;
+    assert_eq!(first.state, RunState::Completed);
+    let measured = review.frame_states(&[committed]).await.unwrap()[0].measurement_id.unwrap();
+
+    // Seed the run an app exit leaves behind: one frame committed, one still
+    // queued. No worker runs it, so nothing settles before the reopen.
+    let catalog = indexed.library().catalog();
+    let template = catalog.measurement(measured).await.unwrap();
+    let seeded = catalog.begin_measurement_run(&template.method, &assets, 0).await.unwrap();
+    let record = MeasurementRecord {
+        id: Uuid::new_v4(),
+        run_id: seeded.operation_id,
+        dequeue_sequence: 1,
+        ..template
+    };
+    let running = catalog.record_measurement(seeded.operation_id, &record).await.unwrap();
+    assert_eq!(running.state, RunState::Running);
+    assert_eq!((running.counters.measured, running.counters.remaining), (1, 1));
 
     // Reopening the library mid-run reads Interrupted.
     indexed.reopen().await;
     let review = indexed.review();
-    let interrupted = review.measurement_status(restart.operation_id).await.unwrap();
+    let interrupted = review.measurement_status(seeded.operation_id).await.unwrap();
     assert_eq!(interrupted.state, RunState::Interrupted);
-    assert!(interrupted.counters.remaining > 0);
+    assert_eq!((interrupted.counters.measured, interrupted.counters.remaining), (1, 1));
     let runs = review.list_runs(0, 10).await.unwrap();
     let runs: Vec<(Uuid, RunState)> =
         runs.iter().map(|run| (run.operation_id, run.state)).collect();
     assert_eq!(
         runs,
-        [(restart.operation_id, RunState::Interrupted), (run.operation_id, RunState::Canceled)]
+        [(seeded.operation_id, RunState::Interrupted), (first.operation_id, RunState::Completed)]
     );
-    let states = review.frame_states(&assets).await.unwrap();
-    let cached_now = states.iter().filter(|state| state.state == FrameStateKind::Cached).count();
-    assert!(cached_now > cached.len());
-    assert!(states
-        .iter()
-        .all(|state| matches!(state.state, FrameStateKind::Cached | FrameStateKind::NotMeasured)));
 
+    // The interrupted run's committed record survives; its queued frame does not.
+    let states = review.frame_states(&assets).await.unwrap();
+    assert_eq!(states[0].state, FrameStateKind::Cached);
+    assert_eq!(states[0].measurement_id, Some(record.id));
+    let kept = indexed.library().catalog().measurement(record.id).await.unwrap();
+    assert_eq!(kept, record);
+    assert_eq!(states[1].asset_id, pending);
+    assert_eq!(states[1].state, FrameStateKind::NotMeasured);
+
+    // A new start queues only the frame without a record.
     let last = review.start_measurement(&assets, &[]).await.unwrap();
-    assert_eq!(last.counters.already_cached, cached_now as u64);
+    assert_eq!((last.counters.already_cached, last.counters.remaining), (1, 1));
     let last = finished(review, last.operation_id).await;
     assert_eq!(last.state, RunState::Completed);
     let states = review.frame_states(&assets).await.unwrap();
     assert!(states.iter().all(|state| state.state == FrameStateKind::Cached));
+    assert_eq!(states[0].measurement_id, Some(record.id), "the kept record is reused");
     assert_eq!(indexed.library_state().await, before);
     indexed.assert_manifest();
 }
