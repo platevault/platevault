@@ -1719,6 +1719,7 @@
     }
   ],
   "tonight_curve_default": "Default {value}",
+  "moon_limits_cell": "{band} · {field}",
   "tonight_curve_incomplete": "{band}: enter both values",
   "domain_grade_badge": "{band} {grade}",
   "domain_grade_good": "good",
