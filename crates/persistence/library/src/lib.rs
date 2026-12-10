@@ -216,6 +216,11 @@ pub use calibration::{
     CalibrationInputDetail, CalibrationInputSummary, HeldLight, InputCopy, InputGroup, InputMember,
     InputQuery, ProjectDarkBasis,
 };
+#[cfg(all(test, unix))]
+extern crate self as persistence_library;
+#[cfg(all(test, unix))]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
 mod trash;
 pub use trash::{TrashEpisode, TrashedAsset, TrashedFrame, TrashedQuery};
 mod frame_thumbnails;

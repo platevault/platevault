@@ -234,3 +234,12 @@ night_spans
 quantize
 set_integer
 write_xisf
+
+# astro-plan-z88xu: the audit, inbox and roots pages now read through
+# read_audit_page, read_inbox_list_snapshot and read_roots_snapshot, one read
+# transaction each. These pool wrappers stay as the public API for tests and
+# non-snapshot callers.
+count_audit_entries
+grouping_keys_for_items
+last_scanned_by_root
+list_active_flags

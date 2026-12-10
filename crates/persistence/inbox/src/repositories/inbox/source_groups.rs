@@ -262,8 +262,8 @@ pub struct InboxSourceGroupListRow {
 ///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on connection failure.
-pub async fn list_unclassified_source_groups(
-    pool: &SqlitePool,
+pub async fn list_unclassified_source_groups_conn(
+    conn: &mut SqliteConnection,
     limit: i64,
 ) -> DbResult<Vec<InboxSourceGroupListRow>> {
     let rows = sqlx::query_as::<_, InboxSourceGroupListRow>(
@@ -287,7 +287,19 @@ pub async fn list_unclassified_source_groups(
          LIMIT ?",
     )
     .bind(limit)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     Ok(rows)
+}
+
+/// Pool variant of [`list_unclassified_source_groups_conn`]; reads on one pooled connection.
+///
+/// # Errors
+/// Returns `DbError::Database` if the query fails.
+pub async fn list_unclassified_source_groups(
+    pool: &SqlitePool,
+    limit: i64,
+) -> DbResult<Vec<InboxSourceGroupListRow>> {
+    let mut conn = pool.acquire().await?;
+    list_unclassified_source_groups_conn(&mut conn, limit).await
 }
