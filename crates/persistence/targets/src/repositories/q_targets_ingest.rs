@@ -192,7 +192,11 @@ pub async fn insert_ingest_resolution(
     Ok(())
 }
 
-/// Mark an `ingest_resolution` row `resolved`, linking it to `target_id`.
+/// Mark an `ingest_resolution` row `resolved`, linking it to `target_id`,
+/// whatever its current state (inline cache-hit path: a re-ingested frame
+/// whose `OBJECT` now hits the cache resolves an earlier `unresolved` row).
+///
+/// The background drain uses [`resolve_pending_ingest_resolution`] instead.
 ///
 /// # Errors
 ///
@@ -210,7 +214,35 @@ pub async fn mark_ingest_resolution_resolved(
     Ok(())
 }
 
-/// Mark an `ingest_resolution` row `unresolved`, incrementing `attempts`.
+/// Drain write: resolve a row only while it is still `pending`.
+///
+/// The plan listener and the periodic timer can both select the same pending
+/// row; the guard makes the first writer win. Returns `true` when this call
+/// changed the row, `false` when another drain already settled it.
+///
+/// # Errors
+///
+/// Returns `persistence_core::DbError::Database` on query failure.
+pub async fn resolve_pending_ingest_resolution(
+    pool: &SqlitePool,
+    row_id: &str,
+    target_id: &str,
+) -> DbResult<bool> {
+    let res = sqlx::query(
+        "UPDATE ingest_resolution SET state = 'resolved', target_id = ?
+         WHERE id = ? AND state = 'pending'",
+    )
+    .bind(target_id)
+    .bind(row_id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Drain write: mark a row `unresolved` and bump `attempts`, only while it is
+/// still `pending` with the `attempts` value the drain read. A stale miss can
+/// never overwrite another drain's resolution. Returns `true` when this call
+/// changed the row.
 ///
 /// # Errors
 ///
@@ -219,13 +251,17 @@ pub async fn mark_ingest_resolution_unresolved(
     pool: &SqlitePool,
     row_id: &str,
     attempts: i64,
-) -> DbResult<()> {
-    sqlx::query("UPDATE ingest_resolution SET state = 'unresolved', attempts = ? WHERE id = ?")
-        .bind(attempts + 1)
-        .bind(row_id)
-        .execute(pool)
-        .await?;
-    Ok(())
+) -> DbResult<bool> {
+    let res = sqlx::query(
+        "UPDATE ingest_resolution SET state = 'unresolved', attempts = ?
+         WHERE id = ? AND state = 'pending' AND attempts = ?",
+    )
+    .bind(attempts + 1)
+    .bind(row_id)
+    .bind(attempts)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() > 0)
 }
 
 /// List up to `limit` `pending` `ingest_resolution` rows, oldest-inserted
@@ -452,7 +488,8 @@ pub async fn list_unlinked_acquisition_sessions(
 }
 
 /// Set `canonical_target_id` on an `acquisition_session` row, only if it is
-/// currently `NULL` (never overwrites an already-linked session).
+/// currently `NULL` (never overwrites an already-linked session). Returns
+/// `true` when this call linked the session.
 ///
 /// # Errors
 ///
@@ -461,8 +498,8 @@ pub async fn set_acquisition_session_canonical_target_if_null(
     pool: &SqlitePool,
     session_id: &str,
     target_id: &str,
-) -> DbResult<()> {
-    sqlx::query(
+) -> DbResult<bool> {
+    let res = sqlx::query(
         "UPDATE acquisition_session SET canonical_target_id = ?
          WHERE id = ? AND canonical_target_id IS NULL",
     )
@@ -470,5 +507,5 @@ pub async fn set_acquisition_session_canonical_target_if_null(
     .bind(session_id)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(res.rows_affected() > 0)
 }

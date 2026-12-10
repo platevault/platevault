@@ -444,7 +444,18 @@ async fn unknown_object_session_backfills_after_resolve() {
     assert_eq!(linked, 1, "the session was back-filled");
 
     let sessions = session_rows(pool).await;
-    assert!(sessions[0].2.is_some(), "canonical_target_id back-filled after resolve");
+    let (resolved_target,): (String,) = sqlx::query_as(
+        "SELECT target_id FROM ingest_resolution
+         WHERE object_raw = 'WeirdObject 42' AND state = 'resolved'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        sessions[0].2.as_deref(),
+        Some(resolved_target.as_str()),
+        "session back-filled to exactly the resolved target"
+    );
 }
 
 // ── T008 (spec 048): real ingest path populates session size totals ──────────────
