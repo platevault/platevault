@@ -119,10 +119,7 @@ impl Library {
     /// leave the shared bindings alone; add one when the UI must tell them apart.
     async fn criteria_unreadable_tonight(&self) -> Result<Tonight, LibraryError> {
         let catalog = self.catalog();
-        let site = match catalog.list_sites().await?.default_site_id {
-            Some(id) => Some(catalog.site(id).await?),
-            None => None,
-        };
+        let site = catalog.default_site().await?;
         let reason = if site.is_some() {
             HomePlanningUnavailable::NoCriteria
         } else {

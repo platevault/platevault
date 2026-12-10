@@ -457,10 +457,7 @@ impl Library {
         if let Some(id) = id {
             return self.catalog().site(id).await.map(Some);
         }
-        match self.catalog().list_sites().await?.default_site_id {
-            Some(default) => self.catalog().site(default).await.map(Some),
-            None => Ok(None),
-        }
+        self.catalog().default_site().await
     }
 
     /// Every saved Target record by id.

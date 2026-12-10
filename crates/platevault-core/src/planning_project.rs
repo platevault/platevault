@@ -212,10 +212,7 @@ impl Library {
         probe.validate()?;
         let site = match query.site_id {
             Some(id) => Some(self.catalog().site(id).await?),
-            None => match self.catalog().list_sites().await?.default_site_id {
-                Some(id) => Some(self.catalog().site(id).await?),
-                None => None,
-            },
+            None => self.catalog().default_site().await?,
         };
         let (project, subjects) = self.project_gaps(query.project_id).await?;
         let mut targets = Vec::with_capacity(project.subjects.len());

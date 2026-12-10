@@ -244,11 +244,12 @@ impl Library {
     /// The default site and Home's stored criteria Tonight is computed
     /// under, or what is missing, the site first.
     async fn home_planning(&self) -> Result<HomePlanning, LibraryError> {
-        let Some(site) = self.catalog().list_sites().await?.default_site_id else {
+        // The site and the criteria from one snapshot (D-W151).
+        let (site, criteria) = self.catalog().home_basis().await?;
+        let Some(site) = site else {
             return Ok(HomePlanning::Unavailable(HomePlanningUnavailable::NoSite, None));
         };
-        let site = self.catalog().site(site).await?;
-        Ok(match self.home_criteria().await?.criteria {
+        Ok(match criteria.criteria {
             Some(criteria) => HomePlanning::Ready(site, criteria),
             None => HomePlanning::Unavailable(HomePlanningUnavailable::NoCriteria, Some(site)),
         })

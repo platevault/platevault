@@ -11,9 +11,9 @@
 
 use platevault_model::{
     validate_lead_minutes, BlockReason, DefaultSiteSaved, DeliveryState, HomeCriteria,
-    LibraryError, ObservingSite, PlanCriteria, PlanRecord, PlanningSettings, PlanningSites,
-    ReminderDelivery, ReminderInput, ReminderLeadTime, ReminderSubscription, Revision, SiteInput,
-    SiteSaved, SubscriptionState, WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
+    LibraryError, MoonAvoidance, ObservingSite, PlanCriteria, PlanRecord, PlanningSettings,
+    PlanningSites, ReminderDelivery, ReminderInput, ReminderLeadTime, ReminderSubscription,
+    Revision, SiteInput, SiteSaved, SubscriptionState, WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
 };
 use std::collections::BTreeMap;
 
@@ -29,6 +29,7 @@ use super::{
     conflict, db_revision, from_json, load_target, next_revision, now, parse_uuid, revision,
     to_json, Catalog, Result, MAX_PAGE,
 };
+use crate::workflow_settings::read_workflow_settings;
 
 /// The identity a Conflict on the planning settings names.
 pub const PLANNING_SETTINGS_ID: Uuid = Uuid::from_u128(0x7a3c_51e0_0072_5000_8000_0000_0000_0001);
@@ -63,6 +64,20 @@ pub struct DeliveryClaim {
     pub window_end_utc: OffsetDateTime,
     pub night: Date,
     pub due_at: OffsetDateTime,
+}
+
+/// Every stored input of Home's calendar read from one snapshot: the default
+/// site, Home's criteria, the Moon avoidance and the Targets in each night's
+/// plan over the range.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalendarInputs {
+    /// The default site's row; none when no default is set.
+    pub site: Option<ObservingSite>,
+    pub criteria: HomeCriteria,
+    pub moon_avoidance: MoonAvoidance,
+    /// The Targets in each night's plan, in schedule order; nights with an
+    /// empty plan are left out.
+    pub planned: BTreeMap<Date, Vec<Uuid>>,
 }
 
 /// What the notification adapter answered for a claimed identity.
@@ -173,6 +188,47 @@ impl Catalog {
     pub async fn list_sites(&self) -> Result<PlanningSites> {
         let mut conn = self.reader().await?;
         read_sites(&mut conn, || async {}).await
+    }
+
+    /// The default site's row, read with the default from one snapshot; none
+    /// when no default is set.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn default_site(&self) -> Result<Option<ObservingSite>> {
+        let mut conn = self.reader().await?;
+        let mut tx = conn.begin().await?;
+        let site = load_default_site(&mut tx).await?;
+        tx.commit().await?;
+        Ok(site)
+    }
+
+    /// The default site's row and Home's criteria from one snapshot, so a
+    /// site switch and a criteria save committed while it reads cannot pair
+    /// one commit's site with another's criteria.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog or recorded criteria
+    /// that are not valid.
+    pub async fn home_basis(&self) -> Result<(Option<ObservingSite>, HomeCriteria)> {
+        let mut conn = self.reader().await?;
+        let mut tx = conn.begin().await?;
+        let site = load_default_site(&mut tx).await?;
+        let criteria = load_home_criteria(&mut tx).await?;
+        tx.commit().await?;
+        Ok((site, criteria))
+    }
+
+    /// Home's calendar inputs from `first` to `last`, inclusive, from one
+    /// snapshot, so a default site switch and a plan change committed while
+    /// it reads cannot pair one commit's site with another's Targets.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read, or for recorded
+    /// criteria, a night or a Target id that is corrupt.
+    pub async fn calendar_inputs(&self, first: Date, last: Date) -> Result<CalendarInputs> {
+        let mut conn = self.reader().await?;
+        read_calendar_inputs(&mut conn, first, last, || async {}).await
     }
 
     /// # Errors
@@ -436,23 +492,7 @@ impl Catalog {
         last: Date,
     ) -> Result<BTreeMap<Date, Vec<Uuid>>> {
         let mut conn = self.reader().await?;
-        let rows = sqlx::query(
-            "SELECT night, target_id FROM night_plan_targets WHERE night BETWEEN ?1 AND ?2 \
-             ORDER BY night, position",
-        )
-        .bind(night_text(first)?)
-        .bind(night_text(last)?)
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut planned: BTreeMap<Date, Vec<Uuid>> = BTreeMap::new();
-        for row in rows {
-            let night = parse_night(&row.try_get::<String, _>("night")?)?;
-            planned
-                .entry(night)
-                .or_default()
-                .push(parse_uuid(&row.try_get::<String, _>("target_id")?)?);
-        }
-        Ok(planned)
+        load_planned_targets(&mut conn, first, last).await
     }
 
     /// Commit an activation as `enabled`, or `blocked` with its reason, only
@@ -781,6 +821,68 @@ async fn load_site(conn: &mut SqliteConnection, id: Uuid) -> Result<ObservingSit
         .await?
         .ok_or_else(|| LibraryError::NotFound(format!("site {id}")))?;
     site_row(&row)
+}
+
+/// The default site's row; none when no default is set. Call it inside a
+/// read transaction so the default and its row come from one snapshot.
+async fn load_default_site(conn: &mut SqliteConnection) -> Result<Option<ObservingSite>> {
+    match load_settings(conn).await?.default_site_id {
+        Some(id) => load_site(conn, id).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The Targets in each night's plan from `first` to `last`, in one ordered
+/// SELECT; nights with an empty plan are left out.
+async fn load_planned_targets(
+    conn: &mut SqliteConnection,
+    first: Date,
+    last: Date,
+) -> Result<BTreeMap<Date, Vec<Uuid>>> {
+    let rows = sqlx::query(
+        "SELECT night, target_id FROM night_plan_targets WHERE night BETWEEN ?1 AND ?2 \
+         ORDER BY night, position",
+    )
+    .bind(night_text(first)?)
+    .bind(night_text(last)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut planned: BTreeMap<Date, Vec<Uuid>> = BTreeMap::new();
+    for row in rows {
+        let night = parse_night(&row.try_get::<String, _>("night")?)?;
+        planned
+            .entry(night)
+            .or_default()
+            .push(parse_uuid(&row.try_get::<String, _>("target_id")?)?);
+    }
+    Ok(planned)
+}
+
+// Home's calendar inputs in one read transaction: the default site, its row,
+// Home's criteria, the Moon avoidance and the plans' Targets. `between` runs after the default is
+// read; production passes a no-op.
+async fn read_calendar_inputs<F, Fut>(
+    conn: &mut SqliteConnection,
+    first: Date,
+    last: Date,
+    between: F,
+) -> Result<CalendarInputs>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let settings = load_settings(&mut tx).await?;
+    between().await;
+    let site = match settings.default_site_id {
+        Some(id) => Some(load_site(&mut tx, id).await?),
+        None => None,
+    };
+    let criteria = load_home_criteria(&mut tx).await?;
+    let moon_avoidance = read_workflow_settings(&mut tx).await?.0.moon_avoidance;
+    let planned = load_planned_targets(&mut tx, first, last).await?;
+    tx.commit().await?;
+    Ok(CalendarInputs { site, criteria, moon_avoidance, planned })
 }
 
 async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettings> {
@@ -1197,6 +1299,39 @@ mod tests {
         assert!(cleared.updated_at.is_some());
         let absent = catalog.night_plan(date!(2026 - 10 - 25)).await.unwrap();
         assert_eq!((absent.revision, absent.updated_at), (0, None));
+        catalog.close().await.unwrap();
+    }
+
+    /// Home's calendar reads its site and its plans from one snapshot: a
+    /// default switched from A to B, then T added to a night, both committed
+    /// between the reads, must not show (A, [T]), a pair no commit had.
+    #[tokio::test]
+    async fn the_calendar_reads_its_default_site_and_plans_from_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let night = date!(2026 - 10 - 24);
+        let a = catalog.save_site(None, None, &site_input("A".into())).await.unwrap().site;
+        let b = catalog.save_site(None, None, &site_input("B".into())).await.unwrap().site;
+        catalog.set_default_site(Some(a.id), 0).await.unwrap();
+        let target = catalog.save_target(&candidate(), None).await.unwrap().candidate.id;
+
+        let mut conn = catalog.reader().await.unwrap();
+        let read = read_calendar_inputs(&mut conn, night, night, || async {
+            catalog.set_default_site(Some(b.id), 1).await.unwrap();
+            catalog.set_night_planned(target, night, true, 0).await.unwrap();
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        let site = read.site.as_ref().map(|site| site.id);
+        let targets = read.planned.get(&night).cloned().unwrap_or_default();
+        assert_ne!((site, targets.clone()), (Some(a.id), vec![target]), "no commit had this pair");
+        assert_eq!((site, targets), (Some(a.id), Vec::new()), "the snapshot before both writes");
+
+        let after = catalog.calendar_inputs(night, night).await.unwrap();
+        assert_eq!(after.site.map(|site| site.id), Some(b.id));
+        assert_eq!(after.planned.get(&night), Some(&vec![target]));
+        assert_eq!(catalog.default_site().await.unwrap().map(|site| site.id), Some(b.id));
         catalog.close().await.unwrap();
     }
 

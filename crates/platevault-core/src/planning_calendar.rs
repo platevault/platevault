@@ -102,26 +102,28 @@ impl Library {
             method: planning::METHOD.into(),
             unavailable_reason: Some(reason),
         };
-        let Some(site) = self.catalog().list_sites().await?.default_site_id else {
-            let criteria = self.home_criteria().await?.criteria;
-            return Ok(unavailable(HomePlanningUnavailable::NoSite, criteria));
+        let last_night = (1..nights).try_fold(first_night, |night, _| next_night(night))?;
+        // Every stored input from one snapshot, released before the sky is
+        // computed: a site switch and a plan change committed meanwhile
+        // cannot pair one commit's site with another's Targets.
+        let inputs = self.catalog().calendar_inputs(first_night, last_night).await?;
+        let Some(site) = inputs.site else {
+            return Ok(unavailable(HomePlanningUnavailable::NoSite, inputs.criteria.criteria));
         };
-        let site = self.catalog().site(site).await?;
-        let Some(criteria) = self.home_criteria().await?.criteria else {
+        let Some(criteria) = inputs.criteria.criteria else {
             return Ok(PlanningCalendar {
                 site: Some(site.basis()),
                 time_zone: Some(site.time_zone),
                 ..unavailable(HomePlanningUnavailable::NoCriteria, None)
             });
         };
+        let avoidance = inputs.moon_avoidance;
+        let mut planned = inputs.planned;
         let projects = self.open_project_goals().await?;
         let projects: Vec<(&Project, &[GoalProgress])> =
             projects.iter().map(|(project, goals)| (project, goals.as_slice())).collect();
         let goals = self.unfinished_goals(&projects).await?;
-        let avoidance = self.catalog().workflow_settings().await?.0.moon_avoidance;
         let basis = (site.basis(), site.time_zone.clone());
-        let last_night = (1..nights).try_fold(first_night, |night, _| next_night(night))?;
-        let mut planned = self.catalog().planned_targets(first_night, last_night).await?;
         let nights = blocking(move || {
             let mut listed = Vec::new();
             let mut night = first_night;
