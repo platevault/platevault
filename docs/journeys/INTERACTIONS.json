@@ -483,10 +483,10 @@
     {
       "flowStep": "Orientation walk after first-run setup, and its replay from Settings > Help (D-W117)",
       "owner": "064-library-inventory",
-      "journeyStep": "J18/S1, J18/S2, J18/S3, J18/S4, J18/S5",
+      "journeyStep": "J18/S1, J18/S2, J18/S3, J18/S3a, J18/S4, J18/S5",
       "spec": "064-library-inventory LIB-FR-01, LIB-FR-21, LIB-FR-27, LIB-AC-35; D-W117",
-      "action": "Leave first-run setup by finishing it and by Set up later; step through the walk, or close it before its last stop; relaunch; replay the walk from Settings › Help. The controls Next, Back, Skip and Escape are provisional (D-W117).",
-      "expect": "Each way out of setup hands over to Home and opens the walk once at its first stop. The walk has one stop per main navigation entry, in navigation order, with Home's stop last: provisionally Projects, Targets, Sessions, Calibration, Import, Activity and Settings, then Home. After it is finished or skipped it never opens by itself again, and Settings › Help replays it from its first stop.",
+      "action": "Leave first-run setup by finishing it with Open library; step through the walk, or close it before its last stop; relaunch; replay the walk from Settings › Help. The controls Next, Back, Skip and Escape are provisional (D-W117).",
+      "expect": "Open library hands over to Home and opens the walk once at its first stop. The walk has one stop per main navigation entry, in navigation order, with Home's stop last: provisionally Projects, Targets, Sessions, Calibration, Import, Activity and Settings, then Home. After it is finished or skipped it never opens by itself again, and Settings › Help replays it from its first stop.",
       "negative": "The walk creates, changes or removes no location, session, Project or Target, and no demo or sample record exists."
     },
     {
@@ -495,7 +495,7 @@
       "journeyStep": "J20/S3, J20/S7, J20/S8, J20/S9, J14/S6, J29/S12, J34/S1",
       "spec": "065-project-goals PRJ-FR-02, PRJ-FR-04, PRJ-FR-07, PRJ-FR-08, PRJ-FR-09, PRJ-FR-31, PRJ-FR-32, PRJ-FR-25; 072-observing-plans PLAN-FR-09, PLAN-FR-10; D-W89, D-W94, D-W95, D-W96, D-W97",
       "action": "Open the Project page, review its subjects, rigs, goals, sessions, suggestions, steps and planning, and open the Planner.",
-      "expect": "The page shows Project-level sessions and groups, suggestions, goals, and Sessions, Calibrate, View, Output and Wrap up steps. Planning lists windows for the Project's subjects, and Open in Planner opens Targets with the Project context. A rig or subject removal changes suggestions only; held sessions remain until the user removes them.",
+      "expect": "The page shows Project-level sessions and groups, suggestions, goals, the Sessions, Calibrate, View and Output steps, and Wrap up ▾ in the header. Planning lists windows for the Project's subjects, and Open in Planner opens Targets with the Project context. A rig or subject removal changes suggestions only; held sessions remain until the user removes them.",
       "negative": "The page has no run list, stage rail or Project Trash list. Editing a rig or subject does not silently remove a held session or alter its View."
     },
     {
@@ -517,12 +517,12 @@
       "negative": "The duplicate has no Duplicated from note or link to the original, and duplicating a Closed or Archived Project does not reopen or edit it."
     },
     {
-      "flowStep": "Project Wrap up: Clean up → Trash → Archive, then Close project (D-W80, D-W97)",
+      "flowStep": "Project Wrap up ▾: Close, Clean up, Move to Trash, Archive (D-W80, D-W97, D-W174)",
       "owner": "065-project-goals",
       "journeyStep": "J34/S1, J34/S2, J34/S3, J34/S3a, J34/S3b, J34/S4, J34/S5, J34/S6, J34/S7, J34/S8, J34/S9, J34/S9a, J34/S10, J34/S11, J34/S11a, J34/S12, J34/S12a, J28/S1",
       "spec": "065-project-goals PRJ-FR-14, PRJ-FR-15, PRJ-FR-16, PRJ-FR-32, PRJ-FR-25, PRJ-AC-15, PRJ-AC-16, PRJ-AC-17, PRJ-AC-21, PRJ-AC-27, PRJ-AC-28, PRJ-AC-30; 064-library-inventory LIB-FR-18; 071-storage-custody STO-FR-13, STO-FR-14, STO-FR-15, STO-FR-16; 070-results-reuse RES-FR-06; D19, D-W80, D-W97, D-W98",
-      "action": "Open Wrap up after all Project changes are applied or discarded. Proceed through Clean up, Trash and Archive in order, then Close project…; inspect refused custody items and the Closed or Archived Project menu.",
-      "expect": "Wrap up is a strict Clean up → Trash → Archive flow, and Archive's Proceed is Close project…. Clean up offers the View and View (previous)/ entries; Trash offers rejected frames, Processing/ files and duplicate copies; Archive transfers selected sessions. Close keeps Output/ and locks the Project; a Closed or Archived Project offers Duplicate, not Reopen.",
+      "action": "After all Project changes are applied or discarded, open Wrap up ▾ in the Project header and confirm Clean up, Move to Trash and Archive in order, each in its own dialog; inspect refused custody items and the Closed or Archived Project menu.",
+      "expect": "Wrap up ▾ lists Close, Clean up, Move to Trash and Archive; the library runs Clean up → Trash → Archive in order, each dialog has one confirm, and Archive's confirm closes the Project. Close closes it with no archive. Clean up offers the View and View (previous)/ entries; Trash offers rejected frames, Processing/ files and duplicate copies; Archive transfers selected sessions. Close keeps Output/ and locks the Project; a Closed or Archived Project offers Duplicate, not Reopen.",
       "negative": "No file moves before approval, nothing is permanently deleted, and no file in `Output/`, adopted master or kept duplicate copy is trashed. Close requires no Result and does not infer external success."
     },
     {
@@ -834,9 +834,9 @@
     {
       "flowStep": "Tonight and calendar data for Home (D-W39, D-W89)",
       "owner": "072-observing-plans",
-      "journeyStep": "J18/S1, J18/S3, J18/S6, J19/S5, J19/S6a, J29/S13, J32/S7, J32/S7a",
+      "journeyStep": "J18/S1, J18/S3, J18/S3a, J18/S6, J19/S5, J19/S5a, J19/S6a, J29/S13, J32/S7, J32/S7a",
       "spec": "072-observing-plans PLAN-FR-08, PLAN-FR-11, PLAN-FR-12, PLAN-AC-11, PLAN-AC-12, PLAN-AC-17; 065-project-goals PRJ-FR-17, PRJ-FR-22; 064-library-inventory LIB-FR-31, LIB-AC-47; D-W89, D-W170",
-      "action": "Set Home's planning criteria in first-run setup's Scan section, or leave setup without them, then read Home's Tonight section and criteria dialog before any site exists and with a default site, and compare its goal windows and five-week calendar with Targets' Plan areas.",
+      "action": "Set Home's planning criteria in first-run setup's Scan section, then read Home's Tonight section and criteria dialog before any site exists and with a default site, and compare its goal windows and five-week calendar with Targets' Plan areas.",
       "expect": "Until Home's planning criteria are saved, Tonight and the calendar compute nothing. Without a saved site Tonight lists no windows and reads Add an observing site in Settings. With the criteria from the Index step and the default site, Edit criteria shows those values and Tonight lists best windows for favourites and open-Project subjects, the Moon and darkness window; each names the site and time zone and matches the Plan area.",
       "negative": "No window is computed for assumed criteria, for an assumed location or for another planning site's selector value. Reading Tonight schedules no reminder and starts no indexing."
     },

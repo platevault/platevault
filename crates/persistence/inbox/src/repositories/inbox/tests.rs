@@ -2633,3 +2633,93 @@ async fn deleting_an_old_master_row_at_a_folder_keeps_the_folders_group() {
     );
     assert_eq!(ids("SELECT inbox_item_id FROM inbox_classifications").await, ["m-pq"]);
 }
+
+/// A `sqlite://` URL for a database file at `path`. Percent-encodes `%`, `?`
+/// and `#`, which a URL would otherwise read as escapes or delimiters.
+fn sqlite_file_url(path: &std::path::Path) -> String {
+    let encoded =
+        path.display().to_string().replace('%', "%25").replace('?', "%3F").replace('#', "%23");
+    format!("sqlite://{encoded}?mode=rwc")
+}
+
+/// `inbox.list` reads through `read_inbox_list_snapshot`. Classification
+/// splitting a folder after the items read must not drop that folder from the
+/// page: the items read saw no item for it, so the page must still list the
+/// unsplit source group.
+#[tokio::test]
+async fn read_inbox_list_snapshot_keeps_group_classified_mid_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::connect(&sqlite_file_url(&dir.path().join("inbox.db"))).await.unwrap();
+    db.migrate().await.unwrap();
+    let pool = db.pool().clone();
+    sqlx::query(
+        "INSERT INTO registered_sources (id, kind, path, created_at, organization_state, created_via) \
+         VALUES ('root-1', 'light_frames', '/r', '2026-01-01T00:00:00Z', 'unorganized', 'first_run')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let group = UpsertSourceGroup {
+        id: "sg-1",
+        root_id: "root-1",
+        relative_path: "2025-11-01/lights",
+        content_signature: Some("sig"),
+        format: Some("fits"),
+        lane: Some("move"),
+        file_count: 4,
+    };
+    upsert_inbox_source_group(&pool, &group).await.unwrap();
+
+    let snap = list_snapshot::read_inbox_list_snapshot_with(&pool, 500, |step| {
+        let pool = pool.clone();
+        async move {
+            if step == list_snapshot::InboxListRead::Items {
+                // Classification splits the folder into its item, on another connection.
+                upsert_inbox_sub_item(
+                    &pool,
+                    &UpsertInboxSubItem {
+                        id: "item-1",
+                        root_id: "root-1",
+                        relative_path: "2025-11-01/lights",
+                        source_group_id: "sg-1",
+                        group_key: "type=light",
+                        group_label: "(root) · lights",
+                        frame_type: Some("light"),
+                        content_signature: "sig-sub",
+                        file_count: 4,
+                        lane: "fits",
+                        needs_review: false,
+                    },
+                )
+                .await
+                .unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    assert!(snap.rows.is_empty(), "the items read ran before classification");
+    assert!(snap.grouping.is_empty());
+    let groups: Vec<(&str, &str, &str, i64)> = snap
+        .source_groups
+        .iter()
+        .map(|g| (g.id.as_str(), g.root_path.as_str(), g.relative_path.as_str(), g.file_count))
+        .collect();
+    assert_eq!(groups, [("sg-1", "/r", "2025-11-01/lights", 4)], "the unsplit folder stays listed");
+
+    let now = read_inbox_list_snapshot(&pool, 500).await.unwrap();
+    let ids: Vec<&str> = now.rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["item-1"], "the classification committed");
+    assert!(now.source_groups.is_empty());
+}
+
+/// No item ids means no query: the empty map comes back without a connection,
+/// even from a closed pool.
+#[tokio::test]
+async fn grouping_keys_for_no_items_needs_no_connection() {
+    let db = test_db().await;
+    db.pool().close().await;
+    let keys = grouping_keys_for_items(db.pool(), &[]).await.unwrap();
+    assert!(keys.is_empty());
+}

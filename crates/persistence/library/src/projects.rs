@@ -216,41 +216,7 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn list_projects(&self, query: &ProjectQuery) -> Result<Vec<ProjectSummary>> {
         let mut conn = self.reader().await?;
-        let rows = sqlx::query(
-            "SELECT p.id, p.name, p.lifecycle, p.revision, \
-             (SELECT count(*) FROM project_rigs r WHERE r.project_id = p.id) AS rigs, \
-             (SELECT count(*) FROM project_goals g WHERE g.project_id = p.id) AS goals \
-             FROM projects p WHERE (?1 IS NULL OR EXISTS (SELECT 1 FROM project_subjects s \
-             WHERE s.project_id = p.id AND s.target_id = ?1)) AND (?4 OR p.lifecycle = 'open') \
-             ORDER BY p.name, p.id LIMIT ?2 OFFSET ?3",
-        )
-        .bind(query.target_id.map(|id| id.to_string()))
-        .bind(i64::from(if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) }))
-        .bind(i64::from(query.offset))
-        .bind(query.include_closed)
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut summaries = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
-            let subjects: Vec<String> = sqlx::query_scalar(
-                "SELECT coalesce(s.name, t.designation) FROM project_subjects s \
-                 JOIN targets t ON t.id = s.target_id WHERE s.project_id = ?1 ORDER BY s.position",
-            )
-            .bind(id.to_string())
-            .fetch_all(&mut *conn)
-            .await?;
-            summaries.push(ProjectSummary {
-                id,
-                name: row.try_get("name")?,
-                lifecycle: from_text(&row.try_get::<String, _>("lifecycle")?)?,
-                revision: revision(row.try_get("revision")?)?,
-                subjects,
-                rig_count: count(row, "rigs")?,
-                goal_count: count(row, "goals")?,
-            });
-        }
-        Ok(summaries)
+        read_project_summaries(&mut conn, query, || async {}).await
     }
 
     /// The Project's candidates, derived now: every current session whose Target
@@ -328,97 +294,8 @@ impl Catalog {
         if assets.is_empty() {
             return Ok(Vec::new());
         }
-        let ids = json_ids(assets)?;
         let mut conn = self.reader().await?;
-        // Entries whose View header is gone: never read as "no View".
-        let orphan: Option<(String, Option<String>)> = sqlx::query_as(
-            "SELECT e.project_id, p.name FROM view_manifest_entries e \
-             LEFT JOIN view_manifests m ON m.project_id = e.project_id AND m.generation = e.generation \
-             LEFT JOIN projects p ON p.id = e.project_id \
-             WHERE m.project_id IS NULL AND e.asset_id IN (SELECT value FROM json_each(?1)) LIMIT 1",
-        )
-        .bind(&ids)
-        .fetch_optional(&mut *conn)
-        .await?;
-        if let Some((project, name)) = orphan {
-            return Err(LibraryError::PersistenceFailure(format!(
-                "the View of {} is unreadable: its entries have no View record",
-                name.unwrap_or(project)
-            )));
-        }
-        // Every installed entry is read, not only those the index says place
-        // a retiring asset: a damaged index must not hide an entry whose own
-        // stored source is in the location.
-        let rows = sqlx::query(
-            "SELECT p.id AS project_id, p.name, m.generation, e.seq, e.asset_id, e.master_id \
-             FROM view_manifest_entries e JOIN view_manifests m \
-             ON m.project_id = e.project_id AND m.generation = e.generation \
-             JOIN projects p ON p.id = e.project_id WHERE m.state = 'installed' \
-             ORDER BY p.id, e.seq",
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-        let views = indexed_views(&rows)?;
-        // Each View's entries are read through the manifest reader, so an entry
-        // that does not decode fails the review instead of passing as read.
-        let mut references = Vec::new();
-        for (id, (name, generation, mut placed)) in views {
-            let damaged = |detail: String| {
-                LibraryError::PersistenceFailure(format!(
-                    "the View of {name} is unreadable: {detail}"
-                ))
-            };
-            let manifest = super::project_view::read_manifest(&mut conn, id, generation)
-                .await
-                .map_err(|error| damaged(error.to_string()))?;
-            let mut reference = AssetReference {
-                kind: ReferenceKind::View,
-                id,
-                name: name.clone(),
-                revision: generation,
-                asset_ids: Vec::new(),
-                entries: Vec::new(),
-            };
-            for entry in &manifest.entries {
-                let (indexed, indexed_master) = placed.remove(&entry.seq).unwrap_or_default();
-                let source = match entry.source {
-                    EntrySource::Light { asset_id, .. }
-                    | EntrySource::CalibrationFrame { asset_id, .. } => Some(asset_id),
-                    EntrySource::Master { .. } => None,
-                };
-                let source_master = match entry.source {
-                    EntrySource::Master { master_id, .. } => Some(master_id),
-                    _ => None,
-                };
-                if source_master != indexed_master {
-                    return Err(damaged(format!("entry {} disagrees with its index", entry.seq)));
-                }
-                let names = |asset: Option<Uuid>| asset.is_some_and(|a| assets.contains(&a));
-                if !names(source) && !names(indexed) {
-                    continue;
-                }
-                if source != indexed {
-                    return Err(damaged(format!("entry {} disagrees with its index", entry.seq)));
-                }
-                let asset = source.unwrap_or_default();
-                if !reference.asset_ids.contains(&asset) {
-                    reference.asset_ids.push(asset);
-                }
-                reference
-                    .entries
-                    .push(ReferenceEntry { asset_id: asset, path: entry.path.clone() });
-            }
-            if let Some((seq, _)) =
-                placed.iter().find(|(_, (asset, _))| asset.is_some_and(|a| assets.contains(&a)))
-            {
-                return Err(damaged(format!("entry {seq} is missing")));
-            }
-            if !reference.entries.is_empty() {
-                reference.asset_ids.sort_unstable();
-                references.push(reference);
-            }
-        }
-        Ok(references)
+        read_view_references(&mut conn, assets, || async {}).await
     }
 
     /// The built-in templates in display order, then the user templates by name.
@@ -1613,6 +1490,164 @@ fn indexed_views(rows: &[SqliteRow]) -> Result<BTreeMap<Uuid, IndexedView>> {
     Ok(views)
 }
 
+// The installed Views placing `assets` in one read transaction, so a writer
+// that retires a View and removes its entries between the index and the
+// manifest reads cannot make a whole View read as damaged. `between` runs after
+// the index is read; production passes a no-op.
+async fn read_view_references<F, Fut>(
+    conn: &mut SqliteConnection,
+    assets: &BTreeSet<Uuid>,
+    between: F,
+) -> Result<Vec<AssetReference>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let ids = json_ids(assets)?;
+    let mut snapshot = conn.begin().await?;
+    let conn = &mut *snapshot;
+    // Entries whose View header is gone: never read as "no View".
+    let orphan: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT e.project_id, p.name FROM view_manifest_entries e \
+         LEFT JOIN view_manifests m ON m.project_id = e.project_id AND m.generation = e.generation \
+         LEFT JOIN projects p ON p.id = e.project_id \
+         WHERE m.project_id IS NULL AND e.asset_id IN (SELECT value FROM json_each(?1)) LIMIT 1",
+    )
+    .bind(&ids)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((project, name)) = orphan {
+        return Err(LibraryError::PersistenceFailure(format!(
+            "the View of {} is unreadable: its entries have no View record",
+            name.unwrap_or(project)
+        )));
+    }
+    // Every installed entry is read, not only those the index says place
+    // a retiring asset: a damaged index must not hide an entry whose own
+    // stored source is in the location.
+    let rows = sqlx::query(
+        "SELECT p.id AS project_id, p.name, m.generation, e.seq, e.asset_id, e.master_id \
+         FROM view_manifest_entries e JOIN view_manifests m \
+         ON m.project_id = e.project_id AND m.generation = e.generation \
+         JOIN projects p ON p.id = e.project_id WHERE m.state = 'installed' \
+         ORDER BY p.id, e.seq",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let views = indexed_views(&rows)?;
+    between().await;
+    // Each View's entries are read through the manifest reader, so an entry
+    // that does not decode fails the review instead of passing as read.
+    let mut references = Vec::new();
+    for (id, (name, generation, mut placed)) in views {
+        let damaged = |detail: String| {
+            LibraryError::PersistenceFailure(format!("the View of {name} is unreadable: {detail}"))
+        };
+        let manifest = super::project_view::read_manifest(&mut *conn, id, generation)
+            .await
+            .map_err(|error| damaged(error.to_string()))?;
+        let mut reference = AssetReference {
+            kind: ReferenceKind::View,
+            id,
+            name: name.clone(),
+            revision: generation,
+            asset_ids: Vec::new(),
+            entries: Vec::new(),
+        };
+        for entry in &manifest.entries {
+            let (indexed, indexed_master) = placed.remove(&entry.seq).unwrap_or_default();
+            let source = match entry.source {
+                EntrySource::Light { asset_id, .. }
+                | EntrySource::CalibrationFrame { asset_id, .. } => Some(asset_id),
+                EntrySource::Master { .. } => None,
+            };
+            let source_master = match entry.source {
+                EntrySource::Master { master_id, .. } => Some(master_id),
+                _ => None,
+            };
+            if source_master != indexed_master {
+                return Err(damaged(format!("entry {} disagrees with its index", entry.seq)));
+            }
+            let names = |asset: Option<Uuid>| asset.is_some_and(|a| assets.contains(&a));
+            if !names(source) && !names(indexed) {
+                continue;
+            }
+            if source != indexed {
+                return Err(damaged(format!("entry {} disagrees with its index", entry.seq)));
+            }
+            let asset = source.unwrap_or_default();
+            if !reference.asset_ids.contains(&asset) {
+                reference.asset_ids.push(asset);
+            }
+            reference.entries.push(ReferenceEntry { asset_id: asset, path: entry.path.clone() });
+        }
+        if let Some((seq, _)) =
+            placed.iter().find(|(_, (asset, _))| asset.is_some_and(|a| assets.contains(&a)))
+        {
+            return Err(damaged(format!("entry {seq} is missing")));
+        }
+        if !reference.entries.is_empty() {
+            reference.asset_ids.sort_unstable();
+            references.push(reference);
+        }
+    }
+    snapshot.rollback().await?;
+    Ok(references)
+}
+
+// One page of summaries in one read transaction, so a commit between the page
+// query and the subject reads cannot pair a revision with another revision's
+// subjects. `between` runs after the page is read; production passes a no-op.
+async fn read_project_summaries<F, Fut>(
+    conn: &mut SqliteConnection,
+    query: &ProjectQuery,
+    between: F,
+) -> Result<Vec<ProjectSummary>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut snapshot = conn.begin().await?;
+    let conn = &mut *snapshot;
+    let rows = sqlx::query(
+        "SELECT p.id, p.name, p.lifecycle, p.revision, \
+         (SELECT count(*) FROM project_rigs r WHERE r.project_id = p.id) AS rigs, \
+         (SELECT count(*) FROM project_goals g WHERE g.project_id = p.id) AS goals \
+         FROM projects p WHERE (?1 IS NULL OR EXISTS (SELECT 1 FROM project_subjects s \
+         WHERE s.project_id = p.id AND s.target_id = ?1)) AND (?4 OR p.lifecycle = 'open') \
+         ORDER BY p.name, p.id LIMIT ?2 OFFSET ?3",
+    )
+    .bind(query.target_id.map(|id| id.to_string()))
+    .bind(i64::from(if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) }))
+    .bind(i64::from(query.offset))
+    .bind(query.include_closed)
+    .fetch_all(&mut *conn)
+    .await?;
+    between().await;
+    let mut summaries = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
+        let subjects: Vec<String> = sqlx::query_scalar(
+            "SELECT coalesce(s.name, t.designation) FROM project_subjects s \
+             JOIN targets t ON t.id = s.target_id WHERE s.project_id = ?1 ORDER BY s.position",
+        )
+        .bind(id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
+        summaries.push(ProjectSummary {
+            id,
+            name: row.try_get("name")?,
+            lifecycle: from_text(&row.try_get::<String, _>("lifecycle")?)?,
+            revision: revision(row.try_get("revision")?)?,
+            subjects,
+            rig_count: count(row, "rigs")?,
+            goal_count: count(row, "goals")?,
+        });
+    }
+    snapshot.rollback().await?;
+    Ok(summaries)
+}
+
 #[cfg(test)]
 mod tests {
     use platevault_model::{
@@ -1684,5 +1719,189 @@ mod tests {
         let saved = reopened.create_project(&input).await.unwrap();
         assert_eq!(reopened.project(saved.id).await.unwrap(), saved, "an unlimited writer saves");
         reopened.close().await.unwrap();
+    }
+
+    /// A subject change that commits after the page is read must not give a
+    /// summary its revision with the next revision's subjects.
+    #[tokio::test]
+    async fn project_summaries_read_one_snapshot_across_a_concurrent_subject_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let first = catalog.save_target(&target(), None).await.unwrap();
+        let mut other = target();
+        other.designation = "M 31".into();
+        let other = catalog.save_target(&other, None).await.unwrap();
+        let rig = catalog.save_equipment(&rig(), None).await.unwrap();
+        let project = catalog
+            .create_project(&ProjectInput {
+                name: "P".into(),
+                notes: None,
+                subjects: vec![SubjectInput { target_id: first.candidate.id, name: None }],
+                rig_ids: vec![rig.id],
+                goals: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let mut conn = catalog.reader().await.unwrap();
+        let summaries =
+            super::read_project_summaries(&mut conn, &ProjectQuery::default(), || async {
+                let subjects = [SubjectInput { target_id: other.candidate.id, name: None }];
+                catalog
+                    .set_project_subjects(project.id, project.revision, &subjects)
+                    .await
+                    .unwrap();
+            })
+            .await
+            .unwrap();
+        assert_eq!(summaries[0].revision, project.revision);
+        assert_eq!(summaries[0].subjects, vec!["NGC 7000".to_owned()], "{summaries:?}");
+        drop(conn);
+        assert_ne!(catalog.project(project.id).await.unwrap().revision, project.revision);
+        catalog.close().await.unwrap();
+    }
+
+    /// An installed View of generation 1 for `project` placing `asset` once,
+    /// written as Apply records it; the writer connection that wrote it.
+    #[cfg(unix)]
+    async fn install_view(
+        db: &std::path::Path,
+        project: Uuid,
+        asset: Uuid,
+        source: &std::path::Path,
+        basis: &platevault_model::ProjectBasis,
+    ) -> sqlx::sqlite::SqliteConnection {
+        use platevault_model::{EntryPlacement, EntrySource, ManifestEntry, NativePath};
+        use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+        use sqlx::Connection;
+
+        use crate::test_support::{file_fingerprint, sha_of};
+
+        let entry = ManifestEntry {
+            seq: 0,
+            path: NativePath::from_path(std::path::Path::new("Lights/Ha_001.fits")),
+            group_id: None,
+            night: None,
+            source: EntrySource::Light { capture_key: Uuid::new_v4(), asset_id: asset },
+            placement: EntryPlacement::Symlink,
+            source_sha256: sha_of(source),
+            source_fingerprint: file_fingerprint(source).unwrap(),
+            written: None,
+            header_patch: Vec::new(),
+            patched_sha256: None,
+        };
+        let mut writer = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new().filename(db).foreign_keys(true),
+        )
+        .await
+        .unwrap();
+        let (project_id, operation) = (project.to_string(), Uuid::new_v4().to_string());
+        let at = "2026-12-10T00:00:00Z";
+        for (sql, binds) in [
+            (
+                "INSERT INTO project_operations (id, project_id, kind, state, reserved_at) \
+                 VALUES (?1, ?2, 'apply', 'active', ?3)",
+                vec![operation.clone(), project_id.clone(), at.to_owned()],
+            ),
+            (
+                "INSERT INTO view_manifests (project_id, generation, state, operation_id, \
+                 desired_revision, mode, basis, created_at) \
+                 VALUES (?1, 1, 'building', ?2, 1, 'symlinks', ?3, ?4)",
+                vec![
+                    project_id.clone(),
+                    operation.clone(),
+                    serde_json::to_string(basis).unwrap(),
+                    at.to_owned(),
+                ],
+            ),
+            (
+                "INSERT INTO view_manifest_entries (project_id, generation, seq, path_key, \
+                 input, placement, capture_key, asset_id, source_sha256, entry) \
+                 VALUES (?1, 1, 0, CAST('Lights/Ha_001.fits' AS BLOB), 'light', 'symlink', \
+                 json_extract(?3, '$.source.captureKey'), ?2, ?4, ?3)",
+                vec![
+                    project_id.clone(),
+                    asset.to_string(),
+                    serde_json::to_string(&entry).unwrap(),
+                    entry.source_sha256.clone(),
+                ],
+            ),
+            (
+                "UPDATE view_manifests SET state = 'installed', installed_at = ?2 \
+                 WHERE project_id = ?1 AND generation = 1",
+                vec![project_id.clone(), at.to_owned()],
+            ),
+        ] {
+            let mut query = sqlx::query(sql);
+            for bind in binds {
+                query = query.bind(bind);
+            }
+            query.execute(&mut writer).await.unwrap();
+        }
+        writer
+    }
+
+    /// A writer that retires the installed View and removes its entries after
+    /// the index is read must not make the View read as damaged: the reader
+    /// still returns the View as it stood when it began.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn view_references_read_one_snapshot_across_a_concurrent_retirement() {
+        use std::collections::BTreeSet;
+
+        use platevault_model::ReferenceKind;
+        use sqlx::Connection;
+
+        use crate::test_support::{scan, Fixture};
+
+        let fx = Fixture::new();
+        fx.write("Ha_001.fits", b"frame Ha_001");
+        let catalog = Catalog::open(&fx.db).await.unwrap();
+        let location = catalog.register_location(&fx.registration()).await.unwrap();
+        scan(&catalog, &fx, &location, &["Ha_001.fits"]).await;
+        let asset = catalog.location_assets(location.id).await.unwrap()[0].clone();
+        let first = catalog.save_target(&target(), None).await.unwrap();
+        let rig = catalog.save_equipment(&rig(), None).await.unwrap();
+        let project = catalog
+            .create_project(&ProjectInput {
+                name: "P".into(),
+                notes: None,
+                subjects: vec![SubjectInput { target_id: first.candidate.id, name: None }],
+                rig_ids: vec![rig.id],
+                goals: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let basis = catalog.apply_inputs(project.id).await.unwrap().basis;
+        let source = fx.root.join("Ha_001.fits");
+        let mut writer = install_view(&fx.db, project.id, asset.id, &source, &basis).await;
+        let project_id = project.id.to_string();
+        let assets = BTreeSet::from([asset.id]);
+        assert_eq!(catalog.view_references(&assets).await.unwrap().len(), 1, "the View places it");
+
+        let mut conn = catalog.reader().await.unwrap();
+        let references = super::read_view_references(&mut conn, &assets, || async {
+            let mut retire = writer.begin().await.unwrap();
+            for sql in [
+                "UPDATE view_manifests SET state = 'retired' WHERE project_id = ?1",
+                "DELETE FROM view_manifest_entries WHERE project_id = ?1",
+            ] {
+                sqlx::query(sql).bind(&project_id).execute(&mut *retire).await.unwrap();
+            }
+            retire.commit().await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(references.len(), 1, "{references:?}");
+        assert_eq!(references[0].kind, ReferenceKind::View);
+        assert_eq!(references[0].id, project.id);
+        assert_eq!(references[0].asset_ids, vec![asset.id]);
+        assert_eq!(references[0].entries.len(), 1, "{references:?}");
+        drop(conn);
+        assert!(
+            catalog.view_references(&assets).await.unwrap().is_empty(),
+            "the retirement did commit"
+        );
+        writer.close().await.unwrap();
+        catalog.close().await.unwrap();
     }
 }

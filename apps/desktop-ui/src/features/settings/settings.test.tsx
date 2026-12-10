@@ -1421,6 +1421,35 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
   )
 
   it(
+    "LIB-FR-21: shows each location's frame count and footprint from the library, and unknown, not zero, when that read fails",
+    async () => {
+      const locations = [location("loc-1", "Lights", "captures"), location("loc-2", "Flats", "calibration")]
+      const footprints = [
+        { locationId: "loc-1", frameCount: 1234, footprintBytes: 61_000_000_000 },
+        { locationId: "loc-2", frameCount: 0, footprintBytes: 0 },
+      ]
+      serve(catalog({ locations, footprints }))
+      renderAt("/settings/locations")
+      const lights = (await screen.findByRole("rowheader", { name: "Lights" })).closest("tr") as HTMLElement
+      expect(screen.getByRole("columnheader", { name: m.location_col_frames() })).toBeInTheDocument()
+      expect(screen.getByRole("columnheader", { name: m.location_col_footprint() })).toBeInTheDocument()
+      expect(await within(lights).findByText(formatCount(1234))).toBeInTheDocument()
+      expect(within(lights).getByText(formatBytes(61_000_000_000))).toBeInTheDocument()
+      const flats = (await screen.findByRole("rowheader", { name: "Flats" })).closest("tr") as HTMLElement
+      expect(within(flats).getByText(formatBytes(0))).toBeInTheDocument()
+      cleanup()
+
+      const host = serve(catalog({ locations, footprints }))
+      host.fail("library_location_footprints", "persistence_failure")
+      renderAt("/settings/locations")
+      const failed = (await screen.findByRole("rowheader", { name: "Lights" })).closest("tr") as HTMLElement
+      expect(within(failed).queryByText(formatCount(1234))).toBeNull()
+      expect(within(failed).queryByText(formatBytes(0))).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
     "shows the volume's used space, saves the Low space share, refuses one outside 1 to 50, and the location's Low space badge follows the saved share",
     async () => {
       const capacity = 1_000_000_000_000

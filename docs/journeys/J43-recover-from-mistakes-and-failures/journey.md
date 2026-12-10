@@ -121,7 +121,7 @@ Recoveries that other journeys own end to end are referenced, not repeated (G5).
 - G4: (dissolved 2026-10-12): answered by Round 6 "Quit asks"; S1 now asserts that quitting during the rescan opens a confirmation naming it, that canceling the prompt keeps the rescan running, and that confirming quits, after which S2 and S3 relaunch and Retry as before.
 - G5: Out of scope here, owned end to end elsewhere, with Apply failure and recovery covered in S6:
   - retrying interrupted imports and failed calibration processes (J31, J36);
-  - skipping a Wrap up step or reopening it before Close (J34);
+  - skipping a Wrap up item before Close (J34);
   - restoring a hidden calibration master offer (J36);
   - Put back from the OS Trash after a trash move (J27, J34, J39);
   - restarting during an unsaved session review (J22);

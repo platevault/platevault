@@ -61,11 +61,18 @@ first Apply builds the Project's View from the original sessions.
 
 ### S3 — Skip the walk instead of finishing it {#S3}
 
-- **Do:** From a fresh, not-yet-oriented install, click **Set up later** on the setup page, and click Skip on any stop of the walk. On a second fresh install, add `Empty/Captures`, click **Set up later** without scanning, and press Escape on any stop of the walk.
-- **Expect:** Each exit closes setup and hands over to Home, and the walk opens at its first stop without any further click. Skip and Escape each close the walk immediately from whichever stop it was on.
+- **Do:** From a fresh, not-yet-oriented install, add `Empty/Captures`, set Home's planning criteria, click **Start scan**, and click **Open library** when indexing has finished. Click Skip on any stop of the walk. On a second fresh install, do the same and press Escape on any stop of the walk.
+- **Expect:** Open library closes setup and hands over to Home, and the walk opens at its first stop without any further click. Skip and Escape each close the walk immediately from whichever stop it was on.
 - **Expect:** Skipping is recorded as equivalent to finishing for "never auto-runs twice" (S4). Skip and finish are the two terminal outcomes of the same one-time walk.
-- **Expect (negative):** Neither exit saves Home's planning criteria.
+- **Expect (negative):** Skip and Escape add no scan and change no planning criterion after Open library.
 - **Trace:** LIB-FR-01, LIB-FR-27, LIB-FR-31 · LIB-AC-01, LIB-AC-35 · D-W117, D-W170, D-W172
+
+### S3a — Invalid criteria block Open library {#S3a}
+
+- **Do:** On a fresh install, add `Empty/Captures` and clear a saved planning criterion, then click **Open library**. Restore a valid value.
+- **Expect:** Setup stays open. Each invalid field turns invalid (red outline, `aria-invalid`) and the first is focused. No blocked-scan sentence appears.
+- **Expect (negative):** Nothing is saved, no scan starts and setup is not left.
+- **Trace:** LIB-FR-31 · LIB-AC-47 · D-W170
 
 ### S4 — The walk never auto-runs a second time {#S4}
 
@@ -111,7 +118,7 @@ first Apply builds the Project's View from the original sessions.
 ### S9a — Create a real Project {#S9a}
 
 - **Do:** In Home's Open work empty state, choose **New Project…** and create a Project named `First light` with subject NGC 7000 and rig `RedCat`. Open Home.
-- **Expect:** Once `First light` is saved, it appears in Home's Open work with its next step. Its Project page shows Sessions, Calibrate, View, Output and Wrap up.
+- **Expect:** Once `First light` is saved, it appears in Home's Open work with its next step. Its Project page shows Sessions, Calibrate, View and Output, with Wrap up ▾ in its header.
 - **Expect (negative):** No demo, sample or placeholder Project is created. `First light` is the only Project, with the subject and rig the user entered.
 - **Trace:** PRJ-FR-01, PRJ-FR-07, PRJ-FR-17, PRJ-FR-22 · LIB-FR-05 · D-W94, D-W96, D-W98
 
@@ -151,7 +158,7 @@ first Apply builds the Project's View from the original sessions.
 - SC4: The held-only `Untyped/` source creates 0 sessions; Card-1 creates exactly one session, which is Ready with No darks, No flats and No bias only after **Finish review**; creating `First light` creates one Project; its first successful Apply builds one View from its selected original sessions, on the `desktop-ui` lane after Developer Mode reads On (S7a, S9, S9a, S9b).
 - SC5: Zero demo, sample or seeded-for-display records exist among sessions, Projects, Targets or Results at any point during or after this journey. Every record traces to a real user action taken during the journey.
 - SC9: Home has no tabs or header buttons, and its Open work row opens the `First light` Project page (S6, S18).
-- SC10: Each way out of setup, finishing it (S1) and Set up later (S3), hands over to Home and opens the walk exactly once, and the walk's last stop is Home (S2).
+- SC10: Setup's only way out, Open library (S1, S3), hands over to Home and opens the walk exactly once, and the walk's last stop is Home (S2).
 
 ## Known gaps
 
@@ -224,5 +231,5 @@ steps above were checked against it.
   The setup wizard's Index step sets Home's planning criteria, which have no defaults. S1 sets them and the S3 exits leave them unset. J18 has no site, so S6 reads Tonight's no-site state both times.
   Evidence: D-W170, LIB-FR-31, PLAN-FR-11 · owner's answer, 2026-10-29, astro-plan-0v2o0.4 · by: Amend5Fix (intent-gated)
 - **Δ11** 2026-12-09 · S1, S3, SC10 · behavior-change
-  First-run setup is one page at `/setup` with no step header and no Set up locations, Continue or Index later. Its exits are Open library and Set up later; **Start indexing** reads **Start scan**.
+  First-run setup is one page at `/setup` with no step header and no Set up locations, Continue or Index later. Its only exit is Open library; **Start scan** is the footer's scan action.
   Evidence: D-W172, LIB-FR-27, LIB-FR-31 · owner's design ruling, 2026-12-09, astro_plan-d6b35 · by: SetupOnePage (intent-gated)

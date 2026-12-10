@@ -22,6 +22,7 @@ import { resetCloseRuns } from "./close-run"
 import { ProjectPage } from "./project-page"
 import { ProjectsPage } from "./projects-page"
 import { pathText } from "./words"
+import { openWrapUp } from "./wrap-up.test-utils"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
@@ -347,8 +348,8 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
   it("holds Archive without an archive destination, naming where to add one", async () => {
     const user = userEvent.setup()
     const { sent } = host({ project_wrap_up_status: () => status({ records: [recorded("clean_up"), recorded("trash")], current: "archive" }) })
-    renderAt(`/projects/${P}?stage=wrap-up`)
-    await user.click(await screen.findByRole("button", { name: m.wrapup_action() }))
+    renderAt(`/projects/${P}`)
+    await openWrapUp(user)
     await user.click(await screen.findByRole("menuitem", { name: `${m.wrapup_archive_title()}…` }))
     const dialog = await screen.findByRole("dialog", { name: m.wrapup_archive_title() })
     await waitFor(() => expect(sent("library_list_locations").length).toBeGreaterThan(0))
@@ -373,7 +374,7 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
           return statusReads === 2 ? { state: "running", progress: archiveProgress } : { state: "stopped", progress: archiveProgress }
         },
       })
-      renderAt(`/projects/${P}?stage=wrap-up`)
+      renderAt(`/projects/${P}`)
       await waitFor(() => expect(sent("project_close_status")).toHaveLength(1))
       // Check halfway between polls: shouldAdvanceTime also moves the clock with real time,
       // so margins stay far wider than that drift.
@@ -408,7 +409,7 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
           return closeStatusReads === 1 ? { state: "running", progress: archiveProgress } : { state: "settled", report: { ...archiveProgress, settled: true } }
         },
       })
-      renderAt(`/projects/${P}?stage=wrap-up`)
+      renderAt(`/projects/${P}`)
 
       expect(await screen.findByText(m.wrapup_closing())).toBeInTheDocument()
       await act(() => vi.advanceTimersByTimeAsync(2000))
@@ -428,7 +429,7 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
       project_wrap_up_status: () => status({ lifecycle: "closing", blocker: { blocker: "not_open", lifecycle: "closing" }, records: [recorded("clean_up"), recorded("trash"), recorded("archive")], current: null }),
       project_close_status: () => ({ state: "running", progress: archiveProgress }),
     })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
 
     expect(await screen.findByText(m.wrapup_closing())).toBeInTheDocument()
     expect(await screen.findByText(m.operation_progress_count({ done: "1", total: "2", unit: m.op_unit_files() }))).toBeInTheDocument()
@@ -441,8 +442,11 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
       project_list: () => [summary("closing")],
       project_wrap_up_status: () => status({ lifecycle: "closing", blocker: { blocker: "not_open", lifecycle: "closing" }, records: [recorded("clean_up"), recorded("trash"), recorded("archive")], current: null }),
     })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     expect(await screen.findByText(m.wrapup_closing_state())).toBeInTheDocument()
+    // The notice sits above the tabs; the Sessions tab settling remounts it, so click the Stop on screen now.
+    await screen.findByRole("tab", { name: new RegExp(m.project_tab_sessions()) })
+    await waitFor(() => expect(screen.queryByLabelText(m.common_loading())).toBeNull())
     await user.click(screen.getByRole("button", { name: m.wrapup_stop_archive() }))
     await waitFor(() => expect(sent("project_close_stop")).toHaveLength(1))
   })

@@ -36,6 +36,7 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+async-trait.workspace = true
 tempfile = { workspace = true }
 tokio.workspace = true
 # spec 035 (T020): the `FakeResolver` test double lives behind the resolver's

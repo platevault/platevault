@@ -151,6 +151,8 @@ impl Shell {
                 desktop_shell::commands::targets_list::targets_get,
                 desktop_shell::commands::targets_list::targets_presets_list,
                 desktop_shell::commands::library::library_list_locations,
+                desktop_shell::commands::library::library_location_footprints,
+                desktop_shell::commands::library::library_unread_scopes,
             ])
             .build(mock_context(noop_assets()))
             .expect("build mock app");
@@ -1206,6 +1208,20 @@ fn library_list_locations_carries_the_volume_free_space_until_offline() {
         (Value::Null, Value::Null, Value::Null),
         "offline is unknown, never zero"
     );
+}
+
+/// LIB-FR-21, LIB-FR-06: Settings › Locations reads each location's frame count
+/// and footprint and its unread folders from the library: a registered location
+/// no scan read lists zero frames and bytes and no unread folder.
+#[test]
+fn library_reads_each_location_footprint_and_unread_folders() {
+    let shell = Shell::new();
+    let root = shell.dir.path().join("Captures");
+    std::fs::create_dir_all(&root).expect("captures root");
+    let id = shell.destination(&root);
+    let listed = shell.call("library_location_footprints", &json!({}));
+    assert_eq!(listed, json!([{ "locationId": id, "frameCount": 0, "footprintBytes": 0 }]));
+    assert_eq!(shell.call("library_unread_scopes", &json!({ "locationId": id })), json!([]));
 }
 
 /// PRJ-FR-17 item 4: the low-space share is `storage.lowSpacePercent` of the

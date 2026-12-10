@@ -5,7 +5,7 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, ScanOperation, SetupState, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, ScanOperation, SetupState, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import { filterKey, normalizeValues } from "./writer-model"
 
 export const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "below_horizon" }, minDurationMinutes: 60 }
@@ -89,6 +89,10 @@ const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", execu
 export interface Catalog {
   locations: LocationState[]
   scans: ScanOperation[]
+  /** What `library_unread_scopes` answers, by location id. */
+  unread: Record<string, NativePathWire[]>
+  /** What `library_location_footprints` answers. */
+  footprints: LocationFootprint[]
   criteria: HomeCriteria
   workflow: WorkflowSettingsRecord_Serialize
   rigs: Rig[]
@@ -117,6 +121,8 @@ export function catalog(over: Partial<Catalog> = {}): Catalog {
   return {
     locations: [],
     scans: [],
+    unread: {},
+    footprints: [],
     criteria: { criteria: null, revision: 0 },
     workflow: structuredClone(WORKFLOW),
     rigs: [structuredClone(RIG)],
@@ -199,6 +205,10 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         const listed = a.locationId ? state.scans.filter((s) => s.locationId === a.locationId) : state.scans
         return listed.slice(a.offset as number, (a.offset as number) + (a.limit as number))
       }
+      case "library_unread_scopes":
+        return state.unread[a.locationId as string] ?? []
+      case "library_location_footprints":
+        return state.footprints
       case "library_data_location":
         return nativePath("/PlateVault/Data")
       case "library_open_developer_settings":

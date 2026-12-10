@@ -5395,6 +5395,7 @@
   "location_col_size": "Size",
   "location_col_used": "Used",
   "location_col_free": "Free",
+  "location_col_footprint": "Footprint",
   "location_free_of": "{free} of {capacity}",
   "location_offline_count": [
     {
@@ -7651,6 +7652,7 @@
   "project_use_unusable": "Use Unusable frames",
   "view_open_unavailable": "PlateVault can't open the View in an application yet",
   "wrapup_closing_state": "Closing: the archive finishes, or resumes when PlateVault next starts",
+  "wrapup_close_title": "Close",
   "project_edit_unavailable": "Editing this isn't available yet",
   "project_reason_write_failed": "Couldn't write it there: nothing was replaced",
   "project_record_failed": "The Project's details couldn't be read",
