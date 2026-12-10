@@ -92,7 +92,26 @@ pub struct E2eApp {
     bridge: BridgeRun,
     /// The isolated instance this app runs on: the process-wide one, or its
     /// own for an app launched alongside another ([`Self::launch_alongside`]).
-    env: &'static InstanceEnv,
+    /// Last, so an owned instance's folder outlives every other field.
+    env: EnvHandle,
+}
+
+/// The instance an app runs on. An owned one is removed with the app, so a
+/// launch alongside others leaves no profile or database behind.
+enum EnvHandle {
+    Shared(&'static InstanceEnv),
+    Owned(Box<InstanceEnv>),
+}
+
+impl std::ops::Deref for EnvHandle {
+    type Target = InstanceEnv;
+
+    fn deref(&self) -> &InstanceEnv {
+        match self {
+            Self::Shared(env) => env,
+            Self::Owned(env) => env,
+        }
+    }
 }
 
 /// Label of the app's main window: the `WebDriver` handle the session binds to
@@ -243,19 +262,16 @@ impl E2eApp {
     pub async fn launch_alongside(share_profile_with: Option<&Self>) -> Result<Self> {
         let mut env = InstanceEnv::new()?;
         if let Some(other) = share_profile_with {
-            env.share_webview_profile(other.env)?;
+            env.share_webview_profile(&other.env)?;
         }
-        // One leak per app launched this way, freed at process exit: the
-        // handle must outlive the app, as the process-wide instance does.
-        let env: &'static InstanceEnv = Box::leak(Box::new(env));
-        Self::launch_in(env, ResetScope::PreserveWebviewStorage).await
+        Self::launch_in(EnvHandle::Owned(Box::new(env)), ResetScope::PreserveWebviewStorage).await
     }
 
     async fn launch_with(scope: ResetScope) -> Result<Self> {
-        Self::launch_in(instance_env(), scope).await
+        Self::launch_in(EnvHandle::Shared(instance_env()), scope).await
     }
 
-    async fn launch_in(env: &'static InstanceEnv, scope: ResetScope) -> Result<Self> {
+    async fn launch_in(env: EnvHandle, scope: ResetScope) -> Result<Self> {
         preflight()?;
         reset_database(&env.db_path)?;
         if matches!(scope, ResetScope::Full | ResetScope::PreserveWindowState) {
@@ -288,9 +304,9 @@ impl E2eApp {
 
             // A fresh bridge token and hand-off path for every spawn: an
             // earlier attempt's or launch's file is never this one's.
-            let bridge = BridgeRun::new(env)?;
+            let bridge = BridgeRun::new(&env)?;
             let (mut driver_proc, proc_log) =
-                spawn_tauri_webdriver(env, &bridge, proxy_port, native_port).with_context(
+                spawn_tauri_webdriver(&env, &bridge, proxy_port, native_port).with_context(
                     || {
                         format!(
                             "failed to spawn the tauri-webdriver CLI on port {proxy_port} \
@@ -799,6 +815,20 @@ impl E2eApp {
     }
 
     /// Poll `document.readyState` until `"complete"` or `timeout` elapses.
+    /// Reload the page and wait for the NEW document's bridge. The old
+    /// document's `__PV_E2E__` marker is deleted first: `refresh()` can
+    /// return before WebKitGTK starts the navigation, and a marker still set
+    /// would let the wait pass on the old page (see the first-run gate).
+    pub async fn reload_page(&self, timeout: Duration) -> Result<()> {
+        self.driver
+            .execute("delete window.__PV_E2E__;", vec![])
+            .await
+            .context("failed to clear the pre-refresh __PV_E2E__ marker")?;
+        self.driver.refresh().await.context("page refresh failed")?;
+        self.wait_document_ready(Duration::from_secs(10)).await?;
+        self.wait_bridge_ready(timeout).await
+    }
+
     pub async fn wait_document_ready(&self, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
         loop {
@@ -1694,18 +1724,14 @@ impl E2eApp {
         // `.config/nextest.toml`). Deleting the marker here means a
         // subsequent `true` reading can only come from the NEW document's
         // own `main.tsx` re-assigning it — a real condition, not a race.
-        self.driver
-            .execute("delete window.__PV_E2E__;", vec![])
-            .await
-            .context("failed to clear the pre-refresh __PV_E2E__ marker")?;
-
+        //
         // KEEP the reload (#1113 reviewed): this is not a settle step. The
         // preferences module caches its localStorage read in module state, so
         // the write above is invisible without a fresh page load —
         // `invalidate_query` cannot substitute for it.
-        self.driver.refresh().await.context("page refresh after first-run completion failed")?;
-        self.wait_document_ready(Duration::from_secs(10)).await?;
-        self.wait_bridge_ready(Duration::from_secs(15)).await?;
+        self.reload_page(Duration::from_secs(15))
+            .await
+            .context("page refresh after first-run completion failed")?;
 
         // Verify the preference actually survived the reload: if the
         // webview's storage backend dropped it, every shell route would

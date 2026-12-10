@@ -208,6 +208,12 @@ fn pair_each_serve_their_own_data(app: App) {
             App::Desktop => run.root.path().join("e2e-test.db"),
             App::Library => run.catalog().join(CATALOG_FILE),
         };
+        // The cwd reply does not wait for boot to open the database, so wait
+        // for the file before calling it missing.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !persisted.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(200));
+        }
         assert!(persisted.exists(), "{} missing: {}", persisted.display(), run.log());
     }
     for shell in &mut shells {

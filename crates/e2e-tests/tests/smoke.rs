@@ -89,6 +89,36 @@ const STORAGE_PROBE_KEY: &str = "pv-e2e-storage-probe";
 /// negative control can tell one from an unrelated failure.
 const SHARED_STORAGE: &str = "storage is shared between the two apps";
 
+/// `ERROR_INVALID_STATE` as an HRESULT: WebView2's refusal to start a second
+/// environment on a user-data folder already in use. wry passes it up when it
+/// cannot create the webview, and the launch error carries the app's log.
+const WEBVIEW2_PROFILE_IN_USE: &str = "0x8007139f";
+
+/// Whether a shared-profile pair failed because of the shared profile: a
+/// cross-read, or on Windows WebView2's profile-in-use refusal. A port, setup
+/// or other launch error is not, so it fails the control.
+fn shared_profile_caught(message: &str, windows: bool) -> bool {
+    message.contains(SHARED_STORAGE)
+        || (windows && message.to_ascii_lowercase().contains(WEBVIEW2_PROFILE_IN_USE))
+}
+
+#[test]
+fn only_a_shared_profile_failure_passes_the_control() {
+    let launch = "the second app did not launch (shared profile: true)";
+    for unrelated in [
+        format!("{launch}: failed to pick ephemeral port pair on attempt 1"),
+        format!("{launch}: WEBVIEW2_USER_DATA_FOLDER is not set for the other instance"),
+        format!("{launch}: launch failed after 3 port-rebind attempts"),
+    ] {
+        assert!(!shared_profile_caught(&unrelated, true), "passed: {unrelated}");
+    }
+    let refused = format!("{launch}: failed to create webview: WebView2 error: (0x8007139F)");
+    assert!(shared_profile_caught(&refused, true));
+    assert!(!shared_profile_caught(&refused, false));
+    let cross_read = format!("{SHARED_STORAGE}: the second app read Some(\"first\")");
+    assert!(shared_profile_caught(&cross_read, false));
+}
+
 /// Write `value` under [`STORAGE_PROBE_KEY`] when given, then read the key
 /// back, through `app`'s WebDriver session.
 async fn probe_storage(app: &E2eApp, value: Option<&str>) -> anyhow::Result<Option<String>> {
@@ -163,8 +193,7 @@ async fn pair_keeps_local_storage_apart(shared_profile: bool) -> anyhow::Result<
     for reload in [false, true] {
         for (app, own) in [(&first, "first"), (&second, "second")] {
             if reload {
-                app.driver.refresh().await.context("reload failed")?;
-                app.wait_bridge_ready(Duration::from_secs(60)).await?;
+                app.reload_page(Duration::from_secs(60)).await.context("reload failed")?;
             }
             let read = probe_storage(app, None).await?;
             anyhow::ensure!(
@@ -201,12 +230,11 @@ async fn a_shared_webview_profile_fails_the_storage_check() -> anyhow::Result<()
         .await
         .expect_err("two apps on one webview profile passed the storage-isolation check");
     let message = format!("{err:#}");
-    // WebView2 refuses a second process on one user-data folder, so there
-    // the second app never launches; WebKitGTK shares the store.
-    let launch_refused =
-        cfg!(target_os = "windows") && message.contains("the second app did not launch");
+    // WebView2 refuses a second process on one user-data folder with other
+    // options, so there the second app may never launch; WebKitGTK shares
+    // the store.
     anyhow::ensure!(
-        message.contains(SHARED_STORAGE) || launch_refused,
+        shared_profile_caught(&message, cfg!(target_os = "windows")),
         "the check failed for another reason: {message}"
     );
     eprintln!("shared profile caught: {message}");
