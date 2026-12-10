@@ -6690,6 +6690,7 @@
   ],
   "equipment_in_use": "Em uso",
   "equipment_no_cameras": "Sem câmeras",
+  "equipment_deleted_elsewhere": "{name} foi excluído em outro lugar. Suas alterações ficam nesta caixa de diálogo até você fechá-la.",
   "equipment_no_telescopes": "Sem telescópios",
   "equipment_no_reducers": "Sem redutores",
   "equipment_pixel_size_short": "Tamanho do pixel",

@@ -559,6 +559,94 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
   )
 
   it(
+    "a Retry after a lost reply reports a conflict when the user removed a filter another writer renamed, and writes no list",
+    async () => {
+      const { host, user, dialog } = await lostReplyThen((host) => {
+        const created = host.state.rigs[0]?.filters.filters.find((f) => f.name === "OIII 3nm")
+        if (!created) throw new Error("the first save committed")
+        host.handler("library_save_filter", { input: { ...created, name: "Saved elsewhere" }, expectedRevision: 1, submissionId: crypto.randomUUID() })
+      })
+      // After the failed reply the user removes the filter the other writer renamed.
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_remove_filter({ n: "2" }) }))
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      // Both writers' saved state stays: the rename, and the filter on the rig. The retry resent the lost save only.
+      expect(host.sent("rig_filters_save")).toHaveLength(2)
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha", "Saved elsewhere"])
+      expect(within(dialog).queryByDisplayValue("Saved elsewhere")).not.toBeInTheDocument()
+      // Saving again, over the rename as read, takes the filter off.
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "reports a conflict before any list write when the user removed a filter another writer renamed",
+    async () => {
+      const host = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_remove_filter({ n: "1" }) }))
+      const ha = host.state.rigs[0]?.filters.filters[0]
+      if (!ha) throw new Error("the rig lists Ha")
+      host.handler("library_save_filter", { input: { ...ha, name: "H-alpha" }, expectedRevision: 1, submissionId: crypto.randomUUID() })
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(host.sent("rig_filters_save")).toEqual([])
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["H-alpha"])
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.filters.filters).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it.each(["camera", "rig", "filters"] as const)(
+    "an open %s dialog keeps its record and edits when a refresh no longer lists the record, and says it was deleted elsewhere",
+    async (kind) => {
+      const host = serve()
+      const { user, client } = renderAt("/settings/equipment")
+      const name = kind === "camera" ? "ASI2600MM" : "RedCat 51"
+      let dialog: HTMLElement
+      if (kind === "filters") dialog = await openRigFilters(user)
+      else {
+        const row = (await screen.findByRole("rowheader", { name })).closest("tr") as HTMLElement
+        await user.click(within(row).getByRole("button", { name: new RegExp(name) }))
+        await user.click(await screen.findByRole("menuitem", { name: named(m.settings_edit()) }))
+        dialog = await screen.findByRole("dialog")
+      }
+      const field =
+        kind === "camera"
+          ? within(dialog).getByRole("textbox", { name: m.equipment_camera_alias() })
+          : kind === "rig"
+            ? within(dialog).getByRole("textbox", { name: m.equipment_telescope() })
+            : within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(field)
+      await user.type(field, "Typed here")
+      // Deleted elsewhere, then the page reads again.
+      if (kind === "camera") host.handler("library_delete_camera", { cameraId: "cam-1", expectedRevision: 3 })
+      else host.handler("library_delete_equipment", { equipmentId: "rig-1", expectedRevision: 4 })
+      await act(async () => {
+        await client.invalidateQueries()
+      })
+      await waitFor(() => expect(screen.queryByRole("rowheader", { name })).not.toBeInTheDocument())
+      expect(within(dialog).getByText(m.equipment_deleted_elsewhere({ name }))).toBeInTheDocument()
+      expect(screen.getByRole("dialog")).toBe(dialog)
+      expect(field).toHaveValue("Typed here")
+      // Save never recreates it: the library refuses, and the dialog keeps the edits.
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(host.sent(kind === "camera" ? "library_save_camera" : kind === "rig" ? "library_save_equipment" : "rig_filters_save")).toHaveLength(1))
+      expect(screen.getByRole("dialog")).toBe(dialog)
+      expect(field).toHaveValue("Typed here")
+      if (kind === "camera") expect(host.state.cameras).toEqual([])
+      else expect(host.state.rigs).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "a list save refused before it writes keeps the unsaved filter, and Retry adds it once",
     async () => {
       const host = serve()

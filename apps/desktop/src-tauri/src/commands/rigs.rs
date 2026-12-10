@@ -84,6 +84,9 @@ pub struct TelescopeSaveInput {
 pub struct ReducerSaveInput {
     pub id: Option<Uuid>,
     pub name: String,
+    // Required: specta renders a bare `f64` as `number | null` (serde writes
+    // NaN as `null`), a payload this field cannot read.
+    #[specta(type = specta_typescript::Number)]
     pub factor: f64,
 }
 

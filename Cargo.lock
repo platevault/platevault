@@ -4957,6 +4957,7 @@ dependencies = [
  "serde",
  "serde_json",
  "specta",
+ "specta-typescript",
  "sqlx",
  "thiserror 2.0.19",
  "time",

@@ -55,6 +55,7 @@ import { Box } from "@/components/app/box"
 import { ChoiceListField, FieldGroup, TextField } from "@/components/app/fields"
 import { blockedByErrors, type FieldErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { conflictOf } from "./held-save"
+import { DeletedElsewhere } from "./parts"
 import { isConflict, mayHaveCommitted, settingsWrite } from "./queries"
 import { formatName, formatValues, parseName, parseValues } from "./rig-filter-text"
 
@@ -99,6 +100,19 @@ interface FiltersDraft {
   listRevision: number
   /** The ids the list held at that read, to tell a filter added elsewhere from one the user removed. */
   listed: string[]
+  /**
+   * The listed filters the user removed here, each with its record as last
+   * read (or as the settled save sent it). A field saved since as another
+   * value is a conflict, reported before any list write; the removal stays
+   * and the next Save, over the record as read then, takes the filter off.
+   */
+  removed: Removal[]
+}
+
+interface Removal {
+  key: string
+  id: string
+  base: FilterFields
 }
 
 function fieldsOf(f: FilterFields): FilterFields {
@@ -110,7 +124,7 @@ function filterDraftOf(f: RigFilter): FilterDraft {
 }
 
 function draftOf(rig: Rig): FiltersDraft {
-  return { filters: rig.filters.filters.map(filterDraftOf), next: 1, listRevision: rig.filters.revision, listed: rig.filters.filters.map((f) => f.id) }
+  return { filters: rig.filters.filters.map(filterDraftOf), next: 1, listRevision: rig.filters.revision, listed: rig.filters.filters.map((f) => f.id), removed: [] }
 }
 
 /** The FILTER values each draft typed, keyed by draft key, as the library would save them. */
@@ -152,6 +166,11 @@ function changedFields(draft: FilterDraft, input: RigFilterInput): FilterField[]
   return base === null ? [] : draft.touched.filter((field) => !sameField(input, base, field))
 }
 
+/** True when another save changed a field of the removed filter's record since `removal.base`. */
+function editedSinceRemoved(record: FilterFields, removal: Removal): boolean {
+  return FIELDS.some((field) => !sameField(record, removal.base, field))
+}
+
 /**
  * Save the list, at the revision the dialog read it at, with an edit of each
  * listed filter the user changed, holding only the changed fields. The
@@ -160,6 +179,17 @@ function changedFields(draft: FilterDraft, input: RigFilterInput): FilterField[]
  * `conflict`.
  */
 async function saveFilters(equipmentId: string, draft: FiltersDraft): Promise<ActionResult<Omit<Pending, "submissionId" | "draft">>> {
+  if (draft.removed.length > 0) {
+    // A filter the user removed that another save edited since: a conflict, and no list write.
+    const read = await library.libraryListRigFilters()
+    if (!read.ok) return read
+    const onRig = new Map((read.data.find((r) => r.equipment.id === equipmentId)?.filters.filters ?? []).map((f) => [f.id, f]))
+    const editedElsewhere = draft.removed.some((removal) => {
+      const record = onRig.get(removal.id)
+      return record !== undefined && editedSinceRemoved(record, removal)
+    })
+    if (editedElsewhere) return conflictOf("rigFiltersSave", equipmentId, null)
+  }
   const writer = await writerValues(draft.filters)
   if (!writer.ok) return writer
   const inputFor = (f: FilterDraft) => inputOf(f, writer.data)
@@ -220,6 +250,11 @@ function sentDraft(held: Pending, now: FiltersDraft): FiltersDraft {
       const base = { name: input.name, matchValues: [...input.matchValues], bands: [...input.bands] }
       return { ...f, id: input.id ?? input.createId, createId: null, base, touched: [...FIELDS], retained: false }
     }),
+    // A filter removed after the save was sent: its snapshot is the record that save selected.
+    removed: now.removed.map((removal) => {
+      const input = held.sent.get(removal.key)
+      return input === undefined ? removal : { ...removal, base: fieldsOf(input) }
+    }),
   }
 }
 
@@ -275,11 +310,21 @@ async function rebased(equipmentId: string, draft: FiltersDraft): Promise<Action
   // never a second one, and never someone else's addition. Matched by its
   // creation id only, never by equal fields: two people can add identical filters.
   const ownCreated = new Map(draft.filters.flatMap((f) => (f.id === null && f.createId !== null ? [[f.createId, f] as const] : [])))
+  // A filter the user removed stays removed while the rig still lists it. Its
+  // snapshot takes the record as read now; an edit saved since is a conflict,
+  // so the removal never silently wins over it (and nothing is written).
+  const removedById = new Map(draft.removed.map((removal) => [removal.id, removal]))
+  const removed: Removal[] = []
   const listed = rig.filters.filters.flatMap((record) => {
     const mine = byId.get(record.id)
     if (mine !== undefined) return [{ ...merged(mine, record), retained: false }]
     const created = ownCreated.get(record.id)
     if (created !== undefined) return [{ ...merged({ ...created, id: record.id, createId: null }, record), retained: false }]
+    const removal = removedById.get(record.id)
+    if (removal !== undefined) {
+      if (editedSinceRemoved(record, removal)) conflicts += 1
+      removed.push({ ...removal, base: fieldsOf(record) })
+    }
     return draft.listed.includes(record.id) ? [] : [filterDraftOf(record)]
   })
   // A filter the user changed that left this rig keeps its edit. Its snapshot
@@ -307,10 +352,10 @@ async function rebased(equipmentId: string, draft: FiltersDraft): Promise<Action
     })
   }
   const additions = draft.filters.filter((f) => f.id === null && !(f.createId !== null && current.has(f.createId)))
-  return { ok: true, data: { draft: { ...draft, filters: [...listed, ...goneElsewhere, ...additions], listRevision: rig.filters.revision, listed: rig.filters.filters.map((f) => f.id) }, conflicts } }
+  return { ok: true, data: { draft: { ...draft, filters: [...listed, ...goneElsewhere, ...additions], listRevision: rig.filters.revision, listed: rig.filters.filters.map((f) => f.id), removed }, conflicts } }
 }
 
-export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function RigFiltersDialog({ rig, gone, open, onOpenChange }: { rig: Rig; gone: boolean; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set } = useDialogForm<FiltersDraft>(open, () => draftOf(rig))
@@ -327,6 +372,16 @@ export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: 
     set({
       filters: values.filters.map((f) => (f.key === key ? { ...f, ...patch, edited: true, touched: [...new Set([...f.touched, ...FIELDS.filter((field) => field in patch)])] } : f)),
     })
+  const remove = (draft: FilterDraft) => {
+    // A filter added here counts once a save that may have committed sent it: its record may be on the rig.
+    const sent = draft.id === null ? pending.current?.sent.get(draft.key) : undefined
+    const id = draft.id ?? (sent ? draft.createId : null)
+    const base = draft.base ?? (sent ? fieldsOf(sent) : null)
+    set({
+      filters: values.filters.filter((f) => f.key !== draft.key),
+      removed: id !== null && base !== null && !draft.retained ? [...values.removed, { key: draft.key, id, base }] : values.removed,
+    })
+  }
   const add = () =>
     set({ filters: [...values.filters, { key: `new-${values.next}`, id: null, createId: crypto.randomUUID(), name: "", matchValues: "", bands: [], edited: false, touched: [], base: null, retained: false }], next: values.next + 1 })
   return (
@@ -353,7 +408,14 @@ export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: 
                 if (pending.current !== null) held = pending.current
                 else {
                   const prepared = await saveFilters(rig.equipment.id, draft)
-                  if (!prepared.ok) return prepared
+                  if (!prepared.ok) {
+                    // Nothing was sent. On a conflict (a removed filter edited since), take that edit as read: the removal stays for the next Save.
+                    if (isConflict(prepared)) {
+                      const again = await rebased(rig.equipment.id, draft)
+                      if (again.ok) set(again.data.draft)
+                    }
+                    return prepared
+                  }
                   held = { submissionId: crypto.randomUUID(), ...prepared.data, draft }
                 }
                 result = await held.send(held.submissionId)
@@ -381,6 +443,7 @@ export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: 
           }),
       }}
     >
+      {gone ? <DeletedElsewhere name={rig.equipment.name} /> : null}
       <Box title={m.equipment_filters()} count={values.filters.length} actions={<ActionButton action={{ id: "add-filter", label: m.equipment_add_filter(), icon: Plus, run: add }} />}>
         {values.filters.length === 0
           ? m.tonight_no_filters()
@@ -391,7 +454,7 @@ export function RigFiltersDialog({ rig, open, onOpenChange }: { rig: Rig; open: 
                 <FieldGroup
                   key={draft.key}
                   label={m.equipment_filter_numbered({ n })}
-                  action={<IconButton label={m.equipment_remove_filter({ n })} icon={X} onClick={() => set({ filters: values.filters.filter((f) => f.key !== draft.key) })} />}
+                  action={<IconButton label={m.equipment_remove_filter({ n })} icon={X} onClick={() => remove(draft)} />}
                 >
                   <TextField label={m.equipment_name()} value={draft.name} onChange={(name) => edit(draft.key, { name })} error={shown.name} />
                   <TextField label={m.equipment_matches_filter()} placeholder={m.equipment_matches_example()} value={draft.matchValues} onChange={(matchValues) => edit(draft.key, { matchValues })} />

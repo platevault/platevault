@@ -291,6 +291,8 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
       case "library_save_equipment": {
         const input = a.equipment as Rig["equipment"]
         const old = state.rigs.find((r) => r.equipment.id === input.id)
+        // As in the library: an edit of a rig deleted since it was read is a conflict, never a create.
+        if (!old && a.expectedRevision !== null) throw refusal("conflict", "review", 0)
         // As in the library: a create takes the id the dialog chose, so a retry of one that committed meets its own rig as a conflict.
         if (old && a.expectedRevision !== old.equipment.decisionRevision) throw refusal("conflict", "review", old.equipment.decisionRevision)
         const saved: Rig = old

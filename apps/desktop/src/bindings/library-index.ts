@@ -8176,7 +8176,7 @@ export type RecoveryAction =
 export type Reducer = {
 	id: string,
 	name: string,
-	factor: number | null,
+	factor: number,
 	revision: number,
 };
 
@@ -8184,7 +8184,7 @@ export type Reducer = {
 export type ReducerSaveInput = {
 	id: string | null,
 	name: string,
-	factor: number | null,
+	factor: number,
 };
 
 /**
@@ -9387,9 +9387,9 @@ export type SiteBasis = {
  */
 export type SiteInput = {
 	name: string,
-	latitudeDeg: number | null,
+	latitudeDeg: number,
 	/**  East-positive. */
-	longitudeDeg: number | null,
+	longitudeDeg: number,
 	elevationM?: number | null,
 	timeZone: string,
 };

@@ -17,12 +17,14 @@ time.workspace = true
 unicode-normalization.workspace = true
 specta = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
+# `specta_typescript::Number`: a required `f64` rendered `number`, not `number | null`.
+specta-typescript = { workspace = true, optional = true }
 
 [features]
 # IPC type derives (`specta::Type`, `JsonSchema`) on the types that cross the
 # library-shell boundary. Off by default; only contracts_core and desktop_shell
 # enable it.
-wire = ["dep:specta", "dep:schemars"]
+wire = ["dep:specta", "dep:schemars", "dep:specta-typescript"]
 
 [lints]
 workspace = true

@@ -50,6 +50,8 @@ impl Telescope {
 pub struct Reducer {
     pub id: Uuid,
     pub name: String,
+    // Positive and finite once saved, so never `null` on the wire.
+    #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
     pub factor: f64,
     pub revision: Revision,
 }

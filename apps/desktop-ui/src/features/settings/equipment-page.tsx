@@ -25,7 +25,7 @@ import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/c
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import { formatList, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { Read } from "./parts"
+import { DeletedElsewhere, Read } from "./parts"
 import { RigFiltersDialog } from "./rig-filters-dialog"
 import { useHeldSave } from "./held-save"
 import { camerasQuery, rigsQuery, settingsWrite } from "./queries"
@@ -66,16 +66,22 @@ export function EquipmentPage() {
   const client = useQueryClient()
   const rigs = useQuery(rigsQuery())
   const cameras = useQuery(camerasQuery())
-  // Only the id: the dialog reads the rig from the current read, so a Save after `conflict` names the revision read again.
-  const [editing, setEditing] = useState<string | null>(null)
-  const [editingCamera, setEditingCamera] = useState<string | null>(null)
-  const editedCamera = editingCamera && editingCamera !== "new" ? cameras.data?.find((camera: Camera) => camera.id === editingCamera) : undefined
-  const editedRig = editing && editing !== "new" ? rigs.data?.find((r: Rig) => r.equipment.id === editing) : undefined
-  const [filtersOf, setFiltersOf] = useState<string | null>(null)
-  const filtersRig = filtersOf ? rigs.data?.find((r) => r.equipment.id === filtersOf) : undefined
+  // The record each dialog opened on. The dialog shows it as the page reads it now, and keeps it, with
+  // its edits, once a read no longer lists it (deleted elsewhere), so a refresh never closes the dialog.
+  const [editing, setEditing] = useState<Rig | "new" | null>(null)
+  const [editingCamera, setEditingCamera] = useState<Camera | "new" | null>(null)
+  const [filtersOf, setFiltersOf] = useState<Rig | null>(null)
+  const rigNow = (opened: Rig) => rigs.data?.find((r) => r.equipment.id === opened.equipment.id)
+  const cameraNow = (opened: Camera) => cameras.data?.find((camera) => camera.id === opened.id)
+  const editedCamera = editingCamera && editingCamera !== "new" ? (cameraNow(editingCamera) ?? editingCamera) : undefined
+  const cameraGone = editedCamera !== undefined && cameras.data !== undefined && cameraNow(editedCamera) === undefined
+  const editedRig = editing && editing !== "new" ? (rigNow(editing) ?? editing) : undefined
+  const rigGone = editedRig !== undefined && rigs.data !== undefined && rigNow(editedRig) === undefined
+  const filtersRig = filtersOf ? (rigNow(filtersOf) ?? filtersOf) : undefined
+  const filtersGone = filtersRig !== undefined && rigs.data !== undefined && rigNow(filtersRig) === undefined
   const rigActions = (rig: Rig): MenuItem[] => [
-    { id: "edit-rig", label: m.settings_edit(), opensDialog: true, run: () => setEditing(rig.equipment.id) },
-    { id: "edit-rig-filters", label: m.equipment_edit_filters(), opensDialog: true, run: () => setFiltersOf(rig.equipment.id) },
+    { id: "edit-rig", label: m.settings_edit(), opensDialog: true, run: () => setEditing(rig) },
+    { id: "edit-rig-filters", label: m.equipment_edit_filters(), opensDialog: true, run: () => setFiltersOf(rig) },
     { separator: true },
     {
       id: "delete-rig",
@@ -86,7 +92,7 @@ export function EquipmentPage() {
     },
   ]
   const cameraActions = (camera: Camera): MenuItem[] => [
-    { id: "edit-camera", label: m.settings_edit(), opensDialog: true, run: () => setEditingCamera(camera.id) },
+    { id: "edit-camera", label: m.settings_edit(), opensDialog: true, run: () => setEditingCamera(camera) },
     { separator: true },
     {
       id: "delete-camera",
@@ -116,9 +122,9 @@ export function EquipmentPage() {
           />
         )}
       </Read>
-      {editingCamera === "new" || editedCamera ? <CameraDialog camera={editedCamera ?? null} open onOpenChange={(open) => !open && setEditingCamera(null)} /> : null}
-      {editing === "new" || editedRig ? <RigDialog rig={editedRig ?? null} open onOpenChange={(open) => !open && setEditing(null)} /> : null}
-      {filtersRig ? <RigFiltersDialog rig={filtersRig} open onOpenChange={(open) => !open && setFiltersOf(null)} /> : null}
+      {editingCamera === "new" || editedCamera ? <CameraDialog camera={editedCamera ?? null} gone={cameraGone} open onOpenChange={(open) => !open && setEditingCamera(null)} /> : null}
+      {editing === "new" || editedRig ? <RigDialog rig={editedRig ?? null} gone={rigGone} open onOpenChange={(open) => !open && setEditing(null)} /> : null}
+      {filtersRig ? <RigFiltersDialog rig={filtersRig} gone={filtersGone} open onOpenChange={(open) => !open && setFiltersOf(null)} /> : null}
     </SettingsPage>
   )
 }
@@ -194,7 +200,7 @@ const positive = (value: number | null) => value === null || (Number.isFinite(va
 const wholePositive = (value: number | null) => value === null || (Number.isInteger(value) && value > 0)
 
 /** Add rig… or Edit…: the rig's name, camera and optics; every measurement is optional and positive. */
-function RigDialog({ rig, open, onOpenChange }: { rig: Rig | null; open: boolean; onOpenChange: (open: boolean) => void }) {
+function RigDialog({ rig, gone, open, onOpenChange }: { rig: Rig | null; gone: boolean; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<RigDraft>(open, () => draftOf(rig))
@@ -247,6 +253,7 @@ function RigDialog({ rig, open, onOpenChange }: { rig: Rig | null; open: boolean
           ),
       }}
     >
+      {gone && rig ? <DeletedElsewhere name={rig.equipment.name} /> : null}
       <TextField label={m.equipment_rig_name()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
       <TextField label={m.equipment_camera()} value={values.camera} onChange={(camera) => set({ camera })} />
       <SelectField<ColorChoice> label={m.equipment_camera_kind()} value={values.colorKind} options={kinds} onChange={(colorKind) => set({ colorKind })} />
@@ -279,7 +286,7 @@ function cameraDraftOf(camera: Camera | null): CameraDraft {
   }
 }
 
-function CameraDialog({ camera, open, onOpenChange }: { camera: Camera | null; open: boolean; onOpenChange: (open: boolean) => void }) {
+function CameraDialog({ camera, gone, open, onOpenChange }: { camera: Camera | null; gone: boolean; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<CameraDraft>(open, () => cameraDraftOf(camera))
@@ -314,6 +321,7 @@ function CameraDialog({ camera, open, onOpenChange }: { camera: Camera | null; o
       title={camera ? m.settings_edit_title({ name: camera.alias ?? camera.model }) : m.equipment_add_camera()}
       confirm={{ id: "save-camera", label, kind: "primary", unavailable: blockedByErrors(m, label, errors), run: () => refusing(save(), CAMERA_PATHS) }}
     >
+      {gone && camera ? <DeletedElsewhere name={camera.alias ?? camera.model} /> : null}
       <TextField label={m.equipment_camera()} value={values.model} onChange={(model) => set({ model })} error={shown(errors, "model")} autoFocus />
       <TextField label={m.equipment_camera_alias()} value={values.alias} onChange={(alias) => set({ alias })} error={shown(errors, "alias")} />
       <SwitchField label={m.equipment_no_darks()} checked={values.noDarks} onChange={(noDarks) => set({ noDarks })} />
