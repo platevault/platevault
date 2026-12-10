@@ -958,7 +958,22 @@
   "sessions_group": "Agrupar",
   "sessions_group_none": "Sem agrupamento",
   "sessions_group_night": "Por noite",
-  "sessions_group_night_count": [{"declarations": ["input count", "input night", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{night} · {count} sessão", "countPlural=*": "{night} · {count} sessões"}}],
+  "sessions_group_night_count": [
+    {
+      "declarations": [
+        "input count",
+        "input night",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{night} · {count} sessão",
+        "countPlural=*": "{night} · {count} sessões"
+      }
+    }
+  ],
   "session_started": "Início",
   "session_ended": "Fim",
   "session_frame_type": "Tipo de frame",
@@ -5799,7 +5814,6 @@
     }
   ],
   "location_list_title": "Pastas registradas",
-  "location_default_archive": "Arquivo padrão",
   "duplicates_moving": [
     {
       "declarations": [
@@ -8439,6 +8453,26 @@
   "import_move_trashes_sources": "Arquivos de origem para a Lixeira: {count}",
   "project_goals_unsaved_lost": "As edições não salvas serão perdidas",
   "equipment_matches_example": "Ha, SII",
+  "equipment_unknown_filter": [
+    {
+      "declarations": [
+        "input count",
+        "input value",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "FILTER desconhecido “{value}” · {n} sessão",
+        "countPlural=*": "FILTER desconhecido “{value}” · {n} sessões"
+      }
+    }
+  ],
+  "equipment_not_now": "Agora não",
+  "equipment_hidden": "Ocultos",
+  "equipment_show": "Mostrar",
   "targets_planned_empty": "Nada planejado",
   "targets_planned_windows": "Janelas planejadas",
   "targets_export_plan_title": "Exportar o calendário do plano",

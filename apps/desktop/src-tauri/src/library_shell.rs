@@ -310,6 +310,8 @@ macro_rules! library_commands {
             crate::commands::rigs::rig_filters_get,
             crate::commands::rigs::rig_filters_save,
             crate::commands::rigs::rig_unknown_filters,
+            crate::commands::rigs::rig_hidden_filters,
+            crate::commands::rigs::rig_filter_set_hidden,
             crate::commands::rigs::library_list_rig_filters,
             crate::commands::rigs::library_list_cameras,
             crate::commands::rigs::library_save_camera,
