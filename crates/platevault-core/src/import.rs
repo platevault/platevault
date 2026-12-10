@@ -1088,6 +1088,7 @@ impl Library {
         relative.push(name);
         item.destination_path = Some(NativePath::from_path(&relative));
         item.fallbacks = resolution.fallbacks;
+        item.omitted = resolution.omitted;
         let destination = location.path.to_path_buf()?.join(&relative);
         if let Some(seq) = context.claimed.get(&destination) {
             return Ok(Some(Hold::Block(ImportBlock::CollidesWithItem { seq: *seq })));
@@ -1729,6 +1730,7 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
             destination_location_id: None,
             destination_path: None,
             fallbacks: Vec::new(),
+            omitted: Vec::new(),
             rig: None,
             unknown_filter: None,
             phase: ImportItemPhase::Settling,
@@ -1808,6 +1810,7 @@ fn clear_route(item: &mut ImportItem) {
     item.destination_path = None;
     item.target_id = None;
     item.fallbacks = Vec::new();
+    item.omitted = Vec::new();
     item.rig = None;
     item.unknown_filter = None;
     item.duplicate = None;

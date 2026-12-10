@@ -621,6 +621,23 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
   )
 
   it(
+    "shows which naming tokens the template preview left out (STO-IMP-FR-07)",
+    async () => {
+      serve()
+      const { user } = renderAt("/settings/naming")
+      const row = await screen.findByRole("row", { name: new RegExp(m.naming_type_lights()) })
+      const buttons = within(row).getAllByRole("button")
+      await user.click(buttons.at(-1)!)
+      await user.click(await screen.findByRole("menuitem", { name: named(m.settings_edit()) }))
+      const dialog = await screen.findByRole("dialog", { name: m.settings_edit_title({ name: m.naming_type_lights() }) })
+      expect(await within(dialog).findByText("M31")).toBeInTheDocument()
+      // The preview names the token it left out beside the path.
+      expect(dialog).toHaveTextContent(`${m.naming_left_out()}filter`)
+    },
+    TEST_MS,
+  )
+
+  it(
     "reads a stale revision again after the library refuses it, and the next save names the current one",
     async () => {
       const host = serve()

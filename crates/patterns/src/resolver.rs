@@ -333,7 +333,13 @@ fn resolve_segment(
         }
     }
 
-    Ok(out)
+    // Literals keep their edge spaces (see `sanitize_literal`); the segment as
+    // a whole may not start or end with whitespace or a dot.
+    let trimmed = out.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if trimmed.is_empty() {
+        return Err(ResolveError::EmptySegment { value: segment.to_owned() });
+    }
+    Ok(trimmed.to_owned())
 }
 
 /// Resolve a single `{token}` to its string value, mirroring the token branch
@@ -396,11 +402,23 @@ fn resolve_one_token(
 /// Sanitize a literal pattern run through the same filesystem-safety pipeline
 /// used for token values (traversal/reserved-name/confusable rejection).
 ///
-/// A literal has no registry fallback, so an emptied literal is a hard error:
-/// the alternative is a pattern segment that silently disappears from the
-/// rendered path.
+/// The sanitizer trims edge whitespace, which would erase a space between two
+/// tokens (`{target} {filter}`). The literal's leading and trailing spaces are
+/// therefore kept around its sanitized core; [`resolve_segment`] trims the
+/// assembled segment, so a segment never starts or ends with a space.
+///
+/// A literal has no registry fallback, so a literal whose non-space core
+/// empties is a hard error: the alternative is a pattern segment that silently
+/// disappears from the rendered path.
 fn sanitize_literal(literal: &str) -> Result<String, ResolveError> {
-    sanitize_token_value("literal", literal).map_err(map_sanitize_error)
+    let core = literal.trim_matches(' ');
+    if core.is_empty() {
+        return Ok(literal.to_owned());
+    }
+    let leading = &literal[..literal.len() - literal.trim_start_matches(' ').len()];
+    let trailing = &literal[literal.trim_end_matches(' ').len()..];
+    let core = sanitize_token_value("literal", core).map_err(map_sanitize_error)?;
+    Ok(format!("{leading}{core}{trailing}"))
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -809,6 +827,17 @@ mod tests {
         // "аbc" — Cyrillic а (U+0430) mixed with Latin "bc".
         let err = resolve_pattern_str("m\u{0430}sters/bc/", &bundle).unwrap_err();
         assert!(matches!(err, ResolveError::UnicodeConfusable { .. }));
+    }
+
+    /// A space between tokens is a separator (spec 071 STO-IMP-FR-07), not an
+    /// emptied literal; the segment's own edges are still trimmed.
+    #[test]
+    fn pattern_str_space_literal_between_tokens_is_kept() {
+        let bundle = meta(&[("target", "M42"), ("filter", "Ha")]);
+        let resolved = resolve_pattern_str("{target} {filter}/ x {target} ", &bundle).unwrap();
+        assert_eq!(resolved.relative_path, "M42 Ha/x M42");
+        let err = resolve_pattern_str("{target}/ /x", &bundle).unwrap_err();
+        assert!(matches!(err, ResolveError::EmptySegment { .. }));
     }
 
     /// astro-plan-3v3r.1.23: a literal segment made entirely of dots is not

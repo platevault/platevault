@@ -1515,6 +1515,38 @@ const KEPT_LINKS: &str = "SELECT e.project_id, e.generation, e.seq, e.asset_id, 
          AND r.generation = e.generation AND r.seq = e.seq) \
      ORDER BY p.name, e.project_id, e.generation, e.seq";
 
+/// A session's confirmed Target designation, or `None` for Unclassified. Naming
+/// (Frame Review, Import, Archive) fills `{target}` from this, never from the
+/// frame's OBJECT label (D-W107, D-W129).
+///
+/// # Errors
+/// `PersistenceFailure` for a corrupt association record.
+pub async fn confirmed_target(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+) -> Result<Option<String>> {
+    let association = sqlx::query(
+        "SELECT state, evidence, target_id FROM associations \
+         WHERE session_id = ?1 AND kind = 'target'",
+    )
+    .bind(session_id.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(association) = association else { return Ok(None) };
+    let state: AssociationState = from_text(&association.try_get::<String, _>("state")?)?;
+    let evidence: Vec<EvidenceItem> = from_json(&association.try_get::<String, _>("evidence")?)?;
+    if !counts_as_confirmed(&state, &evidence) {
+        return Ok(None);
+    }
+    let Some(target_id) = association.try_get::<Option<String>, _>("target_id")? else {
+        return Ok(None);
+    };
+    Ok(sqlx::query_scalar("SELECT designation FROM targets WHERE id = ?1")
+        .bind(target_id)
+        .fetch_optional(&mut *conn)
+        .await?)
+}
+
 /// A live frame copy of a session Archive may transfer.
 #[derive(Clone, Debug)]
 pub struct ArchiveAsset {
@@ -1566,35 +1598,7 @@ impl Catalog {
                     .await?;
             let session_id =
                 parse_uuid(&session.ok_or_else(|| corrupt("archive frame without a session"))?)?;
-            let association = sqlx::query(
-                "SELECT state, evidence, target_id FROM associations \
-                 WHERE session_id = ?1 AND kind = 'target'",
-            )
-            .bind(session_id.to_string())
-            .fetch_optional(&mut *conn)
-            .await?;
-            let target = if let Some(association) = association {
-                let state: AssociationState =
-                    from_text(&association.try_get::<String, _>("state")?)?;
-                let evidence: Vec<EvidenceItem> =
-                    from_json(&association.try_get::<String, _>("evidence")?)?;
-                if counts_as_confirmed(&state, &evidence) {
-                    if let Some(target_id) =
-                        association.try_get::<Option<String>, _>("target_id")?
-                    {
-                        sqlx::query_scalar("SELECT designation FROM targets WHERE id = ?1")
-                            .bind(target_id)
-                            .fetch_optional(&mut *conn)
-                            .await?
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+            let target = confirmed_target(&mut conn, session_id).await?;
             assets.push(ArchiveAsset { session_id, asset, target });
         }
         Ok(assets)

@@ -34,6 +34,15 @@ fn path(template: &str, sample: NamingMetadata) -> String {
 }
 
 #[test]
+fn a_space_separator_is_kept_and_drops_with_a_missing_token() {
+    assert_eq!(path("{target} {filter} {exposure}", metadata()), "M42 Ha 300s");
+    let no_filter = NamingMetadata { filter: None, ..metadata() };
+    assert_eq!(path("{target} {filter} {exposure}", no_filter), "M42 300s");
+    let no_target = NamingMetadata { target: None, ..metadata() };
+    assert_eq!(path("{target} {filter}/{exposure}", no_target), "Ha/300s");
+}
+
+#[test]
 fn missing_token_in_the_middle_drops_with_the_separator_before_it() {
     let no_filter = NamingMetadata { filter: None, ..metadata() };
     assert_eq!(path("{target}_{filter}_{exposure}", no_filter.clone()), "M42_300s");

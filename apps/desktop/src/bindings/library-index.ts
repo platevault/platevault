@@ -4104,6 +4104,17 @@ export type DisplayName = {
 	path: NativePathWire,
 	/**  Every naming token that took its fallback, in template order. */
 	fallbacks: NamingFallback[],
+	/**
+	 *  Naming tokens left out of `name` for having no value, in template
+	 *  order (STO-IMP-FR-07).
+	 */
+	omitted?: string[],
+	/**
+	 *  The template named nothing for this frame (every token in it had no
+	 *  value), so `name` is the file name instead. Display only: a
+	 *  destination refuses such a frame.
+	 */
+	unnamed?: boolean,
 };
 
 /**  Whether an imported value's asset still matches its import basis. */
@@ -5186,6 +5197,11 @@ export type ImportItem = {
 	destinationPath: NativePathWire | null,
 	/**  Template tokens that resolved to their fallback. */
 	fallbacks: NamingFallback[],
+	/**
+	 *  Template tokens left out of `destination_path` for having no value, in
+	 *  template order (STO-IMP-FR-07). Empty on records written before it.
+	 */
+	omitted?: string[],
 	rig: ImportRig | null,
 	unknownFilter: UnknownFilter | null,
 	phase: ImportItemPhase,

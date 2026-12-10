@@ -303,6 +303,9 @@ export function settingsHost(state: Catalog = catalog()) {
         return { settings: { defaultSiteId: state.defaultSiteId, revision: state.settingsRevision }, needsReconfirmation: [] }
       case "naming_get":
         return state.naming
+      case "naming_preview":
+        // The library leaves out a token with no value; the sample has no filter.
+        return { template: a.template, relativePath: "M31", fallbacks: [], omitted: ["filter"] }
       case "library_setup_state":
         return state.setup
       case "library_leave_setup": {

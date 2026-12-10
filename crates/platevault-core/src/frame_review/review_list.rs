@@ -88,7 +88,9 @@ impl FrameReview {
             .review_assets(assets)
             .await?
             .into_iter()
-            .map(|reviewed| display_name(&reviewed.asset, reviewed.path, names))
+            .map(|reviewed| {
+                display_name(&reviewed.asset, reviewed.path, reviewed.target.as_deref(), names)
+            })
             .collect()
     }
 
@@ -154,8 +156,8 @@ async fn listed(
         if !filter.admits(label) {
             continue;
         }
-        let ReviewCapture { asset, path, session_id, quality, other_copies } = capture;
-        let display = display_name(&asset, path, names)?;
+        let ReviewCapture { asset, path, session_id, target, quality, other_copies } = capture;
+        let display = display_name(&asset, path, target.as_deref(), names)?;
         frames.push(ReviewFrame {
             asset,
             session_id,
@@ -170,29 +172,39 @@ async fn listed(
     Ok((counts, frames))
 }
 
+/// A frame's name under `names`. `{target}` is the session's confirmed
+/// `target`, as Import and Archive name it; OBJECT never fills it (D-W129). A
+/// frame the template names nothing for keeps its row under its file name,
+/// marked `unnamed`; an invalid template or unsafe value is still an error.
 fn display_name(
     asset: &Asset,
     path: NativePath,
+    target: Option<&str>,
     names: &NameTemplate,
 ) -> Result<DisplayName, LibraryError> {
-    let (name, fallbacks) = match names {
-        NameTemplate::FileName => {
-            let relative = asset.relative_path.relative_path()?;
-            let name = relative.file_name().map_or_else(
-                || asset.relative_path.display(),
-                |name| name.to_string_lossy().into_owned(),
-            );
-            (name, Vec::new())
-        }
+    let file_name = || -> Result<String, LibraryError> {
+        let relative = asset.relative_path.relative_path()?;
+        Ok(relative.file_name().map_or_else(
+            || asset.relative_path.display(),
+            |name| name.to_string_lossy().into_owned(),
+        ))
+    };
+    let (name, fallbacks, omitted, unnamed) = match names {
+        NameTemplate::FileName => (file_name()?, Vec::new(), Vec::new(), false),
         NameTemplate::Tokens { template } => {
             let frame_type =
                 classify(&asset.effective, &asset.relative_path).unwrap_or(NamingFrameType::Light);
-            let metadata = naming_metadata(&asset.effective, frame_type);
-            let resolved = Library::preview_naming(frame_type, template, Some(metadata))?;
-            (resolved.relative_path, resolved.fallbacks)
+            let mut metadata = naming_metadata(&asset.effective, frame_type);
+            metadata.target = target.map(str::to_owned);
+            match Library::display_naming(frame_type, template, &metadata)? {
+                (Some(resolved), omitted) => {
+                    (resolved.relative_path, resolved.fallbacks, omitted, false)
+                }
+                (None, omitted) => (file_name()?, Vec::new(), omitted, true),
+            }
         }
     };
-    Ok(DisplayName { asset_id: asset.id, name, path, fallbacks })
+    Ok(DisplayName { asset_id: asset.id, name, path, fallbacks, omitted, unnamed })
 }
 
 /// Order by the sort key, frames without a value last in either direction,

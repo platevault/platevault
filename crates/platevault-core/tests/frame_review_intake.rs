@@ -65,22 +65,33 @@ fn expected_session(session: &Session) -> ExpectedSession {
 
 impl World {
     async fn new() -> Self {
+        Self::build("NGC 7000", &[("Ha_001.fits", None)], true).await
+    }
+
+    /// Lights named `files`, each with OBJECT `object` and the GAIN given
+    /// beside it (GAIN splits sessions); the first session's Target is
+    /// NGC 7000 when `assign`.
+    async fn build(object: &str, files: &[(&str, Option<&str>)], assign: bool) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("Captures");
         std::fs::create_dir_all(&root).unwrap();
-        support::fits(
-            &root.join("Ha_001.fits"),
-            &[
+        let object = format!("'{object}'");
+        for (index, (file, gain)) in files.iter().enumerate() {
+            let date = format!("'2026-09-12T22:0{index}:00'");
+            let mut cards = vec![
                 ("IMAGETYP", "'LIGHT'"),
                 ("INSTRUME", "'ASI2600MM'"),
                 ("TELESCOP", "'RedCat'"),
-                ("OBJECT", "'NGC 7000'"),
+                ("OBJECT", object.as_str()),
                 ("FILTER", "'Ha'"),
                 ("EXPTIME", "300"),
-                ("DATE-OBS", "'2026-09-12T22:00:00'"),
-            ],
-        )
-        .unwrap();
+                ("DATE-OBS", date.as_str()),
+            ];
+            if let Some(gain) = gain {
+                cards.push(("GAIN", *gain));
+            }
+            support::fits(&root.join(file), &cards).unwrap();
+        }
         let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
         let location = library
             .register_location(
@@ -96,7 +107,9 @@ impl World {
         let session =
             catalog.list_sessions(&SessionQuery::default()).await.unwrap().remove(0).session;
         let target = catalog.save_target(&target(), None).await.unwrap().candidate.id;
-        catalog.associate_target(&[expected_session(&session)], target).await.unwrap();
+        if assign {
+            catalog.associate_target(&[expected_session(&session)], target).await.unwrap();
+        }
         let session = catalog.session(session.id).await.unwrap().summary.session;
         let rig = catalog.save_equipment(&rig(), None).await.unwrap();
         catalog.confirm_equipment(&[expected_session(&session)], rig.id).await.unwrap();
@@ -262,4 +275,86 @@ async fn token_review_name_matches_preview_and_destination() {
     let destination = world.library.resolve_naming(NamingFrameType::Light, &sample).await.unwrap();
     assert_eq!(preview.relative_path, display.name);
     assert_eq!(destination.relative_path, display.name);
+}
+
+/// Every session's Review names under `template`, by path, checked against
+/// `display_names` for the same frames.
+async fn names(world: &World, template: &str) -> Vec<DisplayName> {
+    let mut frames = Vec::new();
+    for listed in world.catalog().list_sessions(&SessionQuery::default()).await.unwrap() {
+        let list = world
+            .review()
+            .session_review_list(
+                listed.session.id,
+                ReviewFilter::All,
+                &ReviewSort::default(),
+                &NameTemplate::Tokens { template: template.into() },
+            )
+            .await
+            .unwrap();
+        frames.extend(list.frames);
+    }
+    frames.sort_by_key(|frame| frame.display.path.display());
+    let ids: Vec<Uuid> = frames.iter().map(|frame| frame.asset.id).collect();
+    let by_id = world
+        .review()
+        .display_names(&ids, &NameTemplate::Tokens { template: template.into() })
+        .await
+        .unwrap();
+    let listed: Vec<DisplayName> = frames.into_iter().map(|frame| frame.display).collect();
+    assert_eq!(listed, by_id, "the list and display_names name frames alike");
+    listed
+}
+
+/// `{target}` in a Review name is the session's Target, as Import and
+/// Archive name it, never the frame's OBJECT (D-W129).
+#[tokio::test]
+async fn token_review_target_is_the_session_target_not_object() {
+    let world = World::build("header hint", &[("Ha_001.fits", None)], true).await;
+    let named = names(&world, "{target}/{frame_type}").await;
+    assert_eq!(named[0].name, "NGC 7000/light");
+    assert_eq!(named[0].omitted, Vec::<String>::new());
+}
+
+/// A session with no Target leaves `{target}` out even when OBJECT is set.
+#[tokio::test]
+async fn token_review_without_a_session_target_leaves_target_out() {
+    let world = World::build("header hint", &[("Ha_001.fits", None)], false).await;
+    let named = names(&world, "{target}/{frame_type}").await;
+    assert_eq!(named[0].name, "light");
+    assert_eq!(named[0].omitted, vec!["target".to_owned()]);
+    assert!(!named[0].unnamed);
+}
+
+/// A frame the template names nothing for stays listed under its file name,
+/// marked unnamed, beside a frame that is named.
+#[tokio::test]
+async fn a_frame_with_no_name_stays_listed_beside_a_named_one() {
+    let world =
+        World::build("NGC 7000", &[("Ha_001.fits", Some("100")), ("Ha_002.fits", None)], true)
+            .await;
+    let named = names(&world, "{gain}").await;
+    assert_eq!(named.len(), 2, "{named:?}");
+    assert_eq!((named[0].name.as_str(), named[0].unnamed), ("100", false));
+    assert_eq!(named[0].omitted, Vec::<String>::new());
+    assert_eq!((named[1].name.as_str(), named[1].unnamed), ("Ha_002.fits", true));
+    assert_eq!(named[1].omitted, vec!["gain".to_owned()]);
+}
+
+/// An unsafe template is still refused for the whole list, not hidden as an
+/// unnamed row.
+#[tokio::test]
+async fn an_invalid_review_template_is_still_an_error() {
+    let world = World::new().await;
+    let refused = world
+        .review()
+        .session_review_list(
+            world.session,
+            ReviewFilter::All,
+            &ReviewSort::default(),
+            &NameTemplate::Tokens { template: "../{gain}".into() },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, LibraryError::InvalidInput(_)), "{refused:?}");
 }

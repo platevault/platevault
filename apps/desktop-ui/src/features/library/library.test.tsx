@@ -14,6 +14,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type {
   Equipment,
   HomeDashboard_Serialize,
+  ImportItem,
   ImportOperation_Serialize,
   LibrarySession_Serialize,
   NativePathWire,
@@ -341,6 +342,47 @@ describe("Import", () => {
     expect(started).toEqual([{ id: "imp-1", expectedRevision: 3, mode: "move" }])
     await waitFor(() => expect(reads).toBeGreaterThan(1))
     expect(screen.getByRole("button", { name: m.import_move() })).toHaveAttribute("aria-pressed", "true")
+  })
+
+  it("shows the destination of each file with the naming tokens it left out (STO-IMP-FR-07)", async () => {
+    const item = (seq: number, file: string, into: string, omitted?: string[]): ImportItem => ({
+      seq,
+      sourcePath: encode(`/Volumes/Card-1/${file}`),
+      relativePath: encode(file),
+      sizeBytes: 1024,
+      sha256: null,
+      imageType: "LIGHT",
+      classification: "light",
+      userType: null,
+      excluded: false,
+      role: "captures",
+      destinationLocationId: "loc-1",
+      destinationPath: encode(into),
+      fallbacks: [],
+      ...(omitted ? { omitted } : {}),
+      rig: null,
+      unknownFilter: null,
+      phase: "ready",
+      duplicate: null,
+      block: null,
+      reason: null,
+      landed: false,
+      indexed: false,
+    })
+    mockIPC((command) =>
+      command === "import_status"
+        ? importOp({ items: [item(1, "a.fits", "M42/Ha/a.fits", []), item(2, "b.fits", "M42/b.fits", ["filter"]), item(3, "c.fits", "M42/c.fits")] })
+        : null,
+    )
+    renderAt("/import?import=imp-1&step=review")
+    const files = await screen.findByRole("table", { name: m.import_column_files() })
+    const leftOut = m.naming_left_out_tokens({ tokens: "filter" })
+    const row = (file: string) => within(files).getByRole("row", { name: new RegExp(file.replace(".", "\\.")) })
+    expect(row("b.fits")).toHaveTextContent(`M42/b.fits · ${leftOut}`)
+    // A file that left nothing out, and a record from before the field, show the path alone.
+    expect(row("a.fits")).toHaveTextContent("M42/Ha/a.fits")
+    expect(row("a.fits")).not.toHaveTextContent(m.naming_left_out_tokens({ tokens: "" }).trim())
+    expect(row("c.fits")).not.toHaveTextContent(m.naming_left_out_tokens({ tokens: "" }).trim())
   })
 
   it("keeps the flow and the chosen mode when a re-read fails, with Retry beside it", async () => {

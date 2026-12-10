@@ -316,6 +316,7 @@ async fn preview_routes_lights_and_calibration_with_templated_paths() {
         assert_eq!(light.destination_location_id, Some(fixture.captures_id));
         assert_eq!(destination_text(light), rel(expected).display(), "lights keep their basename");
         assert_eq!(light.fallbacks, [], "OBJECT never fills {{target}} and no fallback is written");
+        assert_eq!(light.omitted, ["target"], "the row names the token it left out");
         assert_eq!(light.sha256.as_deref(), Some(digest(&card.join(relative)).as_str()));
     }
     let flat = item(&preview, "flats/flat_Ha_001.fits");
@@ -385,6 +386,7 @@ async fn unclassified_held_until_typed() {
     assert_eq!(a.destination_location_id, fixture.calibration_id);
     assert_eq!(destination_text(a), rel("flats/2026-04-12/frame_a.fits").display());
     assert_eq!(a.fallbacks, [], "the missing filter is left out, not written as a fallback");
+    assert_eq!(a.omitted, ["filter"], "the stored row names the token it left out");
     assert_eq!(item(&typed, "frame_b.fits").phase, ImportItemPhase::Unclassified);
     let stale = fixture
         .library
@@ -845,6 +847,7 @@ async fn imported_lights_appear_in_sessions_without_inbox() {
     let mystery = item(&preview, "mystery_001.fits");
     assert_eq!(destination_text(mystery), rel("OIII/2026-04-12/light/mystery_001.fits").display());
     assert_eq!(mystery.fallbacks, [], "the missing Target is left out, not a fallback");
+    assert_eq!(mystery.omitted, ["target"]);
 
     let trash = fixture.trash();
     let done = fixture.run(&preview, ImportMode::Copy, &trash).await;

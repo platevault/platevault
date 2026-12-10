@@ -14,6 +14,7 @@ import { NoteMarker } from "@/components/app/tips"
 import { useMessages } from "@/app/preferences"
 import { formatCount, formatDateTime, formatDecimal, formatExposure, formatTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { leftOutText } from "@/features/library/words"
 
 type Frame = ReviewFrame_Serialize
 
@@ -198,10 +199,21 @@ function measurementColumn(m: Messages): Column<Frame> {
   }
 }
 
+/** A frame's name with the naming tokens it left out (STO-IMP-FR-07). */
+function FrameName({ m, display }: { m: Messages; display: Frame["display"] }) {
+  const leftOut = leftOutText(m, display.omitted)
+  return (
+    <span>
+      {display.name}
+      {leftOut ? <span className="text-muted-foreground"> · {leftOut}</span> : null}
+    </span>
+  )
+}
+
 /** Every column of the frame table; the Frame column is the row header. */
 export function frameColumns(m: Messages): Column<Frame>[] {
   return [
-    { id: "frame", header: m.review_col_frame(), rowHeader: true, sortValue: (f) => f.display.name, cell: (f) => f.display.name },
+    { id: "frame", header: m.review_col_frame(), rowHeader: true, sortValue: (f) => f.display.name, cell: (f) => <FrameName m={m} display={f.display} /> },
     { id: "time", header: m.review_col_time(), sortValue: (f) => f.asset.effective.dateObs, cell: (f) => (f.asset.effective.dateObs ? formatTime(f.asset.effective.dateObs) : "–") },
     { id: "filter", header: m.session_filter(), sortValue: (f) => f.asset.effective.filter, cell: (f) => f.asset.effective.filter ?? "–", hideable: true },
     {

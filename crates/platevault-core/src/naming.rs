@@ -83,6 +83,31 @@ impl Library {
         resolve_template(frame_type, template, &sample)
     }
 
+    /// Frame Review's token name for one frame: as [`Self::preview_naming`],
+    /// except that a frame whose every token is missing (so the template names
+    /// no folder for it) is `Ok(None)` with the tokens left out, not an error.
+    /// Frame Review then shows that row under its file name; only a
+    /// destination refuses an empty name.
+    ///
+    /// # Errors
+    /// `InvalidInput` for an invalid template or an unsafe metadata value.
+    pub(crate) fn display_naming(
+        frame_type: NamingFrameType,
+        template: &str,
+        metadata: &NamingMetadata,
+    ) -> Result<(Option<NamingResolution>, Vec<String>), LibraryError> {
+        let template = template.trim();
+        check_template(frame_type, template)?;
+        let rendered = render_template(frame_type, template, metadata)?;
+        Ok(match rendered {
+            Rendered::Named(resolution) => {
+                let omitted = resolution.omitted.clone();
+                (Some(resolution), omitted)
+            }
+            Rendered::Empty { omitted } => (None, omitted),
+        })
+    }
+
     /// Resolve a frame's relative destination folder from its type's effective
     /// template, validating the stored template again first.
     ///
@@ -170,6 +195,27 @@ fn resolve_template(
     template: &str,
     metadata: &NamingMetadata,
 ) -> Result<NamingResolution, LibraryError> {
+    match render_template(frame_type, template, metadata)? {
+        Rendered::Named(resolution) => Ok(resolution),
+        Rendered::Empty { .. } => Err(invalid(
+            frame_type,
+            "every token is missing a value, so the template names no folder",
+        )),
+    }
+}
+
+/// A template rendered for one frame: a name, or nothing because every token
+/// in it had no value.
+enum Rendered {
+    Named(NamingResolution),
+    Empty { omitted: Vec<String> },
+}
+
+fn render_template(
+    frame_type: NamingFrameType,
+    template: &str,
+    metadata: &NamingMetadata,
+) -> Result<Rendered, LibraryError> {
     let bundle = bundle(metadata);
     let mut omitted: Vec<String> = Vec::new();
     let mut components: Vec<String> = Vec::new();
@@ -181,20 +227,17 @@ fn resolve_template(
         }
     }
     if components.is_empty() {
-        return Err(invalid(
-            frame_type,
-            "every token is missing a value, so the template names no folder",
-        ));
+        return Ok(Rendered::Empty { omitted });
     }
     let resolved = resolve_pattern_str(&components.join("/"), &bundle)
         .map_err(|error| invalid(frame_type, error))?;
-    Ok(NamingResolution {
+    Ok(Rendered::Named(NamingResolution {
         template: template.to_owned(),
         relative_path: resolved.relative_path,
         // Every token left in has a value, so no fallback is ever used.
         fallbacks: Vec::new(),
         omitted,
-    })
+    }))
 }
 
 const fn is_separator(c: char) -> bool {

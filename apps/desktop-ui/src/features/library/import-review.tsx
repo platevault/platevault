@@ -36,7 +36,7 @@ import { StatusBadge } from "@/components/app/status"
 import { fileName, formatBytes, formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { importWrite } from "./queries"
-import { blockText, duplicateText, frameTypeText, itemType, phaseText } from "./words"
+import { blockText, duplicateText, frameTypeText, itemType, leftOutText, phaseText } from "./words"
 
 const TYPES: NamingFrameType[] = ["light", "flat", "dark", "bias", "master_flat", "master_dark", "master_bias"]
 
@@ -196,13 +196,25 @@ function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; edit
   )
 }
 
+/** A templated destination with the tokens it left out (STO-IMP-FR-07). */
+function NamedPath({ m, path, omitted }: { m: Messages; path: string | undefined; omitted: string[] | undefined }) {
+  if (!path) return "–"
+  const leftOut = leftOutText(m, omitted)
+  return (
+    <span>
+      {path}
+      {leftOut ? <span className="text-muted-foreground"> · {leftOut}</span> : null}
+    </span>
+  )
+}
+
 function Items({ op, editable, write, locationName }: { op: ImportOperation_Serialize; editable: boolean; write: Write; locationName: (id: string) => string }) {
   const m = useMessages()
   const state = (item: ImportItem) => (item.block ? blockText(m, item.block, locationName) : item.duplicate ? duplicateText(m, item.duplicate) : phaseText(m, item.phase))
   const columns: Column<ImportItem>[] = [
     { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (i) => i.relativePath.display, cell: (i) => fileName(i.relativePath.display) },
     { id: "type", header: m.import_column_type(), sortValue: (i) => frameTypeText(m, itemType(i)), cell: (i) => (i.userType ? m.import_type_typed({ type: frameTypeText(m, i.userType) }) : frameTypeText(m, i.classification)) },
-    { id: "into", header: m.import_column_into(), truncate: true, sortValue: (i) => i.destinationPath?.display ?? null, cell: (i) => i.destinationPath?.display ?? "–" },
+    { id: "into", header: m.import_column_into(), truncate: true, sortValue: (i) => i.destinationPath?.display ?? null, cell: (i) => <NamedPath m={m} path={i.destinationPath?.display} omitted={i.omitted} /> },
     { id: "size", header: m.import_column_size(), align: "right", sortValue: (i) => i.sizeBytes, cell: (i) => formatBytes(i.sizeBytes) },
     {
       id: "state",
