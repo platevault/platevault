@@ -90,7 +90,7 @@ data except Favourite and adding a Target from a catalogue result.
 - **Do:** Block SIMBAD with the P3 control, search `m 57`, and click the Messier result row. Unblock SIMBAD.
 - **Expect:** Matches from My targets and the bundled catalogues are listed with their sources, and the results state that SIMBAD was not searched ("SIMBAD unreachable"). M 57 joins My targets as a favourite.
 - **Expect (negative):** The results do not read as a complete search ("SIMBAD searched" is not shown), and no SIMBAD source is shown.
-- **Trace:** Targets list · PLAN-TGT-FR-03 · PLAN-TGT-AC-04 · D-W17 · Round 5 "Click a result to act"
+- **Trace:** Targets list · PLAN-TGT-FR-03 · LIB-FR-13 · PLAN-TGT-AC-04 · D-W17 · Round 5 "Click a result to act"
 
 ### S7 — Browse the catalogues {#S7}
 
