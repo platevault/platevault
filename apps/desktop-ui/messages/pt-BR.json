@@ -8496,5 +8496,34 @@
         "countPlural=*": "{count} itens são usados por outros Projetos, por isso não estão marcados."
       }
     }
-  ]
+  ],
+  "review_stars_overlay": "Estrelas",
+  "review_announce_stars_on": "Sobreposição de estrelas ativada",
+  "review_announce_stars_off": "Sobreposição de estrelas desativada",
+  "review_stars_loading": "Carregando estrelas",
+  "review_stars_none": "Nenhuma estrela detectada",
+  "review_stars_pick": "Escolha uma estrela na imagem ou percorra-as com Estrela anterior e Próxima estrela.",
+  "review_star_previous": "Estrela anterior",
+  "review_star_next": "Próxima estrela",
+  "review_star_position": "Estrela {index} de {total}",
+  "frame_star_state": "Estado",
+  "frame_star_not_fitted": "Sem ajuste",
+  "frame_psf_elliptical_gaussian": "Gaussiana elíptica",
+  "frame_fwhm_major": "FWHM, eixo maior",
+  "frame_fwhm_minor": "FWHM, eixo menor",
+  "frame_flux": "Fluxo",
+  "frame_local_background": "Fundo local",
+  "frame_star_no_fit_reason": "Sem ajuste porque",
+  "frame_star_reason_saturated": "O núcleo está saturado",
+  "frame_star_reason_too_many_masked_samples": "Amostras mascaradas demais",
+  "frame_star_reason_no_convergence": "O ajuste não convergiu",
+  "frame_star_reason_sigma_out_of_range": "A largura está fora do intervalo",
+  "frame_star_reason_center_moved": "O centro se moveu durante o ajuste",
+  "frame_star_reason_near_edge": "Perto demais da borda",
+  "frame_star_warnings": "Avisos",
+  "frame_star_warning_saturated": "Saturada",
+  "frame_star_warning_masked_samples_excluded": "Amostras mascaradas excluídas",
+  "frame_star_warning_blended": "Mesclada com uma vizinha",
+  "frame_star_warning_saturation_unknown": "Nível de saturação desconhecido",
+  "frame_cutouts": "Recortes"
 }

@@ -7,9 +7,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { MeasurementRun, Quality } from "@/api/ipc"
 import { createQueryClient, libraryKey, libraryQuery } from "@/api/query"
 import { setLocale, setSingleKeyShortcuts } from "@/app/preferences"
-import { ZOOM_LABEL } from "@/components/domain/plate"
+import { plateWindow, ZOOM_LABEL } from "@/components/domain/plate"
 import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
-import { commandsSent, type ReviewHost, reviewHost, SESSION_ID } from "./__fixtures__/review-host"
+import { commandsSent, FRAME_HEIGHT, FRAME_WIDTH, type ReviewHost, refusalOf, reviewHost, SATURATED_STAR, SESSION_ID, STARS } from "./__fixtures__/review-host"
 import { sessionReviewQuery } from "./queries"
 import { type ReviewCommands, useReviewCommands } from "./commands"
 import { reloadReviewPrefs, ROWS_DEFAULT_PX, setReviewPrefs } from "./prefs"
@@ -1079,5 +1079,109 @@ describe("Review measurement (PIX-FR-01, J22 S1-S4)", () => {
     expect(note).toHaveAccessibleDescription(new RegExp(`${m.review_note_method()}: ${m.review_note_method_value({ method: "psf", version: 1 })}`))
     expect(note).toHaveAccessibleDescription(new RegExp(`${m.review_note_basis()}: ${m.measure_basis_mono()}`))
     expect(note).toHaveAccessibleDescription(new RegExp(`${m.review_note_measured()}: `))
+  })
+})
+
+describe("Review Stars overlay (PIX-FR-05, J22 S6, S7)", () => {
+  // A table column is named Stars too: the toggle is the pressed-state button.
+  const starsButton = () => screen.getAllByRole("button", { name: m.review_stars_overlay() }).find((b) => b.hasAttribute("aria-pressed"))!
+  const inspector = () => screen.findByRole("complementary", { name: m.review_frame_inspector() })
+  /** Where a source pixel draws on the star canvas: jsdom places the plate at the client origin. */
+  function canvasPoint(x: number, y: number) {
+    const window = plateWindow({ width: FRAME_WIDTH, height: FRAME_HEIGHT }, 1200 - 16, 800 - 16, { zoom: "fit", centre: null, stretch: "auto" })
+    return { clientX: (x - window.x0) / window.scale, clientY: (y - window.y0) / window.scale }
+  }
+  async function starsOn() {
+    await userEvent.setup().click(starsButton())
+    await waitFor(() => expect(document.querySelector("[data-plate-layer]")).not.toBeNull())
+  }
+
+  it("draws the recorded stars on one canvas while Stars is on, with no element per star", async () => {
+    await renderReview()
+    expect(starsButton().getAttribute("aria-pressed")).toBe("false")
+    expect(document.querySelector("[data-plate-layer]")).toBeNull()
+    await starsOn()
+    expect(starsButton().getAttribute("aria-pressed")).toBe("true")
+    expect(document.querySelectorAll("[data-plate-layer]")).toHaveLength(1)
+    expect(document.querySelectorAll("[data-star]")).toHaveLength(0)
+    expect(announcements).toHaveBeenCalledWith(m.review_announce_stars_on())
+    await userEvent.setup().click(starsButton())
+    await waitFor(() => expect(document.querySelector("[data-plate-layer]")).toBeNull())
+  })
+
+  it("picks a fitted star on the plate and shows its location, state, PSF model, FWHM and HFR apart, and its three cutouts (S6)", async () => {
+    await renderReview()
+    await starsOn()
+    fireEvent.pointerDown(document.querySelector("[data-plate]")!, canvasPoint(600, 450))
+    const panel = await inspector()
+    const details = await within(panel).findByRole("heading", { name: m.frame_star({ id: 4 }) })
+    const text = () => panel.textContent ?? ""
+    expect(details).toBeTruthy()
+    expect(text()).toContain(m.frame_star_location({ x: "600.0", y: "450.0" }))
+    expect(text()).toContain(m.frame_fitted())
+    expect(text()).toContain(m.frame_psf_elliptical_gaussian())
+    expect(text()).toContain(`${m.fields_label_unit({ label: m.measure_metric_fwhm(), unit: "px" })}3.10`)
+    expect(text()).toContain(`${m.fields_label_unit({ label: m.measure_metric_hfr(), unit: "px" })}1.80`)
+    expect(within(panel).getByText(m.review_star_position({ index: 4, total: 6 }))).toBeTruthy()
+    for (const kind of [m.frame_cutout_observed(), m.frame_fitted(), m.frame_cutout_residual()]) {
+      expect(await within(panel).findByRole("img", { name: m.frame_cutout_label({ kind, id: 4 }) })).toBeTruthy()
+    }
+    expect(host.calls.find((c) => c.command === "pix_star_cutouts")?.args).toMatchObject({ star: 3, measurementId: "measurement-asset-1" })
+  })
+
+  it("reads a failed fit as failed with its saturation warning, and shows no FWHM or other width (S7)", async () => {
+    await renderReview({ prepare: (h) => void (h.stars = [...STARS, SATURATED_STAR]) })
+    await starsOn()
+    fireEvent.pointerDown(document.querySelector("[data-plate]")!, canvasPoint(300, 200))
+    const panel = await inspector()
+    await within(panel).findByRole("heading", { name: m.frame_star({ id: 7 }) })
+    const text = panel.textContent ?? ""
+    expect(text).toContain(m.status_failed_fit())
+    expect(text).toContain(m.frame_star_warning_saturated())
+    expect(text).toContain(m.frame_star_reason_saturated())
+    for (const word of [m.measure_metric_fwhm(), m.measure_metric_hfr(), m.frame_fwhm_major(), m.frame_psf_elliptical_gaussian()]) expect(text).not.toContain(word)
+    expect(await within(panel).findByRole("img", { name: m.frame_cutout_label({ kind: m.frame_cutout_observed(), id: 7 }) })).toBeTruthy()
+    expect(within(panel).getAllByText(m.frame_no_fit())).toHaveLength(2)
+  })
+
+  it("steps through the stars from the keyboard with named Previous star and Next star controls", async () => {
+    await renderReview()
+    await starsOn()
+    press("i")
+    const panel = await inspector()
+    const user = userEvent.setup()
+    expect(await within(panel).findByText(m.review_stars_pick())).toBeTruthy()
+    within(panel).getByRole("button", { name: m.review_star_next() }).focus()
+    await user.keyboard("{Enter}")
+    await within(panel).findByRole("heading", { name: m.frame_star({ id: 1 }) })
+    expect(within(panel).getByRole("button", { name: m.review_star_previous() }).hasAttribute("disabled")).toBe(true)
+    await user.keyboard("{Enter}")
+    await within(panel).findByRole("heading", { name: m.frame_star({ id: 2 }) })
+    expect(within(panel).getByText(m.review_star_position({ index: 2, total: 6 }))).toBeTruthy()
+  })
+
+  it("says the stars are loading, that none were detected, or why they could not be read", async () => {
+    let release = () => {}
+    const loading = await renderReview({ prepare: (h) => void (h.starsHold = new Promise<void>((resolve) => (release = resolve))) })
+    await starsOn()
+    press("i")
+    let panel = await inspector()
+    expect(await within(panel).findByText(m.review_stars_loading())).toBeTruthy()
+    act(() => release())
+    await within(panel).findByText(m.review_stars_pick())
+    loading.view.unmount()
+
+    const empty = await renderReview({ prepare: (h) => void (h.stars = []) })
+    await starsOn()
+    press("i")
+    panel = await inspector()
+    expect(await within(panel).findByText(m.review_stars_none())).toBeTruthy()
+    empty.view.unmount()
+
+    await renderReview({ prepare: (h) => void (h.refuse.pix_frame_stars = refusalOf("not_found")) })
+    await starsOn()
+    press("i")
+    panel = await inspector()
+    await waitFor(() => expect(panel.textContent).toContain(`${m.review_stars_overlay()} · ${m.action_failure_not_found()}`))
   })
 })

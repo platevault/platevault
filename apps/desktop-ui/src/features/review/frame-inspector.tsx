@@ -2,8 +2,10 @@
  * The frame inspector's body (PIX-FR-02, PIX-FR-16, J22 S2, S5b): the current
  * frame's full path and its header metadata as the library reads it, with
  * corrections applied. Read only: it starts no measurement and changes no
- * record. A value the headers do not hold reads "–".
+ * record. A value the headers do not hold reads "–". While the Stars overlay
+ * is on, the chosen star's details follow (`stars`, star-details.tsx).
  */
+import type { ReactNode } from "react"
 import type { ReviewFrame_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { KeyValueList, type KeyValueItem } from "@/components/app/data"
@@ -12,7 +14,7 @@ import { QualityLabel } from "./columns"
 
 const DASH = "–"
 
-export function FrameInspector({ frame }: { frame: ReviewFrame_Serialize }) {
+export function FrameInspector({ frame, stars }: { frame: ReviewFrame_Serialize; stars?: ReactNode }) {
   const m = useMessages()
   const meta = frame.asset.effective
   const num = (value: number | null | undefined, digits = 0) => (value === null || value === undefined ? DASH : formatDecimal(value, digits))
@@ -32,5 +34,10 @@ export function FrameInspector({ frame }: { frame: ReviewFrame_Serialize }) {
     { label: m.fields_label_unit({ label: m.run_field_focal_length(), unit: "mm" }), value: num(meta.focalLengthMm) },
     { label: m.fields_label_unit({ label: m.equipment_pixel_size_short(), unit: "µm" }), value: num(meta.pixelSizeUm, 2) },
   ]
-  return <KeyValueList items={items} />
+  return (
+    <>
+      <KeyValueList items={items} />
+      {stars}
+    </>
+  )
 }

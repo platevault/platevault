@@ -129,6 +129,29 @@ function Raster({ image, window, stretch }: { image: PlateImage; window: ViewWin
   return <canvas ref={canvas} width={Math.max(1, width)} height={Math.max(1, height)} className="block" />
 }
 
+/**
+ * A host-drawn layer over the raster on one canvas the plate's size. `draw`
+ * runs when the window changes or the layer object does (keep it stable);
+ * `pick` gets a press at a canvas point first and returns true to claim it,
+ * so the plate neither pans nor zooms on it.
+ */
+export interface PlateLayer {
+  draw: (context: CanvasRenderingContext2D, window: ViewWindow) => void
+  pick?: (x: number, y: number, window: ViewWindow) => boolean
+}
+
+function LayerCanvas({ layer, window }: { layer: PlateLayer; window: ViewWindow }) {
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const { x0, y0, scale, width, height } = window
+  useEffect(() => {
+    const context = canvas.current?.getContext("2d")
+    if (!context || width <= 0 || height <= 0) return
+    context.clearRect(0, 0, width, height)
+    layer.draw(context, { x0, y0, scale, width, height })
+  }, [layer, x0, y0, scale, width, height])
+  return <canvas ref={canvas} width={Math.max(1, width)} height={Math.max(1, height)} className="pointer-events-none absolute inset-0" aria-hidden="true" data-plate-layer />
+}
+
 export interface PlateProps<S extends PlateStar> {
   image: PlateImage
   view: PlateView
@@ -138,6 +161,8 @@ export interface PlateProps<S extends PlateStar> {
   label: string
   /** The star overlay; omit to hide it. */
   stars?: readonly S[]
+  /** A layer drawn on one canvas over the raster, for overlays too dense for one element each. */
+  layer?: PlateLayer
   starId?: number | null
   onStar?: (star: S) => void
   className?: string
@@ -149,7 +174,7 @@ export interface PlateProps<S extends PlateStar> {
 }
 
 /** One plate. The ring of the chosen star is drawn in the primary colour. */
-export function Plate<S extends PlateStar>({ image, view, onView, label, stars, starId = null, onStar, className, describedBy, onWindow, onReadout }: PlateProps<S>) {
+export function Plate<S extends PlateStar>({ image, view, onView, label, stars, layer, starId = null, onStar, className, describedBy, onWindow, onReadout }: PlateProps<S>) {
   const msgs = useMessages()
   const [mountRef, size] = useSize<HTMLDivElement>()
   const plateRef = useRef<HTMLDivElement>(null)
@@ -211,6 +236,8 @@ export function Plate<S extends PlateStar>({ image, view, onView, label, stars, 
   }
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {
     if ((event.target as Element).closest("[data-star]")) return
+    const rect = plateRef.current?.getBoundingClientRect()
+    if (layer?.pick && rect && layer.pick(event.clientX - rect.left, event.clientY - rect.top, win)) return
     press.current = { x: event.clientX, y: event.clientY, cx: centre.x, cy: centre.y, moved: false }
     if (view.zoom !== "fit") event.currentTarget.setPointerCapture(event.pointerId)
   }
@@ -260,6 +287,7 @@ export function Plate<S extends PlateStar>({ image, view, onView, label, stars, 
           style={{ width: win.width, height: win.height }}
         >
           <Raster image={image} window={win} stretch={view.stretch} />
+          {layer ? <LayerCanvas layer={layer} window={win} /> : null}
           {stars ? (
             <svg className="absolute inset-0" width={win.width} height={win.height} aria-hidden="true">
               {shown.map((s) => {

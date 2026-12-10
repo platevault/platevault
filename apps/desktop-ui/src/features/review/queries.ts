@@ -200,9 +200,17 @@ export function useReviewWrites(sessionId: string) {
   }, [client, sessionId])
 }
 
-/** The frame's recorded stars; read only for the corner inspector's overlays. */
+/** The frame's recorded stars: for the corner inspector's overlays, the Stars overlay and the frame inspector's star details. */
 export function useFrameStars(assetId: string | null, enabled: boolean) {
   return useQuery({ ...libraryQuery("pixFrameStars", assetId ?? ""), enabled: enabled && assetId !== null })
+}
+
+/** One star's observed, fitted and residual arrays, read for the record and the frame bytes it measured (PIX-FR-05). */
+export function useStarCutouts(request: { assetId: string; measurementId: string; star: number; sha256: string } | null) {
+  return useQuery({
+    ...libraryQuery("pixStarCutouts", request?.assetId ?? "", request?.measurementId ?? "", request?.star ?? 0, request?.sha256 ?? ""),
+    enabled: request !== null,
+  })
 }
 
 function tileQuery(assetId: string, sha256: string, level: number, rect: TileRect, stretch: ReturnType<typeof wireStretch>) {
