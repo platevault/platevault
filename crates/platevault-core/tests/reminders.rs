@@ -222,7 +222,7 @@ fn backyard_input() -> SiteInput {
         longitude_deg: 5.12,
         elevation_m: Some(5.0),
         time_zone: "Europe/Amsterdam".into(),
-        obstruction_floor_deg: 0.0,
+        obstruction_floor_deg: None,
     }
 }
 
@@ -233,7 +233,7 @@ fn athens_input() -> SiteInput {
         longitude_deg: 23.73,
         elevation_m: Some(100.0),
         time_zone: "Europe/Athens".into(),
-        obstruction_floor_deg: 0.0,
+        obstruction_floor_deg: None,
     }
 }
 

@@ -231,6 +231,66 @@ async fn home_reads_the_library_criteria() {
     assert_eq!(criteria.min_duration_minutes, 20);
 }
 
+/// The library stores no flat Moon rule, so a Home save carrying one is
+/// refused naming `moon`, and the revision and the stored criteria stay.
+#[tokio::test]
+async fn home_refuses_a_flat_moon_rule_it_cannot_store() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let before = catalog.library_plan_criteria().await.unwrap();
+    let base = catalog.home_criteria().await.unwrap().criteria.unwrap();
+    for moon in
+        [MoonCriterion::BelowHorizon, MoonCriterion::MinSeparation { min_separation_deg: 30.0 }]
+    {
+        let error = catalog
+            .save_home_criteria(before.revision, &PlanCriteria { moon, ..base })
+            .await
+            .unwrap_err();
+        assert_eq!(kind(&error), "invalid_input", "{moon:?}");
+        assert_eq!(field(&error), "moon", "{moon:?}");
+    }
+    assert_eq!(catalog.library_plan_criteria().await.unwrap(), before);
+    assert_eq!(catalog.home_criteria().await.unwrap().revision, before.revision);
+}
+
+/// Home's save repairs a recorded Moon document band by band: a custom OIII
+/// curve that is valid stays, and only Ha, whose width is zero, takes the
+/// seed's curve.
+#[tokio::test]
+async fn home_repair_keeps_valid_bands_and_replaces_only_invalid_ones() {
+    let fx = Fixture::new();
+    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
+    let moon = seed_moon_with(&[
+        ("OIII", serde_json::json!({"distanceDeg": 80.0, "widthDays": 5.0})),
+        ("Ha", serde_json::json!({"distanceDeg": 60.0, "widthDays": 0.0})),
+    ]);
+    let mut conn = raw(&fx.db).await;
+    sqlx::query("UPDATE library_plan_criteria SET moon = ?1 WHERE id = 1")
+        .bind(moon.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    assert!(catalog.home_criteria_corrupt().await.unwrap());
+    let editable = catalog.editable_home_criteria().await.unwrap();
+    assert_eq!(editable.criteria, None);
+    let repair = PlanCriteria {
+        min_altitude_deg: 20.0,
+        darkness: Darkness::Nautical,
+        moon: MoonCriterion::None,
+        min_duration_minutes: 30,
+    };
+    let saved = catalog.save_home_criteria(editable.revision, &repair).await.unwrap();
+    assert_eq!(saved.revision, editable.revision + 1);
+    let library = catalog.library_plan_criteria().await.unwrap();
+    let mut expected = MoonAvoidance::default();
+    expected.set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 80.0, width_days: 5.0 });
+    assert_eq!(library.criteria.moon, expected, "OIII keeps 80/5, Ha takes the seed's");
+    assert!(!catalog.home_criteria_corrupt().await.unwrap());
+}
+
 /// An upgrade seeds from Home's valid fields and the catalog's own Moon
 /// curves, not the defaults.
 #[tokio::test]
@@ -511,9 +571,10 @@ async fn a_library_save_moves_every_inheriting_project_field() {
     assert_eq!(read.revision, 1);
 }
 
-/// The obstruction floor survives a save and a list; a request without it
-/// saves 0; a value outside [0, 90) is refused naming the field; a site from
-/// a version 29 catalog, saved before the column existed, reads 0.
+/// The obstruction floor survives a save and a list; an edit without it,
+/// such as a rename, keeps the stored floor; an explicit 0 sets 0; a new site
+/// without it saves 0; a value outside [0, 90) is refused naming the field; a
+/// site from a version 29 catalog, saved before the column existed, reads 0.
 #[tokio::test]
 async fn a_site_keeps_its_obstruction_floor_and_an_old_site_reads_zero() {
     let fx = Fixture::new();
@@ -524,7 +585,7 @@ async fn a_site_keeps_its_obstruction_floor_and_an_old_site_reads_zero() {
         longitude_deg: 5.0,
         elevation_m: None,
         time_zone: "UTC".into(),
-        obstruction_floor_deg: 10.0,
+        obstruction_floor_deg: Some(10.0),
     };
     let saved = catalog.save_site(None, None, &input).await.unwrap().site;
     assert!((saved.obstruction_floor_deg - 10.0).abs() < f64::EPSILON);
@@ -536,30 +597,48 @@ async fn a_site_keeps_its_obstruction_floor_and_an_old_site_reads_zero() {
             .save_site(
                 Some(saved.id),
                 Some(saved.revision),
-                &SiteInput { obstruction_floor_deg: bad, ..input.clone() },
+                &SiteInput { obstruction_floor_deg: Some(bad), ..input.clone() },
             )
             .await
             .unwrap_err();
         assert_eq!(field(&error), "obstructionFloorDeg", "{bad}");
     }
-    let lowered = catalog
+    // The sites dialog's rename sends no floor: the stored 10 stays.
+    let renamed = catalog
         .save_site(
             Some(saved.id),
             Some(saved.revision),
-            &SiteInput { obstruction_floor_deg: 0.0, ..input.clone() },
+            &SiteInput { name: "Ridge top".into(), obstruction_floor_deg: None, ..input.clone() },
+        )
+        .await
+        .unwrap()
+        .site;
+    assert_eq!(renamed.name, "Ridge top");
+    assert_eq!(renamed.revision, saved.revision + 1);
+    assert!((renamed.obstruction_floor_deg - 10.0).abs() < f64::EPSILON, "a rename keeps 10");
+    let reopened = catalog.site(saved.id).await.unwrap();
+    assert!((reopened.obstruction_floor_deg - 10.0).abs() < f64::EPSILON);
+    let lowered = catalog
+        .save_site(
+            Some(saved.id),
+            Some(renamed.revision),
+            &SiteInput { obstruction_floor_deg: Some(0.0), ..input.clone() },
         )
         .await
         .unwrap();
-    assert_eq!(lowered.site.revision, saved.revision + 1);
-    assert!(lowered.site.obstruction_floor_deg.abs() < f64::EPSILON);
+    assert_eq!(lowered.site.revision, renamed.revision + 1);
+    assert!(lowered.site.obstruction_floor_deg.abs() < f64::EPSILON, "an explicit 0 sets 0");
     let wire: SiteInput = serde_json::from_value(serde_json::json!({
-        "name": "Ridge", "latitudeDeg": 52.0, "longitudeDeg": 5.0, "timeZone": "UTC"
+        "name": "Valley", "latitudeDeg": 52.0, "longitudeDeg": 5.0, "timeZone": "UTC"
     }))
     .unwrap();
-    assert!(wire.obstruction_floor_deg.abs() < f64::EPSILON, "a request without it saves 0");
+    assert_eq!(wire.obstruction_floor_deg, None, "a request without it sends no floor");
+    let fresh = catalog.save_site(None, None, &wire).await.unwrap().site;
+    assert!(fresh.obstruction_floor_deg.abs() < f64::EPSILON, "a new site without it saves 0");
+    assert!(catalog.site(fresh.id).await.unwrap().obstruction_floor_deg.abs() < f64::EPSILON);
     catalog.close().await.unwrap();
     let catalog = Catalog::open(&fx.db).await.unwrap();
-    assert_eq!(catalog.list_sites().await.unwrap().sites, vec![lowered.site]);
+    assert_eq!(catalog.site(saved.id).await.unwrap(), lowered.site);
     catalog.close().await.unwrap();
 
     let old = Fixture::new();

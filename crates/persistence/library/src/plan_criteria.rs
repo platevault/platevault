@@ -12,8 +12,9 @@
 //! save clears every field, so its revision never resets.
 
 use platevault_model::{
-    Band, Darkness, EffectivePlanCriteria, LibraryError, LibraryPlanCriteria, MoonAvoidanceCurve,
-    MoonAvoidanceOverride, PlanCriteriaOverride, PlanCriteriaValues, ProjectPlanCriteria, Revision,
+    Band, Darkness, EffectivePlanCriteria, LibraryError, LibraryPlanCriteria, MoonAvoidance,
+    MoonAvoidanceCurve, MoonAvoidanceOverride, PlanCriteriaOverride, PlanCriteriaValues,
+    ProjectPlanCriteria, Revision,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -205,18 +206,38 @@ pub async fn seed_library(
         .await?
         .and_then(|settings| settings.get("moonAvoidance").cloned())
     {
-        for (band, key) in BANDS {
-            let curve = moon
-                .get(key)
-                .and_then(|curve| serde_json::from_value::<MoonAvoidanceCurve>(curve.clone()).ok())
-                .filter(|curve| curve.validate_band(key).is_ok());
-            if let Some(curve) = curve {
-                seed.moon.set(band, curve);
-            }
-        }
+        seed.moon = repair_moon(&moon);
     }
     write_library(conn, &seed, 1).await?;
     Ok(())
+}
+
+/// Moon curves read from a stored document: each band whose curve parses
+/// and is in range keeps it, any other band takes the seed's.
+fn repair_moon(moon: &serde_json::Value) -> MoonAvoidance {
+    let mut repaired = PlanCriteriaValues::SEED.moon;
+    for (band, key) in BANDS {
+        let curve = moon
+            .get(key)
+            .and_then(|curve| serde_json::from_value::<MoonAvoidanceCurve>(curve.clone()).ok())
+            .filter(|curve| curve.validate_band(key).is_ok());
+        if let Some(curve) = curve {
+            repaired.set(band, curve);
+        }
+    }
+    repaired
+}
+
+/// The library row's Moon curves for a save that repairs the row: a band
+/// whose recorded curve is not valid takes the seed's, a valid band keeps
+/// its own, and a missing row or a document that is not JSON reads the seed.
+///
+/// # Errors
+/// `PersistenceFailure` for an unreadable catalog.
+pub async fn repaired_library_moon(conn: &mut SqliteConnection) -> Result<MoonAvoidance> {
+    Ok(stored_json(conn, "SELECT moon FROM library_plan_criteria WHERE id = 1")
+        .await?
+        .map_or(PlanCriteriaValues::SEED.moon, |moon| repair_moon(&moon)))
 }
 
 /// Each of Home's scalar criteria that is valid on its own replaces the

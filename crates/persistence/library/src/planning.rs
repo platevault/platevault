@@ -98,6 +98,7 @@ impl Catalog {
     /// `InvalidInput` for invalid fields or a trimmed name another site holds;
     /// `NotFound` for an unknown site; `Conflict` with the current revision for
     /// a stale or missing expected revision. Nothing is written on failure.
+    /// A floor left out keeps the stored one; a new site without one gets 0.
     pub async fn save_site(
         &self,
         id: Option<Uuid>,
@@ -139,11 +140,11 @@ impl Catalog {
             sqlx::query(
                 "INSERT INTO observing_sites (id, name, latitude_deg, longitude_deg, elevation_m, \
                  time_zone, obstruction_floor_deg, revision, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, 0), ?8, ?9, ?9) \
                  ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
                  latitude_deg = excluded.latitude_deg, longitude_deg = excluded.longitude_deg, \
                  elevation_m = excluded.elevation_m, time_zone = excluded.time_zone, \
-                 obstruction_floor_deg = excluded.obstruction_floor_deg, \
+                 obstruction_floor_deg = COALESCE(?7, observing_sites.obstruction_floor_deg), \
                  revision = excluded.revision, updated_at = excluded.updated_at",
             )
             .bind(id.to_string())
@@ -288,12 +289,15 @@ impl Catalog {
 
     /// Save Home's criteria into the library criteria over revision
     /// `expected`: the altitude, darkness and minimum duration replace the
-    /// library's, and its Moon curves are kept (a recorded set that is not
-    /// valid takes the seed's). The flat Moon criterion is validated and not
-    /// stored; the reply reads back what was stored.
+    /// library's, and its Moon curves are kept: a recorded band whose curve
+    /// is not valid takes the seed's, and every valid band keeps its own.
+    /// The library stores no flat Moon rule, so Home's must be
+    /// [`MoonCriterion::None`]; the reply reads back what was stored.
     ///
     /// # Errors
-    /// `InvalidInput` naming an invalid criterion; `Conflict` naming
+    /// `InvalidInput` naming an invalid criterion, or `moon` for a flat Moon
+    /// rule other than none; `PersistenceFailure` for an unreadable catalog;
+    /// `Conflict` naming
     /// [`HOME_CRITERIA_ID`] at the current revision when `expected` is stale.
     /// Nothing is written on failure.
     pub async fn save_home_criteria(
@@ -302,6 +306,13 @@ impl Catalog {
         criteria: &PlanCriteria,
     ) -> Result<HomeCriteria> {
         criteria.validate()?;
+        if criteria.moon != MoonCriterion::None {
+            return Err(LibraryError::invalid_field(
+                "moon",
+                "moon: Home cannot save a flat Moon rule; the library's per-band Moon curves \
+                 replace it",
+            ));
+        }
         let saved = write_txn!(self, |conn| {
             // The revision alone: a corrupt recorded row must not stop the
             // save that replaces it (the criteria dialog is its repair).
@@ -309,10 +320,7 @@ impl Catalog {
             if current != expected {
                 return Err(conflict(HOME_CRITERIA_ID, current));
             }
-            let moon = match plan_criteria::read_library(conn).await {
-                Ok(library) => library.criteria.moon,
-                Err(_) => PlanCriteriaValues::SEED.moon,
-            };
+            let moon = plan_criteria::repaired_library_moon(conn).await?;
             let values = PlanCriteriaValues {
                 min_altitude_deg: criteria.min_altitude_deg,
                 darkness: criteria.darkness,
@@ -930,7 +938,7 @@ mod tests {
             longitude_deg: 5.12,
             elevation_m: Some(5.0),
             time_zone: "Europe/Amsterdam".into(),
-            obstruction_floor_deg: 0.0,
+            obstruction_floor_deg: None,
         }
     }
 

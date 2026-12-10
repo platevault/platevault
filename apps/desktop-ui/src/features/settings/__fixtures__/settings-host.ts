@@ -58,7 +58,7 @@ const RIG: Rig = {
 
 const CAMERA: Camera = { id: "cam-1", model: "ASI2600MM", alias: null, noDarks: false, noBias: false, revision: 3 }
 
-const SITE: ObservingSite = { id: "site-1", name: "Backyard", latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, timeZone: "Europe/Amsterdam", revision: 2, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+const SITE: ObservingSite = { id: "site-1", name: "Backyard", latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0, timeZone: "Europe/Amsterdam", revision: 2, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
 
 const CURVE = { distanceDeg: 120, widthDays: 7 }
 

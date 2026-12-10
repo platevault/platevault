@@ -44,7 +44,7 @@ async fn default_site(library: &Library) -> ObservingSite {
         longitude_deg: BACKYARD.1,
         elevation_m: None,
         time_zone: "Europe/Amsterdam".into(),
-        obstruction_floor_deg: 0.0,
+        obstruction_floor_deg: None,
     };
     let site = library.save_site(None, None, &input).await.unwrap().site;
     let revision = library.catalog().list_sites().await.unwrap().settings_revision;

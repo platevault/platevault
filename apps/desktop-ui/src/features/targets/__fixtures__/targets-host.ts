@@ -6,7 +6,7 @@
 import type { PlanCriteria, TargetCandidate, TargetDetail_Serialize, TargetRow_Serialize, TargetsBasis_Serialize, TargetsPage_Serialize } from "@/api/ipc"
 
 export const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 60 }
-export const SITE = { id: "site-1", name: "Backyard", revision: 2, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10 }
+export const SITE = { id: "site-1", name: "Backyard", revision: 2, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0 }
 export const NIGHT = "2026-10-29"
 /** The night's bounds, local noon to local noon in Amsterdam (CET), and its astronomical darkness. */
 export const NIGHT_START = "2026-10-29T11:00:00Z"

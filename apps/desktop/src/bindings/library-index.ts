@@ -9112,8 +9112,8 @@ export type SiteInput = {
 	timeZone: string,
 	/**
 	 *  Degrees above the horizon a Target must clear to count as visible or
-	 *  rising (contract `plan-criteria-ipc.md` v3); a request without it
-	 *  saves 0.
+	 *  rising (contract `plan-criteria-ipc.md` v3). Absent keeps the stored
+	 *  floor on an edit and saves 0 for a new site.
 	 */
 	obstructionFloorDeg?: number | null,
 };

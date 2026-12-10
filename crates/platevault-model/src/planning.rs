@@ -67,10 +67,10 @@ pub struct SiteInput {
     pub elevation_m: Option<f64>,
     pub time_zone: String,
     /// Degrees above the horizon a Target must clear to count as visible or
-    /// rising (contract `plan-criteria-ipc.md` v3); a request without it
-    /// saves 0.
+    /// rising (contract `plan-criteria-ipc.md` v3). Absent keeps the stored
+    /// floor on an edit and saves 0 for a new site.
     #[serde(default)]
-    pub obstruction_floor_deg: f64,
+    pub obstruction_floor_deg: Option<f64>,
 }
 
 impl SiteInput {
@@ -112,15 +112,13 @@ impl SiteInput {
                 "timeZone: a site needs an IANA time-zone name",
             ));
         }
-        if !self.obstruction_floor_deg.is_finite()
-            || !(0.0..90.0).contains(&self.obstruction_floor_deg)
+        if let Some(floor) = self
+            .obstruction_floor_deg
+            .filter(|floor| !floor.is_finite() || !(0.0..90.0).contains(floor))
         {
             return Err(LibraryError::invalid_field(
                 "obstructionFloorDeg",
-                format!(
-                    "obstructionFloorDeg {} is not a finite altitude in [0, 90)",
-                    self.obstruction_floor_deg
-                ),
+                format!("obstructionFloorDeg {floor} is not a finite altitude in [0, 90)"),
             ));
         }
         Ok(())

@@ -27,7 +27,7 @@ async fn corrupt_criteria_leave_home_readable_and_a_save_repairs_them() {
         longitude_deg: 5.12,
         elevation_m: None,
         time_zone: "Europe/Amsterdam".into(),
-        obstruction_floor_deg: 0.0,
+        obstruction_floor_deg: None,
     };
     let id = library.save_site(None, None, &input).await.unwrap().site.id;
     let settings = library.catalog().list_sites().await.unwrap().settings_revision;

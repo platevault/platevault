@@ -246,7 +246,7 @@ async fn union_of_bands_across_project_rigs() {
                 longitude_deg: BACKYARD.1,
                 elevation_m: None,
                 time_zone: "Europe/Amsterdam".into(),
-                obstruction_floor_deg: 0.0,
+                obstruction_floor_deg: None,
             },
         )
         .await

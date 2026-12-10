@@ -42,7 +42,7 @@ pub async fn default_site(library: &Library) {
         longitude_deg: 5.12,
         elevation_m: None,
         time_zone: "Europe/Amsterdam".into(),
-        obstruction_floor_deg: 0.0,
+        obstruction_floor_deg: None,
     };
     let id = library.save_site(None, None, &input).await.unwrap().site.id;
     let settings = library.catalog().list_sites().await.unwrap().settings_revision;
