@@ -7,7 +7,7 @@
  * check is the library's, and a session whose pins are not read yet reads
  * as waiting, never as pinned.
  */
-import type { ApplyPreview_Serialize, CriterionId, InputKind, PinHealth as StoredHealth, PinState_Serialize, ProjectInputs_Serialize, SessionAdmission_Serialize, ViewPlanEntry } from "@/api/ipc"
+import type { ApplyPreview_Serialize, CriterionId, InputKind, InputRef, PinHealth as StoredHealth, PinState_Serialize, ProjectCapture_Serialize, ProjectInputs_Serialize, SessionAdmission_Serialize, ViewPlanEntry } from "@/api/ipc"
 import { formatDate } from "@/lib/format"
 import { type MessageRef, msg, verbatim } from "@/lib/i18n"
 import { calibrationSourceLink } from "./calibration-choices"
@@ -100,6 +100,22 @@ function cell(kind: PinKind, admission: SessionAdmission_Serialize | undefined, 
         : msg("calibrate_master_revision", { revision: input.revision })
       : words.session(input.sessionId)
   return { kind, choice, source: name, link: calibrationSourceLink(source), master: null, evidence: evidenceOf(pin.target, night), health, mixed }
+}
+
+/** Per dark settings key (the Apply preview's `darkKeys`), the dark versions its included lights pin, across every filter and raw-set revision; mixed when one key has more than one. */
+export function mixedDarkVersions(lights: readonly Pick<ProjectCapture_Serialize, "sessionId" | "inclusion">[], pins: ReadonlyMap<string, PinState_Serialize>, darkKeys: Readonly<Record<string, string>>): { mixed: boolean; versions: InputRef[] } {
+  const groups = new Map<string, Map<string, InputRef>>()
+  for (const sessionId of new Set(lights.filter((l) => l.inclusion.state === "included").map((l) => l.sessionId))) {
+    const pin = pins.get(sessionId)
+    const key = darkKeys[sessionId]
+    if (pin?.state !== "pinned" || key === undefined) continue
+    const input = pin.target.input
+    const versions = groups.get(key) ?? new Map<string, InputRef>()
+    versions.set(input.form === "master" ? `master:${input.masterId}:${input.revision}` : `raw_set:${input.sessionId}:${input.groupingRevision}`, input)
+    groups.set(key, versions)
+  }
+  const mixed = [...groups.values()].filter((versions) => versions.size > 1)
+  return { mixed: mixed.length > 0, versions: mixed.flatMap((versions) => [...versions.values()]) }
 }
 
 /**
