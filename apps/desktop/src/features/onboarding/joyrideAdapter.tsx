@@ -63,6 +63,8 @@ function toJoyrideStep(step: OnboardingStep): Step {
     title: step.title,
     content: step.content,
     placement: step.placement,
+    // Side is chosen by the caller; the floater must never flip it.
+    floatingOptions: { flipOptions: false },
     ...(step.skipBeacon !== undefined && { skipBeacon: step.skipBeacon }),
   };
 }

@@ -34,6 +34,7 @@ import { fetchFirstSessionId } from '@/features/sessions/store';
 import { m } from '@/lib/i18n';
 import { OnboardingJoyride, type OnboardingStep } from './joyrideAdapter';
 import { prefersReducedMotion } from './choreography';
+import { pickVerticalSide, type VerticalSide } from './placementSide';
 import {
   ONBOARDING_PAGE_PATHS,
   itemLabel,
@@ -219,6 +220,8 @@ function SpotlightFor({
   const [resolvedPath, setResolvedPath] = useState<string | null>(null);
   /** True once the target PAGE has been on screen — drives away-dismissal. */
   const visitedRef = useRef(false);
+  // Chosen once, with `found`, from the anchor's rect: never re-decided.
+  const [side, setSide] = useState<VerticalSide>('bottom');
   /** When the RESOLVED route came on screen; `null` until it does. */
   const arrivedAtRef = useRef<number | null>(null);
 
@@ -260,7 +263,11 @@ function SpotlightFor({
     const navigationDeadline = startedAt + NAVIGATION_GRACE_MS;
     const tick = () => {
       if (cancelled) return;
-      if (document.querySelector(selector)) {
+      const anchor = document.querySelector(selector);
+      if (anchor) {
+        setSide(
+          pickVerticalSide(anchor.getBoundingClientRect(), window.innerHeight),
+        );
         setStatus('found');
         return;
       }
@@ -366,7 +373,7 @@ function SpotlightFor({
     content: target?.viaPrerequisite
       ? m.onboarding_find_prerequisite_first({ item: itemLabel(target.itemId) })
       : itemTooltip(item.itemId),
-    placement: 'auto',
+    placement: side,
     // Open immediately on activation — a single-step tour would otherwise wait
     // on joyride's click-to-open beacon.
     skipBeacon: true,
