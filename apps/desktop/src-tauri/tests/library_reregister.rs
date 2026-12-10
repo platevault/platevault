@@ -400,6 +400,7 @@ fn a_re_registered_archive_folder_inherits_nothing_retired() {
         held
     );
     // Every frame the Project holds is a copy that now reads Retired.
+    // shortcut: no typed read names a Project frame unresolved yet (astro_plan-d3t9w).
     let held_assets: BTreeSet<String> = shell.detail(&json!(held_session))["assets"]
         .as_array()
         .unwrap()
