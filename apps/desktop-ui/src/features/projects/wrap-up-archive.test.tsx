@@ -184,4 +184,20 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     expect(archiveButton()).toHaveAccessibleDescription(new RegExp(refusal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
     expect(sent("project_close")).toHaveLength(0)
   })
+
+  it.each([
+    ["an empty review", []],
+    ["every session held by another project", [{ sessionId: S1, files: [file("a1", "Archive/NGC7000")], keptBy: ["Other project"], hold: null }]],
+  ])("keeps Archive disabled and sends no close for %s", async (_name, sessions) => {
+    const { sent } = host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      project_wrap_up_archive_review: () => review("loc-a", { sessions }),
+    })
+    renderAt(`/projects/${P}?stage=wrap-up`)
+    await openArchive()
+    await waitFor(() => expect(sent("project_wrap_up_archive_review").length).toBeGreaterThan(0))
+    await waitFor(() => expect(archiveButton()).toHaveAttribute("aria-disabled", "true"))
+    await userEvent.setup().click(archiveButton())
+    expect(sent("project_close")).toHaveLength(0)
+  })
 })

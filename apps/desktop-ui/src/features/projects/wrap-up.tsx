@@ -507,8 +507,8 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
   const refusal = target && reason ? m.wrapup_destination_refused({ name: target.name, reason }) : null
   const archivable = review?.sessions.filter((s) => s.keptBy.length === 0 && s.files.length > 0) ?? []
   const firstHold = archivable.find((s) => s.hold !== null)?.hold ?? null
-  // Every archivable session held, or none checked: Archive never closes as if nothing needed archiving (STO-FR-13).
-  const unmoved = review && picked.length === 0 && archivable.length > 0
+  // Nothing checked, including nothing archivable: Archive never closes without archiving (STO-FR-13).
+  const unmoved = review && picked.length === 0
   const unavailable: Action["unavailable"] = !locations.data
     ? blocked(m.common_loading())
     : destinations.length === 0
@@ -528,11 +528,12 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
     label,
     unavailable,
     run: () => {
+      if (!review || picked.length === 0) return
       projectDestinations.set(header.id, chosen)
       return startClose(client, {
         projectId: header.id,
         desiredRevision: status.desiredRevision,
-        archive: review && picked.length > 0 ? { destination: review.destination, sessions: picked, digest: review.digest } : null,
+        archive: { destination: review.destination, sessions: picked, digest: review.digest },
       })
     },
   }
