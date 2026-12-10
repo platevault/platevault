@@ -1,10 +1,41 @@
 # Plan criteria IPC contract: FROZEN v3
 
-Status: **FROZEN v3** (2026-12-10). w1 builds the UI against this file; w2 implements it.
-A change after freeze is a v4 with a new decision entry, never an edit in place.
+Status: **FROZEN v3** (2026-12-10), clarified by D-W177 without a wire change. w1 builds the UI
+against this file; w2 implements it.
+A wire change after freeze is a v4 with a new decision entry, never an edit in place. A
+clarification that changes no wire shape is listed under
+[Clarifications of v3](#clarifications-of-v3) with its own decision entry.
 Canonical copy: `specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md` in the repo;
 the hand-off copy is `/local/home/sjors/fleet/shared/beads-run/platevault/w2r3-plan-criteria-ipc.md`.
-Decisions: D-W175 (the ruling) and D-W176 (v3) in `specs/063-clean-rebuild-contract/workflow-decisions.md`.
+Decisions: D-W175 (the ruling), D-W176 (v3) and D-W177 (v3 clarifications) in
+`specs/063-clean-rebuild-contract/workflow-decisions.md`.
+
+## Clarifications of v3
+
+GPT review of PR #2073 at `a4e56b95`; conductor decisions of 2026-12-10, D-W177. No type, field,
+key, command or error code changes: the generated TS is v3's. Each item fixes what an
+implementation computes, sends or answers.
+
+1. **Single-target export review is flat.** `CalendarExportReview` flattens its snapshot
+   (`#[serde(flatten)]`), so a client reads `review.criteria` and `review.moonLimits`. The reply
+   has no `snapshot` key ([Calendar export](#calendar-export)).
+2. **Export checks the digest before emptiness.** A stale batch that recomputes empty answers
+   `Conflict` with `LIBRARY_CRITERIA_ID` and the library revision. `InvalidInput` (field
+   `query`) is only for an empty review that is unchanged. Neither opens the save dialog
+   ([Calendar export](#calendar-export)).
+3. **A context with no band plans no Moon limit.** A selected rig with no Filters strip band (a
+   mono rig without filters) plans each night with no Moon rule. Its `moonLimits` is empty, and no
+   winning band is reported. List, detail, windows and export agree
+   ([No band in context](#no-band-in-context)).
+4. **Override saves are shown as complete requests.** `moon` is required, a band present must be
+   a curve, and an explicit `null` band is `InvalidInput`
+   ([Override save](#override-save-and-revision)).
+5. **Legacy reminders use the internal fixed-criterion calculator,** not the public
+   `WindowQuery` ([Reminders](#reminders)).
+6. **Schema version and landing order** for the criteria migration are fixed
+   ([Migration](#migration)).
+7. The 30° control of the altitude acceptance case is pinned to a night where the Moon cannot
+   bind, and it compares named results, not whole replies ([Altitude](#altitude-site-floor-and-criteria)).
 
 ## Changes from v2
 
@@ -129,7 +160,10 @@ pub struct PlanCriteriaOverride {
 }
 
 pub struct MoonAvoidanceOverride {
-    #[serde(rename = "L", default, skip_serializing_if = "Option::is_none")] pub l: Option<MoonAvoidanceCurve>,
+    // Each band: `#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]`,
+    // where `present` decodes a `MoonAvoidanceCurve` and wraps it in `Some`. A key left out is
+    // `None` (inherit); a key sent as `null` fails to decode (`InvalidInput`, field `moon.<band>`).
+    #[serde(rename = "L", ...)]    pub l: Option<MoonAvoidanceCurve>,
     #[serde(rename = "R", ...)]    pub r: Option<MoonAvoidanceCurve>,
     #[serde(rename = "G", ...)]    pub g: Option<MoonAvoidanceCurve>,
     #[serde(rename = "B", ...)]    pub b: Option<MoonAvoidanceCurve>,
@@ -151,6 +185,19 @@ export type PlanCriteriaOverride = {
 `null` (or a band key left out) means inherit. Every set value is validated as in
 `PlanCriteriaValues`. An override with every field unset is valid and plans like "no override";
 its stored row and revision stay (see [Override save](#override-save-and-revision)).
+
+How each part of a saved override decodes (`project_save_plan_criteria`, decoded at the IPC
+boundary with the field path, unknown keys refused):
+
+| Sent | Meaning |
+| --- | --- |
+| `minAltitudeDeg`, `darkness` or `minDurationMinutes` as `null`, or the key left out | that field inherits |
+| a band key left out of `moon` | that band inherits |
+| a band key in `moon` with a curve | that band is overridden |
+| a band key in `moon` as `null` | `InvalidInput`, field `moon.<band>` (for example `moon.Ha`) |
+| no `moon` key, or `moon: null` | `InvalidInput`, field `moon` |
+
+A refused save stores nothing: the previous override and its revision stay.
 
 ### `CriteriaSource` and `EffectivePlanCriteria`
 
@@ -251,6 +298,12 @@ library's 30°, the same night has a window, and its start and end are where the
 30°. The rise and set times are where it crosses 10° in both cases. With the floor saved back to
 0, both reads are unchanged except rise and set.
 
+The night is pinned so only the altitude can bind: its darkness window lasts at least 120
+minutes, the Target is above 30° for at least 60 of them, and the Moon is below the horizon for
+the whole darkness window, so no band's curve removes any of it. Saving the floor raises the site
+revision and changes `SiteBasis`, so the test compares the named results (`visible`, `windows`
+start and end, `noWindowReason`, rise and set, `imgTimeMinutes`), never whole replies.
+
 ### Site obstruction floor
 
 The library site is the rebuilt planner's only site store. It gains the floor:
@@ -284,9 +337,36 @@ Moon age) is **output** and is reported only as `NightMoonLimit` entries
 folded into `criteria`. Every window computation plans each night under the curves of the bands
 in context (`WindowQuery.moonCurves`; absent = all seven bands, keeping the band that leaves the
 most window time, as the Targets list with no rig does today, `targets_list.rs` `targets_rigs`,
-`RigSelection::None` → `BANDS`). No read takes a flat Moon criterion any more. `MoonCriterion`
-and the flat `PlanCriteria` stay as internal compute types, and as the stored shape of legacy
-reminders.
+`RigSelection::None` → `BANDS`). A selection whose strip has no band plans under no Moon rule
+(see [No band in context](#no-band-in-context)). No read takes a flat Moon criterion any more.
+`MoonCriterion` and the flat `PlanCriteria` stay as internal compute types, and as the stored
+shape of legacy reminders.
+
+### No band in context
+
+"No band in context" is a rig selection whose Filters strip has no band: a selected mono rig
+with no filters (`RigSelection::Rig` whose strip is empty). It differs from "no rig"
+(`RigSelection::None`, `moonCurves` absent), which plans all seven bands.
+
+| Read | No rig (`RigSelection::None`) | Rig with no band |
+| --- | --- | --- |
+| Moon rule each night | the band of the seven that leaves the most window time | none: `MoonCriterion::None`. Windows are bounded by darkness, the effective minimum altitude and the minimum duration only |
+| `moonLimits` | one per band (Targets page, detail) or one per night (windows, snapshots) | empty, `[]`. No band is reported as the winner |
+| `noWindowReason` | any | never `moon_excluded` |
+| `TargetRow.bands` | seven | empty |
+| `criteria.values.moon` | the seven input curves | the seven input curves, unused that read; their sources as usual |
+
+The Targets row, `targets_get` under the same context, `planning_compute_windows` with
+`moonCurves` set to that rig, and both calendar exports of that query compute the same windows
+the same way: `imgTimeMinutes` is the sum of those windows, and an export snapshot holds them with
+`moonLimits: []`. A preset that reads Moon-down minutes (Galaxies dark sky) still reads them from
+the Moon's altitude; it is a filter, not the window's Moon rule.
+
+Acceptance case (w2 tests it): at one site and night, a night when the Moon is up and every
+band's curve removes some window time. No rig: `moonLimits` holds seven entries and the windows
+are those of the winning band. A selected mono rig with no filters: `bands: []`,
+`moonLimits: []`, `imgTimeMinutes` greater than the no-rig row's, and
+`planning_compute_windows` with that rig answers the same windows and `moonLimits: []`.
 
 ### Where Moon limits are reported
 
@@ -301,7 +381,7 @@ location for them, and no reply folds a limit into `criteria`:
 | `Tonight` (`planning_tonight`) | `Tonight.moonLimits` (new) | one per band, all seven, for `night`; empty when `night` is absent. A `GoalGrade` names its `band`; its limit is that band's entry |
 | `PlanningCalendar` (`planning_calendar`) | `CalendarNight.moonLimits` (new) | one per band, all seven, for that `CalendarNight.night` |
 | `ProjectPlanning` (`planning_project_windows`) | `ProjectPlanning.moonLimits` (new) | one per planned night and band of the Project's goals; empty without a site |
-| `WindowSet` (`planning_compute_windows`) | `WindowSet.moonLimits` (new) | one per planned night: the band in context that left the most window time that night |
+| `WindowSet` (`planning_compute_windows`) | `WindowSet.moonLimits` (new) | one per planned night: the band in context that left the most window time that night; empty with [no band in context](#no-band-in-context) |
 | `CalendarSnapshot` (both exports) | `CalendarSnapshot.moonLimits` (kept) | as `WindowSet`, per snapshot |
 | `ReminderReview` | `ReminderReview.moonLimits` (new) | as `WindowSet`, for the nights `upcoming` covers |
 
@@ -371,12 +451,19 @@ band key; to clear everything, send every field `null` and `moon: {}`.
 The override row, once written, is kept until its Project is deleted; clearing never deletes it.
 Each successful save, a clearing save included, stores revision `expectedRevision + 1`. So:
 
-| Step | Sent `expectedRevision` | Result |
-| --- | --- | --- |
-| A reads the Project (no row) | | `revision: 0` |
-| B saves `{ minAltitudeDeg: 45 }` | 0 | revision 1 |
-| B clears (all `null`, `moon: {}`) | 1 | revision 2, every source `library` |
-| A saves `{ darkness: "nautical" }` | 0 | `Conflict`, `identity` = the projectId, `currentRevision: 2`; nothing stored |
+| Step | Sent `expectedRevision` | Sent `override` | Result |
+| --- | --- | --- | --- |
+| A reads the Project (no row) | | | `revision: 0` |
+| B saves altitude 45 | 0 | `{"minAltitudeDeg": 45, "darkness": null, "moon": {}, "minDurationMinutes": null}` | revision 1 |
+| B sends a `null` band | 1 | `{"minAltitudeDeg": 45, "darkness": null, "moon": {"Ha": null}, "minDurationMinutes": null}` | `InvalidInput`, field `moon.Ha`; the override stays altitude 45 at revision 1 |
+| B clears | 1 | `{"minAltitudeDeg": null, "darkness": null, "moon": {}, "minDurationMinutes": null}` | revision 2, every source `library` |
+| A saves nautical | 0 | `{"minAltitudeDeg": null, "darkness": "nautical", "moon": {}, "minDurationMinutes": null}` | `Conflict`, `identity` = the projectId, `currentRevision: 2`; nothing stored |
+
+The whole command argument is `{projectId, override, expectedRevision}`. A scalar key may also be
+left out (it inherits like `null`); `moon` may not. Acceptance case (w2 tests it): after B's
+revision-1 save, a save with `moon: {"Ha": null}` and one with no `moon` key each answer
+`InvalidInput` naming `moon.Ha` and `moon`, and `project_plan_criteria` then reads the same
+override (altitude 45) at revision 1.
 
 ### Removed
 
@@ -420,12 +507,20 @@ A reminder subscription keeps the criteria the user confirmed at activation, wit
 
 | Shape | Stored JSON | Written by | Evaluated as |
 | --- | --- | --- | --- |
-| legacy, fixed Moon | `PlanCriteria` (`{minAltitudeDeg, darkness, moon: MoonCriterion, minDurationMinutes}`) | activations before this change | every night under its fixed `moon` criterion (`WindowQuery` with `moonCurves` none, as `reminders.rs` `schedule_query` does today) |
+| legacy, fixed Moon | `PlanCriteria` (`{minAltitudeDeg, darkness, moon: MoonCriterion, minDurationMinutes}`) | activations before this change | every night under its fixed `moon` criterion, by the internal fixed-criterion calculator (below) |
 | curves | `{ "kind": "moon_curves", "criteria": EffectivePlanCriteria }` | every activation after this change | each night under the stored `criteria.values` curves of all seven bands, keeping the band that leaves the most window time |
 
 A stored value is the curves shape when it is an object with `kind: "moon_curves"`; any other
 object is read as the legacy shape. Neither is ever rewritten into the other: no migration
 touches `reminder_subscriptions`.
+
+**The fixed-criterion calculator.** A legacy row cannot go through the public `WindowQuery`: in
+v3 its `criteria` is `PlanCriteriaValues` and an absent `moonCurves` plans all seven curves. The
+legacy row is planned by an internal calculator that takes the stored flat `PlanCriteria` and no
+curves (today `planning::compute_windows_under` with an empty curve list, which applies
+`criteria.moon` to every night). It is a core function, not an IPC request: no command takes a
+flat `PlanCriteria`. The same calculator, under `MoonCriterion::None`, plans a
+[context with no band](#no-band-in-context).
 
 ```rust
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -483,6 +578,10 @@ Acceptance cases (w2 tests both):
   `planning_reminder_status` returns `{kind: "fixed_moon", criteria: {…, moon: {kind:
   "min_separation", minSeparationDeg: 40}}}` with no `sources` key. Its windows use a fixed 40°
   limit every night, whatever the library curves are. After a library save it reads the same.
+  The test picks a night where the two rules differ: the 40° separation keeps a window that the
+  effective curves remove, or the reverse. Status's upcoming windows for that night equal the
+  fixed-criterion calculator's under the stored 40° rule, and differ from
+  `planning_compute_windows` for the same Target, site and night with no rig.
 - New: the library at revision 1 at the seed; Project P overrides OIII to
   `{distanceDeg: 30, widthDays: 3}` (override revision 1). An activation for P sends Ha
   `{distanceDeg: 90, widthDays: 12}` and every other field at P's effective value. Status returns
@@ -501,19 +600,27 @@ revisions, the Moon limits and the windows.
 
 | Path | Request | Review reply | Export reply |
 | --- | --- | --- | --- |
-| one Target (`planning_review_calendar_export`, `planning_export_calendar`) | `ExportSelection { query: WindowQuery, windowKeys }`; `query` is the v3 `WindowQuery` (optional `criteria`, optional `projectId`) | `CalendarExportReview { snapshot, snapshotDigest, suggestedFileName }`; `snapshot.criteria: EffectivePlanCriteria` (was `PlanCriteria`), `snapshot.moonLimits` one per planned night | `CalendarExportOutcome`, **unchanged**: `{saved: false}` or `{saved: true, path, byteCount, sha256, windowCount}` |
+| one Target (`planning_review_calendar_export`, `planning_export_calendar`) | `ExportSelection { query: WindowQuery, windowKeys }`; `query` is the v3 `WindowQuery` (optional `criteria`, optional `projectId`) | `CalendarExportReview`, **flat**: the `CalendarSnapshot` fields at the top level (`#[serde(flatten)]`) beside `snapshotDigest` and `suggestedFileName`, with no `snapshot` key. `review.criteria: EffectivePlanCriteria` (was `PlanCriteria`); `review.moonLimits` one per planned night | `CalendarExportOutcome`, **unchanged**: `{saved: false}` or `{saved: true, path, byteCount, sha256, windowCount}` |
 | Planned view, every Planned Target (`planning_review_plan_calendar_export`, `planning_export_plan_calendar`) | `PlanCalendarQuery.criteria: PlanCriteriaValues \| null` (was required `PlanCriteria`), serde default null; absent = the library's (the Planned view has no Project). `for_target` copies it into each `WindowQuery.criteria` with `projectId` null | `PlanCalendarReview` gains `criteria: EffectivePlanCriteria`, present with or without snapshots; each snapshot carries the same `criteria` and its own Target's `moonLimits` | `CalendarExportOutcome`, unchanged |
 
-- **Digest.** The single digest is SHA-256 over the canonical JSON of the whole `snapshot`,
-  `criteria` and `moonLimits` included. The batch digest is SHA-256 over the canonical JSON of
-  `{criteria, snapshots}` (today it covers `snapshots` only), so a review with no snapshots still
-  binds its criteria.
-- **Export.** Both exports recompute the review from the request before the save dialog opens. A
-  digest that differs answers `Conflict` as today (the Target's identity and revision; for the
-  batch, the first snapshot's) and writes nothing. A library or Project criteria save between
-  review and export changes the recomputed `criteria` revisions, so it always answers `Conflict`,
-  even when the request carried every value. A batch with no snapshots still answers
-  `InvalidInput` with field `query`, as today.
+- **Digest.** The single digest is SHA-256 over the canonical JSON of the snapshot (the reply
+  without `snapshotDigest` and `suggestedFileName`), `criteria` and `moonLimits` included. The
+  batch digest is SHA-256 over the canonical JSON of `{criteria, snapshots}` (today it covers
+  `snapshots` only), so a review with no snapshots still binds its criteria.
+- **Export.** Both exports recompute the review from the request before the save dialog opens,
+  and check in this order, stopping at the first that applies. None of them opens the dialog or
+  writes a file.
+  1. Single path only: a reviewed window key missing from the recomputed windows answers
+     `WindowConflict` as today (the key, the site and the Target's current revision).
+  2. The recomputed digest differs from the one sent: `Conflict`. Its identity is the Target and
+     its revision on the single path. On the batch path it is the first recomputed snapshot's
+     Target and revision, or, when the recomputed batch is empty, `LIBRARY_CRITERIA_ID` with the
+     current library revision.
+  3. Batch path only: the digest matches and the batch is empty: `InvalidInput` with field
+     `query`. This is only for an empty review the user saw unchanged.
+
+  A library or Project criteria save between review and export changes the recomputed
+  `criteria` revisions, so it answers step 1 or step 2, even when the request carried every value.
 - **Outcome.** `CalendarExportOutcome` carries no criteria and no limits. The reviewed snapshot
   is the record of what was exported: export writes only when the recomputed snapshot has the
   reviewed digest, and the `.ics` holds exactly that snapshot's windows. A canceled dialog writes
@@ -521,6 +628,9 @@ revisions, the Moon limits and the windows.
 
 Acceptance cases (w2 tests them on both paths):
 
+- The single review's serialized JSON has top-level keys `criteria`, `moonLimits`, `windows`,
+  `snapshotDigest` and `suggestedFileName`, and no `snapshot` key. The test reads the JSON object
+  the command returns, not Rust fields.
 - Review, then export with the digest and no change: the file holds the reviewed windows and
   `windowCount` equals the review's.
 - Review, then a library save that changes OIII, then export with the old digest: `Conflict`,
@@ -528,7 +638,14 @@ Acceptance cases (w2 tests them on both paths):
 - Review with explicit `criteria` whose OIII differs from the library: the snapshot's OIII source
   is `request` and its `moonLimits` use that curve; export with that digest writes.
 - Batch review with no Planned Target in the nights: `snapshots: []`, `criteria` present (every
-  source `library`); export answers `InvalidInput` with field `query`.
+  source `library`); export with that digest and no change answers `InvalidInput` with field
+  `query`.
+- Batch review with one Planned Target and one window, then a library save that raises
+  `minAltitudeDeg` until that window is gone, then export with the old digest: `Conflict` with
+  `identity` `LIBRARY_CRITERIA_ID` and `currentRevision` the new library revision. Not
+  `InvalidInput`.
+- In each refused export above, the save dialog is not opened and no file is written: the test
+  uses a dialog stub that records calls and checks the target path does not exist.
 
 ## Storage (for w2; w1 sees none of it)
 
@@ -564,8 +681,21 @@ ALTER TABLE observing_sites ADD COLUMN obstruction_floor_deg REAL NOT NULL DEFAU
 
 ## Migration
 
-At the next free `SCHEMA_VERSION` (after #2043 and #2007, both of which claim 30), in one
-transaction:
+At the next free `SCHEMA_VERSION`, in one transaction. `origin/main` is at 29 on 2026-12-10, and
+three open PRs each claim 30: #2043, #2007 and #2082 (this migration). Landing order and
+numbering:
+
+- Whichever lands first keeps 30. Each later one rebases onto `main` before it lands, takes
+  `main`'s `SCHEMA_VERSION + 1`, and renumbers its own step; no two migrations share a number.
+- A PR never lands with a version that `main` already uses. The criteria migration (#2082) lands
+  after #2043 and #2007 when they are ready first, and does not wait for them otherwise.
+- The released schema is the one in the last release tag. w2 tests the criteria migration by
+  upgrading a catalog built at the version just below its own (`main` at rebase time) and one
+  built at the last released version, and checks both read the criteria tables, the seeded
+  library row and `obstruction_floor_deg = 0`. A catalog already at the criteria version skips
+  the step; a catalog at a version above it refuses to open, as today.
+
+The steps:
 
 1. Create both tables, and add `observing_sites.obstruction_floor_deg` with `DEFAULT 0` (bead
    `astro_plan-64mn5` ships it in this migration; see [Site obstruction floor](#site-obstruction-floor)).
@@ -611,3 +741,6 @@ Acceptance cases (w2 tests them):
   [Changes from v1](#changes-from-v1).
 - v3 (2026-12-10): frozen, replacing v2 before any client built against it (D-W176); see
   [Changes from v2](#changes-from-v2).
+- v3 clarified (2026-12-10, D-W177): no wire shape changes; the flat export review, the export
+  check order, no band in context, complete override requests, the legacy reminder calculator and
+  the migration's landing order; see [Clarifications of v3](#clarifications-of-v3).
