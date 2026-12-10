@@ -107,33 +107,7 @@ pub async fn log_export(
         }
     }
 
-    // Bounds must be RFC 3339 instants; compare as instants, not text, so
-    // `...:00Z` vs `...:00.9Z` orders correctly.
-    let parse = |v: &Option<String>| -> Result<Option<time::OffsetDateTime>, ContractError> {
-        v.as_deref()
-            .map(|s| {
-                time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
-                    .map_err(|_| {
-                        ContractError::new(
-                            contracts_core::error_code::ErrorCode::RangeInvalid,
-                            "since/until must be RFC 3339 timestamps",
-                            contracts_core::ErrorSeverity::Blocking,
-                            false,
-                        )
-                    })
-            })
-            .transpose()
-    };
-    if let (Some(s), Some(u)) = (parse(&since)?, parse(&until)?) {
-        if s >= u {
-            return Err(ContractError::new(
-                contracts_core::error_code::ErrorCode::RangeInvalid,
-                "since must be before until",
-                contracts_core::ErrorSeverity::Blocking,
-                false,
-            ));
-        }
-    }
+    validate_range(since.as_deref(), until.as_deref())?;
 
     let pool = state.repo.pool();
     let options = ExportOptions {
@@ -155,4 +129,60 @@ pub async fn log_export(
         count,
         bytes: Some(bytes),
     })
+}
+
+/// Bounds must be RFC 3339 instants, and `since` must be before `until`.
+/// Compare as instants, not text, so `...:00Z` vs `...:00.9Z` orders correctly.
+fn validate_range(since: Option<&str>, until: Option<&str>) -> Result<(), ContractError> {
+    let range_invalid = |message: &str| {
+        ContractError::new(
+            contracts_core::error_code::ErrorCode::RangeInvalid,
+            message,
+            contracts_core::ErrorSeverity::Blocking,
+            false,
+        )
+    };
+    let parse = |v: Option<&str>| -> Result<Option<time::OffsetDateTime>, ContractError> {
+        v.map(|s| {
+            time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+                .map_err(|_| range_invalid("since/until must be RFC 3339 timestamps"))
+        })
+        .transpose()
+    };
+    if let (Some(s), Some(u)) = (parse(since)?, parse(until)?) {
+        if s >= u {
+            return Err(range_invalid("since must be before until"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_range;
+    use contracts_core::error_code::ErrorCode;
+
+    #[test]
+    fn whole_second_lower_bound_before_fractional_upper_bound_is_valid() {
+        // Text order puts "...:00.5Z" before "...:00Z"; instants do not.
+        assert!(
+            validate_range(Some("2026-01-01T12:00:00Z"), Some("2026-01-01T12:00:00.5Z")).is_ok()
+        );
+        assert!(validate_range(Some("2026-01-01T13:00:00+01:00"), Some("2026-01-01T12:00:00.5Z"))
+            .is_ok());
+    }
+
+    #[test]
+    fn reversed_equal_or_unparsable_bounds_are_range_invalid() {
+        for (since, until) in [
+            (Some("2026-01-01T12:00:00.5Z"), Some("2026-01-01T12:00:00Z")),
+            (Some("2026-01-01T12:00:00Z"), Some("2026-01-01T13:00:00+01:00")),
+            (Some("garbage"), None),
+            (None, Some("2026-01-01")),
+        ] {
+            let err = validate_range(since, until).expect_err("must be rejected");
+            assert_eq!(err.code, ErrorCode::RangeInvalid, "{since:?}..{until:?}");
+        }
+        assert!(validate_range(None, None).is_ok());
+    }
 }

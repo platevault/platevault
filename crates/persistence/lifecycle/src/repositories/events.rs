@@ -197,37 +197,48 @@ fn parse_instant(s: &str) -> Option<time::OffsetDateTime> {
     time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
 }
 
-/// Keep the rows of `rows` whose `emitted_at` instant is in `[lo, hi)`
+/// Ids of the `(event_id, emitted_at)` rows whose instant is in `[lo, hi)`
 /// (UTC nanoseconds, either bound optional), in stream order. Rows are
-/// checked one at a time as they arrive, so only the matches are held.
-async fn collect_in_range<S>(
+/// checked one at a time as they arrive, so only the matching ids are held.
+/// `on_check` sees each id as it is checked (a test hook; production passes
+/// a no-op).
+async fn matching_ids<S>(
     mut rows: S,
     lo: Option<i128>,
     hi: Option<i128>,
-) -> DbResult<Vec<EventRow>>
+    mut on_check: impl FnMut(i64),
+) -> DbResult<Vec<i64>>
 where
-    S: futures_util::Stream<Item = Result<EventRow, sqlx::Error>> + Unpin,
+    S: futures_util::Stream<Item = Result<(i64, String), sqlx::Error>> + Unpin,
 {
     use futures_util::TryStreamExt;
     let mut kept = Vec::new();
-    while let Some(row) = rows.try_next().await? {
+    while let Some((id, emitted_at)) = rows.try_next().await? {
+        on_check(id);
         let inside = (lo.is_none() && hi.is_none())
-            || instant_nanos(&row.emitted_at)
+            || instant_nanos(&emitted_at)
                 .is_some_and(|t| lo.is_none_or(|l| t >= l) && hi.is_none_or(|h| t < h));
         if inside {
-            kept.push(row);
+            kept.push(id);
         }
     }
     Ok(kept)
 }
 
+/// Ids fetched per full-row query; well under SQLite's bound-parameter limit.
+const RANGE_FETCH_BATCH: usize = 500;
+
 /// List events whose `emitted_at` falls in `[since, until)` (either bound
 /// optional), oldest first. Bounds and rows are compared as instants, so
-/// stored stamps with any offset or fraction length match correctly. One
-/// query streams every row in `event_id` order (one SQLite snapshot) through
-/// the exact check; only the matches are kept, so memory grows with the
-/// result, not with the table. No SQL text prefilter: text order cannot
-/// compare instants stored with different offsets.
+/// stored stamps with any offset or fraction length match correctly.
+///
+/// One read transaction (one SQLite snapshot) does two passes: it streams only
+/// `event_id` and `emitted_at` in `event_id` order through the exact check,
+/// then fetches topic and payload for the matching ids in batches. A row
+/// outside the window is never decoded past its stamp, so its payload costs
+/// neither memory nor a decode error; a matching row still decodes in full
+/// and its errors still fail the call. No SQL text prefilter: text order
+/// cannot compare instants stored with different offsets.
 ///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on query failure, and
@@ -236,6 +247,15 @@ pub async fn list_by_emitted_at_range(
     pool: &SqlitePool,
     since: Option<&str>,
     until: Option<&str>,
+) -> DbResult<Vec<EventRow>> {
+    list_by_emitted_at_range_observed(pool, since, until, |_| {}).await
+}
+
+async fn list_by_emitted_at_range_observed(
+    pool: &SqlitePool,
+    since: Option<&str>,
+    until: Option<&str>,
+    on_check: impl FnMut(i64),
 ) -> DbResult<Vec<EventRow>> {
     let bound = |b: Option<&str>| -> DbResult<Option<i128>> {
         b.map(|v| {
@@ -246,11 +266,26 @@ pub async fn list_by_emitted_at_range(
         .transpose()
     };
     let (lo, hi) = (bound(since)?, bound(until)?);
-    let rows = sqlx::query_as::<_, EventRow>(
-        "SELECT event_id, topic, emitted_at, payload FROM events ORDER BY event_id ASC",
+    let mut tx = pool.begin().await?;
+    let stamps = sqlx::query_as::<_, (i64, String)>(
+        "SELECT event_id, emitted_at FROM events ORDER BY event_id ASC",
     )
-    .fetch(pool);
-    collect_in_range(rows, lo, hi).await
+    .fetch(&mut *tx);
+    let ids = matching_ids(stamps, lo, hi, on_check).await?;
+    let mut out = Vec::with_capacity(ids.len());
+    for chunk in ids.chunks(RANGE_FETCH_BATCH) {
+        let mut builder = sqlx::QueryBuilder::new(
+            "SELECT event_id, topic, emitted_at, payload FROM events WHERE event_id IN (",
+        );
+        let mut separated = builder.separated(", ");
+        for id in chunk {
+            separated.push_bind(*id);
+        }
+        separated.push_unseparated(") ORDER BY event_id ASC");
+        out.extend(builder.build_query_as::<EventRow>().fetch_all(&mut *tx).await?);
+    }
+    tx.commit().await?;
+    Ok(out)
 }
 
 /// Exclusive cursor that replays at most the newest `window` rows.
@@ -335,9 +370,9 @@ mod tests {
     use sqlx::SqlitePool;
 
     use super::{
-        collect_in_range, count_events, insert_event, list_by_emitted_at_range, list_recent_since,
-        list_since, list_since_by_topic, list_since_by_topic_paged, min_event_id,
-        prune_events_older_than, rewound_cursor,
+        count_events, insert_event, list_by_emitted_at_range, list_recent_since, list_since,
+        list_since_by_topic, list_since_by_topic_paged, min_event_id, prune_events_older_than,
+        rewound_cursor,
     };
 
     async fn setup() -> SqlitePool {
@@ -517,7 +552,6 @@ mod tests {
 
     #[tokio::test]
     async fn list_by_emitted_at_range_holds_only_the_matches() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         let pool = setup().await;
         // A large unrelated history on both sides of a two-row window.
         for h in 0..24 {
@@ -531,31 +565,85 @@ mod tests {
         insert_event(&pool, "t.a", "system", "2026-01-02T00:00:00.9Z", "{}").await.unwrap();
         insert_event(&pool, "t.a", "system", "2026-01-02T01:00:00.7+01:00", "{}").await.unwrap();
 
-        // Count rows as they stream past the check: every row is seen once,
-        // and the collected result holds only the two matches.
-        let seen = AtomicUsize::new(0);
-        let rows = sqlx::query_as::<_, super::EventRow>(
-            "SELECT event_id, topic, emitted_at, payload FROM events ORDER BY event_id ASC",
-        )
-        .fetch(&pool);
-        let counted = futures_util::StreamExt::inspect(rows, |_| {
-            seen.fetch_add(1, Ordering::Relaxed);
-        });
-        let lo = super::instant_nanos("2026-01-02T00:00:00.5Z");
-        let hi = super::instant_nanos("2026-01-02T00:00:01Z");
-        let kept = collect_in_range(counted, lo, hi).await.unwrap();
-        assert_eq!(seen.load(Ordering::Relaxed), 962);
-        let ids: Vec<i64> = kept.iter().map(|r| r.event_id).collect();
-        assert_eq!(ids, [961, 962]);
-
-        let exact = list_by_emitted_at_range(
+        // The production path checks every row once, in event_id order, and
+        // returns only the two matches.
+        let mut checked = Vec::new();
+        let got = super::list_by_emitted_at_range_observed(
             &pool,
             Some("2026-01-02T00:00:00.5Z"),
             Some("2026-01-02T00:00:01Z"),
+            |id| checked.push(id),
         )
         .await
         .unwrap();
-        assert_eq!(exact.iter().map(|r| r.event_id).collect::<Vec<_>>(), [961, 962]);
+        assert_eq!(checked, (1..=962).collect::<Vec<i64>>());
+        assert_eq!(got.iter().map(|r| r.event_id).collect::<Vec<_>>(), [961, 962]);
+    }
+
+    #[tokio::test]
+    async fn matching_ids_checks_each_row_before_pulling_the_next() {
+        use std::cell::RefCell;
+        // Log every pull from the stream and every check. A helper that
+        // buffered the stream first would log all pulls before any check.
+        let log = RefCell::new(Vec::new());
+        let rows = futures_util::stream::iter(
+            (1..=4_i64).map(|id| Ok::<_, sqlx::Error>((id, format!("2026-01-01T12:00:0{id}Z")))),
+        );
+        let pulled = futures_util::StreamExt::inspect(rows, |r| {
+            log.borrow_mut().push(format!("pull {}", r.as_ref().unwrap().0));
+        });
+        let lo = super::instant_nanos("2026-01-01T12:00:02Z");
+        let hi = super::instant_nanos("2026-01-01T12:00:04Z");
+        let ids = super::matching_ids(pulled, lo, hi, |id| {
+            log.borrow_mut().push(format!("check {id}"));
+        })
+        .await
+        .unwrap();
+        assert_eq!(ids, [2, 3]);
+        let want: Vec<String> =
+            (1..=4).flat_map(|i| [format!("pull {i}"), format!("check {i}")]).collect();
+        assert_eq!(log.into_inner(), want);
+    }
+
+    #[tokio::test]
+    async fn list_by_emitted_at_range_skips_an_unreadable_payload_outside_the_window() {
+        let pool = setup().await;
+        // Row 1: a BLOB payload, which an EventRow cannot decode as text.
+        sqlx::query(
+            "INSERT INTO events (topic, source, emitted_at, payload) \
+             VALUES ('t.a', 'system', '2026-01-01T00:00:00Z', X'7B7D')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        insert_event(&pool, "t.b", "system", "2026-01-02T00:00:00Z", "{\"k\":1}").await.unwrap();
+        let got = list_by_emitted_at_range(&pool, Some("2026-01-02T00:00:00Z"), None)
+            .await
+            .expect("payload outside the window is never decoded");
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            (got[0].event_id, got[0].topic.as_str(), got[0].payload.as_str()),
+            (2, "t.b", "{\"k\":1}")
+        );
+        // The same BLOB inside the window still fails: nothing is suppressed.
+        assert!(list_by_emitted_at_range(&pool, None, None).await.is_err());
+        assert!(list_by_emitted_at_range(&pool, None, Some("2026-01-01T00:00:01Z")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn list_by_emitted_at_range_keeps_order_across_fetch_batches() {
+        let pool = setup().await;
+        let n = super::RANGE_FETCH_BATCH * 2 + 3;
+        for i in 0..n {
+            // Alternate in and out of the window; out-of-window rows are older.
+            let stamp = if i % 2 == 0 { "2026-01-02T00:00:00Z" } else { "2026-01-01T00:00:00Z" };
+            insert_event(&pool, "t.a", "system", stamp, &format!("{{\"i\":{i}}}")).await.unwrap();
+        }
+        let got =
+            list_by_emitted_at_range(&pool, Some("2026-01-02T00:00:00Z"), None).await.unwrap();
+        let want: Vec<i64> = (1..=i64::try_from(n).unwrap()).step_by(2).collect();
+        assert_eq!(got.iter().map(|r| r.event_id).collect::<Vec<_>>(), want);
+        assert!(got.iter().zip(&want).all(|(r, id)| r.payload == format!("{{\"i\":{}}}", id - 1)));
     }
 
     #[tokio::test]
