@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { checkBudget, checkFixture, checkHomeRow, checkHost, checkRoute, LOAD_FAILURES } from "./census.mjs"
+import { checkBudget, checkFixture, checkHomeCards, checkHomeRow, checkHost, checkRoute, LOAD_FAILURES } from "./census.mjs"
 describe("census route budgets", () => {
   const rules = { raw: 0, pill: 0, handRolled: 0, overflowX: 0, rowMisalign: 0, tipMaximum: 1, tipApprovals: [], combosMaximum: 4, pageErrors: 0 }
   const passing = () => ({ route: "/", raw: 0, pill: 0, handRolled: 0, overflowX: 0, rowMisalign: 0, ttl: 1, ttlTruncation: 1, tip: 0, combos: 4, sort: 2, headers: 3, dataHeaders: 2 })
@@ -12,14 +12,43 @@ describe("census route budgets", () => {
     assert.deepEqual(checkBudget({ ...passing(), rowMisalign: 1 }, rules), ["rowMisalign=1 expected 0"])
   })
 
-  it("requires Home's two columns side by side and ending on one line at 1280px", () => {
-    const home = (rows) => ({ ...passing(), rows })
-    assert.deepEqual(checkHomeRow("/", "1280px", home(["home-ingestions+home-pending@740 | home-status+home-calendar@740"])), [])
-    assert.deepEqual(checkHomeRow("/", "1280px", home(["home-pending@740 | home-calendar@741"])), [])
-    assert.equal(checkHomeRow("/", "1280px", home([])).length, 1)
-    assert.equal(checkHomeRow("/", "1280px", home(["home-pending@637 | home-calendar@740"])).length, 1)
-    assert.deepEqual(checkHomeRow("/", "1440px", home([])), [])
+  // Home's cards as two rows of pairs at 1280 px: ingestions | status, then pending | tonight.
+  const card = (id, over = {}) => ({ id, top: 97, left: 21, bottom: 359, titleTop: 106, header: 32, surfaceGap: 0, emptyOffsets: [0], tableGaps: [0], ...over })
+  const grid = () => [
+    card("home-ingestions"),
+    card("home-status", { left: 650 }),
+    card("home-pending", { top: 375, bottom: 637, titleTop: 384 }),
+    card("home-tonight", { top: 375, left: 650, bottom: 637, titleTop: 384 }),
+    card("home-calendar", { top: 653, bottom: 900, titleTop: 662 }),
+  ]
+  const home = (cards) => ({ ...passing(), cards })
+  const swap = (cards, id, over) => cards.map((c) => (c.id === id ? { ...c, ...over } : c))
+
+  it("requires each of Home's row pairs side by side and ending on one line at two-column widths", () => {
+    assert.deepEqual(checkHomeRow("/", "1280px", home(grid())), [])
+    assert.deepEqual(checkHomeRow("/", "1440px", home(grid())), [])
+    assert.deepEqual(checkHomeRow("/", "1280px", home(swap(grid(), "home-tonight", { bottom: 638 }))), [])
+    assert.deepEqual(checkHomeRow("/", "1280px", home(swap(grid(), "home-tonight", { bottom: 561 }))), ["home: row home-pending | home-tonight bottoms differ by 76px"])
+    assert.deepEqual(checkHomeRow("/", "1280px", home(swap(grid(), "home-status", { left: 21 }))), ["home: home-ingestions | home-status are not side by side"])
+    assert.deepEqual(checkHomeRow("/", "1280px", home(grid().filter((c) => c.id !== "home-tonight"))), ["home: row home-pending | home-tonight is missing a card"])
+    assert.equal(checkHomeRow("/", "1280px", home([])).length, 2)
+    assert.deepEqual(checkHomeRow("/", "1280px at 125% zoom", home([])), [])
     assert.deepEqual(checkHomeRow("/projects", "1280px", home([])), [])
+  })
+
+  it("requires Home's cards to be one surface with centred empty states, tables that end with their rows, one header height and each row's titles on one line", () => {
+    assert.deepEqual(checkHomeCards("/", "1280px", home(grid())), [])
+    assert.equal(checkHomeCards("/", "1280px", home([])).length, 1)
+    assert.equal(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { surfaceGap: 103 }))).length, 1)
+    // A populated card paints its spare height itself: bare card under its table is right, a stretched table background is not.
+    assert.deepEqual(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { emptyOffsets: [], surfaceGap: 252 }))), [])
+    assert.deepEqual(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { emptyOffsets: [], tableGaps: [252] }))), ["home: home-pending table background runs 252px past its rows"])
+    assert.equal(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { emptyOffsets: [51.5] }))).length, 1)
+    assert.deepEqual(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { emptyOffsets: [2] }))), [])
+    assert.equal(checkHomeCards("/", "1280px", home(swap(grid(), "home-pending", { header: 33 }))).length, 1)
+    assert.deepEqual(checkHomeCards("/", "1280px", home(swap(grid(), "home-tonight", { titleTop: 307.5 }))), ["home: titles of home-pending, home-tonight differ by 76.5px"])
+    assert.deepEqual(checkHomeCards("/", "1280px at 125% zoom", home([])), [])
+    assert.deepEqual(checkHomeCards("/projects", "1280px", home([])), [])
   })
 
   it("requires every data column to sort, and only data columns", () => {
