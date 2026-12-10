@@ -68,7 +68,7 @@ export function WrapUpFlowDialog({ header, status, open, onOpenChange, gate, ste
   const index = WRAP_UP_FLOW.indexOf(current)
   const last = index === WRAP_UP_FLOW.length - 1
   const step = steps[current]
-  // Back runs as the flow's Skip, which closes the dialog on the last step; the dialog stays open for the step before.
+  // Back runs as the flow's Skip, which closes the dialog only on the last step (Finish); there the dialog stays open for the step before.
   const backing = useRef(false)
 
   const proceed: Action = last
@@ -86,7 +86,8 @@ export function WrapUpFlowDialog({ header, status, open, onOpenChange, gate, ste
         id: "wrap-up-back",
         label: m.projects_wrap_up_back(),
         run: () => {
-          backing.current = true
+          // Only Finish's Skip asks the dialog to close; a flag set on an earlier step would swallow the next Cancel.
+          backing.current = last
           return projectWrite(client, () => library.projectReopenWrapUpStep(header.id, before)).then((result) => {
             // A refusal keeps the dialog open itself, so nothing is left to hold.
             if (!result.ok) backing.current = false
@@ -101,7 +102,20 @@ export function WrapUpFlowDialog({ header, status, open, onOpenChange, gate, ste
     // Back is the flow's Skip, shown only on an optional step: every step but the first.
     return { id, label: wrapUpFlowLabel(m, id), state, optional: at > 0, gate: id === current ? gate : null }
   })
-  const flow: StepFlow = { steps: flowSteps, current, ordered: true, proceed, next: null, skip: back }
+  const flow: StepFlow = {
+    steps: flowSteps,
+    current,
+    ordered: true,
+    proceed,
+    next: null,
+    skip: back,
+    // A recorded step shown from the strip offers Reopen step, which reopens it as Back does.
+    reopen: (stepId) => ({
+      id: `wrap-up-reopen-${stepId}`,
+      label: m.stepflow_reopen_step(),
+      run: () => projectWrite(client, () => library.projectReopenWrapUpStep(header.id, stepId as WrapUpStep)),
+    }),
+  }
 
   return (
     <FormDialog
@@ -119,7 +133,9 @@ export function WrapUpFlowDialog({ header, status, open, onOpenChange, gate, ste
       {...focus}
     >
       {({ step: viewing, editable }) =>
-        viewing !== current ? null : last ? (
+        viewing !== current ? (
+          <RecordedStep m={m} status={status} step={viewing as WrapUpStep} />
+        ) : last ? (
           <>
             <SegmentedField
               label={m.projects_wrap_up_finish()}
@@ -138,6 +154,17 @@ export function WrapUpFlowDialog({ header, status, open, onOpenChange, gate, ste
         )
       }
     </FormDialog>
+  )
+}
+
+/** An earlier step shown from the strip: its record, with Reopen step in the footer. Its settings load only once it is current again. */
+function RecordedStep({ m, status, step }: { m: Messages; status: WrapUpStatus; step: WrapUpStep }) {
+  const label = wrapUpFlowLabel(m, step)
+  const skipped = status.records.find((r) => r.step === step)?.outcome === "skipped"
+  return (
+    <p data-recorded-step={step}>
+      {skipped ? m.projects_wrap_up_step_skipped({ step: label }) : m.projects_wrap_up_step_done({ step: label })}
+    </p>
   )
 }
 

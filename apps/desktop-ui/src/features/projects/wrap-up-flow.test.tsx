@@ -45,8 +45,9 @@ function host() {
   return sent
 }
 
-function Harness({ initial, ticked = { clean_up: false, trash: false, archive: true }, archiveRun }: { initial: WrapUpStatus; ticked?: Record<WrapUpStep, boolean>; archiveRun?: () => void }) {
+function Harness({ initial, ticked = { clean_up: false, trash: false, archive: true }, archiveRun, bind }: { initial: WrapUpStatus; ticked?: Record<WrapUpStep, boolean>; archiveRun?: () => void; bind?: (set: (update: (s: WrapUpStatus) => WrapUpStatus) => void) => void }) {
   const [status, setStatus] = useState(initial)
+  bind?.(setStatus)
   const [open, setOpen] = useState(true)
   const [finish, setFinish] = useState<FinishChoice>("archive")
   const advance = (step: WrapUpStep, outcome: "finished" | "skipped") =>
@@ -66,6 +67,22 @@ function Harness({ initial, ticked = { clean_up: false, trash: false, archive: t
 
 const dialog = () => screen.findByRole("dialog", { name: m.wrapup_action() })
 const stepState = (d: HTMLElement, step: WrapUpStep) => d.querySelector(`[data-step="${step}"]`)?.getAttribute("data-state")
+
+/** A library that reopens: `project_reopen_wrap_up_step` forgets the step and every later record, as the library does. */
+function reopeningHost() {
+  let set: ((update: (s: WrapUpStatus) => WrapUpStatus) => void) | undefined
+  const sent: { command: string; args: Record<string, unknown> }[] = []
+  mockIPC((command, args) => {
+    const a = (args ?? {}) as Record<string, unknown>
+    sent.push({ command, args: a })
+    if (command === "project_reopen_wrap_up_step") {
+      const step = a.step as WrapUpStep
+      set?.((s) => ({ ...s, records: s.records.filter((r) => ORDER.indexOf(r.step) < ORDER.indexOf(step)), current: step }))
+    }
+    return null
+  })
+  return { sent, bind: (next: typeof set) => (set = next) }
+}
 
 afterEach(() => {
   cleanup()
@@ -131,6 +148,37 @@ describe("Wrap up flow", () => {
     host()
     render(<Harness initial={statusAt("clean_up")} />)
     expect(within(await dialog()).queryByRole("button", { name: m.projects_wrap_up_back() })).toBeNull()
+  })
+
+  it("Cancel closes the dialog in one click after Back from Move to Trash", async () => {
+    const { bind } = reopeningHost()
+    const user = userEvent.setup()
+    render(<Harness initial={statusAt("trash")} bind={bind} />)
+    const d = await dialog()
+    await user.click(within(d).getByRole("button", { name: m.projects_wrap_up_back() }))
+    expect((await within(d).findByTestId("step-fields")).textContent).toBe("clean_up")
+    await user.click(within(d).getByRole("button", { name: m.stepflow_proceed() }))
+    expect((await within(d).findByTestId("step-fields")).textContent).toBe("trash")
+    await user.click(within(d).getByRole("button", { name: m.stepflow_proceed() }))
+    await within(d).findByRole("button", { name: m.projects_wrap_up_archive_and_close() })
+    await user.click(within(d).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  })
+
+  it("a recorded step chosen in the strip shows its record and Reopen step reopens it", async () => {
+    const { sent, bind } = reopeningHost()
+    const user = userEvent.setup()
+    render(<Harness initial={statusAt("trash", { clean_up: "skipped" })} bind={bind} />)
+    const d = await dialog()
+    await user.click(d.querySelector<HTMLElement>('[data-step="clean_up"]')!)
+    expect(within(d).getByText(m.projects_wrap_up_step_skipped({ step: m.wrapup_clean_up() }))).toBeTruthy()
+    await user.click(within(d).getByRole("button", { name: m.stepflow_reopen_step() }))
+    expect((await within(d).findByTestId("step-fields")).textContent).toBe("clean_up")
+    expect(sent.filter((c) => c.command === "project_reopen_wrap_up_step").map((c) => c.args)).toEqual([{ projectId: P, step: "clean_up" }])
+    expect(screen.getByRole("dialog", { name: m.wrapup_action() })).toBeTruthy()
+    // Back at Move to Trash, its own panel shows, not the Clean up record chosen earlier.
+    await user.click(within(d).getByRole("button", { name: m.stepflow_proceed() }))
+    expect((await within(d).findByTestId("step-fields")).textContent).toBe("trash")
   })
 
   it("Finish reads Archive and close, or Close project; Close sends archive null and Archive never does", async () => {
