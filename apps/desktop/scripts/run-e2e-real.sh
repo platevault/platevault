@@ -76,29 +76,52 @@ is_preview_pid() {
   return 1
 }
 
-# PIDs that hold the :5173 listener, one per line. Empty when no listener is
-# visible or neither ss nor lsof can name its owner.
-listener_pids() {
-  local pids=""
-  if command -v ss >/dev/null 2>&1; then
-    pids="$(ss -ltnp 2>/dev/null | grep ":${e2e_port} " | grep -oE 'pid=[0-9]+' | cut -d= -f2 || true)"
-  fi
-  if [ -z "$pids" ] && command -v lsof >/dev/null 2>&1; then
-    pids="$(lsof -tiTCP:"${e2e_port}" -sTCP:LISTEN 2>/dev/null || true)"
-  fi
-  printf '%s\n' "$pids"
+# One "address pid" line per owner of each :5173 listener, address normalized
+# so ss and lsof agree (wildcards 0.0.0.0, [::] and * all become *). A
+# listener whose owner a tool cannot name gets pid "-". lsof is always asked,
+# not only when ss names nobody: ss may name the owner of one socket and not
+# of another.
+listener_records() {
+  {
+    if command -v ss >/dev/null 2>&1; then
+      ss -ltnp 2>/dev/null | awk -v port=":${e2e_port}" '
+        substr($4, length($4) - length(port) + 1) == port {
+          n = 0; s = $0
+          while (match(s, /pid=[0-9]+/)) {
+            print $4, substr(s, RSTART + 4, RLENGTH - 4); n++
+            s = substr(s, RSTART + RLENGTH)
+          }
+          if (!n) print $4, "-"
+        }'
+    fi
+    if command -v lsof >/dev/null 2>&1; then
+      lsof -nP -iTCP:"${e2e_port}" -sTCP:LISTEN -Fpn 2>/dev/null |
+        awk '/^p/ { pid = substr($0, 2) } /^n/ { print substr($0, 2), pid }'
+    fi
+  } | awk -v port="${e2e_port}" '{
+    a = $1; sub(/:[0-9]+$/, "", a); sub(/%[^]]*$/, "", a)
+    if (a == "0.0.0.0" || a == "[::]" || a == "*") a = "*"
+    print a ":" port, ($2 == "" ? "-" : $2)
+  }'
 }
 
-# Ready = our child is alive AND the :5173 listener provably belongs to it. A
-# foreign server that won the bind race must not count as ours, and neither
-# does a listener whose owner nobody can name: keep waiting until the timeout.
+# Ready = our child is alive, it owns the intended listener 127.0.0.1:5173, and
+# every other :5173 listener is ours too. A foreign or unnamed listener on
+# [::1] or a wildcard can answer the app's `localhost:5173` instead of ours, so
+# it blocks readiness as surely as a foreign owner of 127.0.0.1 does: keep
+# waiting until the timeout.
 preview_ready() {
   kill -0 "$preview_pid" 2>/dev/null || return 1
-  local pid
-  for pid in $(listener_pids); do
-    is_preview_pid "$pid" && return 0
-  done
-  return 1
+  local records addr pids pid
+  records="$(listener_records)"
+  grep -q "^127\.0\.0\.1:${e2e_port} " <<<"$records" || return 1
+  while read -r addr; do
+    pids="$(awk -v a="$addr" '$1 == a && $2 != "-" { print $2 }' <<<"$records")"
+    [ -n "$pids" ] || return 1
+    for pid in $pids; do
+      is_preview_pid "$pid" || return 1
+    done
+  done < <(awk '{ print $1 }' <<<"$records" | sort -u)
 }
 
 ready=0

@@ -15,11 +15,11 @@ setup() {
 #!/usr/bin/env bash
 cat "$TEST_ROOT/ss.out" 2>/dev/null || true
 EOF
-  # lsof -t prints the fixture pids; the preflight form succeeds only when
-  # the fixture names a listener.
+  # lsof -F prints the fixture (p<pid> and n<address> lines); the preflight
+  # form succeeds only when the fixture names a listener.
   cat >"$TEST_ROOT/bin/lsof" <<'EOF'
 #!/usr/bin/env bash
-case "$1" in -t*) cat "$TEST_ROOT/lsof.out" 2>/dev/null; exit 0 ;; esac
+case " $* " in *" -Fpn "*) cat "$TEST_ROOT/lsof.out" 2>/dev/null; exit 0 ;; esac
 [ -s "$TEST_ROOT/lsof.out" ]
 EOF
   # pnpm build succeeds; `pnpm exec vite` behaves per PREVIEW_MODE.
@@ -29,12 +29,29 @@ echo "pnpm $*" >>"$TEST_ROOT/calls"
 [ "$1 $2" = "exec vite" ] || exit 0
 echo $$ >"$TEST_ROOT/preview.pid"
 line="LISTEN 0 511 127.0.0.1:5173 0.0.0.0:*"
+own="$line users:((\"node\",pid=$$,fd=20))"
+v6="LISTEN 0 511 [::1]:5173 [::]:*"
+any="LISTEN 0 511 *:5173 *:*"
 case "${PREVIEW_MODE:-exit}" in
   exit) exit 1 ;;
-  own) echo "$line users:((\"node\",pid=$$,fd=20))" >"$TEST_ROOT/ss.out" ;;
+  own) echo "$own" >"$TEST_ROOT/ss.out" ;;
   foreign) echo "$line users:((\"node\",pid=1,fd=20))" >"$TEST_ROOT/ss.out" ;;
   nopid) echo "$line" >"$TEST_ROOT/ss.out" ;;
-  nopid-lsof) echo "$line" >"$TEST_ROOT/ss.out"; echo $$ >"$TEST_ROOT/lsof.out" ;;
+  nopid-lsof) echo "$line" >"$TEST_ROOT/ss.out"
+    printf 'p%s\nf20\nn127.0.0.1:5173\n' $$ >"$TEST_ROOT/lsof.out" ;;
+  # Ours on 127.0.0.1 plus another server on [::1] that ss names.
+  mixed-foreign) printf '%s\n%s users:(("node",pid=1,fd=21))\n' "$own" "$v6" >"$TEST_ROOT/ss.out" ;;
+  # ss names ours but not the [::1] socket; only lsof names its owner.
+  mixed-lsof) printf '%s\n%s\n' "$own" "$v6" >"$TEST_ROOT/ss.out"
+    printf 'p%s\nf20\nn127.0.0.1:5173\np1\nf21\nn[::1]:5173\n' $$ >"$TEST_ROOT/lsof.out" ;;
+  # ss names ours; nobody can name the [::1] socket's owner.
+  mixed-unnamed) printf '%s\n%s\n' "$own" "$v6" >"$TEST_ROOT/ss.out" ;;
+  # Ours plus an unnamed wildcard bind, which also answers localhost.
+  wildcard) printf '%s\n%s\n' "$own" "$any" >"$TEST_ROOT/ss.out" ;;
+  # Ours on both families: still ready.
+  both-own) printf '%s\n%s users:(("node",pid=%s,fd=21))\n' "$own" "$v6" $$ >"$TEST_ROOT/ss.out" ;;
+  # Ours only on [::1]: the intended 127.0.0.1 listener is missing.
+  v6-only) printf '%s users:(("node",pid=%s,fd=21))\n' "$v6" $$ >"$TEST_ROOT/ss.out" ;;
   hang) ;;
 esac
 sleep 30 >/dev/null 2>&1 &
@@ -103,8 +120,14 @@ teardown() {
   [ "$status" -eq 0 ]
   grep -q '^cargo build' "$CALLS"
   grep -q '^cargo nextest' "$CALLS"
-  sleep 0.2
-  ! kill -0 "$(cat "$TEST_ROOT/server.pid")" 2>/dev/null
+  server="$(cat "$TEST_ROOT/server.pid")"
+  # Bounded wait: gone, or a zombie not yet reaped, both mean it got the TERM.
+  for _ in $(seq 50); do
+    state="$(ps -o stat= -p "$server" 2>/dev/null || true)"
+    if [ -z "$state" ] || [[ "$state" == Z* ]]; then break; fi
+    sleep 0.1
+  done
+  [ -z "$state" ] || [[ "$state" == Z* ]]
 }
 
 @test "nextest failure exit code is kept" {
@@ -116,4 +139,42 @@ teardown() {
   PREVIEW_MODE=own NEXTEST_MODE=kill-preview run bash "$SCRIPT"
   [ "$status" -eq 1 ]
   [[ "$output" == *"died during the suite"* ]]
+}
+
+@test "a competing listener on [::1] that ss names keeps cargo from starting" {
+  PREVIEW_MODE=mixed-foreign run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"did not own"* ]]
+  ! grep -q '^cargo' "$CALLS"
+}
+
+@test "lsof names a competing [::1] owner that ss leaves unnamed; cargo never starts" {
+  PREVIEW_MODE=mixed-lsof run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"did not own"* ]]
+  ! grep -q '^cargo' "$CALLS"
+}
+
+@test "an unidentified [::1] listener beside ours keeps cargo from starting" {
+  PREVIEW_MODE=mixed-unnamed run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  ! grep -q '^cargo' "$CALLS"
+}
+
+@test "an unidentified wildcard listener beside ours keeps cargo from starting" {
+  PREVIEW_MODE=wildcard run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  ! grep -q '^cargo' "$CALLS"
+}
+
+@test "preview owning both 127.0.0.1 and [::1] is ready" {
+  PREVIEW_MODE=both-own run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  grep -q '^cargo nextest' "$CALLS"
+}
+
+@test "preview listening only on [::1] lacks the intended listener" {
+  PREVIEW_MODE=v6-only run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  ! grep -q '^cargo' "$CALLS"
 }
