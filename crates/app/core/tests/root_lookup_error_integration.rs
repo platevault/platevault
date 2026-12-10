@@ -510,3 +510,108 @@ async fn reconcile_refuses_when_root_lookup_fails() {
     assert_eq!(count_rows(db.pool(), "plan_apply_events", &plan_id).await, events_before);
     assert!(src.exists());
 }
+
+// ── Crash recovery retried after a lookup error (review round 2, blocker 1) ────
+
+/// Hide `registered_sources` so lookups fail, without losing its rows.
+async fn hide_fallback_lookup(pool: &SqlitePool) {
+    sqlx::query("ALTER TABLE registered_sources RENAME TO registered_sources_hidden")
+        .execute(pool)
+        .await
+        .expect("hide table");
+}
+
+async fn restore_fallback_lookup(pool: &SqlitePool) {
+    sqlx::query("ALTER TABLE registered_sources_hidden RENAME TO registered_sources")
+        .execute(pool)
+        .await
+        .expect("restore table");
+}
+
+/// A cross-root move that reached its destination before a crash; the boot
+/// sweep has paused the plan, and boot reconciliation failed on the
+/// destination lookup. Returns the source, destination, item and run ids.
+async fn seed_crashed_completed_move(
+    pool: &SqlitePool,
+    plan_id: &str,
+    src_dir: &Path,
+    dst_dir: &Path,
+) -> (PathBuf, PathBuf, String, String) {
+    let (src, item_id) = seed_cross_root_move(pool, plan_id, src_dir, dst_dir).await;
+    let run_id = Uuid::new_v4().to_string();
+    apply_repo::cas_approved_to_applying(pool, plan_id, &run_id, "tok", 1, 1)
+        .await
+        .expect("cas_approved_to_applying");
+    // The move completed on disk; the crash came before its outcome was recorded.
+    let dst = dst_dir.join("sorted/light.fits");
+    std::fs::create_dir_all(dst.parent().expect("parent")).expect("mkdir");
+    std::fs::rename(&src, &dst).expect("move");
+
+    let swept = app_core::plan_apply::sweep_crashed_applying_plans(pool).await.expect("sweep");
+    assert_eq!(swept, vec![plan_id.to_string()]);
+    hide_fallback_lookup(pool).await;
+    app_core::plan_apply::reconcile_crashed_plans(pool, &swept)
+        .await
+        .expect_err("boot reconciliation must stop on the failed lookup");
+    assert_eq!(item_state(pool, &item_id).await, "pending");
+    (src, dst, item_id, run_id)
+}
+
+fn assert_moved_once(src: &Path, dst: &Path) {
+    assert!(!src.exists(), "the completed move must not be undone or replayed");
+    assert_eq!(std::fs::read(dst).expect("destination file"), b"fits-data");
+}
+
+/// Crash resume must not replay a completed move whose boot reconciliation
+/// failed: it refuses while the lookup still fails, then heals the move once
+/// the lookup works again.
+#[tokio::test]
+async fn crash_resume_reconciles_before_running_and_heals_completed_move() {
+    let (db, _repo, bus) = support::setup().await;
+    let src_dir = tempfile::tempdir().expect("tempdir");
+    let dst_dir = tempfile::tempdir().expect("tempdir");
+    let plan_id = Uuid::new_v4().to_string();
+    let (src, dst, item_id, run_id) =
+        seed_crashed_completed_move(db.pool(), &plan_id, src_dir.path(), dst_dir.path()).await;
+    let events_before = count_rows(db.pool(), "plan_apply_events", &plan_id).await;
+
+    let err = app_core::plan_apply::resume_plan(db.pool(), &bus, &plan_id, &run_id)
+        .await
+        .expect_err("crash resume must refuse while reconciliation cannot run");
+    assert_eq!(err.code, ErrorCode::InternalDatabase);
+    assert_still_paused(db.pool(), &plan_id, &run_id, events_before).await;
+    assert_eq!(item_state(db.pool(), &item_id).await, "pending");
+
+    restore_fallback_lookup(db.pool()).await;
+    app_core::plan_apply::resume_plan(db.pool(), &bus, &plan_id, &run_id)
+        .await
+        .expect("crash resume after the lookup works again");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    assert_eq!(item_state(db.pool(), &item_id).await, "succeeded", "healed, not failed");
+    assert_moved_once(&src, &dst);
+}
+
+/// A later boot reconciles a plan an earlier boot paused but could not
+/// reconcile, even though the sweep no longer returns it.
+#[tokio::test]
+async fn later_boot_reconciles_plan_whose_reconciliation_failed() {
+    let (db, _repo, _bus) = support::setup().await;
+    let src_dir = tempfile::tempdir().expect("tempdir");
+    let dst_dir = tempfile::tempdir().expect("tempdir");
+    let plan_id = Uuid::new_v4().to_string();
+    let (src, dst, item_id, _run_id) =
+        seed_crashed_completed_move(db.pool(), &plan_id, src_dir.path(), dst_dir.path()).await;
+
+    restore_fallback_lookup(db.pool()).await;
+    let swept = app_core::plan_apply::sweep_crashed_applying_plans(db.pool()).await.expect("sweep");
+    assert!(swept.is_empty(), "the plan is already paused");
+    let report = app_core::plan_apply::reconcile_crashed_plans(db.pool(), &swept)
+        .await
+        .expect("boot reconciliation");
+
+    assert_eq!(report.healed, 1);
+    assert_eq!(item_state(db.pool(), &item_id).await, "succeeded");
+    assert_eq!(plan_state(db.pool(), &plan_id).await, "paused");
+    assert_moved_once(&src, &dst);
+}

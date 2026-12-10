@@ -408,6 +408,15 @@ pub async fn resume_plan(
     // R-Pause-1 / R-Env-1: refuse resume while the pause condition persists.
     revalidate_pause_condition(pool, plan_id, active_run_row.pause_reason.as_deref()).await?;
 
+    // astro-plan-2k9bh: a crash-paused plan may hold a move that completed on
+    // disk before the crash. Reconcile this plan first, so a completed move is
+    // healed instead of replayed. A failure (such as a root lookup error)
+    // refuses the resume and leaves the plan paused, so the next resume or
+    // boot reconciles again.
+    if active_run_row.pause_reason.as_deref() == Some("crash") {
+        super::reconcile::reconcile_plans(pool, &[plan_id.to_owned()]).await.map_err(db_err)?;
+    }
+
     // Load the plan's remaining pending items and rebuild the executor's
     // root map (mirrors apply_plan's item preparation, T023a).
     let item_rows = plans_repo::list_plan_items(pool, plan_id).await.map_err(db_err)?;

@@ -230,6 +230,44 @@ pub async fn update_item_observed_state(
     Ok(())
 }
 
+/// Persist one staleness sweep: every changed item's `last_observed_state`
+/// and, when given, the view's new `state`, in one transaction. A sweep that
+/// fails part-way records nothing (astro-plan-2k9bh).
+///
+/// # Errors
+///
+/// Returns `persistence_core::DbError::Database` on query failure; the
+/// transaction is rolled back.
+pub async fn record_staleness_sweep(
+    pool: &SqlitePool,
+    view_id: &str,
+    item_states: &[(&str, &str)],
+    view_state: Option<&str>,
+) -> DbResult<()> {
+    let mut tx = pool.begin().await.map_err(DbError::Database)?;
+    for (item_id, observed_state) in item_states {
+        sqlx::query(
+            "UPDATE prepared_source_view_items
+             SET last_observed_state = ?
+             WHERE id = ?",
+        )
+        .bind(observed_state)
+        .bind(item_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(DbError::Database)?;
+    }
+    if let Some(state) = view_state {
+        sqlx::query("UPDATE prepared_source_views SET state = ? WHERE id = ?")
+            .bind(state)
+            .bind(view_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(DbError::Database)?;
+    }
+    tx.commit().await.map_err(DbError::Database)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

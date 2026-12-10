@@ -66,9 +66,13 @@ fn shape_for(action: &str) -> MutationShape {
     }
 }
 
-/// Reconcile the intents of the just-swept crashed plans against the filesystem.
+/// Reconcile the intents of crashed plans against the filesystem.
 ///
 /// `plan_ids` is the list returned by [`super::sweep_crashed_applying_plans`].
+/// Plans paused by an earlier crash are reconciled too, so a boot whose
+/// reconciliation failed is retried on the next boot (astro-plan-2k9bh).
+/// Reconciliation is idempotent: healed items are no longer pending, and an
+/// item with no effect on disk stays pending.
 /// Returns a [`ReconcileReport`] summarising the classification.
 ///
 /// # Errors
@@ -77,6 +81,23 @@ fn shape_for(action: &str) -> MutationShape {
 /// failed root lookup. A root with no row is not fatal — its items classify
 /// as ambiguous.
 pub async fn reconcile_crashed_plans(
+    pool: &SqlitePool,
+    plan_ids: &[String],
+) -> Result<ReconcileReport, persistence_core::DbError> {
+    let mut ids: std::collections::BTreeSet<String> = plan_ids.iter().cloned().collect();
+    ids.extend(apply_repo::list_crash_interrupted_plans(pool).await?);
+    let ids: Vec<String> = ids.into_iter().collect();
+    reconcile_plans(pool, &ids).await
+}
+
+/// Reconcile exactly `plan_ids`. Crash resume calls this for its own plan and
+/// refuses to resume when it fails, so a completed move is healed before the
+/// executor could replay it (astro-plan-2k9bh).
+///
+/// # Errors
+///
+/// As [`reconcile_crashed_plans`].
+pub(super) async fn reconcile_plans(
     pool: &SqlitePool,
     plan_ids: &[String],
 ) -> Result<ReconcileReport, persistence_core::DbError> {

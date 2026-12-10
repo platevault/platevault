@@ -3466,3 +3466,40 @@ async fn revalidate_stale_pause_propagates_root_lookup_error() {
         .expect_err("a failed root lookup must keep the run paused");
     assert_eq!(err.code, ErrorCode::InternalDatabase);
 }
+
+/// astro-plan-2k9bh: the volume and disk pause checks must propagate a failed
+/// probe-root lookup themselves, not rely on `resume_plan`'s later root map.
+async fn revalidate_probe_pause_propagates_root_lookup_error(reason: &str) {
+    let (db, _bus) = setup().await;
+    let plan_id = format!("p-2k9bh-{reason}");
+    insert_approved_plan_with_items(&db, &plan_id, 1).await;
+    sqlx::query("PRAGMA foreign_keys = OFF").execute(db.pool()).await.unwrap();
+    sqlx::query(
+        "UPDATE plan_items SET item_state = 'failed', failure_reason = ?, \
+         from_root_id = 'gone-root', to_root_id = 'gone-root' WHERE plan_id = ?",
+    )
+    .bind(format!("{reason}: simulated"))
+    .bind(&plan_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE library_root RENAME TO library_root_gone")
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    let err = lifecycle::revalidate_pause_condition(db.pool(), &plan_id, Some(reason))
+        .await
+        .expect_err("a failed probe-root lookup must keep the run paused");
+    assert_eq!(err.code, ErrorCode::InternalDatabase, "{reason}");
+}
+
+#[tokio::test]
+async fn revalidate_volume_pause_propagates_root_lookup_error() {
+    revalidate_probe_pause_propagates_root_lookup_error("volume.unavailable").await;
+}
+
+#[tokio::test]
+async fn revalidate_disk_pause_propagates_root_lookup_error() {
+    revalidate_probe_pause_propagates_root_lookup_error("disk.full").await;
+}
