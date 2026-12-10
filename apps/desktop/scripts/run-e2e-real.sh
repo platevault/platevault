@@ -141,17 +141,21 @@ fi
 
 cd "$repo_root"
 cargo build -p desktop_shell --features e2e
-kill -0 "$preview_pid" 2>/dev/null || {
-  echo "ERROR: vite preview died during the build; not running the suite." >&2
+# Re-run the full ownership check, not only a liveness check: a foreign server
+# can bind [::1]:5173 or a wildcard during the build without disturbing ours,
+# and the app's `localhost:5173` may then reach it instead.
+preview_ready || {
+  echo "ERROR: vite preview no longer owns every :${e2e_port} listener after the build; not running the suite." >&2
   exit 1
 }
 nextest_status=0
 PV_DB_URL="${PV_DB_URL:-sqlite://./e2e-test.db?mode=rwc}" \
   cargo nextest run -p e2e_tests --profile e2e --run-ignored all --no-tests=warn ||
   nextest_status=$?
-# A suite that passed against a dead preview tested nothing real.
-kill -0 "$preview_pid" 2>/dev/null || {
-  echo "ERROR: vite preview died during the suite; its results are not trustworthy." >&2
+# A suite that passed against a dead or displaced preview tested nothing real.
+# A failing suite keeps its own status.
+preview_ready || {
+  echo "ERROR: vite preview died or lost sole ownership of :${e2e_port} during the suite; its results are not trustworthy." >&2
   [ "$nextest_status" -ne 0 ] && exit "$nextest_status"
   exit 1
 }

@@ -58,14 +58,23 @@ sleep 30 >/dev/null 2>&1 &
 echo $! >"$TEST_ROOT/server.pid"
 wait
 EOF
-  # cargo records its call; nextest behaves per NEXTEST_MODE.
+  # cargo records its call; build and nextest behave per BUILD_MODE and
+  # NEXTEST_MODE. A "foreign" mode adds a [::1]:5173 listener owned by pid 1
+  # beside the preview's own.
   cat >"$TEST_ROOT/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 echo "cargo $*" >>"$TEST_ROOT/calls"
+foreign='LISTEN 0 511 [::1]:5173 [::]:* users:(("node",pid=1,fd=21))'
+if [ "$1" = build ]; then
+  [ "${BUILD_MODE:-}" = foreign ] && echo "$foreign" >>"$TEST_ROOT/ss.out"
+  exit 0
+fi
 [ "$1" = nextest ] || exit 0
 case "${NEXTEST_MODE:-pass}" in
   fail) exit 3 ;;
   kill-preview) kill "$(cat "$TEST_ROOT/preview.pid")"; sleep 0.3 ;;
+  foreign) echo "$foreign" >>"$TEST_ROOT/ss.out" ;;
+  foreign-fail) echo "$foreign" >>"$TEST_ROOT/ss.out"; exit 3 ;;
 esac
 exit 0
 EOF
@@ -138,7 +147,27 @@ teardown() {
 @test "preview dying during the suite fails the run" {
   PREVIEW_MODE=own NEXTEST_MODE=kill-preview run bash "$SCRIPT"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"died during the suite"* ]]
+  [[ "$output" == *"during the suite"* ]]
+}
+
+@test "a foreign [::1] listener appearing during cargo build stops the run before nextest" {
+  PREVIEW_MODE=own BUILD_MODE=foreign run bash "$SCRIPT"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"after the build"* ]]
+  grep -q '^cargo build' "$CALLS"
+  ! grep -q '^cargo nextest' "$CALLS"
+}
+
+@test "a passing suite with a competing listener still present is not a success" {
+  PREVIEW_MODE=own NEXTEST_MODE=foreign run bash "$SCRIPT"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"during the suite"* ]]
+  grep -q '^cargo nextest' "$CALLS"
+}
+
+@test "a failing suite with a competing listener keeps its own exit code" {
+  PREVIEW_MODE=own NEXTEST_MODE=foreign-fail run bash "$SCRIPT"
+  [ "$status" -eq 3 ]
 }
 
 @test "a competing listener on [::1] that ss names keeps cargo from starting" {
