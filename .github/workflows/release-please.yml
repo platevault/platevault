@@ -140,9 +140,6 @@ jobs:
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
-      # The body with the code signing policy link (see the `notes` step),
-      # or release-please's own body if that step wrote none.
-      release_body: ${{ steps.notes.outputs.body || steps.release.outputs.body }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -178,11 +175,10 @@ jobs:
       # for a "Code signing policy" link on every release page. release-please
       # has no release-notes footer option (its config schema offers only
       # pull-request-header and pull-request-footer), so this step appends the
-      # link to the body release-please wrote and saves it to the release. The
-      # build job passes the same body to tauri-action, so no leg drops it.
-      # The output is written first and the edit is best-effort: if the edit
-      # fails, tauri-action still saves the linked body when the first build
-      # leg updates the release, and the release itself goes ahead.
+      # link to the body release-please wrote and saves it to the release. This
+      # job owns the release's notes: the build job uploads assets only and
+      # never edits them. The edit is best-effort: if it fails, the release
+      # goes ahead and the warning asks for the link to be added by hand.
       - name: Link the code signing policy from the release notes
         id: notes
         if: steps.release.outputs.release_created == 'true'
@@ -194,10 +190,8 @@ jobs:
           set -euo pipefail
           body="$(printf '%s\n\n%s' "${RELEASE_PLEASE_BODY}" \
             '[Code signing policy](https://github.com/platevault/platevault/blob/main/docs/release/code-signing-policy.md)')"
-          delimiter="BODY_$(openssl rand -hex 16)"
-          printf 'body<<%s\n%s\n%s\n' "${delimiter}" "${body}" "${delimiter}" >> "${GITHUB_OUTPUT}"
           gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --notes "${body}" \
-            || echo "::warning::could not add the code signing policy link to ${TAG} now; the build legs save it through tauri-action"
+            || echo "::warning::could not add the code signing policy link to ${TAG}; the build never edits the notes, so add it by hand"
 
   build:
     name: Build & sign
@@ -205,14 +199,13 @@ jobs:
     if: needs.release.outputs.release_created == 'true'
     uses: ./.github/workflows/build-installers.yml
     permissions:
-      contents: write # the publish job edits the release and uploads bundles
+      contents: write # the publish job uploads bundles to the release
       id-token: write # OIDC identity that signs the attestation
       attestations: write # publish the attestation to this repo
       actions: read # the SignPath connector reads the job's artifacts
     secrets: inherit
     with:
       tag_name: ${{ needs.release.outputs.tag_name }}
-      release_body: ${{ needs.release.outputs.release_body }}
       prerelease: false
 
   # Writes latest.json, the manifest every installed copy polls through

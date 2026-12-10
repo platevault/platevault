@@ -54,6 +54,10 @@ if [ "$unsigned" = true ]; then echo "$target: code object is not signed at all"
   if [ -n "\${STUB_ADHOC:-}" ]; then echo "Signature=adhoc"; else
     echo "Signature size=1234"
     echo "Authority=\${STUB_AUTHORITY}"
+    if [ -n "\${STUB_CHAIN:-}" ]; then
+      IFS='|' read -r -a chain <<< "$STUB_CHAIN"
+      for ca in "\${chain[@]}"; do echo "Authority=$ca"; done
+    fi
   fi
 } >&2
 `;
@@ -158,6 +162,41 @@ run('a signed leg with the pinned identity checks the .dmg too', {
   logPattern: /--verify --deep --strict[^\n]*\.dmg\n[\s\S]*hdiutil attach/,
 });
 run('a signed leg with an unsigned .dmg fails', { env: { MACOS_REQUIRE_SIGNED: '1', STUB_DMG_UNSIGNED: '1' }, expectStatus: 1, pattern: /\.dmg/ });
+
+// Developer ID mode (vars.ENABLE_MACOS_SIGNING): the identity comes from
+// MACOS_DEVELOPER_ID_IDENTITY and the chain must be Apple's, not the pin.
+const DEV_ID = 'Developer ID Application: PlateVault (TEAM123456)';
+const DEV_CHAIN = 'Developer ID Certification Authority|Apple Root CA';
+const devEnv = (extra = {}) => ({
+  MACOS_SIGNING_MODE: 'developer-id', MACOS_DEVELOPER_ID_IDENTITY: DEV_ID, MACOS_REQUIRE_SIGNED: '1',
+  APPLE_SIGNING_IDENTITY: '', STUB_AUTHORITY: DEV_ID, STUB_CHAIN: DEV_CHAIN, STUB_CERT: other.der, ...extra,
+});
+run('Developer ID: a Developer ID app, dmg and enclosed app pass, without the self-signed pin', {
+  env: devEnv(),
+  expectStatus: 0,
+  pattern: /\(Developer ID\)\.[\s\S]*\.dmg is signed by[\s\S]*PlateVault1\.app is signed by/,
+  logPattern: /--verify --deep --strict[^\n]*\.dmg\n[\s\S]*hdiutil attach[\s\S]*--verify --deep --strict[^\n]*PlateVault1\.app/,
+});
+run('Developer ID: an ad-hoc app fails', { env: devEnv({ STUB_ADHOC: '1' }), expectStatus: 1, pattern: /ad-hoc/ });
+run('Developer ID: an unsigned dmg fails', { env: devEnv({ STUB_DMG_UNSIGNED: '1' }), expectStatus: 1, pattern: /\.dmg is not signed/ });
+run('Developer ID: a missing dmg fails', { dmg: false, env: devEnv(), expectStatus: 1, pattern: /no \.dmg/ });
+run('Developer ID: another authority fails', { env: devEnv({ STUB_AUTHORITY: 'Developer ID Application: Someone Else (X)' }), expectStatus: 1, pattern: /Someone Else/ });
+run('Developer ID: the self-signed identity fails', {
+  env: devEnv({ STUB_AUTHORITY: DEV_ID, STUB_CHAIN: '' }),
+  expectStatus: 1,
+  pattern: /does not run through Developer ID Certification Authority/,
+});
+run('Developer ID: an empty identity fails, even on an ad-hoc build', {
+  env: devEnv({ MACOS_DEVELOPER_ID_IDENTITY: '', STUB_ADHOC: '1', MACOS_REQUIRE_SIGNED: '' }),
+  expectStatus: 1,
+  pattern: /MACOS_DEVELOPER_ID_IDENTITY is empty/,
+});
+run('Developer ID: the imported self-signed identity is not accepted in its place', {
+  env: devEnv({ MACOS_DEVELOPER_ID_IDENTITY: '', APPLE_SIGNING_IDENTITY: IDENTITY, STUB_AUTHORITY: IDENTITY, STUB_CHAIN: '', STUB_CERT: pinned.der }),
+  expectStatus: 1,
+  pattern: /MACOS_DEVELOPER_ID_IDENTITY is empty/,
+});
+run('an unknown signing mode fails', { env: { MACOS_SIGNING_MODE: 'ad-hoc' }, expectStatus: 2, pattern: /expected self-signed or developer-id/ });
 
 rmSync(work, { recursive: true, force: true });
 if (failures.length > 0) {

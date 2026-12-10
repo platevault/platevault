@@ -19,14 +19,14 @@
 // the macOS .dmg. A retry whose other legs' files expired fails here, with no
 // release write.
 //
-// The release's title and notes belong to the caller (release-please.yml,
-// release-candidate.yml). Only when the release has no notes, and only after
-// every check passed, does it fill them from --notes-file. It never replaces
-// notes a person or the caller already set.
+// The release's title and notes belong to the caller that created it
+// (release-please.yml, release-candidate.yml). This script uploads assets
+// only: it never edits the title, the notes or any other release field, so a
+// retry cannot overwrite a maintainer's edit.
 //
 // Usage:
 //   node scripts/release/upload-release-assets.mjs --tag TAG --repo OWNER/NAME \
-//     --leg linux=DIR --leg darwin=DIR --leg windows=DIR [--notes-file PATH]
+//     --leg linux=DIR --leg darwin=DIR --leg windows=DIR
 // Each DIR is searched recursively; every file in it is one asset, named by
 // its file name. Two files with one name fail the run.
 import { spawnSync } from 'node:child_process';
@@ -147,20 +147,18 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
   let tag;
   let repo;
-  let notesFile;
   const legs = {};
   try {
     for (let i = 0; i < args.length; i += 1) {
       if (args[i] === '--tag') tag = args[++i];
       else if (args[i] === '--repo') repo = args[++i];
-      else if (args[i] === '--notes-file') notesFile = args[++i];
       else if (args[i] === '--leg') {
         const m = /^(linux|darwin|windows)=(.+)$/.exec(args[++i] ?? '');
         if (!m || legs[m[1]]) throw new Error(`--leg wants one of linux=DIR, darwin=DIR, windows=DIR once each, got ${args[i]}`);
         legs[m[1]] = m[2];
       } else throw new Error(`unknown argument ${args[i]}`);
     }
-    if (!tag || !repo) throw new Error('usage: upload-release-assets.mjs --tag TAG --repo OWNER/NAME --leg linux=DIR --leg darwin=DIR --leg windows=DIR [--notes-file PATH]');
+    if (!tag || !repo) throw new Error('usage: upload-release-assets.mjs --tag TAG --repo OWNER/NAME --leg linux=DIR --leg darwin=DIR --leg windows=DIR');
     // Every check that needs no network runs before the release is read.
     const problems = checkLegs(legs);
     if (problems.length > 0) {
@@ -168,7 +166,6 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       throw new Error(`touched nothing on ${tag}: the staged assets are not the complete platform set`);
     }
     const local = collectLocal(LEGS.map((os) => legs[os]));
-    const notes = notesFile ? readFileSync(notesFile, 'utf8') : '';
     const release = getRelease(repo, tag);
     const fetchBytes = (id) => gh(['api', '-H', 'Accept: application/octet-stream', `repos/${repo}/releases/assets/${id}`]);
     const { upload, skip, conflicts } = plan(local, listAssets(repo, release.id), fetchBytes);
@@ -177,14 +174,6 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       for (const message of conflicts) console.error(`::error::${message}`);
       console.error(`::error::touched nothing on ${tag}: ${conflicts.length} conflicting asset(s)`);
       process.exit(1);
-    }
-    // The fallback for a caller whose own notes step failed: fill notes only
-    // where there are none, never over notes already set.
-    if (notes.trim() !== '' && String(release.body ?? '').trim() === '') {
-      console.log(`${tag} has no notes; setting them from ${notesFile}`);
-      const edit = ['release', 'edit', tag, '--repo', repo, '--notes-file', notesFile];
-      if (String(release.name ?? '').trim() === '') edit.push('--title', tag);
-      gh(edit, { stdio: ['ignore', 'inherit', 'inherit'] });
     }
     if (upload.length > 0) {
       for (const path of upload) console.log(`uploading ${basename(path)}`);

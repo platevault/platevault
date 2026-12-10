@@ -9,12 +9,18 @@
 # target/**/release/bundle/macos and the .dmg files under
 # target/**/release/bundle/dmg.
 #
-# When APPLE_SIGNING_IDENTITY is set in the environment (the self-signed import
-# step exports it through GITHUB_ENV), the .app and each .dmg must:
+# MACOS_SIGNING_MODE picks which identity a signed bundle must carry:
+#   - self-signed (the default): APPLE_SIGNING_IDENTITY, which the self-signed
+#     import step exports through GITHUB_ENV, from the leaf certificate whose
+#     SHA-256 fingerprint is pinned in scripts/release/macos-signing-cert.sha256
+#     (MACOS_SIGNING_CERT_SHA256_FILE overrides the path), so another
+#     certificate with the same name fails;
+#   - developer-id (vars.ENABLE_MACOS_SIGNING): MACOS_DEVELOPER_ID_IDENTITY,
+#     whose chain must run through Apple's "Developer ID Certification
+#     Authority" to "Apple Root CA". The self-signed pin is not used here.
+# When that identity is set, the .app and each .dmg must:
 #   - not be ad-hoc signed, and carry that identity as their first Authority;
-#   - be signed by the leaf certificate whose SHA-256 fingerprint is pinned in
-#     scripts/release/macos-signing-cert.sha256 (MACOS_SIGNING_CERT_SHA256_FILE
-#     overrides the path), so another certificate with the same name fails;
+#   - match the mode's certificate check above;
 #   - pass `codesign --verify --deep --strict`.
 # Each .dmg is also attached read-only (hdiutil attach -readonly -nobrowse) and
 # the one .app inside it gets the same checks, since the outer image's
@@ -49,9 +55,21 @@ fi
 bundle_root="$(dirname "$(dirname "${app}")")"
 dmgs=("${bundle_root}"/dmg/*.dmg)
 
-expected="${APPLE_SIGNING_IDENTITY:-}"
+mode="${MACOS_SIGNING_MODE:-self-signed}"
+case "${mode}" in
+  self-signed) expected="${APPLE_SIGNING_IDENTITY:-}" ;;
+  developer-id) expected="${MACOS_DEVELOPER_ID_IDENTITY:-}" ;;
+  *)
+    echo "::error::MACOS_SIGNING_MODE is '${mode}'; expected self-signed or developer-id"
+    exit 2
+    ;;
+esac
 pin_file="${MACOS_SIGNING_CERT_SHA256_FILE:-$(dirname "$0")/release/macos-signing-cert.sha256}"
 
+if [ -z "${expected}" ] && [ "${mode}" = developer-id ]; then
+  echo "::error::MACOS_SIGNING_MODE is developer-id but MACOS_DEVELOPER_ID_IDENTITY is empty; a Developer ID leg refuses an unchecked ${app}"
+  exit 1
+fi
 if [ -z "${expected}" ] && [ "${MACOS_REQUIRE_SIGNED:-}" = 1 ]; then
   echo "::error::MACOS_REQUIRE_SIGNED is set but no signing identity was imported (APPLE_SIGNING_IDENTITY is empty); a signed leg refuses an ad-hoc ${app}"
   exit 1
@@ -79,19 +97,29 @@ leaf_fingerprint() {
   rm -rf -- "${dir}"
 }
 
-# Checks $1 against the imported identity and the pinned certificate.
+# Checks $1 against the expected identity and the mode's certificate check.
 check_signed() {
-  local target="$1" authority fingerprint
+  local target="$1" authority fingerprint chain
   shift
   describe "${target}" || return 1
   if grep -q '^Signature=adhoc' <<<"${details}"; then
-    echo "::error::the self-signed identity '${expected}' was imported, but ${target} is ad-hoc signed"
+    echo "::error::the ${mode} identity '${expected}' is expected, but ${target} is ad-hoc signed"
     return 1
   fi
   authority="$(printf '%s\n' "${details}" | sed -n 's/^Authority=//p' | head -n 1)"
   if [ "${authority}" != "${expected}" ]; then
     echo "::error::${target} is signed by '${authority:-nobody}', expected '${expected}'"
     return 1
+  fi
+  if [ "${mode}" = developer-id ]; then
+    chain="$(printf '%s\n' "${details}" | sed -n 's/^Authority=//p' | tail -n +2)"
+    if ! grep -qx 'Developer ID Certification Authority' <<<"${chain}" || ! grep -qx 'Apple Root CA' <<<"${chain}"; then
+      echo "::error::${target} is signed by '${authority}', but its chain ($(tr '\n' ';' <<<"${chain}")) does not run through Developer ID Certification Authority to Apple Root CA"
+      return 1
+    fi
+    codesign --verify "$@" --strict --verbose=2 "${target}"
+    echo "${target} is signed by '${authority}' (Developer ID)."
+    return 0
   fi
   if ! fingerprint="$(leaf_fingerprint "${target}")"; then
     echo "::error::could not extract the signing certificate of ${target}"
@@ -115,10 +143,12 @@ if [ -z "${expected}" ]; then
   exit 0
 fi
 
-pinned="$(grep -v '^[[:space:]]*#' "${pin_file}" | tr -d '[:space:]')"
-if [ -z "${pinned}" ]; then
-  echo "::error::no pinned certificate fingerprint in ${pin_file}"
-  exit 1
+if [ "${mode}" = self-signed ]; then
+  pinned="$(grep -v '^[[:space:]]*#' "${pin_file}" | tr -d '[:space:]')"
+  if [ -z "${pinned}" ]; then
+    echo "::error::no pinned certificate fingerprint in ${pin_file}"
+    exit 1
+  fi
 fi
 
 echo "Designated requirement:"

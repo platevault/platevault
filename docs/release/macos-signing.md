@@ -72,10 +72,23 @@ The release build fails when the .app, the .dmg or the .app inside the .dmg
 carries any other certificate (`scripts/release/macos-signing-cert.sha256`),
 and when any updater payload of a leg lacks a valid `.sig`; both checks run
 before the leg uploads anything. To check the signing secrets without a
-release, run the **Signed build check** workflow by hand (Actions, then Run
-workflow, naming the ref to build). It signs and verifies a macOS build, writes
-the results to the run's summary, keeps no bundle and publishes nothing. It
-never runs on a pull request.
+release, dispatch the **Signed build check** workflow. It runs on a
+`repository_dispatch`, so GitHub always runs the copy on `main`, and it takes
+the candidate as data: `main`, an `rc/vX.Y.Z-rc.N` tag or a full commit SHA.
+It builds that commit only when it is on `main`:
+
+```sh
+gh api repos/platevault/platevault/dispatches \
+  -f event_type=signed-build-check -f 'client_payload[candidate]=main'
+```
+
+It signs and verifies a macOS build, writes the results to the run's summary,
+keeps no bundle and publishes nothing. It never runs on a pull request.
+
+With Developer ID signing on (`ENABLE_MACOS_SIGNING`), the release build checks
+the .app, the .dmg and the .app inside the .dmg against
+`vars.APPLE_SIGNING_IDENTITY` instead, and requires Apple's Developer ID chain
+in place of the self-signed certificate pin.
 
 ## Certificate rotation
 

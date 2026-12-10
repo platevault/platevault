@@ -2,49 +2,71 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 //
-// Refuses a signed-build-check.yml dispatch unless it builds a commit of
-// main, before any step that loads a signing secret runs. The build runs the
-// checked-out scripts with both signing keys, so it may only build reviewed
-// code. Two refs qualify, the ones release-candidate.yml signs with the same
-// keys:
-//   - refs/heads/main;
-//   - a candidate tag refs/tags/rc/vX.Y.Z-rc.N.
-// A ref name proves nothing on its own (anyone with push access can create
-// a tag or branch), so the commit must also be an ancestor of main. The
-// workflow runs this script from a checkout of main, never from the commit
-// under test, so the commit cannot weaken its own check.
+// Resolves the candidate a signed-build-check.yml run builds, and refuses it
+// unless it is a commit of main, before any step that loads a signing secret
+// runs. The build runs the checked-out scripts with both signing keys, so it
+// may only build reviewed code.
 //
-// Usage: node scripts/release/check-dispatch-ref.mjs <github.ref> <github.sha> [--main REV]
-// REV defaults to HEAD, the checkout of main. Exit 0 when the dispatch may
-// sign, 1 with an ::error:: line otherwise.
+// The workflow runs on repository_dispatch only, so GitHub always loads its
+// definition (and this script) from the default branch: a stale branch's
+// older copy of the workflow can never run. The candidate is data from the
+// dispatch's client_payload, never a ref the workflow runs from. Three forms
+// qualify:
+//   - `main` (or refs/heads/main): the tip of main;
+//   - a candidate tag `rc/vX.Y.Z-rc.N` (or refs/tags/rc/vX.Y.Z-rc.N), the tags
+//     release-candidate.yml signs with the same keys;
+//   - a full 40-hex commit SHA.
+// A name proves nothing on its own (anyone with push access can create a tag),
+// so whichever form, the resolved commit must be an ancestor of main. The
+// workflow builds exactly that resolved SHA.
+//
+// Usage: node scripts/release/check-dispatch-ref.mjs <candidate> [--main REV]
+// REV defaults to HEAD, the guard's checkout of main. Exit 0 and print the
+// resolved SHA alone on stdout when the candidate may be signed; exit 1 with
+// an ::error:: line otherwise.
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-const CANDIDATE_TAG = /^refs\/tags\/rc\/v\d+\.\d+\.\d+-rc\.\d+$/;
+const CANDIDATE_TAG = /^(?:refs\/tags\/)?(rc\/v\d+\.\d+\.\d+-rc\.\d+)$/;
+const FULL_SHA = /^[0-9a-f]{40}$/;
 
-/** Whether `ref` (a full git ref) names a ref a signed dispatch may build. */
-export function isReleaseRef(ref) {
-  if (typeof ref !== 'string') return false;
-  return ref === 'refs/heads/main' || CANDIDATE_TAG.test(ref);
+/**
+ * The git rev a candidate names, or '' when it is not one of the accepted
+ * forms: 'refs/heads/main' for main, 'refs/tags/rc/...' for a candidate tag,
+ * or the SHA itself.
+ */
+export function candidateRev(candidate) {
+  if (typeof candidate !== 'string') return '';
+  if (candidate === 'main' || candidate === 'refs/heads/main') return 'refs/heads/main';
+  const tag = CANDIDATE_TAG.exec(candidate);
+  if (tag) return `refs/tags/${tag[1]}`;
+  if (FULL_SHA.test(candidate)) return candidate;
+  return '';
 }
 
 /**
- * Checks a dispatch. Returns an error message, or '' when it may sign.
- * `cwd` is a git checkout holding main's history; `main` the rev of main in it.
+ * Resolves and checks a candidate. Returns { sha } when it may be signed, or
+ * { error }. `cwd` is a git checkout holding main's history and tags; `main`
+ * the rev of main in it, which `refs/heads/main` also resolves to.
  */
-export function checkDispatch({ ref, sha, main = 'HEAD', cwd }) {
-  if (!isReleaseRef(ref)) {
-    return `refusing a signed build of '${ref || '(empty)'}': dispatch this workflow from main or an rc/vX.Y.Z-rc.N tag`;
+export function resolveCandidate({ candidate, main = 'HEAD', cwd }) {
+  const shown = candidate || '(empty)';
+  const rev = candidateRev(candidate);
+  if (!rev) {
+    return { error: `refusing a signed build of '${shown}': give main, an rc/vX.Y.Z-rc.N tag or a full commit SHA` };
   }
-  if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) {
-    return `refusing a signed build of '${ref}': '${sha || '(empty)'}' is not a full commit SHA`;
+  const git = (...args) => spawnSync('git', args, { cwd, encoding: 'utf8' });
+  const target = rev === 'refs/heads/main' ? main : rev;
+  const parsed = git('rev-parse', '--verify', '--quiet', `${target}^{commit}`);
+  if (parsed.error) return { error: `refusing a signed build of '${shown}': git failed: ${parsed.error.message}` };
+  const sha = parsed.stdout.trim();
+  if (parsed.status !== 0 || !FULL_SHA.test(sha)) {
+    return { error: `refusing a signed build of '${shown}': it names no commit here` };
   }
-  const result = spawnSync('git', ['merge-base', '--is-ancestor', sha, main], { cwd, encoding: 'utf8' });
-  if (result.error) return `refusing a signed build of '${ref}': git failed: ${result.error.message}`;
-  if (result.status !== 0) {
-    return `refusing a signed build of '${ref}': ${sha} is not a commit of main`;
-  }
-  return '';
+  const ancestor = git('merge-base', '--is-ancestor', sha, main);
+  if (ancestor.error) return { error: `refusing a signed build of '${shown}': git failed: ${ancestor.error.message}` };
+  if (ancestor.status !== 0) return { error: `refusing a signed build of '${shown}': ${sha} is not a commit of main` };
+  return { sha };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -55,11 +77,15 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     if (args[i] === '--main') main = args[++i];
     else positional.push(args[i]);
   }
-  const [ref = '', sha = ''] = positional;
-  const problem = checkDispatch({ ref, sha, main });
-  if (problem) {
-    console.error(`::error::${problem}`);
+  if (positional.length !== 1) {
+    console.error('::error::usage: check-dispatch-ref.mjs <candidate> [--main REV]');
     process.exit(1);
   }
-  console.log(`ok: ${ref} at ${sha} is a commit of main`);
+  const { sha, error } = resolveCandidate({ candidate: positional[0], main });
+  if (error) {
+    console.error(`::error::${error}`);
+    process.exit(1);
+  }
+  console.error(`ok: ${positional[0]} is ${sha}, a commit of main`);
+  console.log(sha);
 }

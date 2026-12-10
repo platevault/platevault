@@ -1074,7 +1074,8 @@ jobs:
   # keyless: real Windows paths with spaces and CRLF checkouts, and macOS's
   # runner. It also checks the shape of build-installers.yml and
   # signed-build-check.yml (one publish job behind the whole matrix, no
-  # mapfile, no --clobber, a keyless ref guard before the signing job). It
+  # mapfile, no --clobber, a keyless candidate guard before the signing job),
+  # and scripts/macos-check-app-signature.sh with stubbed codesign. It
   # reads no secret and writes no release.
   release-scripts:
     name: Release scripts (${{ matrix.os }})
@@ -1100,6 +1101,10 @@ jobs:
         run: node scripts/release/release-publish.test.mjs
       - name: Updater signature verifier tests
         run: node scripts/release/verify-updater-signatures.test.mjs
+      # Stubbed codesign and hdiutil; needs bash and openssl, so not Windows.
+      - name: macOS signature checker tests
+        if: runner.os != 'Windows'
+        run: node scripts/release/macos-check-app-signature.test.mjs
 
   dead-caller-main:
     name: Dead-caller ratchet (main)

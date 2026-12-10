@@ -18,7 +18,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 
-import { checkDispatch, isReleaseRef } from './check-dispatch-ref.mjs';
+import { candidateRev, resolveCandidate } from './check-dispatch-ref.mjs';
 import { assetName, parsePathList, stage } from './stage-release-assets.mjs';
 import { checkLegs, collectLocal, plan } from './upload-release-assets.mjs';
 
@@ -40,52 +40,66 @@ const sha = (s) => createHash('sha256').update(s).digest('hex');
 
 // --- check-dispatch-ref ------------------------------------------------------
 
-for (const ref of ['refs/heads/main', 'refs/tags/rc/v0.8.0-rc.2', 'refs/tags/rc/v10.20.30-rc.11']) {
-  check(isReleaseRef(ref), `${ref} is a release ref`);
+for (const [candidate, rev] of [['main', 'refs/heads/main'], ['refs/heads/main', 'refs/heads/main'],
+  ['rc/v0.8.0-rc.2', 'refs/tags/rc/v0.8.0-rc.2'], ['refs/tags/rc/v10.20.30-rc.11', 'refs/tags/rc/v10.20.30-rc.11'],
+  ['a'.repeat(40), 'a'.repeat(40)]]) {
+  check(candidateRev(candidate) === rev, `${candidate} names ${rev}`);
 }
-for (const ref of ['refs/heads/feat/release-signing-verify', 'refs/heads/main-copy', 'refs/heads/mainx', 'refs/tags/v0.8.0',
-  'refs/pull/2065/merge', 'main', '', undefined, 'refs/heads/rc/', 'refs/heads/xrc/v1', 'refs/heads/rc/v0.8.0',
-  'refs/tags/rc/v0.8.0', 'refs/tags/rc/vanything', 'refs/tags/rc/v0.8.0-rc.2x', 'refs/tags/rc/v0.8-rc.1']) {
-  check(!isReleaseRef(ref), `${String(ref)} is refused`);
+for (const candidate of ['refs/heads/feat/release-signing-verify', 'feat/release-signing-verify', 'refs/heads/main-copy', 'mainx',
+  'refs/tags/v0.8.0', 'v0.8.0', 'refs/pull/2065/merge', '', undefined, 'rc/v0.8.0', 'refs/heads/rc/v0.8.0-rc.2',
+  'refs/tags/rc/vanything', 'rc/v0.8.0-rc.2x', 'rc/v0.8-rc.1', 'A'.repeat(40), 'a'.repeat(39), 'HEAD', 'main~1', '--help',
+  'rc/v0.8.0-rc.2\nmain']) {
+  check(candidateRev(candidate) === '', `${JSON.stringify(candidate)} is refused`);
 }
 {
-  // A repo with main and a side commit off main, as the guard's checkout of
-  // main sees a tag or dispatch that points elsewhere.
+  // A repo with main, a side commit off main, and candidate tags on both, as
+  // the guard's checkout of main sees them.
   const repo = mkdtempSync(join(tmpdir(), 'dispatch-ref-'));
   const git = (...args) => {
-    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' });
+    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' });
     if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
     return r.stdout.trim();
   };
   git('init', '-q', '-b', 'main');
   git('commit', '-q', '--allow-empty', '-m', 'one');
   const onMain = git('rev-parse', 'HEAD');
+  git('tag', '-a', '-m', 'rc', 'rc/v0.8.0-rc.2');
   git('commit', '-q', '--allow-empty', '-m', 'two');
+  const tip = git('rev-parse', 'HEAD');
   git('checkout', '-q', '-b', 'side', onMain);
   git('commit', '-q', '--allow-empty', '-m', 'unreviewed');
   const offMain = git('rev-parse', 'HEAD');
+  git('tag', 'rc/v0.8.0-rc.3');
   git('checkout', '-q', 'main');
 
-  check(checkDispatch({ ref: 'refs/heads/main', sha: onMain, cwd: repo }) === '', 'main at a commit of main may sign');
-  check(checkDispatch({ ref: 'refs/tags/rc/v0.8.0-rc.2', sha: onMain, cwd: repo }) === '', 'a candidate tag at a commit of main may sign');
-  check(/not a commit of main/.test(checkDispatch({ ref: 'refs/tags/rc/v0.8.0-rc.2', sha: offMain, cwd: repo })),
-    'a valid candidate tag whose commit is not on main is refused');
-  check(/not a commit of main/.test(checkDispatch({ ref: 'refs/heads/main', sha: offMain, cwd: repo })),
-    'main naming a commit not on main is refused');
-  check(/not a commit of main/.test(checkDispatch({ ref: 'refs/heads/main', sha: 'f'.repeat(40), cwd: repo })),
-    'an unknown commit is refused');
-  check(/not a full commit SHA/.test(checkDispatch({ ref: 'refs/heads/main', sha: 'main', cwd: repo })), 'a SHA that is a ref name is refused');
-  check(/dispatch this workflow from main/.test(checkDispatch({ ref: 'refs/heads/rc/v0.8.0', sha: onMain, cwd: repo })),
-    'an rc/ branch is refused even at a commit of main');
+  const ok = (candidate, want, msg) => {
+    const r = resolveCandidate({ candidate, cwd: repo });
+    check(!r.error && r.sha === want, `${msg}: ${JSON.stringify(r)}`);
+  };
+  const refused = (candidate, pattern, msg) => {
+    const r = resolveCandidate({ candidate, cwd: repo });
+    check(!r.sha && pattern.test(r.error ?? ''), `${msg}: ${JSON.stringify(r)}`);
+  };
+  ok('main', tip, 'main resolves to the tip of main');
+  ok('rc/v0.8.0-rc.2', onMain, 'an annotated candidate tag on main resolves to its commit');
+  ok('refs/tags/rc/v0.8.0-rc.2', onMain, 'the full tag ref too');
+  ok(onMain, onMain, 'a SHA of main resolves to itself');
+  refused('rc/v0.8.0-rc.3', /not a commit of main/, 'a valid candidate tag whose commit is not on main is refused');
+  refused(offMain, /not a commit of main/, 'a SHA off main is refused');
+  refused('f'.repeat(40), /names no commit/, 'an unknown SHA is refused');
+  refused('rc/v0.9.0-rc.1', /names no commit/, 'a missing tag is refused');
+  refused('side', /give main, an rc\/vX\.Y\.Z-rc\.N tag or a full commit SHA/, 'a branch is refused even when it exists');
 
   const cli = join(HERE, 'check-dispatch-ref.mjs');
-  const refused = spawnSync(process.execPath, [cli, 'refs/tags/rc/v0.8.0-rc.2', offMain, '--main', 'HEAD'], { cwd: repo, encoding: 'utf8' });
-  check(refused.status === 1 && /::error::refusing a signed build.*not a commit of main/.test(refused.stderr),
-    `the CLI refuses a candidate tag off main: ${refused.status} ${refused.stderr}`);
-  const branch = spawnSync(process.execPath, [cli, 'refs/heads/feat/release-signing-verify', onMain], { cwd: repo, encoding: 'utf8' });
-  check(branch.status === 1 && /::error::refusing a signed build/.test(branch.stderr), `the CLI refuses a feature branch: ${branch.status} ${branch.stderr}`);
-  const allowed = spawnSync(process.execPath, [cli, 'refs/heads/main', onMain], { cwd: repo, encoding: 'utf8' });
-  check(allowed.status === 0, `the CLI allows main at a commit of main: ${allowed.status} ${allowed.stderr}`);
+  const off = spawnSync(process.execPath, [cli, 'rc/v0.8.0-rc.3', '--main', 'HEAD'], { cwd: repo, encoding: 'utf8' });
+  check(off.status === 1 && off.stdout === '' && /::error::refusing a signed build.*not a commit of main/.test(off.stderr),
+    `the CLI refuses a candidate tag off main: ${off.status} ${off.stderr}`);
+  const branch = spawnSync(process.execPath, [cli, 'feat/release-signing-verify'], { cwd: repo, encoding: 'utf8' });
+  check(branch.status === 1 && branch.stdout === '' && /::error::refusing a signed build/.test(branch.stderr), `the CLI refuses a branch: ${branch.status} ${branch.stderr}`);
+  const allowed = spawnSync(process.execPath, [cli, 'rc/v0.8.0-rc.2'], { cwd: repo, encoding: 'utf8' });
+  check(allowed.status === 0 && allowed.stdout === `${onMain}\n`, `the CLI prints only the resolved SHA: ${allowed.status} ${JSON.stringify(allowed.stdout)} ${allowed.stderr}`);
+  const none = spawnSync(process.execPath, [cli], { cwd: repo, encoding: 'utf8' });
+  check(none.status === 1 && none.stdout === '', 'the CLI wants one candidate');
   rmSync(repo, { recursive: true, force: true });
 }
 
@@ -159,7 +173,7 @@ throws(() => parsePathList('{"a":1}'), /JSON array/, 'a non-array is refused');
 }
 
 // The complete platform set, and the CLI's order: no release read or write
-// before the set is complete and conflict-free, and notes kept.
+// before the set is complete and conflict-free, and no release edit ever.
 {
   const root = mkdtempSync(join(tmpdir(), 'upload-legs-'));
   const LEG_FILES = {
@@ -208,12 +222,10 @@ esac
 exit 0
 `);
     chmodSync(join(bin, 'gh'), 0o755);
-    const notes = join(root, 'notes.md');
-    writeFileSync(notes, 'notes from the original run');
     const cli = (legs, { release = { id: 7, name: 'v0.8.0', body: 'notes a maintainer corrected' }, assets = '' } = {}) => {
       rmSync(ghLog, { force: true });
       const legArgs = Object.entries(legs).flatMap(([os, dir]) => ['--leg', `${os}=${dir}`]);
-      const r = spawnSync(process.execPath, [join(HERE, 'upload-release-assets.mjs'), '--tag', 'v0.8.0', '--repo', 'o/r', ...legArgs, '--notes-file', notes], {
+      const r = spawnSync(process.execPath, [join(HERE, 'upload-release-assets.mjs'), '--tag', 'v0.8.0', '--repo', 'o/r', ...legArgs], {
         encoding: 'utf8',
         env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_LOG: ghLog, STUB_RELEASE: JSON.stringify(release), STUB_ASSETS: assets },
       });
@@ -237,9 +249,18 @@ exit 0
       `a release with notes gets its assets and keeps its notes: ${fresh.status} ${fresh.stderr} ${fresh.calls}`);
     check(!/--clobber/.test(fresh.calls), 'the upload never clobbers');
 
+    // A release with no notes or title yet (a maintainer may be filling them
+    // in while the upload runs) gets its assets and nothing else: the caller
+    // that created it owns the notes and title.
     const bare = cli(full, { release: { id: 7, name: '', body: '' } });
-    check(bare.status === 0 && /release edit v0\.8\.0 --repo o\/r --notes-file \S+ --title v0\.8\.0/.test(bare.calls),
-      `a release without notes gets the fallback notes, after the checks: ${bare.calls}`);
+    check(bare.status === 0 && /release upload v0\.8\.0 /.test(bare.calls) && !/release edit/.test(bare.calls),
+      `a release without notes or title gets assets only, no edit: ${bare.status} ${bare.stderr} ${bare.calls}`);
+    const retry = cli(full, { release: { id: 7, name: '', body: '' }, assets: JSON.stringify({ id: 1, name: LEG_FILES.linux[0], state: 'uploaded', digest: `sha256:${sha(`bytes of ${LEG_FILES.linux[0]}`)}` }) });
+    check(retry.status === 0 && !/release edit/.test(retry.calls) && !new RegExp(`upload v0\\.8\\.0 [^\\n]*/${LEG_FILES.linux[0]} `).test(retry.calls) && /AppImage\.sig /.test(retry.calls),
+      `a retry uploads only the missing assets and edits nothing: ${retry.status} ${retry.stderr} ${retry.calls}`);
+    const notesArg = spawnSync(process.execPath, [join(HERE, 'upload-release-assets.mjs'), '--tag', 'v0.8.0', '--repo', 'o/r', '--notes-file', join(root, 'notes.md')],
+      { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_LOG: ghLog } });
+    check(notesArg.status === 1 && /unknown argument --notes-file/.test(notesArg.stderr), `the uploader takes no notes: ${notesArg.stderr}`);
   }
   rmSync(root, { recursive: true, force: true });
 }
@@ -249,6 +270,7 @@ exit 0
   const source = readFileSync(join(HERE, 'upload-release-assets.mjs'), 'utf8').replace(/\r\n/g, '\n');
   const code = source.split('\n').filter((line) => !line.trim().startsWith('//')).join('\n');
   check(!/--clobber|delete-asset|'DELETE'|"DELETE"|--method/.test(code), 'upload-release-assets.mjs has no delete, clobber or other write method');
+  check(!/'edit'|--notes|--title/.test(code), 'upload-release-assets.mjs never edits the release title or notes');
 }
 
 // --- workflow shape ----------------------------------------------------------
@@ -291,7 +313,8 @@ function jobs(file) {
   }
   check(!/pattern: release-assets-\*/.test(j.publish ?? ''), 'publish downloads no wildcard set');
   check(/--leg "linux=[^"]*" --leg "darwin=[^"]*" --leg "windows=[^"]*"/.test(j.publish ?? ''), 'publish names each leg to the uploader');
-  check(!/gh release edit/.test(j.publish ?? ''), 'publish edits no release notes itself');
+  check(!/gh release edit|--notes/.test(j.publish ?? ''), 'publish passes no notes and edits no release fields');
+  check(!/\n {6}release_body:/.test(text), 'build-installers.yml takes no release notes input');
   // A release or candidate macOS leg needs the imported identity before it builds or stages.
   const build = j.build ?? '';
   const at = (name) => build.indexOf(`- name: ${name}\n`);
@@ -299,21 +322,34 @@ function jobs(file) {
     'the macOS leg requires the identity right after importing it');
   check(at('Require the imported identity') < at('Build and sign Tauri bundles') && at('Require the imported identity') < at('Stage the bundles for the release'),
     'a missing identity stops the macOS leg before it builds or stages');
-  check(/- name: Check the macOS app signature\n[\s\S]*?MACOS_REQUIRE_SIGNED: \$\{\{ vars\.ENABLE_MACOS_SIGNING != 'true' && '1' \|\| '' \}\}\n/.test(build),
-    'the macOS signature check refuses an ad-hoc bundle on the self-signed path');
+  const sigStep = /- name: Check the macOS app signature\n[\s\S]*?run: bash scripts\/macos-check-app-signature\.sh\n/.exec(build)?.[0] ?? '';
+  check(/\n {10}MACOS_REQUIRE_SIGNED: '1'\n/.test(sigStep), 'the macOS signature check refuses an ad-hoc bundle in both signing modes');
+  check(sigStep.includes("MACOS_SIGNING_MODE: ${{ vars.ENABLE_MACOS_SIGNING == 'true' && 'developer-id' || 'self-signed' }}"),
+    'the macOS signature check uses the Developer ID mode when Developer ID signing is on');
+  check(sigStep.includes("MACOS_DEVELOPER_ID_IDENTITY: ${{ vars.ENABLE_MACOS_SIGNING == 'true' && vars.APPLE_SIGNING_IDENTITY || '' }}"),
+    'the macOS signature check gets the Developer ID identity');
+  check(!/\n {10}APPLE_SIGNING_IDENTITY:/.test(sigStep), 'the check never overrides the imported self-signed identity');
   // A path list read in bash comes from jq -b, so jq.exe adds no CR.
   for (const line of code.split('\n').filter((l) => /jq -r/.test(l) && /artifact|PATHS|tauri \+/.test(l))) {
     check(/jq -r[a-z]*b|jq -[a-z]*b[a-z]*r/.test(line), `a path list read from jq uses -b: ${line.trim()}`);
   }
 }
 {
-  const { jobs: j } = jobs('signed-build-check.yml');
-  check(Boolean(j.guard) && /check-dispatch-ref\.mjs "\$REF" "\$SHA"/.test(j.guard) && !/secrets\./.test(j.guard), 'a keyless guard job checks the ref and its commit');
-  check(/\n {10}ref: main\n/.test(j.guard ?? '') && /fetch-depth: 0/.test(j.guard ?? '') && !/github\.sha \}\}\n {10}persist/.test(j.guard ?? ''),
-    'the guard runs trusted code: a full checkout of main, not the commit under test');
+  const { text, jobs: j } = jobs('signed-build-check.yml');
+  const on = text.slice(text.indexOf('\non:\n'), text.indexOf('\npermissions:'));
+  check(/\n {2}repository_dispatch:\n {4}types: \[signed-build-check\]\n/.test(on) && !/workflow_dispatch|pull_request|\n {2}push:/.test(on),
+    `the check runs only on its repository_dispatch, so the default branch's definition always runs: ${on}`);
+  const mainOnly = "github.event_name == 'repository_dispatch' && github.ref == 'refs/heads/main'";
+  check(Boolean(j.guard) && (j.guard.match(/\n {4}if: (.*)\n/)?.[1] ?? '') === mainOnly, 'the guard runs only for the dispatch from main');
+  check(/check-dispatch-ref\.mjs "\$\{CANDIDATE\}" --main HEAD/.test(j.guard ?? '') && !/secrets\./.test(j.guard ?? ''), 'a keyless guard resolves the candidate');
+  check(/CANDIDATE: \$\{\{ github\.event\.client_payload\.candidate \}\}/.test(j.guard ?? '') && !/run:[\s\S]*\$\{\{ github\.event/.test(j.guard ?? ''),
+    'the candidate reaches the guard through env, not shell interpolation');
+  check(/\n {10}ref: main\n/.test(j.guard ?? '') && /fetch-depth: 0/.test(j.guard ?? ''), 'the guard runs trusted code: a full checkout of main, not the candidate');
   check(/\n {4}needs: \[?guard\]?\n/.test(j.macos ?? ''), 'the signed job needs the guard');
+  check((j.macos ?? '').includes(`if: ${mainOnly} && needs.guard.outputs.sha != ''`), 'the signed job runs only from main, on a resolved SHA');
   check(/MACOS_REQUIRE_SIGNED: '1'/.test(j.macos ?? ''), 'the signed check refuses an ad-hoc bundle');
-  check(/ref: \$\{\{ github\.sha \}\}/.test(j.macos ?? '') && !/inputs\.ref/.test(j.macos ?? ''), 'the signed job checks out the event SHA, no input ref');
+  check(/ref: \$\{\{ needs\.guard\.outputs\.sha \}\}/.test(j.macos ?? '') && !/github\.sha|github\.ref \}\}|inputs\./.test(j.macos ?? ''),
+    'the signed job checks out exactly the resolved SHA');
 }
 
 if (failures.length > 0) {

@@ -119,7 +119,6 @@ jobs:
     secrets: inherit
     with:
       tag_name: ${{ needs.candidate.outputs.tag }}
-      release_body: ${{ needs.candidate.outputs.notes }}
       prerelease: true
       app_version: ${{ needs.candidate.outputs.app_version }}
   # Announce an RC only after all suites and the candidate build succeed.
