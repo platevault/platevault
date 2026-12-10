@@ -537,7 +537,8 @@ impl Watched {
             return Ok(());
         }
         let mut offers = None;
-        for read in blocking(move || Ok(classify(candidates))).await? {
+        let root = processing.to_path_buf();
+        for read in blocking(move || Ok(classify(&root, candidates))).await? {
             if let Some((classification, sha256, captured)) = &read.master {
                 let path = NativePath::from_path(&read.candidate.relative);
                 if offers.is_none() {
