@@ -140,7 +140,7 @@ describe("Settings › Observing sites", () => {
 
       getCurrentPosition.mockImplementationOnce((ok: PositionCallback) => ok({ coords: { latitude: 37.98381, longitude: 23.72754, altitude: null } } as GeolocationPosition))
       await user.click(within(dialog).getByRole("button", { name: m.picker_locate() }))
-      await waitFor(() => expect(within(dialog).getByRole("spinbutton", { name: new RegExp(m.site_latitude_field().replace(/[()]/g, "\\$&")) })).toHaveValue(37.98381))
+      await waitFor(() => expect(within(dialog).getByRole("spinbutton", { name: new RegExp(m.site_latitude_field().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) })).toHaveValue(37.98381))
 
       getCurrentPosition.mockImplementationOnce((_ok: PositionCallback, fail: PositionErrorCallback) => fail({ code: 1, PERMISSION_DENIED: 1 } as GeolocationPositionError))
       await user.click(within(dialog).getByRole("button", { name: m.picker_locate() }))
