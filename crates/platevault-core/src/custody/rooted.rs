@@ -157,16 +157,20 @@ fn open_entry(folder: &File, path: &Path) -> Result<File, Check> {
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 /// A folder below the root, or the root itself, opened by path as itself
-/// and held without `FILE_SHARE_DELETE`.
+/// and held without `FILE_SHARE_DELETE`. `FILE_TRAVERSE` makes the handle
+/// take part in the share check, so the folder can't be renamed while held
+/// ([`open_dir`]).
 #[cfg(windows)]
 fn open_folder(_parent: Option<&File>, path: &Path, _name: Option<&OsStr>) -> Result<File, Check> {
     use std::os::windows::fs::OpenOptionsExt;
+    const FILE_TRAVERSE: u32 = 0x0020;
     const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
     const FILE_SHARE_READ: u32 = 0x0001;
     const FILE_SHARE_WRITE: u32 = 0x0002;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     let folder = std::fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
+        .access_mode(FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
@@ -241,7 +245,19 @@ impl Folder {
     /// # Errors
     /// [`Unentered::NotAFolder`] for a link, a junction or no folder.
     pub fn open(path: &Path) -> Result<Self, Unentered> {
-        Ok(Self { handle: open_dir(None, path)?, path: path.to_path_buf() })
+        Ok(Self { handle: open_dir(None, path, Rights::List)?, path: path.to_path_buf() })
+    }
+
+    /// Open `path` itself as a folder to pass through, not to list: only the
+    /// right to traverse it is needed, so a folder that may be passed but not
+    /// listed (mode `0111`) still opens. Its entries can't be listed through
+    /// it; subfolders can be entered through it ([`Self::child`],
+    /// [`Self::pass_child`]).
+    ///
+    /// # Errors
+    /// [`Unentered::NotAFolder`] for a link, a junction or no folder.
+    pub fn open_to_pass(path: &Path) -> Result<Self, Unentered> {
+        Ok(Self { handle: open_dir(None, path, Rights::Pass)?, path: path.to_path_buf() })
     }
 
     /// Enter the subfolder `name` through this folder's handle.
@@ -251,11 +267,47 @@ impl Folder {
     /// folder.
     pub fn child(&self, name: &OsStr) -> Result<Self, Unentered> {
         let path = self.path.join(name);
-        Ok(Self { handle: open_dir(Some((&self.handle, name)), &path)?, path })
+        Ok(Self { handle: open_dir(Some((&self.handle, name)), &path, Rights::List)?, path })
+    }
+
+    /// Enter the subfolder `name` through this folder's handle to pass
+    /// through it, not to list it ([`Self::open_to_pass`]).
+    ///
+    /// # Errors
+    /// [`Unentered::NotAFolder`] when `name` is now a link, a junction or no
+    /// folder.
+    pub fn pass_child(&self, name: &OsStr) -> Result<Self, Unentered> {
+        let path = self.path.join(name);
+        Ok(Self { handle: open_dir(Some((&self.handle, name)), &path, Rights::Pass)?, path })
+    }
+
+    /// Whether this folder's entry `name` is itself a link or junction, read
+    /// without following it. On Unix it is read relative to this folder's
+    /// handle (`fstatat` with `AT_SYMLINK_NOFOLLOW`), so nothing above it is
+    /// looked up by path again. On Windows it is read by path while the
+    /// caller holds every folder above, none of which can be renamed or
+    /// replaced meanwhile.
+    pub fn entry_is_link(&self, name: &OsStr) -> bool {
+        #[cfg(unix)]
+        {
+            use rustix::fs::{statat, AtFlags, FileType};
+            statat(&self.handle, name, AtFlags::SYMLINK_NOFOLLOW)
+                .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Symlink)
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::symlink_metadata(self.path.join(name)).is_ok_and(|meta| is_link(&meta))
+        }
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The folder's own handle, for reading entries relative to it.
+    #[cfg(unix)]
+    pub(crate) fn handle(&self) -> &File {
+        &self.handle
     }
 
     /// Every entry of this folder but `.` and `..`, as listed now.
@@ -368,34 +420,86 @@ impl Folder {
     }
 }
 
+/// What a folder handle is opened for: to list its entries, or only to pass
+/// through it to a folder below.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rights {
+    List,
+    Pass,
+}
+
+/// The folder `name` through `parent`, or the folder at `path`, opened as
+/// itself and never through a link. [`Rights::List`] opens it for reading
+/// (`O_RDONLY`). [`Rights::Pass`] needs only search permission: `O_PATH` on
+/// Linux; on macOS `O_RDONLY`, and `O_SEARCH` when reading is denied.
 #[cfg(unix)]
-fn open_dir(parent: Option<(&File, &OsStr)>, path: &Path) -> Result<File, Unentered> {
+fn open_dir(
+    parent: Option<(&File, &OsStr)>,
+    path: &Path,
+    rights: Rights,
+) -> Result<File, Unentered> {
     use rustix::fs::{openat, Mode, OFlags, CWD};
     use rustix::io::Errno;
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let opened = match parent {
+    let at = |flags: OFlags| match parent {
         Some((parent, name)) => openat(parent, name, flags, Mode::empty()),
         None => openat(CWD, path, flags, Mode::empty()),
     };
-    match opened {
-        Ok(folder) => Ok(File::from(folder)),
-        Err(Errno::LOOP | Errno::NOTDIR) => Err(Unentered::NotAFolder),
-        Err(errno) => Err(Unentered::Io(errno.into())),
+    let base = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let opened = match rights {
+        Rights::List => at(base | OFlags::RDONLY),
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        Rights::Pass => at(base | OFlags::PATH),
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        Rights::Pass => match at(base | OFlags::RDONLY) {
+            Err(Errno::ACCESS) => {
+                // macOS `O_EXEC`; with `O_DIRECTORY` it is `O_SEARCH`.
+                at(base | OFlags::from_bits_retain(0x4000_0000))
+            }
+            other => other,
+        },
+    };
+    let folder = match opened {
+        Ok(folder) => File::from(folder),
+        Err(Errno::LOOP | Errno::NOTDIR) => return Err(Unentered::NotAFolder),
+        Err(errno) => return Err(Unentered::Io(errno.into())),
+    };
+    // `O_PATH | O_NOFOLLOW` can open a link as itself; it is refused here.
+    let kind = rustix::fs::fstat(&folder).map_err(|errno| Unentered::Io(errno.into()))?;
+    if rustix::fs::FileType::from_raw_mode(kind.st_mode) != rustix::fs::FileType::Directory {
+        return Err(Unentered::NotAFolder);
     }
+    Ok(folder)
 }
 
 /// The folder opened by its path as itself, and refused when it is a
 /// reparse point; the caller holds the parent's handle meanwhile.
+/// [`Rights::List`] asks for `FILE_LIST_DIRECTORY`; [`Rights::Pass`] for
+/// `FILE_TRAVERSE`, so a folder that may be passed but not listed still
+/// opens. Both ask for `FILE_READ_ATTRIBUTES` too, to see whether it is a
+/// reparse point. Either right takes part in the file system's share check
+/// (MS-FSA 2.1.5.1.2.1), which a handle holding only `FILE_READ_ATTRIBUTES`
+/// does not: held without `FILE_SHARE_DELETE`, it keeps the folder from
+/// being renamed, so the path the next folder is opened by keeps naming it.
 #[cfg(windows)]
-fn open_dir(_parent: Option<(&File, &OsStr)>, path: &Path) -> Result<File, Unentered> {
+fn open_dir(
+    _parent: Option<(&File, &OsStr)>,
+    path: &Path,
+    rights: Rights,
+) -> Result<File, Unentered> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_LIST_DIRECTORY: u32 = 0x0001;
+    const FILE_TRAVERSE: u32 = 0x0020;
     const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
     const FILE_SHARE_READ: u32 = 0x0001;
     const FILE_SHARE_WRITE: u32 = 0x0002;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let access = match rights {
+        Rights::List => FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+        Rights::Pass => FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+    };
     let folder = std::fs::OpenOptions::new()
-        .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
+        .access_mode(access)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
@@ -408,7 +512,11 @@ fn open_dir(_parent: Option<(&File, &OsStr)>, path: &Path) -> Result<File, Unent
 }
 
 #[cfg(not(any(unix, windows)))]
-fn open_dir(_parent: Option<(&File, &OsStr)>, path: &Path) -> Result<File, Unentered> {
+fn open_dir(
+    _parent: Option<(&File, &OsStr)>,
+    path: &Path,
+    _rights: Rights,
+) -> Result<File, Unentered> {
     Err(Unentered::Io(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         format!("{}: no rooted lookup on this platform", path.display()),
@@ -485,5 +593,71 @@ mod tests {
         below.open_entry().unwrap().read_to_string(&mut read).unwrap();
         assert_eq!(read, "inside");
         assert!(!below.holds_path(), "the path now names a folder outside");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use std::fs;
+    use std::process::Command;
+
+    use super::*;
+
+    /// A folder held only to pass through it can't be renamed while held,
+    /// so the path below it keeps naming the same folders; once the handle
+    /// is dropped it can.
+    #[test]
+    fn a_folder_held_to_pass_through_blocks_a_rename_until_released() {
+        let temp = tempfile::tempdir().unwrap();
+        let above = temp.path().join("above");
+        fs::create_dir_all(above.join("night")).unwrap();
+        let held = Folder::open_to_pass(&above).unwrap_or_else(|_| panic!("open"));
+        let away = temp.path().join("away");
+        assert!(fs::rename(&above, &away).is_err(), "renamed while held to pass through");
+        drop(held);
+        fs::rename(&above, &away).unwrap();
+    }
+
+    /// The folders an entry is reached through can't be renamed while it is
+    /// held, and can once it is dropped.
+    #[test]
+    fn the_folders_above_a_held_entry_cannot_be_renamed_until_released() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        fs::create_dir_all(root.join("night")).unwrap();
+        let entry = root.join("night").join("Light.fits");
+        fs::write(&entry, b"inside").unwrap();
+        let below = Below::enter(&root, &entry).unwrap_or_else(|_| panic!("enter"));
+        let away = temp.path().join("away");
+        assert!(fs::rename(root.join("night"), &away).is_err(), "renamed while held");
+        drop(below);
+        fs::rename(root.join("night"), &away).unwrap();
+    }
+
+    /// A folder whose entries may not be listed still opens to pass through
+    /// it, and its subfolder still opens below it.
+    #[test]
+    fn a_folder_that_may_be_passed_but_not_listed_opens_to_pass_through() {
+        let temp = tempfile::tempdir().unwrap();
+        let above = temp.path().join("above");
+        fs::create_dir_all(above.join("night")).unwrap();
+        let icacls = |args: &[&str]| {
+            let status = Command::new("icacls").arg(&above).args(args).status().unwrap();
+            assert!(status.success(), "icacls {args:?}");
+        };
+        // Everyone (S-1-1-0) is denied listing this folder, not its subfolders.
+        icacls(&["/deny", "*S-1-1-0:(RD)"]);
+        let listed = Folder::open(&above).is_ok();
+        let lists_anyway = std::fs::read_dir(&above).is_ok();
+        let passed =
+            Folder::open_to_pass(&above).and_then(|folder| folder.child(OsStr::new("night")));
+        let passed = passed.is_ok();
+        icacls(&["/remove:d", "*S-1-1-0"]);
+        assert!(passed, "passing through was not denied");
+        // A token that holds the backup or another override privilege lists
+        // through the denial; only where listing is denied is it checked.
+        if !lists_anyway {
+            assert!(!listed, "listing was denied");
+        }
     }
 }

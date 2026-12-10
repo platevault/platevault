@@ -32,6 +32,10 @@
 #[path = "inventory/identity.rs"]
 mod identity;
 
+#[path = "inventory/browse.rs"]
+mod browse;
+pub use browse::{browse_folder, browse_roots};
+
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata};

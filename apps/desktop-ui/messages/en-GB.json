@@ -1358,6 +1358,15 @@
   "project_no_sessions_add": "No sessions added",
   "project_sessions_none": "No sessions held",
   "project_none_tonight": "None tonight",
+  "project_planning": "Planning",
+  "project_planning_of": "Planning for {name}",
+  "project_planning_pick_site": "Choose a planning site to see tonight's windows.",
+  "project_planning_criteria_failed": "Couldn't read Home's criteria",
+  "project_next_window": "Next window",
+  "project_next_window_line": "{night}, {range}",
+  "project_goal_gaps": "Goal gaps",
+  "project_gap_channel_left": "{channel} {amount} to go",
+  "project_gap_left": "{amount} to go",
   "project_archived_of": "Archived sessions of {name}",
   "project_col_archive_path": "Archive path",
   "project_remove_named": "Remove {name}",
@@ -2395,6 +2404,32 @@
   "location_link_symlinks": "Symlinks",
   "location_links_none": "Not supported",
   "location_unreadable_folders": "Unreadable folders at the last scan",
+  "location_scope_retry": "Scan {path} again",
+  "location_unread_folders_since": "Folders no scan has read since they failed",
+  "location_unread_folders_hint": "Each stays here until a scan of it or of a folder above it finishes. A finished whole-location scan (Rescan) replaces this list; a cancelled or failed scan changes nothing.",
+  "location_scan_history_capped": "Older scan results not checked: only the newest {n} scans were read, so a folder that failed earlier may be missing here. A finished Rescan checks every folder.",
+  "location_scan_status_running": "Scanning {name}: {found} found, {read} read",
+  "location_scan_status_completed": "{name}: scan complete",
+  "location_scan_status_partial": [
+    {
+      "declarations": [
+        "input name",
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{name}: scan incomplete, {n} folder could not be read",
+        "countPlural=*": "{name}: scan incomplete, {n} folders could not be read"
+      }
+    }
+  ],
+  "location_scan_status_failed": "{name}: scan failed",
+  "location_scan_status_canceled": "{name}: scan cancelled",
+  "location_scan_status_unread": "{name}: couldn't read the scan status",
   "settings_none": "None",
   "location_label": "Location",
   "location_copies_count": [
@@ -4332,6 +4367,14 @@
   "review_histogram_bin_last": "≥ {from} ADU · {count} px · {percent} %",
   "review_histogram_extremes": "Min {min} · Max {max}",
   "review_import_measurements_ellipsis": "Import measurements…",
+  "review_import_reading": "Reading the export",
+  "review_import_imported_unverified": "Imported, unverified",
+  "review_import_reason_units": "no units",
+  "review_import_reason_unknown": "no PlateVault equivalent",
+  "review_import_reason_circular_psf": "the export fitted a circular PSF, so eccentricity was not measured",
+  "review_import_reason_not_supported": "PlateVault does not import this column",
+  "importdlg_changed_since_review": "Nothing was imported: a frame's content changed after this review. Choose the export again to review it.",
+  "importdlg_held_title": "Rows held for review",
   "review_imported_measurements_ellipsis": [
     {
       "declarations": [
@@ -6792,6 +6835,10 @@
   "output_choose_file_first": "Choose a file in Processing first",
   "output_copied_from": "Copied from",
   "output_kind_channel": "Kind and channel",
+  "output_kind_name": "Name of the kind",
+  "output_refused_kind_name": "Name the kind first",
+  "output_channel_name": "Name of the channel",
+  "output_refused_channel_name": "Name the channel first",
   "output_kind_channel_title": "Kind and channel of {name}",
   "output_name_in_output": "Name in Output",
   "output_no_folder": "No Project folder yet",
@@ -6950,6 +6997,10 @@
   "view_review_previous_first": "Review View (previous) first",
   "view_sheet_refresh": "Show latest changes",
   "view_sheet_stale": "The Project changed since this opened",
+  "project_apply_first_session": "{session}: {frames} in {group}",
+  "view_changes_loading": "Reading the changes this Apply makes",
+  "view_changes_unread": "The changes this Apply makes could not be read",
+  "view_changes_mismatch": "The change list is from another revision of the Project",
   "view_siril_needs_links": "Siril sets always use symlinks",
   "view_siril_set_counts": "{lights} lights · {flats} flats · {darks} darks · {biases} biases",
   "view_tree_of": "New View of {name}",

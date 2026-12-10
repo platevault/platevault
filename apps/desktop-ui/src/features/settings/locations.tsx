@@ -10,7 +10,7 @@
  * - Add location…: the role, a folder from the native picker
  *   (`library_pick_folder`: Cancel answers `null` and changes nothing) and
  *   a display name. Registering records access only; it indexes nothing.
- * - Rename…, Rescan (Index now before the first scan; Retry for a location
+ * - Rename…, Rescan (Scan now before the first scan; Retry for a location
  *   that is not available, whose recorded access failure the row unfolds),
  *   Choose folder again… for a location that is offline or missing, Grant
  *   access… (the same re-pick) for one that is unreadable, and Retire
@@ -31,18 +31,25 @@
  * the same read (`library_list_locations`), under the share the Locations
  * page's Low space section saves. The frame count and footprint columns of
  * LIB-FR-21 have no library read yet; the table says so under itself.
+ *
+ * A running scan is read (`library_scan_status`) until it settles: the row's
+ * detail shows its progress, the result is announced, and the reads are
+ * read again (J19 S7). A folder no scan has read since it failed is listed in
+ * the row's detail and scanned again on its own (`library_retry_scope`, J19
+ * S12-S13), until a scan reads it or a whole-location scan replaces the list;
+ * the root is never listed, as Rescan scans it.
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { FolderSearch, Play, RotateCw } from "lucide-react"
-import { type ReactNode, useEffect, useRef, useState } from "react"
-import { type Availability, library, type LocationRole, type LocationState, type NativePathWire, type RemapBlockReason, type RemapReview_Serialize, type RetireBlock, type RetirePinProject, type ScanOperation, type VolumeKind } from "@/api/ipc"
+import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { type ActionResult, type Availability, library, type LocationRole, type LocationState, type NativePathWire, type RemapBlockReason, type RemapReview_Serialize, type RetireBlock, type RetirePinProject, type ScanOperation, type VolumeKind } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import type { DataTableExpand } from "@/components/app/data-table"
 import { DateText, KeyValueList, PathText } from "@/components/app/data"
-import { Notice, UnknownValue } from "@/components/app/feedback"
+import { announce, Notice, UnknownValue } from "@/components/app/feedback"
 import { FieldGroup, SelectField, TextField } from "@/components/app/fields"
 import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { StatusBadge } from "@/components/app/status"
@@ -51,7 +58,7 @@ import { LocationFreeSpace } from "@/components/domain/location-space"
 import { formatBytes, formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { useMakeDefault } from "./archive-default"
-import { isConflict, lastScanQuery, locationsQuery, settingsWrite } from "./queries"
+import { invalidateSettingsReads, isConflict, locationsQuery, type ScanHistory, scanFold, scanHistoryQuery, scopeKey, settingsWrite } from "./queries"
 
 export const ROLES: readonly LocationRole[] = ["captures", "calibration", "results"]
 
@@ -59,6 +66,8 @@ export const ROLES: readonly LocationRole[] = ["captures", "calibration", "resul
 export interface LocationRow {
   state: LocationState
   scan: ScanOperation | null
+  /** The location's scan history, folded (`scanHistoryQuery`); without it only `scan` is read. */
+  history?: ScanHistory
 }
 
 export function isScanning(row: LocationRow): boolean {
@@ -69,14 +78,14 @@ export function isScanning(row: LocationRow): boolean {
 export function useLocationRows(): { rows: LocationRow[] | null; error: unknown; retry: () => void } {
   const locations = useQuery(locationsQuery())
   const states = locations.data ?? []
-  const scans = useQueries({ queries: states.map((state) => lastScanQuery(state.location.id)) })
+  const scans = useQueries({ queries: states.map((state) => scanHistoryQuery(state.location.id)) })
   const retry = () => {
     void locations.refetch()
     for (const scan of scans) void scan.refetch()
   }
   const failed = locations.error ?? scans.find((scan) => scan.isError)?.error ?? null
   if (!locations.data || scans.some((scan) => scan.data === undefined)) return { rows: null, error: failed, retry }
-  return { rows: states.map((state, index) => ({ state, scan: scans[index]?.data?.[0] ?? null })), error: null, retry }
+  return { rows: states.map((state, index) => ({ state, scan: scans[index]?.data?.latest ?? null, history: scans[index]?.data })), error: null, retry }
 }
 
 /** A location that needs attention: its access failed, or it is not available (the status bar's `?issues=with-issues`). */
@@ -84,24 +93,176 @@ export function hasIssue(row: LocationRow): boolean {
   return row.state.location.lifecycle === "active" && (row.state.failure !== null || row.state.location.availability !== "available")
 }
 
-/** A row with a recorded access failure unfolds it: what the library observed, and when. */
+/**
+ * The folders no finished scan has read since they failed, the root left out: each is scanned again on its own
+ * (LIB-FR-06). A finished scan clears what it read (its complete scopes) and adds what it could not, so a retry of one
+ * folder leaves the other unread folders as they were; a failed or cancelled scan clears nothing. A folder stays
+ * listed until a finished scan reads it or a folder above it, or a finished whole-location scan replaces the list.
+ * Read from the scan history, so it holds after reopening.
+ */
+export function unreadScopes(row: LocationRow): NativePathWire[] {
+  if (!row.scan || isScanning(row)) return []
+  if (row.history) return row.history.unread
+  const fold = scanFold()
+  fold.add(row.scan)
+  return fold.unread()
+}
+
+/** True when the history read stopped before its end, so an older failure may not be listed. */
+function historyCapped(row: LocationRow): boolean {
+  return !isScanning(row) && row.history?.truncated === true
+}
+
+/** How often a running scan's status is read. */
+const SCAN_POLL_MS = 1000
+
+const scanStatusQuery = (operationId: string) => ({ ...libraryQuery("libraryScanStatus", operationId), retry: false })
+
+/** A scan as one line: its progress while it runs, else how it settled. */
+function scanStatusText(m: Messages, name: string, scan: ScanOperation): string {
+  switch (scan.state) {
+    case "running":
+      return m.location_scan_status_running({ name, found: formatCount(scan.progress.discovered), read: formatCount(scan.progress.metadataRead) })
+    case "completed":
+      return m.location_scan_status_completed({ name })
+    case "partial": {
+      const count = scan.incompleteScopes.length
+      return m.location_scan_status_partial({ name, count, n: formatCount(count) })
+    }
+    case "failed":
+      return m.location_scan_status_failed({ name })
+    case "canceled":
+      return m.location_scan_status_canceled({ name })
+  }
+}
+
+/**
+ * The scans a Retry or Rescan started, by operation id, until their watch has
+ * announced how they settled. A scan can finish before the first list read
+ * shows it running, so the id the write returned is the one the watch follows.
+ */
+let startedScans: readonly { operationId: string; locationId: string }[] = []
+const startedListeners = new Set<() => void>()
+function setStarted(next: typeof startedScans) {
+  startedScans = next
+  for (const listener of startedListeners) listener()
+}
+function watchStarted(result: ActionResult<ScanOperation>) {
+  if (result.ok && !startedScans.some((s) => s.operationId === result.data.id)) setStarted([...startedScans, { operationId: result.data.id, locationId: result.data.locationId }])
+}
+function useStartedScans() {
+  return useSyncExternalStore(
+    (listener) => {
+      startedListeners.add(listener)
+      return () => void startedListeners.delete(listener)
+    },
+    () => startedScans,
+  )
+}
+
+/**
+ * Reads a scan's status until it settles, announcing it once when it
+ * is first read and once when it settles, then reads the library again so the
+ * row shows the settled scan. A read that fails stops the polling and says so
+ * with Retry.
+ */
+function ScanWatch({ operationId, name }: { operationId: string; name: string }) {
+  const m = useMessages()
+  const client = useQueryClient()
+  const status = useQuery({ ...scanStatusQuery(operationId), refetchInterval: (query) => (query.state.status === "error" || (query.state.data && query.state.data.state !== "running") ? false : SCAN_POLL_MS) })
+  const said = useRef<string | null>(null)
+  const settledState = status.data && status.data.state !== "running" ? status.data.state : null
+  const phase = status.isError ? "error" : !status.data ? null : settledState ?? "running"
+  useEffect(() => {
+    if (phase === null || said.current === phase) return
+    said.current = phase
+    announce(phase === "error" ? m.location_scan_status_unread({ name }) : scanStatusText(m, name, status.data!))
+    if (settledState) {
+      void invalidateSettingsReads(client)
+      setStarted(startedScans.filter((s) => s.operationId !== operationId))
+    }
+  }, [phase, settledState, status.data, m, name, client, operationId])
+  if (!status.isError) return null
+  return (
+    <Notice tone="warning" title={m.location_scan_status_unread({ name })} actions={<ActionButton action={{ id: `scan-status-retry-${operationId}`, label: m.verb_retry(), icon: RotateCw, run: async () => void (await status.refetch()) }} />} />
+  )
+}
+
+/** A row unfolds its recorded access failure, a running scan's progress, and the folders its last scan could not read. */
 export const failureDetail: DataTableExpand<LocationRow> = {
-  isExpandable: (row) => row.state.failure !== null,
+  isExpandable: (row) => row.state.failure !== null || isScanning(row) || unreadScopes(row).length > 0 || historyCapped(row),
   render: (row) => <FailureDetail row={row} />,
 }
 
 function FailureDetail({ row }: { row: LocationRow }) {
   const m = useMessages()
+  const client = useQueryClient()
+  // Keeps focus when a folder's button gives way to the scan it started.
+  const detail = useRef<HTMLDivElement>(null)
   const failure = row.state.failure
-  if (!failure) return null
+  const { location } = row.state
+  const scopes = unreadScopes(row)
   return (
-    <KeyValueList
-      items={[
-        { label: m.location_access(), value: failure.reason, mono: true },
-        { label: m.location_availability(), value: <AvailabilityBadge availability={failure.availability} /> },
-        { label: m.activity_recorded(), value: <DateText at={failure.recordedAt} /> },
-      ]}
-    />
+    <div ref={detail} tabIndex={-1} data-location-detail="">
+      {failure ? (
+        <KeyValueList
+          items={[
+            { label: m.location_access(), value: failure.reason, mono: true },
+            { label: m.location_availability(), value: <AvailabilityBadge availability={failure.availability} /> },
+            { label: m.activity_recorded(), value: <DateText at={failure.recordedAt} /> },
+          ]}
+        />
+      ) : null}
+      {row.scan && isScanning(row) ? <ScanProgress name={location.name} scan={row.scan} /> : null}
+      {scopes.length > 0 ? (
+        <KeyValueList
+          items={[
+            {
+              label: m.location_unread_folders_since(),
+              value: (
+                <>
+                  <ul>
+                    {scopes.map((scope, index) => (
+                      <li key={scopeKey(scope)}>
+                        <PathText path={scope.display} truncate />
+                        <ActionButton
+                          action={{
+                            id: `retry-scope-${index}`,
+                            label: m.location_scope_retry({ path: scope.display }),
+                            icon: RotateCw,
+                            run: async () => {
+                              const started = await settingsWrite(client, () => library.libraryRetryScope(location.id, scope))
+                              watchStarted(started)
+                              if (started.ok) detail.current?.focus()
+                              return started
+                            },
+                          }}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                  {m.location_unread_folders_hint()}
+                </>
+              ),
+            },
+          ]}
+        />
+      ) : null}
+      {historyCapped(row) ? <p>{m.location_scan_history_capped({ n: formatCount(row.history!.checked) })}</p> : null}
+    </div>
+  )
+}
+
+/** A running scan's progress, from the status read `ScanWatch` polls, else from the row. */
+function ScanProgress({ name, scan }: { name: string; scan: ScanOperation }) {
+  const m = useMessages()
+  const status = useQuery({ ...scanStatusQuery(scan.id), refetchInterval: false })
+  const shown = status.data ?? scan
+  return (
+    <p>
+      <StatusBadge kind="operation" value="running" label={m.location_indexing()} />
+      <span>{scanStatusText(m, name, shown)}</span>
+    </p>
   )
 }
 
@@ -201,7 +362,11 @@ export function useLocationActions(rows: LocationRow[] | null): { rowActions: (r
         label: scanLabel,
         icon: row.scan ? RotateCw : Play,
         unavailable: scanBlocked ? { action: scanLabel, reason: scanBlocked, blockers: [] } : undefined,
-        run: () => settingsWrite(client, () => library.libraryStartScan(location.id)),
+        run: async () => {
+          const started = await settingsWrite(client, () => library.libraryStartScan(location.id))
+          watchStarted(started)
+          return started
+        },
       },
       { id: "rename", label: m.equipment_rename(), opensDialog: true, run: () => setDialog({ kind: "rename", locationId: location.id }) },
     ]
@@ -244,13 +409,21 @@ export function useLocationActions(rows: LocationRow[] | null): { rowActions: (r
   const close = (open: boolean) => !open && setDialog(null)
   // The row as the library reads it now, so a Save after `conflict` sends the revision read again.
   const live = dialog ? rows?.find((row) => row.state.location.id === dialog.locationId) : undefined
-  const dialogs = live ? (
+  const running = (rows ?? []).filter((row): row is LocationRow & { scan: ScanOperation } => row.scan !== null && isScanning(row))
+  const startedWatches = useStartedScans()
+  const watching = new Map<string, string>()
+  for (const row of running) watching.set(row.scan.id, row.state.location.name)
+  for (const s of startedWatches) if (!watching.has(s.operationId)) watching.set(s.operationId, (rows ?? []).find((r) => r.state.location.id === s.locationId)?.state.location.name ?? "")
+  const dialogs = (
     <>
-      {dialog?.kind === "rename" ? <RenameLocationDialog row={live} open onOpenChange={close} /> : null}
-      {dialog?.kind === "retire" ? <RetireLocationDialog row={live} open onOpenChange={close} /> : null}
-      {dialog?.kind === "remap" ? <RemapLocationDialog row={live} review={dialog.review} onReviewed={(review) => setDialog({ kind: "remap", locationId: live.state.location.id, review })} open onOpenChange={close} /> : null}
+      {[...watching].map(([operationId, name]) => (
+        <ScanWatch key={operationId} operationId={operationId} name={name} />
+      ))}
+      {live && dialog?.kind === "rename" ? <RenameLocationDialog row={live} open onOpenChange={close} /> : null}
+      {live && dialog?.kind === "retire" ? <RetireLocationDialog row={live} open onOpenChange={close} /> : null}
+      {live && dialog?.kind === "remap" ? <RemapLocationDialog row={live} review={dialog.review} onReviewed={(review) => setDialog({ kind: "remap", locationId: live.state.location.id, review })} open onOpenChange={close} /> : null}
     </>
-  ) : null
+  )
   return { rowActions, dialogs }
 }
 

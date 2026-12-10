@@ -448,6 +448,59 @@ async fn removal_leaves_the_table_and_an_unreadable_folder_keeps_its_files() {
     watch.shutdown().await;
 }
 
+/// RES-AC-24, J26 S5: the Library sets one Result's Kind and Channel and
+/// changes nothing else of it; a blank Other kind is refused and the row keeps
+/// what it had.
+#[tokio::test]
+async fn the_library_sets_a_results_kind_and_channel() {
+    let world = World::new().await;
+    for name in ["a.fit", "b.fit", "c.fit"] {
+        write(&world.output().join(name), name.as_bytes());
+    }
+    let watch = world.watch();
+    let before = world.settled(&watch).await;
+    let set = world
+        .library
+        .set_output_details(
+            world.project,
+            &native("b.fit"),
+            Some(OutputKind::Other { label: "Starless".into() }),
+            Some("OIII".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (set.kind.clone(), set.channel.as_deref()),
+        (Some(OutputKind::Other { label: "Starless".into() }), Some("OIII"))
+    );
+    let was = find(&before, "b.fit");
+    assert_eq!(
+        (set.state, set.size_bytes, set.origin, set.fingerprint.clone()),
+        (was.state, was.size_bytes, was.origin, was.fingerprint.clone())
+    );
+    let blank = world
+        .library
+        .set_output_details(
+            world.project,
+            &native("b.fit"),
+            Some(OutputKind::Other { label: " ".into() }),
+            None,
+        )
+        .await
+        .unwrap_err();
+    refused(&blank, "kind is blank");
+    let listed = world.library.project_output_list(world.project).await.unwrap();
+    assert_eq!(
+        (find(&listed, "b.fit").kind.clone(), find(&listed, "b.fit").channel.clone()),
+        (set.kind.clone(), set.channel.clone())
+    );
+    assert_eq!(
+        (find(&listed, "a.fit").kind.clone(), find(&listed, "a.fit").channel.clone()),
+        (None, None)
+    );
+    watch.shutdown().await;
+}
+
 /// RES-AC-24: Kind and Channel are the user's and survive every pass; a
 /// copied file the user changes is no longer the verified copy.
 #[tokio::test]

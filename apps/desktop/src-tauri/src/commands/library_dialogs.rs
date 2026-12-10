@@ -8,7 +8,7 @@
 use app_core::native::{reveal_path, RevealOpener};
 use contracts_core::error_code::ErrorCode;
 use contracts_core::native::RevealSelection;
-use platevault_core::{ErrorResponse, LibraryError, NativePath};
+use platevault_core::{ErrorResponse, FolderListing, FolderRoot, LibraryError, NativePath};
 use tauri::AppHandle;
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
@@ -86,6 +86,41 @@ mod settings_tests {
             assert!(refused.scope.is_none());
         }
     }
+}
+
+/// The mounted volumes the folder chooser lists (spec 064 LIB-FR-01).
+///
+/// # Errors
+/// `SourceUnavailable` when the read was interrupted.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_browse_roots() -> Result<Vec<FolderRoot>, ErrorResponse> {
+    tauri::async_runtime::spawn_blocking(platevault_core::inventory::browse_roots).await.map_err(
+        |error| {
+            fail(None)(LibraryError::SourceUnavailable(format!(
+                "the volume read was interrupted: {error}"
+            )))
+        },
+    )
+}
+
+/// The direct entries of one folder for the folder chooser. Read-only, never
+/// follows a link, and indexes nothing.
+///
+/// # Errors
+/// `InvalidInput` for a relative path, `..`, a network address or a path
+/// through a link; `NotFound` for a missing path or a file;
+/// `SourceUnavailable` for any other read failure.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_browse_folder(path: NativePath) -> Result<FolderListing, ErrorResponse> {
+    tauri::async_runtime::spawn_blocking(move || platevault_core::inventory::browse_folder(&path))
+        .await
+        .map_err(|error| {
+            LibraryError::SourceUnavailable(format!("the folder read was interrupted: {error}"))
+        })
+        .and_then(|listing| listing)
+        .map_err(fail(None))
 }
 
 /// Pick a folder.

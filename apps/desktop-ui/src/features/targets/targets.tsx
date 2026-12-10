@@ -43,6 +43,7 @@ import { NightPicker, SitePicker } from "@/components/app/pickers"
 import { failureMessage } from "@/components/app/run-result"
 import { GradeBadges } from "@/components/domain/grade-badges"
 import { MoonLimitsDialog } from "@/components/domain/moon-limits"
+import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
 import { AltitudeSpark, DarkLine, MoonLine, type Darkness } from "@/components/domain/sky-lines"
 import { ListPage } from "@/components/templates/list-page"
 import { formatCount, formatDegrees, formatList } from "@/lib/format"
@@ -97,7 +98,9 @@ export function TargetsPage() {
   const navigate = useNavigate()
   const client = useQueryClient()
   const search = useSearch({ strict: false }) as SearchParams
-  const state = readState(search)
+  const shared = usePlanningSite()
+  // The URL's site wins; without one the shared planning site applies (J20 S7).
+  const state = { ...readState(search), siteId: search.site ?? shared }
   const query = (search.q ?? "").trim()
   const searching = query.length >= MIN_QUERY
 
@@ -189,7 +192,12 @@ export function TargetsPage() {
           value={basis?.site.id ?? state.siteId ?? sites.data.defaultSiteId}
           sites={sites.data.sites}
           defaultSiteId={sites.data.defaultSiteId}
-          onChange={(site) => setParams({ site: site === sites.data.defaultSiteId ? undefined : site })}
+          onChange={(site) => {
+            // The pick is the shared planning site too, so a Project's Planning box follows it (J20 S7); never the default.
+            const picked = site === sites.data.defaultSiteId ? null : site
+            pickPlanningSite(picked)
+            setParams({ site: picked ?? undefined })
+          }}
           onManage={() => void navigate({ to: "/settings/sites" })}
         />
       ) : null}

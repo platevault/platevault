@@ -585,14 +585,13 @@ impl FrameReview {
         let probe = InventoryProbe::default();
         for candidate in candidates.iter().filter(|candidate| needed.contains(&candidate.asset_id))
         {
-            let sha256 = match &candidate.sha256 {
-                Some(sha256) => Some(sha256.clone()),
-                None => self.hash(candidate, probe.clone()).await,
-            };
-            bases.insert(
-                candidate.asset_id,
-                ImportBasis { fingerprint: candidate.fingerprint.clone(), sha256 },
-            );
+            // The basis is the current bytes, never a cached digest (PIX-AC-11);
+            // the fingerprint keeps the digest PlateVault recorded, so a row
+            // whose bytes differ from it is held.
+            let mut fingerprint = candidate.fingerprint.clone();
+            fingerprint.content_sha256.clone_from(&candidate.sha256);
+            let sha256 = self.hash(candidate, probe.clone()).await;
+            bases.insert(candidate.asset_id, ImportBasis { fingerprint, sha256 });
         }
         for row in &mut rows {
             if let Some(asset) = row.asset_id {
@@ -633,18 +632,33 @@ impl FrameReview {
     }
 
     /// Confirm a reviewed import once, resolving ambiguous rows to listed
-    /// candidates, in one commit.
+    /// candidates, in one commit. The bytes of every attaching asset are
+    /// hashed again first; rows held at review attach nothing.
     ///
     /// # Errors
-    /// `Conflict` for a confirmed review or an attached asset changed since
-    /// review; `InvalidInput` for a resolution outside a row's candidates;
+    /// `Conflict` for a confirmed review or an attached asset whose bytes
+    /// changed since review, even with the same size and mtime; `InvalidInput` for a resolution outside a row's candidates;
     /// `NotFound`; `PersistenceFailure`. Nothing is written on refusal.
     pub async fn confirm_import(
         &self,
         id: Uuid,
         resolutions: &[RowResolution],
     ) -> Result<ConfirmedImport, LibraryError> {
-        self.shared.catalog.confirm_import(id, resolutions).await
+        let review = self.shared.catalog.import_review(id).await?;
+        let attaching: BTreeSet<Uuid> = review
+            .rows
+            .iter()
+            .filter_map(|row| row.asset_id)
+            .chain(resolutions.iter().map(|resolution| resolution.asset_id))
+            .collect();
+        let probe = InventoryProbe::default();
+        let mut current = BTreeMap::new();
+        for asset in attaching {
+            let read =
+                self.shared.catalog.open_contained(asset, probe.clone(), |_| Ok(())).await.ok();
+            current.insert(asset, read.map(|read| read.sha256));
+        }
+        self.shared.catalog.confirm_import(id, resolutions, &current).await
     }
 
     fn cache(&self) -> MutexGuard<'_, PreviewCache> {

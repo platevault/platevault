@@ -668,6 +668,18 @@ export const commands = {
 	 */
 	projectOutputRescan: (projectId: string) => typedError<OutputObservation_Serialize[], ErrorResponse>(__TAURI_INVOKE("project_output_rescan", { projectId })),
 	/**
+	 *  Kind and Channel, the row dropdowns of the Output step (RES-AC-24, J26
+	 *  S5): set both on the Result at `path`, relative to `Output/`, and return
+	 *  the row. `None` clears one. Nothing asks for acceptance and no lineage is
+	 *  recorded.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project or a path the step does not list;
+	 *  `InvalidInput` for a Project that is not open, an unknown Kind, a blank
+	 *  Channel or a blank Other kind; catalog errors.
+	 */
+	projectOutputSetDetails: (projectId: string, path: NativePathWire, kind: OutputKind | null, channel: string | null) => typedError<OutputObservation_Serialize, ErrorResponse>(__TAURI_INVOKE("project_output_set_details", { projectId, path, kind, channel })),
+	/**
 	 *  Hide, on a generated calibration master offer in the Output step
 	 *  (RES-FR-11, CAL-FR-06): decline the offer of the bytes with
 	 *  `expected_sha256`, the digest the step showed. The master stays a candidate
@@ -2064,6 +2076,23 @@ export const commands = {
 	 *  the save did not commit; nothing is stored on either.
 	 */
 	lookupProviderSave: (settings: LookupSettings, expectedRevision: number) => typedError<LookupSettingsRecord, ErrorResponse>(__TAURI_INVOKE("lookup_provider_save", { settings, expectedRevision })),
+	/**
+	 *  The mounted volumes the folder chooser lists (spec 064 LIB-FR-01).
+	 * 
+	 *  # Errors
+	 *  `SourceUnavailable` when the read was interrupted.
+	 */
+	libraryBrowseRoots: () => typedError<FolderRoot[], ErrorResponse>(__TAURI_INVOKE("library_browse_roots")),
+	/**
+	 *  The direct entries of one folder for the folder chooser. Read-only, never
+	 *  follows a link, and indexes nothing.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a relative path, `..`, a network address or a path
+	 *  through a link; `NotFound` for a missing path or a file;
+	 *  `SourceUnavailable` for any other read failure.
+	 */
+	libraryBrowseFolder: (path: NativePathWire) => typedError<FolderListing, ErrorResponse>(__TAURI_INVOKE("library_browse_folder", { path })),
 	/**
 	 *  Pick a folder.
 	 * 
@@ -4472,6 +4501,38 @@ export type FlatRules = {
 	windowNights: number,
 };
 
+/**  One entry directly inside a browsed folder. */
+export type FolderEntry = {
+	path: NativePathWire,
+	name: string,
+	kind: FolderEntryKind,
+	/**  Read access denied: listed, not opened. */
+	denied: boolean,
+};
+
+/**  What one entry of a browsed folder is to the chooser; an app is a macOS `.app` bundle. */
+export type FolderEntryKind = "folder" | "file" | "app";
+
+/**  A folder's direct entries; denied when the folder itself cannot be read. */
+export type FolderListing = {
+	denied: boolean,
+	entries: FolderEntry[],
+};
+
+/**  A place in the chooser's side list: one mount the operating system lists. */
+export type FolderRoot = {
+	id: string,
+	name: string,
+	mountPath: NativePathWire,
+	/**
+	 *  A volume is in it now; false for a drive letter with no volume (an
+	 *  empty card-reader slot).
+	 */
+	mounted: boolean,
+	/**  Mounted, but its top folder cannot be read. */
+	denied: boolean,
+};
+
 /**
  *  A file in the current View that `PlateVault` didn't place (VSEL-FR-20),
  *  offered with a tick box.
@@ -6750,7 +6811,19 @@ export type OutlineCorner = {
 };
 
 /**  What a Result is; the user picks it from a dropdown when it isn't known. */
-export type OutputKind = { kind: "final_image" } | { kind: "linear_integration" } | { kind: "channel_product" } | { kind: "calibration_master"; input: InputKind } | { kind: "other"; label: string };
+export type OutputKind = { kind: "final_image" } | { kind: "linear_integration" } | { kind: "channel_product" } | 
+/**  One panel's result in a mosaic (RES-FR-08). */
+{ kind: "mosaic_panel" } | 
+/**  The finished mosaic the user assembled in their tool (RES-FR-08). */
+{ kind: "assembled_mosaic" } | { kind: "calibration_master"; input: InputKind } | { kind: "other"; label: string };
+
+/**
+ *  A Kind as the client sent it (RES-FR-01, J26 S5). The handler decodes it
+ *  with [`OutputKindArg::decode`], not the IPC layer, so an unknown tag is an
+ *  `InvalidInput` refusal instead of an untyped argument error. The bindings
+ *  type it as [`OutputKind`].
+ */
+export type OutputKindArg = OutputKind;
 
 /**  One file of a Project's `Output/`, relative to that folder. */
 export type OutputObservation = OutputObservation_Serialize | OutputObservation_Deserialize;

@@ -394,3 +394,89 @@ async fn reviewed_imports_attach_beside_built_in_values_and_change_no_library_re
     assert_eq!(detail.imported.len(), both.imported.len());
     assert_eq!(detail.state.values, built_in[2].values);
 }
+
+/// Replace a file's bytes with others of the same size and restore its
+/// modification time, so only a content hash can tell the change.
+fn replace_bytes_keeping_size_and_mtime(path: &Path) {
+    let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+    let mut bytes = std::fs::read(path).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x5a;
+    std::fs::write(path, &bytes).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_times(std::fs::FileTimes::new().set_modified(modified)).unwrap();
+    assert_eq!(std::fs::metadata(path).unwrap().modified().unwrap(), modified);
+}
+
+/// PIX-AC-11, J22 S14: a frame whose bytes changed while size and mtime stay
+/// the same never receives imported values. Changed before review, the row
+/// is held and the good rows still import; changed between review and
+/// confirmation, the confirmation is refused and nothing is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn changed_bytes_with_the_same_size_and_mtime_never_receive_an_import() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Captures");
+    write_frames(&root);
+    let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    let location = library
+        .register_location(NativePath::from_path(&root), "Captures".into(), LocationRole::Captures)
+        .await
+        .unwrap();
+    assert_eq!(scan_support::scan_to_end(&library, location.id).await.state, ScanState::Completed);
+    let ids: BTreeMap<NativePath, Uuid> = library
+        .catalog()
+        .location_assets(location.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|asset| (asset.relative_path, asset.id))
+        .collect();
+    let id = |name: &str| ids[&NativePath::from_path(&name.split('/').collect::<PathBuf>())];
+    let scope: Vec<Uuid> = FRAMES.iter().map(|name| id(name)).collect();
+    let review = library.frame_review();
+    let run = review.start_measurement(&scope, &[]).await.unwrap();
+    assert_eq!(finished(review, run.operation_id).await.state, RunState::Completed);
+    let path = |name: &str| root.join(name).display().to_string();
+    let exports = temp.path().join("exports");
+    std::fs::create_dir(&exports).unwrap();
+    let csv = exports.join("a.csv");
+    std::fs::write(
+        &csv,
+        export(
+            Some(PREAMBLE),
+            &[row(1, &path("night1/Ha_004.fits")), row(2, &path("night1/Ha_002.fits"))],
+        ),
+    )
+    .unwrap();
+
+    // Changed before review, without a rescan: the row is held and skipped.
+    replace_bytes_keeping_size_and_mtime(&root.join("night1/Ha_002.fits"));
+    let reviewed = review.review_import(&NativePath::from_path(&csv), &scope).await.unwrap();
+    let held = row_of(&reviewed.rows, 2).basis.as_ref().unwrap();
+    assert_eq!(
+        held.sha256.as_deref(),
+        Some(support::digest(&root.join("night1/Ha_002.fits")).as_str()),
+        "the basis is the current bytes, never a cached digest"
+    );
+    assert_ne!(held.fingerprint.content_sha256, held.sha256, "the recorded digest differs");
+    let confirmed = review.confirm_import(reviewed.review_id, &[]).await.unwrap();
+    let attached: Vec<u64> = confirmed.attached.iter().map(|row| row.index.unwrap()).collect();
+    let unattached: Vec<u64> = confirmed.unattached.iter().map(|row| row.index.unwrap()).collect();
+    assert_eq!((attached, unattached), (vec![1], vec![2]), "the good row imports");
+    let states = review.frame_states(&scope).await.unwrap();
+    let imported = |name: &str| {
+        states.iter().find(|state| state.asset_id == id(name)).unwrap().imported.clone()
+    };
+    assert_ne!(imported("night1/Ha_004.fits"), [] as [platevault_core::ImportedValue; 0]);
+    assert!(imported("night1/Ha_002.fits").is_empty(), "a held row attaches nothing");
+
+    // Changed between review and confirmation: refused, nothing written.
+    let again = review.review_import(&NativePath::from_path(&csv), &scope).await.unwrap();
+    replace_bytes_keeping_size_and_mtime(&root.join("night1/Ha_004.fits"));
+    let refused = review.confirm_import(again.review_id, &[]).await;
+    assert!(
+        matches!(refused, Err(LibraryError::Conflict { id: asset, .. }) if asset == id("night1/Ha_004.fits")),
+        "{refused:?}"
+    );
+    assert_eq!(review.import_review(again.review_id).await.unwrap(), again, "nothing written");
+}

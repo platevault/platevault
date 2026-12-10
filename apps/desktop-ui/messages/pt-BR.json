@@ -1466,6 +1466,15 @@
   "project_no_sessions_add": "Nenhuma sessão adicionada",
   "project_sessions_none": "Nenhuma sessão mantida",
   "project_none_tonight": "Nenhuma hoje à noite",
+  "project_planning": "Planejamento",
+  "project_planning_of": "Planejamento de {name}",
+  "project_planning_pick_site": "Escolha um local de planejamento para ver as janelas desta noite.",
+  "project_planning_criteria_failed": "Não foi possível ler os critérios de Início",
+  "project_next_window": "Próxima janela",
+  "project_next_window_line": "{night}, {range}",
+  "project_goal_gaps": "Metas pendentes",
+  "project_gap_channel_left": "{channel}: faltam {amount}",
+  "project_gap_left": "Faltam {amount}",
   "project_archived_of": "Sessões arquivadas de {name}",
   "project_col_archive_path": "Caminho do arquivo",
   "project_remove_named": "Remover {name}",
@@ -2573,6 +2582,32 @@
   "location_link_symlinks": "Links simbólicos",
   "location_links_none": "Sem suporte",
   "location_unreadable_folders": "Pastas ilegíveis na última varredura",
+  "location_scope_retry": "Escanear {path} de novo",
+  "location_unread_folders_since": "Pastas que nenhuma varredura leu desde que falharam",
+  "location_unread_folders_hint": "Cada uma fica aqui até que termine uma varredura dela ou de uma pasta acima dela. Um Reescanear do local inteiro concluído substitui esta lista; uma varredura cancelada ou com falha não muda nada.",
+  "location_scan_history_capped": "Resultados de varreduras mais antigas não verificados: só as {n} varreduras mais recentes foram lidas, então uma pasta que falhou antes pode não aparecer aqui. Um Reescanear concluído verifica todas as pastas.",
+  "location_scan_status_running": "Escaneando {name}: {found} encontrados, {read} lidos",
+  "location_scan_status_completed": "{name}: varredura concluída",
+  "location_scan_status_partial": [
+    {
+      "declarations": [
+        "input name",
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{name}: varredura incompleta, {n} pasta não pôde ser lida",
+        "countPlural=*": "{name}: varredura incompleta, {n} pastas não puderam ser lidas"
+      }
+    }
+  ],
+  "location_scan_status_failed": "{name}: a varredura falhou",
+  "location_scan_status_canceled": "{name}: varredura cancelada",
+  "location_scan_status_unread": "{name}: não foi possível ler o status da varredura",
   "settings_none": "Nenhum",
   "location_label": "Local",
   "location_copies_count": [
@@ -4654,6 +4689,14 @@
   "review_histogram_bin_last": "≥ {from} ADU · {count} px · {percent} %",
   "review_histogram_extremes": "Mín {min} · Máx {max}",
   "review_import_measurements_ellipsis": "Importar medições…",
+  "review_import_reading": "Lendo a exportação",
+  "review_import_imported_unverified": "Importado, não verificado",
+  "review_import_reason_units": "sem unidades",
+  "review_import_reason_unknown": "sem equivalente no PlateVault",
+  "review_import_reason_circular_psf": "a exportação ajustou uma PSF circular, então a excentricidade não foi medida",
+  "review_import_reason_not_supported": "o PlateVault não importa esta coluna",
+  "importdlg_changed_since_review": "Nada foi importado: o conteúdo de um quadro mudou depois desta revisão. Escolha a exportação de novo para revisá-la.",
+  "importdlg_held_title": "Linhas retidas para revisão",
   "review_imported_measurements_ellipsis": [
     {
       "declarations": [
@@ -7278,6 +7321,10 @@
   "output_choose_file_first": "Escolha primeiro um arquivo em Processing",
   "output_copied_from": "Copiado de",
   "output_kind_channel": "Tipo e canal",
+  "output_kind_name": "Nome do tipo",
+  "output_refused_kind_name": "Dê um nome ao tipo primeiro",
+  "output_channel_name": "Nome do canal",
+  "output_refused_channel_name": "Dê um nome ao canal primeiro",
   "output_kind_channel_title": "Tipo e canal de {name}",
   "output_name_in_output": "Nome em Output",
   "output_no_folder": "Ainda não há pasta do projeto",
@@ -7448,6 +7495,10 @@
   "view_review_previous_first": "Revise primeiro View (previous)",
   "view_sheet_refresh": "Mostrar alterações recentes",
   "view_sheet_stale": "O projeto mudou desde que isto foi aberto",
+  "project_apply_first_session": "{session}: {frames} em {group}",
+  "view_changes_loading": "Lendo as alterações que este Aplicar faz",
+  "view_changes_unread": "Não foi possível ler as alterações que este Aplicar faz",
+  "view_changes_mismatch": "A lista de alterações é de outra revisão do projeto",
   "view_siril_needs_links": "Os conjuntos do Siril sempre usam links simbólicos",
   "view_siril_set_counts": "{lights} lights · {flats} flats · {darks} darks · {biases} biases",
   "view_tree_of": "Nova View de {name}",

@@ -6,12 +6,13 @@
  */
 import { QueryClientProvider } from "@tanstack/react-query"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
-import type { ApplyPreview_Serialize, ApplyReport_Serialize, ApplyStatus_Serialize, NativePathWire, ProjectSummary, WrapUpStatus } from "@/api/ipc"
+import type { ApplyPreview_Serialize, ApplyReport_Serialize, ApplyStatus_Serialize, NativePathWire, ProjectInputs_Serialize, ProjectSummary, WrapUpStatus } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { m } from "@/lib/i18n"
 import { ApplySheet } from "./apply-sheet"
+import { applyPreviewQuery, inputsQuery } from "./queries"
 import { resetApplyRuns, startApply } from "./apply-run"
 import { applyBlocker, stopText } from "./apply-words"
 import { outputName } from "./output-tab"
@@ -39,6 +40,19 @@ function preview(over: Partial<ApplyPreview_Serialize> = {}): ApplyPreview_Seria
   }
 }
 
+/** The Project's Sessions read at `revision`, as `project_inputs` returns it: nothing pending before the first Apply. */
+function inputsAt(revision: number): ProjectInputs_Serialize {
+  return {
+    desired: { projectId: PROJECT, revision, lifecycle: "open", settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") }, groups: [], sessions: [], captures: [] },
+    keywords: { group: "GROUP", panel: "PANEL" },
+    folders: [],
+    pending: [],
+    suggestions: [],
+    panels: [],
+    panelOffers: [],
+  }
+}
+
 function report(over: Partial<ApplyReport_Serialize> = {}): ApplyReport_Serialize {
   return { projectId: PROJECT, operationId: "op", generation: 1, outcome: "applied", failures: [], foreign: [], leftovers: [], keptMissing: [], correctedValues: 0, patchedCopies: 0, footprint: { frames: 0, bytes: 0, cloned: 0 }, stop: null, ...over }
 }
@@ -58,7 +72,7 @@ describe("Apply sheet", () => {
     const applied: unknown[] = []
     mockIPC((command, args) => {
       if (command === "project_apply_preview") return preview(reads++ === 0 ? {} : { basisDigest: "digest-b", desiredRevision: 5 })
-      if (command === "project_inputs") return null
+      if (command === "project_inputs") return inputsAt(4)
       if (command === "project_apply") {
         applied.push((args as { request: unknown }).request)
         return running
@@ -78,6 +92,40 @@ describe("Apply sheet", () => {
     expect(await screen.findByText(m.view_sheet_stale())).toBeInTheDocument()
     expect(screen.getByRole("button", { name: m.project_apply() })).toHaveAttribute("aria-disabled", "true")
     expect(applied).toEqual([])
+  })
+
+  it("Show latest: a read in flight before it never enables Apply, only the new read does", async () => {
+    let inputsCalls = 0
+    let previews = 0
+    const held: Array<(rows: ProjectInputs_Serialize) => void> = []
+    const hold = () => new Promise<ProjectInputs_Serialize>((resolve) => held.push(resolve))
+    mockIPC((command) => {
+      // Same Project revision throughout: only the basis digest moves.
+      if (command === "project_apply_preview") return preview(previews++ === 0 ? {} : { basisDigest: "digest-b" })
+      if (command === "project_inputs") return inputsCalls++ === 0 ? inputsAt(4) : hold()
+      return null
+    })
+    const client = createQueryClient()
+    render(
+      <QueryClientProvider client={client}>
+        <ApplySheet header={HEADER} onClose={() => undefined} />
+      </QueryClientProvider>,
+    )
+    const apply = () => screen.getByRole("button", { name: m.project_apply() })
+    await waitFor(() => expect(apply()).not.toHaveAttribute("aria-disabled", "true"))
+    // A background read starts and is held; the preview moves, so the sheet offers Show latest.
+    void client.refetchQueries({ queryKey: applyPreviewQuery(PROJECT).queryKey })
+    void client.fetchQuery({ ...inputsQuery(PROJECT), staleTime: 0 })
+    await waitFor(() => expect(held.length).toBe(1))
+    fireEvent.click(await screen.findByRole("button", { name: m.view_sheet_refresh() }))
+    await waitFor(() => expect(held.length).toBe(2))
+    expect(apply()).toHaveAttribute("aria-disabled", "true")
+    // The old background reply arrives first.
+    await act(async () => held[0]?.(inputsAt(4)))
+    expect(apply()).toHaveAttribute("aria-disabled", "true")
+    // The read Show latest started arrives: now Apply may enable.
+    await act(async () => held[1]?.(inputsAt(4)))
+    await waitFor(() => expect(apply()).not.toHaveAttribute("aria-disabled", "true"))
   })
 
   it("lists every blocker with where it is resolved, and Apply stays unavailable", async () => {

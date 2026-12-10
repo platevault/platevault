@@ -56,6 +56,7 @@ import { BoxTable } from "@/components/app/box"
 import type { Action, Column } from "@/components/app/contracts"
 import { KeyValueList, type KeyValueItem } from "@/components/app/data"
 import { ActionError, DetailSkeleton, EmptyState, TableSkeleton } from "@/components/app/feedback"
+import { usePlanningSite } from "@/components/domain/planning-site"
 import { DarkLine, MoonLine } from "@/components/domain/sky-lines"
 import { type GradeBadge, GradeBadges } from "@/components/domain/grade-badges"
 import type { PathItem } from "@/components/app/page"
@@ -76,7 +77,9 @@ export function TargetPage() {
   const navigate = useNavigate()
   const { targetId } = useParams({ strict: false }) as { targetId: string }
   const search = useSearch({ strict: false }) as SearchParams
-  const read = useQuery(libraryQueryWhen("targetsGet", [targetId, targetContext(search)]))
+  const shared = usePlanningSite()
+  // The URL's site wins; without one the list's shared planning site applies (J20 S7).
+  const read = useQuery(libraryQueryWhen("targetsGet", [targetId, { ...targetContext(search), siteId: search.site ?? shared }]))
   const detail = read.data
   const path = [{ label: m.nav_targets(), link: { to: "/targets", search: search as Record<string, string> } }]
   const failure = failureOf(read.error)
