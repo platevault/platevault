@@ -159,7 +159,11 @@ async fn exposure_mismatch_warns_per_subject_and_channel() {
         goals: vec![GoalInput {
             target_id: target.candidate.id,
             group_id: None,
-            goal: GoalSpec::Integration { channel: Some("Ha".into()), goal_seconds: 36_000 },
+            goal: GoalSpec::Integration {
+                channel: Some("Ha".into()),
+                goal_seconds: 36_000,
+                quality_bars: Vec::new(),
+            },
         }],
     };
     let project = catalog.create_project(&input).await.unwrap();
