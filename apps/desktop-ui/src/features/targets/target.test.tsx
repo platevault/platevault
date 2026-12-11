@@ -600,6 +600,21 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
   }
 
   it(
+    "lists each session of the Target as a dated row with its channel and frames",
+    async () => {
+      host({ targets_get: detail, library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }, { sessionId: "s-mix" }), library_session: librarySession })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_library() })
+      const table = await within(box).findByRole("table", { name: m.nav_sessions() })
+      await waitFor(() => expect(within(table).getByText(formatNight("2026-09-18", true))).toBeInTheDocument())
+      expect(within(table).getByText(formatNight("2026-09-12", true))).toBeInTheDocument()
+      expect(within(table).getByText(formatNight("2026-09-20", true))).toBeInTheDocument()
+      expect(within(table).getAllByRole("row")).toHaveLength(4)
+    },
+    TEST_MS,
+  )
+
+  it(
     "names each session by its night, channel and exposure, and adds the picked one at the revisions the preview read",
     async () => {
       const user = userEvent.setup()
@@ -698,7 +713,10 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       await user.keyboard("{ArrowDown}")
       await user.click(await screen.findByRole("option", { name: "Other Project" }))
       await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
-      await user.click(sessionBoxes(dialog)[0]!)
+      // The sessions are already read, so the first is picked at once: wait for that, then pick the other two.
+      await waitFor(() => expect(sessionBoxes(dialog)[1]).toBeChecked())
+      await user.click(sessionBoxes(dialog)[2]!)
+      await user.click(sessionBoxes(dialog)[3]!)
       const before = lib.sent("project_add_session").length
       expect(trigger).toHaveTextContent("Other Project")
       const retry = await within(dialog).findByRole("button", { name: m.verb_retry() })
