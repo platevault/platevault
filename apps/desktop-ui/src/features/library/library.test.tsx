@@ -720,7 +720,8 @@ describe("Session intake", () => {
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
     await user.click(add())
     await waitFor(() => expect(added).toHaveLength(2))
-    expect(added[1]).toEqual({ session: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 8 }, projectId: "p1", expectedRevision: 5 })
+    // The preview's Target goes with it, so a Target edit since the preview is refused (D-W124).
+    expect(added[1]).toEqual({ session: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 8 }, targetId: "t-ngc7000", projectId: "p1", expectedRevision: 5 })
   })
 })
 
@@ -899,6 +900,26 @@ describe("Home", () => {
     await user.click(save)
     await waitFor(() => expect(saved).toHaveLength(2))
     expect(saved[1]).toEqual({ criteria: { ...CRITERIA, minAltitudeDeg: 35 }, expectedRevision: 3 })
+  })
+
+  it("creates a Project from a pending session with the Target its prefill was read for (D-W124)", async () => {
+    const summary = librarySession().detail.summary
+    const created: Record<string, unknown>[] = []
+    eventHost((command, args) => {
+      if (command === "home_dashboard")
+        return { ...dashboard(tonight()), topLine: { needsTarget: 0, notInAnyProject: 1, needsCalibration: 0 }, newSessions: { needsTarget: [], notInProject: [{ session: summary, actions: [{ kind: "create_project" }] }], unreviewed: [], readyToAdd: [] } }
+      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 1 }
+      if (command === "project_prefill_from_session") return { name: "M 81", notes: null, subjects: [{ targetId: "t-m81", name: null }], rigIds: ["rig-1"], goals: [] }
+      if (command === "project_create_from_session") {
+        created.push(args)
+        return { id: "p-new" }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/")
+    await user.click(await screen.findByRole("button", { name: m.newproject_create() }))
+    await waitFor(() => expect(created).toHaveLength(1))
+    expect(created[0]).toMatchObject({ session: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 7 }, targetId: "t-m81", input: { name: "M 81" } })
   })
 
   it("shows a library refusal that names a field on that field, until the user changes it", async () => {

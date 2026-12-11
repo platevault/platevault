@@ -56,23 +56,27 @@ pub async fn project_prefill_from_session(
 }
 
 /// Create Project from a session row: the Project `input` describes, holding
-/// the session in a group of its rig, at revision 1. Only a session whose
-/// calibration is settled is held; otherwise no Project is saved.
+/// the session in a group of its rig, at revision 1. `target_id` is the
+/// Target the prefill was read for, apart from `input`'s editable subjects.
+/// Only a session whose calibration is settled is held; otherwise no Project
+/// is saved.
 ///
 /// # Errors
 /// `InvalidInput` naming every admission blocker, such as the calibration
 /// kinds to choose first, for invalid fields, or for a session with no
 /// confirmed Target or rig; `Conflict` for a session changed since it was
-/// read; `NotFound` for an unknown session, Target or rig.
+/// read or whose current Target is no longer `target_id`; `NotFound` for an
+/// unknown session, Target or rig.
 #[tauri::command]
 #[specta::specta]
 pub async fn project_create_from_session(
     library: State<'_, Arc<Library>>,
     session: ExpectedSession,
+    target_id: Uuid,
     input: ProjectInput,
 ) -> Reply<Project> {
     library
-        .create_project_from_session(&input, &session)
+        .create_project_from_session(&input, target_id, &session)
         .await
         .map_err(fail(Some(session.session_id)))
 }
@@ -100,9 +104,11 @@ pub async fn project_preview_session_addition(
 /// Add to Project as previewed: the session joins a group of its rig, with
 /// its Target as a subject and its rig when the Project lacks them, in one
 /// Project revision. Only a session whose calibration is settled joins.
+/// `target_id` is the preview's Target.
 ///
 /// # Errors
-/// `Conflict` for a stale Project revision or a changed session; `NotFound`
+/// `Conflict` for a stale Project revision, a changed session or one whose
+/// current Target is no longer `target_id`; `NotFound`
 /// for an unknown session or Project; `InvalidInput` naming every admission
 /// blocker, such as the calibration kinds to choose first, or for a session
 /// with no confirmed Target or rig or one the Project already holds.
@@ -111,11 +117,12 @@ pub async fn project_preview_session_addition(
 pub async fn project_add_session(
     library: State<'_, Arc<Library>>,
     session: ExpectedSession,
+    target_id: Uuid,
     project_id: Uuid,
     expected_revision: Revision,
 ) -> Reply<ProjectAdded> {
     library
-        .add_session_to_project(&session, project_id, expected_revision)
+        .add_session_to_project(&session, target_id, project_id, expected_revision)
         .await
         .map_err(fail(Some(project_id)))
 }

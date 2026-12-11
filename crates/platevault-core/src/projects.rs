@@ -144,8 +144,9 @@ impl Library {
     /// the session joins whole, placed as [`Self::add_project_sessions`]
     /// places it, with its Target as a subject and its rig when the Project
     /// lacks them, in one Project revision. Only a session whose calibration
-    /// is settled joins. It commits only on the session and Project revision
-    /// the user previewed (`Catalog::preview_project_addition`).
+    /// is settled joins. It commits only on the session, its Target
+    /// `target_id` and the Project revision the user previewed
+    /// (`Catalog::preview_project_addition`).
     ///
     /// # Errors
     /// `InvalidInput` naming every admission blocker, such as the calibration
@@ -154,6 +155,7 @@ impl Library {
     pub async fn add_session_to_project(
         &self,
         session: &ExpectedSession,
+        target_id: Uuid,
         project_id: Uuid,
         expected_revision: Revision,
     ) -> Result<ProjectAdded, LibraryError> {
@@ -164,6 +166,7 @@ impl Library {
         catalog
             .add_session_to_project(
                 session,
+                target_id,
                 project_id,
                 expected_revision,
                 &plan.groups,
@@ -173,7 +176,8 @@ impl Library {
     }
 
     /// Create Project from a session row (LIB-FR-17, PRJ-FR-01): the Project
-    /// `input` describes, as `Catalog::project_prefill` prefills it, holding
+    /// `input` describes, as `Catalog::project_prefill` prefills it for the
+    /// Target `target_id`, holding
     /// the session in a new group of its rig, all at revision 1. Like Add to
     /// Project it holds only a session whose calibration is settled;
     /// otherwise no Project is saved.
@@ -184,11 +188,14 @@ impl Library {
     pub async fn create_project_from_session(
         &self,
         input: &ProjectInput,
+        target_id: Uuid,
         session: &ExpectedSession,
     ) -> Result<Project, LibraryError> {
         let add = [SessionToAdd { session_id: session.session_id, expected: None }];
         let plan = self.placement(&[], &add, None).await?;
-        self.catalog().create_project_with_session(input, session, &plan.groups, &plan.adds).await
+        self.catalog()
+            .create_project_with_session(input, target_id, session, &plan.groups, &plan.adds)
+            .await
     }
 
     /// Where `sessions` go in a Project with `groups`: into `group` when

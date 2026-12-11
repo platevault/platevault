@@ -2,7 +2,7 @@
  * Add to Project for one session (PRJ-FR-19, LIB-FR-17): the user picks an
  * open Project, the library says what the addition adds (the session's
  * Target as a subject, its rig when the Project lacks it), and Add commits
- * exactly that addition at the revisions it was computed on. A stale
+ * exactly that addition at the revisions and Target it was computed on. A stale
  * Project or session is refused as `conflict`; the dialog stays open with
  * the choice, and the preview reads again.
  */
@@ -46,7 +46,7 @@ export function AddToProjectDialog({ session, sessionName, open, onOpenChange }:
         unavailable,
         run: async () => {
           if (!addition || !project) return
-          const result = await homeWrite(client, () => library.projectAddSession(addition.session, addition.projectId, addition.projectRevision))
+          const result = await homeWrite(client, () => library.projectAddSession(addition.session, addition.targetId, addition.projectId, addition.projectRevision))
           if (result.ok) toast({ message: m.session_added_to_project({ session: sessionName, project: project.name }) })
           return result
         },

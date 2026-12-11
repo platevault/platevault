@@ -354,16 +354,19 @@ export const commands = {
 	projectPrefillFromSession: (sessionId: string) => typedError<ProjectInput, ErrorResponse>(__TAURI_INVOKE("project_prefill_from_session", { sessionId })),
 	/**
 	 *  Create Project from a session row: the Project `input` describes, holding
-	 *  the session in a group of its rig, at revision 1. Only a session whose
-	 *  calibration is settled is held; otherwise no Project is saved.
+	 *  the session in a group of its rig, at revision 1. `target_id` is the
+	 *  Target the prefill was read for, apart from `input`'s editable subjects.
+	 *  Only a session whose calibration is settled is held; otherwise no Project
+	 *  is saved.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` naming every admission blocker, such as the calibration
 	 *  kinds to choose first, for invalid fields, or for a session with no
 	 *  confirmed Target or rig; `Conflict` for a session changed since it was
-	 *  read; `NotFound` for an unknown session, Target or rig.
+	 *  read or whose current Target is no longer `target_id`; `NotFound` for an
+	 *  unknown session, Target or rig.
 	 */
-	projectCreateFromSession: (session: ExpectedSession, input: ProjectInput) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_create_from_session", { session, input })),
+	projectCreateFromSession: (session: ExpectedSession, targetId: string, input: ProjectInput) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_create_from_session", { session, targetId, input })),
 	/**
 	 *  What Add to Project would add for the session, with the note naming a rig
 	 *  it adds. Nothing is saved.
@@ -377,14 +380,16 @@ export const commands = {
 	 *  Add to Project as previewed: the session joins a group of its rig, with
 	 *  its Target as a subject and its rig when the Project lacks them, in one
 	 *  Project revision. Only a session whose calibration is settled joins.
+	 *  `target_id` is the preview's Target.
 	 * 
 	 *  # Errors
-	 *  `Conflict` for a stale Project revision or a changed session; `NotFound`
+	 *  `Conflict` for a stale Project revision, a changed session or one whose
+	 *  current Target is no longer `target_id`; `NotFound`
 	 *  for an unknown session or Project; `InvalidInput` naming every admission
 	 *  blocker, such as the calibration kinds to choose first, or for a session
 	 *  with no confirmed Target or rig or one the Project already holds.
 	 */
-	projectAddSession: (session: ExpectedSession, projectId: string, expectedRevision: number) => typedError<ProjectAdded, ErrorResponse>(__TAURI_INVOKE("project_add_session", { session, projectId, expectedRevision })),
+	projectAddSession: (session: ExpectedSession, targetId: string, projectId: string, expectedRevision: number) => typedError<ProjectAdded, ErrorResponse>(__TAURI_INVOKE("project_add_session", { session, targetId, projectId, expectedRevision })),
 	/**
 	 *  Create an open Project at revision 1 with its subjects (the Target it was
 	 *  opened from first), rigs and goals. Writes only Project rows.

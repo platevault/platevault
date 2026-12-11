@@ -104,18 +104,20 @@ impl Catalog {
     /// confirmed Target as the Project's last subject unless it is one and
     /// its confirmed rig as the last rig when the Project lacks it, all in
     /// one Project revision. `groups` and `adds` are core's placement of this
-    /// one session. It commits only on `expected` and `expected_revision`, as
-    /// previewed, and returns what it added.
+    /// one session. It commits only on `expected`, `target_id` and
+    /// `expected_revision`, as previewed, and returns what it added.
     ///
     /// # Errors
     /// `Conflict` for a stale Project revision or a session whose grouping or
-    /// decisions changed since `expected`; `NotFound` for an unknown session,
+    /// decisions changed since `expected`; `StalePrefill` when the session's
+    /// current Target, re-read in this write, is no longer `target_id`; `NotFound` for an unknown session,
     /// Project or group; `InvalidInput` when the session has no confirmed
     /// Target, for an add of any other session, and as
     /// [`Catalog::add_project_sessions`] for every admission blocker.
     pub async fn add_session_to_project(
         &self,
         expected: &ExpectedSession,
+        target_id: Uuid,
         project_id: Uuid,
         expected_revision: Revision,
         groups: &[NewGroup],
@@ -126,6 +128,7 @@ impl Catalog {
             let next = project_inputs::begin_edit(conn, project_id, expected_revision).await?;
             check_expected_sessions(conn, std::slice::from_ref(expected)).await?;
             let basis = SessionBasis::read(conn, expected.session_id).await?;
+            basis.require_target(target_id)?;
             let addition = addition(conn, &basis, project_id).await?;
             project_inputs::add_members(conn, project_id, groups, adds).await?;
             commit_revision(conn, project_id, next).await?;
@@ -138,17 +141,20 @@ impl Catalog {
     /// Project from `input`, prefilled by [`Catalog::project_prefill`],
     /// holding the session whole through the membership add, all at its
     /// first revision. Like Add to Project it holds only a session admission
-    /// lets join; otherwise no Project is saved. `groups` and `adds` are
-    /// core's placement of this one session in a Project with no groups.
+    /// lets join; otherwise no Project is saved. `target_id` is the Target
+    /// the prefill was read for, carried apart from `input`'s editable
+    /// subjects. `groups` and `adds` are core's placement of this one session
+    /// in a Project with no groups.
     ///
     /// # Errors
     /// As [`Catalog::create_project`], and as
     /// [`Catalog::add_session_to_project`] for the session; `StalePrefill`
-    /// when the session's current Target, re-read in this write, is none or
-    /// not one of `input`'s subjects.
+    /// when the session's current Target, re-read in this write, is not
+    /// `target_id` or not one of `input`'s subjects.
     pub async fn create_project_with_session(
         &self,
         input: &ProjectInput,
+        target_id: Uuid,
         expected: &ExpectedSession,
         groups: &[NewGroup],
         adds: &[SessionAdd],
@@ -156,7 +162,7 @@ impl Catalog {
         require_only(expected, adds)?;
         let project = write_txn!(self, |conn| {
             check_expected_sessions(conn, std::slice::from_ref(expected)).await?;
-            require_current_prefill(conn, expected.session_id, input).await?;
+            require_current_prefill(conn, expected.session_id, target_id, input).await?;
             let id = insert_project(conn, input).await?;
             project_inputs::add_members(conn, id, groups, adds).await?;
             load_project(conn, id).await?
@@ -165,18 +171,26 @@ impl Catalog {
     }
 }
 
-/// The session's current Target, re-read in the write's snapshot, must be one
-/// of the submitted subjects: a Target edit since the prefill (D-W124) need not
-/// change the session's revisions, so `ExpectedSession` cannot catch it.
+/// The session's current Target, re-read in the write's snapshot, must still
+/// be `prefilled`, the Target the prefill was read for, and one of the
+/// submitted subjects: a Target edit since the prefill (D-W124) need not
+/// change the session's revisions, so `ExpectedSession` cannot catch it, and
+/// an edited subject list may name the new Target too.
 async fn require_current_prefill(
     conn: &mut SqliteConnection,
     session_id: Uuid,
+    prefilled: Uuid,
     input: &ProjectInput,
 ) -> Result<()> {
     let targets = CurrentTargets::read(conn).await?;
     let current = admission::session_target(conn, session_id, &targets).await?.target();
     match current {
-        Some(target) if input.subjects.iter().any(|subject| subject.target_id == target) => Ok(()),
+        Some(target)
+            if target == prefilled
+                && input.subjects.iter().any(|subject| subject.target_id == target) =>
+        {
+            Ok(())
+        }
         current => Err(LibraryError::StalePrefill { session_id, current }),
     }
 }
@@ -305,6 +319,19 @@ impl SessionBasis {
             target_id,
             rig_id: rig_id.as_deref().map(parse_uuid).transpose()?,
         })
+    }
+
+    /// The Target the caller previewed must still be the session's current
+    /// one: a Target edit (D-W124) need not change the session's revisions.
+    const fn require_target(&self, previewed: Uuid) -> Result<()> {
+        if self.target_id.as_u128() == previewed.as_u128() {
+            Ok(())
+        } else {
+            Err(LibraryError::StalePrefill {
+                session_id: self.session.id,
+                current: Some(self.target_id),
+            })
+        }
     }
 
     const fn expected(&self) -> ExpectedSession {

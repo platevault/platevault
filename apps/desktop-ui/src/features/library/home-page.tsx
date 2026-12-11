@@ -238,7 +238,11 @@ function PendingTable({ dashboard, rows: dashboardRows, follow }: { dashboard: H
           run: async () => {
             const input = await library.projectPrefillFromSession(w.sessionId)
             if (!input.ok) return input
-            const created = await homeWrite(client, () => library.projectCreateFromSession(expectedOf(summary), input.data))
+            // The Target the prefill was read for, apart from its editable subjects.
+            const targetId = input.data.subjects[0]?.targetId
+            // The library prefills exactly one subject; a rejected run reports anything else.
+            if (!targetId) throw new Error("the prefill names no Target")
+            const created = await homeWrite(client, () => library.projectCreateFromSession(expectedOf(summary), targetId, input.data))
             if (created.ok) follow(projectLink(created.data.id))
             return created
           },

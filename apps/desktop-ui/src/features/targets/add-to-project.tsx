@@ -45,7 +45,7 @@ async function addAll(
   let revision = additions[0]?.projectRevision ?? 0
   let failed: ActionResult<ProjectAdded[]> | undefined
   for (const addition of additions) {
-    const result = await library.projectAddSession(addition.session, addition.projectId, revision)
+    const result = await library.projectAddSession(addition.session, addition.targetId, addition.projectId, revision)
     if (!result.ok) {
       failed = result
       break
