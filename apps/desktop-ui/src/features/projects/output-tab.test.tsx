@@ -396,6 +396,28 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
       expect(within(results).queryByText("masterDark.xisf")).toBeNull()
     })
 
+    it("shows a master found after mount, without remounting", async () => {
+      let found = false
+      host({ project_processing_masters_list: () => (found ? [listing()] : []) })
+      renderOutput()
+      expect(await screen.findByText(m.project_output_masters_empty())).toBeInTheDocument()
+      found = true
+      expect(await screen.findByRole("rowheader", { name: "masterDark.xisf" }, { timeout: 4000 })).toBeInTheDocument()
+    })
+
+    it("refreshes the masters when Rescan finishes", async () => {
+      const user = userEvent.setup()
+      let found = false
+      const { sent } = host({ project_processing_masters_list: () => (found ? [listing()] : []), project_output_rescan: () => { found = true; return [] } })
+      renderOutput()
+      expect(await screen.findByText(m.project_output_masters_empty())).toBeInTheDocument()
+      await user.click((await screen.findAllByRole("button", { name: m.common_more() })).at(-1)!)
+      await user.click(await screen.findByRole("menuitem", { name: m.output_rescan() }))
+      await waitFor(() => expect(sent("project_output_rescan")).toHaveLength(1))
+      // Under the 1 s poll: only the Rescan's own refresh can show it this fast.
+      expect(await screen.findByRole("rowheader", { name: "masterDark.xisf" }, { timeout: 400 })).toBeInTheDocument()
+    })
+
     it("shows a failed read as an error, not as an empty list", async () => {
       host({ project_processing_masters_list: () => Promise.reject(refusal("not_found")) })
       renderOutput()
@@ -445,6 +467,9 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
       const again = await screen.findByRole("button", { name: m.project_output_offer_again() })
       expect(hide).toHaveAttribute("aria-disabled", "true")
       expect(again).toHaveAttribute("aria-disabled", "true")
+      const why = lifecycle === "closed" ? m.project_closed() : m.status_archived()
+      expect(hide).toHaveAccessibleDescription(`${m.actions_blocked({ action: m.project_output_hide_offer() })} · ${why}`)
+      expect(again).toHaveAccessibleDescription(`${m.actions_blocked({ action: m.project_output_offer_again() })} · ${why}`)
       await user.click(hide)
       await user.click(again)
       expect(sent("project_dismiss_processing_master")).toHaveLength(0)

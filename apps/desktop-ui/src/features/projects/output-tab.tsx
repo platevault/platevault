@@ -115,7 +115,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
         : undefined,
     run: () => setCopying(true),
   }
-  const rescan: Action = { id: "rescan-output", label: m.output_rescan(), icon: RefreshCw, run: async () => { const result = await library.projectOutputRescan(header.id); if (result.ok) client.setQueryData(libraryKey("projectOutputList", header.id), result.data); return result } }
+  const rescan: Action = { id: "rescan-output", label: m.output_rescan(), icon: RefreshCw, run: async () => { const result = await library.projectOutputRescan(header.id); if (result.ok) { client.setQueryData(libraryKey("projectOutputList", header.id), result.data); await client.invalidateQueries({ queryKey: libraryKey("projectProcessingMastersList", header.id) }) } return result } }
   const columns: Column<OutputObservation_Serialize>[] = [
     { id: "file", header: m.dialog_col_file(), cell: (f) => pathText(f.path), sortValue: (f) => pathText(f.path), rowHeader: true, truncate: true },
     { id: "kind", header: m.project_col_kind(), cell: (f) => (locked ? outputKindText(m, f.kind) : kindCell(f)), sortValue: (f) => outputKindText(m, f.kind) },
@@ -200,7 +200,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
     )
   const sections: DetailSection[] = [
     { id: "output", title: m.project_tab_output(), count: output.data?.length, actions: locked ? [] : [copy], more: locked ? [] : [rescan], flush: output.data !== undefined && !locked, content },
-    { id: "masters", title: m.project_output_masters(), flush: true, content: <OutputMasters projectId={header.id} locked={locked} /> },
+    { id: "masters", title: m.project_output_masters(), flush: true, content: <OutputMasters projectId={header.id} lifecycle={header.lifecycle} /> },
   ]
   return (
     <>

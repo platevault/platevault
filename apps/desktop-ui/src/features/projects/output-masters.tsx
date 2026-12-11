@@ -6,7 +6,7 @@
  * adoption and is not offered here.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { failureOf, library, type ProcessingMasterListing } from "@/api/ipc"
+import { failureOf, library, type ProcessingMasterListing, type ProjectSummary } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -15,13 +15,15 @@ import type { Column } from "@/components/app/contracts"
 import { ActionError, TableSkeleton } from "@/components/app/feedback"
 import { failureMessage } from "@/components/app/run-result"
 import { MasterAgeBadge } from "@/components/domain/master-age-badge"
+import { isLocked } from "./queries"
 import { kindText, pathText } from "./words"
 
 /** The section's content: a failed read is an error with Retry, never an empty list. */
-export function OutputMasters({ projectId, locked }: { projectId: string; locked: boolean }) {
+export function OutputMasters({ projectId, lifecycle }: { projectId: string; lifecycle: ProjectSummary["lifecycle"] }) {
+  const locked = isLocked(lifecycle)
   const m = useMessages()
   const client = useQueryClient()
-  const masters = useQuery(libraryQuery("projectProcessingMastersList", projectId))
+  const masters = useQuery({ ...libraryQuery("projectProcessingMastersList", projectId), refetchInterval: locked ? false : 1000 })
   if (masters.error) {
     const failure = failureOf(masters.error)
     return <ActionError message={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void masters.refetch()} />
@@ -51,7 +53,7 @@ export function OutputMasters({ projectId, locked }: { projectId: string; locked
         if (r.offer.state === "adopted") return null
         const label = r.hidden ? m.project_output_offer_again() : m.project_output_hide_offer()
         // A Closed or Archived Project's offers stay as they were (RES-AC-29): name the reason, write nothing.
-        const unavailable = locked ? { action: m.actions_blocked({ action: label }), reason: m.project_closed(), blockers: [] } : undefined
+        const unavailable = locked ? { action: m.actions_blocked({ action: label }), reason: lifecycle === "closed" ? m.project_closed() : m.status_archived(), blockers: [] } : undefined
         return <ActionButton size="xs" action={{ id: `${r.hidden ? "restore" : "hide"}-master`, label, unavailable, run: change(r) }} />
       },
     },
