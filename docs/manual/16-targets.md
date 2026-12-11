@@ -95,4 +95,4 @@ To start a new project for this target:
 
 1. Open the target's page.
 2. Select **New Project…**. The **New Project** dialog opens on **Projects** with the target under **Subjects**.
-3. Fill in the rest as in [Projects](04-projects.md#creating-a-project), then select **Create Project**.
+3. Fill in the rest as in [Projects](10-projects.md#creating-a-project), then select **Create Project**.
