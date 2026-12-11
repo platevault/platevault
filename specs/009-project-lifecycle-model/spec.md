@@ -1,5 +1,7 @@
 # Feature Specification: Project Lifecycle Model
 
+> **Status: Superseded** by spec 065 (Project state) and spec 063 D-W97 (2026-12-11). See specs/065-project-goals/spec.md and specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 > **AMENDED (2026-07-14) by the Q27 framing-layer iteration on
 > [Spec 008 — Project Create, Onboard, And Edit](../008-project-create-onboard-edit/spec.md).**
 > Spec 008 introduces a **framing layer** (`project → framing → session →

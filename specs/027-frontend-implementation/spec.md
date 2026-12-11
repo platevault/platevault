@@ -1,5 +1,7 @@
 # Feature Specification: Desktop Frontend Implementation
 
+> **Status: Superseded** by spec 032 (UI) and the spec 063 clean-slate frontend (2026-12-11). See specs/032-design-v4-implementation/spec.md and specs/063-clean-rebuild-contract/spec.md.
+
 > **Superseded**: All UI layout, navigation, and component design in this spec
 > is superseded by
 > [Spec 032 — Design V4](../032-design-v4-implementation/spec.md), the current UI
