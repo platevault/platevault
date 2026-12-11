@@ -237,7 +237,6 @@ fn scan_folder_blocking(
     folder_abs: &Path,
     root_absolute_path: &Path,
     is_master_item: bool,
-    keep_masters: bool,
 ) -> Result<FolderScan, ContractError> {
     let file_paths = enumerate_item_files(folder_abs, is_master_item);
     if file_paths.is_empty() {
@@ -261,9 +260,9 @@ fn scan_folder_blocking(
     let mut file_work: Vec<FileWork> = Vec::with_capacity(file_paths.len());
     for (abs_path, identity) in &identities {
         let fc = classify_one_file(abs_path, root_absolute_path, &norm_table);
-        // #549/#1286: skip extracted masters when classifying the parent folder.
-        // The source-group command keeps them, as it always did.
-        if fc.is_master && !is_master_item && !keep_masters {
+        // #549/#1286: a detected master is its own inbox item (the scan stores
+        // it), so no entry point groups it into the folder's children.
+        if fc.is_master && !is_master_item {
             continue;
         }
         file_work.push(FileWork { fc, identity: identity.clone() });
@@ -279,7 +278,6 @@ async fn read_and_recheck(
     folder_abs: PathBuf,
     root_absolute_path: PathBuf,
     is_master_item: bool,
-    keep_masters: bool,
     key: &str,
 ) -> Result<FolderScan, ContractError> {
     #[cfg(test)]
@@ -288,7 +286,7 @@ async fn read_and_recheck(
     let scan = tokio::task::spawn_blocking(move || {
         #[cfg(test)]
         test_hooks::fire(test_hooks::Point::ReadWorker, &hook_key);
-        scan_folder_blocking(&scan_folder, &root_absolute_path, is_master_item, keep_masters)
+        scan_folder_blocking(&scan_folder, &root_absolute_path, is_master_item)
     })
     .await
     .map_err(|e| worker_failed("classify scan task", &e))??;
@@ -407,7 +405,6 @@ pub async fn classify(
         folder_abs,
         req.root_absolute_path.clone(),
         is_master_item,
-        false,
         &req.inbox_item_id,
     )
     .await?;
@@ -895,7 +892,6 @@ pub async fn classify_source_group(
         root_absolute_path.join(&sg.relative_path),
         root_absolute_path.to_path_buf(),
         false,
-        true,
         &sg.id,
     )
     .await?;
@@ -2577,14 +2573,14 @@ mod tests {
         write_fits_with_imagetyp(tmp.path(), "a.fits", "Light Frame");
         write_fits_with_imagetyp(tmp.path(), "b.fits", "Light Frame");
         std::fs::write(tmp.path().join("note.txt"), b"x").unwrap();
-        let scan = scan_folder_blocking(tmp.path(), tmp.path(), false, false).unwrap();
+        let scan = scan_folder_blocking(tmp.path(), tmp.path(), false).unwrap();
         assert_eq!(scan.file_paths.len(), 2);
         assert_eq!(scan.file_work.len(), 2);
         assert!(scan.file_work.iter().all(|w| w.identity.size_bytes == Some(2880)));
         assert_ne!(scan.content_signature, "");
 
         let empty = tempfile::tempdir().unwrap();
-        let err = scan_folder_blocking(empty.path(), empty.path(), false, false).err().unwrap();
+        let err = scan_folder_blocking(empty.path(), empty.path(), false).err().unwrap();
         assert_eq!(err.code, ErrorCode::MetadataUnreadable);
     }
 
@@ -6720,6 +6716,49 @@ mod tests {
                 .expect_err("a rejected child insert must fail the command");
             assert_eq!(err.code, ErrorCode::InternalDatabase, "{err:?}");
             assert_eq!(classify_state(&db, sg).await, before, "no child or count change");
+        }
+
+        fn keys(rows: &[persistence_inbox::repositories::inbox::InboxItemRow]) -> Vec<String> {
+            let mut k: Vec<String> = rows.iter().map(|r| r.group_key.clone()).collect();
+            k.sort();
+            k
+        }
+
+        /// astro_plan-cdth7: the group command and a child classify skip the
+        /// same masters, so group, child, group on an unchanged folder gives
+        /// the same children each time.
+        #[tokio::test]
+        async fn master_membership_is_the_same_from_every_entry() {
+            let db = test_db().await;
+            let sg = "sg-cdth7";
+            let tmp = tempfile::tempdir().unwrap();
+            write_fits_full(
+                tmp.path(),
+                "light_a.fits",
+                "Light Frame",
+                Some("M42"),
+                Some("Ha"),
+                Some(300.0),
+                None,
+            );
+            write_fits_with_imagetyp(tmp.path(), "master_dark.fits", "Master Dark");
+            insert_source_group_with_item(&db, sg, "item-cdth7", "root-cdth7", "").await;
+
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+            let first = keys(&inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap());
+            // The master is its own inbox item (the scan stores it), never a child.
+            assert_eq!(first.len(), 1, "{first:?}");
+            assert!(first[0].starts_with("type=light"), "{first:?}");
+            let rows = inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap();
+            let light = rows.iter().find(|r| r.group_key.starts_with("type=light")).unwrap();
+
+            classify(db.pool(), force(&light.id, tmp.path())).await.unwrap();
+            let after_child = keys(&inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap());
+            assert_eq!(after_child, first, "a child classify keeps the same children");
+
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+            let again = keys(&inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap());
+            assert_eq!(again, first);
         }
     }
 }
