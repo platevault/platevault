@@ -223,6 +223,15 @@ describe("Review frame names (STO-IMP-FR-07)", () => {
 })
 
 describe("Review name presets (PIX-FR-16, PIX-AC-17)", () => {
+  it("labels each token preset by its real tokens and promises no frame number", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: m.review_display() }))
+    for (const label of ["Filter, night", "Target, filter, exposure", "Night, camera, gain, temperature"]) {
+      expect(await screen.findByRole("menuitemradio", { name: label })).toBeInTheDocument()
+    }
+  })
+
   it("re-reads the list with the chosen template, renames nothing, remembers it and shows the full path on hover", async () => {
     const { view } = await renderReview()
     const user = userEvent.setup()
@@ -233,17 +242,18 @@ describe("Review name presets (PIX-FR-16, PIX-AC-17)", () => {
     await user.click(screen.getByRole("button", { name: m.review_display() }))
     await user.click(await screen.findByRole("menuitemradio", { name: m.review_name_target_filter() }))
     const template = "{target}_{filter}_{exposure}"
-    await waitFor(() => expect(within(table).getByText(`${template}#1`)).toBeInTheDocument())
-    for (let n = 1; n <= 6; n++) expect(within(table).getByText(`${template}#${n}`)).toBeInTheDocument()
-    await user.hover(within(table).getByText(`${template}#2`))
-    expect(within(table).getByText(`${template}#2`)).toHaveAttribute("title", path(2))
+    await waitFor(() => expect(within(table).getAllByText(template)).toHaveLength(6))
+    // The library adds no frame number: every name is the template's, and each row keeps its own path.
+    const names = within(table).getAllByText(template)
+    await user.hover(names[1]!)
+    expect(names[1]).toHaveAttribute("title", path(2))
     expect(host.calls.some((c) => c.command === "pix_session_review_list" && JSON.stringify((c.args as { names: unknown }).names) === JSON.stringify({ kind: "tokens", template }))).toBe(true)
     expect(host.calls.filter((c) => /rename|mark/.test(c.command))).toEqual([])
     expect(JSON.parse(localStorage.getItem("platevault.review")!).namePreset).toBe("target_filter")
     view.unmount()
     reloadReviewPrefs()
     mountReview()
-    expect(await screen.findByText(`${template}#1`)).toBeInTheDocument()
+    expect(await screen.findAllByText(template)).toHaveLength(6)
   })
 })
 
@@ -625,6 +635,26 @@ describe("Review read-only while intake's Review step is locked (astro-plan-ocyu
 })
 
 describe("Review marks in flight", () => {
+  it("keeps one queue when the Name preset changes between a mark and the next on one frame", async () => {
+    await renderReview()
+    act(() => setReviewPrefs({ autoAdvance: false }))
+    let release!: () => void
+    host.hold = new Promise((resolve) => {
+      release = resolve
+    })
+    press("p")
+    await waitFor(() => expect(marksSent()).toHaveLength(1))
+    act(() => setReviewPrefs({ namePreset: "target_filter" }))
+    expect(await screen.findAllByText("{target}_{filter}_{exposure}")).toHaveLength(6)
+    press("x")
+    act(() => release())
+    await waitFor(() => expect(revisionsSent()).toHaveLength(2))
+    expect(revisionsSent()).toEqual([
+      { assetId: "asset-1", decisionRevision: 1, quality: "usable" },
+      { assetId: "asset-1", decisionRevision: 2, quality: "unusable" },
+    ])
+  })
+
   it("names the revision the first mark recorded when U follows P on one frame at once", async () => {
     await renderReview()
     act(() => setReviewPrefs({ autoAdvance: false }))
