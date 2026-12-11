@@ -384,7 +384,7 @@ pub async fn upgrade_from_33(conn: &mut SqliteConnection) -> Result<()> {
         "ALTER TABLE cameras ADD COLUMN color_kind TEXT \
          CHECK (color_kind IN ('mono', 'osc'))",
         "ALTER TABLE cameras ADD COLUMN pixel_size_um REAL \
-         CHECK (pixel_size_um IS NULL OR pixel_size_um BETWEEN 1e-300 AND 1e300)",
+         CHECK (pixel_size_um IS NULL OR pixel_size_um BETWEEN 4.9e-324 AND 1.7976931348623157e308)",
         "ALTER TABLE cameras ADD COLUMN sensor_width_px INTEGER \
          CHECK (sensor_width_px IS NULL OR sensor_width_px BETWEEN 1 AND 4294967295)",
         "ALTER TABLE cameras ADD COLUMN sensor_height_px INTEGER \
@@ -397,7 +397,7 @@ pub async fn upgrade_from_33(conn: &mut SqliteConnection) -> Result<()> {
     // camera cannot store it. Agreement counts every value the rigs hold.
     for (column, holds) in [
         ("color_kind", "IN ('mono', 'osc')"),
-        ("pixel_size_um", "BETWEEN 1e-300 AND 1e300"),
+        ("pixel_size_um", "BETWEEN 4.9e-324 AND 1.7976931348623157e308"),
         ("sensor_width_px", "BETWEEN 1 AND 4294967295"),
         ("sensor_height_px", "BETWEEN 1 AND 4294967295"),
     ] {

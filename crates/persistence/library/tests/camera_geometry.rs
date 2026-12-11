@@ -183,6 +183,27 @@ async fn a_rig_reads_the_kind_and_sensor_of_the_camera_its_latest_version_mounts
         (Some(ColorKind::Osc), Some(2.9), Some(3096), Some(2080)),
         "the latest version's camera is the source"
     );
+
+    // A stored fallback no u32 holds (a version 33 rig could keep one) is
+    // kept as it is, never read back: renaming the rig still saves.
+    let mut conn = raw(&fx.db).await;
+    exec(
+        &mut conn,
+        "UPDATE equipment SET sensor_width_px = 4294967296 WHERE id = ?1",
+        &[&saved.id.to_string()],
+    )
+    .await;
+    let current = catalog.equipment(saved.id).await.unwrap();
+    let renamed = Equipment { name: "RedCat 51".into(), ..current.clone() };
+    let renamed = catalog.save_equipment(&renamed, Some(current.decision_revision)).await.unwrap();
+    assert_eq!(renamed.name, "RedCat 51");
+    let width: i64 = sqlx::query_scalar("SELECT sensor_width_px FROM equipment WHERE id = ?1")
+        .bind(saved.id.to_string())
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(width, 4_294_967_296, "the fallback is kept as stored");
+    conn.close().await.unwrap();
 }
 
 // ── Version 33 upgrade ───────────────────────────────────────────────────────
