@@ -12,7 +12,7 @@ Use the Targets page to find targets that suit a night. Get reminders and calend
    - **Darkness**
    - **Moon**
    - **Shortest window (min)**
-5. Open **Suitable filters** and choose your filters. The list keeps targets where a chosen filter is good or marginal that night. The longest clear time comes first.
+5. Open **Suitable filters** and choose your filters. The list keeps targets where a chosen filter is good or marginal that night. Without a column sort, the longest clear time comes first.
 6. Read the **Max alt**, **Img time** and **Suitable filters** columns.
 
 ![Targets list for 29 Oct 2026 at Backyard, with M 31 and its suitable filters](images/17-observing-plans-tonight.png)

@@ -43,13 +43,13 @@ The coordinate search uses only the bundled catalogues and your saved targets. I
 7. To delete a saved preset, open **Presets**, point to **Delete** and choose the preset. Then select **Delete**.
 8. To remove every filter, select **Clear filters**.
 
-For the third tab, see [Plan observing nights](17-observing-plans.md).
+To plan a night for your targets, see [Plan observing nights](17-observing-plans.md).
 
 ![The Targets list with the Best tonight preset and a rig chosen](images/16-targets-list.png)
 
 ## Mark favourites and filter by them
 
-1. On a row, select the actions button (**⋯**) at the right.
+1. On a row, open **Actions for** the target's name (the three-dot button) at the right.
 2. Select **Add to favourites** or **Remove from favourites**.
 3. To show only favourites, open **Favourite** and choose **Yes**. Choose **No** for the others, or **All** for every target.
 
@@ -88,11 +88,11 @@ To add this target's sessions to a project you already have:
 1. Open the target's page.
 2. Select **Add to Project…**.
 3. Choose the project in **Projects**.
-4. Under **Sessions**, tick the sessions to add. **Select All** ticks every session.
-5. Read **Adds** to see what the project gains, then select **Add session**. With more than one session ticked, the button reads, for example, **Add 2 sessions**.
+4. Under **Sessions**, tick the sessions to add. **Select All** ticks every available session. Sessions marked **Offline** stay unticked.
+5. If **Adds** shows, read it to see what the project gains. Select **Add session**. With more than one session ticked, the button reads, for example, **Add 2 sessions**.
 
 To start a new project for this target:
 
 1. Open the target's page.
 2. Select **New Project…**. The **New Project** dialog opens on **Projects** with the target under **Subjects**.
-3. Fill in the rest as in [Create and organise projects](10-projects.md), then select **Create Project**.
+3. Fill in the rest as in [Projects](04-projects.md#creating-a-project), then select **Create Project**.
