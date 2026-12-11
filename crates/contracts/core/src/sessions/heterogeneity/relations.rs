@@ -9,7 +9,7 @@ use specta::Type;
 
 use super::shared::{
     BoundedList, CanonicalId, ContractRange, Digest, EntityRef, FiniteDecimal, KeysetListOperation,
-    LegacyCanonicalId, LocalDate, MaterializationKind, MutationContext, NonBlankSafeText,
+    LegacyCanonicalId, LocalDate, MaterializationKind, MutationContext, NonBlankSafeText, Page,
     PageRequest, PortableContractError, RevisionRef, Rfc3339Timestamp, SafeText,
     SupportedFrameKind,
 };
@@ -1296,6 +1296,36 @@ pub struct MosaicEdgeItem {
     pub ordinal: u32,
 }
 
+// Command result pages. Each is a named, non-generic wrapper so the IPC binding
+// generator sees a concrete type. specta-serde 0.0.12 drops the generic
+// argument when a command returns the phase-split generic `Page<T>` directly
+// and emits `Page_Serialize<T>` with an unbound `T`.
+
+/// Page of `panel_group.list`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(transparent)]
+pub struct PanelGroupListPage(pub Page<PanelGroupRevision>);
+
+/// Page of `panel_group.membership.list`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(transparent)]
+pub struct PanelGroupMembershipListPage(pub Page<PanelMembershipItem>);
+
+/// Page of `mosaic.edge.list`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(transparent)]
+pub struct MosaicEdgeListPage(pub Page<MosaicEdgeItem>);
+
+/// Page of `mosaic.panel.list`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(transparent)]
+pub struct MosaicPanelListPage(pub Page<MosaicPanelItem>);
+
+/// Page of `mosaic.object_evidence.list`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(transparent)]
+pub struct MosaicObjectEvidenceListPage(pub Page<MosaicObjectEvidenceItem>);
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -1424,5 +1454,21 @@ mod tests {
         let mut strict_object = item(V4);
         strict_object["canonicalObjectId"] = json!(V4);
         assert!(serde_json::from_value::<MosaicObjectEvidenceItem>(strict_object).is_err());
+    }
+
+    /// A command result page keeps the `Page` wire shape and its basis check.
+    #[test]
+    fn command_result_pages_are_transparent_pages() {
+        let wire = json!({
+            "items": [{ "sessionId": V4, "ordinal": 0 }],
+            "watermark": "w1",
+        });
+        let page: PanelGroupMembershipListPage = serde_json::from_value(wire.clone()).unwrap();
+        let inner: Page<PanelMembershipItem> = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(page.0, inner);
+        assert_eq!(serde_json::to_value(&page).unwrap(), wire);
+
+        let no_basis = json!({ "items": [] });
+        assert!(serde_json::from_value::<PanelGroupMembershipListPage>(no_basis).is_err());
     }
 }

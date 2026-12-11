@@ -86,20 +86,62 @@ export const commands = {
 	 *  Returns `Err(String)` on failure; the stub never fails.
 	 */
 	sessionsMerge: (ids: string[]) => typedError<AcquisitionSession_Serialize, ContractError_Serialize>(__TAURI_INVOKE("sessions_merge", { ids })),
-	/**  `panel_group.query`. */
+	/**
+	 *  `panel_group.query`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`uc::panel_group_query`].
+	 */
 	panelGroupQuery: (request: PanelGroupQueryRequest_Deserialize) => typedError<PanelGroupQueryResponse_Serialize, ContractError_Serialize>(__TAURI_INVOKE("panel_group_query", { request })),
-	/**  `panel_group.list`. */
-	panelGroupList: (request: PanelListRequest_Deserialize) => typedError<Page_Serialize<PanelGroupRevision_Serialize>, ContractError_Serialize>(__TAURI_INVOKE("panel_group_list", { request })),
-	/**  `panel_group.membership.list`. */
-	panelGroupMembershipList: (request: PanelGroupRevisionPageRequest_Deserialize) => typedError<Page_Serialize<PanelMembershipItem>, ContractError_Serialize>(__TAURI_INVOKE("panel_group_membership_list", { request })),
-	/**  `mosaic.query`. */
+	/**
+	 *  `panel_group.list`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`uc::panel_group_list`].
+	 */
+	panelGroupList: (request: PanelListRequest_Deserialize) => typedError<PanelGroupListPage_Serialize, ContractError_Serialize>(__TAURI_INVOKE("panel_group_list", { request })),
+	/**
+	 *  `panel_group.membership.list`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`uc::panel_group_membership_list`].
+	 */
+	panelGroupMembershipList: (request: PanelGroupRevisionPageRequest_Deserialize) => typedError<PanelGroupMembershipListPage_Serialize, ContractError_Serialize>(__TAURI_INVOKE("panel_group_membership_list", { request })),
+	/**
+	 *  `mosaic.query`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`uc::mosaic_query`].
+	 */
 	mosaicQuery: (request: MosaicQueryRequest_Deserialize) => typedError<MosaicQueryResponse_Serialize, ContractError_Serialize>(__TAURI_INVOKE("mosaic_query", { request })),
-	/**  `mosaic.edge.list`. */
-	mosaicEdgeList: (request: MosaicRevisionPageRequest_Deserialize) => typedError<Page_Serialize<MosaicEdgeItem_Serialize>, ContractError_Serialize>(__TAURI_INVOKE("mosaic_edge_list", { request })),
-	/**  `mosaic.panel.list`. */
-	mosaicPanelList: (request: MosaicRevisionPageRequest_Deserialize) => typedError<Page_Serialize<MosaicPanelItem>, ContractError_Serialize>(__TAURI_INVOKE("mosaic_panel_list", { request })),
-	/**  `mosaic.object_evidence.list`. */
-	mosaicObjectEvidenceList: (request: MosaicRevisionPageRequest_Deserialize) => typedError<Page_Serialize<MosaicObjectEvidenceItem>, ContractError_Serialize>(__TAURI_INVOKE("mosaic_object_evidence_list", { request })),
+	/**
+	 *  `mosaic.edge.list`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`uc::mosaic_edge_list`].
+	 */
+	mosaicEdgeList: (request: MosaicRevisionPageRequest_Deserialize) => typedError<MosaicEdgeListPage_Serialize, ContractError_Serialize>(__TAURI_INVOKE("mosaic_edge_list", { request })),
+	/**
+	 *  `mosaic.panel.list`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`uc::mosaic_panel_list`].
+	 */
+	mosaicPanelList: (request: MosaicRevisionPageRequest_Deserialize) => typedError<MosaicPanelListPage_Serialize, ContractError_Serialize>(__TAURI_INVOKE("mosaic_panel_list", { request })),
+	/**
+	 *  `mosaic.object_evidence.list`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`uc::mosaic_object_evidence_list`].
+	 */
+	mosaicObjectEvidenceList: (request: MosaicRevisionPageRequest_Deserialize) => typedError<MosaicObjectEvidenceListPage_Serialize, ContractError_Serialize>(__TAURI_INVOKE("mosaic_object_evidence_list", { request })),
 	/**
 	 *  `calibration.masters.list` — returns all calibration masters from real DB rows.
 	 * 
@@ -7220,6 +7262,15 @@ export type MosaicEdgeItem_Serialize = {
 	ordinal: number,
 };
 
+/**  Page of `mosaic.edge.list`. */
+export type MosaicEdgeListPage = MosaicEdgeListPage_Serialize | MosaicEdgeListPage_Deserialize;
+
+/**  Page of `mosaic.edge.list`. */
+export type MosaicEdgeListPage_Deserialize = Page_Deserialize<MosaicEdgeItem_Deserialize>;
+
+/**  Page of `mosaic.edge.list`. */
+export type MosaicEdgeListPage_Serialize = Page_Serialize<MosaicEdgeItem_Serialize>;
+
 /**
  *  A stored mosaic edge as `mosaic.edge.list` returns it. The panel revision
  *  IDs may be the v4 IDs the Inbox writes; the edge ID stays strict v7.
@@ -7283,12 +7334,30 @@ export type MosaicObjectEvidenceItem = {
 	coverageState: CoverageState,
 };
 
+/**  Page of `mosaic.object_evidence.list`. */
+export type MosaicObjectEvidenceListPage = MosaicObjectEvidenceListPage_Serialize | MosaicObjectEvidenceListPage_Deserialize;
+
+/**  Page of `mosaic.object_evidence.list`. */
+export type MosaicObjectEvidenceListPage_Deserialize = Page_Deserialize<MosaicObjectEvidenceItem>;
+
+/**  Page of `mosaic.object_evidence.list`. */
+export type MosaicObjectEvidenceListPage_Serialize = Page_Serialize<MosaicObjectEvidenceItem>;
+
 /**  Item of `mosaic.panel.list`. */
 export type MosaicPanelItem = {
 	panelGroupId: LegacyCanonicalId,
 	panelRevisionId: LegacyCanonicalId,
 	ordinal: number,
 };
+
+/**  Page of `mosaic.panel.list`. */
+export type MosaicPanelListPage = MosaicPanelListPage_Serialize | MosaicPanelListPage_Deserialize;
+
+/**  Page of `mosaic.panel.list`. */
+export type MosaicPanelListPage_Deserialize = Page_Deserialize<MosaicPanelItem>;
+
+/**  Page of `mosaic.panel.list`. */
+export type MosaicPanelListPage_Serialize = Page_Serialize<MosaicPanelItem>;
 
 export type MosaicQueryRequest = MosaicQueryRequest_Serialize | MosaicQueryRequest_Deserialize;
 
@@ -7727,6 +7796,24 @@ export type Page_Serialize<T> = {
 	watermark?: SafeText | null,
 	nextCursor?: Cursor | null,
 };
+
+/**  Page of `panel_group.list`. */
+export type PanelGroupListPage = PanelGroupListPage_Serialize | PanelGroupListPage_Deserialize;
+
+/**  Page of `panel_group.list`. */
+export type PanelGroupListPage_Deserialize = Page_Deserialize<PanelGroupRevision_Deserialize>;
+
+/**  Page of `panel_group.list`. */
+export type PanelGroupListPage_Serialize = Page_Serialize<PanelGroupRevision_Serialize>;
+
+/**  Page of `panel_group.membership.list`. */
+export type PanelGroupMembershipListPage = PanelGroupMembershipListPage_Serialize | PanelGroupMembershipListPage_Deserialize;
+
+/**  Page of `panel_group.membership.list`. */
+export type PanelGroupMembershipListPage_Deserialize = Page_Deserialize<PanelMembershipItem>;
+
+/**  Page of `panel_group.membership.list`. */
+export type PanelGroupMembershipListPage_Serialize = Page_Serialize<PanelMembershipItem>;
 
 export type PanelGroupQueryRequest = PanelGroupQueryRequest_Serialize | PanelGroupQueryRequest_Deserialize;
 

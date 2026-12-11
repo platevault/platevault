@@ -9,12 +9,11 @@
 
 use app_core::projects::group_queries as uc;
 use contracts_core::sessions::heterogeneity::relations::{
-    MosaicEdgeItem, MosaicObjectEvidenceItem, MosaicPanelItem, MosaicQueryRequest,
-    MosaicQueryResponse, MosaicRevisionPageRequest, PanelGroupQueryRequest,
-    PanelGroupQueryResponse, PanelGroupRevision, PanelGroupRevisionPageRequest, PanelListRequest,
-    PanelMembershipItem,
+    MosaicEdgeListPage, MosaicObjectEvidenceListPage, MosaicPanelListPage, MosaicQueryRequest,
+    MosaicQueryResponse, MosaicRevisionPageRequest, PanelGroupListPage,
+    PanelGroupMembershipListPage, PanelGroupQueryRequest, PanelGroupQueryResponse,
+    PanelGroupRevisionPageRequest, PanelListRequest,
 };
-use contracts_core::sessions::heterogeneity::Page;
 use contracts_core::ContractError;
 use tauri::State;
 
@@ -44,8 +43,8 @@ pub async fn panel_group_query(
 pub async fn panel_group_list(
     state: State<'_, AppState>,
     request: PanelListRequest,
-) -> Result<Page<PanelGroupRevision>, ContractError> {
-    uc::panel_group_list(state.repo.pool(), &request).await
+) -> Result<PanelGroupListPage, ContractError> {
+    uc::panel_group_list(state.repo.pool(), &request).await.map(PanelGroupListPage)
 }
 
 /// `panel_group.membership.list`.
@@ -58,8 +57,10 @@ pub async fn panel_group_list(
 pub async fn panel_group_membership_list(
     state: State<'_, AppState>,
     request: PanelGroupRevisionPageRequest,
-) -> Result<Page<PanelMembershipItem>, ContractError> {
-    uc::panel_group_membership_list(state.repo.pool(), &request).await
+) -> Result<PanelGroupMembershipListPage, ContractError> {
+    uc::panel_group_membership_list(state.repo.pool(), &request)
+        .await
+        .map(PanelGroupMembershipListPage)
 }
 
 /// `mosaic.query`.
@@ -86,8 +87,8 @@ pub async fn mosaic_query(
 pub async fn mosaic_edge_list(
     state: State<'_, AppState>,
     request: MosaicRevisionPageRequest,
-) -> Result<Page<MosaicEdgeItem>, ContractError> {
-    uc::mosaic_edge_list(state.repo.pool(), &request).await
+) -> Result<MosaicEdgeListPage, ContractError> {
+    uc::mosaic_edge_list(state.repo.pool(), &request).await.map(MosaicEdgeListPage)
 }
 
 /// `mosaic.panel.list`.
@@ -100,8 +101,8 @@ pub async fn mosaic_edge_list(
 pub async fn mosaic_panel_list(
     state: State<'_, AppState>,
     request: MosaicRevisionPageRequest,
-) -> Result<Page<MosaicPanelItem>, ContractError> {
-    uc::mosaic_panel_list(state.repo.pool(), &request).await
+) -> Result<MosaicPanelListPage, ContractError> {
+    uc::mosaic_panel_list(state.repo.pool(), &request).await.map(MosaicPanelListPage)
 }
 
 /// `mosaic.object_evidence.list`.
@@ -114,6 +115,8 @@ pub async fn mosaic_panel_list(
 pub async fn mosaic_object_evidence_list(
     state: State<'_, AppState>,
     request: MosaicRevisionPageRequest,
-) -> Result<Page<MosaicObjectEvidenceItem>, ContractError> {
-    uc::mosaic_object_evidence_list(state.repo.pool(), &request).await
+) -> Result<MosaicObjectEvidenceListPage, ContractError> {
+    uc::mosaic_object_evidence_list(state.repo.pool(), &request)
+        .await
+        .map(MosaicObjectEvidenceListPage)
 }
