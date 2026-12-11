@@ -175,10 +175,21 @@ impl Suggestion {
 }
 
 /// Applies the research 078 §3 rules to one measurement.
-#[must_use]
-pub fn suggest(measured: Measured) -> Suggestion {
+///
+/// # Errors
+///
+/// The reason, when `measured` holds no valid sample or a non-finite or
+/// inconsistent level: no rule applies, so nothing is suggested.
+pub fn suggest(measured: Measured) -> Result<Suggestion, String> {
     use SuggestedFrameType::{Bias, Dark, Flat, Light};
     let level = measured.level;
+    let finite = level.median.is_finite() && level.min.is_finite() && level.max.is_finite();
+    if level.samples == 0 || !finite || !(level.min <= level.median && level.median <= level.max) {
+        return Err(format!(
+            "no valid measurement: {} samples, median {}, range {} to {}",
+            level.samples, level.median, level.min, level.max
+        ));
+    }
     let exposure = measured.exposure_s.filter(|value| value.is_finite() && *value >= 0.0);
     let exposure_text = exposure
         .map_or_else(|| "exposure unknown".to_owned(), |value| format!("exposure {value} s"));
@@ -193,7 +204,7 @@ pub fn suggest(measured: Measured) -> Suggestion {
     // data and integers scaled by BSCALE into [0, 1] are both normalized
     // (research 078 §4.3).
     if level.min >= NORMALIZED_MIN && level.max <= NORMALIZED_MAX {
-        return build(
+        return Ok(build(
             Verdict::MasterOrProcessed,
             Confidence::Medium,
             None,
@@ -202,16 +213,16 @@ pub fn suggest(measured: Measured) -> Suggestion {
                  frame, raw level rule not applied",
                 level.min, level.max
             ),
-        );
+        ));
     }
     let full_scale = level.full_scale.unwrap_or(FLOAT_RAW_FULL_SCALE);
     if !full_scale.is_finite() || full_scale <= 0.0 {
-        return build(
+        return Ok(build(
             Verdict::OneOf(vec![Light, Dark, Flat, Bias]),
             Confidence::Low,
             None,
             format!("scaled full scale {full_scale} is not positive: no level rule applies"),
-        );
+        ));
     }
     let fraction = level.median / full_scale;
     let measured_text = format!(
@@ -256,7 +267,7 @@ pub fn suggest(measured: Measured) -> Suggestion {
             ),
         }
     };
-    build(verdict, confidence, Some(fraction), format!("{measured_text}; {conclusion}"))
+    Ok(build(verdict, confidence, Some(fraction), format!("{measured_text}; {conclusion}")))
 }
 
 /// Asks for the opt-in deep classify of one session (FR-011). The pass runs
@@ -308,11 +319,14 @@ pub fn deep_classify(
                 return FrameOutcome::Skipped;
             }
             match measure(&frame.path, request.grid, canceled) {
-                Ok(level) => FrameOutcome::Suggested(suggest(Measured {
+                Ok(level) => match suggest(Measured {
                     level,
                     exposure_s: frame.exposure_s,
                     camera_min_exposure_s: request.camera_min_exposure_s,
-                })),
+                }) {
+                    Ok(suggestion) => FrameOutcome::Suggested(suggestion),
+                    Err(reason) => FrameOutcome::CouldNotMeasure(reason),
+                },
                 Err(PixelError::Canceled) => FrameOutcome::Skipped,
                 Err(error) => FrameOutcome::CouldNotMeasure(error.to_string()),
             }
@@ -348,6 +362,39 @@ fn measure(
 mod tests {
     use super::*;
 
+    fn suggested(measured: Measured) -> Suggestion {
+        suggest(measured).unwrap()
+    }
+
+    fn empty(median: f64, min: f64, max: f64, samples: usize) -> Measured {
+        Measured {
+            level: LevelSample { median, min, max, samples, full_scale: Some(65535.0) },
+            exposure_s: Some(0.0),
+            camera_min_exposure_s: None,
+        }
+    }
+
+    #[test]
+    fn an_empty_measurement_is_no_suggestion() {
+        let reason = suggest(empty(f64::NAN, f64::NAN, f64::NAN, 0)).unwrap_err();
+        assert!(reason.contains("no valid"), "{reason}");
+    }
+
+    #[test]
+    fn a_nan_measurement_is_no_suggestion() {
+        assert!(suggest(empty(f64::NAN, f64::NAN, f64::NAN, 4096)).is_err());
+        assert!(suggest(empty(f64::NAN, 0.0, 100.0, 4096)).is_err());
+        assert!(suggest(empty(50.0, f64::NEG_INFINITY, 100.0, 4096)).is_err());
+        assert!(suggest(empty(50.0, 0.0, f64::INFINITY, 4096)).is_err());
+        assert!(suggest(empty(150.0, 0.0, 100.0, 4096)).is_err());
+    }
+
+    #[test]
+    fn a_valid_low_level_at_zero_exposure_is_still_a_bias() {
+        let suggestion = suggest(empty(50.0, 40.0, 60.0, 4096)).unwrap();
+        assert_eq!(suggestion.verdict, Verdict::Type(SuggestedFrameType::Bias));
+    }
+
     fn level(median: f64, max: f64, full_scale: Option<f64>) -> LevelSample {
         LevelSample { median, min: median * 0.9, max, samples: 4096, full_scale }
     }
@@ -362,7 +409,7 @@ mod tests {
 
     #[test]
     fn at_or_above_40_percent_is_a_high_confidence_flat_with_the_level_as_reason() {
-        let suggestion = suggest(raw(0.51 * 65535.0, Some(0.5)));
+        let suggestion = suggested(raw(0.51 * 65535.0, Some(0.5)));
         assert_eq!(suggestion.verdict, Verdict::Type(SuggestedFrameType::Flat));
         assert_eq!(suggestion.confidence, Confidence::High);
         assert!(suggestion.reason.contains("51.0%"), "{}", suggestion.reason);
@@ -372,23 +419,23 @@ mod tests {
 
     #[test]
     fn the_flat_threshold_is_a_lower_bound_not_a_window() {
-        let boundary = suggest(raw(0.40 * 65535.0, Some(2.0)));
+        let boundary = suggested(raw(0.40 * 65535.0, Some(2.0)));
         assert_eq!(boundary.verdict, Verdict::Type(SuggestedFrameType::Flat));
-        let bright = suggest(raw(0.92 * 65535.0, Some(2.0)));
+        let bright = suggested(raw(0.92 * 65535.0, Some(2.0)));
         assert_eq!(bright.verdict, Verdict::Type(SuggestedFrameType::Flat));
         assert_eq!(bright.confidence, Confidence::High);
     }
 
     #[test]
     fn a_flat_level_without_an_exposure_is_still_a_flat() {
-        let suggestion = suggest(raw(0.5 * 65535.0, None));
+        let suggestion = suggested(raw(0.5 * 65535.0, None));
         assert_eq!(suggestion.verdict, Verdict::Type(SuggestedFrameType::Flat));
         assert_eq!(suggestion.confidence, Confidence::High);
     }
 
     #[test]
     fn a_flat_level_at_a_long_exposure_is_a_flat_whose_reason_says_so() {
-        let suggestion = suggest(raw(0.5 * 65535.0, Some(300.0)));
+        let suggestion = suggested(raw(0.5 * 65535.0, Some(300.0)));
         assert_eq!(suggestion.verdict, Verdict::Type(SuggestedFrameType::Flat));
         assert_eq!(suggestion.confidence, Confidence::High);
         assert!(suggestion.reason.contains("unusually long"), "{}", suggestion.reason);
@@ -397,7 +444,7 @@ mod tests {
     #[test]
     fn integers_scaled_into_the_unit_range_are_normalized() {
         // I16 with BZERO 0.5 and BSCALE 1/65535: full scale 1.0.
-        let suggestion = suggest(Measured {
+        let suggestion = suggested(Measured {
             level: LevelSample {
                 median: 0.03,
                 min: 0.01,
@@ -414,7 +461,7 @@ mod tests {
     #[test]
     fn a_nonpositive_full_scale_suggests_nothing_in_particular() {
         // I16 with BZERO -32768: the scaled maximum is -1.
-        let suggestion = suggest(Measured {
+        let suggestion = suggested(Measured {
             level: LevelSample {
                 median: -500.0,
                 min: -600.0,
@@ -434,7 +481,7 @@ mod tests {
     #[test]
     fn unit_range_data_in_a_wider_integer_container_is_normalized() {
         // I16 with BSCALE 1/1024: full scale about 32, values 0.5.
-        let suggestion = suggest(Measured {
+        let suggestion = suggested(Measured {
             level: LevelSample {
                 median: 0.5,
                 min: 0.5,
@@ -450,7 +497,7 @@ mod tests {
 
     #[test]
     fn negative_float_data_is_not_called_normalized() {
-        let suggestion = suggest(Measured {
+        let suggestion = suggested(Measured {
             level: LevelSample {
                 median: -5.0,
                 min: -20.0,
@@ -466,7 +513,7 @@ mod tests {
 
     #[test]
     fn the_20_to_40_percent_dead_zone_is_low_confidence_flat_or_light() {
-        let suggestion = suggest(raw(0.30 * 65535.0, Some(1.0)));
+        let suggestion = suggested(raw(0.30 * 65535.0, Some(1.0)));
         assert_eq!(
             suggestion.verdict,
             Verdict::OneOf(vec![SuggestedFrameType::Flat, SuggestedFrameType::Light])
@@ -476,7 +523,7 @@ mod tests {
 
     #[test]
     fn low_level_at_the_camera_minimum_is_a_medium_confidence_bias() {
-        let suggestion = suggest(raw(0.002 * 65535.0, Some(0.0)));
+        let suggestion = suggested(raw(0.002 * 65535.0, Some(0.0)));
         assert_eq!(suggestion.verdict, Verdict::Type(SuggestedFrameType::Bias));
         assert_eq!(suggestion.confidence, Confidence::Medium);
         assert!(!suggestion.preselect());
@@ -486,15 +533,15 @@ mod tests {
     fn a_known_camera_minimum_sets_the_bias_exposure() {
         let mut measured = raw(0.002 * 65535.0, Some(0.032));
         measured.camera_min_exposure_s = Some(0.032);
-        assert_eq!(suggest(measured).verdict, Verdict::Type(SuggestedFrameType::Bias));
+        assert_eq!(suggested(measured).verdict, Verdict::Type(SuggestedFrameType::Bias));
         measured.exposure_s = Some(1.0);
-        assert_ne!(suggest(measured).verdict, Verdict::Type(SuggestedFrameType::Bias));
+        assert_ne!(suggested(measured).verdict, Verdict::Type(SuggestedFrameType::Bias));
     }
 
     #[test]
     fn low_level_at_a_long_exposure_is_low_confidence_light_or_dark() {
         for median in [0.0025, 0.009, 0.067, 0.19] {
-            let suggestion = suggest(raw(median * 65535.0, Some(300.0)));
+            let suggestion = suggested(raw(median * 65535.0, Some(300.0)));
             assert_eq!(
                 suggestion.verdict,
                 Verdict::OneOf(vec![SuggestedFrameType::Light, SuggestedFrameType::Dark]),
@@ -507,7 +554,7 @@ mod tests {
 
     #[test]
     fn low_level_without_an_exposure_cannot_rule_out_bias() {
-        let suggestion = suggest(raw(0.003 * 65535.0, None));
+        let suggestion = suggested(raw(0.003 * 65535.0, None));
         assert_eq!(
             suggestion.verdict,
             Verdict::OneOf(vec![
@@ -522,7 +569,7 @@ mod tests {
     #[test]
     fn normalized_data_is_a_master_and_skips_the_raw_rule() {
         // A master flat reads ~3.5% on the [0,1] scale: never a raw type.
-        let suggestion = suggest(Measured {
+        let suggestion = suggested(Measured {
             level: level(0.035, 0.9, None),
             exposure_s: Some(2.0),
             camera_min_exposure_s: None,
@@ -535,7 +582,7 @@ mod tests {
 
     #[test]
     fn float_raw_data_is_read_against_a_16_bit_container() {
-        let suggestion = suggest(Measured {
+        let suggestion = suggested(Measured {
             level: level(33000.0, 40000.0, None),
             exposure_s: Some(1.0),
             camera_min_exposure_s: None,
@@ -547,7 +594,7 @@ mod tests {
     fn dark_flat_is_never_suggested() {
         for median in [0.0, 0.001, 0.01, 0.1, 0.25, 0.4, 0.6, 1.0] {
             for exposure in [None, Some(0.0), Some(0.5), Some(5.0), Some(600.0)] {
-                let suggestion = suggest(raw(median * 65535.0, exposure));
+                let suggestion = suggested(raw(median * 65535.0, exposure));
                 assert!(suggestion
                     .candidates()
                     .iter()
@@ -558,14 +605,14 @@ mod tests {
 
     #[test]
     fn accepting_records_heuristic_suggestion_provenance_and_confidence() {
-        let flat = suggest(raw(0.5 * 65535.0, Some(1.0)));
+        let flat = suggested(raw(0.5 * 65535.0, Some(1.0)));
         let accepted = flat.accept(SuggestedFrameType::Flat).unwrap();
         assert_eq!(accepted.frame_type, FrameType::Flat);
         assert_eq!(accepted.evidence_source, "heuristic_suggestion");
         assert!((accepted.confidence - 0.9).abs() < f64::EPSILON);
         assert!(flat.accept(SuggestedFrameType::Light).is_none());
 
-        let either = suggest(raw(0.005 * 65535.0, Some(120.0)));
+        let either = suggested(raw(0.005 * 65535.0, Some(120.0)));
         let dark = either.accept(SuggestedFrameType::Dark).unwrap();
         assert_eq!(dark.frame_type, FrameType::Dark);
         assert!((dark.confidence - 0.3).abs() < f64::EPSILON);

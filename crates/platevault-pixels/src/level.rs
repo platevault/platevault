@@ -123,18 +123,36 @@ pub fn sample_level<R: Read + Seek>(
         )));
     }
     let (origins, patch) = patch_origins(layout.width, layout.height, grid)?;
-    let mut values = Vec::with_capacity(origins.len() * (patch * patch) as usize);
-    for (x, y) in origins {
+    let per_patch = (patch * patch) as usize;
+    let read = origins.len() * per_patch;
+    let mut values = Vec::with_capacity(read);
+    let mut covered_patches = 0;
+    for &(x, y) in &origins {
         if canceled.load(Ordering::Acquire) {
             return Err(PixelError::Canceled);
         }
+        let before = values.len();
         for row in y..y + patch {
             read_run(reader, &layout, x, row, patch, &mut values)?;
         }
+        if 2 * (values.len() - before) >= per_patch {
+            covered_patches += 1;
+        }
+    }
+    // At least half the sampled pixels valid, and at least half the patches
+    // each at least half valid: a few surviving pixels, or valid data in one
+    // region, is no spatially distributed background (FR-002). Half is the
+    // loosest bar that still keeps the median a majority of the frame.
+    let samples = values.len();
+    if 2 * samples < read || 2 * covered_patches < origins.len() {
+        return Err(PixelError::Malformed(format!(
+            "{samples} of {read} sampled pixels valid, {covered_patches} of {} patches covered: \
+             too few to measure the background",
+            origins.len()
+        )));
     }
     let min = values.iter().copied().fold(f64::INFINITY, f64::min);
     let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let samples = values.len();
     let median = crate::stats::median_in_place(&mut values)
         .ok_or_else(|| PixelError::Malformed("no valid sample in the sampled patches".into()))?;
     Ok(LevelSample { median, min, max, samples, full_scale: layout.full_scale() })
@@ -369,6 +387,74 @@ mod tests {
     fn sample(container: Container, bytes: Vec<u8>) -> LevelSample {
         sample_level(container, &mut Cursor::new(bytes), SampleGrid::DEFAULT, &NOT_CANCELED)
             .unwrap()
+    }
+
+    /// A 512x512 Float64 FITS frame: NaN everywhere except the sampled
+    /// pixels, where the `index`-th one in sampling order holds `value(index)`.
+    fn fits_f64_at_patches(value: impl Fn(usize) -> f64) -> Vec<u8> {
+        let (origins, patch) = patch_origins(512, 512, SampleGrid::DEFAULT).unwrap();
+        let mut values = vec![f64::NAN; 512 * 512];
+        let mut index = 0;
+        for (x, y) in origins {
+            for row in y..y + patch {
+                for column in x..x + patch {
+                    values[(row * 512 + column) as usize] = value(index);
+                    index += 1;
+                }
+            }
+        }
+        let samples = quantize(&values, SampleFormat::F64, Scaling::IDENTITY);
+        write_fits(&FitsImage {
+            width: 512,
+            height: 512,
+            channels: 1,
+            samples: &samples,
+            scaling: Scaling::IDENTITY,
+            blank: None,
+            cards: &[],
+        })
+        .unwrap()
+    }
+
+    fn sample_result(bytes: Vec<u8>) -> Result<LevelSample, PixelError> {
+        sample_level(Container::Fits, &mut Cursor::new(bytes), SampleGrid::DEFAULT, &NOT_CANCELED)
+    }
+
+    #[test]
+    fn one_valid_pixel_among_nans_is_not_a_measurement() {
+        let bytes = fits_f64_at_patches(|index| if index == 0 { 65535.0 } else { f64::NAN });
+        let error = sample_result(bytes).unwrap_err();
+        assert!(matches!(error, PixelError::Malformed(_)), "{error}");
+    }
+
+    #[test]
+    fn too_few_valid_samples_is_not_a_measurement() {
+        // Just under half the sampled pixels valid, spread over every patch.
+        let bytes = fits_f64_at_patches(|index| if index % 64 < 31 { 500.0 } else { f64::NAN });
+        let error = sample_result(bytes).unwrap_err();
+        assert!(matches!(error, PixelError::Malformed(_)), "{error}");
+    }
+
+    #[test]
+    fn valid_samples_in_too_few_patches_is_not_a_measurement() {
+        // Every pixel of the first 31 of 64 patches valid, the rest NaN.
+        let bytes = fits_f64_at_patches(|index| if index < 31 * 64 { 500.0 } else { f64::NAN });
+        let error = sample_result(bytes).unwrap_err();
+        assert!(matches!(error, PixelError::Malformed(_)), "{error}");
+    }
+
+    #[test]
+    fn half_the_samples_valid_in_every_patch_is_a_measurement() {
+        let bytes = fits_f64_at_patches(|index| if index % 2 == 0 { 500.0 } else { f64::NAN });
+        let level = sample_result(bytes).unwrap();
+        assert_eq!((level.samples, level.median), (64 * 32, 500.0));
+    }
+
+    #[test]
+    fn opposite_extreme_samples_have_a_zero_median() {
+        let bytes = fits_f64_at_patches(|index| if index % 2 == 0 { -f64::MAX } else { f64::MAX });
+        let level = sample_result(bytes).unwrap();
+        assert_eq!(level.median, 0.0);
     }
 
     #[test]
