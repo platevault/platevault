@@ -1,7 +1,8 @@
 /**
  * Acting on a search or Browse result (PLAN-TGT-FR-03, D-W152, D-W164).
  * `targets_search_result_action` opens a Target already in My targets
- * unchanged and adds any other result to My targets as a favourite. Result
+ * unchanged and adds any other result to My targets as a favourite, with an
+ * Undo notice that removes the favourite again (063 FR-029). Result
  * rows carry no Add button: the row's click is the action. The search stays
  * open after an add, and a failed add stays visible with Retry until the
  * next attempt or a new search. While one result's action runs, its row
@@ -11,8 +12,8 @@ import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef, useState } from "react"
 import { type LibraryFailure, library, type TargetsSearchResult } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
-import { toast } from "@/components/app/feedback"
-import { targetsWrite } from "./queries"
+import { offerUndo } from "@/components/app/actions"
+import { invalidateTargetReads, targetsWrite } from "./queries"
 
 export interface ResultAction {
   /** Open or add `result`. */
@@ -62,8 +63,18 @@ export function useResultAction(open: (targetId: string) => void, query: string)
       setFailure({ result, failure: outcome.failure, search: started })
       return
     }
-    if (outcome.data.action === "open") open(outcome.data.target.candidate.id)
-    else toast({ message: m.store_saved_added_to_my_targets({ name: outcome.data.target.candidate.designation }) })
+    if (outcome.data.action === "open") {
+      open(outcome.data.target.candidate.id)
+      return
+    }
+    // "added" means this write put the result in My targets as a favourite (the store checked membership in
+    // the same transaction), so removing the favourite is its exact inverse (063 FR-029).
+    const added = outcome.data.target.candidate
+    offerUndo(m, {
+      message: m.store_saved_added_to_my_targets({ name: added.designation }),
+      run: () => targetsWrite(client, () => library.targetsSetFavourite(added.id, false)),
+      reread: () => invalidateTargetReads(client),
+    })
   }
   return { act, pending, failed, dismiss: () => setFailure(null) }
 }

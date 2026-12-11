@@ -39,8 +39,10 @@ impl Catalog {
         Ok(marks)
     }
 
-    /// Add or remove the ★ favourite of a saved Target; returns the new state.
-    /// Setting the state it already has changes nothing.
+    /// Add or remove the ★ favourite of a saved Target, so that it is
+    /// `favourite` afterwards; returns whether this write changed it. Setting
+    /// the state it already has changes nothing and returns `false`, so a
+    /// caller offers an Undo only for a change it made (063 FR-029).
     ///
     /// # Errors
     /// `NotFound` for an unsaved Target.
@@ -48,15 +50,15 @@ impl Catalog {
         write_txn!(self, |conn| {
             load_target(conn, target_id).await?;
             if favourite {
-                insert_favourite(conn, target_id).await?;
+                insert_favourite(conn, target_id).await
             } else {
-                sqlx::query("DELETE FROM target_favourites WHERE target_id = ?1")
+                let deleted = sqlx::query("DELETE FROM target_favourites WHERE target_id = ?1")
                     .bind(target_id.to_string())
                     .execute(&mut *conn)
                     .await?;
+                Ok(deleted.rows_affected() > 0)
             }
-        });
-        Ok(favourite)
+        })
     }
 
     /// Open the current record if it is already in My targets; otherwise add
@@ -301,8 +303,9 @@ pub async fn my_target_marks_in(conn: &mut SqliteConnection) -> Result<MyTargetM
     }
     Ok(marks)
 }
-async fn insert_favourite(conn: &mut SqliteConnection, target: Uuid) -> Result<()> {
-    sqlx::query(
+/// Favourite `target`; `false` when it already was one.
+async fn insert_favourite(conn: &mut SqliteConnection, target: Uuid) -> Result<bool> {
+    let inserted = sqlx::query(
         "INSERT INTO target_favourites (target_id, added_at) VALUES (?1, ?2) \
          ON CONFLICT (target_id) DO NOTHING",
     )
@@ -310,7 +313,7 @@ async fn insert_favourite(conn: &mut SqliteConnection, target: Uuid) -> Result<(
     .bind(now()?)
     .execute(&mut *conn)
     .await?;
-    Ok(())
+    Ok(inserted.rows_affected() > 0)
 }
 
 /// The case-folded name two presets may not share.

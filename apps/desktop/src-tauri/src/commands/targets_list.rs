@@ -92,7 +92,7 @@ pub async fn targets_search_result_action(
     library.targets_search_result_action(&result).await.map_err(fail(identity))
 }
 
-/// Add or remove a saved Target's ★; returns the new state.
+/// Add or remove a saved Target's ★; returns whether this write changed it.
 ///
 /// # Errors
 /// `NotFound` for an unsaved Target.

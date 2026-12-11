@@ -123,15 +123,18 @@ async fn marks_hold_favourites_and_open_project_subjects_only() {
     assert_eq!(marks.ids().len(), 3);
 
     // ★ on a subject and off again: the subject stays listed with its badge.
-    assert!(catalog.set_favourite(ic1396.candidate.id, true).await.unwrap());
-    assert!(!catalog.set_favourite(ic1396.candidate.id, false).await.unwrap());
+    assert!(catalog.set_favourite(ic1396.candidate.id, true).await.unwrap(), "the ★ changed");
+    assert!(catalog.set_favourite(ic1396.candidate.id, false).await.unwrap(), "the ★ changed");
     let marks = catalog.my_target_marks().await.unwrap();
     assert!(marks.contains(ic1396.candidate.id));
     assert!(!marks.favourites.contains(&ic1396.candidate.id));
 
-    // ★ is idempotent and names an unsaved Target as not found.
-    assert!(catalog.set_favourite(m31.candidate.id, true).await.unwrap());
+    // ★ is idempotent: setting the state it has changes nothing and says so,
+    // so a stale view offers no Undo of another view's ★ (063 FR-029).
+    assert!(!catalog.set_favourite(m31.candidate.id, true).await.unwrap());
     assert_eq!(catalog.my_target_marks().await.unwrap().favourites.len(), 1);
+    assert!(!catalog.set_favourite(ic1396.candidate.id, false).await.unwrap());
+    // An unsaved Target is not found.
     let unsaved = catalog.set_favourite(Uuid::new_v4(), true).await.unwrap_err();
     assert!(matches!(unsaved, LibraryError::NotFound(_)), "{unsaved:?}");
 }
