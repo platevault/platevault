@@ -631,6 +631,16 @@ async fn a_pinned_flat_whose_recorded_bytes_return_as_a_new_file_is_intact() {
     let restored = world.status().await;
     assert_eq!(restored.calibration.flat, pinned_flat, "the same flat stays pinned");
     assert_eq!(restored.health.flat, PinHealth::Intact, "the recorded bytes are back");
+    // The digest is kept on the new observation, so the next read hashes nothing.
+    let PinState::Pinned { target, .. } = &restored.calibration.flat else { unreachable!() };
+    let mut kept = None;
+    for file in &target.files {
+        let asset = world.catalog().asset(file.asset_id.unwrap()).await.unwrap();
+        if asset.relative_path.relative_path().unwrap() == std::path::Path::new(FLATS[0]) {
+            kept = Some(asset.fingerprint.content_sha256 == Some(file.sha256.clone()));
+        }
+    }
+    assert_eq!(kept, Some(true), "the restored flat keeps its digest");
     let queue = world.catalog().needs_calibration().await.unwrap();
     assert!(queue.iter().all(|row| row.session_id != light), "{queue:?}");
 }

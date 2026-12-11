@@ -166,7 +166,8 @@ pub fn same_file(observed: &ObservationFingerprint, recorded: &ObservationFinger
 }
 
 /// The original's snapshot (D19): its no-follow identity and SHA-256, which
-/// must still be the file, size, time and digest its basis recorded. It is
+/// must still be the size and digest its basis recorded, or without a
+/// digest the file, size and time. It is
 /// reached from its location's `root` without following a link.
 pub fn snapshot(
     root: &Path,
@@ -182,10 +183,18 @@ pub fn snapshot(
             format!("{} is a link, not the original", path.display()),
         ));
     }
-    let digest = sha256.or(basis.content_sha256.as_deref());
-    if !same_file(&evidence.fingerprint, basis)
-        || digest.is_some_and(|digest| evidence.sha256.as_deref() != Some(digest))
-    {
+    // The pin-identity rule (LIB-AC-33): with a recorded digest the bytes
+    // decide, so recorded bytes that returned as a new file are the original.
+    let recorded = crate::PinnedFile {
+        asset_id: None,
+        sha256: sha256.or(basis.content_sha256.as_deref()).unwrap_or_default().to_owned(),
+        fingerprint: basis.clone(),
+    };
+    let live = ObservationFingerprint {
+        content_sha256: evidence.sha256.clone(),
+        ..evidence.fingerprint.clone()
+    };
+    if !crate::pin_matches(&recorded, &live, || None) {
         return Err(reason(
             ReasonCode::SourceDrift,
             format!("{} changed since it was chosen", path.display()),

@@ -289,6 +289,55 @@ async fn a_drifted_pin_blocks_apply_until_its_bytes_return_or_it_is_reassigned()
     );
 }
 
+/// LIB-AC-33, LIB-FR-23 (astro_plan-15mt2): a pinned flat's recorded bytes
+/// return as a new file with a new inode and mtime. Apply compares its bytes
+/// with the pin's digest and proceeds; other bytes of the same size in a new
+/// file still block it as changed.
+#[tokio::test]
+async fn a_pinned_flat_whose_recorded_bytes_return_as_a_new_file_lets_apply_proceed() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let session = world.hold(HA[0]).await;
+    let flat = world.calibration_file(HA_FLATS[1]);
+    let recorded = fs::read(&flat).unwrap();
+    let modified = fs::metadata(&flat).unwrap().modified().unwrap();
+    let replace = |bytes: &[u8], seconds: u64| {
+        let copy = flat.with_extension("copy");
+        fs::write(&copy, bytes).unwrap();
+        let later = modified + std::time::Duration::from_secs(seconds);
+        fs::File::options().write(true).open(&copy).unwrap().set_modified(later).unwrap();
+        fs::rename(&copy, &flat).unwrap();
+    };
+    let drifted = |blockers: &[ApplyBlocker]| {
+        blockers.iter().any(|blocker| matches!(blocker, ApplyBlocker::PinDrift { session_id, kind: InputKind::Flat, .. } if *session_id == session))
+    };
+
+    let other: Vec<u8> = recorded.iter().rev().copied().collect();
+    assert_ne!(other, recorded, "same length, other bytes");
+    replace(&other, 30);
+    let changed = world.preview().await;
+    assert!(
+        changed.blockers.contains(&ApplyBlocker::PinDrift {
+            session_id: session,
+            kind: InputKind::Flat,
+            path: Some(NativePath::from_path(&flat)),
+            health: PinHealth::Changed
+        }),
+        "{:#?}",
+        changed.blockers
+    );
+
+    replace(&recorded, 60);
+    let restored = world.preview().await;
+    assert!(!drifted(&restored.blockers), "{:#?}", restored.blockers);
+    // The re-index records the new file's observation, which Apply places.
+    let root = world.calibration.path.to_path_buf().unwrap();
+    scan(&world.library, &world.calibration, &root, &calibration_frames()).await;
+    let restored = world.preview().await;
+    assert!(!drifted(&restored.blockers), "{:#?}", restored.blockers);
+    let report = world.library.apply(&World::request(&restored), &Unattended).await.unwrap();
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+}
+
 #[tokio::test]
 async fn a_sheet_the_project_or_the_library_moved_past_is_refused() {
     let world = world(ViewMode::Symlinks).await;

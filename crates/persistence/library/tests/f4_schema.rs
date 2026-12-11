@@ -417,45 +417,56 @@ async fn the_admission_contract_reports_readiness_calibration_and_basis() {
     assert!(error.to_string().contains("rig"), "{error}");
 }
 
+const FLAT: &str = "flats/Flat_Ha_001.fits";
+
+/// The scan record of the flat the drift tests pin; writes its bytes when absent.
+fn pinned_flat(root: &Path) -> platevault_model::ScanFile {
+    let metadata = calibration_support::calibration_frame("FLAT", Some("Ha"), 2.0, "2026-09-12");
+    calibration_support::frame(root, FLAT, metadata)
+}
+
+/// Scan the Calibration flat into the catalog and pin it as the session's
+/// flat. Returns the flats location and its root.
+async fn pin_scanned_flat(f4: &F4) -> (platevault_model::Location, std::path::PathBuf) {
+    let session: Uuid = f4.session.parse().unwrap();
+    let catalog = &f4.world.catalog;
+    let (flats, root) = calibration_support::location_at(
+        catalog,
+        &f4.world.fx,
+        "Astro-T7/Calibration",
+        LocationRole::Calibration,
+    )
+    .await;
+    calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
+    let rules = calibration_support::TestRules;
+    let inputs = catalog.calibration_inputs(&InputQuery::default(), &rules).await.unwrap();
+    let input = inputs
+        .iter()
+        .find(|row| row.kind == InputKind::Flat)
+        .and_then(|row| row.input.input())
+        .expect("the scanned flat is an input");
+    let generation = catalog.session_calibration(session).await.unwrap().calibration.generation;
+    catalog
+        .reassign_calibration(session, InputKind::Flat, input, generation, &rules, DiskProbe)
+        .await
+        .unwrap();
+    (flats, root)
+}
+
 /// D-W113, LIB-FR-23: a settled session whose pinned flat changed or went
 /// missing still joins, through the contract function and in SQL; Apply,
 /// not admission, waits for the pin.
 #[tokio::test]
 async fn a_settled_session_whose_pinned_flat_drifted_still_joins() {
-    const FLAT: &str = "flats/Flat_Ha_001.fits";
     for drift in [PinHealth::Changed, PinHealth::Missing] {
         let mut f4 = F4::new().await;
         f4.admissible().await;
         let session: Uuid = f4.session.parse().unwrap();
         let catalog = &f4.world.catalog;
-        let (flats, root) = calibration_support::location_at(
-            catalog,
-            &f4.world.fx,
-            "Astro-T7/Calibration",
-            LocationRole::Calibration,
-        )
-        .await;
-        let flat = || {
-            let metadata =
-                calibration_support::calibration_frame("FLAT", Some("Ha"), 2.0, "2026-09-12");
-            calibration_support::frame(&root, FLAT, metadata)
-        };
-        calibration_support::scan_frames(catalog, &flats, vec![flat()]).await;
-        let rules = calibration_support::TestRules;
-        let inputs = catalog.calibration_inputs(&InputQuery::default(), &rules).await.unwrap();
-        let input = inputs
-            .iter()
-            .find(|row| row.kind == InputKind::Flat)
-            .and_then(|row| row.input.input())
-            .expect("the scanned flat is an input");
-        let generation = catalog.session_calibration(session).await.unwrap().calibration.generation;
-        catalog
-            .reassign_calibration(session, InputKind::Flat, input, generation, &rules, DiskProbe)
-            .await
-            .unwrap();
+        let (flats, root) = pin_scanned_flat(&f4).await;
         if drift == PinHealth::Changed {
             std::fs::write(root.join(FLAT), b"rewritten in place").unwrap();
-            calibration_support::scan_frames(catalog, &flats, vec![flat()]).await;
+            calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
         } else {
             std::fs::remove_file(root.join(FLAT)).unwrap();
             calibration_support::scan_frames(catalog, &flats, Vec::new()).await;
@@ -468,6 +479,66 @@ async fn a_settled_session_whose_pinned_flat_drifted_still_joins() {
         let group: Uuid = f4.group.parse().unwrap();
         catalog.check_admission(f4.project.parse().unwrap(), group, session, None).await.unwrap();
         f4.add_session().await.unwrap_or_else(|error| panic!("{drift:?} pin: {error}"));
+    }
+}
+
+/// LIB-AC-33, LIB-FR-17: a session waits in Needs calibration, in the queue
+/// and its count, while its pinned flat is changed or missing, with the pin
+/// kept, and leaves both once the recorded bytes return and a re-index sees
+/// them.
+#[tokio::test]
+async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
+    for drift in [PinHealth::Changed, PinHealth::Missing] {
+        let mut f4 = F4::new().await;
+        f4.admissible().await;
+        let session: Uuid = f4.session.parse().unwrap();
+        let catalog = &f4.world.catalog;
+        let (flats, root) = pin_scanned_flat(&f4).await;
+        let queued = || async {
+            let queue = catalog.needs_calibration().await.unwrap();
+            let count = catalog.session_filter_counts().await.unwrap().needs_calibration;
+            assert_eq!(count, queue.len() as u64, "{drift:?}: count matches the queue");
+            (queue.iter().any(|row| row.session_id == session), count)
+        };
+        let modified = std::fs::metadata(root.join(FLAT)).unwrap().modified().unwrap();
+        let original_copy = root.join("recorded-copy.bin");
+        std::fs::copy(root.join(FLAT), &original_copy).unwrap();
+        let pinned_before = catalog.session_calibration(session).await.unwrap().calibration.flat;
+        assert!(matches!(pinned_before, PinState::Pinned { .. }));
+        let (listed, settled_count) = queued().await;
+        assert!(!listed, "{drift:?}: a settled session with a healthy pin is not queued");
+
+        if drift == PinHealth::Changed {
+            std::fs::write(root.join(FLAT), b"rewritten in place").unwrap();
+            calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
+        } else {
+            std::fs::rename(root.join(FLAT), root.join("away.fits")).unwrap();
+            calibration_support::scan_frames(catalog, &flats, Vec::new()).await;
+        }
+        let status = catalog.session_calibration(session).await.unwrap();
+        assert_eq!(status.calibration.flat, pinned_before, "{drift:?}: the same flat stays pinned");
+        assert_eq!(status.health.flat, drift);
+        let (listed, count) = queued().await;
+        assert!(listed, "{drift:?}: a drifted pin queues the session");
+        assert_eq!(count, settled_count + 1, "{drift:?}: the count includes it");
+
+        // The recorded bytes return as a NEW file: new inode, new mtime.
+        let recorded = std::fs::read(&original_copy).unwrap();
+        std::fs::remove_file(root.join(FLAT)).ok();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(root.join(FLAT), &recorded).unwrap();
+        let restored = std::fs::metadata(root.join(FLAT)).unwrap().modified().unwrap();
+        assert_ne!(restored, modified, "{drift:?}: the restore has a new mtime");
+        calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
+        let status = catalog.session_calibration(session).await.unwrap();
+        assert_eq!(
+            status.calibration.flat, pinned_before,
+            "{drift:?}: the original flat is pinned"
+        );
+        assert_eq!(status.health.flat, PinHealth::Intact, "{drift:?}: the bytes are back");
+        let (listed, count) = queued().await;
+        assert!(!listed, "{drift:?}: the session leaves the queue");
+        assert_eq!(count, settled_count, "{drift:?}: and its count");
     }
 }
 

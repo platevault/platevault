@@ -1257,17 +1257,19 @@ fn pin_health(inputs: &ApplyInputs, online: &BTreeSet<Uuid>, blockers: &mut Vec<
                     });
                     continue;
                 }
-                let observed = source
-                    .path
-                    .to_path_buf()
-                    .ok()
-                    .and_then(|path| inventory::probe_fingerprint(&path).ok());
+                let observed = source.path.to_path_buf().ok().and_then(|path| {
+                    inventory::probe_fingerprint(&path).ok().map(|now| (path, now))
+                });
                 match observed {
                     None => {
                         health = PinHealth::Missing;
                         drift_path.get_or_insert_with(|| source.path.clone());
                     }
-                    Some(now) if !files::same_file(&now, &file.fingerprint) => {
+                    Some((path, now))
+                        if !platevault_model::pin_matches(file, &now, || {
+                            pinned_digest(&path, &now)
+                        }) =>
+                    {
                         if health == PinHealth::Intact {
                             health = PinHealth::Changed;
                         }
@@ -1287,6 +1289,17 @@ fn pin_health(inputs: &ApplyInputs, online: &BTreeSet<Uuid>, blockers: &mut Vec<
             }
         }
     }
+}
+
+/// The SHA-256 of the file at `path` when the read that hashed it observed
+/// the same file as `now`, so [`platevault_model::pin_matches`] compares the
+/// bytes of the file Apply checked.
+fn pinned_digest(path: &Path, now: &crate::ObservationFingerprint) -> Option<String> {
+    let evidence = observe_entry(path).ok()?;
+    if evidence.kind != crate::EntryKind::File || !files::same_file(&evidence.fingerprint, now) {
+        return None;
+    }
+    evidence.sha256
 }
 
 /// Make the Project folder if it is missing, remove an empty
