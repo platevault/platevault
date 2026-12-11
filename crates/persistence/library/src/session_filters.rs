@@ -99,6 +99,20 @@ impl Catalog {
         Ok(addition)
     }
 
+    /// The session's current Target ([`current_target_association`]), the
+    /// one every membership add must name. `None` without one. Read-only.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown session.
+    pub async fn session_current_target(&self, session_id: Uuid) -> Result<Option<Uuid>> {
+        let mut conn = self.reader().await?;
+        let mut snapshot = conn.begin().await?;
+        let targets = CurrentTargets::read(&mut snapshot).await?;
+        let current = admission::session_target(&mut snapshot, session_id, &targets).await?;
+        snapshot.rollback().await?;
+        Ok(current.target())
+    }
+
     /// Add to Project from a session row (PRJ-FR-08, PRJ-FR-19): the session
     /// joins whole through the membership add, which admits it and adds its
     /// confirmed Target as the Project's last subject unless it is one and
@@ -126,7 +140,7 @@ impl Catalog {
         groups: &[NewGroup],
         adds: &[SessionAdd],
     ) -> Result<ProjectAdded> {
-        require_only(expected, adds)?;
+        require_only(expected, target_id, adds)?;
         let added = write_txn!(self, |conn| {
             let next = project_inputs::begin_edit(conn, project_id, expected_revision).await?;
             check_expected_sessions(conn, std::slice::from_ref(expected)).await?;
@@ -166,7 +180,7 @@ impl Catalog {
         groups: &[NewGroup],
         adds: &[SessionAdd],
     ) -> Result<Project> {
-        require_only(expected, adds)?;
+        require_only(expected, target_id, adds)?;
         let project = write_txn!(self, |conn| {
             check_expected_sessions(conn, std::slice::from_ref(expected)).await?;
             require_current_target(conn, expected.session_id, target_id).await?;
@@ -188,7 +202,7 @@ impl Catalog {
 /// ([`current_target_association`]), must be the one the preview or prefill
 /// resolved: a Target edit since then (D-W124) need not change the session's
 /// revisions, so `ExpectedSession` cannot catch it.
-async fn require_current_target(
+pub async fn require_current_target(
     conn: &mut SqliteConnection,
     session_id: Uuid,
     target_id: Uuid,
@@ -201,10 +215,11 @@ async fn require_current_target(
     }
 }
 
-/// A session row adds its one session, the one it was read for.
-fn require_only(expected: &ExpectedSession, adds: &[SessionAdd]) -> Result<()> {
+/// A session row adds its one session, the one it was read for, on the
+/// Target the preview or prefill resolved.
+fn require_only(expected: &ExpectedSession, target_id: Uuid, adds: &[SessionAdd]) -> Result<()> {
     match adds {
-        [add] if add.session_id == expected.session_id => Ok(()),
+        [add] if add.session_id == expected.session_id && add.target_id == target_id => Ok(()),
         _ => Err(LibraryError::InvalidInput(format!(
             "a session row adds only its session {}",
             expected.session_id

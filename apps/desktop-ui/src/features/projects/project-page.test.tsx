@@ -1041,7 +1041,7 @@ describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
 })
 
 describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: TEST_MS }, () => {
-  const suggestion = { sessionId: S1, subjectId: "s1", rigId: "rig-redcat", basis: {}, blockers: [] }
+  const suggestion = { sessionId: S1, subjectId: "s1", targetId: "t-ngc7000", rigId: "rig-redcat", basis: { groupingRevision: 3, calibrationGeneration: 2 }, blockers: [] }
   const withInputs = () => ({ project_inputs: () => ({ ...INPUTS, suggestions: [suggestion] }) })
   const cases: [string, ProjectSummary, string][] = [
     ["no subject", { ...summary(), subjects: [] }, m.project_subject_required()],
@@ -1080,5 +1080,17 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
     await waitFor(() => expect(screen.getByRole("button", { name: `${m.project_apply()}…` })).not.toHaveAttribute("aria-disabled", "true"))
     expect(await screen.findByRole("button", { name: m.project_add_suggested({ count: 1 }) })).not.toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("review-7 probe 1: Add suggested names each suggestion's Target and basis, so the library refuses one that moved", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ ...withInputs(), project_add_sessions: () => ({ ...INPUTS.desired }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    const addAll = await screen.findByRole("button", { name: m.project_add_suggested({ count: 1 }) })
+    await waitFor(() => expect(addAll).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(addAll)
+    await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
+    expect(sent("project_add_sessions")[0]!.args.sessions).toEqual([{ sessionId: S1, expected: suggestion.basis, targetId: "t-ngc7000" }])
   })
 })

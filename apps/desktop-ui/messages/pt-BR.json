@@ -1734,6 +1734,7 @@
   "target_no_open_project": "Nenhum Projeto aberto",
   "target_no_available_session": "Nenhuma sessão disponível: todas as cópias estão offline",
   "target_select_session": "Selecione uma sessão",
+  "target_session_moved": "Uma sessão escolhida não está mais neste alvo. Escolha de novo.",
   "target_sessions_partial": "Adicionadas: {added}. Não adicionadas: {remaining}.",
   "target_add_sessions": [
     {

@@ -47,6 +47,8 @@ pub struct SessionToPlace {
     pub framing: Option<FramingEvidence>,
     /// The basis the user reviewed, carried to the add.
     pub expected: Option<AdmissionBasis>,
+    /// The Target the user saw the session on, carried to the add.
+    pub target_id: Uuid,
 }
 
 /// The groups an add creates and where each session goes.
@@ -140,6 +142,7 @@ pub fn place_sessions(
             group_id,
             placement,
             expected: session.expected,
+            target_id: session.target_id,
         });
     }
     Ok(plan)

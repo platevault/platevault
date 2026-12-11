@@ -39,7 +39,8 @@ use crate::{
 };
 
 /// One session to add, at the admission basis the user saw (`None` takes
-/// the current one).
+/// the current one), on the Target the user saw it on: the add refuses it
+/// with `StalePrefill` when the session's current Target is another.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -47,6 +48,7 @@ pub struct SessionToAdd {
     pub session_id: Uuid,
     #[serde(default)]
     pub expected: Option<AdmissionBasis>,
+    pub target_id: Uuid,
 }
 
 /// One group's folder in the next View; `None` while the Project has one
@@ -162,7 +164,7 @@ impl Library {
     ) -> Result<ProjectAdded, LibraryError> {
         let catalog = self.catalog();
         let desired = catalog.project_desired(project_id).await?;
-        let add = [SessionToAdd { session_id: session.session_id, expected: None }];
+        let add = [SessionToAdd { session_id: session.session_id, expected: None, target_id }];
         let plan = self.placement(&desired.groups, &add, None).await?;
         catalog
             .add_session_to_project(
@@ -193,7 +195,7 @@ impl Library {
         target_id: Uuid,
         session: &ExpectedSession,
     ) -> Result<Project, LibraryError> {
-        let add = [SessionToAdd { session_id: session.session_id, expected: None }];
+        let add = [SessionToAdd { session_id: session.session_id, expected: None, target_id }];
         let plan = self.placement(&[], &add, None).await?;
         self.catalog()
             .create_project_with_session(input, target_id, session, &plan.groups, &plan.adds)
@@ -224,6 +226,7 @@ impl Library {
                         group_id,
                         placement: SessionPlacement::User,
                         expected: place.expected,
+                        target_id: place.target_id,
                     })
                     .collect(),
             },
@@ -408,6 +411,7 @@ impl Library {
             optics,
             framing: detail.summary.session.framing.as_ref().map(FramingEvidence::from),
             expected: add.expected,
+            target_id: add.target_id,
         })
     }
 

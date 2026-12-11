@@ -62,13 +62,17 @@ pub struct NewGroup {
 }
 
 /// One whole session to add to `group_id`, at the admission basis the user
-/// saw (`None` takes the current one).
+/// saw (`None` takes the current one), on the Target the user saw it on
+/// (`target_id`). The add re-reads the session's current Target in its
+/// transaction and refuses another with `StalePrefill`: a Target edit
+/// (D-W124) need not change the basis, so `expected` cannot catch it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionAdd {
     pub session_id: Uuid,
     pub group_id: Uuid,
     pub placement: SessionPlacement,
     pub expected: Option<AdmissionBasis>,
+    pub target_id: Uuid,
 }
 
 impl Catalog {
@@ -96,7 +100,9 @@ impl Catalog {
     ///
     /// # Errors
     /// `Conflict` for a stale Project revision, a superseded session (with
-    /// its successors) or a basis other than `expected`; `NotFound` for an
+    /// its successors) or a basis other than `expected`; `StalePrefill` for
+    /// a session whose current Target is not its add's `target_id`, which
+    /// refuses the whole batch; `NotFound` for an
     /// unknown Project, group or session; `InvalidInput` for a Project that
     /// isn't open, a session listed twice or already held, a capture or copy
     /// another held session holds, a group no add uses or a name another
@@ -843,6 +849,7 @@ async fn add_session(conn: &mut SqliteConnection, project: Uuid, add: &SessionAd
             add.session_id
         )));
     }
+    session_filters::require_current_target(conn, add.session_id, add.target_id).await?;
     let basis = admission::require_admission(
         conn,
         project,
@@ -2085,6 +2092,7 @@ pub fn suggestion_of(
     ProjectSuggestion {
         session_id: candidate.session_id,
         subject_id: candidate.subject_id,
+        target_id: candidate.target_id,
         rig_id: candidate.rig_id,
         basis: AdmissionBasis {
             grouping_revision: admission.intake.grouping_revision,

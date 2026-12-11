@@ -1876,6 +1876,7 @@ async fn create_project_reference(
         group_id: Uuid::new_v4(),
         placement: platevault_model::SessionPlacement::FramingUnknown,
         expected: None,
+        target_id: target.candidate.id,
     }];
     let groups = [persistence_library::NewGroup {
         id: adds[0].group_id,

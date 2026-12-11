@@ -182,7 +182,11 @@ async fn clean_up_rows_name_other_project_references_and_retained_original_evide
         .await
         .unwrap();
     let expected = catalog.project_desired(other.id).await.unwrap().revision;
-    let adds = [SessionToAdd { session_id: ha, expected: None }];
+    let adds = [SessionToAdd {
+        session_id: ha,
+        expected: None,
+        target_id: world.library.catalog().session_current_target(ha).await.unwrap().unwrap(),
+    }];
     world.library.add_project_sessions(other.id, expected, &adds, None).await.unwrap();
     // A file the user left unticked at the next Apply becomes a leftover.
     fs::write(world.view().join("notes.txt"), b"my notes").unwrap();
@@ -300,7 +304,11 @@ async fn clean_up_counts_other_projects_pins_and_only_the_previous_entries_that_
     let other = other_project(&world, "Sadr region").await;
     let gain_0 = world.admissible(HA_GAIN_0).await.id;
     let expected = world.catalog().project_desired(other.project).await.unwrap().revision;
-    let adds = [SessionToAdd { session_id: gain_0, expected: None }];
+    let adds = [SessionToAdd {
+        session_id: gain_0,
+        expected: None,
+        target_id: world.library.catalog().session_current_target(gain_0).await.unwrap().unwrap(),
+    }];
     world.library.add_project_sessions(other.project, expected, &adds, None).await.unwrap();
     let sadr = [CleanUpReference { project_id: other.project, name: "Sadr region".into() }];
 
@@ -343,7 +351,11 @@ async fn an_unresolved_pin_does_not_drop_the_protection_of_a_still_pinned_one() 
     let other = other_project(&world, "Sadr region").await;
     let gain_0 = world.admissible(HA_GAIN_0).await.id;
     let expected = world.catalog().project_desired(other.project).await.unwrap().revision;
-    let adds = [SessionToAdd { session_id: gain_0, expected: None }];
+    let adds = [SessionToAdd {
+        session_id: gain_0,
+        expected: None,
+        target_id: world.library.catalog().session_current_target(gain_0).await.unwrap().unwrap(),
+    }];
     world.library.add_project_sessions(other.project, expected, &adds, None).await.unwrap();
     let sadr = [CleanUpReference { project_id: other.project, name: "Sadr region".into() }];
 
@@ -369,7 +381,11 @@ async fn a_placed_leftover_names_the_original_it_was_placed_from() {
     let other = other_project(&world, "Sadr region").await;
     let ha = world.session_of(&world.captures, HA[0]).await.id;
     let expected = world.catalog().project_desired(other.project).await.unwrap().revision;
-    let adds = [SessionToAdd { session_id: ha, expected: None }];
+    let adds = [SessionToAdd {
+        session_id: ha,
+        expected: None,
+        target_id: world.library.catalog().session_current_target(ha).await.unwrap().unwrap(),
+    }];
     world.library.add_project_sessions(other.project, expected, &adds, None).await.unwrap();
     let placed =
         row_of(&world.library.clean_up_review(world.project).await.unwrap(), &world.light(HA[0]));
@@ -1065,7 +1081,11 @@ async fn archive_refuses_a_session_another_open_project_holds() {
         .await
         .unwrap();
     let expected = catalog.project_desired(other.id).await.unwrap().revision;
-    let adds = [SessionToAdd { session_id: ha, expected: None }];
+    let adds = [SessionToAdd {
+        session_id: ha,
+        expected: None,
+        target_id: world.library.catalog().session_current_target(ha).await.unwrap().unwrap(),
+    }];
     world.library.add_project_sessions(other.id, expected, &adds, None).await.unwrap();
     let (archive, archive_root) = archive_location(&world).await;
     let trash = bin(&world);
