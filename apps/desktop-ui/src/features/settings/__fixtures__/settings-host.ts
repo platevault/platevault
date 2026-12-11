@@ -77,7 +77,31 @@ export const WORKFLOW: WorkflowSettingsRecord_Serialize = {
   },
 }
 
-const NAMING: NamingTemplate[] = [{ frameType: "light", template: "{target}/{filter}", defaultTemplate: "{target}/{filter}", overridden: false }]
+const NAMING: NamingTemplate[] = [
+  { frameType: "light", template: "{target}/{filter}", defaultTemplate: "{target}/{filter}", overridden: false },
+  { frameType: "flat", template: "flats/{filter}/{date}", defaultTemplate: "flats/{filter}/{date}", overridden: false },
+]
+
+/** The built-in sample each frame type previews against: a light has no filter, a flat has no target. */
+const NAMING_SAMPLE: Record<string, Record<string, string>> = {
+  light: { target: "M31", date: "2026-04-12" },
+  flat: { filter: "Ha", date: "2026-04-13" },
+}
+const NAMING_TOKENS = ["target", "filter", "date", "frame_type", "camera", "exposure", "gain", "binning", "set_temp"]
+
+/** What the library's engine does with a template, in miniature: a token with no value is left out and its folder drops. The refusal code is the engine's `template.<reason>` field. */
+function renderNaming(frameType: string, template: string) {
+  const token = [...template.matchAll(/\{([^}]*)\}/g)].map((t) => t[1] ?? "").find((t) => !NAMING_TOKENS.includes(t))
+  if (token !== undefined) throw refusal("invalid_input", "none", null, "template.unknown_token")
+  if (template.split("/").includes("..")) throw refusal("invalid_input", "none", null, "template.path_traversal")
+  const sample = NAMING_SAMPLE[frameType] ?? {}
+  const omitted: string[] = []
+  const folders = template
+    .split("/")
+    .map((part) => part.replace(/\{([^}]*)\}/g, (_, t: string) => sample[t] ?? (omitted.push(t), "")))
+    .filter((part) => part !== "")
+  return { template, relativePath: folders.join("/"), fallbacks: [], omitted }
+}
 
 const TEMPLATES: GoalTemplate[] = [
   { id: "builtin:hoo", name: "HOO", builtin: true, revision: 1, goals: [{ kind: "integration", channel: "Ha", goalSeconds: 36_000 }] },
@@ -438,15 +462,8 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         return { settings: { defaultSiteId: state.defaultSiteId, revision: state.settingsRevision }, needsReconfirmation: [] }
       case "naming_get":
         return state.naming
-      case "naming_preview": {
-        const template = a.template as string
-        // An unknown token is an invalid template.
-        if (template.includes("{nope}")) throw refusal("invalid_input", "none")
-        // The library leaves out a token with no value; the sample has no
-        // filter, so `{filter}` alone names no folder for it.
-        if (template === "{filter}") return { template, relativePath: "", fallbacks: [], omitted: ["filter"] }
-        return { template, relativePath: "M31", fallbacks: [], omitted: ["filter"] }
-      }
+      case "naming_preview":
+        return renderNaming(a.frameType as string, a.template as string)
       case "naming_save":
         return { frameType: a.frameType, template: a.template, defaultTemplate: "{target}", overridden: true }
       case "library_setup_state":

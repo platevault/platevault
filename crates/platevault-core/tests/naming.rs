@@ -28,7 +28,7 @@ fn light_metadata() -> NamingMetadata {
 
 fn assert_invalid(result: Result<impl std::fmt::Debug, LibraryError>, needle: &str) {
     match result {
-        Err(LibraryError::InvalidInput(message)) => {
+        Err(LibraryError::InvalidField { message, .. }) => {
             assert!(message.contains(needle), "{message:?} should name {needle:?}");
         }
         other => panic!("expected InvalidInput naming {needle:?}, got {other:?}"),
@@ -237,4 +237,23 @@ async fn restore_defaults() {
     );
     let resolved = library.resolve_naming(NamingFrameType::Light, &light_metadata()).await.unwrap();
     assert_eq!(resolved.relative_path, "M31/Ha/2026-04-12/light");
+}
+
+#[test]
+fn preview_refusal_names_its_reason_as_a_stable_field_code() {
+    for (template, field) in [
+        ("{nope}", "template.unknown_token"),
+        ("../x", "template.path_traversal"),
+        ("   ", "template.empty"),
+        ("con/{target}", "template.reserved_name"),
+    ] {
+        let error =
+            Library::preview_naming(NamingFrameType::Light, template, None).expect_err(template);
+        let wire = error.response(None, None);
+        assert_eq!(
+            wire.field.as_ref().map(platevault_core::FieldPath::as_str),
+            Some(field),
+            "{template}"
+        );
+    }
 }

@@ -15,7 +15,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
-import { library, type NamingFrameType, type NamingTemplate, type WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import { failureOf, library, type NamingFrameType, type NamingTemplate, type WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -58,6 +58,24 @@ function namingTokens(m: Messages): TemplateToken[] {
     ["set_temp", m.domain_token_set_temp(), "-10"],
   ]
   return tokens.map(([token, label, example]) => ({ token, label, example, fallback: "" }))
+}
+
+/** Why the library refused a template: the refusal's stable `template.<reason>` field code, worded from the catalogue; any other failure reads as usual. */
+export function templateError(m: Messages, error: unknown): string {
+  const failure = failureOf(error)
+  const field = failure?.source === "library" ? failure.error.field : null
+  const reasons: Record<string, string> = {
+    empty: m.naming_template_error_empty(),
+    too_long: m.naming_template_error_too_long(),
+    unknown_token: m.naming_template_error_unknown_token(),
+    path_traversal: m.naming_template_error_path_traversal(),
+    reserved_name: m.naming_template_error_reserved_name(),
+    path_too_long: m.naming_template_error_path_too_long(),
+    unsafe_value: m.naming_template_error_unsafe_value(),
+    names_no_folder: m.naming_template_error_names_no_folder(),
+  }
+  const reason = field?.startsWith("template.") ? reasons[field.slice("template.".length)] : undefined
+  return reason ?? readError(m, error)
 }
 
 type Keyword = "group" | "panel"
@@ -149,7 +167,7 @@ function TemplateRow({ template }: { template: NamingTemplate }) {
   const preview = useQuery({ ...libraryQuery("namingPreview", template.frameType, text, null), enabled: text !== "" })
   const name = frameTypeText(m, template.frameType)
   const label = m.settings_save()
-  const errors = { template: text ? (preview.isError ? readError(m, preview.error) : undefined) : m.settings_template_required() }
+  const errors = { template: text ? (preview.isError ? templateError(m, preview.error) : undefined) : m.settings_template_required() }
   const defaultLabel = m.settings_use_default()
   return (
     <TextField

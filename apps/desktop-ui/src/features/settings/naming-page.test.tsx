@@ -46,40 +46,66 @@ afterEach(() => {
 
 const named = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}…?$`)
 
+/** The row of the field named `name`: the nearest ancestor of its textbox that holds one Save button. */
+async function rowOf(name: string) {
+  const field = await screen.findByRole("textbox", { name })
+  let row: HTMLElement | null = field.parentElement
+  while (row && within(row).queryAllByRole("button", { name: m.settings_save() }).length !== 1) row = row.parentElement
+  if (!row) throw new Error(`no row holds ${name} and one Save button`)
+  return { field, row, save: () => within(row).getByRole("button", { name: m.settings_save() }) }
+}
+
 describe("Settings › Naming", () => {
   it(
-    "shows a template field with its own preview beside its field, with no dialog",
+    "shows each frame type's own preview beside its field, with no dialog",
     async () => {
       renderNaming()
-      const lights = await screen.findByRole("main")
-      expect(await within(lights).findByRole("textbox", { name: m.naming_type_lights() })).toBeInTheDocument()
-      await waitFor(() => expect(lights).toHaveTextContent("M31"))
-      // The preview names the token it left out beside the path.
-      expect(lights).toHaveTextContent(`${m.import_phase_excluded()}: filter`)
+      const lights = await rowOf(m.naming_type_lights())
+      const flats = await rowOf(m.naming_type_flats())
+      // The paths come from the engine's sample for each type: the light sample has a target and no filter, the flat the reverse.
+      // Neither string is in the static token table, so a static preview cannot produce them.
+      await waitFor(() => expect(lights.field).toHaveAccessibleDescription(new RegExp(`${m.fields_template_preview()}: M31`)))
+      expect(lights.field).toHaveAccessibleDescription(new RegExp(`${m.import_phase_excluded()}: filter`))
+      await waitFor(() => expect(flats.field).toHaveAccessibleDescription(new RegExp(`${m.fields_template_preview()}: flats/Ha/2026-04-13`)))
+      expect(flats.field).not.toHaveAccessibleDescription(/M31/)
+      expect(lights.field).not.toHaveAccessibleDescription(/flats/)
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
     },
     TEST_MS,
   )
 
   it(
-    "saves a template that names no folder for the sample, but not one with an unknown token (STO-IMP-FR-07)",
+    "names the engine's reason for a template it refuses, and refuses to save it",
     async () => {
-      const { host, user } = renderNaming()
-      const group = await screen.findByRole("main")
-      const field = await within(group).findByRole("textbox", { name: m.naming_type_lights() })
-      const save = () => within(group).getByRole("button", { name: m.settings_save() })
-
+      const { user } = renderNaming()
+      const { field, save } = await rowOf(m.naming_type_lights())
       await user.clear(field)
       await user.type(field, "{{nope}")
+      await waitFor(() => expect(field).toHaveAccessibleDescription(new RegExp(m.naming_template_error_unknown_token())))
+      expect(field).not.toHaveAccessibleDescription(new RegExp(m.action_failure_invalid_input()))
       await waitFor(() => expect(save()).toHaveAttribute("aria-disabled", "true"))
 
       await user.clear(field)
+      await user.type(field, "../{{target}")
+      await waitFor(() => expect(field).toHaveAccessibleDescription(new RegExp(m.naming_template_error_path_traversal().replace(/[().]/g, "\\$&"))))
+      expect(field).not.toHaveAccessibleDescription(new RegExp(m.naming_template_error_unknown_token()))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "saves a template that names no folder for the sample, from its own row only (STO-IMP-FR-07)",
+    async () => {
+      const { host, user } = renderNaming()
+      const { field, row, save } = await rowOf(m.naming_type_lights())
+      await user.clear(field)
       await user.type(field, "{{filter}")
-      await waitFor(() => expect(group).toHaveTextContent(m.naming_sample_no_folder()))
-      expect(group).toHaveTextContent(`${m.import_phase_excluded()}: filter`)
+      await waitFor(() => expect(field).toHaveAccessibleDescription(new RegExp(m.naming_sample_no_folder())))
+      expect(field).toHaveAccessibleDescription(new RegExp(`${m.import_phase_excluded()}: filter`))
       await waitFor(() => expect(save()).not.toHaveAttribute("aria-disabled", "true"))
       await user.click(save())
-      await waitFor(() => expect(host.sent("naming_save").map((args) => args.template)).toEqual(["{filter}"]))
+      await waitFor(() => expect(host.sent("naming_save").map((args) => [args.frameType, args.template])).toEqual([["light", "{filter}"]]))
+      expect(within(row).getAllByRole("button", { name: m.settings_save() })).toHaveLength(1)
     },
     TEST_MS,
   )
