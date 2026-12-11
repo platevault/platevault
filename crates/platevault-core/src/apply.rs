@@ -799,6 +799,8 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
         mode: inputs.basis.mode,
         entries,
         footprint,
+        installed_footprint: inputs.installed.as_ref().map(manifest_footprint).unwrap_or_default(),
+        free_bytes: clones.folder.and_then(|folder| fs4::available_space(folder).ok()),
         foreign,
         changed_copies,
         leftovers: inputs.leftovers.clone(),
@@ -1401,14 +1403,16 @@ impl Delivered {
             corrected_values: count(corrected.len()),
             corrected,
             patched_copies: count(patched.len()),
-            footprint: ViewFootprint::of(
-                manifest
-                    .entries
-                    .iter()
-                    .map(|entry| (entry.placement, entry.source_fingerprint.size_bytes)),
-            ),
+            footprint: manifest_footprint(manifest),
         }
     }
+}
+
+/// An installed View's footprint as its build placed it (PREP-FR-04).
+fn manifest_footprint(manifest: &ViewManifest) -> ViewFootprint {
+    ViewFootprint::of(
+        manifest.entries.iter().map(|entry| (entry.placement, entry.source_fingerprint.size_bytes)),
+    )
 }
 
 /// Each corrected value the patched copies of `entries` carry (PREP-FR-03,

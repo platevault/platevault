@@ -2711,6 +2711,16 @@ export type ApplyPreview_Deserialize = {
 	 *  The old View stays until the swap, so Copies needs room for both.
 	 */
 	footprint: ViewFootprint,
+	/**
+	 *  The installed View's footprint, zero before the first Apply. It stays
+	 *  until the swap, so a Copies Apply needs room for both Views (J25 S5).
+	 */
+	installedFootprint: ViewFootprint,
+	/**
+	 *  Free bytes on the processing location's volume; `None` when no
+	 *  location is chosen or its volume can't be read.
+	 */
+	freeBytes: number | null,
 	foreign: ForeignFile_Deserialize[],
 	/**
 	 *  Copies in the current View that differ from what `PlateVault`
@@ -2749,6 +2759,16 @@ export type ApplyPreview_Serialize = {
 	 *  The old View stays until the swap, so Copies needs room for both.
 	 */
 	footprint: ViewFootprint,
+	/**
+	 *  The installed View's footprint, zero before the first Apply. It stays
+	 *  until the swap, so a Copies Apply needs room for both Views (J25 S5).
+	 */
+	installedFootprint: ViewFootprint,
+	/**
+	 *  Free bytes on the processing location's volume; `None` when no
+	 *  location is chosen or its volume can't be read.
+	 */
+	freeBytes: number | null,
 	foreign: ForeignFile_Serialize[],
 	/**
 	 *  Copies in the current View that differ from what `PlateVault`

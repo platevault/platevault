@@ -129,6 +129,29 @@ async fn copies_place_every_entry_as_its_own_file_and_never_hard_link() {
     assert_eq!(digest(&placed), digest(&world.light(HA_GAIN_0)));
 }
 
+/// J25 S5: the sheet carries the installed View's footprint and the
+/// processing location's free bytes, so it can state the peak a Copies
+/// Apply needs while both Views exist; a Symlinks View takes no copies.
+#[tokio::test]
+async fn the_sheet_carries_the_installed_views_footprint_and_the_free_bytes() {
+    for mode in [ViewMode::Copies, ViewMode::Symlinks] {
+        let world = world(mode).await;
+        let first = world.preview().await;
+        assert_eq!(first.installed_footprint, ViewFootprint::default(), "{mode:?}: none yet");
+        assert!(first.free_bytes.is_some_and(|bytes| bytes > 0), "{mode:?}: {first:#?}");
+        let report = world.library.apply(&World::request(&first), &Unattended).await.unwrap();
+        assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+
+        let next = world.preview().await;
+        assert_eq!(next.installed_footprint, report.footprint, "{mode:?}");
+        assert!(next.free_bytes.is_some_and(|bytes| bytes > 0), "{mode:?}");
+        match mode {
+            ViewMode::Copies => assert!(next.installed_footprint.bytes > 0),
+            ViewMode::Symlinks => assert_eq!(next.installed_footprint, ViewFootprint::default()),
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_unresolved_flat_still_keys_the_lights_dark_settings() {
     let world = catalogued(ViewMode::Symlinks).await;

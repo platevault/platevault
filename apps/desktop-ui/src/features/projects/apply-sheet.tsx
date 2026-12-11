@@ -325,6 +325,7 @@ function SheetBody({
           { label: m.dialog_changes(), value: changeCount },
           { label: m.view_entries(), value: formatCount(preview.entries.length) },
           { label: m.view_footprint(), value: footprintText(m, footprint) },
+          ...(preview.mode === "copies" ? spaceItems(m, preview) : []),
           ...(preview.leftovers.length > 0 ? [{ label: m.project_previous_title(), value: m.apply_refused_previous({ count: preview.leftovers.length }) }] : []),
         ]}
       />
@@ -462,6 +463,23 @@ function selectionRows(m: Messages, inputs: ProjectInputs_Serialize, plan: Apply
       source: sourceText(m, "project"),
     }
   })
+}
+
+/**
+ * J25 S5: in Copies mode the installed View stays until the swap, so the
+ * peak holds both Views; the volume already holds the installed one, so
+ * the new View's bytes must fit in the free space.
+ * shortcut: clones count at full size, so an all-clone View can overstate
+ * the peak and flag a shortfall; upgrade when the footprint carries clone bytes.
+ */
+function spaceItems(m: Messages, preview: ApplyPreview_Serialize) {
+  const peak = preview.installedFootprint.bytes + preview.footprint.bytes
+  const free = preview.freeBytes
+  const short = free !== null && free < preview.footprint.bytes
+  return [
+    { label: m.apply_sheet_peak_space(), value: formatBytes(peak) },
+    { label: m.run_check_space(), value: free === null ? "–" : short ? `${formatBytes(free)} · ${m.apply_refused_space()}` : formatBytes(free) },
+  ]
 }
 
 function footprintText(m: Messages, footprint: ApplyPreview_Serialize["footprint"]): string {
