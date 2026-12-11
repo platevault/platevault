@@ -60,6 +60,13 @@ describe("geometry evidence (VSEL-FR-04)", () => {
     expect(overlapShare(a, a)).toBeCloseTo(1)
     expect(overlapShare(a, { ...a, ra: 1 })).toBeCloseTo(0.5)
     expect(overlapShare(a, { ...a, ra: 5 })).toBe(0)
+    expect(overlapShare({ ...a, ra: 359.9 }, { ...a, ra: 0.1 })).toBeCloseTo(0.9, 2)
+  })
+
+  it("keeps a footprint first when the Target has no position", () => {
+    const noTarget = (o: Parameters<typeof row>[0]) => ({ ...row(o), distanceDeg: null })
+    const rows = [noTarget({ id: "a-pointing" }), noTarget({ id: "b-footprint", equipment: REDCAT })]
+    expect(geometryOrder(rows).map((r) => r.sessionId)).toEqual(["b-footprint", "a-pointing"])
   })
 
   it("measures great-circle separation", () => {
@@ -89,10 +96,11 @@ describe("filters and selection (VSEL-FR-05/06)", () => {
 
   it("keeps the rows inside a date-time or exposure range", () => {
     const timed = [
-      row({ id: "early", dateBasis: "2026-09-10T21:00:00Z", exposureS: 60 }),
-      row({ id: "mid", dateBasis: "2026-09-18T21:00:00Z", exposureS: 180 }),
-      row({ id: "late", dateBasis: "2026-09-25T21:00:00Z", exposureS: 300 }),
+      row({ id: "early", dateBasis: "date-loc-noon", assets: [asset("e", "available", { dateObs: "2026-09-10T21:00:00Z" })], qualities: ["usable"], exposureS: 60 }),
+      row({ id: "mid", dateBasis: "date-loc-noon", assets: [asset("m", "available", { dateObs: "2026-09-18T22:00:00Z" }), asset("m2", "available", { dateObs: "2026-09-18T21:00:00Z" })], qualities: ["usable", "usable"], exposureS: 180 }),
+      row({ id: "late", dateBasis: "date-loc-noon", assets: [asset("l", "available", { dateObs: "2026-09-25T21:00:00Z" })], qualities: ["usable"], exposureS: 300 }),
     ]
+    expect(timed[1]!.startAt).toBe("2026-09-18T21:00:00.000Z")
     const ids = (f: Record<string, string>) => filterRows(timed, f, "").map((r) => r.sessionId)
     expect(ids({ startFrom: "2026-09-18T21:00:00Z" })).toEqual(["mid", "late"])
     expect(ids({ startFrom: "2026-09-11T00:00:00Z", startTo: "2026-09-20T00:00:00Z" })).toEqual(["mid"])

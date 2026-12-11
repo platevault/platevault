@@ -29,4 +29,17 @@ describe("summary (VSEL-FR-08/09)", () => {
     const b = row({ id: "b", qualities: ["usable"], assets: [shared] })
     expect(pickerSummary([a, b]).total).toEqual({ frames: 2, seconds: 600 })
   })
+
+  it("counts a shared capture as verified whichever session holds the live copy, in either order", () => {
+    const a = row({ id: "a", availability: "offline", qualities: ["usable"], assets: [asset("x-off", "offline")] })
+    const b = row({ id: "b", qualities: ["usable"], assets: [asset("x-on", "available")] })
+    // One logical capture: each session's member lists both copies.
+    a.captures[0]!.copies = ["x-off", "x-on"]
+    b.captures[0]!.copies = ["x-off", "x-on"]
+    for (const rows of [[a, b], [b, a]]) {
+      const s = pickerSummary(rows)
+      expect(s.total.frames).toBe(1)
+      expect(s.unresolved).toEqual([])
+    }
+  })
 })

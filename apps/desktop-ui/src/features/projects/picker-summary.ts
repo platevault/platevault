@@ -34,6 +34,27 @@ export interface PickerSummary {
 
 const add = (a: Totals, frames: number, seconds: number | null): Totals => ({ frames: a.frames + frames, seconds: a.seconds === null || seconds === null ? null : a.seconds + seconds })
 
+type Capture = PickerRow["captures"][number]
+
+/**
+ * Each row's own captures: a logical capture held by several selected sessions
+ * enters once, verified when any holder has a live copy, on the first holder
+ * with it live (else the first holder). Row order changes no count.
+ */
+function ownCaptures(rows: readonly PickerRow[]): Map<PickerRow, Capture[]> {
+  const live = new Set(rows.flatMap((r) => r.captures.filter((c) => c.verified).flatMap((c) => c.copies)))
+  const taken = new Set<string>()
+  const owned = new Map<PickerRow, Capture[]>(rows.map((r) => [r, []]))
+  const claim = (row: PickerRow, c: Capture) => {
+    if (c.copies.some((id) => taken.has(id))) return
+    for (const id of c.copies) taken.add(id)
+    owned.get(row)!.push({ ...c, verified: c.verified || c.copies.some((id) => live.has(id)) })
+  }
+  for (const row of rows) for (const c of row.captures) if (c.verified) claim(row, c)
+  for (const row of rows) for (const c of row.captures) claim(row, c)
+  return owned
+}
+
 export function pickerSummary(rows: readonly PickerRow[]): PickerSummary {
   let total: Totals = { frames: 0, seconds: 0 }
   const channels = new Map<string | null, Totals>()
@@ -41,14 +62,9 @@ export function pickerSummary(rows: readonly PickerRow[]): PickerSummary {
   let unusable = 0
   let unreviewed = 0
   const unresolved: Unresolved[] = []
-  const counted = new Set<string>()
+  const owned = ownCaptures(rows)
   for (const row of rows) {
-    // A logical capture whose copy another selected session already counted enters once.
-    const own = row.captures.filter((c) => {
-      if (c.copies.some((id) => counted.has(id))) return false
-      for (const id of c.copies) counted.add(id)
-      return true
-    })
+    const own = owned.get(row)!
     const live = own.filter((c) => c.verified)
     const frames = live.filter((c) => c.quality === "usable").length
     const seconds = integrationS(row, frames)

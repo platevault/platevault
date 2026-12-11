@@ -113,6 +113,12 @@ export function framingFootprint(f: { raDeg: number | null; decDeg: number | nul
   return { ra: f.raDeg, dec: f.decDeg, widthDeg: f.field.widthDeg, heightDeg: f.field.heightDeg, angleDeg: f.skyAngleDeg }
 }
 
+/** The earliest of the timestamps that parse, as an ISO string; null when none does. */
+function earliestInstant(values: readonly (string | null | undefined)[]): string | null {
+  const times = values.map((v) => (v ? Date.parse(v) : Number.NaN)).filter((t) => Number.isFinite(t))
+  return times.length ? new Date(Math.min(...times)).toISOString() : null
+}
+
 export interface RowInput {
   suggestion: ProjectSuggestion
   detail: SessionDetail_Serialize
@@ -153,7 +159,7 @@ export function pickerRow(input: RowInput): PickerRow {
     night,
     channel: filter,
     exposureS: exposure,
-    startAt: summary.session.dateBasis ?? first(assets, (a) => a.effective.dateObs),
+    startAt: earliestInstant(assets.map((a) => a.effective.dateObs)),
     availability: summary.availability,
     locationIds: summary.locationIds,
     lastObservedAt: summary.lastObservedAt,
@@ -188,13 +194,15 @@ export function integrationS(row: Pick<PickerRow, "exposureS">, frames: number):
 /** A footprint's corners on a tangent plane at `origin`, in degrees. */
 function corners(f: Footprint, origin: { ra: number; dec: number }): [number, number][] {
   const rad = Math.PI / 180
-  const cx = (f.ra - origin.ra) * Math.cos(origin.dec * rad)
+  const dRa = ((((f.ra - origin.ra) % 360) + 540) % 360) - 180
+  const cx = dRa * Math.cos(origin.dec * rad)
   const cy = f.dec - origin.dec
   const a = f.angleDeg * rad
   const hw = f.widthDeg / 2
   const hh = f.heightDeg / 2
   const offsets: [number, number][] = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]]
-  return offsets.map(([x, y]) => [cx + x * Math.cos(a) - y * Math.sin(a), cy + x * Math.sin(a) + y * Math.cos(a)])
+  // As the panel outlines: east = x cos + y sin, north = -x sin + y cos.
+  return offsets.map(([x, y]) => [cx + x * Math.cos(a) + y * Math.sin(a), cy - x * Math.sin(a) + y * Math.cos(a)])
 }
 
 function area(poly: readonly [number, number][]): number {
@@ -246,8 +254,9 @@ export function overlapShare(a: Footprint, b: Footprint): number {
  * suggestions, never decides them).
  */
 export function geometryOrder(rows: readonly PickerRow[]): PickerRow[] {
-  const tier = (r: PickerRow) => (r.footprint && r.distanceDeg !== null ? 0 : r.distanceDeg !== null ? 1 : 2)
-  return [...rows].sort((a, b) => tier(a) - tier(b) || (b.overlap ?? -1) - (a.overlap ?? -1) || (a.distanceDeg ?? 0) - (b.distanceDeg ?? 0) || a.label.localeCompare(b.label))
+  const tier = (r: PickerRow) => (r.footprint ? 0 : r.pointing ? 1 : 2)
+  const far = (r: PickerRow) => r.distanceDeg ?? Number.POSITIVE_INFINITY
+  return [...rows].sort((a, b) => tier(a) - tier(b) || (b.overlap ?? -1) - (a.overlap ?? -1) || far(a) - far(b) || a.label.localeCompare(b.label))
 }
 
 /** The OBJECT facet's one value: lights without an OBJECT header. */
@@ -266,7 +275,10 @@ function inRange(id: string, r: PickerRow, bound: string): boolean {
   const v = range.of(r)
   if (v === null) return false
   if (typeof v === "number") return range.side === "from" ? v >= Number(bound) : v <= Number(bound)
-  return range.side === "from" ? v >= bound : v <= bound
+  const t = Date.parse(v)
+  const b = Date.parse(bound)
+  if (!Number.isFinite(t) || !Number.isFinite(b)) return false
+  return range.side === "from" ? t >= b : t <= b
 }
 
 /** Facet id → the values picked; "" or [] picks all. */
