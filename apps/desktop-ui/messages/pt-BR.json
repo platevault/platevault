@@ -7730,6 +7730,7 @@
   "import_block_duplicate_unproven": "Pode coincidir com um frame da biblioteca que não pôde ser verificado",
   "home_unavailable": "{what} ainda não está disponível.",
   "home_read_failed": "Não foi possível ler da biblioteca.",
+  "home_order_reset": "Ordem redefinida",
   "home_reset_order": "Redefinir ordem",
   "home_scanning": "Escaneando",
   "home_section_moved": "{section}: posição {position} de {count}",

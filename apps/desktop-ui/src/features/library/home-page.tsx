@@ -98,7 +98,6 @@ export function HomePage() {
     },
     {
       id: "home-open",
-      wide: true,
       title: m.home_open_work(),
       count: data?.projects.length,
       flush: data !== null,

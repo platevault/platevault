@@ -38,8 +38,8 @@ const appOrigin = process.env.PV_CENSUS_URL ?? "http://127.0.0.1:5180"
 const viewports = baseline.viewports
 /** Home's sections in their default order (PRJ-FR-17). */
 export const HOME_ORDER = ["home-ingestions", "home-pending", "home-open", "home-status", "home-tonight", "home-calendar"]
-/** The census host's library data location (settings-host `library_data_location`), which keys Home's stored order. */
-const CENSUS_LIBRARY = "/PlateVault/Data"
+/** The census host's library data location (settings-host `library_data_location`) as Home keys its stored order: encoding and bytes. */
+const CENSUS_LIBRARY = `unix-bytes:${Array.from(new TextEncoder().encode("/PlateVault/Data")).join(",")}`
 /**
  * Home measured again over other data: with one pending session its tables must end with their rows; and
  * in two rearranged orders (PRJ-FR-17a), whose rows must still end on one line with no empty cell.
@@ -83,7 +83,9 @@ export function homeRows(order = HOME_ORDER) {
   const pairs = order[2] === "home-open" ? 2 : 3
   return order.slice(0, pairs).map((id, i) => [id, order[i + 3]])
 }
-export const HOME_ROWS = homeRows()
+
+/** The sections that span both columns below the rows of an order, top first. */
+export const homeSpans = (order = HOME_ORDER) => (order[2] === "home-open" ? [order[5], order[2]] : [])
 const HOME_TWO_COLUMNS = ["1280px", "1440px"]
 
 const pairsOf = (result, order) => {
@@ -91,8 +93,9 @@ const pairsOf = (result, order) => {
   return homeRows(order).map((ids) => ({ ids, cards: ids.map((id) => cards.find((card) => card.id === id)) }))
 }
 
-// Home at two-column widths: each pair of HOME_ROWS sits side by side and ends on one line. Required,
-// not skipped: a missing card, a stacked pair or a pair whose bottoms differ fails.
+// Home at two-column widths: each pair of homeRows sits side by side and ends on one line, and each of
+// homeSpans spans both columns below them, in order. Required, not skipped: a missing card, a stacked
+// pair, a pair whose bottoms differ or a span narrower than the rows fails.
 export function checkHomeRow(route, viewport, result, order = HOME_ORDER) {
   if (route !== "/" || !HOME_TWO_COLUMNS.includes(viewport)) return []
   const violations = []
@@ -105,6 +108,21 @@ export function checkHomeRow(route, viewport, result, order = HOME_ORDER) {
     if (right.left - left.left < 1) violations.push(`home: ${ids.join(" | ")} are not side by side`)
     const gap = Math.abs(left.bottom - right.bottom)
     if (gap > 1) violations.push(`home: row ${ids.join(" | ")} bottoms differ by ${gap}px`)
+  }
+  const cards = result?.cards ?? []
+  const rows = homeRows(order).flat().map((id) => cards.find((card) => card.id === id)).filter(Boolean)
+  let above = Math.max(...rows.map((card) => card.bottom))
+  for (const id of homeSpans(order)) {
+    const card = cards.find((c) => c.id === id)
+    if (!card) {
+      violations.push(`home: ${id} is missing`)
+      continue
+    }
+    const left = Math.min(...rows.map((c) => c.left))
+    const right = Math.max(...rows.map((c) => c.right))
+    if (Math.abs(card.left - left) > 1 || Math.abs(card.right - right) > 1) violations.push(`home: ${id} does not span both columns`)
+    if (card.top < above) violations.push(`home: ${id} is not below the rows`)
+    above = card.bottom
   }
   return violations
 }

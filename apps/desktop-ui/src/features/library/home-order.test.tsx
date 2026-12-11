@@ -15,11 +15,17 @@ import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
 import { LiveAnnouncer } from "@/components/app/feedback"
 import { LOCALES, m } from "@/lib/i18n"
-import { HOME_SECTIONS, type HomeSectionId, homeOrderKey, parseOrder } from "./home-order"
+import { HOME_SECTIONS, type HomeSectionId, homeOrderKey, libraryKey, parseOrder } from "./home-order"
 import { HomePage } from "./home-page"
 
-const LIBRARY_A = "/Volumes/Astro/Library A"
-const LIBRARY_B = "/Volumes/Astro/Library B"
+type Location = { encoding: "unix-bytes"; payload: number[]; display: string }
+const at = (display: string, payload = Array.from(new TextEncoder().encode(display))): Location => ({ encoding: "unix-bytes", payload, display })
+const LIBRARY_A = at("/Volumes/Astro/Library A")
+const LIBRARY_B = at("/Volumes/Astro/Library B")
+/** Two folders whose names hold invalid UTF-8: both display alike, their bytes differ. */
+const ODD_1 = at("/Volumes/\uFFFD", [47, 86, 111, 108, 117, 109, 101, 115, 47, 0xff])
+const ODD_2 = at("/Volumes/\uFFFD", [47, 86, 111, 108, 117, 109, 101, 115, 47, 0xfe])
+const keyOf = (location: Location) => homeOrderKey(libraryKey(location))
 
 const DASHBOARD: HomeDashboard_Serialize = {
   topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 },
@@ -43,11 +49,11 @@ const DASHBOARD: HomeDashboard_Serialize = {
   runningWork: [],
 } as unknown as HomeDashboard_Serialize
 
-function renderHome(library: string) {
+function renderHome(library: Location | Promise<Location>) {
   mockIPC((command, args) => {
     if (command === "plugin:event|listen") return (args as { handler: number }).handler
     if (command === "plugin:event|unlisten") return null
-    if (command === "library_data_location") return { encoding: "unix-bytes", payload: [], display: library }
+    if (command === "library_data_location") return library
     if (command === "home_dashboard") return DASHBOARD
     if (command === "planning_home_criteria") return { criteria: null, revision: 0 }
     if (command === "library_list_locations") return []
@@ -160,7 +166,7 @@ describe.each(LOCALES)("Home section order in %s", (locale) => {
     await moveBy(user, "home-calendar", m.plan_move_up())
     const moved = ["home-ingestions", "home-pending", "home-open", "home-status", "home-calendar", "home-tonight"]
     await waitForOrder(moved)
-    expect(JSON.parse(localStorage.getItem(homeOrderKey(LIBRARY_A))!)).toEqual(moved)
+    expect(JSON.parse(localStorage.getItem(keyOf(LIBRARY_A))!)).toEqual(moved)
     cleanup()
 
     user = renderHome(LIBRARY_A)
@@ -175,7 +181,56 @@ describe.each(LOCALES)("Home section order in %s", (locale) => {
     await waitForOrder(moved)
     await moveBy(user, "home-pending", m.home_reset_order())
     await waitForOrder([...HOME_SECTIONS])
-    expect(localStorage.getItem(homeOrderKey(LIBRARY_A))).toBeNull()
+    expect(localStorage.getItem(keyOf(LIBRARY_A))).toBeNull()
+    await waitFor(() => expect(document.querySelector("[aria-live=polite]")!.textContent).toBe(m.home_order_reset()))
+  })
+
+  it("tells apart libraries whose locations display alike", async () => {
+    act(() => setLocale(locale))
+    const user = renderHome(ODD_1)
+    await waitFor(() => expect(moreOf("home-calendar")).toBeInTheDocument())
+    await moveBy(user, "home-calendar", m.plan_move_up())
+    await waitFor(() => expect(shownOrder()[4]).toBe("home-calendar"))
+    cleanup()
+    renderHome(ODD_2)
+    await waitFor(() => expect(moreOf("home-calendar")).toBeInTheDocument())
+    expect(shownOrder()).toEqual([...HOME_SECTIONS])
+  })
+
+  it("offers no move until the data location is read", async () => {
+    act(() => setLocale(locale))
+    let answer: (location: Location) => void = () => {}
+    const user = renderHome(new Promise<Location>((resolve) => (answer = resolve)))
+    await waitFor(() => expect(boxOf("home-status")).toBeInTheDocument())
+    // No section has other More items, so no More menu shows until moves can be offered.
+    for (const box of boxes()) expect(within(box).queryByRole("button", { name: m.common_more() })).toBeNull()
+    act(() => answer(LIBRARY_A))
+    await waitFor(() => expect(moreOf("home-status")).toBeInTheDocument())
+    await user.click(moreOf("home-status"))
+    expect(await screen.findByRole("menuitem", { name: m.plan_move_up() })).toBeInTheDocument()
+  })
+
+  it("keeps a move storage refuses for the rest of the window", async () => {
+    act(() => setLocale(locale))
+    const setItem = Storage.prototype.setItem
+    Storage.prototype.setItem = () => {
+      throw new Error("refused")
+    }
+    try {
+      const user = renderHome(LIBRARY_B)
+      await waitFor(() => expect(moreOf("home-status")).toBeInTheDocument())
+      await moveBy(user, "home-status", m.plan_move_up())
+      const moved = ["home-ingestions", "home-pending", "home-status", "home-open", "home-tonight", "home-calendar"]
+      await waitForOrder(moved)
+      cleanup()
+      renderHome(LIBRARY_B)
+      await waitForOrder(moved)
+      expect(localStorage.getItem(keyOf(LIBRARY_B))).toBeNull()
+      await moveBy(userEvent.setup(), "home-status", m.home_reset_order())
+      await waitForOrder([...HOME_SECTIONS])
+    } finally {
+      Storage.prototype.setItem = setItem
+    }
   })
 })
 
@@ -187,13 +242,13 @@ describe("Home's grid for any order", () => {
     ["home-calendar", "home-tonight", "home-open", "home-pending", "home-status", "home-ingestions"],
   ]
   it.each(orders)("fills every row with no empty cell: %s, ...", async (...order) => {
-    localStorage.setItem(homeOrderKey(LIBRARY_A), JSON.stringify(order))
+    localStorage.setItem(keyOf(LIBRARY_A), JSON.stringify(order))
     renderHome(LIBRARY_A)
     await waitForOrder(order)
     for (const id of order) expect(boxOf(id)).toHaveAccessibleName(new RegExp(`^${TITLES[id]()}`))
     expectFullRows()
     // Left column first, right column second; the i-th of each share a row.
     const row = (id: HomeSectionId) => Number(boxOf(id).style.getPropertyValue("--detail-row"))
-    if (order[2] !== "home-open") for (let i = 0; i < 3; i++) expect(row(order[i])).toBe(row(order[i + 3]))
+    if (order[2] !== "home-open") for (let i = 0; i < 3; i++) expect(row(order[i]!)).toBe(row(order[i + 3]!))
   })
 })
