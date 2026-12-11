@@ -1159,10 +1159,10 @@ fn copy_id(file: &fs::File) -> std::io::Result<CopyId> {
     }
 }
 
-/// Create `name` new in the working-copies folder `dir` (`O_EXCL`, no link
-/// followed) with the source's permission bits `mode`: an entry already
-/// there is refused, never replaced, and a private raw stays private
-/// (review 13, blocker 2).
+/// Create `name` new in the folder `dir` (`O_EXCL`, no link followed) with
+/// the source's permission bits `mode`: an entry already there is refused,
+/// never replaced, and a private source stays private. Shared by working
+/// copies (review 13, blocker 2) and Import stages (review 14).
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn create_new_at(
     dir: &rustix::fd::OwnedFd,
@@ -1725,7 +1725,17 @@ fn stage_copy(
             parent.display()
         )));
     }
-    let file = match folder.create_new(name) {
+    let mut reader = fs::File::open(source).map_err(import_error)?;
+    // The stage takes the master's permission bits before any byte is
+    // written: a private master stays private, staged and installed.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        reader.metadata().map_err(import_error)?.permissions().mode()
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let mode = 0;
+    let file = match folder.create_new(name, mode) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             return Err(import_error(format!(
@@ -1744,7 +1754,6 @@ fn stage_copy(
         ))
     };
     folder.verify().map_err(failed)?;
-    let mut reader = fs::File::open(source).map_err(import_error).map_err(failed)?;
     std::io::copy(&mut reader, &mut &file).map_err(import_error).map_err(failed)?;
     fs_pathsafe::sync::sync(&file).map_err(import_error).map_err(failed)?;
     let sha256 = sha256_of_file(&file).map_err(import_error).map_err(failed)?;
@@ -1944,23 +1953,15 @@ impl InstallFolder {
         Ok(())
     }
 
-    /// Create `name` new in this folder, for reading and writing.
-    fn create_new(&self, name: &std::ffi::OsStr) -> std::io::Result<fs::File> {
+    /// Create `name` new in this folder, for reading and writing, with the
+    /// source's permission bits `mode` on Linux and macOS.
+    fn create_new(&self, name: &std::ffi::OsStr, mode: u32) -> std::io::Result<fs::File> {
         self.verify().map_err(|error| std::io::Error::other(error.detail))?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let file = {
-            use rustix::fs::{Mode, OFlags};
-            let flags =
-                OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            fs::File::from(rustix::fs::openat(
-                &self.handle,
-                name,
-                flags,
-                Mode::from_raw_mode(0o666),
-            )?)
-        };
+        let file = create_new_at(&self.handle, name, mode)?;
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let file = {
+            let _ = mode;
             let (path, _) = self.chain.last().expect("the root is always there");
             fs::OpenOptions::new().read(true).write(true).create_new(true).open(path.join(name))?
         };
@@ -2996,6 +2997,41 @@ mod tests {
         prepared.unwrap();
         let copy_bits = fs::metadata(copies.join("a.fits")).unwrap().permissions().mode() & 0o777;
         assert_eq!(copy_bits, 0o600, "no group or other access");
+    }
+
+    /// Review 14: a private master gives a private stage and a private
+    /// installed file under umask 022. The umask is process-wide, so the case
+    /// runs alone in a child test process.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_private_master_gives_a_private_stage_and_install() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "PLATEVAULT_PRIVATE_MASTER_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "calibration_process::library::tests::a_private_master_gives_a_private_stage_and_install",
+                    "--exact",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "the child test failed");
+            return;
+        }
+        rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) =
+            (temp.path().join("source.fits"), temp.path().join("Masters/master.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
+        let root = root_at(temp.path());
+        let (staging, staged) = stage(&root, &source, &target, None).unwrap();
+        let bits = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(bits(&staging), 0o600, "the stage has no group or other access");
+        place(&root, &staging, &target, &staged, &journaled(&target, &staging, &staged)).unwrap();
+        assert_eq!(bits(&target), 0o600, "the installed master has no group or other access");
     }
 
     /// Review 12, blocker 4: a copy replaced after it was made is not
