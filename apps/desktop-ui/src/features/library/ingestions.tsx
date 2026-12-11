@@ -18,7 +18,7 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { FolderPlus } from "lucide-react"
-import { type ImportListEntry, type ImportSummary, type Location, library, NEW_CAPTURES_EVENT, type ScanOperation } from "@/api/ipc"
+import { type ImportListEntry, type ImportSummary, type Location, library, type NativePathWire, NEW_CAPTURES_EVENT, retryScopes, type ScanOperation } from "@/api/ipc"
 import { useRefreshOnEvent } from "@/api/events"
 import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -37,7 +37,7 @@ import { homeWrite, importListQuery, importWrite, lastScanQuery, locationsQuery,
 export const ROWS = 5
 
 export type IngestionRow =
-  | { kind: "location"; location: Location; state: { kind: "offline" } | { kind: "scanning" } | { kind: "never-scanned" } | { kind: "incomplete" } | { kind: "new-files"; count: number } }
+  | { kind: "location"; location: Location; state: { kind: "offline" } | { kind: "scanning" } | { kind: "never-scanned" } | { kind: "incomplete" } | { kind: "interrupted"; scopes: [NativePathWire, ...NativePathWire[]] } | { kind: "new-files"; count: number } }
   | { kind: "import"; entry: ImportListEntry }
 
 /** A location's row, or none when nothing waits there. A scan that read only part of the location did not finish. */
@@ -47,6 +47,8 @@ export function locationIngestion(location: Location, lastScan: ScanOperation | 
   if (location.availability !== "available") return row({ kind: "offline" })
   if (!lastScan) return row({ kind: "never-scanned" })
   if (lastScan.state === "running") return row({ kind: "scanning" })
+  // A restart stopped it (FR-039): Retry resumes the recorded scopes instead of starting over.
+  if (lastScan.interrupted && lastScan.incompleteScopes.length > 0) return row({ kind: "interrupted", scopes: lastScan.incompleteScopes as [NativePathWire, ...NativePathWire[]] })
   if (lastScan.state !== "completed" || lastScan.incompleteScopes.length > 0) return row({ kind: "incomplete" })
   return newFiles > 0 ? row({ kind: "new-files", count: newFiles }) : null
 }
@@ -89,6 +91,8 @@ function ingestionText(m: Messages, row: IngestionRow): string {
       return m.home_scanning()
     case "never-scanned":
       return m.home_never_scanned()
+    case "interrupted":
+      return m.home_scan_interrupted()
     case "incomplete":
       return m.home_scan_unfinished()
     case "new-files":
@@ -172,6 +176,16 @@ export function IngestionsTable({ ingestions }: { ingestions: ReturnType<typeof 
     switch (r.state.kind) {
       case "new-files":
         return { id: "import", label: m.import_open(), opensDialog: true, run: () => follow({ to: "/import", search: { location: r.location.id } }) }
+      case "interrupted": {
+        const { scopes } = r.state
+        const locationId = r.location.id
+        return {
+          id: "retry",
+          label: m.verb_retry(),
+          run: () =>
+            homeWrite(client, () => retryScopes(locationId, scopes)),
+        }
+      }
       case "never-scanned":
       case "incomplete":
         return {

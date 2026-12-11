@@ -36,7 +36,7 @@
  */
 import { isTauri } from "@tauri-apps/api/core"
 import * as generated from "../../../desktop/src/bindings/library-index"
-import type { ErrorResponse, RetryAction } from "../../../desktop/src/bindings/library-index"
+import type { ErrorResponse, NativePathWire, RetryAction, ScanOperation } from "../../../desktop/src/bindings/library-index"
 
 export type * from "../../../desktop/src/bindings/library-index"
 export {
@@ -98,6 +98,16 @@ export const library: LibraryClient = Object.freeze(
     ]),
   ),
 ) as LibraryClient
+
+/** Resume every incomplete scope of an interrupted scan, in order, stopping at the first refusal (FR-039). */
+export async function retryScopes(locationId: string, scopes: [NativePathWire, ...NativePathWire[]]): Promise<ActionResult<ScanOperation>> {
+  let result = await library.libraryRetryScope(locationId, scopes[0])
+  for (const scope of scopes.slice(1)) {
+    if (!result.ok) break
+    result = await library.libraryRetryScope(locationId, scope)
+  }
+  return result
+}
 
 /** The data of a successful call; a failed one throws its `LibraryError`. */
 export async function data<T>(pending: Promise<ActionResult<T>>): Promise<T> {

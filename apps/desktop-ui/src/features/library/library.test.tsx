@@ -995,6 +995,28 @@ describe("Home", () => {
     expect(asked).toContainEqual({ states: ["running", "interrupted", "failed", "partial"] })
   })
 
+  it("reads an interrupted scan as Interrupted and Retry resumes its incomplete scope, not a fresh scan (FR-039)", async () => {
+    const calls: { command: string; args: unknown }[] = []
+    const scope = encode("")
+    const interrupted = { ...completedScan, state: "partial", interrupted: true, incompleteScopes: [scope] }
+    mockIPC((command, args) => {
+      calls.push({ command, args })
+      if (command === "import_list") return []
+      if (command === "library_list_locations") return [homeLocation("loc-1", "Captures")]
+      if (command === "library_new_captures") return { locations: [{ locationId: "loc-1", newFiles: 0, live: true }] }
+      if (command === "library_list_operations") return [interrupted]
+      if (command === "library_retry_scope") return { ...interrupted, state: "running" }
+      return null
+    })
+    renderAt("/")
+    const section = await screen.findByRole("table", { name: m.home_ingestions() })
+    expect(await within(section).findByText(m.home_scan_interrupted())).toBeInTheDocument()
+    expect(within(section).queryByText(m.home_scan_unfinished())).toBeNull()
+    await userEvent.click(within(section).getByRole("button", { name: m.verb_retry() }))
+    await waitFor(() => expect(calls.filter((c) => c.command === "library_retry_scope").map((c) => c.args)).toEqual([{ locationId: "loc-1", scope }]))
+    expect(calls.some((c) => c.command === "library_start_scan")).toBe(false)
+  })
+
   it("never says everything is imported while the import list can't be read", async () => {
     mockIPC((command) => {
       if (command === "import_list") throw { ...conflict, code: "persistence_failure", retry: "retry", currentRevision: null }

@@ -715,6 +715,7 @@
   "home_import_partial": "Import partly completed",
   "home_import_stopped": "Import stopped",
   "home_never_scanned": "Never scanned",
+  "home_scan_interrupted": "Interrupted when PlateVault restarted",
   "home_scan_unfinished": "Last scan didn't finish",
   "home_new_files": [
     {

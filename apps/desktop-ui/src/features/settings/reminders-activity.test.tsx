@@ -9,7 +9,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
-import type { ActivityOperation, ObservingSite, ReminderStatus_Serialize } from "@/api/ipc"
+import type { ActivityOperation, ObservingSite, ReminderStatus_Serialize, ScanOperation } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { m } from "@/lib/i18n"
@@ -36,8 +36,8 @@ const status: ReminderStatus_Serialize = {
 }
 
 /** The settings host with the commands this page reads answered from `over`. */
-function serve(over: { sites?: ObservingSite[]; defaultSiteId?: string | null; feed?: ActivityOperation[]; reminders?: ReminderStatus_Serialize; lead?: { leadMinutes: number; revision: number }; failFeedAfter?: number }) {
-  const host = settingsHost(catalog({ sites: over.sites ?? [], defaultSiteId: over.defaultSiteId ?? null, settingsRevision: 3 }))
+function serve(over: { sites?: ObservingSite[]; defaultSiteId?: string | null; feed?: ActivityOperation[]; reminders?: ReminderStatus_Serialize; lead?: { leadMinutes: number; revision: number }; failFeedAfter?: number; scans?: ScanOperation[] }) {
+  const host = settingsHost(catalog({ sites: over.sites ?? [], defaultSiteId: over.defaultSiteId ?? null, settingsRevision: 3, scans: over.scans ?? [] }))
   let running = 0
   mockIPC((command, args) => {
     switch (command) {
@@ -52,6 +52,9 @@ function serve(over: { sites?: ObservingSite[]; defaultSiteId?: string | null; f
         running += 1
         if (over.failFeedAfter !== undefined && running > over.failFeedAfter) throw { kind: "persistence_failure", message: "unreadable" }
         return (over.feed ?? []).filter((op) => op.status === "running")
+      case "library_retry_scope":
+        host.calls.push({ command, args: args as Record<string, unknown> })
+        return { ...(over.scans ?? [])[0], state: "running" }
       case "planning_reminder_status":
         host.calls.push({ command, args: args as Record<string, unknown> })
         return over.reminders ?? status
@@ -95,6 +98,22 @@ afterEach(() => {
 })
 
 describe("Activity and running work", () => {
+  it(
+    "shows a scan a restart stopped as Interrupted with its message and a Retry that resumes its incomplete scope (FR-039)",
+    async () => {
+      const scope = { encoding: "unix-bytes", payload: [], display: "" } as ScanOperation["incompleteScopes"][number]
+      const scan = { id: "scan-1", locationId: "loc-1", state: "partial", interrupted: true, progress: { discovered: 3, metadataRead: 1, unsupported: 0, unreadable: 0 }, issues: [], completeScopes: [], incompleteScopes: [scope], startedAt: "2026-12-11T08:00:00Z", finishedAt: "2026-12-11T08:01:00Z" } as unknown as ScanOperation
+      const host = serve({ scans: [scan] })
+      const user = renderAt("/activity")
+      const row = (await screen.findByText(m.op_index_title_one({ name: "–" }))).closest("tr") as HTMLElement
+      expect(within(row).getByText(m.status_interrupted())).toBeInTheDocument()
+      expect(within(row).getByText(m.op_interrupted_summary())).toBeInTheDocument()
+      await user.click(within(row).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(host.calls.filter((c) => c.command === "library_retry_scope").map((c) => c.args)).toEqual([{ locationId: "loc-1", scope }]))
+    },
+    TEST_MS,
+  )
+
   it(
     "names a running archive in the status bar and lists archives with their item counts and reminders as sent, not delivered (J28 S5, S6)",
     async () => {

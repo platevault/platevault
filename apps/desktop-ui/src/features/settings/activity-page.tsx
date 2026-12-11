@@ -12,10 +12,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef } from "react"
 import { useRefreshOnEvent } from "@/api/events"
-import { type ActivityOperation, type AdoptionOperation_Serialize, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
+import { type ActivityOperation, type AdoptionOperation_Serialize, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type NativePathWire, retryScopes, type ScanOperation } from "@/api/ipc"
 import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
-import type { Column } from "@/components/app/contracts"
+import type { Action, Column } from "@/components/app/contracts"
 import { DateText } from "@/components/app/data"
 import { StatusBadge, type StatusValue } from "@/components/app/status"
 import { ListPage } from "@/components/templates/list-page"
@@ -36,6 +36,8 @@ interface Entry {
   detail?: string
   startedAt: string
   finishedAt: string | null
+  /** A scan a restart stopped: Retry resumes these recorded scopes (FR-039). */
+  retry?: { locationId: string; scopes: [NativePathWire, ...NativePathWire[]] }
 }
 
 const SCAN_OUTCOME: Record<ScanOperation["state"], Outcome> = { running: "running", completed: "succeeded", partial: "partial", failed: "failed", canceled: "canceled" }
@@ -86,7 +88,13 @@ export function activityEntries(
   const entries: Entry[] = [
     ...archiveEntries(m, feed),
     ...reminderEntries(m, deliveries),
-    ...scans.map((s) => ({ id: `scan:${s.id}`, what: m.op_index_title_one({ name: names.get(s.locationId) ?? "–" }), outcome: SCAN_OUTCOME[s.state], startedAt: s.startedAt, finishedAt: s.finishedAt })),
+    ...scans.map((s): Entry => {
+      const what = m.op_index_title_one({ name: names.get(s.locationId) ?? "–" })
+      if (s.interrupted && s.incompleteScopes.length > 0) {
+        return { id: `scan:${s.id}`, what, outcome: "interrupted", detail: m.op_interrupted_summary(), startedAt: s.startedAt, finishedAt: s.finishedAt, retry: { locationId: s.locationId, scopes: s.incompleteScopes as [NativePathWire, ...NativePathWire[]] } }
+      }
+      return { id: `scan:${s.id}`, what, outcome: SCAN_OUTCOME[s.state], startedAt: s.startedAt, finishedAt: s.finishedAt }
+    }),
     ...runs.map((r) => ({ id: `measure:${r.operationId}`, what: m.op_measure_title(), outcome: RUN_OUTCOME[r.state], startedAt: r.startedAt, finishedAt: r.finishedAt })),
     ...adoptions.map((a) => ({ id: `adopt:${a.id}`, what: m.activity_adopt_master(), outcome: ADOPTION_OUTCOME[a.state], startedAt: a.startedAt, finishedAt: a.finishedAt })),
   ]
@@ -121,6 +129,19 @@ export function ActivityPage() {
     void client.invalidateQueries({ queryKey: activityFeedQuery().queryKey })
   }, [client, runningIds])
   const reminders = useQuery(reminderStatusQuery())
+  const retry = (e: Entry): Action | null => {
+    if (!e.retry) return null
+    const { locationId, scopes } = e.retry
+    return {
+      id: "retry",
+      label: m.verb_retry(),
+      run: async () => {
+        const result = await retryScopes(locationId, scopes)
+        if (result.ok) await client.invalidateQueries({ queryKey: libraryKey("libraryListOperations") })
+        return result
+      },
+    }
+  }
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListOperations"))
   useRefreshOnEvent(MEASUREMENT_PROGRESS_EVENT, libraryKey("pixListMeasurementRuns"))
   const reads = [scans, runs, adoptions, locations, feed, running, reminders]
@@ -139,6 +160,8 @@ export function ActivityPage() {
         rows,
         columns: columns(m),
         getRowId: (e) => e.id,
+        rowLabel: (e) => e.what,
+        primaryRowAction: retry,
         toolbar: {},
         loading: !failed && rows.length === 0 && reads.some((read) => read.isPending),
         error: failed ? { message: readError(m, failed.error), onRetry: () => reads.forEach((read) => void read.refetch()) } : undefined,
