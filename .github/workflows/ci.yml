@@ -123,6 +123,10 @@ jobs:
         id: filter
         with:
           list-files: csv
+          # Needs v4.0.3+. With no '!' pattern a filter matches as with 'some';
+          # `unclassified` below is the one filter that uses excludes. ('every'
+          # would apply to every filter and turn their OR lists into ANDs.)
+          predicate-quantifier: some-with-excludes
           filters: |
             all:
               - '**'
@@ -193,25 +197,64 @@ jobs:
               - 'PRODUCT.md'
               - 'CLAUDE.md'
               - 'AGENTS.md'
-      # The same file list as JSON for decide-lanes.sh: the csv above quotes
-      # and escapes paths, and other jobs still read it as csv.
-      - uses: dorny/paths-filter@v4
-        id: files
-        with:
-          list-files: json
-          filters: |
-            all:
+            # True when some changed file matches none of the patterns above,
+            # so a doc beside it cannot hide it. The '!' list is every pattern
+            # of the other filters (except `all`), verbatim;
+            # scripts/ci/test-decide-lanes.sh fails when the two drift.
+            unclassified:
               - '**'
+              - '!justfile'
+              - '!scripts/**'
+              - '!.github/workflows/ci.yml'
+              - '!**/Cargo.toml'
+              - '!Cargo.lock'
+              - '!**/package.json'
+              - '!pnpm-lock.yaml'
+              - '!apps/desktop/vitest.config.ts'
+              - '!apps/desktop/vite.config.ts'
+              - '!apps/desktop/vitest.setup.ts'
+              - '!apps/desktop/tsconfig*.json'
+              - '!apps/desktop/src/styles/**'
+              - '!apps/desktop/messages/**'
+              - '!packages/**'
+              - '!crates/**'
+              - '!apps/desktop/src-tauri/**'
+              - '!tests/**'
+              - '!**/*.rs'
+              - '!assets/seed/**'
+              - '!apps/desktop/src/**'
+              - '!apps/desktop-ui/**'
+              - '!apps/desktop/public/**'
+              - '!apps/desktop/index.html'
+              - '!**/*.ts'
+              - '!**/*.tsx'
+              - '!**/*.css'
+              - '!specs/*/contracts/**'
+              - '!docs/**'
+              - '!e2e-agentic-test/**'
+              - '!specs/**'
+              - '!**/*.md'
+              - '!.apm/**'
+              - '!PRODUCT.md'
+              - '!CLAUDE.md'
+              - '!AGENTS.md'
       - id: decide
         shell: bash
         env:
-          ALL_FILES_JSON: ${{ steps.files.outputs.all_files }}
+          ALL: ${{ steps.filter.outputs.all }}
+          FORCE_FULL_SHARED: ${{ steps.filter.outputs.force_full_shared }}
+          FORCE_FULL_RUST: ${{ steps.filter.outputs.force_full_rust }}
+          FORCE_FULL_FRONTEND: ${{ steps.filter.outputs.force_full_frontend }}
+          FRONTEND_FULL: ${{ steps.filter.outputs.frontend_full }}
+          RUST: ${{ steps.filter.outputs.rust }}
+          FRONTEND: ${{ steps.filter.outputs.frontend }}
+          SCRIPTS: ${{ steps.filter.outputs.scripts }}
+          DOCS: ${{ steps.filter.outputs.docs }}
+          UNCLASSIFIED: ${{ steps.filter.outputs.unclassified }}
         run: |
           set -euo pipefail
-          # Every changed file is classified on its own in the script, so a doc
-          # cannot mask an unrecognised build input.
           bash scripts/ci/test-decide-lanes.sh
-          bash scripts/ci/decide-lanes.sh "$ALL_FILES_JSON" | tee -a "$GITHUB_OUTPUT"
+          bash scripts/ci/decide-lanes.sh | tee -a "$GITHUB_OUTPUT"
 
       # This job is the only one with no gate, which is what the guard needs: a
       # PR that reintroduces an ignore rule for `.github/` may touch nothing
