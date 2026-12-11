@@ -299,10 +299,10 @@ impl ViewManifest {
         let included = self.basis.included_captures();
         let mut seqs = BTreeSet::new();
         let mut paths = BTreeSet::new();
-        for entry in &self.entries {
+        for (index, entry) in self.entries.iter().enumerate() {
             let seq = entry.seq;
-            crate::relative_parts("an entry path", &entry.path)?;
-            require_sha256("an entry's source digest", &entry.source_sha256)?;
+            crate::relative_parts(&format!("entries.{index}.path"), &entry.path)?;
+            require_sha256(&format!("entries.{index}.sourceSha256"), &entry.source_sha256)?;
             if !paths.insert(&entry.path) {
                 return Err(invalid(format!(
                     "entry {seq}: {} is placed twice",
@@ -319,7 +319,9 @@ impl ViewManifest {
                 )));
             }
             match (&entry.patched_sha256, patched) {
-                (Some(digest), true) => require_sha256("a patched copy's digest", digest)?,
+                (Some(digest), true) => {
+                    require_sha256(&format!("entries.{index}.patchedSha256"), digest)?;
+                }
                 (None, true) if entry.written.is_some() => {
                     return Err(invalid(format!(
                         "entry {seq}: a written patched copy records its digest"
@@ -608,7 +610,7 @@ impl ForeignItem {
     /// `InvalidInput` for an unticked file that moved, or a failure without
     /// its reason.
     pub fn validate(&self) -> Result<(), LibraryError> {
-        crate::relative_parts("a foreign file's path", &self.path)?;
+        crate::relative_parts("path", &self.path)?;
         if self.state == ForeignItemState::Moved && !self.ticked {
             return Err(invalid(format!("{} moved without its tick", self.path.display())));
         }

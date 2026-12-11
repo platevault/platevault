@@ -133,25 +133,37 @@ impl OutputObservation {
     /// # Errors
     /// `InvalidInput` naming the file.
     pub fn validate(&self) -> Result<(), LibraryError> {
-        let parts = relative_parts("an Output path", &self.path)?;
+        let parts = relative_parts("path", &self.path)?;
         let shown = self.path.display();
         if self.panel_group_id.is_some()
             && (parts.len() < 3 || parts.first().map(String::as_str) != Some(OUTPUT_PANELS))
         {
-            return Err(invalid(format!("{shown} is not in a panel's Output/Panels/ folder")));
+            return Err(LibraryError::invalid_field(
+                "panelGroupId",
+                format!("{shown} is not in a panel's Output/Panels/ folder"),
+            ));
         }
         if self.origin == OutputOrigin::Copied && self.sha256.is_none() {
-            return Err(invalid(format!("{shown}: Copy to Output records the verified digest")));
+            return Err(LibraryError::invalid_field(
+                "sha256",
+                format!("{shown}: Copy to Output records the verified digest"),
+            ));
         }
         if let Some(sha256) = &self.sha256 {
-            require_sha256("an Output digest", sha256)?;
+            require_sha256("sha256", sha256)?;
         }
         if self.channel.as_deref().is_some_and(|channel| channel.trim().is_empty()) {
-            return Err(invalid(format!("{shown}: the channel is blank")));
+            return Err(LibraryError::invalid_field(
+                "channel",
+                format!("{shown}: the channel is blank"),
+            ));
         }
         if let Some(OutputKind::Other { label }) = &self.kind {
             if label.trim().is_empty() {
-                return Err(invalid(format!("{shown}: the kind is blank")));
+                return Err(LibraryError::invalid_field(
+                    "kind.label",
+                    format!("{shown}: the kind is blank"),
+                ));
             }
         }
         Ok(())
@@ -205,13 +217,16 @@ impl ProcessingMasterOffer {
     /// master, a malformed digest or capture date, or a decision time that
     /// disagrees with the state.
     pub fn validate(&self) -> Result<(), LibraryError> {
-        relative_parts("a Processing path", &self.path)?;
-        require_sha256("an offered master's digest", &self.sha256)?;
+        relative_parts("path", &self.path)?;
+        require_sha256("sha256", &self.sha256)?;
         if let Some(date) = &self.captured_on {
             const DATE: &[time::format_description::BorrowedFormatItem<'static>] =
                 time::macros::format_description!("[year]-[month]-[day]");
             time::Date::parse(date, DATE).map_err(|_| {
-                invalid(format!("{}: capture date {date:?} is not YYYY-MM-DD", self.path.display()))
+                LibraryError::invalid_field(
+                    "capturedOn",
+                    format!("{}: capture date {date:?} is not YYYY-MM-DD", self.path.display()),
+                )
             })?;
         }
         if self.classification.master.is_none() {

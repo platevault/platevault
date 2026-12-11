@@ -5848,28 +5848,31 @@ fn validate_correction_request(
     expected: &[ExpectedAsset],
     corrections: &[CorrectionInput],
 ) -> Result<()> {
-    require_unique_assets(expected)?;
+    require_unique_assets(expected).map_err(|error| error.within_field("expected"))?;
     if corrections.is_empty() {
-        return Err(LibraryError::InvalidInput("no corrections supplied".into()));
+        return Err(LibraryError::invalid_field("corrections", "no corrections supplied"));
     }
     let fields = capture_fields()?;
     let ids: BTreeSet<Uuid> = expected.iter().map(|item| item.asset_id).collect();
     let mut targets = BTreeSet::new();
-    for correction in corrections {
+    for (index, correction) in corrections.iter().enumerate() {
+        let refuse = |name: &str, message: String| {
+            Err(LibraryError::invalid_field(&format!("corrections.{index}.{name}"), message))
+        };
         if !fields.contains(&correction.field) {
-            return Err(LibraryError::InvalidInput(format!(
-                "{} is not a correctable capture field",
-                correction.field
-            )));
+            return refuse(
+                "field",
+                format!("{} is not a correctable capture field", correction.field),
+            );
         }
         if !ids.contains(&correction.asset_id) {
-            return Err(LibraryError::InvalidInput(format!(
-                "correction for asset {} lacks an expected revision",
-                correction.asset_id
-            )));
+            return refuse(
+                "assetId",
+                format!("correction for asset {} lacks an expected revision", correction.asset_id),
+            );
         }
         if !targets.insert((correction.asset_id, correction.field.as_str())) {
-            return Err(LibraryError::InvalidInput("duplicate correction field".into()));
+            return refuse("field", "duplicate correction field".into());
         }
     }
     Ok(())
