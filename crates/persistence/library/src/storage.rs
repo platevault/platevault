@@ -336,7 +336,7 @@ async fn open_items(conn: &mut SqliteConnection, id: Uuid) -> Result<i64> {
 /// Settle running operation `id` when its last item has an outcome, in the
 /// caller's transaction, so a stop never leaves it Running with every item
 /// settled.
-pub(crate) async fn settle_when_done(conn: &mut SqliteConnection, id: Uuid) -> Result<()> {
+pub async fn settle_when_done(conn: &mut SqliteConnection, id: Uuid) -> Result<()> {
     if operation_state(conn, id).await? == StorageOperationState::Running
         && open_items(conn, id).await? == 0
     {
