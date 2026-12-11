@@ -19,7 +19,7 @@
  *   that had it when the walk started, else to `main`.
  */
 import { X } from "lucide-react"
-import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
+import { type KeyboardEvent, type MouseEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -32,6 +32,8 @@ export interface CoachStep {
   anchors: string[]
   /** Runs when the step opens, before its anchor is looked for: the host goes to the anchor's route. */
   onEnter?: () => void
+  /** The stop opens a layer at the overlay level (the Import sheet): the card rises above it and the scrim blocks the page behind. Only a stop that is not raised stays at the overlay level, where toasts keep their clicks. */
+  raised?: boolean
 }
 
 export type CoachWalkEnd = "done" | "skipped"
@@ -194,10 +196,15 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
     }
   }
 
+  // A click outside the card is blocked by the scrim, and must not pull focus out to the page either.
+  const keepFocus = (event: MouseEvent) => {
+    if (!card.current?.contains(event.target as Node)) event.preventDefault()
+  }
+
   const titleId = `${uid}-title`
   const bodyId = `${uid}-body`
   return (
-    <div className="fixed inset-0 z-overlay" data-coach-walk={step.id} onKeyDown={onKeyDown}>
+    <div className={cn("fixed inset-0", step.raised ? "z-[51]" : "z-overlay")} data-coach-walk={step.id} onKeyDown={onKeyDown} onMouseDown={keepFocus}>
       <svg aria-hidden="true" className="absolute inset-0 size-full" data-coach-scrim="">
         <defs>
           <mask id={`${uid}-mask`}>
@@ -218,7 +225,7 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
           aria-modal="true"
           aria-labelledby={titleId}
           aria-describedby={bodyId}
-          className={cn("absolute left-1/2 flex w-80 max-w-dialog-sm -translate-x-1/2 flex-col gap-2 rounded-lg bg-popover p-3 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/10", below ? "bottom-12" : "top-14")}
+          className={cn("pointer-events-auto absolute left-1/2 flex w-80 max-w-dialog-sm -translate-x-1/2 flex-col gap-2 rounded-lg bg-popover p-3 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/10", below ? "bottom-12" : "top-14")}
           data-coach-mark={step.id}
         >
           <div className="flex items-baseline justify-between gap-2">
