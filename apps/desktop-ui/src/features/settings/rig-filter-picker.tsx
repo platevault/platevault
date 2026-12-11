@@ -16,7 +16,7 @@ import { useMessages } from "@/app/preferences"
 import { ChoiceListField } from "@/components/app/fields"
 import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { formatList } from "@/lib/format"
-import { useHeldSave } from "./held-save"
+import { conflictOf, useHeldSave } from "./held-save"
 import { DeletedElsewhere } from "./parts"
 import { settingsWrite } from "./queries"
 
@@ -60,12 +60,15 @@ export function RigFilterPicker({ rig, gone, open, onOpenChange, records }: { ri
   const save = () => {
     // Records a read names that this Save had not seen join the merge, so a filter another writer created is never dropped.
     const fields = [...ids]
+    // Once this Save has read the list again, it sends nothing more: the user sees the merge and saves it themselves.
+    let reread = false
     return settingsWrite(client, () =>
       held(values, {
         command: "rigFiltersSave",
         fields,
         same: (field, a, b) => (a[field] ?? false) === (b[field] ?? false),
         send: (draft, at) => {
+          if (reread) return () => Promise.resolve(conflictOf<Rig>("rigFiltersSave", null, null))
           const filters = pickIds(at).flatMap((id) => {
             const record = at.records.find((r) => r.id === id) ?? at.listed.find((f) => f.id === id)
             return draft[id] && record ? [{ id, createId: null, name: record.name, matchValues: record.matchValues, bands: record.bands }] : []
@@ -75,6 +78,7 @@ export function RigFilterPicker({ rig, gone, open, onOpenChange, records }: { ri
           return (submissionId) => library.rigFiltersSave(at.id, filters, at.revision, [], removed, submissionId)
         },
         read: async (at) => {
+          reread = true
           const [lists, recordsNow] = await Promise.all([library.libraryListRigFilters(), library.libraryListFilters()])
           if (!lists.ok) return lists
           if (!recordsNow.ok) return recordsNow

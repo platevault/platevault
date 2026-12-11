@@ -21,13 +21,15 @@
  * A new rig needs a focal length (J15 S3); a saved rig read without one
  * keeps it blank, as Unknown. Edit filters… is rig-filter-picker.tsx.
  */
-import { useQueryClient } from "@tanstack/react-query"
-import { useRef } from "react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useRef, useState } from "react"
 import { type ActionResult, type ColorKind, type Equipment, type EquipmentInput, library, type Rig, type RigVersion_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
+import { Notice } from "@/components/app/feedback"
 import { NumberField, SelectField, TextField } from "@/components/app/fields"
 import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { formatNight } from "@/lib/format"
+import { rigVersionsQuery } from "./equipment-queries"
 import { type RecordAt, sameValue } from "./equipment-sections"
 import { conflictOf, useHeldSave } from "./held-save"
 import { DeletedElsewhere } from "./parts"
@@ -114,7 +116,7 @@ export function RigDialog({
   open,
   onOpenChange,
   components,
-  versions,
+  versions: versionsRead,
 }: {
   rig: Rig | null
   gone: boolean
@@ -126,16 +128,25 @@ export function RigDialog({
 }) {
   const m = useMessages()
   const client = useQueryClient()
+  // A rig this dialog created reads its own versions, so a version saved for it counts while the dialog stays open.
+  const [createdId, setCreatedId] = useState<string | null>(null)
+  const created = useQuery({ ...rigVersionsQuery(createdId ?? ""), enabled: rig === null && createdId !== null })
+  const versions = rig === null && createdId !== null ? created.data : versionsRead
   const current = currentVersion(versions)
   const { values, set, shown, refusing } = useDialogForm<RigDraft>(open, () => draftOf(rig, current, components))
   const save = useHeldSave<RigDraft, RecordAt, Equipment>(() => ({ draft: values, at: { id: rig?.equipment.id ?? values.createId, revision: rig ? rig.equipment.decisionRevision : null } }))
+  // The picks the held rig write sent: a Retry of a lost reply sends that write again, so they outlive one Save.
+  const sentPicks = useRef<Partial<RigDraft>>({})
+  // The date a version whose reply was lost was saved from, once a changed draft kept the dialog open.
+  const [savedFrom, setSavedFrom] = useState<string | null>(null)
   // The version this Save adds, its id kept until it is saved; the rig as last saved by this dialog, with the draft it sent; and the version sent, once its reply was lost.
   const pending = useRef<{ id: string; rigSaved: { id: string; draft: RigDraft } | null; unsettled?: RigVersion_Serialize } | null>(null)
   const optics = opticsOf(idOf(values.cameraId), idOf(values.telescopeId), values.focalLengthMm, idOf(values.reducerId))
   const picked = optics.cameraId !== null || optics.telescopeId !== null || optics.reducerId !== null
   const addsVersion = current ? !sameOptics(optics, current.optics) : picked
   const label = m.settings_save()
-  const clash = addsVersion && (versions ?? []).some((version) => version.validFrom === values.validFrom)
+  // A version whose reply was lost is this Save's own: its date is no clash until it settles.
+  const clash = addsVersion && (versions ?? []).some((version) => version.validFrom === values.validFrom && version.id !== pending.current?.unsettled?.id)
   const errors = {
     name: values.name.trim() ? undefined : m.settings_name_required(),
     // A new rig needs a focal length; a saved one read without it stays Unknown.
@@ -170,16 +181,22 @@ export function RigDialog({
     const unsettled = pending.current?.unsettled
     if (unsettled) {
       const again = await settingsWrite(client, () => library.libraryAddRigVersion(unsettled))
+      // A definite refusal: the version was never saved, so the next Save sends the draft as it is then.
+      if (!again.ok && !mayHaveCommitted(again) && pending.current) pending.current = { ...pending.current, id: crypto.randomUUID(), unsettled: undefined }
       if (!again.ok) return again
       const sentDraft = pending.current?.rigSaved?.draft
       pending.current = null
-      // The draft changed since: it is saved by the next Save, over the versions as read now.
-      return sentDraft && !RIG_FIELDS.every((field) => sameValue(field, sentDraft, values)) ? conflictOf("libraryAddRigVersion", null, null) : again
+      // The draft changed since, its date included: the saved version is named, and the change waits for the next Save, over the versions as read now.
+      const changed = sentDraft && (!RIG_FIELDS.every((field) => sameValue(field, sentDraft, values)) || unsettled.validFrom !== values.validFrom)
+      if (!changed) return again
+      setSavedFrom(unsettled.validFrom)
+      return conflictOf("libraryAddRigVersion", null, null)
     }
     const saved = pending.current?.rigSaved ?? null
     // The rig saved already, from this same draft: only the version is left to send.
     let rigId = saved && RIG_FIELDS.every((field) => sameValue(field, saved.draft, values)) ? saved.id : null
-    let sentPicks: Partial<RigDraft> = {}
+    // The draft the rig was saved from, after any merge: the version records its optics.
+    let rigDraft = values
     if (rigId === null) {
       const result = await settingsWrite(client, () =>
         save(values, {
@@ -188,7 +205,7 @@ export function RigDialog({
           same: sameValue,
           send: (draft, at) => {
             const input = inputOf(at.id, draft, rig, components)
-            sentPicks = { cameraId: draft.cameraId, telescopeId: draft.telescopeId, reducerId: draft.reducerId }
+            sentPicks.current = { cameraId: draft.cameraId, telescopeId: draft.telescopeId, reducerId: draft.reducerId }
             return (id) => library.librarySaveEquipment(input, at.revision, id)
           },
           read: async (at, reply) => {
@@ -196,22 +213,31 @@ export function RigDialog({
             const read = await library.libraryListRigFilters()
             if (!read.ok) return read
             const saved = read.data.find((r) => r.equipment.id === id)
-            // Once the rig is saved, the version it awaits is not: the picks read as sent, not as the old version names them. After a conflict they read as saved.
-            const picks = addsVersion && reply ? sentPicks : {}
-            return { ok: true, data: saved ? { draft: { ...draftOf(saved, current, components), ...picks, createId: null, validFrom: values.validFrom }, at: { id: saved.equipment.id, revision: saved.equipment.decisionRevision } } : null }
+            if (!saved) return { ok: true, data: null }
+            // The picks as saved come from the rig's versions as read now, not as the dialog opened on them.
+            const versionsNow = await library.libraryListRigVersions(saved.equipment.id)
+            if (!versionsNow.ok) return versionsNow
+            // Once the rig is saved, the version it awaits is not: the picks read as sent. After a conflict they read as saved.
+            const picks = addsVersion && reply ? sentPicks.current : {}
+            return { ok: true, data: { draft: { ...draftOf(saved, currentVersion(versionsNow.data), components), ...picks, createId: null, validFrom: values.validFrom }, at: { id: saved.equipment.id, revision: saved.equipment.decisionRevision } } }
           },
-          set,
+          set: (draft) => {
+            rigDraft = draft
+            set(draft)
+          },
         }),
       )
       if (!result.ok) return result
+      if (rig === null) setCreatedId(result.data.id)
       if (!addsVersion) {
         pending.current = null
         return result
       }
       rigId = result.data.id
     }
-    pending.current = { id: pending.current?.id ?? crypto.randomUUID(), rigSaved: { id: rigId, draft: values } }
-    const version = { id: pending.current.id, rigId, validFrom: values.validFrom, optics, rotator: current?.rotator ?? "unknown" }
+    pending.current = { id: pending.current?.id ?? crypto.randomUUID(), rigSaved: { id: rigId, draft: rigDraft } }
+    const savedOptics = opticsOf(idOf(rigDraft.cameraId), idOf(rigDraft.telescopeId), rigDraft.focalLengthMm, idOf(rigDraft.reducerId))
+    const version = { id: pending.current.id, rigId, validFrom: values.validFrom, optics: savedOptics, rotator: current?.rotator ?? "unknown" }
     const added = await settingsWrite(client, () => library.libraryAddRigVersion(version))
     if (added.ok) pending.current = null
     else if (mayHaveCommitted(added)) pending.current = { ...pending.current, unsettled: version }
@@ -226,6 +252,7 @@ export function RigDialog({
       confirm={{ id: "save-rig", label, kind: "primary", unavailable: blockedByErrors(m, label, errors), run: () => refusing(saveRig(), RIG_PATHS) }}
     >
       {gone && rig ? <DeletedElsewhere name={rig.equipment.name} /> : null}
+      {savedFrom ? <Notice tone="info" title={m.equipment_version_saved_from({ night: formatNight(savedFrom, true) })} /> : null}
       <TextField label={m.equipment_rig_name()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
       <SelectField<Pick> label={m.equipment_camera()} value={values.cameraId} options={cameraOptions} onChange={(cameraId) => set({ cameraId })} />
       <SelectField<ColorChoice> label={m.equipment_camera_kind()} value={values.colorKind} options={kinds} onChange={(colorKind) => set({ colorKind })} />

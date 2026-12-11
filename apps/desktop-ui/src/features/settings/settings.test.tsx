@@ -351,6 +351,40 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
     TEST_MS,
   )
 
+  it(
+    "a Retry whose lost save had committed shows the merge with a later change and sends nothing more until the next Save",
+    async () => {
+      const host = serveTwoRigs()
+      let lost = false
+      mockIPC((command, args) => {
+        const answer = host.handler(command, args)
+        if (command === "rig_filters_save" && !lost) {
+          lost = true
+          throw refusal("persistence_failure")
+        }
+        return answer
+      })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      await user.click(pick(dialog, "OIII 3nm"))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      // A change made after the lost reply, then Retry.
+      await user.click(pick(dialog, "Ha"))
+      await user.click(within(dialog).getByRole("button", { name: retryOrSave() }))
+      await waitFor(() => expect(host.submissionIds("rig_filters_save")).toHaveLength(2))
+      // The committed save is read back; the later change waits for the user's own Save.
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(host.submissionIds("rig_filters_save")).toHaveLength(2)
+      expect(listOf(host)).toEqual(["f-ha", "f-oiii"])
+      expect(pick(dialog, "Ha")).not.toBeChecked()
+      await user.click(within(dialog).getByRole("button", { name: retryOrSave() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(listOf(host)).toEqual(["f-oiii"])
+    },
+    TEST_MS,
+  )
+
   it.each([
     ["adds a filter", (host: ReturnType<typeof serve>) => host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [{ id: "f-ha", createId: null, name: "Ha", matchValues: ["Ha"], bands: ["Ha"] }, { id: "f-oiii", createId: null, name: "OIII 3nm", matchValues: ["OIII"], bands: ["OIII"] }], expectedRevision: 2, edits: [], removed: [] }), ["f-ha", "f-oiii"]],
     ["takes a filter off", (host: ReturnType<typeof serve>) => host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [], expectedRevision: 2, edits: [], removed: [{ id: "f-ha", revision: 1 }] }), []],

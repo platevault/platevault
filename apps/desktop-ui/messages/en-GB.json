@@ -6333,6 +6333,7 @@
   "equipment_unit_nights": "nights",
   "equipment_version_from": "Changes apply from",
   "equipment_version_from_help": "After {night}",
+  "equipment_version_saved_from": "A version from {night} is saved. Save again to keep your later changes.",
   "equipment_version_since": "Version since",
   "equipment_version_current": "{night} · current",
   "equipment_versions_of": "Versions of {name}",

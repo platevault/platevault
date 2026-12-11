@@ -6781,6 +6781,7 @@
   "equipment_unit_nights": "noites",
   "equipment_version_from": "As alterações valem a partir de",
   "equipment_version_from_help": "Depois de {night}",
+  "equipment_version_saved_from": "Uma versão de {night} foi salva. Salve de novo para manter suas outras alterações.",
   "equipment_version_since": "Versão desde",
   "equipment_version_current": "{night} · atual",
   "equipment_versions_of": "Versões de {name}",

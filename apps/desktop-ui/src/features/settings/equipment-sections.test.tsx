@@ -72,6 +72,13 @@ function serve(opts: { fail?: string; failOnce?: string; refuseOnce?: string; lo
       const listed = host.handler(command, args) as RigVersion_Deserialize[]
       return [...listed, ...saved.versions.filter((v) => v.rigId === (args as { rigId: string }).rigId)]
     }
+    if (command === opts.loseOnce && !lostOnce) {
+      // The write commits, then its reply is lost.
+      const answer = host.handler(command, args)
+      lostOnce = true
+      await answer
+      throw refusal("persistence_failure")
+    }
     return host.handler(command, args)
   })
   return { host, saved, release }
@@ -327,6 +334,80 @@ describe.each(LOCALES)("Settings › Equipment sections in %s", (locale) => {
   )
 
   it(
+    "a Retry of a rig save whose reply was lost keeps the new telescope in the rig and its version, with a change made since",
+    async () => {
+      const { saved, host } = serve({ loseOnce: "library_save_equipment" })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await editRig(user)
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
+      await user.click(await screen.findByRole("option", { name: "Esprit 100" }))
+      const from = within(dialog).getByRole("textbox", { name: m.equipment_version_from() })
+      await user.clear(from)
+      await user.type(from, "2026-11-02")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      const focal = within(dialog).getByRole("spinbutton", { name: m.equipment_native_focal_length() })
+      await user.clear(focal)
+      await user.type(focal, "600")
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.equipment).toMatchObject({ telescope: "Esprit 100", focalLengthMm: 600 })
+      expect(saved.versions.map((v) => [v.validFrom, v.optics.telescopeId, v.optics.focalLengthMm])).toEqual([["2026-11-02", "tel-esprit", "600"]])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Retry of a lost version refused for good sends the draft as it is then, at its new date",
+    async () => {
+      const { saved } = serve({ loseOnce: "library_add_rig_version" })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await editRig(user)
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
+      await user.click(await screen.findByRole("option", { name: "Esprit 100" }))
+      const from = within(dialog).getByRole("textbox", { name: m.equipment_version_from() })
+      await user.clear(from)
+      await user.type(from, "2026-11-02")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      // The lost version never committed: it is taken back before the Retry.
+      saved.versions.length = 0
+      saved.versions.push({ id: "other", rigId: "rig-1", validFrom: "2026-11-02", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, rotator: "unknown" })
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      expect(await within(dialog).findByText(m.action_failure_invalid_input())).toBeInTheDocument()
+      saved.versions.length = 0
+      await user.clear(from)
+      await user.type(from, "2026-11-03")
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(saved.versions.map((v) => v.validFrom)).toEqual(["2026-11-03"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a lost version that settles after only its date changed says which date was saved",
+    async () => {
+      const { saved } = serve({ loseOnce: "library_add_rig_version" })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await editRig(user)
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
+      await user.click(await screen.findByRole("option", { name: "Esprit 100" }))
+      const from = within(dialog).getByRole("textbox", { name: m.equipment_version_from() })
+      await user.clear(from)
+      await user.type(from, "2026-11-02")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      await user.clear(from)
+      await user.type(from, "2026-11-05")
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      expect(await within(dialog).findByText(m.equipment_version_saved_from({ night: formatNight("2026-11-02", true) }))).toBeInTheDocument()
+      expect(saved.versions.map((v) => v.validFrom)).toEqual(["2026-11-02"])
+    },
+    TEST_MS,
+  )
+
+  it(
     "a stale rig revision merges over the rig as saved elsewhere and keeps the picks the user made",
     async () => {
       const { host } = serve()
@@ -370,6 +451,33 @@ describe.each(LOCALES)("Settings › Equipment sections in %s", (locale) => {
       const dialog = await editRig(late.user)
       // The draft starts from the current version: the reducer and telescope as recorded, so a rename adds no version.
       expect(within(dialog).queryByRole("textbox", { name: m.equipment_version_from() })).not.toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a new rig whose version settles later reads its own versions, so the saved date is refused before a write",
+    async () => {
+      const { saved } = serve({ loseOnce: "library_add_rig_version" })
+      const { user } = renderAt("/settings/equipment")
+      await screen.findByRole("rowheader", { name: "RedCat 51" })
+      const dialog = await addFromMenu(user, m.equipment_rig())
+      await user.type(within(dialog).getByRole("textbox", { name: m.equipment_rig_name() }), "Esprit")
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
+      await user.click(await screen.findByRole("option", { name: "Esprit 100" }))
+      const from = within(dialog).getByRole("textbox", { name: m.equipment_version_from() })
+      await user.clear(from)
+      await user.type(from, "2026-11-02")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      // The version committed though its reply was lost. Once it settles, the dialog reads the new rig's versions, so its date is taken.
+      const focal = screen.getByRole("spinbutton", { name: m.equipment_native_focal_length() })
+      await user.clear(focal)
+      await user.type(focal, "600")
+      await user.click(screen.getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      expect(await screen.findByText(m.equipment_version_saved_from({ night: formatNight("2026-11-02", true) }))).toBeInTheDocument()
+      expect(await screen.findByText(m.equipment_error_version_date())).toBeInTheDocument()
+      expect(saved.versions.map((v) => v.validFrom)).toEqual(["2026-11-02"])
     },
     TEST_MS,
   )
