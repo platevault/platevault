@@ -1,5 +1,7 @@
 # Feature Specification: Onboarding Redesign — Three-Layer Onboarding
 
+> **Status: Superseded** by spec 063 D-W117 (walk), D-W89 (checklist dropped), D-W172 and D-W173 (setup) (2026-12-11). See specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 **Feature Branch**: `spec/056-onboarding-redesign`
 
 **Created**: 2026-07-18
