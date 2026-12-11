@@ -290,6 +290,14 @@ export const commands = {
 	 */
 	activityListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit })),
 	/**
+	 *  The transfers and archive moves running now, newest first: the cheap read
+	 *  the status bar polls, whose cost follows the running work, not the history.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	activityRunningOperations: () => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_running_operations")),
+	/**
 	 *  Record a refusal or failed save the UI saw, so Activity lists it with its
 	 *  identity and retry. Returns the row Activity will list.
 	 * 
@@ -4345,6 +4353,14 @@ export type CorrectionPreview_Serialize = {
 	createdAt: string,
 };
 
+/**
+ *  How corrected header values reach an application (PREP-FR-03). Apply
+ *  plans isolated patched copies for every profile: a Configuration proof
+ *  only says the application can load the View, not that it takes corrected
+ *  values from its settings.
+ */
+export type CorrectionRoute = "patched_copies";
+
 /**  Coverage is split by session, location and availability, not just session. */
 export type CoverageContribution = {
 	sessionId: string,
@@ -5437,10 +5453,15 @@ export type HeldFrameState =
 /**  The copy is live: not Retired and not Trashed. */
 "resolved" | 
 /**
- *  The copy is history only (its location retired, or it was Trashed). The
- *  Project keeps holding it by name; no decision transfers to a new copy.
+ *  The copy is history only (its location retired). The Project keeps
+ *  holding it by name; no decision transfers to a new copy.
  */
-"unresolved";
+"unresolved" | 
+/**
+ *  The frame went to the OS Trash. The Project still lists it, marked
+ *  "Trashed" (LIB-FR-18); like Unresolved, no decision transfers.
+ */
+"trashed";
 
 /**  Home's first section (PRJ-FR-17 section 1). */
 export type HomeAction = "import" | "new_project" | "plan_tonight";
@@ -8071,6 +8092,11 @@ export type Profile = {
 	kind: ProfileKind,
 	executable: NativePathWire | null,
 	args: string[],
+	/**
+	 *  How Apply delivers this profile's corrected values. Read by the
+	 *  Applications page; Apply matches on the same enum.
+	 */
+	correctionRoute: CorrectionRoute,
 	capabilityEvidence: CapabilityEvidence,
 	revision: number,
 	createdAt: string,

@@ -155,6 +155,7 @@ macro_rules! library_commands {
             ipc::library_location_footprints,
             ipc::library_unread_scopes,
             ipc::activity_list_operations,
+            ipc::activity_running_operations,
             ipc::activity_record,
             ipc::library_new_captures,
             // Shell data directory and Windows Developer Mode settings.

@@ -274,6 +274,8 @@ pub use measurements::{FrameRecordBasis, ImportReviewInput};
 mod review_lists;
 pub use review_lists::{CorrectionEntryAsset, ReviewAsset, ReviewBasis, ReviewCapture};
 mod activity_feed;
+#[doc(hidden)]
+pub use activity_feed::RUNNING_IDS_SQL;
 mod import;
 mod session_filters;
 mod storage;
@@ -2899,7 +2901,7 @@ async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
 fn valid_name(name: &str) -> Result<&str> {
     let name = name.trim();
     if name.is_empty() {
-        return Err(LibraryError::InvalidInput("display name is empty".into()));
+        return Err(LibraryError::invalid_field("displayName", "display name is empty"));
     }
     Ok(name)
 }
