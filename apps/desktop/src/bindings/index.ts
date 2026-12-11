@@ -7081,6 +7081,11 @@ export type ManifestScanWarning = {
 	code: ManifestScanWarningCode,
 	/**  The file name for display only; it may not match the name on disk. */
 	name: string,
+	/**
+	 *  Opaque stable key for the entry: the hex of its raw OS name. Two
+	 *  entries that display the same have different ids.
+	 */
+	id: string,
 };
 
 /**  Why the manifest scan left a file out. */

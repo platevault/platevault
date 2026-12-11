@@ -486,8 +486,26 @@ pub struct ExistingManifests {
 pub enum SkippedManifest {
     /// The file name is not valid UTF-8, so it has no exact text identity.
     /// `display` is a lossy rendering for the user, never a key: two such
-    /// names can render the same.
-    NameNotUtf8 { display: String },
+    /// names can render the same. `id` is an opaque stable key: the lowercase
+    /// hex of the raw OS name (bytes on Unix, little-endian UTF-16 units on
+    /// Windows), so names that differ on disk always differ here.
+    NameNotUtf8 { display: String, id: String },
+}
+
+/// Opaque stable key for an OS file name: the lowercase hex of its raw form.
+fn raw_name_id(name: &std::ffi::OsStr) -> String {
+    use std::fmt::Write as _;
+    #[cfg(unix)]
+    let bytes: Vec<u8> = std::os::unix::ffi::OsStrExt::as_bytes(name).to_vec();
+    #[cfg(windows)]
+    let bytes: Vec<u8> =
+        std::os::windows::ffi::OsStrExt::encode_wide(name).flat_map(u16::to_le_bytes).collect();
+    #[cfg(not(any(unix, windows)))]
+    let bytes: Vec<u8> = name.to_string_lossy().into_owned().into_bytes();
+    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
 }
 
 /// List `notes/manifest-*.md` files already in a project folder before it is
@@ -539,7 +557,8 @@ pub async fn detect_existing(
             Err(raw) => {
                 let display = raw.to_string_lossy().into_owned();
                 if is_listed_manifest(&display, is_file).await.map_err(scan_failed)? {
-                    found.skipped.push(SkippedManifest::NameNotUtf8 { display });
+                    let id = raw_name_id(&raw);
+                    found.skipped.push(SkippedManifest::NameNotUtf8 { display, id });
                 }
             }
         }
@@ -1662,8 +1681,15 @@ mod tests {
         let found = detect_existing(&pool, &root.path().to_string_lossy()).await.unwrap();
 
         assert_eq!(found.files, vec!["notes/manifest-a.md"]);
-        let lossy = SkippedManifest::NameNotUtf8 { display: "manifest-\u{fffd}.md".into() };
-        assert_eq!(found.skipped, vec![lossy.clone(), lossy]);
+        // Same display, distinct stable ids from the raw bytes.
+        let skipped = |id: &str| SkippedManifest::NameNotUtf8 {
+            display: "manifest-\u{fffd}.md".into(),
+            id: id.into(),
+        };
+        assert_eq!(
+            found.skipped,
+            vec![skipped("6d616e69666573742dfe2e6d64"), skipped("6d616e69666573742dff2e6d64")]
+        );
     }
 
     #[cfg(unix)]

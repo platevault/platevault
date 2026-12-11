@@ -218,6 +218,9 @@ pub struct ManifestScanWarning {
     pub code: ManifestScanWarningCode,
     /// The file name for display only; it may not match the name on disk.
     pub name: String,
+    /// Opaque stable key for the entry: the hex of its raw OS name. Two
+    /// entries that display the same have different ids.
+    pub id: String,
 }
 
 /// Why the manifest scan left a file out.
@@ -250,10 +253,11 @@ pub async fn manifest_detect_existing(
             .skipped
             .into_iter()
             .map(|skipped| match skipped {
-                project_manifests::SkippedManifest::NameNotUtf8 { display } => {
+                project_manifests::SkippedManifest::NameNotUtf8 { display, id } => {
                     ManifestScanWarning {
                         code: ManifestScanWarningCode::NameNotUtf8,
                         name: display,
+                        id,
                     }
                 }
             })

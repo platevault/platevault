@@ -212,12 +212,26 @@ async function advanceToReview() {
 
 const FOUND = ['notes/manifest-2026-01-01.md', 'notes/manifest-2026-02-01.md'];
 
-function found(files: string[], skipped: string[] = []) {
+function found(
+  files: string[],
+  skipped: Array<{ name: string; id: string }> = [],
+) {
   return {
     files,
-    skipped: skipped.map((name) => ({ code: 'name_not_utf8' as const, name })),
+    skipped: skipped.map((s) => ({ code: 'name_not_utf8' as const, ...s })),
   };
 }
+
+// Two raw names that display the same: `manifest-<FE>.md` and
+// `manifest-<FF>.md`. Only the ids (hex of the raw bytes) differ.
+const SKIPPED_FE = {
+  name: 'manifest-\uFFFD.md',
+  id: '6d616e69666573742dfe2e6d64',
+};
+const SKIPPED_FF = {
+  name: 'manifest-\uFFFD.md',
+  id: '6d616e69666573742dff2e6d64',
+};
 
 describe('FR-006: existing manifests in the project folder', () => {
   it('probes the same path the wizard will create', async () => {
@@ -397,7 +411,7 @@ describe('FR-006: existing manifests in the project folder', () => {
   it('names files it could not list by name and holds Create until Keep', async () => {
     mockDetect.mockResolvedValue({
       status: 'ok',
-      data: found([], ['manifest-\uFFFD.md', 'manifest-\uFFFD.md']),
+      data: found([], [SKIPPED_FE, SKIPPED_FF]),
     });
     renderWizard();
     await advanceToReview();
@@ -407,5 +421,28 @@ describe('FR-006: existing manifests in the project folder', () => {
     expect(screen.getByTestId('wizard-create-btn')).toBeDisabled();
     fireEvent.click(screen.getByTestId('wizard-manifests-keep'));
     expect(screen.getByTestId('wizard-create-btn')).toBeEnabled();
+  });
+
+  it('a Keep does not cover a skipped file that only displays the same', async () => {
+    mockDetect.mockResolvedValue({
+      status: 'ok',
+      data: found([], [SKIPPED_FE]),
+    });
+    renderWizard();
+    await advanceToReview();
+    fireEvent.click(await screen.findByTestId('wizard-manifests-keep'));
+    expect(screen.getByTestId('wizard-create-btn')).toBeEnabled();
+
+    // The file is replaced by one whose name differs in one invalid byte.
+    mockDetect.mockResolvedValue({
+      status: 'ok',
+      data: found([], [SKIPPED_FF]),
+    });
+    fireEvent.click(screen.getByText('← Back'));
+    fireEvent.click(screen.getByText(/Next: review/i));
+    await waitFor(() => expect(mockDetect).toHaveBeenCalledTimes(2));
+
+    await screen.findByTestId('wizard-manifests-keep');
+    expect(screen.getByTestId('wizard-create-btn')).toBeDisabled();
   });
 });

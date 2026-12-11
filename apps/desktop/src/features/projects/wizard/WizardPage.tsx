@@ -291,16 +291,17 @@ export function WizardPage() {
     networkMode: 'always',
   });
   const existingManifests = manifestProbe.data?.files ?? [];
+  const skippedWarnings = manifestProbe.data?.skipped ?? [];
   // Display names only: a name that is not valid UTF-8 has no exact text.
-  const skippedManifests = (manifestProbe.data?.skipped ?? []).map(
-    (w) => w.name,
-  );
+  const skippedManifests = skippedWarnings.map((w) => w.name);
   // Keep answers for the exact list the user reviewed: a probe that returns
   // any other list clears it, so files the user never saw are never kept.
+  // Skipped files are keyed by their raw-name ids, never display names: two
+  // different names can display the same.
   const reviewedList = JSON.stringify([
     reviewPath,
     existingManifests,
-    skippedManifests,
+    skippedWarnings.map((w) => w.id),
   ]);
   const [manifestsKeptFor, setManifestsKeptFor] = useState<string | null>(null);
   if (
