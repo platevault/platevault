@@ -1454,22 +1454,25 @@ pub enum ReviewFilter {
     Rejected,
     Unreviewed,
     /// Frames whose applicable quality is `ChangedContent`; each keeps its
-    /// historical decision in `quality.previous` and its Unreviewed label.
+    /// historical decision in `quality.previous` and its Unreviewed label,
+    /// and the `Unreviewed` filter leaves it out.
     ChangedContent,
 }
 
 impl ReviewFilter {
     #[must_use]
     pub const fn admits(self, quality: &ApplicableQuality) -> bool {
+        let changed = matches!(quality, ApplicableQuality::ChangedContent { .. });
         match self {
-            Self::ChangedContent => matches!(quality, ApplicableQuality::ChangedContent { .. }),
-            _ => matches!(
-                (self, QualityLabel::of(quality)),
-                (Self::All, _)
-                    | (Self::Picked, QualityLabel::Picked)
-                    | (Self::Rejected, QualityLabel::Rejected)
-                    | (Self::Unreviewed, QualityLabel::Unreviewed)
-            ),
+            Self::All => true,
+            Self::ChangedContent => changed,
+            // A drifted frame sits outside the applicable Unreviewed bucket
+            // until reconfirmed or its reviewed bytes return (LIB-FR-09).
+            Self::Unreviewed => {
+                !changed && matches!(QualityLabel::of(quality), QualityLabel::Unreviewed)
+            }
+            Self::Picked => matches!(QualityLabel::of(quality), QualityLabel::Picked),
+            Self::Rejected => matches!(QualityLabel::of(quality), QualityLabel::Rejected),
         }
     }
 }
@@ -1574,21 +1577,22 @@ pub struct ReviewCounts {
     pub picked: u64,
     pub rejected: u64,
     pub unreviewed: u64,
-    /// Frames the `ChangedContent` filter admits; each also counts under its
-    /// label, Unreviewed.
+    /// Frames the `ChangedContent` filter admits. They count in no other
+    /// bucket but `all`, though their label reads Unreviewed (LIB-FR-09).
     pub changed_content: u64,
 }
 
 impl ReviewCounts {
     pub const fn count(&mut self, quality: &ApplicableQuality) {
         self.all += 1;
+        if matches!(quality, ApplicableQuality::ChangedContent { .. }) {
+            self.changed_content += 1;
+            return;
+        }
         match QualityLabel::of(quality) {
             QualityLabel::Unreviewed => self.unreviewed += 1,
             QualityLabel::Picked => self.picked += 1,
             QualityLabel::Rejected => self.rejected += 1,
-        }
-        if matches!(quality, ApplicableQuality::ChangedContent { .. }) {
-            self.changed_content += 1;
         }
     }
 }

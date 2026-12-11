@@ -391,14 +391,21 @@ async fn session_list(world: &World, filter: ReviewFilter) -> SessionReviewList 
 
 /// LIB-FR-09, LIB-AC-14: a reviewed frame whose bytes change in place (size
 /// and mtime kept) is the only one the `ChangedContent` filter admits, with its
-/// historical decision kept; the reviewed bytes returning empty the filter.
+/// historical decision kept, and it leaves the Picked and Unreviewed buckets:
+/// beside a Usable control and a never-reviewed control, each filter lists only
+/// its own frame and each count matches. The reviewed bytes returning empty
+/// the filter.
 #[tokio::test]
 async fn the_changed_content_filter_selects_only_drifted_frames() {
-    let world =
-        World::build("NGC 7000", &[("Ha_001.fits", None), ("Ha_002.fits", None)], true).await;
+    let world = World::build(
+        "NGC 7000",
+        &[("Ha_001.fits", None), ("Ha_002.fits", None), ("Ha_003.fits", None)],
+        true,
+    )
+    .await;
     let all = session_list(&world, ReviewFilter::All).await;
-    assert_eq!(all.frames.len(), 2, "{all:?}");
-    for frame in &all.frames {
+    assert_eq!(all.frames.len(), 3, "{all:?}");
+    for frame in all.frames.iter().filter(|frame| frame.display.name != "Ha_003.fits") {
         world
             .review()
             .session_review_mark(
@@ -433,22 +440,31 @@ async fn the_changed_content_filter_selects_only_drifted_frames() {
     assert_eq!(drifted.display.name, "Ha_001.fits");
     assert_eq!(drifted.quality, ApplicableQuality::ChangedContent { previous: Quality::Usable });
     assert_eq!(drifted.label, QualityLabel::Unreviewed);
+    let counts = changed.counts;
     assert_eq!(
-        (changed.counts.all, changed.counts.picked, changed.counts.changed_content),
-        (2, 1, 1),
-        "{:?}",
-        changed.counts
+        (counts.all, counts.picked, counts.rejected, counts.unreviewed, counts.changed_content),
+        (3, 1, 0, 1, 1),
+        "{counts:?}"
     );
-    let picked = session_list(&world, ReviewFilter::Picked).await;
-    assert_eq!(picked.frames.len(), 1);
-    assert_eq!(picked.frames[0].display.name, "Ha_002.fits");
+    for (filter, only, count) in [
+        (ReviewFilter::ChangedContent, Some("Ha_001.fits"), counts.changed_content),
+        (ReviewFilter::Picked, Some("Ha_002.fits"), counts.picked),
+        (ReviewFilter::Unreviewed, Some("Ha_003.fits"), counts.unreviewed),
+        (ReviewFilter::Rejected, None, counts.rejected),
+    ] {
+        let list = session_list(&world, filter).await;
+        let names: Vec<_> = list.frames.iter().map(|frame| frame.display.name.as_str()).collect();
+        assert_eq!(names, only.into_iter().collect::<Vec<_>>(), "{filter:?}");
+        assert_eq!(list.frames.len() as u64, count, "{filter:?}");
+        assert_eq!(list.counts, counts, "{filter:?}");
+    }
 
     rewrite_same_stat(&light, &reviewed);
     assert_eq!(scan_to_end(&world.library, world.location).await.state, ScanState::Completed);
     let restored = session_list(&world, ReviewFilter::ChangedContent).await;
     assert!(restored.frames.is_empty(), "{restored:?}");
     assert_eq!(restored.counts.changed_content, 0);
-    assert_eq!(restored.counts.picked, 2);
+    assert_eq!((restored.counts.picked, restored.counts.unreviewed), (2, 1));
 }
 
 fn rewrite_same_stat(path: &std::path::Path, bytes: &[u8]) {

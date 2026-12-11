@@ -3017,6 +3017,7 @@
   "review_empty_none": "No frames",
   "review_empty_usable": "No Usable frames",
   "review_empty_unreviewed": "No Unreviewed frames",
+  "review_empty_changed_content": "No Changed content frames",
   "review_show_all": "Show all",
   "review_frame_position": "Frame {index} of {total}",
   "review_cfa": "CFA {cfa}",

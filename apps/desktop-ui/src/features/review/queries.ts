@@ -20,7 +20,7 @@ import { useEffect, useMemo, useState } from "react"
 import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, type MeasurementRun, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
-import { labelAfterMark } from "./model"
+import { countsOf, labelAfterMark } from "./model"
 import { cornerRegions, detailBlocks, type GrayTile, grayTile, levelExtent, overviewLevel, type TileRect, tiledImage, wireStretch } from "./pixels"
 
 /** How often a list with pending thumbnails asks again. */
@@ -126,9 +126,7 @@ function expected(asset: Asset_Serialize): ExpectedAsset_Deserialize {
 /** The list with one frame's marked asset in place: its label, its quality and the counts follow it. */
 export function withMarked(list: SessionReviewList_Serialize, asset: Asset_Serialize): SessionReviewList_Serialize {
   const frames = list.frames.map((f) => (f.asset.id === asset.id ? { ...f, asset, label: labelAfterMark(asset.quality), quality: asset.quality } : f))
-  const counts = { all: frames.length, picked: 0, rejected: 0, unreviewed: 0 }
-  for (const f of frames) counts[f.label] += 1
-  return { ...list, frames, counts }
+  return { ...list, frames, counts: countsOf(frames) }
 }
 
 /** What a mark did: how many frames it marked before it finished or was refused. */

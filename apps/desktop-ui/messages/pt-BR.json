@@ -3223,6 +3223,7 @@
   "review_empty_none": "Nenhum frame",
   "review_empty_usable": "Nenhum frame Utilizável",
   "review_empty_unreviewed": "Nenhum frame Não revisado",
+  "review_empty_changed_content": "Nenhum frame com Conteúdo alterado",
   "review_show_all": "Mostrar todos",
   "review_frame_position": "Frame {index} de {total}",
   "review_cfa": "CFA {cfa}",
