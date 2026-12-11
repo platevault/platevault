@@ -101,8 +101,8 @@ explicit, reviewed plan, and the action is visible in the audit history.
   implemented as of `38227ca3`** — see G2.
 
 ### S2 — Inspect an item's per-file detail {#S2}
-- **Do:** Open Sessions → Import, choose the source, press Preview, and read the Files table.
-- **Expect:** The Import preview lists each file with its frame type, source path, size and status (for example `a.fits · Light · Ready`). Per-file detail is not an Inbox dock: there is no Inbox in the rebuild.
+- **Do:** Open Sessions → Import, proceed to Preview, and read the Files table.
+- **Expect:** The Files table lists each file with its filename, frame type, destination path, size and state (for example `a.fits · Light · Ready`). It shows the source filename, not the source path. Per-file detail is not an Inbox dock: there is no Inbox in the rebuild.
 - **Trace (current):** `specs/071-storage-custody/spec.md:118,120` (STO-IMP-FR-01: the app has no Inbox); `apps/desktop-ui/src/features/library/import-review.tsx:12-16, 201-224`. The Inbox dock is out of date (w1 J02 S2).
 
 ### S3 — Resolve missing metadata via bulk reclassify {#S3}
@@ -348,3 +348,11 @@ explicit, reviewed plan, and the action is visible in the audit history.
   segment no longer vanishes, and a Greek-letter target name such as
   `α Centauri` is accepted instead of being rejected as mixed-script.
   Evidence: PR #1724 (7b6867f04) · by: journey-scribe (intent-gated)
+
+- **Δ9** 2026-12-11 · S2, S3, S4, S5 · behavior-change
+  Import has no Inbox. The Files table shows each file's name, type,
+  destination path, size and state. A file with no type is held until the user
+  sets one. With several Captures locations the user picks one per import with
+  Use location.
+  Evidence: specs/071-storage-custody/spec.md STO-IMP-FR-01, STO-IMP-FR-02;
+  PR #2154 · by: agent (intent-gated)

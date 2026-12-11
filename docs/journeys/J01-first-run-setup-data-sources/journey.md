@@ -22,14 +22,13 @@ produces both a visible answer-back and a durable audit record.
 
 ## Preconditions
 - P1: Empty database (first launch), or the user has chosen **Settings →
-  Advanced → Restart first-run setup** and confirmed (a confirm-gated
-  control; the pane's onboarding controls are separate and non-destructive).
+  Help → Restart setup** and confirmed (a confirm-gated control).
 - P2 (for S9–S14 only): setup has already been completed with at least one
   registered source.
 
 ## Steps
 ### S1 — Open the setup wizard {#S1}
-- **Do:** Launch the app for the first time, or run Settings → Advanced → Restart first-run setup (P1) and confirm.
+- **Do:** Launch the app for the first time, or run Settings → Help → Restart setup (P1) and confirm.
 - **Expect:** The wizard opens on one `Welcome to PlateVault` page with the sections Language, Captures, Calibration, Results and Scan. There is no step bar and no seven-step flow. On a restart, every registered location is pre-filled.
 - **Expect (negative):** A first-run restart never deletes registered locations.
 - **Trace (current):** `apps/desktop-ui/src/features/settings/setup-pages.tsx:2-8`; `specs/064-library-inventory/spec.md` LIB-FR-01 (role-based locations, no workspace root assumed). Replaces the 7-step wizard, which is out of date (w1 J01 S1).
@@ -37,13 +36,13 @@ produces both a visible answer-back and a durable audit record.
 ### S1a — Choose a language (Step: Language) {#S1a}
 - **Do:** Choose the interface language from the Language select.
 - **Expect:** The Language field is a combobox, not a card list. Picking a language switches the wizard text at once (for example `Boas-vindas ao PlateVault`), and the wizard stays on `/setup`.
-- **Expect:** The choice persists after Finish and across restarts, and is the same preference Settings → Appearance reads (J10).
+- **Expect:** The choice persists after Open library and across restarts, and is the same preference Settings → Appearance reads (J10).
 - **Trace (current):** `apps/desktop-ui/src/features/settings/language-field.tsx:2-7`; `specs/064-library-inventory/spec.md` (setup as a single page). Card-based language step is out of date (w1 J01 S1a).
 
 ### S2 — Add source folders (Step: Source Folders) {#S2}
 - **Do:** In the Captures, Calibration and Results sections, add folders with the native picker, one row per folder. Edit each row's display name if needed.
-- **Expect:** Captures is Required; Calibration and Results are Optional, and "Set up later" is available for both. Each role takes several folders. Each row shows path, role, volume kind (local, removable, network), access state and online state.
-- **Expect:** Adding a folder records only access and indexing intent. It indexes in place and does not copy, rename, move or delete anything (LIB-FR-02). Nothing is registered until the section's Add button submits.
+- **Expect:** Captures is Required; Calibration and Results are Optional and can stay empty. Neither has a "Set up later" action. Each role takes several folders. Each row shows path, role, volume kind (local, removable, network), access state and online state.
+- **Expect:** Adding a folder records only access and indexing intent. It indexes in place and does not copy, rename, move or delete anything (LIB-FR-02). Nothing is registered until Add location in the section's dialog submits; the section's own Add button only opens that dialog.
 - **Expect:** No workspace root is assumed and no organized/unorganized control is shown.
 - **Trace (current):** `specs/064-library-inventory/spec.md` LIB-FR-01, LIB-FR-02, lines 90-91, 105; `apps/desktop-ui/src/features/settings/locations.tsx`. Replaces the four-category setup with a required Light and Project output pair (w1 J01 S2).
 
@@ -53,8 +52,8 @@ produces both a visible answer-back and a durable audit record.
 - **Trace (current):** `specs/064-library-inventory/spec.md:120`; `apps/desktop-ui/src/routes.tsx:113`. The setup step is out of date (w1 J01 S3).
 
 ### S4 — Configure basic settings (Step: Configuration) {#S4}
-- **Do:** Set the theme and density in Settings → Appearance after setup.
-- **Expect:** Setup has no theme, density or default-protection step. Appearance is a separate page. Density is a single setting.
+- **Do:** Set the theme in Settings → Appearance after setup.
+- **Expect:** Setup has no theme, density or default-protection step. Appearance is a separate page. Density is fixed: there is no density setting.
 - **Trace (current):** `specs/064-library-inventory/spec.md:110,120`; `apps/desktop-ui/src/features/settings/` Appearance page. The setup step is out of date (w1 J01 S4).
 
 ### S5 — Register an observing site (Step: Observing Site) {#S5}
@@ -111,7 +110,7 @@ produces both a visible answer-back and a durable audit record.
   scanned is now rescanned instead of vanishing).
 
 ### S8 — Finish setup {#S8}
-- **Do:** Press Open library once the scan has finished.
+- **Do:** Press Open library when the scan ends.
 - **Expect:** The footer offers Open library, which opens Home (`#/`, heading `Home`). Home plans under the seeded library criteria.
 - **Expect:** Setup is marked complete and is not shown again after a relaunch.
 - **Trace (current):** `specs/064-library-inventory/spec.md:116`; `specs/063-clean-rebuild-contract/workflow-decisions.md:259` (removes Set up later). Replaces Finish → Inbox, which is out of date (w1 J01 S8).
@@ -163,9 +162,9 @@ produces both a visible answer-back and a durable audit record.
   (`compute_remap_verification`) instead of trusting the caller's claim.
 
 ### S11 — Disable / re-enable a data source {#S11}
-- **Removed:** The rebuild has no Disable or Enable toggle. A location is active or retired.
-- **Do:** To stop scanning a location, use Retire (S12). Retired locations cannot be rescanned.
-- **Expect:** Adding the same folder again creates a new registration with new identities. Enable is not an undo of Retire.
+- **Do:** Open Settings → Locations and look at a registered location's row actions.
+- **Expect:** The rebuild has no Disable or Enable action. A location is active or retired. Retire is reserved for a location the user does not expect to verify again, so this step does not use it as a pause. Retire is reviewed in S12.
+- **Expect (negative):** No Disable or Enable control appears on any location.
 - **Trace (current):** `specs/064-library-inventory/spec.md:104`; `apps/desktop/src/bindings/library-index.ts:6577`. Disable/Enable is out of date (w1 J01 S11).
 
 ### S12 — Delete (un-register) a data source {#S12}
@@ -305,3 +304,12 @@ produces both a visible answer-back and a durable audit record.
   metadata.
   Evidence: PR #1719 (54615f80e), PR #1733 (f91e60fee), PR #1737 (c7f23e22b) ·
   by: journey-scribe (intent-gated)
+
+- **Δ10** 2026-12-11 · S1, S1a, S2, S3, S4, S5, S6, S8, S11 · behavior-change
+  Setup is one `Welcome to PlateVault` page, reopened from Settings → Help →
+  Restart setup and ended with Open library. Calibration and Results can stay
+  empty, with no Set up later. Processing tools, theme, observing site and
+  locations are Settings actions. Density is fixed. There is no Disable or
+  Enable for a location.
+  Evidence: specs/064-library-inventory/spec.md LIB-FR-01, LIB-FR-15; D-W173;
+  PR #2154 · by: agent (intent-gated)

@@ -77,12 +77,12 @@ hashes on disk are byte-for-byte unchanged from before confirm.
   layout detail, shared across both ingest modes).
 
 ### S2 — Confirm the item {#S2}
-- **Do:** Register the organized folder in Settings → Locations with Add, or from Import with Add existing library folder.
+- **Do:** Register the organized folder in Settings → Locations with Add (Add location in the dialog), or from Import with Add library folder. When the new row appears, press Index now.
 - **Expect:** Registration records access and indexing intent only. It indexes the folder in place and does not move, copy or rename files (LIB-FR-02). There is no per-item Confirm and no destination picker.
 - **Trace (current):** `specs/064-library-inventory/spec.md:91,105`; `specs/071-storage-custody/spec.md:118` (STO-IMP-FR-01). The per-item Confirm is out of date (w1 J03 S2). The Import entry is a product defect, reported separately (w1 J03 S1).
 
 ### S3 — Review the plan {#S3}
-- **Do:** Check the registered folder in Settings → Locations and its indexed Sessions.
+- **Do:** Start Index now on the new row, then check its progress in Settings → Locations and the indexed Sessions.
 - **Expect:** The registration dialog asks for folder and display name. Indexing runs and shows progress (files discovered, metadata read, unsupported, unreadable, completed scope). Import's Copy/Move choice applies only to transfers, not to registration.
 - **Trace (current):** `specs/064-library-inventory/spec.md:91, LIB-FR-03`; `specs/071-storage-custody/spec.md:118-121`. The all-catalogue review plan is out of date (w1 J03 S3).
 
@@ -110,7 +110,7 @@ hashes on disk are byte-for-byte unchanged from before confirm.
   read, never minted); PR #1740.
 
 ### S5 — Mixed-root run routes independently per root {#S5}
-- **Do:** Register a folder for in-place indexing and an unorganized folder for Import in the same session.
+- **Do:** Register one folder in Settings → Locations (Add, then Add location) for in-place indexing. For the other folder, choose it as the Import source in Import. Saving an Import source is optional.
 - **Expect:** Routing follows the operation, not a per-root flag. Registration indexes in place. Import moves or copies files only after its own Copy/Move choice.
 - **Trace (current):** `specs/071-storage-custody/spec.md:118,120`; `specs/064-library-inventory/spec.md:91`. The organized-flag switch is out of date (w1 J03 S5).
 
@@ -165,3 +165,11 @@ provably closed — dropped rather than carried forward.
   `plan.approval_required`. Previously the inbox apply use case minted its
   own approval, so any plan reachable by the command applied without one.
   Evidence: PR #1740 (c0f7e10ea) · by: journey-scribe (intent-gated)
+
+- **Δ6** 2026-12-11 · S2, S3, S5 · behavior-change
+  There is no per-item Confirm or plan. Add registers a folder in place, Index
+  now starts its indexing, and Import's Copy/Move choice applies only to
+  transfers from the Import source.
+  Evidence: specs/064-library-inventory/spec.md LIB-FR-02;
+  specs/071-storage-custody/spec.md STO-IMP-FR-01; PR #2154 · by: agent
+  (intent-gated)
