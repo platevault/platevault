@@ -5,8 +5,8 @@
  * saves nothing. Apply limits writes them at the review's revision; Cancel,
  * or a refused write, leaves the import's last accepted limits in force.
  */
-import { keepPreviousData, useQuery } from "@tanstack/react-query"
-import { useState } from "react"
+import { useQuery } from "@tanstack/react-query"
+import { useEffect, useState } from "react"
 import { type ActionResult, data, failureOf, type ImportOperation_Serialize, type ImportSession_Serialize, library, type SplitLimits } from "@/api/ipc"
 import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -21,6 +21,11 @@ type Limits = { maxCentreOffsetArcmin: number; maxRotationDeg: number }
 
 // shortcut: a limit the read leaves null starts at the documented Settings default (5′, 5°); read Settings once the review carries it.
 const DEFAULT: Limits = { maxCentreOffsetArcmin: 5, maxRotationDeg: 5 }
+/** Core rejects a centre limit of 0′ or less (`SplitLimits::validate`: "an angle in (0, 10800) arcminutes"), so the slider starts one step above it. */
+const CENTRE_MIN = 0.5
+const STEP = 0.5
+/** Quiet time after the last slider change before the preview is requested. */
+const PREVIEW_DELAY_MS = 250
 const CENTRE_MAX = 60
 const ROTATION_MAX = 90
 
@@ -38,21 +43,34 @@ export function useSplitDraft(op: ImportOperation_Serialize) {
   const [draft, setDraft] = useState<Limits | null>(null)
   const accepted = acceptedLimits(op.splitLimits)
   const pending = draft !== null && !same(draft, accepted) ? draft : null
+  // The slider moves at once; the preview follows the last value after a pause.
+  const [settled, setSettled] = useState<Limits | null>(null)
+  useEffect(() => {
+    if (pending === null) {
+      setSettled(null)
+      return
+    }
+    const timer = setTimeout(() => setSettled(pending), PREVIEW_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [pending?.maxCentreOffsetArcmin, pending?.maxRotationDeg])
+  const current = pending !== null && settled !== null && same(settled, pending) ? pending : null
+  // No previous data is kept: a reply belongs to the limits in its key, so a late reply for older limits is never shown.
   const preview = useQuery({
-    queryKey: [...libraryKey("importSplitPreview", op.id, pending ?? accepted), op.revision],
-    queryFn: () => data(library.importSplitPreview(op.id, pending ?? accepted)),
-    enabled: pending !== null,
-    placeholderData: keepPreviousData,
+    queryKey: [...libraryKey("importSplitPreview", op.id, current ?? accepted), op.revision],
+    queryFn: () => data(library.importSplitPreview(op.id, current ?? accepted)),
+    enabled: current !== null,
   })
-  const sessions: ImportSession_Serialize[] | null = pending ? (preview.data ?? op.sessions) : null
-  return { accepted, pending, shown: pending ?? accepted, setDraft, preview, sessions, clear: () => setDraft(null) }
+  /** The preview answers the limits now on the sliders. */
+  const ready = current !== null && preview.isSuccess
+  const sessions: ImportSession_Serialize[] | null = pending ? (ready ? preview.data : op.sessions) : null
+  return { accepted, pending, shown: pending ?? accepted, setDraft, preview, ready, sessions, clear: () => setDraft(null) }
 }
 
 type Write = (call: () => ReturnType<typeof library.importSetSplitLimits>) => Promise<ActionResult<unknown>>
 
 export function SplitLimitsFields({ op, editable, write, split }: { op: ImportOperation_Serialize; editable: boolean; write: Write; split: SplitDraft }) {
   const m = useMessages()
-  const { shown, pending, preview } = split
+  const { shown, pending, preview, ready } = split
   const arcmin = (v: number) => m.settings_value_arcmin({ value: numberText(v) })
   const degrees = (v: number) => m.site_degrees_value({ degrees: numberText(v) })
   const set = (next: Partial<Limits>) => split.setDraft({ ...shown, ...next })
@@ -69,9 +87,9 @@ export function SplitLimitsFields({ op, editable, write, split }: { op: ImportOp
         <SliderField
           label={m.import_split_centre()}
           value={shown.maxCentreOffsetArcmin}
-          min={0}
+          min={CENTRE_MIN}
           max={Math.max(CENTRE_MAX, shown.maxCentreOffsetArcmin)}
-          step={0.5}
+          step={STEP}
           format={arcmin}
           valueText={(v) => m.import_split_arcmin({ count: v, value: numberText(v) })}
           onChange={(maxCentreOffsetArcmin) => set({ maxCentreOffsetArcmin })}
@@ -82,7 +100,7 @@ export function SplitLimitsFields({ op, editable, write, split }: { op: ImportOp
           value={shown.maxRotationDeg}
           min={0}
           max={Math.max(ROTATION_MAX, shown.maxRotationDeg)}
-          step={0.5}
+          step={STEP}
           format={degrees}
           valueText={(v) => m.import_split_degrees({ count: v, value: numberText(v) })}
           onChange={(maxRotationDeg) => set({ maxRotationDeg })}
@@ -101,7 +119,12 @@ export function SplitLimitsFields({ op, editable, write, split }: { op: ImportOp
           actions={
             pending
               ? [
-                  { id: "apply-split", label: m.import_split_apply(), run: apply },
+                  {
+                    id: "apply-split",
+                    label: m.import_split_apply(),
+                    unavailable: ready ? undefined : { action: m.actions_blocked({ action: m.import_split_apply() }), reason: m.import_split_not_applied(), blockers: [] },
+                    run: apply,
+                  },
                   { id: "cancel-split", label: m.verb_cancel(), run: () => split.clear() },
                 ]
               : op.splitOverridden

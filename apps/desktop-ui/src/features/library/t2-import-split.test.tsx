@@ -131,6 +131,7 @@ describe("Import review split limits (LIB-FR-24)", () => {
     })
     const user = renderReview()
     await nudgeCentre()
+    await waitFor(async () => expect(await sessionRows()).toHaveLength(1))
     await user.click(await screen.findByRole("button", { name: m.import_split_apply() }))
     expect(sets).toEqual([{ id: "imp-1", expectedRevision: 3, limits: { maxCentreOffsetArcmin: 5.5, maxRotationDeg: 5 } }])
     expect(await screen.findByRole("button", { name: m.import_split_use_settings() })).toBeInTheDocument()
@@ -151,6 +152,7 @@ describe("Import review split limits (LIB-FR-24)", () => {
     })
     const user = renderReview()
     await nudgeCentre()
+    await waitFor(async () => expect(await sessionRows()).toHaveLength(1))
     await user.click(await screen.findByRole("button", { name: m.import_split_apply() }))
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
     await waitFor(() => expect(reads).toBeGreaterThan(1))
@@ -197,5 +199,79 @@ describe("Import review split limits (LIB-FR-24)", () => {
     expect(await centre()).toHaveAttribute("aria-valuetext", m.import_split_arcmin({ count: 12, value: "12" }))
     await user.click(await screen.findByRole("button", { name: m.import_split_use_settings() }))
     expect(sets).toEqual([{ id: "imp-1", expectedRevision: 3, limits: null }])
+  })
+
+  it("keeps Apply unavailable until the preview for the current limits has returned", async () => {
+    let release: (v: ImportSession_Serialize[]) => void = () => {}
+    mockIPC((command) => {
+      if (command === "import_status") return importOp()
+      if (command === "import_split_preview") return new Promise((resolve) => (release = resolve))
+      return null
+    })
+    renderReview()
+    await nudgeCentre()
+    const apply = await screen.findByRole("button", { name: new RegExp(m.import_split_apply()) })
+    expect(apply).toHaveAttribute("aria-disabled", "true")
+    await waitFor(() => expect(release).not.toBe(undefined))
+    await new Promise((r) => setTimeout(r, 400))
+    expect(screen.getByRole("button", { name: new RegExp(m.import_split_apply()) })).toHaveAttribute("aria-disabled", "true")
+    release(ONE)
+    await waitFor(async () => expect(await sessionRows()).toHaveLength(1))
+    expect(screen.getByRole("button", { name: m.import_split_apply() })).not.toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("keeps Apply unavailable after a failed preview", async () => {
+    mockIPC((command) => {
+      if (command === "import_status") return importOp()
+      if (command === "import_split_preview") throw invalid
+      return null
+    })
+    renderReview()
+    await nudgeCentre()
+    await screen.findByRole("alert")
+    expect(screen.getByRole("button", { name: new RegExp(m.import_split_apply()) })).toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("previews only the last value of a burst of slider presses", async () => {
+    const previews: unknown[] = []
+    mockIPC((command, args) => {
+      if (command === "import_status") return importOp()
+      if (command === "import_split_preview") {
+        previews.push(args)
+        return ONE
+      }
+      return null
+    })
+    renderReview()
+    for (let i = 0; i < 6; i++) await nudgeCentre()
+    await waitFor(() => expect(previews).toHaveLength(1))
+    await new Promise((r) => setTimeout(r, 400))
+    expect(previews).toEqual([{ id: "imp-1", limits: { maxCentreOffsetArcmin: 8, maxRotationDeg: 5 } }])
+  })
+
+  it("shows the reply for the current limits when an older reply arrives last", async () => {
+    const held: ((v: ImportSession_Serialize[]) => void)[] = []
+    mockIPC((command) => {
+      if (command === "import_status") return importOp()
+      if (command === "import_split_preview") return new Promise((resolve) => held.push(resolve))
+      return null
+    })
+    renderReview()
+    await nudgeCentre()
+    await waitFor(() => expect(held).toHaveLength(1))
+    await nudgeCentre()
+    await waitFor(() => expect(held).toHaveLength(2))
+    held[1]!(ONE)
+    await waitFor(async () => expect(await sessionRows()).toHaveLength(1))
+    held[0]!([...TWO, session(5, [5], 3, "M42")])
+    await new Promise((r) => setTimeout(r, 100))
+    expect(await sessionRows()).toHaveLength(1)
+  })
+
+  it("starts the centre slider above 0′, which core rejects", async () => {
+    mockIPC((command) => (command === "import_status" ? importOp() : null))
+    renderReview()
+    // Core: `SplitLimits::validate` requires a centre offset in (0, 10800) arcminutes.
+    expect(await centre()).toHaveAttribute("min", "0.5")
   })
 })
