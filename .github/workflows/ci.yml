@@ -193,16 +193,25 @@ jobs:
               - 'PRODUCT.md'
               - 'CLAUDE.md'
               - 'AGENTS.md'
+      # The same file list as JSON for decide-lanes.sh: the csv above quotes
+      # and escapes paths, and other jobs still read it as csv.
+      - uses: dorny/paths-filter@v4
+        id: files
+        with:
+          list-files: json
+          filters: |
+            all:
+              - '**'
       - id: decide
         shell: bash
         env:
-          ALL_FILES: ${{ steps.filter.outputs.all_files }}
+          ALL_FILES_JSON: ${{ steps.files.outputs.all_files }}
         run: |
           set -euo pipefail
           # Every changed file is classified on its own in the script, so a doc
-          # cannot mask an unrecognised build input. Unit tests:
-          # scripts/ci/test-decide-lanes.sh
-          bash scripts/ci/decide-lanes.sh "$ALL_FILES" | tee -a "$GITHUB_OUTPUT"
+          # cannot mask an unrecognised build input.
+          bash scripts/ci/test-decide-lanes.sh
+          bash scripts/ci/decide-lanes.sh "$ALL_FILES_JSON" | tee -a "$GITHUB_OUTPUT"
 
       # This job is the only one with no gate, which is what the guard needs: a
       # PR that reintroduces an ignore rule for `.github/` may touch nothing
