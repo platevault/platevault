@@ -166,9 +166,8 @@ renders the identical view, independently navigable.
 - **FR-007**: Invalid/stale `selected` ids MUST fail gracefully: clear `selected`
   from the URL once via `replace: true`, preserve the other params, render an
   empty detail. No uncaught errors.
-- **FR-008**: The app MUST be able to **open the current route + search in a new
-  desktop window** (Tauri `WebviewWindow`); each window is an independent
-  instance. Outside Tauri the affordance MUST degrade gracefully.
+- **FR-008**: Dropped by owner ruling 2026-12-11: the app has no "open in a new
+  window" action. Every route stays in the one app window (J16 S2, 063 FR-042).
 - **FR-009**: Typed search params MUST be parsed/validated through a shared
   `route-contract.ts` (typed parsers + enum allow-lists sourced from
   `apps/desktop/src/bindings`), so validators are unit-testable in isolation.
