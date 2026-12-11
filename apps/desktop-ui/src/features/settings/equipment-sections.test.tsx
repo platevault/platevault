@@ -24,10 +24,11 @@ const TEST_MS = 30_000
 /**
  * The settings host, with telescope saves and version adds answered here;
  * `fail` makes a command refuse, `failOnce` only its first call, and `hold`
- * keeps a command's answers until `release()`. `extraRigs` adds rigs after
- * RedCat 51.
+ * keeps a command's answers until `release()`. `failAfterFirst` refuses every
+ * call of a command after its first.
+ * `extraRigs` adds rigs after RedCat 51.
  */
-function serve(opts: { fail?: string; failOnce?: string; refuseOnce?: string; loseOnce?: string; hold?: string; fieldOfView?: Rig["fieldOfView"]; extraRigs?: Rig[] } = {}) {
+function serve(opts: { fail?: string; failOnce?: string; failAfterFirst?: string; refuseOnce?: string; loseOnce?: string; hold?: string; fieldOfView?: Rig["fieldOfView"]; extraRigs?: Rig[] } = {}) {
   const base = catalog()
   const rig = base.rigs[0] as Rig
   base.rigs = [{ ...rig, fieldOfView: opts.fieldOfView ?? null }, ...(opts.extraRigs ?? [])]
@@ -35,12 +36,14 @@ function serve(opts: { fail?: string; failOnce?: string; refuseOnce?: string; lo
   const saved: { telescopes: TelescopeSaveInput[]; versions: RigVersion_Deserialize[] } = { telescopes: [], versions: [] }
   let failedOnce = false
   let lostOnce = false
+  let calls = 0
   let release = () => {}
   const held = new Promise<void>((resolve) => {
     release = resolve
   })
   mockIPC(async (command, args) => {
     if (command === opts.fail) throw refusal("persistence_failure")
+    if (command === opts.failAfterFirst && calls++ > 0) host.fail(command, "persistence_failure")
     if (command === opts.failOnce && !failedOnce) {
       failedOnce = true
       throw refusal("persistence_failure")
@@ -404,6 +407,61 @@ describe.each(LOCALES)("Settings › Equipment sections in %s", (locale) => {
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
       expect(saved.versions).toEqual([])
       expect(host.state.rigs[0]?.equipment).toMatchObject({ name: "RedCat 51", telescope: "RedCat 51", focalLengthMm: 250 })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a version refused after a Retry puts back only this dialog's changes, and keeps a telescope another editor cleared",
+    async () => {
+      const { saved, host } = serve({ loseOnce: "library_save_equipment", refuseOnce: "library_add_rig_version" })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await editRig(user)
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
+      await user.click(await screen.findByRole("option", { name: "Esprit 100" }))
+      const from = within(dialog).getByRole("textbox", { name: m.equipment_version_from() })
+      await user.clear(from)
+      await user.type(from, "2026-11-02")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      // The Esprit write committed; another editor then clears the telescope.
+      const [rig] = host.state.rigs
+      expect(rig?.equipment).toMatchObject({ telescope: "Esprit 100" })
+      if (rig) host.state.rigs = [{ ...rig, equipment: { ...rig.equipment, telescope: null, decisionRevision: rig.equipment.decisionRevision + 1 } }]
+      const name = within(dialog).getByRole("textbox", { name: m.equipment_rig_name() })
+      await user.clear(name)
+      await user.type(name, "RedCat B")
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      expect(await within(dialog).findByText(m.action_failure_invalid_input())).toBeInTheDocument()
+      // The rename and the focal length are put back; the other editor's cleared telescope stays.
+      await waitFor(() => expect(host.state.rigs[0]?.equipment).toMatchObject({ name: "RedCat 51", telescope: null, focalLengthMm: 250 }))
+      expect(saved.versions).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "Cancel after a refused version whose undo failed keeps the dialog open until the rig is put back or its version saved",
+    async () => {
+      const { saved, host } = serve({ refuseOnce: "library_add_rig_version", failAfterFirst: "library_save_equipment" })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await editRig(user)
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
+      await user.click(await screen.findByRole("option", { name: "Esprit 100" }))
+      const from = within(dialog).getByRole("textbox", { name: m.equipment_version_from() })
+      await user.clear(from)
+      await user.type(from, "2026-11-02")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.equipment_rig_saved_without_version())).toBeInTheDocument()
+      await user.click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
+      // The undo failed again: the dialog stays, so the rig never keeps changed optics without their version.
+      await waitFor(() => expect(host.sent("library_save_equipment")).toHaveLength(3))
+      expect(screen.getByRole("dialog")).toBeInTheDocument()
+      expect(within(dialog).getByText(m.equipment_rig_saved_without_version())).toBeInTheDocument()
+      expect(host.state.rigs[0]?.equipment).toMatchObject({ telescope: "Esprit 100" })
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(saved.versions.map((v) => [v.validFrom, v.optics.telescopeId])).toEqual([["2026-11-02", "tel-esprit"]])
     },
     TEST_MS,
   )
