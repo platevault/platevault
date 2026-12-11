@@ -65,6 +65,7 @@ function goal(over: Partial<GoalGrade_Serialize>): GoalGrade_Serialize {
     grade: "good",
     ungraded: null,
     window: WINDOW,
+    moonSeparationDeg: null,
     ...over,
   }
 }
@@ -317,6 +318,16 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     // Tonight holds the one way to add the site; the calendar repeats no button.
     expect(within(await region(m.home_tonight())).getByRole("button", { name: m.tonight_add_site() })).toBeInTheDocument()
     expect(within(cal).queryByRole("button")).toBeNull()
+  })
+
+  it("shows the Moon's separation from the Target in a goal's window, and none without one", async () => {
+    const away = goal({ moonSeparationDeg: 42.4 })
+    renderHome(tonight({ goals: [away, M31_L, IC_OIII] }))
+    const t = await region(m.home_tonight_at({ site: "Backyard" }))
+    await within(t).findByText(goalName(away))
+    expect(within(row(t, goalName(away))).getByText(m.plan_moon_away({ separation: 42 }))).toBeInTheDocument()
+    expect(within(row(t, goalName(M31_L))).queryByText(/°\s+away|Moon \d/)).toBeNull()
+    expect(within(row(t, goalName(IC_OIII))).queryByText(/°\s+away|Moon \d/)).toBeNull()
   })
 
   it("grades each goal with its band and best window, and says why a goal has no grade", async () => {

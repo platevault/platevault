@@ -97,6 +97,9 @@ pub struct GoalGrade {
     /// The best window under the band's curve, as the Plan area lists it;
     /// absent when the goal is not good or marginal.
     pub window: Option<ObservingWindow>,
+    /// The Moon's separation from the Target at the middle of `window`, in
+    /// degrees; absent without a window.
+    pub moon_separation_deg: Option<f64>,
 }
 
 impl GoalGrade {
@@ -163,8 +166,16 @@ impl UnfinishedGoal {
         band: Option<Band>,
         grade: Result<BandGrade, Ungraded>,
         window: Option<ObservingWindow>,
-    ) -> GoalGrade {
-        GoalGrade {
+        site: &ObservingSite,
+    ) -> Result<GoalGrade, LibraryError> {
+        let moon_separation_deg = match &window {
+            Some(window) => {
+                let middle = window.start_utc + (window.end_utc - window.start_utc) / 2;
+                planning::moon_separation_deg(&self.target, site, middle)?
+            }
+            None => None,
+        };
+        Ok(GoalGrade {
             project_id: self.project_id,
             project_name: self.project_name.clone(),
             goal_id: self.goal_id,
@@ -177,7 +188,8 @@ impl UnfinishedGoal {
             grade: grade.ok(),
             ungraded: grade.err(),
             window,
-        }
+            moon_separation_deg,
+        })
     }
 }
 
@@ -293,7 +305,7 @@ pub(crate) fn grade_night(
         let (Some(band), None) = (strictest_band(goal, avoidance, age), ungraded) else {
             let ungraded = ungraded.unwrap_or(Ungraded::NoBand);
             graded.push(NightGrade {
-                grade: goal.graded(None, Err(ungraded), None),
+                grade: goal.graded(None, Err(ungraded), None, site)?,
                 moon_ruled_out: false,
             });
             continue;
@@ -312,8 +324,10 @@ pub(crate) fn grade_night(
         let longest = |found: &Option<ObservingWindow>| found.as_ref().map(|w| w.duration_minutes);
         let grade = band_grade(longest(&curved), longest(&free));
         let moon_ruled_out = curved.is_none() && free.is_some();
-        graded
-            .push(NightGrade { grade: goal.graded(Some(band), Ok(grade), curved), moon_ruled_out });
+        graded.push(NightGrade {
+            grade: goal.graded(Some(band), Ok(grade), curved, site)?,
+            moon_ruled_out,
+        });
     }
     graded.sort_by(|first, second| order(&first.grade, &second.grade));
     Ok(graded)

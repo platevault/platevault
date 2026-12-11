@@ -5330,6 +5330,11 @@ export type GoalGrade_Deserialize = {
 	 *  absent when the goal is not good or marginal.
 	 */
 	window: ObservingWindow_Deserialize | null,
+	/**
+	 *  The Moon's separation from the Target at the middle of `window`, in
+	 *  degrees; absent without a window.
+	 */
+	moonSeparationDeg: number | null,
 };
 
 /**  One unfinished goal graded for one night. */
@@ -5354,6 +5359,11 @@ export type GoalGrade_Serialize = {
 	 *  absent when the goal is not good or marginal.
 	 */
 	window: ObservingWindow_Serialize | null,
+	/**
+	 *  The Moon's separation from the Target at the middle of `window`, in
+	 *  degrees; absent without a window.
+	 */
+	moonSeparationDeg: number | null,
 };
 
 /**
