@@ -30,6 +30,7 @@ export const filterCountsQuery = () => libraryQuery("librarySessionFilterCounts"
 /** One page of the Sessions read, `offset` sessions in. */
 export const sessionsPageQuery = (filter: SessionFilter | null, offset: number) => libraryQuery("libraryListSessions", null, false, filter, offset, SESSION_PAGE)
 export const sessionsQuery = (filter: SessionFilter | null) => sessionsPageQuery(filter, 0)
+export const trashedAssetsQuery = () => libraryQuery("libraryTrashedAssets", null, 0, SESSION_PAGE)
 export const sessionQuery = (sessionId: string) => libraryQuery("librarySession", sessionId)
 export const admissionQuery = (sessionId: string) => libraryQuery("pixSessionIntake", sessionId)
 export const rigQuery = (equipmentId: string) => libraryQuery("rigFiltersGet", equipmentId)

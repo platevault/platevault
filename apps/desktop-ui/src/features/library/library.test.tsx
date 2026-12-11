@@ -1480,3 +1480,26 @@ describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
     expect(screen.queryByText(m.sessions_empty_needs_review())).not.toBeInTheDocument()
   })
 })
+
+describe("Sessions Trashed filter (LIB-FR-18, J44 S4)", () => {
+  const trashedFrame = (id: string, operation: string) => ({
+    asset: { id, relativePath: { encoding: "unix-bytes", payload: [], display: `Lights/${id}.fits` }, observed: { filter: "Ha", exposureSeconds: 300 }, lastObservedAt: "2026-09-12T22:00:00Z" },
+    sessionId: null,
+    episode: { assetId: id, storageOperationId: operation, sha256: "ab", trashedAt: "2026-10-01T10:00:00Z", putBackAt: null },
+  })
+
+  it("lists the trashed frames with their last-observed metadata and the operation that trashed them", async () => {
+    mockIPC((command) => {
+      if (command === "library_trashed_assets") return [trashedFrame("f1", "op-clean-1"), trashedFrame("f2", "op-clean-2")]
+      if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+      return []
+    })
+    renderAt("/sessions?filter=trashed")
+    const table = await screen.findByRole("table")
+    expect(await within(table).findByText("Lights/f1.fits")).toBeInTheDocument()
+    expect(within(table).getByText("Lights/f2.fits")).toBeInTheDocument()
+    expect(within(table).getByText("op-clean-1")).toBeInTheDocument()
+    expect(within(table).getByRole("columnheader", { name: new RegExp(m.sessions_trashed_observed()) })).toBeInTheDocument()
+    expect(within(table).getAllByText("Ha")).toHaveLength(2)
+  })
+})

@@ -834,6 +834,12 @@
   "sessions_column_rig": "Rig",
   "sessions_rig_needs_review": "Rig needs review",
   "sessions_column_frames": "Frames",
+  "sessions_trashed_file": "File",
+  "sessions_trashed_observed": "Last observed",
+  "sessions_trashed_at": "Trashed",
+  "sessions_trashed_operation": "Trashing operation",
+  "sessions_trashed_label": "Trashed frames",
+  "sessions_trashed_count": "Trashed frames: {count}",
   "sessions_no_project": "No Project",
   "sessions_light_count": [
     {
