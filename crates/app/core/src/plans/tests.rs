@@ -349,6 +349,55 @@ async fn h1bjk_snapshot_write_failure_fails_approval_atomically() {
     assert!(row.approved_at.is_none());
 }
 
+/// astro_plan-h1bjk: re-approval after the source became unreadable clears
+/// the snapshot from the first approval; neither field may survive.
+#[tokio::test]
+async fn h1bjk_reapproval_clears_snapshot_of_unreadable_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let file_path = dir.path().join("m31.fits");
+    std::fs::write(&file_path, b"fits-data").unwrap();
+
+    let (db, bus) = setup().await;
+    insert_draft(&db, "p-h1bjk-re").await;
+    repo::insert_plan_item(
+        db.pool(),
+        &repo::InsertPlanItem {
+            id: "p-h1bjk-re-item-0",
+            plan_id: "p-h1bjk-re",
+            item_index: 1,
+            name: "m31.fits",
+            action: "move",
+            from_root_id: None,
+            from_relative_path: file_path.to_str().unwrap(),
+            to_root_id: None,
+            to_relative_path: "archive/m31.fits",
+            reason: "test",
+            protection: "normal",
+            linked_entity: None,
+            provenance_json: None,
+            archive_path: None,
+            source_id: None,
+            category: None,
+        },
+    )
+    .await
+    .unwrap();
+    repo::update_plan_state(db.pool(), "p-h1bjk-re", "ready_for_review").await.unwrap();
+    approve_plan(db.pool(), &bus, "p-h1bjk-re", "tester").await.unwrap();
+    let item = &repo::list_plan_items(db.pool(), "p-h1bjk-re").await.unwrap()[0];
+    assert!(item.approved_mtime.is_some() && item.approved_size_bytes.is_some());
+
+    // Reopen, lose the source, approve again.
+    repo::set_reopened(db.pool(), "p-h1bjk-re").await.unwrap();
+    repo::update_plan_state(db.pool(), "p-h1bjk-re", "ready_for_review").await.unwrap();
+    std::fs::remove_file(&file_path).unwrap();
+    approve_plan(db.pool(), &bus, "p-h1bjk-re", "tester").await.unwrap();
+
+    let item = &repo::list_plan_items(db.pool(), "p-h1bjk-re").await.unwrap()[0];
+    assert_eq!(item.approved_mtime, None, "stale mtime survived re-approval");
+    assert_eq!(item.approved_size_bytes, None, "stale size survived re-approval");
+}
+
 // ── discard_plan ──────────────────────────────────────────────────────────
 
 #[tokio::test]

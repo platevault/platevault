@@ -224,8 +224,10 @@ pub async fn set_approved(
         app_core::plans::compute_item_snapshots(pool, plan_id).await.expect("compute snapshots");
     for item in repo::list_plan_items(pool, plan_id).await? {
         let (mtime, size) = match snaps.iter().find(|s| s.item_id == item.id) {
-            Some(s) => (s.approved_mtime.clone(), s.approved_size_bytes),
-            None => (Some("2026-01-01T00:00:00Z".to_owned()), Some(1)),
+            Some(s) if s.approved_mtime.is_some() || s.approved_size_bytes.is_some() => {
+                (s.approved_mtime.clone(), s.approved_size_bytes)
+            }
+            _ => (Some("2026-01-01T00:00:00Z".to_owned()), Some(1)),
         };
         repo::update_item_fs_snapshot(pool, &item.id, mtime.as_deref(), size).await?;
         // Snapshotting warmed the process-wide root cache; some tests break the

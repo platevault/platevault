@@ -273,6 +273,20 @@ pub(super) async fn revalidate_pause_condition(
             else {
                 return Ok(());
             };
+            // astro_plan-h1bjk: a missing snapshot is stale whatever the
+            // root, so check it before any root lookup can skip the item.
+            if item.approved_mtime.is_none() || item.approved_size_bytes.is_none() {
+                return Err(ContractError::new(
+                    ErrorCode::ItemStillStale,
+                    format!(
+                        "item {} in plan {plan_id} has no approval-time snapshot; cancel the \
+                         apply, then rebuild and approve the plan again",
+                        item.id
+                    ),
+                    ErrorSeverity::Blocking,
+                    false,
+                ));
+            }
             let Some(root_id) = item.from_root_id.as_deref() else { return Ok(()) };
             // astro-plan-2k9bh: a lookup error refuses resume; only a genuine
             // miss skips the check.

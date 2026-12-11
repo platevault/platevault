@@ -225,6 +225,93 @@ async fn resume_refused_while_item_still_stale() {
     assert!(!dst1.exists(), "item 1's destination must not exist");
 }
 
+/// astro_plan-h1bjk: an absolute-path item (no root id) that paused for a
+/// missing snapshot must still refuse resume; the root lookup used to skip it.
+#[tokio::test]
+async fn resume_refused_for_unrooted_item_without_snapshot() {
+    let (db, _repo, bus) = support::setup().await;
+    let plan_id = Uuid::new_v4().to_string();
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    plans_repo::insert_plan(
+        db.pool(),
+        &plans_repo::InsertPlan {
+            id: &plan_id,
+            title: "Resume Unrooted Test Plan",
+            origin: "cleanup",
+            origin_path: None,
+            plan_type: "cleanup",
+            destructive_destination: "archive",
+            parent_plan_id: None,
+            total_bytes_required: 0,
+        },
+    )
+    .await
+    .expect("insert_plan");
+    let mut paths = Vec::new();
+    for i in 0..2 {
+        let src = dir.path().join(format!("source-{i}.fits"));
+        let dst = dir.path().join(format!("processed/dest-{i}.fits"));
+        std::fs::write(&src, format!("content-{i}")).expect("write src");
+        plans_repo::insert_plan_item(
+            db.pool(),
+            &plans_repo::InsertPlanItem {
+                id: &format!("{plan_id}-item-{i}"),
+                plan_id: &plan_id,
+                item_index: i + 1,
+                name: &format!("file-{i}.fits"),
+                action: "move",
+                from_root_id: None,
+                from_relative_path: src.to_str().expect("utf-8"),
+                to_root_id: None,
+                to_relative_path: dst.to_str().expect("utf-8"),
+                reason: "integration test",
+                protection: "normal",
+                linked_entity: None,
+                provenance_json: None,
+                archive_path: None,
+                source_id: None,
+                category: None,
+            },
+        )
+        .await
+        .expect("insert_plan_item");
+        paths.push((src, dst));
+    }
+    plans_repo::update_plan_state(db.pool(), &plan_id, "ready_for_review")
+        .await
+        .expect("ready_for_review");
+    support::set_approved(db.pool(), &plan_id, "2026-07-13T00:00:00Z", "tok-test-fixed")
+        .await
+        .expect("set_approved");
+    // Item 0 has no snapshot: apply pauses on it as stale.
+    plans_repo::update_item_fs_snapshot(db.pool(), &format!("{plan_id}-item-0"), None, None)
+        .await
+        .expect("clear snapshot");
+
+    let mut bus_events = bus.subscribe();
+    app_core::plan_apply::apply_plan(db.pool(), &bus, &plan_id, "tok-test-fixed", None)
+        .await
+        .expect("apply_plan should start");
+    support::wait_plan_event(&mut bus_events, TOPIC_PLAN_APPLYING_PAUSED, &plan_id).await;
+    let run_row = apply_repo::get_active_run(db.pool(), &plan_id)
+        .await
+        .expect("get_active_run")
+        .expect("paused run row");
+    assert_eq!(run_row.pause_reason.as_deref(), Some("item.stale"));
+
+    let err = app_core::plan_apply::resume_plan(db.pool(), &bus, &plan_id, &run_row.id)
+        .await
+        .expect_err("resume must refuse an item with no snapshot");
+    assert_eq!(err.code, contracts_core::error_code::ErrorCode::ItemStillStale);
+
+    let plan_row = plans_repo::get_plan(db.pool(), &plan_id, false).await.expect("get_plan");
+    assert_eq!(plan_row.state, "paused", "a refused resume must not flip state");
+    let (src1, dst1) = &paths[1];
+    assert!(src1.exists(), "item 1 must not run after a refused resume");
+    assert!(!dst1.exists(), "item 1's destination must not exist");
+}
+
 /// Once the stale item's approval-time snapshot is corrected to match
 /// reality, resume must succeed, restart the executor over the plan's
 /// remaining `pending` items, and reach a terminal state. The item that

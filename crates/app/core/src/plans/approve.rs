@@ -111,8 +111,10 @@ pub async fn approve_plan(
 
 /// Per-item FS snapshots (R-FS-1) for a plan, taken from disk now.
 ///
-/// A stat failure (source gone, or a destination-only item) yields no entry;
-/// the fields stay NULL and apply refuses that item as stale.
+/// Returns one entry for EVERY item. A stat failure (source gone, or a
+/// destination-only item) yields `None` fields; apply refuses that item as
+/// stale. An entry per item lets approval overwrite a snapshot left by an
+/// earlier approval (astro_plan-h1bjk).
 ///
 /// # Errors
 ///
@@ -127,17 +129,20 @@ pub async fn compute_item_snapshots(
     let root_map = build_root_map(pool, &item_refs).await?;
     Ok(item_rows
         .iter()
-        .filter(|item| !item.from_relative_path.is_empty())
-        .filter_map(|item| {
-            let abs_path = match item.from_root_id.as_deref().and_then(|rid| root_map.get(rid)) {
-                Some(root) => root.join(&item.from_relative_path),
-                None => Utf8PathBuf::from(&item.from_relative_path),
+        .map(|item| {
+            let snapshot = if item.from_relative_path.is_empty() {
+                None
+            } else {
+                let abs_path = match item.from_root_id.as_deref().and_then(|rid| root_map.get(rid))
+                {
+                    Some(root) => root.join(&item.from_relative_path),
+                    None => Utf8PathBuf::from(&item.from_relative_path),
+                };
+                snapshot_from_metadata(&abs_path)
             };
-            snapshot_from_metadata(&abs_path).map(|s| repo::ItemSnapshot {
-                item_id: item.id.clone(),
-                approved_mtime: s.approved_mtime,
-                approved_size_bytes: s.approved_size_bytes,
-            })
+            let (approved_mtime, approved_size_bytes) =
+                snapshot.map_or((None, None), |s| (s.approved_mtime, s.approved_size_bytes));
+            repo::ItemSnapshot { item_id: item.id.clone(), approved_mtime, approved_size_bytes }
         })
         .collect())
 }

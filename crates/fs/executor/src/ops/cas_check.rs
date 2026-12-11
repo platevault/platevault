@@ -170,7 +170,7 @@ mod tests {
         let only_size = CasSnapshot { approved_mtime: None, approved_size_bytes: Some(5) };
         assert_eq!(check_cas(&file, &only_size).unwrap_err().code, FailureCode::ItemStale);
         let only_mtime = CasSnapshot {
-            approved_mtime: Some("1970-01-01T00:00:00Z".into()),
+            approved_mtime: snapshot_from_metadata(&file).unwrap().approved_mtime,
             approved_size_bytes: None,
         };
         assert_eq!(check_cas(&file, &only_mtime).unwrap_err().code, FailureCode::ItemStale);

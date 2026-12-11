@@ -275,12 +275,16 @@ async fn stale_recheck_refuses_when_root_lookup_fails() {
     let (db, _bus) = setup().await;
     let plan_id = Uuid::new_v4().to_string();
     insert_approved_plan_with_items(&db, &plan_id, 1).await;
-    sqlx::query("UPDATE plan_items SET from_root_id = ?, item_stale = 1 WHERE plan_id = ?")
-        .bind(Uuid::new_v4().to_string())
-        .bind(&plan_id)
-        .execute(db.pool())
-        .await
-        .unwrap();
+    // A snapshot is present, so the check reaches the root lookup.
+    sqlx::query(
+        "UPDATE plan_items SET from_root_id = ?, item_stale = 1, \
+         approved_mtime = '2026-01-01T00:00:00Z', approved_size_bytes = 1 WHERE plan_id = ?",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&plan_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
     sqlx::query("DROP TABLE registered_sources").execute(db.pool()).await.unwrap();
 
     let err = lifecycle::revalidate_pause_condition(db.pool(), &plan_id, Some("item.stale"))

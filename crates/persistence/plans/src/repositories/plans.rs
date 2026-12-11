@@ -521,7 +521,8 @@ pub struct ItemSnapshot {
 
 /// [`set_approved`] plus every item snapshot in ONE transaction
 /// (astro_plan-h1bjk). Any failed write rolls back the approval, so a plan is
-/// never `approved` without the snapshots the caller computed.
+/// never `approved` without the snapshots the caller computed. Every item's
+/// snapshot is cleared first, so items absent from `snapshots` end up NULL.
 ///
 /// # Errors
 ///
@@ -548,15 +549,29 @@ pub async fn set_approved_with_snapshots(
         drop(tx); // roll back before re-reading on the pool
         return Err(state_cas_error(pool, plan_id, "'ready_for_review'").await?);
     }
+    // Clear every item's snapshot first, so none from an earlier approval
+    // survives for an item the caller did not pass.
+    sqlx::query(
+        "UPDATE plan_items SET approved_mtime = NULL, approved_size_bytes = NULL \
+         WHERE plan_id = ?",
+    )
+    .bind(plan_id)
+    .execute(&mut *tx)
+    .await?;
     for s in snapshots {
-        sqlx::query(
-            "UPDATE plan_items SET approved_mtime = ?, approved_size_bytes = ? WHERE id = ?",
+        let written = sqlx::query(
+            "UPDATE plan_items SET approved_mtime = ?, approved_size_bytes = ? \
+             WHERE id = ? AND plan_id = ?",
         )
         .bind(s.approved_mtime.as_deref())
         .bind(s.approved_size_bytes)
         .bind(&s.item_id)
+        .bind(plan_id)
         .execute(&mut *tx)
         .await?;
+        if written.rows_affected() != 1 {
+            return Err(DbError::NotFound(format!("plan {plan_id} item {}", s.item_id)));
+        }
     }
     tx.commit().await?;
     Ok(())
