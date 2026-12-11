@@ -939,6 +939,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       expect(await within(box).findByRole("alert")).toBeInTheDocument()
       const dialog = await openAdd(user)
       const alert = await within(dialog).findByRole("alert")
+      expect(alert).toHaveTextContent(m.action_failure_persistence_failure())
       expect(within(dialog).queryByText(m.target_no_sessions())).not.toBeInTheDocument()
       fail = false
       const before = lib.sent("library_target_coverage").length
@@ -981,6 +982,9 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       renderTarget()
       const dialog = await openAdd(user)
       const alert = await within(dialog).findByRole("alert")
+      // The alert names the read that Retry repeats, not the Add action's own reason.
+      expect(alert).toHaveTextContent(m.action_failure_persistence_failure())
+      expect(alert).not.toHaveTextContent(m.home_reading())
       fail = false
       await user.click(within(alert).getByRole("button", { name: m.verb_retry() }))
       const box = await within(dialog).findByRole("checkbox", { name: night("2026-09-12", "Ha · 300 s") })

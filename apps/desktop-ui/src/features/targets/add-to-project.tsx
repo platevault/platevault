@@ -157,7 +157,7 @@ export function AddToProjectDialog({
           })}
         </p>
       ) : null}
-      {choices.state === "failed" ? <ActionError message={reason} onRetry={choices.retry} /> : null}
+      {choices.state === "failed" ? <ActionError message={readFailure(m, choices.error)} onRetry={choices.retry} /> : null}
       {ready ? <KeyValueList items={subjectOnly ? [{ label: m.home_adds(), value: m.home_adds_target_subject() }] : additionItems(m, additions)} /> : null}
     </FormDialog>
   )
