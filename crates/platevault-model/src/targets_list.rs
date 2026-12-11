@@ -131,13 +131,14 @@ impl BuiltinPreset {
     }
 }
 
-/// A sortable column; ★ is not sortable.
+/// A sortable column.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum TargetsColumn {
     #[default]
     Designation,
+    Favourite,
     Type,
     MaxAlt,
     Lunar,

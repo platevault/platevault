@@ -10564,8 +10564,8 @@ export type TargetsBasis_Serialize = {
 	method: string,
 };
 
-/**  A sortable column; ★ is not sortable. */
-export type TargetsColumn = "designation" | "type" | "max_alt" | "lunar" | "img_time" | "filters" | "opposition" | "sessions" | "captured";
+/**  A sortable column. */
+export type TargetsColumn = "designation" | "favourite" | "type" | "max_alt" | "lunar" | "img_time" | "filters" | "opposition" | "sessions" | "captured";
 
 /**
  *  One Targets list page. The Moon and the darkness window appear here once,

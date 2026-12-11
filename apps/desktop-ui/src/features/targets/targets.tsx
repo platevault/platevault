@@ -584,11 +584,10 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
   const unknown = (row: TargetRow_Serialize) => <Unknown reason={row.unknownReason} />
   const columns: Column<RowView>[] = [
     { id: "designation", header: m.targets_designation(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: order, cell: (v) => designationCell(m, v.row.target.designation, pending === v.row.target.id) },
-    // The library does not sort by Favourite (TargetsColumn), so the column is static.
     {
       id: "favourite",
       header: m.targets_favourite(),
-      static: true,
+      sortValue: order,
       cell: (v) => favouriteMark(m, v.row.favourite),
     },
   ]

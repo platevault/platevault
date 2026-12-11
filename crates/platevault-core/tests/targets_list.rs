@@ -1122,6 +1122,36 @@ async fn unknown_sorts_last() {
     assert_eq!(page.rows.iter().map(|row| row.target.id).collect::<Vec<_>>(), [low, high, unknown]);
 }
 
+/// PLAN-TGT-FR-04: Favourite sorts like every column; favourites first when
+/// descending, ties by Designation.
+#[tokio::test]
+async fn favourite_column_sorts_both_ways() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let m31 = seed(&library, "M 31").await;
+    let ic1396 = seed(&library, "IC 1396").await;
+    library.catalog().record_seed_target(&m31).await.unwrap();
+    library.catalog().set_favourite(m31.id, true).await.unwrap();
+    library.catalog().record_seed_target(&ic1396).await.unwrap();
+    library
+        .catalog()
+        .create_project(&ProjectInput {
+            name: "Summer nebulae".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: ic1396.id, name: None }],
+            rig_ids: vec![rig(&library).await],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let mut request = query(TargetsShow::MyTargets, None, date!(2026 - 10 - 10));
+    for (descending, expected) in [(true, ["M 31", "IC 1396"]), (false, ["IC 1396", "M 31"])] {
+        request.sort = Some(TargetsSort { column: TargetsColumn::Favourite, descending });
+        let page = library.target_rows(&request).await.unwrap();
+        assert_eq!(designations(&page), expected, "descending={descending}");
+    }
+}
+
 /// PLAN-TGT-AC-15: with no saved planning site the planning columns read "-"
 /// with "Add an observing site in Settings"; ★, Sessions and search still work,
 /// and the toolbar has no Moon.
