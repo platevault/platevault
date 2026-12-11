@@ -86,8 +86,6 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
     return header.subjects.length === 1 ? header.subjects[0]! : m.project_unknown_subject()
   }
   const targetOf = (subjectId: string): string | null => (record.state === "ready" ? (record.project.subjects.find((s) => s.id === subjectId)?.targetId ?? null) : null)
-  // The group a new session of the rig joins: the rig's first group, else a new one named for the rig.
-  const groupFor = (rigId: string): string => [...groups].sort((a, b) => a.position - b.position).find((g) => g.rigId === rigId)?.name ?? rigName(rigId)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const writes = useWrites(header.id, desired?.revision ?? 0)
   const details = useQueries({ queries: members.map((s) => libraryQuery("librarySession", s.sessionId)) })
@@ -136,7 +134,6 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
           subjectName={subjectName}
           rigName={rigName}
           sessionName={sessionName}
-          groupFor={groupFor}
           unavailable={locked ? m.project_closed() : missingInputs(m, header)}
           add={writes.addSessions}
           onClose={() => setDialog(null)}

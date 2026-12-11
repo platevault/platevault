@@ -40,8 +40,6 @@ export interface SessionPickerProps {
   subjectName: (subjectId: string) => string
   rigName: (rigId: string) => string
   sessionName: (sessionId: string) => string
-  /** The group a session of this rig would join. */
-  groupFor: (rigId: string) => string
   /** Why nothing can be added now (a Closed Project, no subject or rig), or null. */
   unavailable: string | null
   add: (suggestions: ProjectSuggestion[]) => Promise<ActionResult<unknown>>
@@ -100,10 +98,9 @@ export function SessionPicker(props: SessionPickerProps) {
         label: props.sessionName(s.sessionId),
         rigName: props.rigName(s.rigId),
         subjectName: props.subjectName(s.subjectId),
-        groupName: props.groupFor(s.rigId),
         equipment: rigs[rigIds.indexOf(s.rigId)]?.data?.equipment,
         target: targetAt(s.subjectId),
-        blocked: blockerText(m, s),
+        blocked: blockerText(m, s) ?? (detail.summary.availability === "retired" ? m.status_retired() : null),
       }),
     )
   })
@@ -118,6 +115,8 @@ export function SessionPicker(props: SessionPickerProps) {
   const [more, setMore] = useState(false)
   const shown = filterRows(ordered, filters, search)
   const chosen = ordered.filter((r) => selected.includes(r.sessionId))
+  // A selected session that left the suggestions, or became blocked, since it was ticked.
+  const stale = selected.length - chosen.filter((r) => r.blocked === null).length
   const summary = pickerSummary(chosen)
   const outside = hiddenSelected(selected, shown)
 
@@ -154,7 +153,6 @@ export function SessionPicker(props: SessionPickerProps) {
     binning: facet("binning", m.domain_criterion_binning(), values((r) => (r.binning === null ? null : String(r.binning)))),
     temperature: facet("temperature", m.domain_criterion_temperature(), values((r) => (r.temperatureC === null ? null : String(r.temperatureC)))),
     rig: facet("rig", m.project_col_rig(), values((r) => r.rigId, props.rigName)),
-    group: facet("group", m.project_col_group(), values((r) => r.groupName)),
   }
   // The dialog is narrower than one toolbar row of every facet, so the facets take rows of their own.
   const rowsOfFacets = [main.slice(0, 3), main.slice(3), ...(more ? [EXPANDED_FACETS.map((id) => expanded[id])] : [])]
@@ -190,7 +188,6 @@ export function SessionPicker(props: SessionPickerProps) {
     { id: "availability", header: m.session_column_availability(), cell: (r) => availabilityBadge(r.availability), sortValue: (r) => r.availability },
     { id: "distance", header: m.run_col_distance(), cell: (r) => (r.distanceDeg === null ? "–" : formatDegrees(r.distanceDeg, 2)), sortValue: (r) => r.distanceDeg, align: "right" },
     { id: "footprint", header: m.project_add_col_footprint(), cell: evidence, sortValue: (r) => (r.footprint ? 0 : r.pointing ? 1 : 2) },
-    { id: "joins", header: m.project_col_joins(), cell: (r) => r.groupName, sortValue: (r) => r.groupName, truncate: true },
   ]
   const provenance = (r: PickerRow) => {
     const f = r.field
@@ -224,7 +221,7 @@ export function SessionPicker(props: SessionPickerProps) {
   }
   const selectMatchingAction: Action = { id: "select-matching", label: m.project_add_select_matching(), run: () => setSelected(selectMatching(selected, shown)) }
   const label = m.project_add_confirm({ count: selected.length, n: formatCount(selected.length) })
-  const blocked = props.unavailable ?? (selected.length === 0 ? m.project_add_select_none() : null)
+  const blocked = props.unavailable ?? (selected.length === 0 ? m.project_add_select_none() : stale > 0 ? m.project_blocker_superseded() : null)
   const confirm: Action = {
     id: "add-picked",
     label,
@@ -273,21 +270,21 @@ export function SessionPicker(props: SessionPickerProps) {
           membership: true,
         }}
         toolbar={{
-          actions: [selectMatchingAction],
+          actions: [selectMatchingAction, ...(selected.length > 0 ? [{ id: "clear-selection", label: m.selection_clear(), run: () => setSelected([]) }] : [])],
         }}
         empty={ordered.length === 0 ? m.project_add_none() : m.project_add_no_match()}
       />
-      <PickerSummaryList summary={summary} outside={outside} />
+      <PickerSummaryList summary={summary} outside={outside} rigName={props.rigName} />
     </FormDialog>
   )
 }
 
-function PickerSummaryList({ summary, outside }: { summary: ReturnType<typeof pickerSummary>; outside: number }) {
+function PickerSummaryList({ summary, outside, rigName }: { summary: ReturnType<typeof pickerSummary>; outside: number; rigName: (rigId: string) => string }) {
   const m = useMessages()
   const items = [
     { label: m.project_add_selection(), value: m.project_sessions_selected({ count: summary.sessions }) },
     ...summary.byChannel.map((c) => ({ label: c.channel ?? "–", value: totalsText(c.totals) })),
-    ...summary.byGroup.map((g) => ({ label: g.group, value: totalsText(g.totals) })),
+    ...summary.byRig.map((g) => ({ label: rigName(g.rigId), value: totalsText(g.totals) })),
     { label: m.project_add_total(), value: totalsText(summary.total) },
     ...(summary.unusable > 0 ? [{ label: m.status_unusable(), value: formatCount(summary.unusable) }] : []),
     ...(summary.unreviewed > 0 ? [{ label: m.status_unreviewed(), value: formatCount(summary.unreviewed) }] : []),

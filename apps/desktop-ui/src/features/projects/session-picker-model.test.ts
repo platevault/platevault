@@ -14,8 +14,9 @@ describe("geometry evidence (VSEL-FR-04)", () => {
     expect(f.widthDeg).toBeCloseTo(5.38, 1)
   })
 
-  it("gives no field for equipment that is not confirmed", () => {
+  it("gives no field for equipment that is not confirmed, or without binning", () => {
     expect(equipmentField({ ...REDCAT, state: "suggested" }, 6248, 4176, 1)).toBeNull()
+    expect(equipmentField(REDCAT, 6248, 4176, null)).toBeNull()
   })
 
   it("draws a footprint only with a pointing, a sky angle and a field", () => {

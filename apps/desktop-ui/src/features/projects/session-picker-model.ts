@@ -52,7 +52,6 @@ export interface PickerRow {
   rigId: string
   rigName: string
   subjectName: string
-  groupName: string
   object: string | null
   gain: number | null
   offset: number | null
@@ -85,8 +84,8 @@ export function separationDeg(a: { ra: number; dec: number }, b: { ra: number; d
 export function equipmentField(equipment: Equipment | undefined, widthPx: number | null, heightPx: number | null, binning: number | null): FieldSource | null {
   if (!equipment || equipment.state !== "confirmed") return null
   const { focalLengthMm, pixelSizeUm } = equipment
-  if (!focalLengthMm || !pixelSizeUm || !widthPx || !heightPx) return null
-  const bin = binning ?? 1
+  if (!focalLengthMm || !pixelSizeUm || !widthPx || !heightPx || !binning) return null
+  const bin = binning
   const pixelScaleArcsec = (206.265 * pixelSizeUm * bin) / focalLengthMm
   return { kind: "equipment", widthDeg: (widthPx * pixelScaleArcsec) / 3600, heightDeg: (heightPx * pixelScaleArcsec) / 3600, widthPx, heightPx, focalLengthMm, pixelScaleArcsec, binning: bin }
 }
@@ -107,7 +106,6 @@ export interface RowInput {
   label: string
   rigName: string
   subjectName: string
-  groupName: string
   equipment: Equipment | undefined
   target: SkyCoordinates | null | undefined
   blocked: string | null
@@ -151,7 +149,6 @@ export function pickerRow(input: RowInput): PickerRow {
     rigId: suggestion.rigId,
     rigName: input.rigName,
     subjectName: input.subjectName,
-    groupName: input.groupName,
     object: first(assets, (a) => (a.effective.object?.trim() ? a.effective.object.trim() : null)),
     gain: meta((a) => a.effective.gain),
     offset: meta((a) => a.effective.offset),
@@ -198,7 +195,6 @@ export const FACETS: Record<string, (r: PickerRow) => string | readonly string[]
   object: (r) => (r.object ? "present" : MISSING_OBJECT),
   exposure: (r) => (r.exposureS === null ? null : String(r.exposureS)),
   rig: (r) => r.rigId,
-  group: (r) => r.groupName,
   gain: (r) => (r.gain === null ? null : String(r.gain)),
   offset: (r) => (r.offset === null ? null : String(r.offset)),
   binning: (r) => (r.binning === null ? null : String(r.binning)),
@@ -206,7 +202,7 @@ export const FACETS: Record<string, (r: PickerRow) => string | readonly string[]
 }
 
 /** The facets the expanded controls add. */
-export const EXPANDED_FACETS = ["gain", "offset", "binning", "temperature", "rig", "group"] as const
+export const EXPANDED_FACETS = ["gain", "offset", "binning", "temperature", "rig"] as const
 
 /** The rows the filters and the search keep. Filters never change a row, only whether it shows. */
 export function filterRows(rows: readonly PickerRow[], filters: PickerFilters, search: string): PickerRow[] {
@@ -220,7 +216,7 @@ export function filterRows(rows: readonly PickerRow[], filters: PickerFilters, s
       if (!values.some((v) => picked.includes(v))) return false
     }
     if (!text) return true
-    return [r.label, r.rigName, r.subjectName, r.groupName, r.object ?? "", r.channel ?? ""].some((s) => s.toLowerCase().includes(text))
+    return [r.label, r.rigName, r.subjectName, r.object ?? "", r.channel ?? ""].some((s) => s.toLowerCase().includes(text))
   })
 }
 

@@ -38,7 +38,7 @@ export function row(o: Opts): PickerRow {
     members: qualities.map((q, i) => ({ copies: [assets[i]!.id], contentSha256: null, applicableQuality: q, duplicateCandidate: false })),
   } as unknown as SessionDetail_Serialize
   const suggestion: ProjectSuggestion = { sessionId: o.id, subjectId: "sub", rigId: "rig-redcat", basis: { groupingRevision: 1, calibrationGeneration: 1 }, blockers: [] }
-  return pickerRow({ suggestion, detail, label: o.id, rigName: "RedCat", subjectName: "NGC 7000", groupName: "RedCat · Framing 1", equipment: o.equipment, target: TARGET, blocked: o.blocked ?? null })
+  return pickerRow({ suggestion, detail, label: o.id, rigName: "RedCat", subjectName: "NGC 7000", equipment: o.equipment, target: TARGET, blocked: o.blocked ?? null })
 }
 
 export const REDCAT: Equipment = { id: "rig-redcat", name: "RedCat", camera: "ASI2600MM", telescope: "RedCat 51", focalLengthMm: 250, pixelSizeUm: 3.76, sensorWidthPx: 6248, sensorHeightPx: 4176, colorKind: "mono", decisionRevision: 1, state: "confirmed", provenance: "user" } as unknown as Equipment

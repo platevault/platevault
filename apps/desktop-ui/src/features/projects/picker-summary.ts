@@ -25,7 +25,8 @@ export interface PickerSummary {
   sessions: number
   total: Totals
   byChannel: { channel: string | null; totals: Totals }[]
-  byGroup: { group: string; totals: Totals }[]
+  /** By rig: the group a session joins is known only once it is added. */
+  byRig: { rigId: string; totals: Totals }[]
   unusable: number
   unreviewed: number
   unresolved: Unresolved[]
@@ -36,7 +37,7 @@ const add = (a: Totals, frames: number, seconds: number | null): Totals => ({ fr
 export function pickerSummary(rows: readonly PickerRow[]): PickerSummary {
   let total: Totals = { frames: 0, seconds: 0 }
   const channels = new Map<string | null, Totals>()
-  const groups = new Map<string, Totals>()
+  const rigs = new Map<string, Totals>()
   let unusable = 0
   let unreviewed = 0
   const unresolved: Unresolved[] = []
@@ -46,7 +47,7 @@ export function pickerSummary(rows: readonly PickerRow[]): PickerSummary {
     const seconds = integrationS(row, frames)
     total = add(total, frames, seconds)
     channels.set(row.channel, add(channels.get(row.channel) ?? { frames: 0, seconds: 0 }, frames, seconds))
-    groups.set(row.groupName, add(groups.get(row.groupName) ?? { frames: 0, seconds: 0 }, frames, seconds))
+    rigs.set(row.rigId, add(rigs.get(row.rigId) ?? { frames: 0, seconds: 0 }, frames, seconds))
     unusable += live.filter((c) => c.quality === "unusable").length
     unreviewed += live.filter((c) => c.quality !== "usable" && c.quality !== "unusable").length
     const lastObserved = row.captures.length - live.length
@@ -57,7 +58,7 @@ export function pickerSummary(rows: readonly PickerRow[]): PickerSummary {
     sessions: rows.length,
     total,
     byChannel: [...channels].map(([channel, totals]) => ({ channel, totals })).sort((a, b) => byName(a.channel, b.channel)),
-    byGroup: [...groups].map(([group, totals]) => ({ group, totals })).sort((a, b) => byName(a.group, b.group)),
+    byRig: [...rigs].map(([rigId, totals]) => ({ rigId, totals })),
     unusable,
     unreviewed,
     unresolved,

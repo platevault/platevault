@@ -47,6 +47,10 @@ const SESSIONS: Fixture[] = [
 
 const suggestion = (f: Fixture): ProjectSuggestion => ({ sessionId: f.id, subjectId: "sub", rigId: "rig-redcat", basis: { groupingRevision: 1, calibrationGeneration: 2 }, blockers: f.blockers ?? [] })
 
+/** Sessions the next `project_inputs` read leaves out of the suggestions. */
+let withdrawn: string[] = []
+let client: ReturnType<typeof createQueryClient> | null = null
+
 function inputs(): ProjectInputs_Serialize {
   return {
     desired: {
@@ -61,7 +65,7 @@ function inputs(): ProjectInputs_Serialize {
     keywords: { group: "GROUP", panel: "PANEL" },
     folders: [],
     pending: [],
-    suggestions: SESSIONS.map(suggestion),
+    suggestions: SESSIONS.filter((f) => !withdrawn.includes(f.id)).map(suggestion),
     panels: [],
     panelOffers: [],
   }
@@ -128,7 +132,8 @@ function host() {
 function renderSessions() {
   const history = createMemoryHistory({ initialEntries: [`/projects/${P}`] })
   const pages = (appWindow: AnyRoute): AnyRoute[] => [createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: ProjectPage })]
-  render(<AppRoot router={createShellRouter(history, pages)} client={createQueryClient()} />)
+  client = createQueryClient()
+  render(<AppRoot router={createShellRouter(history, pages)} client={client} />)
 }
 
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
@@ -147,6 +152,7 @@ afterAll(() => {
 afterEach(() => {
   cleanup()
   clearMocks()
+  withdrawn = []
   resetApplyRuns()
   act(() => setLocale("en-GB"))
 })
@@ -226,6 +232,20 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     await user.click(menus[0]!)
     expect(await screen.findByRole("menuitem", { name: m.project_add_reconnect() })).toBeInTheDocument()
     expect(screen.getByRole("menuitem", { name: m.project_add_locate() })).toBeInTheDocument()
+  })
+
+  it("blocks Add while a selected session has left the suggestions", async () => {
+    const { sent } = host()
+    renderSessions()
+    const { user, dialog } = await openPicker()
+    await user.click(within(dialog).getByRole("checkbox", { name: /18 Sep/ }))
+    withdrawn = ["s-18-ha"]
+    await act(() => client!.invalidateQueries())
+    await waitFor(() => expect(within(dialog).queryByRole("rowheader", { name: /18 Sep/ })).toBeNull())
+    const add = within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 1, n: "1" }) })
+    expect(add).toHaveAttribute("aria-disabled", "true")
+    await user.click(add)
+    expect(sent("project_add_sessions")).toEqual([])
   })
 
   it("adds the selected sessions with the basis each row was read at", async () => {

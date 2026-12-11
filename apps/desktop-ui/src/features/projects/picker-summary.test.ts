@@ -11,7 +11,7 @@ describe("summary (VSEL-FR-08/09)", () => {
       { channel: "Ha", totals: { frames: 2, seconds: 600 } },
       { channel: "OIII", totals: { frames: 1, seconds: 300 } },
     ])
-    expect(s.byGroup).toEqual([{ group: "RedCat · Framing 1", totals: { frames: 3, seconds: 900 } }])
+    expect(s.byRig).toEqual([{ rigId: "rig-redcat", totals: { frames: 3, seconds: 900 } }])
     expect(s.unusable).toBe(1)
     expect(s.unreviewed).toBe(1)
     expect(s.unresolved).toEqual([])
