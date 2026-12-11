@@ -1102,14 +1102,19 @@ async function openArchive() {
 }
 
 describe("Sessions › issues (063 FR-032, J38 S5a)", () => {
-  const issue = (id: string) => ({ id, kind: "needs-calibration", severity: "warning", count: 2, bytes: null, name: null, owner: { kind: "session", id: SESSION_ID }, page: { kind: "sessions" }, dismissable: true, fingerprint: `fp-${id}` })
-  it("shows the issue on its row and offers Dismiss, then Restore under Show dismissed", async () => {
+  // The library's real shape: a count owned by the library, not by any session.
+  const count = (id: string, kind: string) => ({ id, kind, severity: "warning", count: 2, bytes: null, name: null, owner: { kind: "library" }, page: { kind: "sessions" }, dismissable: true, fingerprint: `fp-${id}` })
+  const setup = (kind: string, filter: string) => {
     const summary = librarySession().detail.summary
+    const other = { ...summary, session: { ...summary.session, id: "other-session", key: "other-key" } }
     const dismissed: unknown[] = []
-    let live = [issue("i1")]
-    let gone: ReturnType<typeof issue>[] = []
+    const restored: unknown[] = []
+    let live = [count("i1", kind)]
+    let gone: ReturnType<typeof count>[] = []
     eventHost((command, args) => {
-      if (command === "library_list_sessions") return [summary]
+      if (command === "library_list_sessions") return (args as { filter: string | null }).filter === filter ? [summary] : (args as { filter: string | null }).filter === null ? [summary, other] : []
+      if (command === "library_session") return librarySession()
+      if (command === "pix_session_intake") return admission()
       if (command === "library_issues") return { issues: live, dismissed: gone, counts: { danger: 0, warning: live.length, info: 0 }, pages: [] }
       if (command === "library_dismiss_issue") {
         dismissed.push(args)
@@ -1117,16 +1122,67 @@ describe("Sessions › issues (063 FR-032, J38 S5a)", () => {
         live = []
         return null
       }
+      if (command === "library_restore_issue") {
+        restored.push(args)
+        live = gone
+        gone = []
+        return null
+      }
       return emptyHome(command)
     })
+    return { dismissed, restored }
+  }
+  const menuOf = async (user: ReturnType<typeof renderAt>["user"]) => user.click(within((await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement).getAllByRole("button").at(-1) as HTMLElement)
+
+  const facetButton = async () => (await screen.findAllByRole("button", { name: new RegExp(`^${m.issues_title()}`) })).find((b) => b.getAttribute("aria-haspopup") === "menu") as HTMLElement
+
+  it.each([
+    ["needs-target", "needs_target", m.issue_needs_target({ count: 1 }), m.verb_assign()],
+    ["not-in-project", "not_in_any_project", m.issue_not_in_project({ count: 1 }), m.verb_add()],
+    ["needs-calibration", "needs_calibration", m.issue_needs_calibration({ count: 1 }), m.verb_review()],
+  ])("shows a library-wide %s count on a member row as text and an action button", async (kind, filter, text, action) => {
+    setup(kind, filter)
+    renderAt("/sessions")
+    const row = (await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement
+    expect(await within(row).findByText(text)).toBeInTheDocument()
+    expect(within(row).getByRole("button", { name: new RegExp(`^${action}`) })).toBeInTheDocument()
+  })
+
+  it("leaves a row that is not a member without the issue", async () => {
+    setup("needs-calibration", "needs_calibration")
+    renderAt("/sessions")
+    const rows = await screen.findAllByRole("rowheader")
+    await within(rows[0]?.closest("tr") as HTMLElement).findByText(m.issue_needs_calibration({ count: 1 }))
+    expect(within(rows[1]?.closest("tr") as HTMLElement).queryByText(m.issue_needs_calibration({ count: 1 }))).toBeNull()
+  })
+
+  it("Assign opens the session's Target step", async () => {
+    setup("needs-target", "needs_target")
     const { user } = renderAt("/sessions")
     const row = (await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement
-    expect(await within(row).findByText(/need calibration|needs calibration/i)).toBeInTheDocument()
-    await user.click(within(row).getAllByRole("button").at(-1) as HTMLElement)
+    await user.click(await within(row).findByRole("button", { name: new RegExp(`^${m.verb_assign()}`) }))
+    expect(await screen.findByRole("combobox", { name: m.session_choose_a_target() })).toBeInTheDocument()
+  })
+
+  it("Dismisses with the library's fingerprint, then Restores it from the Dismissed filter", async () => {
+    const { dismissed, restored } = setup("needs-calibration", "needs_calibration")
+    const { user } = renderAt("/sessions")
+    await screen.findAllByRole("rowheader")
+    await menuOf(user)
     await user.click(await screen.findByRole("menuitem", { name: /^Dismiss issue/ }))
     await waitFor(() => expect(dismissed).toEqual([{ fingerprint: "fp-i1" }]))
-    await user.click(within((await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement).getAllByRole("button").at(-1) as HTMLElement)
-    expect(await screen.findByRole("menuitem", { name: /^Restore issue/ })).toBeInTheDocument()
+    // Select Dismissed: the unrelated row is gone, the dismissed one stays.
+    await user.click(await facetButton())
+    await user.click(await screen.findByRole("menuitemradio", { name: new RegExp(m.issues_filter_dismissed()) }))
+    await waitFor(() => expect(screen.getAllByRole("rowheader")).toHaveLength(1))
+    await menuOf(user)
+    await user.click(await screen.findByRole("menuitem", { name: /^Restore issue/ }))
+    await waitFor(() => expect(restored).toEqual([{ fingerprint: "fp-i1" }]))
+    // Back under With issues.
+    await user.click(await facetButton())
+    await user.click(await screen.findByRole("menuitemradio", { name: new RegExp(m.issues_filter_with_issues()) }))
+    const row = (await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement
+    expect(await within(row).findByText(m.issue_needs_calibration({ count: 1 }))).toBeInTheDocument()
   })
 })
 
