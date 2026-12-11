@@ -1,0 +1,25 @@
+{
+  "nodes": [
+    {
+      "key": "T013",
+      "title": "067 T013: display-name presets and full path on hover in Review (PIX-FR-16, PIX-AC-17)",
+      "description": "Plan: specs/067-frame-review/plan.md, T013. Spec 067:88 and 067:44. Add a Name preset group to the Review Display menu: File name (default) and token templates from the naming tokens; pass the chosen NameTemplate to pixSessionReviewList (queries.ts:100 passes null today) and remember it in prefs.ts. The Name cell shows the full path on hover. No new IPC: pix_session_review_list takes names (commands/frame_review.rs:400). Files (w1 only): apps/desktop-ui/src/features/review/name-presets.ts (new), prefs.ts, queries.ts, columns.tsx, review-workspace.tsx and their tests. Failing-first test in review-workspace.test.tsx: switching the preset re-reads the list with that template, every Name cell re-renders, no rename is sent; hovering a name exposes its full path. Starts after astro_plan-nq6p1 lands (same files).",
+      "parent_id": "astro-plan-mol-66p",
+      "spec_id": "067-frame-review",
+      "acceptance_criteria": "Covers PIX-FR-16, PIX-AC-17. In Review, choosing a Name preset re-reads the list with that NameTemplate and the Name column re-renders for every frame; no file or record is renamed; the default preset is the file name and the choice is remembered; hovering a name and the inspector both show the full path. The new test failed before the change and passes after it.",
+      "labels": ["lane-w1", "ui", "spec:067"],
+      "metadata": { "execution_agent_type": "implementer", "spec_dir": "specs/067-frame-review" }
+    },
+    {
+      "key": "T014",
+      "title": "067 T014: reopen review on a Ready session from intake (PIX-FR-18)",
+      "description": "Plan: specs/067-frame-review/plan.md, T014. Spec 067:90. A Ready session's intake offers Reopen review, which calls pix_reopen_review (commands/frame_review.rs:468; pixReopenReview in the bindings) and makes the Review step editable again; Finish review closes it. Project pending changes are spec 066 (VSEL-FR-12), not this task. No new IPC. Files (w1 only): apps/desktop-ui/src/features/library/session-intake.tsx and a new session-intake.test.tsx. Failing-first test: a Ready session's intake offers Reopen review; choosing it sends pix_reopen_review once; a U mark is accepted; Finish review is unavailable while a frame is Unreviewed. Starts after astro_plan-serlt lands (same file).",
+      "parent_id": "astro-plan-mol-66p",
+      "spec_id": "067-frame-review",
+      "acceptance_criteria": "Covers PIX-FR-18 (reopen). A Ready session's intake offers Reopen review; it sends pix_reopen_review once and Review accepts marks; while any frame is Unreviewed, Finish review is unavailable and names the count; after Finish review the session reads Ready again. The new test failed before the change and passes after it.",
+      "labels": ["lane-w1", "ui", "spec:067"],
+      "metadata": { "execution_agent_type": "implementer", "spec_dir": "specs/067-frame-review" }
+    }
+  ],
+  "edges": []
+}
