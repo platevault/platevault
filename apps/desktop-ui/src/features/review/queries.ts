@@ -207,20 +207,27 @@ export function useReviewWrites(sessionId: string) {
     }
     /**
      * Puts each frame back to the quality it had before a mark (Undo, 063 FR-029). A frame another write has touched since
-     * (its revision is no longer the one the mark returned) keeps that change. A refused or lost write re-reads
-     * the list first (afterUndo).
+     * (its revision is no longer the one the mark returned) keeps that change. A refused write skips its frame and the rest
+     * still go back; a lost write stops and re-reads the list first (afterUndo).
      */
     async function restoreNow(changes: readonly Restore[]): Promise<ActionResult<number>> {
       let restored = 0
+      let refused: ActionResult<number> | undefined
       for (const { assetId, was, revision } of changes) {
         const current = held({ asset: { id: assetId } } as ReviewFrame_Serialize)
         if (!current || current.asset.decisionRevision !== revision) continue
         const result = await library.pixSessionReviewMark(sessionId, { asset: expected(current.asset), quality: was })
-        if (!result.ok) return afterUndo(result, refresh)
+        if (!result.ok) {
+          // A lost reply may have committed: stop and re-read, never replay it. A refusal is this frame's alone; the others still go back.
+          if (result.failure.source === "ipc") return afterUndo(result, refresh)
+          refused ??= result
+          continue
+        }
         await client.cancelQueries({ queryKey: listsKey })
         client.setQueriesData<SessionReviewList_Serialize>({ queryKey: listsKey }, (list) => (list ? withMarked(list, result.data.asset) : list))
         restored += 1
       }
+      if (refused) return afterUndo(refused, refresh)
       void refresh()
       return { ok: true, data: restored }
     }
