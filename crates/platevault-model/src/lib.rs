@@ -1410,22 +1410,20 @@ pub enum EvidenceItem {
 /// Whether an association in `state` with `evidence` counts as confirmed for
 /// Needs a Target, Not in any Project, Ready and coverage (LIB-FR-05,
 /// LIB-FR-17, LIB-FR-20, D-W124): confirmed by the user, or associated by
-/// agreeing pointing evidence, a Suggested row with qualified pointing
-/// geometry and no conflict. An `OBJECT` alias never assigns: it is a label
-/// (PRJ-FR-09, VSEL-FR-03). The admission trigger
+/// agreeing pointing evidence, a Suggested row whose qualified `Footprint`
+/// shows every frame's pointing inside the Target and no conflict. Qualified
+/// `Coordinates` mean only that the camera field holds the Target's centre,
+/// which never associates; an `OBJECT` alias never assigns either: both are
+/// labels (PRJ-FR-09, VSEL-FR-03). The admission trigger
 /// `project_sessions_admit_ready` restates this rule in SQL.
 #[must_use]
 pub fn counts_as_confirmed(state: &AssociationState, evidence: &[EvidenceItem]) -> bool {
     match state {
         AssociationState::Confirmed => true,
         AssociationState::Suggested => {
-            let geometry = evidence.iter().any(|item| {
-                matches!(
-                    item,
-                    EvidenceItem::Coordinates { qualified: true, .. }
-                        | EvidenceItem::Footprint { qualified: true, .. }
-                )
-            });
+            let geometry = evidence
+                .iter()
+                .any(|item| matches!(item, EvidenceItem::Footprint { qualified: true, .. }));
             let conflicting =
                 evidence.iter().any(|item| matches!(item, EvidenceItem::Conflict { .. }));
             geometry && !conflicting

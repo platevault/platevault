@@ -450,30 +450,34 @@ fn pointing_inside_the_targets_footprint_on_every_frame_suggests() {
     // Along M 31's major axis (PA 35°, 199.5' x 70.8'), not across it.
     let along = assess_target(&m31, &[header_pointed(None, 11.4, 42.1)]);
     assert_eq!(along.state, AssociationState::Suggested, "{:?}", along.evidence);
+    // Outside a known footprint the pointing is known not to be in M 31.
     let across = assess_target(&m31, &[header_pointed(None, 9.9, 41.9)]);
-    assert_eq!(across.state, AssociationState::NeedsReview, "{:?}", across.evidence);
+    assert_eq!(across.state, AssociationState::Unresolved, "{:?}", across.evidence);
     assert_eq!(footprint(&across.evidence), Some((0.0, false)));
 }
 
 #[test]
-fn a_label_or_a_target_in_the_field_alone_never_suggests() {
+fn a_label_or_a_target_in_the_field_alone_never_suggests_nor_asks_for_review() {
     let m31 = seed("M31");
     let label_only = assess_target(&m31, &[light(Some("M31"), None)]);
-    assert_eq!(label_only.state, AssociationState::NeedsReview);
+    assert_eq!(label_only.state, AssociationState::Unresolved, "a label never associates");
     assert!(has(&label_only.evidence, &unknown("pointing")));
 
     // M 32 is inside the field around M 31, but M 31's pointing is outside M 32.
     let field_only = assess_target(&seed("M32"), &[light(None, Some((M31_RA, M31_DEC)))]);
-    assert_eq!(field_only.state, AssociationState::NeedsReview, "{:?}", field_only.evidence);
+    assert_eq!(field_only.state, AssociationState::Unresolved, "{:?}", field_only.evidence);
     assert_eq!(coordinates_qualified(&field_only.evidence), Some(true));
     assert_eq!(footprint(&field_only.evidence), Some((0.0, false)));
 
-    // Without an extent a Target contains no pointing: never a guess.
+    // Without an extent containment is unknown: its centre in the field
+    // asks for a review, never a guess, and far away it stays unresolved.
     let mut extentless = seed("M31");
     extentless.angular_size = None;
     let no_extent = assess_target(&extentless, &[light(None, Some((M31_RA, M31_DEC)))]);
     assert_eq!(no_extent.state, AssociationState::NeedsReview);
     assert!(has(&no_extent.evidence, &unknown("target_extent")));
+    let elsewhere = assess_target(&extentless, &[light(None, Some((20.0, 30.0)))]);
+    assert_eq!(elsewhere.state, AssociationState::Unresolved, "{:?}", elsewhere.evidence);
 }
 
 #[test]
@@ -519,7 +523,7 @@ fn labels_never_veto_and_partial_or_unmeasured_pointing_needs_review() {
     })
     .unwrap();
     let no_target_position = assess_target(&positionless, &[light(Some("M31"), at_m31)]);
-    assert_eq!(no_target_position.state, AssociationState::NeedsReview);
+    assert_eq!(no_target_position.state, AssociationState::Unresolved, "nothing to contain");
     assert!(has(&no_target_position.evidence, &unknown("target_coordinates")));
 }
 
@@ -560,6 +564,33 @@ fn library_targets_whose_footprint_holds_the_pointing_associate_and_the_seed_nev
     let both = index().candidates_for_frames(&bare, &[ngc7000, gulf]);
     let suggested = both.iter().filter(|a| a.state == AssociationState::Suggested).count();
     assert_eq!(suggested, 2, "{both:?}");
+}
+
+/// A library Target with no extent is never dropped: pointed at its centre
+/// with an unknown camera field, containment is unknown, so it asks for a
+/// review rather than staying Unresolved; far from it, it is not offered.
+#[test]
+fn a_library_target_without_an_extent_pointed_at_asks_for_review() {
+    let extentless = user_target(&UserTargetInput {
+        designation: "My nebula".into(),
+        aliases: Vec::new(),
+        common_name: None,
+        object_type: ObjectType::EmissionNebula,
+        coordinates: Some(SkyCoordinates { ra_deg: 120.0, dec_deg: -10.0, frame: "icrs".into() }),
+    })
+    .unwrap();
+    assert_eq!(extentless.angular_size, None);
+    let unknown_field =
+        CaptureMetadata { ra_deg: Some(120.0), dec_deg: Some(-10.0), ..CaptureMetadata::default() };
+    let saved = [extentless.clone()];
+    let candidates = index().candidates_for_frames(std::slice::from_ref(&unknown_field), &saved);
+    let mine: Vec<&AssociationState> =
+        candidates.iter().filter(|a| a.candidate.id == extentless.id).map(|a| &a.state).collect();
+    assert_eq!(mine, [&AssociationState::NeedsReview], "{candidates:?}");
+
+    let far = CaptureMetadata { ra_deg: Some(200.0), dec_deg: Some(30.0), ..unknown_field };
+    let candidates = index().candidates_for_frames(&[far], &saved);
+    assert!(candidates.iter().all(|a| a.candidate.id != extentless.id), "{candidates:?}");
 }
 
 #[test]

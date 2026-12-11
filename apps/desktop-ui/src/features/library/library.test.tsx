@@ -580,6 +580,21 @@ describe("Session intake", () => {
     expect(screen.queryByText(m.session_no_target_chosen())).toBeNull()
   })
 
+  it("words the Target's centre in the field apart from the pointing inside the Target (D-W124)", async () => {
+    const read = librarySession()
+    const [assessment] = read.targetAssessments
+    const fieldOnly = { ...read, targetAssessments: [{ ...assessment, state: "needs_review", evidence: [{ kind: "coordinates", ra_deg: 314.7, dec_deg: 44.3, qualified: true }, { kind: "footprint", overlap: 0, qualified: false }] }] } as unknown as LibrarySession_Serialize
+    mockIPC((command) => {
+      if (command === "library_session") return fieldOnly
+      if (command === "pix_session_intake") return admission()
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    const evidence = `${m.session_evidence_centre_in_field()} · ${m.session_evidence_pointing_unqualified()}`
+    expect(await screen.findByText(evidence)).toBeInTheDocument()
+    expect(screen.queryByText(m.session_evidence_pointing(), { exact: false })).toBeNull()
+  })
+
   it("confirms a saved rig the headers don't name, at the session's revisions as read", async () => {
     const confirmed: unknown[] = []
     mockIPC((command, args) => {

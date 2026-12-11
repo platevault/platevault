@@ -567,11 +567,20 @@ fn require_distinct(ids: impl Iterator<Item = Uuid>, what: &str) -> Result<()> {
 }
 
 /// Upgrade a version 32 catalog to version 33, in the schema transaction:
-/// drop the `project_sessions_admit_ready` trigger that required an agreeing
-/// `OBJECT` alias, so `project_inputs.sql` installs the pointing-only one in
-/// its place (D-W124, J28 S13). No row changes.
+/// drop the `project_sessions_admit_ready` trigger, which required an agreeing
+/// `OBJECT` alias and took qualified coordinates as geometry, so
+/// `project_inputs.sql` installs the footprint-only one in its place (D-W124,
+/// J28 S13); and add the `targets` angular-size columns, empty, so a stored
+/// Target keeps its extent. Existing Project members and confirmations stay.
 pub async fn upgrade_from_32(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::query("DROP TRIGGER IF EXISTS project_sessions_admit_ready").execute(&mut *conn).await?;
+    for statement in [
+        "ALTER TABLE targets ADD COLUMN size_major_arcmin REAL",
+        "ALTER TABLE targets ADD COLUMN size_minor_arcmin REAL",
+        "ALTER TABLE targets ADD COLUMN size_pa_deg REAL",
+    ] {
+        sqlx::query(statement).execute(&mut *conn).await?;
+    }
     Ok(())
 }
 

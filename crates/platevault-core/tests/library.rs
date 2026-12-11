@@ -1482,3 +1482,133 @@ async fn keep_m31(library: &Library) {
     let m31 = library.search_targets(&query).await.unwrap().remove(0).candidate;
     library.catalog().record_seed_target(&m31).await.unwrap();
 }
+
+/// Light frames pointed at `ra`/`dec` with no `OBJECT`; `optics` adds a focal
+/// length and pixel size, without which the camera field is unknown.
+fn pointed_fields(
+    ra: &'static str,
+    dec: &'static str,
+    optics: bool,
+) -> Vec<(&'static str, &'static str)> {
+    let mut fields = vec![
+        ("IMAGETYP", "'LIGHT'"),
+        ("FILTER", "'Ha'"),
+        ("EXPTIME", "300"),
+        ("DATE-OBS", "'2026-09-18T22:00:00Z'"),
+        ("RA", ra),
+        ("DEC", dec),
+    ];
+    if optics {
+        fields.extend([("FOCALLEN", "1"), ("XPIXSZ", "3.76")]);
+    }
+    fields
+}
+
+/// The stored Target association of the one session a scan of `fields` forms,
+/// after `prepare` filled the library and the library was reopened, so every
+/// saved Target is read back from the catalog.
+async fn scanned_target_state<F, Fut>(
+    fields: &[(&str, &str)],
+    prepare: F,
+) -> (AssociationState, Option<Uuid>)
+where
+    F: FnOnce(Arc<Library>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("captures");
+    std::fs::create_dir(&root).unwrap();
+    support::fits(&root.join("light.fits"), fields).unwrap();
+    let database = temp.path().join("library.sqlite");
+    prepare(Library::open(&database, None).await.unwrap()).await;
+    let library = Library::open(&database, None).await.unwrap();
+    let location = library
+        .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
+        .await
+        .unwrap();
+    assert_eq!(scan_to_end(&library, location.id).await.state, ScanState::Completed);
+    let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+    assert_eq!(sessions.len(), 1);
+    let detail = library.catalog().session(sessions[0].session.id).await.unwrap();
+    detail
+        .associations
+        .iter()
+        .find(|association| association.kind == AssociationKind::Target)
+        .map(|association| (association.state.clone(), association.subject_id))
+        .unwrap()
+}
+
+fn user_target_at(designation: &str, ra_deg: f64, dec_deg: f64) -> TargetCandidate {
+    platevault_core::targets::user_target(&platevault_core::targets::UserTargetInput {
+        designation: designation.into(),
+        aliases: Vec::new(),
+        common_name: None,
+        object_type: platevault_core::targets::ObjectType::EmissionNebula,
+        coordinates: Some(SkyCoordinates { ra_deg, dec_deg, frame: "icrs".into() }),
+    })
+    .unwrap()
+}
+
+const fn extent(major_arcmin: f64, minor_arcmin: f64) -> AngularSize {
+    AngularSize { major_arcmin, minor_arcmin: Some(minor_arcmin), pa_deg: None }
+}
+
+/// J28 S13: the bundled seed only offers Targets, so pointing at M 31 with no
+/// library Target leaves the session unresolved; so does a library Target of
+/// known extent whose centre is merely inside the camera field.
+#[tokio::test]
+async fn neither_a_seed_hit_nor_a_merely_framed_target_changes_the_session() {
+    let at_m31 = pointed_fields("10.684708", "41.26875", true);
+    let seed_only = scanned_target_state(&at_m31, |_| async {}).await;
+    assert_eq!(seed_only, (AssociationState::Unresolved, None), "seed hits are no candidates");
+
+    // M 32's centre is in the huge field around M 31, its footprint is not.
+    let framed = scanned_target_state(&at_m31, |library| async move {
+        let mut near = user_target_at("Near M 31", 10.674_25, 40.865_28);
+        near.angular_size = Some(extent(8.7, 6.5));
+        library.catalog().save_target(&near, None).await.unwrap();
+    })
+    .await;
+    assert_eq!(framed, (AssociationState::Unresolved, None), "known not to contain the pointing");
+}
+
+/// A library Target with no extent pointed at, with the camera field unknown:
+/// containment is unknown, so the session asks for a review.
+#[tokio::test]
+async fn a_library_target_of_unknown_extent_pointed_at_needs_review() {
+    let unknown_field = pointed_fields("120.0", "-10.0", false);
+    let state = scanned_target_state(&unknown_field, |library| async move {
+        let mine = user_target_at("My nebula", 120.0, -10.0);
+        library.catalog().save_target(&mine, None).await.unwrap();
+    })
+    .await;
+    assert_eq!(state, (AssociationState::NeedsReview, None));
+}
+
+/// A stored extent survives the save: a user Target's own extent associates
+/// after a reopen, and a saved size smaller than the seed's is the one used.
+#[tokio::test]
+async fn a_saved_targets_extent_survives_a_reopen_and_decides_containment() {
+    let off_centre = pointed_fields("120.1", "-10.0", true);
+    let mine = user_target_at("My nebula", 120.0, -10.0);
+    let id = mine.id;
+    let state = scanned_target_state(&off_centre, |library| async move {
+        let mut sized = mine;
+        sized.angular_size = Some(extent(30.0, 30.0));
+        library.catalog().save_target(&sized, None).await.unwrap();
+    })
+    .await;
+    assert_eq!(state, (AssociationState::Suggested, Some(id)), "its own extent holds the pointing");
+
+    // 10' east of M 31's centre: inside the seed's 199.5' x 70.8', outside 2'.
+    let near_m31 = pointed_fields("10.907", "41.26875", true);
+    let state = scanned_target_state(&near_m31, |library| async move {
+        let query = TargetQuery { text: Some("M31".into()), cone: None, limit: 1 };
+        let mut m31 = library.search_targets(&query).await.unwrap().remove(0).candidate;
+        assert!(m31.angular_size.is_some_and(|size| size.major_arcmin > 100.0));
+        m31.angular_size = Some(extent(2.0, 2.0));
+        library.catalog().record_seed_target(&m31).await.unwrap();
+    })
+    .await;
+    assert_eq!(state, (AssociationState::Unresolved, None), "the saved 2' extent, not the seed's");
+}

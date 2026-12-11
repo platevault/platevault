@@ -669,10 +669,13 @@ impl TargetIndex {
 
     /// Known targets with association evidence for one session's light frames.
     ///
-    /// Candidates come from exact normalized `OBJECT` aliases and from targets
-    /// inside a frame's inscribed field; each is assessed by [`assess_target`].
-    /// Saved records shadow seed records with the same id. Results order
-    /// Suggested, then `NeedsReview`, then by designation.
+    /// Every saved (library) Target is assessed by [`assess_target`] and kept
+    /// when an exact normalized `OBJECT` alias names it, its centre is inside a
+    /// frame's inscribed field, or its assessment is not Unresolved. Seed
+    /// records named or framed the same way are offered too, never above
+    /// `NeedsReview`; only library Targets associate (the session writer
+    /// ignores seed rows). Saved records shadow seed records with the same id.
+    /// Results order Suggested, then `NeedsReview`, then by designation.
     #[must_use]
     pub fn candidates_for_frames(
         &self,
@@ -698,19 +701,23 @@ impl TargetIndex {
             })
         };
 
+        // Every library Target is assessed, so one whose containment is
+        // unknown (no extent, no field) is never dropped before it can ask for
+        // a review; the named or framed ones show even when Unresolved.
         let mut seen = HashSet::new();
-        let mut candidates: Vec<TargetCandidate> = Vec::new();
+        let mut assessments: Vec<TargetAssessment> = Vec::new();
         for candidate in saved {
+            if !seen.insert(candidate.id) {
+                continue;
+            }
             let candidate = self.with_catalogue_facts(candidate);
-            if seen.insert(candidate.id)
-                && (candidate.aliases.iter().any(|a| keys.contains(&a.normalized))
-                    || candidate_position(&candidate).is_some_and(in_any_field)
-                    || frames.iter().any(|frame| footprint_holds(&candidate, frame) == Some(true)))
-            {
-                candidates.push(candidate);
+            let named = candidate.aliases.iter().any(|a| keys.contains(&a.normalized));
+            let in_field = candidate_position(&candidate).is_some_and(in_any_field);
+            let assessment = assess_target(&candidate, frames);
+            if named || in_field || assessment.state != AssociationState::Unresolved {
+                assessments.push(assessment);
             }
         }
-        let library = candidates.len();
         let mut seed_indices: BTreeSet<usize> = BTreeSet::new();
         if !keys.is_empty() {
             for (index, record) in self.records.iter().enumerate() {
@@ -726,26 +733,19 @@ impl TargetIndex {
                 }
             }
         }
+        // The bundled seed only offers Targets to choose from: it never
+        // associates, so a seed hit is at most NeedsReview (J28 S13).
         for index in seed_indices {
             let record = &self.records[index];
             if seen.insert(record.id) {
-                candidates.push(self.materialize(record));
+                let mut assessment = assess_target(&self.materialize(record), frames);
+                if assessment.state == AssociationState::Suggested {
+                    assessment.state = AssociationState::NeedsReview;
+                }
+                assessments.push(assessment);
             }
         }
 
-        // Only the library's own Targets associate; the bundled seed only
-        // offers candidates to choose from (J28 S13).
-        let mut assessments: Vec<TargetAssessment> = candidates
-            .iter()
-            .enumerate()
-            .map(|(index, candidate)| {
-                let mut assessment = assess_target(candidate, frames);
-                if index >= library && assessment.state == AssociationState::Suggested {
-                    assessment.state = AssociationState::NeedsReview;
-                }
-                assessment
-            })
-            .collect();
         assessments.sort_by(|a, b| {
             state_order(&a.state)
                 .cmp(&state_order(&b.state))
@@ -1143,22 +1143,23 @@ struct Support {
 ///
 /// Suggested requires every frame's plate-solved or header pointing inside
 /// the candidate's footprint: the ellipse of its angular size around its
-/// position (J28 S13, J19 S9, D-W124). An `OBJECT` alias never assigns or
-/// vetoes; it is recorded as a label (PRJ-FR-09, VSEL-FR-03). A candidate
-/// with no extent contains no pointing, so its evidence is at most
-/// `NeedsReview`, as is a footprint holding only some frames, an agreeing
-/// label, or the candidate inside a frame's inscribed field. No evidence is
-/// Unresolved. Never Confirmed: a Suggested assessment already counts as
-/// confirmed ([`platevault_model::counts_as_confirmed`]).
+/// position (J28 S13, J19 S9, D-W124). An `OBJECT` alias never assigns, vetoes
+/// or raises a review; it is recorded as a label (PRJ-FR-09, VSEL-FR-03), and
+/// so is the candidate's centre inside a frame's field. `NeedsReview` is a
+/// footprint holding only some frames, or a candidate with no extent, whose
+/// containment is unknown, with its centre inside a frame's inscribed field
+/// (within [`UNKNOWN_FIELD_RADIUS_DEG`] when the field is unknown). Anything
+/// else is Unresolved. Never Confirmed: a Suggested assessment already counts
+/// as confirmed ([`platevault_model::counts_as_confirmed`]).
 #[must_use]
 pub fn assess_target(candidate: &TargetCandidate, frames: &[CaptureMetadata]) -> TargetAssessment {
     let mut evidence = Vec::new();
-    let alias = alias_evidence(candidate, frames, &mut evidence);
-    let field = coordinate_evidence(candidate, frames, &mut evidence);
+    alias_evidence(candidate, frames, &mut evidence);
+    coordinate_evidence(candidate, frames, &mut evidence);
     let footprint = footprint_evidence(candidate, frames, &mut evidence);
     let state = if footprint.qualified {
         AssociationState::Suggested
-    } else if alias || field.supports || footprint.supports {
+    } else if footprint.supports {
         AssociationState::NeedsReview
     } else {
         AssociationState::Unresolved
@@ -1172,13 +1173,12 @@ pub fn assess_target(candidate: &TargetCandidate, frames: &[CaptureMetadata]) ->
 }
 
 /// Records each frame's `OBJECT` as alias evidence, a label only: it never
-/// assigns a Target and differing labels are no conflict (J28 S13). Returns
-/// whether any label agrees with the candidate.
+/// assigns a Target and differing labels are no conflict (J28 S13).
 fn alias_evidence(
     candidate: &TargetCandidate,
     frames: &[CaptureMetadata],
     evidence: &mut Vec<EvidenceItem>,
-) -> bool {
+) {
     let mut observed: BTreeSet<String> = BTreeSet::new();
     let mut missing = frames.is_empty();
     for frame in frames {
@@ -1189,20 +1189,25 @@ fn alias_evidence(
             observed.insert(key);
         }
     }
-    let mut supports = false;
     for key in observed {
         let agrees = candidate.aliases.iter().any(|a| a.normalized == key);
-        supports |= agrees;
         evidence.push(EvidenceItem::Alias { normalized: key, agrees });
     }
     if missing {
         evidence.push(EvidenceItem::Unknown { field: "OBJECT".into() });
     }
-    supports
 }
+
+/// Radius around a frame's pointing within which a candidate with no extent
+/// may contain it when the frame's field is unknown.
+/// shortcut: a fixed half degree, typical of an amateur field; derive it from
+/// the rig when a frame's field can be inferred from its equipment.
+pub const UNKNOWN_FIELD_RADIUS_DEG: f64 = 0.5;
 
 /// Whether every frame's pointing lies inside the candidate's footprint:
 /// `Footprint { overlap, qualified }` with `overlap` the share of frames inside.
+/// With no extent the containment is unknown: it supports a review when the
+/// candidate's centre is near some frame's pointing ([`centre_near`]).
 fn footprint_evidence(
     candidate: &TargetCandidate,
     frames: &[CaptureMetadata],
@@ -1210,7 +1215,8 @@ fn footprint_evidence(
 ) -> Support {
     if candidate.angular_size.is_none() {
         evidence.push(EvidenceItem::Unknown { field: "target_extent".into() });
-        return Support { supports: false, qualified: false };
+        let near = frames.iter().any(|frame| centre_near(candidate, frame));
+        return Support { supports: near, qualified: false };
     }
     let inside =
         frames.iter().filter(|frame| footprint_holds(candidate, frame) == Some(true)).count();
@@ -1248,11 +1254,14 @@ fn footprint_holds(candidate: &TargetCandidate, frame: &CaptureMetadata) -> Opti
     Some(along.mul_add(along, across * across) <= 1.0)
 }
 
+/// Records the frames' mean pointing as `Coordinates`, `qualified` when the
+/// candidate's centre is inside every frame's inscribed field. A label for
+/// the reader only: the field holding the centre never associates.
 fn coordinate_evidence(
     candidate: &TargetCandidate,
     frames: &[CaptureMetadata],
     evidence: &mut Vec<EvidenceItem>,
-) -> Support {
+) {
     let target = candidate_position(candidate);
     if target.is_none() {
         evidence.push(EvidenceItem::Unknown { field: "target_coordinates".into() });
@@ -1260,7 +1269,7 @@ fn coordinate_evidence(
     let mut ra_mean = skymath::CircularMean::new();
     let (mut dec_sum, mut located) = (0.0, 0.0);
     let (mut missing_pointing, mut missing_field) = (frames.is_empty(), false);
-    let (mut all_framed, mut any_framed) = (!frames.is_empty() && target.is_some(), false);
+    let mut all_framed = !frames.is_empty() && target.is_some();
     for frame in frames {
         let Some((ra_deg, dec_deg, pointing)) = frame_pointing(frame) else {
             missing_pointing = true;
@@ -1277,7 +1286,6 @@ fn coordinate_evidence(
                 .in_frame
         });
         all_framed &= inside;
-        any_framed |= inside;
     }
     if let Some(ra) = ra_mean.mean() {
         evidence.push(EvidenceItem::Coordinates {
@@ -1292,7 +1300,6 @@ fn coordinate_evidence(
     if missing_field {
         evidence.push(EvidenceItem::Unknown { field: "field_of_view".into() });
     }
-    Support { supports: any_framed, qualified: all_framed }
 }
 
 /// Plate-solved centre when valid, else the header pointing.
@@ -1323,6 +1330,21 @@ fn inscribed_radius(frame: &CaptureMetadata) -> Option<match_sky::Angle> {
 
 fn frame_field(frame: &CaptureMetadata) -> Option<(match_sky::Equatorial, match_sky::Angle)> {
     Some((frame_pointing(frame)?.2, inscribed_radius(frame)?))
+}
+
+/// Whether `candidate`'s centre lies inside `frame`'s inscribed field around
+/// its pointing, or within [`UNKNOWN_FIELD_RADIUS_DEG`] of it when the field
+/// is unknown.
+fn centre_near(candidate: &TargetCandidate, frame: &CaptureMetadata) -> bool {
+    let (Some(position), Some((_, _, pointing))) =
+        (candidate_position(candidate), frame_pointing(frame))
+    else {
+        return false;
+    };
+    let radius = inscribed_radius(frame)
+        .unwrap_or_else(|| match_sky::Angle::from_degrees(UNKNOWN_FIELD_RADIUS_DEG));
+    is_framed(pointing, &Positioned { index: 0, position }, Membership::Circular { radius })
+        .in_frame
 }
 
 const fn state_order(state: &AssociationState) -> u8 {

@@ -301,7 +301,7 @@ async fn archive_assets_use_only_evidence_qualified_suggested_targets() {
     .bind(
         json!([
             {"kind":"alias","normalized":"ngc 7000","agrees":true},
-            {"kind":"coordinates","ra_deg":314.75,"dec_deg":44.33,"qualified":true}
+            {"kind":"footprint","overlap":1.0,"qualified":true}
         ])
         .to_string(),
     )

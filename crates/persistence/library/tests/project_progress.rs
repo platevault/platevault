@@ -427,7 +427,7 @@ async fn held_session_uses_its_evidence_qualified_target_for_goal_attribution() 
             .unwrap();
     let evidence = serde_json::to_string(&[
         EvidenceItem::Alias { normalized: "m 81".into(), agrees: true },
-        EvidenceItem::Coordinates { ra_deg: 148.9, dec_deg: 69.1, qualified: true },
+        EvidenceItem::Footprint { overlap: 1.0, qualified: true },
     ])
     .unwrap();
     sqlx::query(

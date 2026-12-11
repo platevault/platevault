@@ -7307,6 +7307,8 @@
   "session_matching_pending": "Calibration matching still has to run for this session.",
   "session_evidence_alias_agrees": "Name {alias} agrees",
   "session_evidence_alias": "Name {alias}",
+  "session_evidence_centre_in_field": "Target's centre in the field",
+  "session_evidence_centre_outside_field": "Target's centre outside the field",
   "session_evidence_pointing": "Pointing falls in the Target",
   "session_evidence_pointing_unqualified": "Pointing not qualified",
   "session_evidence_unknown": "{field} unknown",

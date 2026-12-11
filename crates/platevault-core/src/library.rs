@@ -1032,14 +1032,17 @@ impl Library {
             .map(|asset| asset.effective.clone())
             .collect::<Vec<_>>();
         let assessments = self.targets.candidates_for_frames(&frames, saved);
+        // Only the library's own Targets associate or ask for a review; seed
+        // rows are offers to choose from and never change the session (J28 S13).
+        let library: Vec<&crate::targets::TargetAssessment> = assessments
+            .iter()
+            .filter(|assessment| saved.iter().any(|target| target.id == assessment.candidate.id))
+            .collect();
         let mut qualified =
-            assessments.iter().filter(|assessment| assessment.state == AssociationState::Suggested);
+            library.iter().filter(|assessment| assessment.state == AssociationState::Suggested);
         let first = qualified.next();
         let unique = first.filter(|_| qualified.next().is_none());
         let (subject_id, state, evidence, provenance) = if let Some(assessment) = unique {
-            if matches!(assessment.candidate.provenance, crate::Provenance::Seed { .. }) {
-                self.catalog.record_seed_target(&assessment.candidate).await?;
-            }
             (
                 Some(assessment.candidate.id),
                 AssociationState::Suggested,
@@ -1047,11 +1050,14 @@ impl Library {
                 assessment.provenance.clone(),
             )
         } else {
-            let state = if assessments.is_empty() {
-                AssociationState::Unresolved
-            } else {
-                AssociationState::NeedsReview
-            };
+            let review = library.iter().any(|assessment| {
+                matches!(
+                    assessment.state,
+                    AssociationState::Suggested | AssociationState::NeedsReview
+                )
+            });
+            let state =
+                if review { AssociationState::NeedsReview } else { AssociationState::Unresolved };
             (
                 None,
                 state,

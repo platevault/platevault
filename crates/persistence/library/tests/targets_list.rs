@@ -167,7 +167,7 @@ async fn my_targets_include_confirmed_sessions_but_not_unqualified_suggestions()
         state: AssociationState::Suggested,
         evidence: vec![
             EvidenceItem::Alias { normalized: "ic 1396".into(), agrees: true },
-            EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+            EvidenceItem::Footprint { overlap: 1.0, qualified: true },
         ],
         provenance: Provenance::Inferred { rule: "test-qualified-pointing".into() },
         expected_observations: qualified_detail
@@ -436,7 +436,7 @@ async fn target_activity_counts_evidence_qualified_suggested_target() {
         state: AssociationState::Suggested,
         evidence: vec![
             EvidenceItem::Alias { normalized: "ic 1396".into(), agrees: true },
-            EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+            EvidenceItem::Footprint { overlap: 1.0, qualified: true },
         ],
         provenance: Provenance::Inferred { rule: "test-qualified-pointing".into() },
         expected_observations: detail

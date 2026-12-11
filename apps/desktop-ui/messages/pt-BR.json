@@ -7813,6 +7813,8 @@
   "session_matching_pending": "A correspondência de calibração ainda precisa rodar para esta sessão.",
   "session_evidence_alias_agrees": "Nome {alias} confere",
   "session_evidence_alias": "Nome {alias}",
+  "session_evidence_centre_in_field": "Centro do Alvo no campo",
+  "session_evidence_centre_outside_field": "Centro do Alvo fora do campo",
   "session_evidence_pointing": "O apontamento cai no Alvo",
   "session_evidence_pointing_unqualified": "Apontamento não qualificado",
   "session_evidence_unknown": "{field} desconhecido",

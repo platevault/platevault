@@ -129,7 +129,7 @@ impl World {
         let alias = target.candidate.designation.to_lowercase();
         let evidence = vec![
             EvidenceItem::Alias { normalized: alias, agrees: true },
-            EvidenceItem::Coordinates { ra_deg: 148.9, dec_deg: 69.1, qualified: true },
+            EvidenceItem::Footprint { overlap: 1.0, qualified: true },
         ];
         self.record(path, AssociationState::Suggested, Some(target.candidate.id), evidence).await;
     }

@@ -6145,6 +6145,15 @@ fn validate_target(candidate: &TargetCandidate) -> Result<()> {
         }
     }
     let mut keys = BTreeSet::new();
+    if let Some(size) = &candidate.angular_size {
+        let positive = |value: f64| value.is_finite() && value > 0.0;
+        if !positive(size.major_arcmin)
+            || !size.minor_arcmin.is_none_or(positive)
+            || !size.pa_deg.is_none_or(f64::is_finite)
+        {
+            return Err(LibraryError::invalid_field("angularSize", "invalid target angular size"));
+        }
+    }
     for (index, alias) in candidate.aliases.iter().enumerate() {
         if alias.normalized.is_empty() || !keys.insert(alias.normalized.as_str()) {
             return Err(LibraryError::invalid_field(
@@ -6162,15 +6171,19 @@ async fn upsert_target(
     decision_revision: Revision,
 ) -> Result<()> {
     let coordinates = candidate.coordinates.as_ref();
+    let size = candidate.angular_size.as_ref();
     sqlx::query(
         "INSERT INTO targets (id, designation, common_name, object_type, ra_deg, dec_deg, frame, \
-         provenance, provider_id, decision_revision, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT (id) DO UPDATE SET \
+         provenance, provider_id, decision_revision, updated_at, size_major_arcmin, \
+         size_minor_arcmin, size_pa_deg) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) \
+         ON CONFLICT (id) DO UPDATE SET \
          designation = excluded.designation, common_name = excluded.common_name, \
          object_type = excluded.object_type, ra_deg = excluded.ra_deg, dec_deg = excluded.dec_deg, \
          frame = excluded.frame, provenance = excluded.provenance, \
          provider_id = excluded.provider_id, decision_revision = excluded.decision_revision, \
-         updated_at = excluded.updated_at",
+         updated_at = excluded.updated_at, size_major_arcmin = excluded.size_major_arcmin, \
+         size_minor_arcmin = excluded.size_minor_arcmin, size_pa_deg = excluded.size_pa_deg",
     )
     .bind(candidate.id.to_string())
     .bind(candidate.designation.trim())
@@ -6183,6 +6196,9 @@ async fn upsert_target(
     .bind(candidate.provider_id.as_deref())
     .bind(db_revision(decision_revision)?)
     .bind(now()?)
+    .bind(size.map(|value| value.major_arcmin))
+    .bind(size.and_then(|value| value.minor_arcmin))
+    .bind(size.and_then(|value| value.pa_deg))
     .execute(&mut *conn)
     .await?;
     sqlx::query("DELETE FROM target_aliases WHERE target_id = ?1")
@@ -6238,6 +6254,13 @@ async fn load_target(conn: &mut SqliteConnection, id: Uuid) -> Result<TargetReco
         }
         _ => None,
     };
+    let angular_size = row.try_get::<Option<f64>, _>("size_major_arcmin")?.map(|major_arcmin| {
+        Ok::<_, LibraryError>(platevault_model::AngularSize {
+            major_arcmin,
+            minor_arcmin: row.try_get("size_minor_arcmin")?,
+            pa_deg: row.try_get("size_pa_deg")?,
+        })
+    });
     Ok(TargetRecord {
         candidate: TargetCandidate {
             id,
@@ -6248,7 +6271,7 @@ async fn load_target(conn: &mut SqliteConnection, id: Uuid) -> Result<TargetReco
             coordinates,
             provenance: from_json(&row.try_get::<String, _>("provenance")?)?,
             provider_id: row.try_get("provider_id")?,
-            angular_size: None,
+            angular_size: angular_size.transpose()?,
             catalogues: Vec::new(),
         },
         decision_revision: revision(row.try_get("decision_revision")?)?,
