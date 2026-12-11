@@ -599,15 +599,21 @@ async fn operation_head(conn: &mut SqliteConnection, id: Uuid) -> Result<(Import
 
 /// Refuse Start, in its own transaction, when a camera chosen in review for
 /// a Ready item was deleted since (LIB-FR-26): a preview holds no camera, so
-/// this is where the answer is checked, before anything moves. Rechecking
-/// the preview asks those files again.
+/// this is where the answer is checked, before anything moves. The saved
+/// answer (`cameraChoice`) and the question's answer are both checked, so a
+/// Recheck that stops asking cannot let a deleted answer through. Rechecking
+/// the preview asks those files again; excluding them also clears the way.
 async fn require_chosen_cameras(conn: &mut SqliteConnection, id: Uuid) -> Result<()> {
     let gone: Vec<String> = sqlx::query_scalar(
         "SELECT json_extract(i.detail, '$.relativePath.display') FROM import_items i \
          WHERE i.op_id = ?1 AND i.phase = 'ready' \
-         AND json_extract(i.detail, '$.camera.chosen') IS NOT NULL \
-         AND NOT EXISTS (SELECT 1 FROM cameras c \
-                         WHERE c.id = json_extract(i.detail, '$.camera.chosen')) \
+         AND NOT COALESCE(json_extract(i.detail, '$.excluded'), 0) \
+         AND ((json_extract(i.detail, '$.camera.chosen') IS NOT NULL \
+               AND NOT EXISTS (SELECT 1 FROM cameras c \
+                               WHERE c.id = json_extract(i.detail, '$.camera.chosen'))) \
+              OR (json_extract(i.detail, '$.cameraChoice') IS NOT NULL \
+                  AND NOT EXISTS (SELECT 1 FROM cameras c \
+                                  WHERE c.id = json_extract(i.detail, '$.cameraChoice')))) \
          ORDER BY i.seq",
     )
     .bind(id.to_string())
@@ -619,7 +625,8 @@ async fn require_chosen_cameras(conn: &mut SqliteConnection, id: Uuid) -> Result
     Err(LibraryError::InvalidField {
         field: platevault_model::FieldPath::new("cameraChoice"),
         message: format!(
-            "the camera chosen for {} no longer exists; recheck the preview and choose again",
+            "the camera chosen for {} no longer exists; recheck the preview and choose again, \
+             or exclude the file",
             gone.join(", ")
         ),
     })

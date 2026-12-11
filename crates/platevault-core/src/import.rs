@@ -1913,8 +1913,11 @@ fn same_observation(left: &ObservationFingerprint, right: &ObservationFingerprin
 /// several of the rigs' cameras (LIB-AC-28), keeping the user's answer while
 /// it is still one of them. An answer stays asked, and kept, when only the
 /// chosen camera of the model is left: the question is the model's
-/// cameras, never hidden under a saved answer. Flats and lights match
-/// without it.
+/// cameras, never hidden under a saved answer. An answer whose camera was
+/// deleted is no answer: the question is asked again, with none chosen,
+/// even when one camera of the model is left, and the stale answer stays
+/// saved so the catalog's Start refuses the file until it is answered
+/// again or excluded. Flats and lights match without it.
 fn camera_question(
     item: &ImportItem,
     frame_type: NamingFrameType,
@@ -1929,9 +1932,13 @@ fn camera_question(
             | NamingFrameType::MasterBias
     );
     let model = trimmed(metadata.camera.as_deref()).filter(|_| asked)?;
+    let deleted =
+        item.camera_choice.is_some_and(|choice| !cameras.iter().any(|camera| camera.id == choice));
     let camera_ids = match Camera::resolve_model(cameras, &model) {
         CameraResolution::Choose { camera_ids } => camera_ids,
-        CameraResolution::Model { camera_id } if item.camera_choice == Some(camera_id) => {
+        CameraResolution::Model { camera_id }
+            if deleted || item.camera_choice == Some(camera_id) =>
+        {
             vec![camera_id]
         }
         _ => return None,
