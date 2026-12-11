@@ -2,7 +2,9 @@
  * The cells of Home's Open work table: stage pips, goal bar, project name and
  * waits. What they show is derived in `open-work.ts`; these only draw it.
  */
+import { useQuery } from "@tanstack/react-query"
 import { type CSSProperties, useId } from "react"
+import { libraryQuery } from "@/api/query"
 import type { HomeProject, ProjectWait } from "@/api/ipc"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { formatCount, formatHours, formatList } from "@/lib/format"
@@ -14,17 +16,28 @@ import { barSplit, type GoalAmount, PIP_STATE_CLASS, pipStates, STAGE_COLOR, STA
 const EMPTY = "–"
 
 /**
- * Each goal's label: its channel, led by "Panel N" when the goals belong to
- * more than one panel group, so a mosaic's panels do not read as repeats.
- * Home carries group ids but not names, so N counts the groups in goal order.
+ * The stored name of each of a Project's panel groups, read from its
+ * `project_inputs`: Home's goals carry group ids, not names. Read only when a
+ * goal has a group, and until it lands the goals show the channel alone.
  */
-function goalLabels(m: Messages, project: HomeProject): Map<string, string> {
-  const groups = [...new Set(project.goals.flatMap((g) => (g.goal.groupId ? [g.goal.groupId] : [])))]
+function usePanelNames(project: HomeProject): Map<string, { name: string; panel: boolean }> {
+  const grouped = project.goals.some((g) => g.goal.groupId)
+  const inputs = useQuery({ ...libraryQuery("projectInputs", project.project.id), enabled: grouped })
+  return new Map((inputs.data?.desired.groups ?? []).map((g) => [g.id, { name: g.name, panel: g.panel }]))
+}
+
+/**
+ * Each goal's label: its channel, led by the group's stored name when the goals
+ * belong to more than one group or to a panel, so a mosaic's panels do not read
+ * as repeats and never carry a number the Project does not.
+ */
+function goalLabels(m: Messages, project: HomeProject, groups: Map<string, { name: string; panel: boolean }>): Map<string, string> {
+  const ids = new Set(project.goals.flatMap((g) => (g.goal.groupId ? [g.goal.groupId] : [])))
   return new Map(
     project.goals.map((g) => {
       const channel = g.goal.channel ?? m.palette_session_no_filter()
-      const at = g.goal.groupId && groups.length > 1 ? groups.indexOf(g.goal.groupId) : -1
-      return [g.goal.id, at < 0 ? channel : `${m.common_panel_n({ n: at + 1 })} · ${channel}`]
+      const group = g.goal.groupId ? groups.get(g.goal.groupId) : undefined
+      return [g.goal.id, group && (ids.size > 1 || group.panel) ? `${group.name} · ${channel}` : channel]
     }),
   )
 }
@@ -40,7 +53,7 @@ export function StageCell({ project }: { project: HomeProject }) {
   const stage = stageOf(project.goals.length, project.next)
   const name = stageName(m, stage)
   const { goals } = summariseGoals(project.goals)
-  const labels = goalLabels(m, project)
+  const labels = goalLabels(m, project, usePanelNames(project))
   const descId = useId()
   const body = (
     <div className="flex flex-col gap-1" data-stage={stage}>
@@ -114,10 +127,11 @@ function goalText(m: Messages, g: GoalAmount): string {
 
 export function GoalsCell({ project }: { project: HomeProject }) {
   const m = useMessages()
+  const panels = usePanelNames(project)
   const { goals, least, met } = summariseGoals(project.goals)
   if (!least) return <span className="text-muted-foreground">{m.home_goals_none()}</span>
   const split = barSplit(least)
-  const labels = goalLabels(m, project)
+  const labels = goalLabels(m, project, panels)
   const several = goals.length > 1
   const label = [goalText(m, least), ...(several ? [m.home_goal_met_of({ met: formatCount(met), total: formatCount(goals.length) })] : [])].join(" · ")
   const every = goals.map((g) => m.home_goal_line({ channel: labels.get(g.id) ?? "", text: goalText(m, g) }))

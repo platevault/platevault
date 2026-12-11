@@ -1,11 +1,16 @@
-import { render, renderHook, screen } from "@testing-library/react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { render as rtlRender, type RenderOptions, renderHook, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it } from "vitest"
 import type { HomeProject } from "@/api/ipc"
+import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { m } from "@/lib/i18n"
 import { GoalsCell, StageCell, waitsText } from "./open-work-cells"
+
+/** The cells read a Project's panel names through the query cache. */
+const render = (ui: React.ReactElement, options?: RenderOptions) => rtlRender(ui, { wrapper: ({ children }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>, ...options })
 
 describe("waitsText", () => {
   it("names a calibration wait generically: the payload has a session id, not which master is missing", () => {
@@ -92,18 +97,34 @@ describe("goal hover (owner B1)", () => {
 })
 
 describe("mosaic goals (astro_plan-hzb2v)", () => {
-  it("names each panel in the goal rows instead of repeating the channel", async () => {
-    const goal = (id: string, groupId: string) => ({ ...OIII, goal: { ...OIII.goal, id, groupId, channel: "Ha" } })
-    const user = userEvent.setup()
+  const goal = (id: string, groupId: string) => ({ ...OIII, goal: { ...OIII.goal, id, groupId, channel: "Ha" } })
+  const group = (id: string, name: string) => ({ id, name, panel: true })
+  /** Home's goals carry group ids; the stored names come from the Project's inputs. */
+  const cell = (goals: unknown[], groups: ReturnType<typeof group>[]) => {
+    const client = new QueryClient()
+    client.setQueryData(libraryKey("projectInputs", "p"), { desired: { groups } })
     render(
-      <TooltipProvider>
-        <GoalsCell project={project([goal("a", "panel-1"), goal("b", "panel-2")])} />
-      </TooltipProvider>,
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <GoalsCell project={project(goals)} />
+        </TooltipProvider>
+      </QueryClientProvider>,
     )
-    const group = document.querySelector("[data-goal-bar]")!.parentElement as HTMLElement
-    expect(group.getAttribute("aria-label")).toContain("Panel 1 · Ha")
-    expect(group.getAttribute("aria-label")).toContain("Panel 2 · Ha")
+    return document.querySelector("[data-goal-bar]")!.parentElement as HTMLElement
+  }
+
+  it("names each panel as stored, not by goal order: Panel 4 then Panel 2", async () => {
+    const user = userEvent.setup()
+    const g = cell([goal("a", "g4"), goal("b", "g2")], [group("g2", "Panel 2"), group("g4", "Panel 4")])
+    expect(g.getAttribute("aria-label")).toContain("Panel 4 · Ha")
+    expect(g.getAttribute("aria-label")).toContain("Panel 2 · Ha")
+    expect(g.getAttribute("aria-label")).not.toContain("Panel 1")
     await user.hover(document.querySelector("[data-goal-bar]") as HTMLElement)
-    expect(await screen.findByText("Panel 2 · Ha", { selector: "[data-slot=tooltip-content] *" }, { timeout: 2000 })).toBeTruthy()
+    expect(await screen.findByText("Panel 4 · Ha", { selector: "[data-slot=tooltip-content] *" }, { timeout: 2000 })).toBeTruthy()
+  })
+
+  it("keeps the stored name of a lone panel", () => {
+    const g = cell([goal("a", "g4")], [group("g4", "Panel 4")])
+    expect(g.getAttribute("aria-label")).toContain("Panel 4 · Ha")
   })
 })
