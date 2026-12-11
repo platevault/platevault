@@ -12,12 +12,12 @@
 use std::collections::HashMap;
 
 use platevault_model::{
-    CaptureMetadata, EntryEvidence, ExpectedSession, FileIdentity, ImportBlock,
-    ImportCameraQuestion, ImportChoice, ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase,
-    ImportItemRecord, ImportMode, ImportRecord, ImportRig, ImportState, ImportTargetChoice,
-    IssueKind, ItemReason, LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
-    ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SplitLimits,
-    StorageRef, UnknownFilter,
+    camera_choice_state, CameraChoiceState, CaptureMetadata, EntryEvidence, ExpectedSession,
+    FileIdentity, ImportBlock, ImportCameraQuestion, ImportChoice, ImportDraft, ImportDuplicate,
+    ImportItem, ImportItemPhase, ImportItemRecord, ImportMode, ImportRecord, ImportRig,
+    ImportState, ImportTargetChoice, IssueKind, ItemReason, LibraryError, LocationRole,
+    NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, ReasonCode, Revision,
+    SavedSource, SettleObservation, SplitLimits, StorageRef, UnknownFilter,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -271,7 +271,7 @@ impl Catalog {
     /// # Errors
     /// `Conflict` for a stale `expected` revision; `InvalidInput` once started
     /// or when no item is Ready; `InvalidField` on `cameraChoice`, naming the
-    /// files, when a camera chosen for a Ready item no longer exists.
+    /// files, when a Ready item still needs a camera answer.
     pub async fn start_import(
         &self,
         id: Uuid,
@@ -597,37 +597,33 @@ async fn operation_head(conn: &mut SqliteConnection, id: Uuid) -> Result<(Import
     Ok((from_text(&row.try_get::<String, _>("state")?)?, revision(row.try_get("revision")?)?))
 }
 
-/// Refuse Start, in its own transaction, when a camera chosen in review for
-/// a Ready item was deleted since (LIB-FR-26): a preview holds no camera, so
-/// this is where the answer is checked, before anything moves. The saved
-/// answer (`cameraChoice`) and the question's answer are both checked, so a
-/// Recheck that stops asking cannot let a deleted answer through. Rechecking
-/// the preview asks those files again; excluding them also clears the way.
+/// Refuse Start, in its own transaction, while a Ready file still needs a
+/// camera answer against the cameras now (LIB-FR-26): several cameras of its
+/// model and none chosen, or a chosen camera since deleted or no longer of
+/// its model. The check is [`camera_choice_state`], the same one Recheck
+/// and the import view ask from, so nothing moves on an answer review would
+/// ask again. Answering or excluding the file clears the way.
 async fn require_chosen_cameras(conn: &mut SqliteConnection, id: Uuid) -> Result<()> {
-    let gone: Vec<String> = sqlx::query_scalar(
-        "SELECT json_extract(i.detail, '$.relativePath.display') FROM import_items i \
-         WHERE i.op_id = ?1 AND i.phase = 'ready' \
-         AND NOT COALESCE(json_extract(i.detail, '$.excluded'), 0) \
-         AND ((json_extract(i.detail, '$.camera.chosen') IS NOT NULL \
-               AND NOT EXISTS (SELECT 1 FROM cameras c \
-                               WHERE c.id = json_extract(i.detail, '$.camera.chosen'))) \
-              OR (json_extract(i.detail, '$.cameraChoice') IS NOT NULL \
-                  AND NOT EXISTS (SELECT 1 FROM cameras c \
-                                  WHERE c.id = json_extract(i.detail, '$.cameraChoice')))) \
-         ORDER BY i.seq",
-    )
-    .bind(id.to_string())
-    .fetch_all(&mut *conn)
-    .await?;
-    if gone.is_empty() {
+    let cameras = crate::rigs::cameras::load_cameras(conn).await?;
+    let record = load_import(conn, id).await?;
+    let unanswered: Vec<String> = record
+        .items
+        .iter()
+        .filter(|record| record.item.phase == ImportItemPhase::Ready && !record.item.excluded)
+        .filter(|record| {
+            matches!(camera_choice_state(record, &cameras), CameraChoiceState::NeedsAnswer { .. })
+        })
+        .map(|record| record.item.relative_path.display())
+        .collect();
+    if unanswered.is_empty() {
         return Ok(());
     }
     Err(LibraryError::InvalidField {
         field: platevault_model::FieldPath::new("cameraChoice"),
         message: format!(
-            "the camera chosen for {} no longer exists; recheck the preview and choose again, \
-             or exclude the file",
-            gone.join(", ")
+            "choose the camera for {}; with no matching camera, add one and recheck, or \
+             exclude the file",
+            unanswered.join(", ")
         ),
     })
 }

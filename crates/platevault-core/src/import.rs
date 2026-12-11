@@ -53,7 +53,7 @@ use crate::inventory;
 use crate::library::{blocking, root_failure, InventoryProbe, Library};
 use crate::naming::{names_no_folder, Rendered};
 use crate::{
-    AssociationKind, AssociationState, Availability, CalibrationRules, Camera, CameraResolution,
+    AssociationKind, AssociationState, Availability, CalibrationRules, Camera, CameraChoiceState,
     CaptureMetadata, CorrectionInput, EntryKind, EvidenceItem, ExpectedAsset, ExpectedSession,
     FieldPath, FileIdentity, FramingMargins, ImageTypeEvidence, ImportBlock, ImportCameraOption,
     ImportCameraQuestion, ImportChoice, ImportDestination, ImportDraft, ImportDuplicate,
@@ -67,6 +67,7 @@ use crate::{
     StorageRef, TargetCandidate, TransferDestination, UnknownFilter, Writability,
     FRAMING_LABEL_FIELD,
 };
+use platevault_model::camera_choice_state;
 
 /// How far apart the two settle checks of a source file are, at least.
 pub const DEFAULT_SETTLE_INTERVAL: Duration = Duration::from_secs(2);
@@ -339,23 +340,27 @@ impl Library {
         if seqs.is_empty() {
             return Err(LibraryError::InvalidInput("choose the frames the camera took".into()));
         }
+        let cameras = self.catalog().cameras().await?;
         self.revise_preview(id, expected_revision, |record, _| {
             for seq in seqs {
-                let item = record
+                let record = record
                     .items
                     .iter_mut()
-                    .map(|record| &mut record.item)
-                    .find(|item| item.seq == *seq)
+                    .find(|record| record.item.seq == *seq)
                     .ok_or_else(|| LibraryError::InvalidInput(format!("no item {seq}")))?;
-                let offered = item.camera.as_ref().is_some_and(|question| {
-                    question.choices.iter().any(|choice| choice.camera_id == camera_id)
-                });
+                let offered = match camera_choice_state(record, &cameras) {
+                    CameraChoiceState::NotNeeded => false,
+                    CameraChoiceState::Valid { candidates, .. }
+                    | CameraChoiceState::NeedsAnswer { candidates } => {
+                        candidates.contains(&camera_id)
+                    }
+                };
                 if !offered {
                     return Err(LibraryError::InvalidInput(format!(
                         "item {seq} offers no camera {camera_id} to choose"
                     )));
                 }
-                item.camera_choice = Some(camera_id);
+                record.item.camera_choice = Some(camera_id);
             }
             Ok(())
         })
@@ -467,27 +472,26 @@ impl Library {
 
     /// Refuse Start unless each calibration session the Ready darks and bias
     /// of a shared camera model join names one camera (LIB-FR-26, LIB-AC-28):
-    /// the files of a capture key, and the session of that key already in the
-    /// library, must all give the same answer or none. A disagreement or a
-    /// partial answer would otherwise drop the answers or label the
-    /// unanswered frames; the refusal names the files. The catalog's Start
-    /// refuses a chosen camera deleted since review, in its own transaction.
+    /// the answered files of a capture key, and the session of that key
+    /// already in the library, must all give the same answer. A file that
+    /// still needs an answer is refused by the catalog's Start, in its own
+    /// transaction, from the same [`camera_choice_state`].
     async fn require_one_camera(&self, record: &ImportRecord) -> Result<(), LibraryError> {
-        let mut groups: BTreeMap<String, Vec<&ImportItem>> = BTreeMap::new();
+        let cameras = self.catalog().cameras().await?;
+        let mut groups: BTreeMap<String, Vec<(&ImportItem, Uuid)>> = BTreeMap::new();
         for record in &record.items {
             let item = &record.item;
-            if item.phase != ImportItemPhase::Ready || item.excluded || item.camera.is_none() {
+            if item.phase != ImportItemPhase::Ready || item.excluded {
                 continue;
             }
+            let CameraChoiceState::Valid { camera_id, .. } = camera_choice_state(record, &cameras)
+            else {
+                continue;
+            };
             let Some(metadata) = &record.metadata else { continue };
             let key = grouping::capture_key(&recorded_metadata(item, metadata)).0;
-            groups.entry(key).or_default().push(item);
+            groups.entry(key).or_default().push((item, camera_id));
         }
-        if groups.is_empty() {
-            return Ok(());
-        }
-        let cameras = self.catalog().cameras().await?;
-        let chosen = |item: &ImportItem| item.camera.as_ref().and_then(|question| question.chosen);
         let named = |item: &ImportItem| item.relative_path.display();
         let refuse = |message: String| LibraryError::InvalidField {
             field: FieldPath::new("cameraChoice"),
@@ -496,22 +500,16 @@ impl Library {
         for (key, items) in groups {
             let existing = self.catalog().confirmed_cameras_of_key(&key).await?;
             let mut answers: BTreeSet<Uuid> = existing.iter().flatten().copied().collect();
-            answers.extend(items.iter().filter_map(|item| chosen(item)));
-            if answers.is_empty() {
-                continue;
-            }
+            answers.extend(items.iter().map(|(_, camera_id)| *camera_id));
             if answers.len() > 1 {
                 let files: Vec<String> = items
                     .iter()
-                    .map(|item| {
-                        let camera = chosen(item)
-                            .and_then(|id| cameras.iter().find(|camera| camera.id == id))
-                            .map_or_else(
-                                || "no camera".to_owned(),
-                                |camera| {
-                                    camera.alias.clone().unwrap_or_else(|| camera.model.clone())
-                                },
-                            );
+                    .map(|(item, camera_id)| {
+                        let camera = cameras.iter().find(|camera| camera.id == *camera_id);
+                        let camera = camera.map_or_else(
+                            || "no camera".to_owned(),
+                            |camera| camera.alias.clone().unwrap_or_else(|| camera.model.clone()),
+                        );
                         format!("{} ({camera})", named(item))
                     })
                     .collect();
@@ -525,24 +523,8 @@ impl Library {
                     files.join(", ")
                 )));
             }
-            let unanswered: Vec<String> = items
-                .iter()
-                .filter(|item| chosen(item).is_none())
-                .map(|item| named(item))
-                .collect();
-            if !unanswered.is_empty() {
-                let hint = if existing.iter().flatten().next().is_some() {
-                    "; they join a session already confirmed on a camera, so choose it"
-                } else {
-                    ""
-                };
-                return Err(refuse(format!(
-                    "choose the camera for every frame of the session, or for none: {}{hint}",
-                    unanswered.join(", ")
-                )));
-            }
             if existing.iter().any(Option::is_none) {
-                let files: Vec<String> = items.iter().map(|item| named(item)).collect();
+                let files: Vec<String> = items.iter().map(|(item, _)| named(item)).collect();
                 return Err(refuse(format!(
                     "{} join a library session with no confirmed camera; confirm its camera \
                      first",
@@ -1148,7 +1130,7 @@ impl Library {
             record.item.rig = rig;
             record.item.unknown_filter = unknown;
         }
-        record.item.camera = camera_question(&record.item, frame_type, metadata, &context.cameras);
+        record.item.camera = camera_question(record, &context.cameras);
         Ok(Some(frame_type))
     }
 
@@ -1747,18 +1729,13 @@ impl Library {
             .items
             .into_iter()
             .map(|record| {
-                let mut item = record.item;
-                // A camera deleted since review is no longer offered: its
-                // files ask again, and Start refuses them until answered.
-                if let Some(question) = item.camera.as_mut() {
-                    question.choices.retain(|option| {
-                        cameras.iter().any(|camera| camera.id == option.camera_id)
-                    });
-                    question.chosen = question
-                        .chosen
-                        .filter(|id| question.choices.iter().any(|o| o.camera_id == *id));
-                }
-                item
+                // The question is judged against the cameras now, as Start
+                // judges it: an edited or deleted camera asks again.
+                let camera = (record.item.phase == ImportItemPhase::Ready
+                    || record.item.camera.is_some())
+                .then(|| camera_question(&record, &cameras))
+                .flatten();
+                ImportItem { camera, ..record.item }
             })
             .collect();
         let destinations = locations
@@ -1909,41 +1886,18 @@ fn same_observation(left: &ObservationFingerprint, right: &ObservationFingerprin
         && left.modified_ns == right.modified_ns
 }
 
-/// The "which camera?" question of a dark or bias whose header model names
-/// several of the rigs' cameras (LIB-AC-28), keeping the user's answer while
-/// it is still one of them. An answer stays asked, and kept, when only the
-/// chosen camera of the model is left: the question is the model's
-/// cameras, never hidden under a saved answer. An answer whose camera was
-/// deleted is no answer: the question is asked again, with none chosen,
-/// even when one camera of the model is left, and the stale answer stays
-/// saved so the catalog's Start refuses the file until it is answered
-/// again or excluded. Flats and lights match without it.
-fn camera_question(
-    item: &ImportItem,
-    frame_type: NamingFrameType,
-    metadata: &CaptureMetadata,
-    cameras: &[Camera],
-) -> Option<ImportCameraQuestion> {
-    let asked = matches!(
-        frame_type,
-        NamingFrameType::Dark
-            | NamingFrameType::Bias
-            | NamingFrameType::MasterDark
-            | NamingFrameType::MasterBias
-    );
-    let model = trimmed(metadata.camera.as_deref()).filter(|_| asked)?;
-    let deleted =
-        item.camera_choice.is_some_and(|choice| !cameras.iter().any(|camera| camera.id == choice));
-    let camera_ids = match Camera::resolve_model(cameras, &model) {
-        CameraResolution::Choose { camera_ids } => camera_ids,
-        CameraResolution::Model { camera_id }
-            if deleted || item.camera_choice == Some(camera_id) =>
-        {
-            vec![camera_id]
-        }
-        _ => return None,
+/// The "which camera?" question import review shows for `record`, from
+/// [`camera_choice_state`] against the current `cameras` (LIB-AC-28): the
+/// model's cameras, with the answer while it is still one of them. A frame
+/// that needs an answer is asked even with no matching camera left.
+fn camera_question(record: &ImportItemRecord, cameras: &[Camera]) -> Option<ImportCameraQuestion> {
+    let (candidates, chosen) = match camera_choice_state(record, cameras) {
+        CameraChoiceState::NotNeeded => return None,
+        CameraChoiceState::Valid { camera_id, candidates } => (candidates, Some(camera_id)),
+        CameraChoiceState::NeedsAnswer { candidates } => (candidates, None),
     };
-    let choices: Vec<ImportCameraOption> = camera_ids
+    let model = trimmed(record.metadata.as_ref().and_then(|m| m.camera.as_deref()))?;
+    let choices = candidates
         .iter()
         .filter_map(|id| cameras.iter().find(|camera| camera.id == *id))
         .map(|camera| ImportCameraOption {
@@ -1951,7 +1905,6 @@ fn camera_question(
             name: camera.alias.clone().unwrap_or_else(|| camera.model.clone()),
         })
         .collect();
-    let chosen = item.camera_choice.filter(|id| camera_ids.contains(id));
     Some(ImportCameraQuestion { model, choices, chosen })
 }
 
