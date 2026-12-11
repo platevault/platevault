@@ -85,9 +85,8 @@ SignPath.
 ## Privacy
 
 PlateVault sends nothing to the maintainer. The app makes a few network
-requests, each tied to a feature. [Privacy and network access](../manual/11-privacy.md)
-lists them, links the privacy policies of the services involved, and says
-how to turn off or avoid each one.
+requests, each tied to a feature. [Privacy and network use](../manual/22-privacy.md)
+lists them and says how to turn off or avoid each one.
 
 ## SignPath conditions
 
@@ -96,7 +95,7 @@ automatically** and **Online SIMBAD resolution** switches to disable those
 network requests. The update switch shares its preference with **Settings →
 Advanced → Software Update → Check for updates automatically**. With it off,
 the first startup check sends no update request. The SIMBAD switch appears
-next to it in **Configuration**. [Privacy and network access](../manual/11-privacy.md)
+next to it in **Configuration**. [Privacy and network use](../manual/22-privacy.md)
 documents both services and how to turn off their requests.
 
 These conditions are met:
@@ -105,7 +104,7 @@ These conditions are met:
   MSI show a privacy notice
   ([`apps/desktop/src-tauri/installer/privacy-notice.txt`](../../apps/desktop/src-tauri/installer/privacy-notice.txt))
   before any file is installed. It summarises
-  [Privacy and network access](../manual/11-privacy.md) and links to it.
+  [Privacy and network use](../manual/22-privacy.md) and links to it.
 - **Installation options to disable network requests.** The **Configuration**
   step offers **Check for updates automatically** and **Online SIMBAD
   resolution** switches. With automatic update checks off, no update request
@@ -118,7 +117,7 @@ SignPath conditions a, b and c.
 
 ## Uninstalling
 
-[Uninstalling PlateVault](../manual/12-uninstalling.md) covers every package
+[Uninstall PlateVault](../manual/24-uninstalling.md) covers every package
 type, including where PlateVault keeps its data and how to remove it.
 
 ## Report a problem

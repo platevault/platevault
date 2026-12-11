@@ -10,6 +10,9 @@
 //! - `project.note.get`              — fetch the current notes body for a project.
 //! - `project.note.update`           — replace the project's free-text notes.
 //! - `project.manifest.reveal_in_os` — open the manifest file in the OS file manager.
+//! - `project.manifest.export_copy`  — copy a manifest into a chosen folder, audited (FR-005).
+//! - `project.manifest.detect_existing` — list `notes/manifest-*.md` already in a
+//!   folder about to be onboarded (FR-006).
 
 use app_core::{project_manifests, project_notes};
 use contracts_core::manifests::{
@@ -141,4 +144,123 @@ pub async fn manifest_reveal_in_os(
         entity_id: None,
     };
     reveal_with_audit(&app, &state, &reveal_request).await.map(|_| ()).map_err(|e| e.message)
+}
+
+// ── project.manifest.export_copy ─────────────────────────────────────────────
+
+/// Request for `project.manifest.export_copy`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestExportRequest {
+    pub manifest_id: String,
+    /// Absolute folder the copy is written into, keeping the manifest's name.
+    pub destination_dir: String,
+}
+
+/// Result of `project.manifest.export_copy`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestExportResponse {
+    /// Absolute path of the written copy.
+    pub path: String,
+}
+
+/// `project.manifest.export_copy` — copy a manifest file into a folder.
+///
+/// Every attempt records one `manifest.export.copy` audit event with
+/// `outcome` `success` or `failure` (FR-005). Never overwrites.
+///
+/// # Errors
+/// `"manifest.not_found"`, `"manifest.export_exists"`,
+/// `"manifest.export_failed"` or `"internal"`.
+#[tauri::command]
+#[specta::specta]
+pub async fn manifest_export_copy(
+    state: State<'_, AppState>,
+    request: ManifestExportRequest,
+) -> Result<ManifestExportResponse, ManifestOpError> {
+    tracing::debug!("project.manifest.export_copy id={}", request.manifest_id);
+    project_manifests::export_copy(
+        state.repo.pool(),
+        &state.bus,
+        &request.manifest_id,
+        std::path::Path::new(&request.destination_dir),
+    )
+    .await
+    .map(|path| ManifestExportResponse { path })
+}
+
+// ── project.manifest.detect_existing ─────────────────────────────────────────
+
+/// Request for `project.manifest.detect_existing`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestDetectRequest {
+    /// The project path exactly as the wizard sends it to `projects.create`.
+    pub path: String,
+}
+
+/// Result of `project.manifest.detect_existing`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestDetectResponse {
+    /// `notes/manifest-*.md` paths, sorted by name.
+    pub files: Vec<String>,
+    /// Files that look like manifests but are not in `files`, and why.
+    pub skipped: Vec<ManifestScanWarning>,
+}
+
+/// A file the manifest scan left out of the list.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestScanWarning {
+    /// Why the file was left out.
+    pub code: ManifestScanWarningCode,
+    /// The file name for display only; it may not match the name on disk.
+    pub name: String,
+    /// Opaque stable key for the entry: the hex of its raw OS name. Two
+    /// entries that display the same have different ids.
+    pub id: String,
+}
+
+/// Why the manifest scan left a file out.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ManifestScanWarningCode {
+    /// The file name is not valid UTF-8, so it has no exact text name.
+    NameNotUtf8,
+}
+
+/// `project.manifest.detect_existing` — list manifest files already in the
+/// folder a new project will use, as `notes/manifest-*.md` paths (FR-006).
+/// A matching file whose name is not valid UTF-8 is reported in `skipped`.
+///
+/// # Errors
+/// `"path.invalid"` when the path cannot be anchored; `"internal"` when the
+/// folder lookup fails in the database; `"manifest.scan_failed"` when the
+/// `notes/` folder or a matching entry cannot be read.
+#[tauri::command]
+#[specta::specta]
+pub async fn manifest_detect_existing(
+    state: State<'_, AppState>,
+    request: ManifestDetectRequest,
+) -> Result<ManifestDetectResponse, ManifestOpError> {
+    tracing::debug!("project.manifest.detect_existing path={}", request.path);
+    let found = project_manifests::detect_existing(state.repo.pool(), &request.path).await?;
+    Ok(ManifestDetectResponse {
+        files: found.files,
+        skipped: found
+            .skipped
+            .into_iter()
+            .map(|skipped| match skipped {
+                project_manifests::SkippedManifest::NameNotUtf8 { display, id } => {
+                    ManifestScanWarning {
+                        code: ManifestScanWarningCode::NameNotUtf8,
+                        name: display,
+                        id,
+                    }
+                }
+            })
+            .collect(),
+    })
 }

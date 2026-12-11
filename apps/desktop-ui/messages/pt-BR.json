@@ -1746,6 +1746,7 @@
   "target_no_available_session": "Nenhuma sessão disponível: todas as cópias estão offline",
   "target_select_session": "Selecione uma sessão",
   "target_sessions_partial": "Adicionadas: {added}. Não adicionadas: {remaining}.",
+  "target_subject_added": "Adicionado a {project}",
   "target_add_sessions": [
     {
       "declarations": [
@@ -1997,6 +1998,11 @@
   "activity_outcome": "Resultado",
   "activity_what": "O quê",
   "activity_reminder_missed": "Lembrete perdido",
+  "activity_item_counts": "{done} concluídos · {failed} com falha · {skipped} ignorados",
+  "activity_reminder": "Lembrete",
+  "activity_reminder_sending": "Enviando",
+  "activity_reminder_submitted": "Enviado ao sistema",
+  "activity_transfer": "Transferência",
   "storage_sha256": "SHA-256",
   "storage_scan_again": "Varrer de novo",
   "storage_scan": "Procurar duplicatas",
@@ -2194,7 +2200,6 @@
   "location_retire_pin_no_project": "Em nenhum Projeto",
   "location_retire_copy": "{path} · {projects}",
   "location_retire_view_entries": "Entradas da Visualização",
-  "location_retire_view_entries_unchecked": "Não verificado. Esta revisão ainda não lista entradas da Visualização.",
   "location_retire_view_entries_none": "Nenhuma",
   "location_retire_view_entry": "{path} · Visualização de {project}",
   "location_retire_pinned": [
@@ -2719,6 +2724,7 @@
   "site_from_headers": "Dos cabeçalhos",
   "site_add_as_site": "Adicionar como local",
   "settings_default_named": "Padrão: {name}",
+  "settings_reminders_reconfirm": "Confirmar de novo",
   "site_clear_planning": "Limpar o local de planejamento",
   "site_remove_confirm": "Remover local",
   "site_make_default_title": "Tornar {name} o padrão?",
@@ -2815,7 +2821,6 @@
   "apps_badge_writes_unknown": "Gravação nas entradas desconhecida",
   "apps_badge_write_prone": "Grava nas entradas",
   "apps_corrected_values": "Valores corrigidos",
-  "apps_corrections_settings": "Pelas configurações de {name}",
   "apps_corrections_copies": "Como cópias corrigidas",
   "apps_not_located": "Nenhum aplicativo localizado",
   "apps_use_this": "Usar este aplicativo",
@@ -2889,6 +2894,14 @@
   "settings_lookup_test_heading": "Teste",
   "review_filter_all": "Todos",
   "review_picked": "Aprovado",
+  "review_plate_detail_failed": "Resolução total falhou: {failed} de {total} blocos",
+  "review_plate_detail_pending": "Resolução total a carregar: {done} de {total} blocos",
+  "review_plate_mask_blank": "Em branco {count}",
+  "review_plate_mask_nan": "NaN {count}",
+  "review_plate_mask_neg_inf": "-Inf {count}",
+  "review_plate_mask_pos_inf": "+Inf {count}",
+  "review_plate_mask_saturated": "Saturadas {count}",
+  "review_plate_no_valid": "Sem amostras válidas",
   "review_rejected": "Rejeitado",
   "common_panel_n": "Painel {n}",
   "review_frames_count": [
@@ -2909,10 +2922,11 @@
     }
   ],
   "review_mark_announcement": "{mark}: {what}. Escopo da biblioteca.",
+  "review_name": "Nome",
   "review_name_file": "Nome do arquivo",
-  "review_name_filter_night": "Filtro, noite, número",
-  "review_name_target_filter": "Alvo, filtro, exposição, número",
-  "review_name_night_camera": "Noite, câmera, ganho, temperatura, número",
+  "review_name_filter_night": "Filtro, noite",
+  "review_name_target_filter": "Alvo, filtro, exposição",
+  "review_name_night_camera": "Noite, câmera, ganho, temperatura",
   "review_quality_unreviewed_changed": "Não revisado · conteúdo alterado",
   "review_quality_unreviewed_pending": "Não revisado · verificação pendente",
   "review_member_included": "Incluído",
@@ -3125,8 +3139,10 @@
   "review_note_source_imported": "Importado de CSV do SubframeSelector",
   "review_note_basis": "Base",
   "measure_basis_channel": "linear, plano {index} de {count}",
-  "review_histogram_range": "ADU linear 0-{max}",
+  "review_histogram_range": "ADU linear {min} a {max}",
   "review_note_samples": "Amostras",
+  "review_note_samples_plane": "{count}, plano inteiro",
+  "review_plate_plane": "Plano: {basis}",
   "review_note_samples_value": "{count}, região exibida",
   "review_announce_frame": "{name}: frame {index} de {total}.",
   "review_announce_compare": "Comparar: {current} e {reference}",
@@ -4719,7 +4735,7 @@
   "review_compare_end": "Encerrar comparação",
   "review_compare_needs_other": "Precisa de outro frame",
   "review_compare_with_current": "Comparar com o atual",
-  "review_histogram_bin": "{from}-{to} ADU · {count} px · {percent} %",
+  "review_histogram_bin": "{from} a {to} ADU · {count} px · {percent} %",
   "review_histogram_bin_last": "≥ {from} ADU · {count} px · {percent} %",
   "review_histogram_extremes": "Mín {min} · Máx {max}",
   "review_import_measurements_ellipsis": "Importar medições…",
@@ -5436,6 +5452,7 @@
   "picker_place_searching": "Buscando",
   "picker_place_none": "Nenhum lugar encontrado",
   "picker_place_submit": "Buscar",
+  "picker_search_failed": "Falha na busca",
   "picker_locate": "Usar minha localização",
   "picker_locate_denied": "Acesso à localização negado",
   "picker_locate_unavailable": "Localização indisponível",
@@ -5795,6 +5812,8 @@
   "settings_label_rig_version": "Nova versão de {name}",
   "settings_matching_flat_rotation_order": "A rotação aceitável dos flats está acima do nível de aviso",
   "settings_matching_panel_overlap_order": "A sobreposição mínima dos painéis está acima da máxima",
+  "settings_matching_check_readout": "Modo de leitura",
+  "settings_matching_check_value": "Correspondência exata",
   "settings_matching_col_setting": "Configuração",
   "settings_matching_col_value": "Valor",
   "settings_matching_col_unit": "Unidade",
@@ -5814,6 +5833,8 @@
   "location_col_used": "Usado",
   "location_col_free": "Livre",
   "location_col_footprint": "Ocupação",
+  "location_footprint_not_read": "Não lido",
+  "location_footprint_read_failed": "Não foi possível ler as contagens de quadros e a ocupação.",
   "location_free_of": "{free} de {capacity}",
   "location_offline_count": [
     {
@@ -6320,6 +6341,7 @@
   "wrapup_cleanup_summary": "{links} links · {copies} cópias · {size}",
   "wrapup_cleanup_copy": "Cópia",
   "wrapup_cleanup_link": "Link",
+  "wrapup_cleanup_link_unproven": "Original sem registro; o link fica",
   "wrapup_cleanup_previous": "Em View (previous)",
   "wrapup_cleanup_view_title": "Limpar a View",
   "wrapup_col_detail": "Detalhe",
@@ -6450,10 +6472,12 @@
   "import_resplit_framings": "Separar de novo por enquadramento",
   "import_split_limits": "Divisão em sessões",
   "import_split_centre": "Limite do centro",
+  "import_split_not_applied": "Não aplicado",
   "import_split_rotation": "Limite de rotação",
   "import_split_settings": "Configurações: {value}",
   "import_split_use_settings": "Usar limites das Configurações",
   "import_split_settings_in_use": "Usando os limites de Configurações",
+  "import_split_apply": "Aplicar limites",
   "import_split_arcmin": [
     {
       "declarations": [
@@ -6637,7 +6661,9 @@
   "import_column_source": "Origem",
   "import_column_new": "Novos",
   "import_use_source": "Usar origem",
-  "import_add_library_folder": "Adicionar pasta da biblioteca",
+  "import_add_and_index": "Adicionar e indexar",
+  "import_add_existing_library_folder": "Adicionar pasta de biblioteca existente",
+  "import_choose_library_folder": "Escolher pasta da biblioteca",
   "import_sources": "Origens",
   "import_review_sessions": "Revisar sessões",
   "calibration_open_master": "Abrir master",
@@ -7334,9 +7360,9 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "{n} cópias corrigidas",
-        "count=*, countPlural=one": "{n} cópia corrigida",
-        "count=*, countPlural=*": "{n} cópias corrigidas"
+        "count=0, countPlural=*": "{n} valores corrigidos gravados em cópias corrigidas",
+        "count=*, countPlural=one": "{n} valor corrigido gravado em cópias corrigidas",
+        "count=*, countPlural=*": "{n} valores corrigidos gravados em cópias corrigidas"
       }
     }
   ],
@@ -7745,7 +7771,10 @@
   "import_block_duplicate_unproven": "Pode coincidir com um frame da biblioteca que não pôde ser verificado",
   "home_unavailable": "{what} ainda não está disponível.",
   "home_read_failed": "Não foi possível ler da biblioteca.",
+  "home_order_reset": "Ordem redefinida",
+  "home_reset_order": "Redefinir ordem",
   "home_scanning": "Escaneando",
+  "home_section_moved": "{section}: posição {position} de {count}",
   "home_adds": "Adiciona",
   "home_adds_target_subject": "Seu Alvo como objeto, com as metas do Projeto",
   "home_reading": "Lendo da biblioteca",
@@ -8151,6 +8180,7 @@
   "apply_field_binning_y": "Binning Y",
   "wrapup_recorded_at": "Registrado",
   "wrapup_archive_resumes": "O arquivamento parou antes de terminar: o PlateVault o retoma na próxima abertura",
+  "wrapup_archive_session_files": "Arquivos de {session}",
   "wrapup_kept_in_place": [
     {
       "declarations": [
@@ -8289,6 +8319,7 @@
   "targets_no_window_moon": "A Lua impede",
   "targets_no_window_short": "Mais curta que a janela mínima",
   "targets_no_window_no_overlap": "Escuridão e altitude nunca coincidem",
+  "targets_no_window_below_minimum": "Visível, mas nunca acima da altitude mínima",
   "targets_still_needed": "Ainda falta",
   "targets_no_open_goals": "Nenhum Projeto aberto tem meta para este Alvo",
   "targets_permission_granted": "Permitidas",
@@ -8447,7 +8478,10 @@
   ],
   "wrapup_cleanup_no_references": "Nenhum",
   "wrapup_cleanup_original_missing": "Nenhum original mantido registrado",
+  "wrapup_cleanup_original_path": "Original: {path}",
   "wrapup_cleanup_original_placed_from": "Colocado a partir deste original; não corresponde mais a ele",
+  "wrapup_cleanup_outcome_deleted": "Link apagado",
+  "wrapup_cleanup_outcome_trashed": "Movido para a Lixeira",
   "wrapup_cleanup_sha256": "SHA-256 {digest}",
   "wrapup_cleanup_row_label": "{path}, {detail}",
   "wrapup_cleanup_referenced_notice": [
@@ -8465,6 +8499,9 @@
       }
     }
   ],
+  "wrapup_cleanup_review_delete": "Links a apagar",
+  "wrapup_cleanup_review_stay": "Fica no lugar",
+  "wrapup_cleanup_review_trash": "Para a Lixeira",
   "review_stars_overlay": "Estrelas",
   "review_announce_stars_on": "Sobreposição de estrelas ativada",
   "review_announce_stars_off": "Sobreposição de estrelas desativada",
@@ -8542,7 +8579,6 @@
   ],
   "targets_filter_criteria": "Critérios de planejamento",
   "targets_filter_search_label": "Filtrar por nome ou ID de catálogo",
-  "targets_filter_search_placeholder": "Nome ou ID de catálogo",
   "targets_filter_lookup": "Pesquisar online",
   "projects_wrap_up_finish": "Concluir",
   "projects_wrap_up_back": "Voltar",

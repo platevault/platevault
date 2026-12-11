@@ -691,8 +691,8 @@
       "flowStep": "View layout and tool layouts (D-W99)",
       "owner": "069-application-handoff",
       "journeyStep": "J24/S8, J24/S13, J33/S8, J33/S9, J33/S10, J33/S13",
-      "spec": "069-application-handoff PREP-FR-16, PREP-FR-17, PREP-AC-32, PREP-AC-33, PREP-AC-34, PREP-AC-37, PREP-AC-29, PREP-AC-30, PREP-AC-31, PREP-AC-38; 065-project-goals PRJ-FR-28, PRJ-FR-29; D-W95, D-W99, D-W108, D-W114",
-      "action": "Inspect the View tree for Projects with one and several groups, multiple nights, filters, cameras and mosaic panel groups, and read the selected tool's Apply notes.",
+      "spec": "069-application-handoff PREP-FR-16, PREP-FR-17, PREP-AC-32, PREP-AC-33, PREP-AC-34, PREP-AC-37, PREP-AC-31, PREP-AC-38; 065-project-goals PRJ-FR-28, PRJ-FR-29; D-W95, D-W99, D-W108, D-W114",
+      "action": "Inspect the View tree for Projects with one and several groups, multiple nights, filters, cameras and mosaic panel groups.",
       "expect": "GROUP_ or PANEL_ appears only for multiple groups; NIGHT_ dates are hyphenated; Lights and Flats use FILTER values; Darks and Bias follow camera scope. Tool layouts and working folders are named under Processing/<Tool>/. A one-group Project has no group level, even for a single panel. A Project that mixes gain or offset carries GAIN_ or OFFSET_ parts in its folder names, and light folders end in their exposure (provisional).",
       "negative": "No run revision, run-group folder, shared Run Results or assembled-results folder appears, and tools never write into Output/."
     },

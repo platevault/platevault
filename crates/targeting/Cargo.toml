@@ -26,6 +26,11 @@ path = "src/lib.rs"
 # workspace level today — only `cargo build/test -p targeting` in isolation
 # gets heavier. Correctness of the single normalization choke-point wins that
 # trade.
+#
+# spec 050 Extraction 3 (astro_plan-d0syr): `identity` now derives its
+# UUIDv5 ids through `simbad_resolver::identity` as well; golden tests in
+# `src/identity.rs` pin the ids. `uuid` stays a direct dependency because
+# `Uuid` is in this crate's public API and `relations` uses it.
 
 [dependencies]
 target-match = "0.5.1"

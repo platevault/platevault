@@ -17,8 +17,10 @@ import { useMessages } from "@/app/preferences"
 import { UnknownValue } from "@/components/app/feedback"
 import { failureMessage } from "@/components/app/run-result"
 import { CornerGrid, type CornerOverlay, type RegionRect } from "@/components/domain/corner-grid"
+import { PlateEvidence, PlateStack } from "@/components/domain/plate-evidence"
 import { Plate, type PlateLayer, type PlateView, type ViewWindow } from "@/components/domain/plate"
 import { availabilityWord } from "./columns"
+import { integerSamples, planeBasisWord, planeHistogram } from "./plate-evidence"
 import { zoneStats } from "./pixels"
 import { useFramePixels, useFrameStars } from "./queries"
 import { drawStars, hitStar } from "./stars"
@@ -75,8 +77,14 @@ export function FramePlate({ frame, view, onView, corners, overlay, label, stars
     return <UnknownValue label={m.review_no_pixels()} reason={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} />
   }
   if (!pixels.image) return <UnknownValue label={m.status_pending()} />
-  if (corners) return <CornerGrid image={pixels.image} measure={measure} stretch={view.stretch} overlay={overlay} label={label} />
-  return <Plate image={pixels.image} view={view} onView={onView} label={label} onWindow={setShown} layer={starsOn ? layer : undefined} />
+  const surface = corners ? (
+    <CornerGrid image={pixels.image} measure={measure} stretch={view.stretch} overlay={overlay} label={label} />
+  ) : (
+    <Plate image={pixels.image} view={view} onView={onView} label={label} onWindow={setShown} layer={starsOn ? layer : undefined} />
+  )
+  const plane = pixels.preview?.planes[0] ?? null
+  const evidence = <PlateEvidence histogram={plane && pixels.preview ? planeHistogram(plane, pixels.image, integerSamples(pixels.preview)) : null} basis={plane ? planeBasisWord(m, plane.basis) : null} masks={plane?.masks ?? null} detail={pixels.detail} />
+  return <PlateStack evidence={evidence}>{surface}</PlateStack>
 }
 
 /** A theme colour for the canvas, which cannot read a CSS variable itself. */

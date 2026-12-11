@@ -1,7 +1,7 @@
 ---
 id: J10
 title: Configure appearance, per-library defaults, and trust the app is fully localized
-version: 18
+version: 19
 status: draft
 last_reviewed: 2026-07-17
 actors: [astrophotographer]
@@ -374,15 +374,14 @@ Note: Release builds lack the /dev/contracts palette entry by design
   two-state Bottom/Right toggle with no way back to Auto once touched).
 
 ### S12 — Choose the app's display language {#S12}
-- **Do:** In Appearance, use the Language control below Theme to pick a
+- **Do:** In Appearance, use the Language select below Theme to pick a
   different language by its own native name (e.g. "Português (Brasil)");
-  reach it by keyboard (arrow keys move the selection, matching the same
-  radio-group pattern as the Cleanup per-type action control).
+  reach it by keyboard like any select in Settings.
 - **Expect:** Each option shows a flag next to the language's own name for
   itself (e.g. "🇧🇷 Português (Brasil)"), but the option's accessible name is
   the native name alone — the flag is decorative and never announced to
-  assistive technology (research D6). The current selection is exposed via
-  `aria-checked`. Text elsewhere in Settings (other panes, nav labels)
+  assistive technology (research D6). The selected option is shown in the
+  select's value. Text elsewhere in Settings (other panes, nav labels)
   updates immediately with no reload — an already-open bottom log panel, or
   a scroll position, are unaffected. The choice survives an app restart.
 - **Expect:** Two languages are offered — English (en-GB) and Brazilian
@@ -612,3 +611,12 @@ Note: Release builds lack the /dev/contracts palette entry by design
   At 125% zoom, this minimum is a 1024×512 CSS viewport; the corrected
   150%-at-minimum viewport is about 853×427 CSS pixels.
   Evidence: D-W163, astro-plan-ocyuc.2, PR #1889 · by: WindowDocs (intent-gated)
+
+- **Δ19** 2026-12-11 · S12 · behavior-change
+  The language control is a select in Appearance (and in first-run setup),
+  not a radiogroup. Spec 064 (LIB-FR-21, LIB-AC-23, Round 11 decisions
+  D-W143/D-W148) moved it to a select on purpose; the code has been a select
+  since 22309e4e1. This entry aligns S12 with that. Native-name labels and
+  flags are unchanged.
+  Evidence: specs/064-library-inventory/spec.md LIB-FR-21, LIB-AC-23 ·
+  bead astro_plan-jk111 · by: w1-ui (worker)

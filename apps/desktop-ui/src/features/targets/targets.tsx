@@ -490,7 +490,7 @@ function useSearchBox(fromUrl: string, commit: (q: string) => void) {
     }, SEARCH_DELAY_MS)
     return () => window.clearTimeout(timer)
   }, [text])
-  return { label: m.targets_filter_search_label(), placeholder: m.targets_filter_search_placeholder(), value: text, onChange: setText }
+  return { label: m.targets_filter_search_label(), value: text, onChange: setText }
 }
 
 /** A list row as the search-result action takes it: a saved Target from the library, else a bundled catalogue entry. */
