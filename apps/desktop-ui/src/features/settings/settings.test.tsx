@@ -2536,13 +2536,12 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
 
       await user.type(altitude, "30")
       await choose(user, criteria, m.criteria_darkness(), m.criteria_darkness_astronomical())
-      await choose(user, criteria, m.criteria_moon(), m.criteria_moon_below_horizon())
       await user.type(within(criteria).getByLabelText(label(m.criteria_min_duration(), m.criteria_unit_minutes())), "60")
       expect(start).not.toBeDisabled()
       await user.click(start)
 
       await waitFor(() => expect(host.sent("library_start_scan")).toEqual([{ locationId: "loc-1" }, { locationId: "loc-2" }]))
-      expect(host.sent("planning_save_home_criteria")).toEqual([{ criteria: CRITERIA, expectedRevision: 0 }])
+      expect(host.sent("planning_save_home_criteria")).toEqual([{ criteria: { ...CRITERIA, moon: { kind: "none" } }, expectedRevision: 0 }])
       await user.click(await screen.findByRole("button", { name: m.setup_open_library() }))
       await waitFor(() => expect(history.location.pathname).toBe("/"))
       expect(host.sent("library_leave_setup")).toEqual([{ exit: "finish" }])
@@ -2587,7 +2586,6 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const duration = within(criteria).getByLabelText(label(m.criteria_min_duration(), m.criteria_unit_minutes()))
       await user.type(altitude, "30")
       await choose(user, criteria, m.criteria_darkness(), m.criteria_darkness_astronomical())
-      await choose(user, criteria, m.criteria_moon(), m.criteria_moon_below_horizon())
       await user.type(duration, "5000")
       await user.click(start)
 

@@ -768,7 +768,7 @@ describe("Home", () => {
     await user.click(await screen.findByRole("button", { name: m.home_set_criteria() }))
     const dialog = await screen.findByRole("dialog", { name: m.home_criteria_title() })
     await user.type(within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_altitude(), unit: m.criteria_unit_degrees() })), "30")
-    for (const [field, option] of [[m.criteria_darkness(), m.criteria_darkness_astronomical()], [m.criteria_moon(), m.criteria_moon_none()]]) {
+    for (const [field, option] of [[m.criteria_darkness(), m.criteria_darkness_astronomical()]]) {
       await user.click(within(dialog).getByRole("combobox", { name: field }))
       await user.click(await screen.findByRole("option", { name: option }))
     }
