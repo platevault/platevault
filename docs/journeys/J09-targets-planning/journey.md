@@ -1,7 +1,7 @@
 ---
 id: J09
 title: Find, add, and plan around an astrophotography target
-version: 8
+version: 9
 status: draft
 last_reviewed: 2026-07-14
 actors: [astrophotographer]
@@ -106,83 +106,19 @@ configured) real per-site astronomy for tonight.
   Trace: `apps/desktop/src/app/Sidebar.tsx`,
   `apps/desktop/src/features/targets/TargetList.tsx`.
 
-### S2 — Add a target {#S2}
-- **Do:** Open Add target and type a name or designation.
-- **Expect:** Local, offline typeahead results appear first (from the bundled
-  seed plus any previously cached lookups). Confirming a local match persists
-  exactly one canonical target row — re-adding the same target never creates
-  a duplicate. If the name isn't in the local seed/cache, the app also tries
-  a SIMBAD lookup on-demand while the user keeps typing; once the query is
-  long enough, an "unresolved" outcome (including "offline" / online
-  resolution disabled) is shown as a plain, non-fatal state, never as an
-  error. If both the local and SIMBAD phases come up empty, the dialog offers
-  an explicit "search more catalogues" action (falls back to SIMBAD's wider
-  Sesame/NED/VizieR lookup) framed as a next step, not a dead end; pressing
-  Enter triggers that same action only when it is the sole actionable thing
-  on screen (zero suggestions) — with any suggestion present, Enter selects
-  the highlighted one instead. A resolved lookup (any phase) is cached so the
-  same name resolves instantly next time.
-- **Expect (negative):** An unresolvable name never fabricates a row; the
-  dialog states the outcome inline instead. The results dropdown and the
-  "no matches" message now paint above the Add-target/Create-project dialog
-  (raised stacking order) and are visible/clickable for a real mouse-driven
-  user — previously correct in the DOM but clipped invisible beneath the
-  dialog.
-- **Expect (negative):** A damaged resolve cache never takes the app down and
-  never loses anything the user authored: a cache file left truncated by an
-  unclean shutdown or a torn write is deleted and recreated, because the cache
-  is a reproducible projection of the bundled seed and the stored canonical
-  targets. If the file cannot be recreated, the failure is reported as a
-  resolve error rather than crashing.
-- **Trace:** commits 6b263a1e, 94dfa492, 1efdc0c5, fd87e99c, 6a51dfd5,
-  ba68bf27; journey-run-2026-07-14.md Journey 9 section. PR #905 fixes #815
-  (`apps/desktop/src/features/targets/AddTargetDialog.tsx`).
-- **Trace (cache recovery):**
-  `crates/targeting/resolver/src/simbad/cache.rs:35-52` (a redb file that
-  aborts the open through a release-live `assert!` is deleted and reopened
-  once), `:53-67` (`ResolveError::Network` when it cannot be removed or
-  recreated); PR #1719.
+### S2 — Add a target from a search result {#S2}
+- **Do:** On Targets, type a name or designation in the search box and click a result that is not in My targets.
+- **Expect:** Search covers My targets, the bundled catalogues and, only while online lookup is on, the provider chosen in Settings › Target lookup. Each result names its source. Clicking a result not in My targets adds it as a favourite: the Target is written once into the library and My targets, its source changes to My targets, and the search stays open. Re-adding the same Target never creates a second row. Clicking a result already in My targets opens it.
+- **Expect:** Result rows carry no Add button, and there is no separate Add target dialog. A failed add shows the error with Retry. An unresolvable name shows no row and no fabricated Target.
+- **Expect (negative):** A damaged resolve cache never takes the app down and never loses anything the user authored: a cache file left truncated by an unclean shutdown or a torn write is deleted and recreated, because the cache is a reproducible projection of the bundled seed and the stored canonical targets. If the file cannot be recreated, the failure is reported as a resolve error rather than crashing.
+- **Trace:** `072 PLAN-TGT-FR-03` (`specs/072-observing-plans/spec.md:149`); `apps/desktop-ui/src/features/targets/targets.tsx:115-137`; `crates/targeting/resolver/src/simbad/cache.rs:35-52` (a redb file that aborts the open through a release-live `assert!` is deleted and reopened once), `:53-67` (`ResolveError::Network` when it cannot be removed or recreated); PR #1719.
 
-### S3 — Review and edit target identity {#S3}
-- **Do:** Open a target's detail panel. Add or remove an alias, set or clear
-  a display label, write an observing note. Resize the window across the
-  1400px logical-width threshold; separately, use the panel's per-page pin
-  to force a placement.
-- **Expect:** The detail panel shows real identity data (designation, type,
-  coordinates, source, and an optional catalog id — shown as an explicit
-  unresolved value, not omitted, when the target has no SIMBAD OID).
-  Adding a user alias attaches it to the target with a visible "Remove"
-  control; catalog-provided aliases have none. Setting or clearing a
-  display label updates the detail heading immediately. Notes save and
-  persist across a restart. The panel docks to the SIDE, full-height and
-  drag-resizable, when the window is ≥1400px logical wide (the shared
-  adaptive-dock default — Targets passes no page-specific threshold), and
-  to the BOTTOM below that width; the chosen side-dock width persists across
-  restarts, and a per-page pin (Auto/Side/Bottom) overrides the automatic
-  width-based choice when set. A linked project in the detail's Projects
-  list shows its lifecycle state (e.g. "Archived") with the same
-  StatusTag styling every other project surface uses, not raw unstyled
-  text. Every section — the altitude graph, alias
-  list/add control, display-label editor, notes, Coverage/links sections,
-  and the panel's own back button — is reachable by scrolling within the
-  panel in either placement; nothing below the altitude graph is clipped or
-  unreachable (previously a real defect, issue #816: the panel's fill-mode
-  container clipped everything below the graph with no scroll affordance —
-  fixed by the adaptive dock's scrollable panel body).
-- **Expect (negative):** A catalog-provided alias has no remove control. A
-  user-added alias is NOT searchable from the list (S1), and a changed
-  display label does NOT propagate to the list row, until the Targets list
-  is reloaded/remounted — the detail view and the list are not live-linked
-  today (open defect, issue #658, P2, reproduced twice in the 2026-07-14
-  validation run; unaffected by the dock/scroll fix above — a distinct
-  live-link gap, not a layout gap).
-- **Trace:** issue #658 (open, live-link gap, unaffected by spec-054);
-  issue #816 (dissolved — fixed by spec-054 adaptive dock, see Δ6);
-  journey-run-2026-07-14.md Journey 9 section; `TargetDetailV2.tsx` (wraps
-  `DetailPanel fill`, own `.pv-planner__scroll` region); spec-054/FR-001
-  (adaptive side/bottom placement), FR-003 (per-page pin), FR-005
-  (resizable/persistent side width). FR-002 (a Targets-specific 1500px
-  threshold) was never delivered — superseded, no tracked issue.
+### S3 — Read a target's catalogue record {#S3}
+- **Do:** Click a row in Targets to open the Target's detail page, and read its Identity section.
+- **Expect:** The detail page shows the catalogue record as values: designation, aliases, type, coordinates with their reference frame, and size. A missing value renders as an explicit unknown state, never omitted or fabricated. The page scrolls, so every section is reachable at any window width.
+- **Expect:** A linked Project in the Projects section shows its lifecycle state (for example "Archived") with the same status badge every other Project surface uses.
+- **Expect (negative):** The page has no alias editor, display-label editor or note field. Searching an alias still finds its Target.
+- **Trace:** `072 PLAN-TGT-FR-14` (`specs/072-observing-plans/spec.md:184`); `064 LIB-FR-13` (`specs/064-library-inventory/spec.md:102`); `apps/desktop-ui/src/features/targets/target.tsx:2-26,373-377`.
 
 ### S4 — Read tonight's real per-site astronomy {#S4}
 - **Do:** With an observing site configured, open a target's row or detail
@@ -240,9 +176,7 @@ configured) real per-site astronomy for tonight.
 ## Success criteria
 
 - SC1: Searching a target's designation and searching any of its aliases
-  (catalog, or user-added since the list was last loaded) both resolve to
-  the same row (S1, S3) — not currently true for an alias added in the same
-  session without an intervening list reload (see S3, issue #658).
+  (catalogue aliases) both resolve to the same row (S1, S3).
 - SC2: Adding a target already in the library never creates a second row for
   it (S2).
 - SC3: Every stubbed or site-dependent planner value is either a real
@@ -337,3 +271,7 @@ shipped for this surface — left out of current-truth steps.
   so nothing user-authored is lost, and a file that cannot be recreated is
   reported as a resolve error.
   Evidence: PR #1719 (54615f80e) · by: journey-scribe (intent-gated)
+
+- **Δ9** 2026-12-11 · S2, S3 · behavior-change
+  A Target is added by clicking a search result, with no Add target dialog. A Target's detail page shows the catalogue record as values, with no alias, label or note editors.
+  Evidence: specs/072-observing-plans PLAN-TGT-FR-03,14; astro_plan-801zg · by: journey-scribe (intent-gated)

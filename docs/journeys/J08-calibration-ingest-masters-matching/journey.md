@@ -1,7 +1,7 @@
 ---
 id: J08
 title: Ingest calibration masters and match them to sessions
-version: 12
+version: 13
 status: draft
 last_reviewed: 2026-07-15
 actors: [astrophotographer]
@@ -175,47 +175,17 @@ assigned through an explicit, confirmable action — never silently.
   The reveal action opens the master's own folder using the OS-native label
   (e.g. "Show in File Explorer" on Windows).
 
-### S6 — Review ranked candidate sessions {#S6}
-- **Do:** From a project, or the Calibration page's matching view, select an
-  unassigned master.
-- **Expect:** Ranked candidate sessions to calibrate appear before any
-  assignment, each showing real context (target, filter, night, frame
-  count) with a confidence value and mismatch indicators. A session whose
-  fingerprint fails a hard rule (e.g. wrong gain) shows with a mismatch
-  indicator rather than being silently hidden. Absent context never
-  fabricates a value (no "1x1" binning placeholder, no empty-string camera)
-  — absence renders as an explicit unresolved state.
-- **Expect:** Camera body identity is compared as its own dimension. Two
-  frames whose headers carry different body serials never appear as candidates
-  for each other — that is a hard exclusion, and forcing the assignment past
-  it (S7) lists it among the violations. When neither side records a body the
-  dimension is skipped and the score is unchanged. When exactly one side
-  records one, the candidate stays, at 0.1 below the confidence it would
-  otherwise have, and carries a "metadata missing" entry against the camera
-  dimension so the unproven agreement is visible rather than assumed.
-- **Expect:** The suggestion status summarising a multi-kind request is
-  reduced per kind, so a dark's confidence is never compared against a bias's.
-- **Expect (negative):** Matching results are unaffected by missing-value
-  display handling — ranking is computed on option-typed session/master
-  info, never on the display DTO.
-- **Expect (negative):** A body serial is claimed only where the header
-  supports one: a `CAMERAID` equal to the `INSTRUME` model, or with an empty
-  trailing segment, or absent, yields no identity, and the dimension is then
-  skipped rather than compared against a fabricated value.
-- **Trace:** issue-620, spec-030 FR-135-FR-140; PR #849
-  (`crates/app/calibration/src/matching/` de-zeroing);
-  `crates/calibration/core/src/rules/mod.rs:49`
-  (`UNKNOWN_CAMERA_BODY_PENALTY = 0.1`), `:51-61` (`camera_bodies_conflict` —
-  only two present-and-different ids conflict), `:63-99`
-  (`optional_camera_rule`), used by `rules/dark.rs:56`, `rules/bias.rs:59`,
-  `rules/flat.rs:67`; `crates/calibration/core/src/assign.rs:113-123` (the
-  same predicate feeds an override's violation list);
-  `crates/calibration/core/src/candidate.rs:72`, `:111-114`
-  (`MismatchReason::MetadataMissing`) rendered at
-  `apps/desktop/src/features/calibration/MatchCandidatesPanel.tsx:73-84`,
-  `:153-171`; PR #1742. Per-kind status reduction:
-  `crates/app/calibration/src/matching/suggest.rs`
-  (`multi_kind_suggest_status`), PR #1730.
+### S6 — Read a session's matches and why {#S6}
+- **Do:** Open a light session and read its Calibration region, then open **Why this match** for a pinned or suggested master. Open the session's Project and its Calibrate step.
+- **Expect:** Matching runs at session ingestion, once per kind (dark, flat, bias), and again for a session still waiting when masters are imported later. A match that passes every check inside its window is pinned; any other match stays a suggestion that needs confirmation. A kind with nothing yet reads **waiting**.
+- **Expect:** **Why this match** lists compatible, incompatible and unknown criteria for each pinned and suggested master, with the dates of both sides, and stays available after pinning. Absent context never fabricates a value (no "1x1" binning placeholder, no empty-string camera); absence renders as an explicit unresolved state.
+- **Expect:** A Project's Calibrate step is read-only: it shows the calibration each group's nights get and offers no assignment. The Project never matches calibration itself.
+- **Expect:** Camera body identity is compared as its own dimension. Two frames whose headers carry different body serials never match each other — that is a hard exclusion, and forcing the assignment past it (S7) lists it among the violations. When neither side records a body the dimension is skipped and the score is unchanged. When exactly one side records one, the match stays at 0.1 below the confidence it would otherwise have, with a "metadata missing" entry against the camera dimension.
+- **Expect:** The suggestion status summarising a multi-kind request is reduced per kind, so a dark's confidence is never compared against a bias's.
+- **Expect (negative):** No ranked candidate list of Projects or sessions is offered from a master; selection starts at the session. Matching results are unaffected by missing-value display handling — ranking is computed on option-typed session/master info, never on the display DTO.
+- **Expect (negative):** A body serial is claimed only where the header supports one: a `CAMERAID` equal to the `INSTRUME` model, or with an empty trailing segment, or absent, yields no identity, and the dimension is then skipped rather than compared against a fabricated value.
+- **Trace:** `068 CAL-FR-02,03,09,10` (`specs/068-calibration-inputs/spec.md:79-80,86-87`); `apps/desktop-ui/src/features/library/session-page.tsx:117-141`; issue-620, spec-030 FR-135-FR-140; PR #849;
+  `crates/calibration/core/src/rules/mod.rs:49` (`UNKNOWN_CAMERA_BODY_PENALTY = 0.1`), `:51-61` (`camera_bodies_conflict`), `:63-99` (`optional_camera_rule`), used by `rules/dark.rs:56`, `rules/bias.rs:59`, `rules/flat.rs:67`; `crates/calibration/core/src/assign.rs:113-123`; `crates/calibration/core/src/candidate.rs:72`, `:111-114` (`MismatchReason::MetadataMissing`); PR #1742. Per-kind status reduction: `crates/app/calibration/src/matching/suggest.rs` (`multi_kind_suggest_status`), PR #1730.
 
 ### S7 — Assign a master to a session {#S7}
 - **Do:** Assign a candidate master to a session; separately, cancel an
@@ -255,8 +225,7 @@ assigned through an explicit, confirmable action — never silently.
   master files (S1) yields one Calibration-page row per master (S3), each
   showing real values or an explicit unresolved state — never a fabricated
   zero.
-- SC2: An unassigned master's candidate list (S6) is visible before any
-  assignment and every hard-rule mismatch is shown, never hidden.
+- SC2: A session's Why this match (S6) is visible for every pinned and suggested master, before and after pinning, and every hard-rule mismatch is shown, never hidden.
 - SC3: No calibration assignment ever applies without an explicit confirm
   (S7).
 - SC4: Zero files backed by unreadable headers appear as masters: a corrupt
@@ -380,3 +349,7 @@ assigned through an explicit, confirmable action — never silently.
   Evidence: PR #1692 (03d61d21b),
   `crates/calibration/core/src/rules/mod.rs:167` (`apply_age_rule`) · by:
   journey-scribe (intent-gated)
+
+- **Δ13** 2026-12-11 · S6, SC2 · behavior-change
+  Matching runs per session at ingestion and the Project's Calibrate step is read-only, so S6 reads a session's matches and Why this match instead of ranking candidate sessions for a master.
+  Evidence: specs/068-calibration-inputs CAL-FR-02,03,09,10; astro_plan-801zg · by: journey-scribe (intent-gated)
