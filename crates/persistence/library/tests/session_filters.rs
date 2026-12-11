@@ -174,7 +174,7 @@ impl World {
     }
 
     async fn counts(&self) -> SessionFilterCounts {
-        self.catalog.session_filter_counts().await.unwrap()
+        self.catalog.session_filter_counts(DiskProbe).await.unwrap()
     }
 }
 

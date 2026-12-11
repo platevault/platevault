@@ -644,6 +644,20 @@ async fn library_saves_check_the_revision_and_store_nothing_on_failure() {
 }
 
 #[tokio::test]
+async fn a_library_save_with_a_negative_min_altitude_names_it_and_stores_nothing() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let before = catalog.library_plan_criteria().await.unwrap();
+
+    let mut invalid = PlanCriteriaValues::SEED;
+    invalid.min_altitude_deg = -1.0;
+    let error = catalog.save_library_plan_criteria(before.revision, &invalid).await.unwrap_err();
+    assert_eq!(kind(&error), "invalid_input");
+    assert_eq!(field(&error), "minAltitudeDeg");
+    assert_eq!(catalog.library_plan_criteria().await.unwrap(), before);
+}
+
+#[tokio::test]
 async fn a_project_override_round_trips_with_nulls_and_only_its_bands() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();

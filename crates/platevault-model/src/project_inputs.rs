@@ -123,12 +123,15 @@ impl GroupKeywords {
     /// # Errors
     /// `InvalidInput` for an invalid keyword or two that read the same.
     pub fn new(group: &str, panel: &str) -> Result<Self, LibraryError> {
-        Self::from_keywords(GroupKeyword::new(group)?, GroupKeyword::new(panel)?)
+        let group = GroupKeyword::new(group).map_err(|error| error.within_field("group"))?;
+        let panel = GroupKeyword::new(panel).map_err(|error| error.within_field("panel"))?;
+        Self::from_keywords(group, panel)
     }
 
     fn from_keywords(group: GroupKeyword, panel: GroupKeyword) -> Result<Self, LibraryError> {
         if group.as_str().eq_ignore_ascii_case(panel.as_str()) {
-            return Err(invalid(format!("GROUP and PANEL keywords both read {}", group.as_str())));
+            let message = format!("GROUP and PANEL keywords both read {}", group.as_str());
+            return Err(LibraryError::invalid_field("panel", message));
         }
         Ok(Self { group, panel })
     }
@@ -175,14 +178,16 @@ pub struct GroupName(String);
 
 impl GroupName {
     /// # Errors
-    /// `InvalidInput` for a blank name or a control character.
+    /// `InvalidInput` naming the `name` field for a blank name or a control
+    /// character: every command that takes a group name calls it `name`.
     pub fn new(name: &str) -> Result<Self, LibraryError> {
         let name = name.trim();
         if name.is_empty() {
-            return Err(invalid("a group name is blank".into()));
+            return Err(LibraryError::invalid_field("name", "a group name is blank"));
         }
         if name.chars().any(char::is_control) {
-            return Err(invalid(format!("group name {name:?} holds a control character")));
+            let message = format!("group name {name:?} holds a control character");
+            return Err(LibraryError::invalid_field("name", message));
         }
         Ok(Self(name.to_owned()))
     }
@@ -317,8 +322,9 @@ impl ProjectGroup {
     /// # Errors
     /// `InvalidInput` for invalid optics or framing.
     pub fn validate(&self) -> Result<(), LibraryError> {
-        self.optics.validate()?;
-        self.framing.as_ref().map_or(Ok(()), FramingEvidence::validate)
+        self.optics.validate().map_err(|error| error.within_field("optics"))?;
+        let framing = self.framing.as_ref().map_or(Ok(()), FramingEvidence::validate);
+        framing.map_err(|error| error.within_field("framing"))
     }
 }
 
@@ -372,9 +378,12 @@ pub struct CopyBasis {
 pub enum HeldFrameState {
     /// The copy is live: not Retired and not Trashed.
     Resolved,
-    /// The copy is history only (its location retired, or it was Trashed). The
-    /// Project keeps holding it by name; no decision transfers to a new copy.
+    /// The copy is history only (its location retired). The Project keeps
+    /// holding it by name; no decision transfers to a new copy.
     Unresolved,
+    /// The frame went to the OS Trash. The Project still lists it, marked
+    /// "Trashed" (LIB-FR-18); like Unresolved, no decision transfers.
+    Trashed,
 }
 
 /// One copy a Project holds and whether it resolves to a live frame.
@@ -541,42 +550,53 @@ impl ProjectDesired {
     pub fn validate(&self) -> Result<(), LibraryError> {
         let mut groups = BTreeSet::new();
         let mut names = BTreeSet::new();
-        for group in &self.groups {
-            group.validate()?;
+        let field = |list: &str, index: usize, name: &str| format!("{list}.{index}.{name}");
+        let refuse =
+            |field: String, message: String| Err(LibraryError::invalid_field(&field, message));
+        for (index, group) in self.groups.iter().enumerate() {
+            group.validate().map_err(|error| error.within_field(&format!("groups.{index}")))?;
             if !groups.insert(group.id) {
-                return Err(invalid(format!("group {} is listed twice", group.id)));
+                let message = format!("group {} is listed twice", group.id);
+                return refuse(field("groups", index, "id"), message);
             }
             if !names.insert(group.name.key()) {
-                return Err(invalid(format!("two groups are named {}", group.name.as_str())));
+                let message = format!("two groups are named {}", group.name.as_str());
+                return refuse(field("groups", index, "name"), message);
             }
         }
         let mut sessions = BTreeMap::new();
-        for member in &self.sessions {
+        for (index, member) in self.sessions.iter().enumerate() {
             if !groups.contains(&member.group_id) {
-                return Err(invalid(format!(
+                let message = format!(
                     "session {} sits in group {}, which the Project lacks",
                     member.session_id, member.group_id
-                )));
+                );
+                return refuse(field("sessions", index, "groupId"), message);
             }
             if sessions.insert(member.session_id, member.group_id).is_some() {
-                return Err(invalid(format!("session {} is held twice", member.session_id)));
+                let message = format!("session {} is held twice", member.session_id);
+                return refuse(field("sessions", index, "sessionId"), message);
             }
         }
         let mut keys = BTreeSet::new();
         let mut copies = BTreeSet::new();
-        for capture in &self.captures {
-            capture.validate()?;
+        for (index, capture) in self.captures.iter().enumerate() {
+            capture.validate().map_err(|error| error.within_field(&format!("captures.{index}")))?;
             if !sessions.contains_key(&capture.session_id) {
-                return Err(invalid(format!(
+                let message = format!(
                     "capture {} belongs to session {}, which the Project doesn't hold",
                     capture.capture_key, capture.session_id
-                )));
+                );
+                return refuse(field("captures", index, "sessionId"), message);
             }
             if !keys.insert(capture.capture_key) {
-                return Err(invalid(format!("capture {} is held twice", capture.capture_key)));
+                let message = format!("capture {} is held twice", capture.capture_key);
+                return refuse(field("captures", index, "captureKey"), message);
             }
-            if let Some(copy) = capture.copies.iter().find(|copy| !copies.insert(copy.asset_id)) {
-                return Err(invalid(format!("copy {} is allocated twice", copy.asset_id)));
+            if let Some(copy) = capture.copies.iter().position(|copy| !copies.insert(copy.asset_id))
+            {
+                let message = format!("copy {} is allocated twice", capture.copies[copy].asset_id);
+                return refuse(format!("captures.{index}.copies.{copy}.assetId"), message);
             }
         }
         Ok(())
