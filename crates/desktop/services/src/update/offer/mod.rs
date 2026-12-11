@@ -111,9 +111,10 @@ const REQUEST_PREFIX: &str = "update-offer-";
 
 /// The request identifier a release's offer notification had before alerts
 /// were keyed by their check: `update-offer-<version>`. An earlier run's
-/// notification may still carry one.
+/// notification may still carry one. Only tests post one now.
+#[cfg(test)]
 #[must_use]
-pub fn request_for(version: &str) -> String {
+pub(crate) fn request_for(version: &str) -> String {
     format!("{REQUEST_PREFIX}{version}")
 }
 
@@ -127,7 +128,7 @@ fn request_for_alert(run: u64, alert: &Alert) -> String {
 
 /// The release the offer notification `request` was posted for; `None` for
 /// any other notification. Reads both [`request_for_alert`] and the older
-/// [`request_for`].
+/// unkeyed `update-offer-<version>` form.
 #[must_use]
 pub fn version_of(request: &str) -> Option<&str> {
     let rest = request.strip_prefix(REQUEST_PREFIX)?;
