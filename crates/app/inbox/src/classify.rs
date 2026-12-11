@@ -797,19 +797,50 @@ pub(crate) async fn fence_group(
     before: &str,
     key: &str,
 ) -> Result<Vec<persistence_inbox::repositories::inbox::InboxItemRow>, ContractError> {
+    Ok(fence_group_items(conn, source_group_id, before, key).await?.children)
+}
+
+/// The items of a source group as [`fence_group_items`] read them.
+struct GroupItems {
+    /// The keyed children, ordered by group key.
+    children: Vec<persistence_inbox::repositories::inbox::InboxItemRow>,
+    /// The folder's own legacy rows (group key `''`, not a master).
+    legacy: Vec<persistence_inbox::repositories::inbox::InboxItemRow>,
+}
+
+impl GroupItems {
+    /// The rows whose saved frame types decide the next split: the
+    /// children, or the legacy rows of a group not split yet.
+    fn manual_sources(&self) -> &[persistence_inbox::repositories::inbox::InboxItemRow] {
+        if self.children.is_empty() {
+            &self.legacy
+        } else {
+            &self.children
+        }
+    }
+}
+
+/// [`fence_group`], also returning the group's legacy rows.
+async fn fence_group_items(
+    conn: &mut SqliteConnection,
+    source_group_id: &str,
+    before: &str,
+    key: &str,
+) -> Result<GroupItems, ContractError> {
     let items = repo::list_group_items_with_plan_links_conn(conn, source_group_id)
         .await
         .map_err(|e| db_internal_ctx(e, "classify: re-read group revision"))?;
     let linked = items.iter().filter(|(_, l)| *l).map(|(r, _)| r.id.clone()).min();
-    let children: Vec<_> =
-        items.into_iter().map(|(r, _)| r).filter(|r| !r.group_key.is_empty()).collect();
+    let (children, legacy): (Vec<_>, Vec<_>) =
+        items.into_iter().map(|(r, _)| r).partition(|r| !r.group_key.is_empty());
     if revision_of(children.iter()) != before {
         return Err(stale_classification(key));
     }
-    match linked {
-        Some(id) => Err(has_open_plan(&id)),
-        None => Ok(children),
+    if let Some(id) = linked {
+        return Err(has_open_plan(&id));
     }
+    let legacy = legacy.into_iter().filter(|r| r.is_master_item == 0).collect();
+    Ok(GroupItems { children, legacy })
 }
 
 /// The refusal for a rescan that would change a child an open plan uses.
@@ -922,11 +953,12 @@ pub async fn classify_source_group(
         .begin()
         .await
         .map_err(|e| db_internal_ctx(e, "classify source group: begin transaction"))?;
-    let before = fence_group(&mut tx, &sg.id, &revision_before, &sg.id).await?;
+    // A group not split yet takes the frame types saved on its legacy row.
+    let before = fence_group_items(&mut tx, &sg.id, &revision_before, &sg.id).await?;
     let children = classify_group_conn(
         &mut tx,
         &group,
-        &before,
+        before.manual_sources(),
         &scan.file_work,
         &current,
         &identity_by_path,
@@ -6759,6 +6791,38 @@ mod tests {
             classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
             let again = keys(&inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap());
             assert_eq!(again, first);
+        }
+
+        /// astro_plan-bqtq3: the first split of a group reads the frame type
+        /// saved on its legacy item, groups with it and seeds the child.
+        #[tokio::test]
+        async fn first_split_uses_the_legacy_items_saved_type() {
+            let db = test_db().await;
+            let (sg, item) = ("sg-bqtq3", "item-bqtq3");
+            let tmp = tempfile::tempdir().unwrap();
+            write_fits_full(
+                tmp.path(),
+                "light_a.fits",
+                "Light Frame",
+                Some("M42"),
+                Some("Ha"),
+                Some(300.0),
+                None,
+            );
+            insert_source_group_with_item(&db, sg, item, "root-bqtq3", "").await;
+            inbox_repo::update_inbox_item_state(db.pool(), item, "plan_open").await.unwrap();
+            classify(db.pool(), force(item, tmp.path())).await.unwrap();
+            repo::set_overrides(db.pool(), item, "light_a.fits", Some("bias"), None, None, None)
+                .await
+                .unwrap();
+
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+
+            let rows = inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap();
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert!(rows[0].group_key.starts_with("type=bias"), "{}", rows[0].group_key);
+            let evidence = inbox_repo::list_evidence(db.pool(), &rows[0].id).await.unwrap();
+            assert_eq!(evidence[0].manual_override.as_deref(), Some("bias"), "{evidence:#?}");
         }
     }
 }
