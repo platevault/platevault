@@ -61,7 +61,7 @@ export function RigFilterPicker({ rig, gone, open, onOpenChange, records }: { ri
     // Records a read names that this Save had not seen join the merge, so a filter another writer created is never dropped.
     const fields = [...ids]
     // Once this Save has read the list again, it sends nothing more: the user sees the merge and saves it themselves.
-    let reread = false
+    let reread: ReturnType<typeof pickOf> | null = null
     return settingsWrite(client, () =>
       held(values, {
         command: "rigFiltersSave",
@@ -78,7 +78,8 @@ export function RigFilterPicker({ rig, gone, open, onOpenChange, records }: { ri
           return (submissionId) => library.rigFiltersSave(at.id, filters, at.revision, [], removed, submissionId)
         },
         read: async (at) => {
-          reread = true
+          // That stop is answered from the read just made, with no second read to fail.
+          if (reread) return { ok: true, data: reread }
           const [lists, recordsNow] = await Promise.all([library.libraryListRigFilters(), library.libraryListFilters()])
           if (!lists.ok) return lists
           if (!recordsNow.ok) return recordsNow
@@ -87,6 +88,7 @@ export function RigFilterPicker({ rig, gone, open, onOpenChange, records }: { ri
           const fresh = pickOf(now, recordsNow.data)
           for (const id of pickIds(fresh.at)) if (!fields.includes(id)) fields.push(id)
           setSeen(fresh.at)
+          reread = fresh
           return { ok: true, data: fresh }
         },
         set,

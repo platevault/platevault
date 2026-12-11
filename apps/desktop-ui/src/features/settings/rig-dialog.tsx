@@ -135,12 +135,12 @@ export function RigDialog({
   const current = currentVersion(versions)
   const { values, set, shown, refusing } = useDialogForm<RigDraft>(open, () => draftOf(rig, current, components))
   const save = useHeldSave<RigDraft, RecordAt, Equipment>(() => ({ draft: values, at: { id: rig?.equipment.id ?? values.createId, revision: rig ? rig.equipment.decisionRevision : null } }))
-  // The picks the held rig write sent: a Retry of a lost reply sends that write again, so they outlive one Save.
-  const sentPicks = useRef<Partial<RigDraft>>({})
+  // The draft the held rig write sent: a Retry of a lost reply sends that write again, so it outlives one Save. The version records it.
+  const sentDraft = useRef<RigDraft | null>(null)
   // The date a version whose reply was lost was saved from, once a changed draft kept the dialog open.
   const [savedFrom, setSavedFrom] = useState<string | null>(null)
   // The version this Save adds, its id kept until it is saved; the rig as last saved by this dialog, with the draft it sent; and the version sent, once its reply was lost.
-  const pending = useRef<{ id: string; rigSaved: { id: string; draft: RigDraft } | null; unsettled?: RigVersion_Serialize } | null>(null)
+  const pending = useRef<{ id: string; rigSaved: { id: string; draft: RigDraft; written: RigDraft } | null; unsettled?: RigVersion_Serialize } | null>(null)
   const optics = opticsOf(idOf(values.cameraId), idOf(values.telescopeId), values.focalLengthMm, idOf(values.reducerId))
   const picked = optics.cameraId !== null || optics.telescopeId !== null || optics.reducerId !== null
   const addsVersion = current ? !sameOptics(optics, current.optics) : picked
@@ -184,10 +184,10 @@ export function RigDialog({
       // A definite refusal: the version was never saved, so the next Save sends the draft as it is then.
       if (!again.ok && !mayHaveCommitted(again) && pending.current) pending.current = { ...pending.current, id: crypto.randomUUID(), unsettled: undefined }
       if (!again.ok) return again
-      const sentDraft = pending.current?.rigSaved?.draft
+      const typedThen = pending.current?.rigSaved?.draft
       pending.current = null
       // The draft changed since, its date included: the saved version is named, and the change waits for the next Save, over the versions as read now.
-      const changed = sentDraft && (!RIG_FIELDS.every((field) => sameValue(field, sentDraft, values)) || unsettled.validFrom !== values.validFrom)
+      const changed = typedThen && (!RIG_FIELDS.every((field) => sameValue(field, typedThen, values)) || unsettled.validFrom !== values.validFrom)
       if (!changed) return again
       setSavedFrom(unsettled.validFrom)
       return conflictOf("libraryAddRigVersion", null, null)
@@ -197,6 +197,8 @@ export function RigDialog({
     let rigId = saved && RIG_FIELDS.every((field) => sameValue(field, saved.draft, values)) ? saved.id : null
     // The draft the rig was saved from, after any merge: the version records its optics.
     let rigDraft = values
+    // The draft the rig write that settled sent: the version records its optics, as the rig has them.
+    let written = saved?.written ?? values
     if (rigId === null) {
       const result = await settingsWrite(client, () =>
         save(values, {
@@ -205,7 +207,7 @@ export function RigDialog({
           same: sameValue,
           send: (draft, at) => {
             const input = inputOf(at.id, draft, rig, components)
-            sentPicks.current = { cameraId: draft.cameraId, telescopeId: draft.telescopeId, reducerId: draft.reducerId }
+            sentDraft.current = draft
             return (id) => library.librarySaveEquipment(input, at.revision, id)
           },
           read: async (at, reply) => {
@@ -218,7 +220,8 @@ export function RigDialog({
             const versionsNow = await library.libraryListRigVersions(saved.equipment.id)
             if (!versionsNow.ok) return versionsNow
             // Once the rig is saved, the version it awaits is not: the picks read as sent. After a conflict they read as saved.
-            const picks = addsVersion && reply ? sentPicks.current : {}
+            const sent = sentDraft.current
+            const picks = addsVersion && reply && sent ? { cameraId: sent.cameraId, telescopeId: sent.telescopeId, reducerId: sent.reducerId } : {}
             return { ok: true, data: { draft: { ...draftOf(saved, currentVersion(versionsNow.data), components), ...picks, createId: null, validFrom: values.validFrom }, at: { id: saved.equipment.id, revision: saved.equipment.decisionRevision } } }
           },
           set: (draft) => {
@@ -234,9 +237,10 @@ export function RigDialog({
         return result
       }
       rigId = result.data.id
+      written = sentDraft.current ?? values
     }
-    pending.current = { id: pending.current?.id ?? crypto.randomUUID(), rigSaved: { id: rigId, draft: rigDraft } }
-    const savedOptics = opticsOf(idOf(rigDraft.cameraId), idOf(rigDraft.telescopeId), rigDraft.focalLengthMm, idOf(rigDraft.reducerId))
+    pending.current = { id: pending.current?.id ?? crypto.randomUUID(), rigSaved: { id: rigId, draft: rigDraft, written } }
+    const savedOptics = opticsOf(idOf(written.cameraId), idOf(written.telescopeId), written.focalLengthMm, idOf(written.reducerId))
     const version = { id: pending.current.id, rigId, validFrom: values.validFrom, optics: savedOptics, rotator: current?.rotator ?? "unknown" }
     const added = await settingsWrite(client, () => library.libraryAddRigVersion(version))
     if (added.ok) pending.current = null

@@ -402,7 +402,34 @@ describe.each(LOCALES)("Settings › Equipment sections in %s", (locale) => {
       await user.type(from, "2026-11-05")
       await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
       expect(await within(dialog).findByText(m.equipment_version_saved_from({ night: formatNight("2026-11-02", true) }))).toBeInTheDocument()
+      // The saved version keeps its date: the next Save writes no second version.
+      expect(screen.queryByRole("textbox", { name: m.equipment_version_from() })).not.toBeInTheDocument()
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
       expect(saved.versions.map((v) => v.validFrom)).toEqual(["2026-11-02"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a version after a lost rig reply records the optics that write sent, not a focal length saved elsewhere since",
+    async () => {
+      const { saved, host } = serve({ loseOnce: "library_save_equipment" })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await editRig(user)
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
+      await user.click(await screen.findByRole("option", { name: "Esprit 100" }))
+      const from = within(dialog).getByRole("textbox", { name: m.equipment_version_from() })
+      await user.clear(from)
+      await user.type(from, "2026-11-02")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      // Another writer sets the focal length after this write committed.
+      const [rig] = host.state.rigs
+      if (rig) host.state.rigs = [{ ...rig, equipment: { ...rig.equipment, focalLengthMm: 250, decisionRevision: rig.equipment.decisionRevision + 1 } }]
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(saved.versions).toHaveLength(1))
+      expect(saved.versions[0]?.optics).toMatchObject({ telescopeId: "tel-esprit", focalLengthMm: "550" })
     },
     TEST_MS,
   )
