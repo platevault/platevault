@@ -153,16 +153,30 @@ const REGISTRY: &[RegistryEntry] = &[
 
 // ── Mismatch detection (spec 021 FR-006 / T015) ─────────────────────────────
 
-/// SHA-256 (hex) of the canonical JSON of a contract's operation identity.
-///
-/// shortcut: only `name` and `direction` are compared — the two fields every
-/// schema's `operation` block and the Rust registry share; extend when the
-/// registry maps names to concrete request/response types.
+/// Rebuild `v` with object keys inserted in sorted order at every depth, so its
+/// serialization is canonical whether or not `serde_json` preserves order.
+fn canonical(v: &serde_json::Value) -> serde_json::Value {
+    match v {
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            serde_json::Value::Object(
+                keys.into_iter().map(|k| (k.clone(), canonical(&map[k]))).collect(),
+            )
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(canonical).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// SHA-256 (hex) of `schema` serialized as canonical JSON with sorted keys
+/// (research R9). Covers the whole schema, so any payload change shows.
 #[must_use]
-pub fn operation_digest(name: &str, direction: &str) -> String {
+pub fn schema_digest(schema: &serde_json::Value) -> String {
     use sha2::{Digest, Sha256};
-    // serde_json maps are sorted by key, so this serialization is canonical.
-    let canonical = serde_json::json!({ "direction": direction, "name": name }).to_string();
+    let canonical = canonical(schema).to_string();
     Sha256::digest(canonical.as_bytes()).iter().fold(String::new(), |mut acc, b| {
         use std::fmt::Write as _;
         let _ = write!(acc, "{b:02x}");
@@ -170,14 +184,12 @@ pub fn operation_digest(name: &str, direction: &str) -> String {
     })
 }
 
-/// Record the TS-side schema's `(name, direction)` on `contract` and set
-/// `mismatch` when its digest differs from the Rust registry's. Leaves the
-/// contract untouched when no TS-side operation block was found.
-pub fn apply_ts_operation(contract: &mut ContractMeta, ts_operation: Option<(&str, &str)>) {
-    let Some((name, direction)) = ts_operation else { return };
-    let ts = operation_digest(name, direction);
-    contract.mismatch = contract.rust_hash.as_ref().map(|rust| *rust != ts);
-    contract.ts_hash = Some(ts);
+/// Record both schema digests on `contract`; `mismatch` is set only when
+/// both are known (FR-006), and stays `None` otherwise.
+pub fn apply_schema_digests(contract: &mut ContractMeta, ts: Option<&str>, rust: Option<&str>) {
+    contract.ts_hash = ts.map(str::to_owned);
+    contract.rust_hash = rust.map(str::to_owned);
+    contract.mismatch = ts.zip(rust).map(|(ts, rust)| ts != rust);
 }
 
 // ── list_contracts ─────────────────────────────────────────────────────────
@@ -216,7 +228,7 @@ pub fn list_contracts(
             replay_safe: e.replay_safe,
             sensitive_fields: e.sensitive_fields.iter().map(|s| (*s).to_owned()).collect(),
             ts_hash: None,
-            rust_hash: Some(operation_digest(e.name, e.direction)),
+            rust_hash: None,
             mismatch: None,
         })
         .collect();
@@ -273,7 +285,7 @@ mod tests {
     use contracts_core::dev::ContractMeta;
 
     use super::{
-        apply_ts_operation, clamp_limit, list_calls, list_contracts, operation_digest, ErrorCode,
+        apply_schema_digests, clamp_limit, list_calls, list_contracts, schema_digest, ErrorCode,
         CALL_BUFFER_CAPACITY,
     };
 
@@ -375,46 +387,47 @@ mod tests {
 
     // ── mismatch (FR-006) ──
 
-    fn meta(name: &str, direction: &str) -> ContractMeta {
-        let mut c = list_contracts(true, DevContractsListRequest::default())
+    fn meta() -> ContractMeta {
+        list_contracts(true, DevContractsListRequest::default())
             .unwrap()
             .contracts
             .into_iter()
             .find(|c| c.name == "settings.get")
-            .unwrap();
-        c.name = name.to_owned();
-        c.rust_hash = Some(operation_digest(name, direction));
-        c
+            .unwrap()
     }
 
     #[test]
-    fn list_contracts_fills_rust_hash_only() {
-        for c in list_contracts(true, DevContractsListRequest::default()).unwrap().contracts {
-            assert_eq!(c.rust_hash.as_deref().map(str::len), Some(64));
-            assert!(c.ts_hash.is_none() && c.mismatch.is_none());
-        }
+    fn schema_digest_changes_with_a_payload_field() {
+        let schema = serde_json::json!({
+            "operation": { "name": "x", "direction": "ui-to-core" },
+            "request": { "required": ["a"] }
+        });
+        let drifted = serde_json::json!({
+            "operation": { "name": "x", "direction": "ui-to-core" },
+            "request": { "required": ["a", "b"] }
+        });
+        assert_eq!(schema_digest(&schema).len(), 64);
+        assert_ne!(schema_digest(&schema), schema_digest(&drifted));
     }
 
     #[test]
-    fn matching_ts_schema_is_not_a_mismatch() {
-        let mut c = meta("settings.get", "ui-to-core");
-        apply_ts_operation(&mut c, Some(("settings.get", "ui-to-core")));
+    fn schema_digest_ignores_key_order() {
+        let a: serde_json::Value =
+            serde_json::from_str(r#"{"b":{"y":1,"x":2},"a":[{"q":1,"p":2}]}"#).unwrap();
+        let b: serde_json::Value =
+            serde_json::from_str(r#"{"a":[{"p":2,"q":1}],"b":{"x":2,"y":1}}"#).unwrap();
+        assert_eq!(schema_digest(&a), schema_digest(&b));
+    }
+
+    #[test]
+    fn digests_set_mismatch_only_when_both_known() {
+        let mut c = meta();
+        apply_schema_digests(&mut c, Some("aa"), Some("aa"));
         assert_eq!(c.mismatch, Some(false));
-        assert_eq!(c.ts_hash, c.rust_hash);
-    }
-
-    #[test]
-    fn drifted_ts_schema_sets_mismatch() {
-        let mut c = meta("settings.get", "ui-to-core");
-        apply_ts_operation(&mut c, Some(("settings.get", "core-to-ui")));
+        apply_schema_digests(&mut c, Some("aa"), Some("bb"));
         assert_eq!(c.mismatch, Some(true));
-        assert_ne!(c.ts_hash, c.rust_hash);
-    }
-
-    #[test]
-    fn missing_ts_operation_leaves_mismatch_unknown() {
-        let mut c = meta("settings.get", "ui-to-core");
-        apply_ts_operation(&mut c, None);
+        assert_eq!((c.ts_hash.as_deref(), c.rust_hash.as_deref()), (Some("aa"), Some("bb")));
+        apply_schema_digests(&mut c, None, Some("bb"));
         assert!(c.mismatch.is_none() && c.ts_hash.is_none());
     }
 }
