@@ -282,6 +282,8 @@ impl Library {
     /// import's calibration frames formed. A kind already settled by
     /// matching, or a session no longer current, is left as it is: import
     /// never fails on calibration.
+    // shortcut: sequential steps over one landed import; split when another step joins.
+    #[allow(clippy::cognitive_complexity)]
     pub(super) async fn apply_import_calibration(
         &self,
         indexed: &[(&ImportItemRecord, Uuid)],

@@ -1380,6 +1380,8 @@ impl Library {
     /// is recorded on the frames. Returns whether a landed copy still waits
     /// for its offline destination; only a scan of that destination can index
     /// it and record what the user set (STO-IMP-FR-08).
+    // shortcut: sequential steps over one landed import; split when another step joins.
+    #[allow(clippy::cognitive_complexity)]
     async fn index_landed(self: &Arc<Self>, id: Uuid, roots: &Roots) -> Result<bool, LibraryError> {
         let record = self.catalog().import_record(id).await?;
         let landed: Vec<&ImportItemRecord> =

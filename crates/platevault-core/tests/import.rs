@@ -2215,12 +2215,8 @@ async fn later_flats_list_the_sessions_they_fill_and_offer_a_no_session_unticked
     let second = fixture.preview().await;
     let [set] = second.receiving.as_slice() else { panic!("one incoming flat set") };
     assert_eq!(set.kind, InputKind::Flat);
-    let listed: Vec<Uuid> = set
-        .used_for
-        .iter()
-        .chain(&set.suggested_for)
-        .map(|receiver| receiver.session_id)
-        .collect();
+    let listed: Vec<Uuid> =
+        set.used_for.iter().chain(&set.suggested_for).map(|receiver| receiver.session_id).collect();
     assert_eq!(listed, [session_id], "Used for: the waiting session");
     assert!(set.also_use_for.is_empty() && set.better_for.is_empty());
 

@@ -43,7 +43,7 @@ pub struct DraftInput {
 
 /// A library session an incoming raw set is offered to, with the
 /// calibration generation a repin checks.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Receiver {
     pub session_id: Uuid,
     pub generation: Revision,
@@ -52,7 +52,7 @@ pub struct Receiver {
 }
 
 /// What one incoming raw set will do to the library's sessions.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Receiving {
     /// Waiting sessions it will pin (LIB-AC-26 "Used for").
     pub used_for: Vec<Receiver>,
@@ -67,14 +67,14 @@ pub struct Receiving {
 
 /// How one kind of a draft light reads: No by its camera's default, or the
 /// inputs that pass its hard checks, best first.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DraftKind {
     Declined(DeclineOrigin),
     Matched(KindMatch),
 }
 
 /// The import review's calibration, aligned with the drafts it was asked for.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CalibrationPreview {
     /// Per draft light, each kind.
     pub lights: Vec<Vec<(InputKind, DraftKind)>>,
@@ -91,6 +91,8 @@ impl Catalog {
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable or corrupt catalog.
+    // shortcut: one read-only snapshot pass; split when a fourth case joins.
+    #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
     pub async fn preview_calibration<R: CalibrationRules + ?Sized>(
         &self,
         rules: &R,
