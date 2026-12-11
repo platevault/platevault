@@ -14,7 +14,7 @@
  * is the one.
  */
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { Layers } from "lucide-react"
 import type { ArchiveProgress, SessionSummary } from "@/api/ipc"
@@ -93,7 +93,7 @@ export function SessionsPage() {
   // `?group=night` shows the same rows under one header per observing night; sessions and counts do not change (J19 S8).
   const byNight = search.group === "night"
   const sessions = useQuery(sessionsQuery(filter === "all" || filter === "needs-review" ? null : FILTERS[filter]))
-  const queue = useReviewQueue(filter === "needs-review" ? sessions.data : undefined)
+  const queue = useReviewQueue(useQueryClient(), filter === "needs-review")
   const counts = useQuery(filterCountsQuery())
   const issues = useQuery({ ...issuesQuery(), enabled: withIssues })
   const setParams = (patch: Partial<Search>) =>
@@ -101,10 +101,10 @@ export function SessionsPage() {
 
   const withIssue = new Set((issues.data?.issues ?? []).flatMap((issue) => (issue.owner.kind === "session" ? [issue.owner.id] : [])))
   const needle = query.trim().toLowerCase()
-  const rows = (sessions.data ?? []).filter((s) => (filter !== "needs-review" || queue.ids.includes(s.session.id)) && (!withIssues || withIssue.has(s.session.id)) && (needle === "" || sessionLabel(m, s.session).toLowerCase().includes(needle) || s.session.key.toLowerCase().includes(needle)))
+  const rows = (filter === "needs-review" ? queue.sessions : (sessions.data ?? [])).filter((s) => (filter !== "needs-review" || queue.ids.includes(s.session.id)) && (!withIssues || withIssue.has(s.session.id)) && (needle === "" || sessionLabel(m, s.session).toLowerCase().includes(needle) || s.session.key.toLowerCase().includes(needle)))
   const count = (f: FilterParam): number | undefined => {
     const c = counts.data
-    if (f === "needs-review") return filter === "needs-review" && !queue.pending ? queue.ids.length : undefined
+    if (f === "needs-review") return filter === "needs-review" && !queue.pending && !queue.error ? queue.ids.length : undefined
     if (!c) return undefined
     return f === "needs-target" ? c.needsTarget : f === "not-in-project" ? c.notInAnyProject : f === "needs-calibration" ? c.needsCalibration : undefined
   }
@@ -137,13 +137,13 @@ export function SessionsPage() {
   const filtered = needle !== "" || filter !== "all" || withIssues
   const emptyText = needle ? m.sessions_no_match_query({ query: query.trim() }) : withIssues ? m.issues_none() : emptyTitle(m, filter)
   const emptyAction = filtered ? null : <ActionButton action={{ id: "import", label: m.import_open(), opensDialog: true, run: () => follow({ to: "/import" }) }} />
-  const listed = sessions.data?.length ?? 0
+  const listed = filter === "needs-review" ? queue.sessions.length : (sessions.data?.length ?? 0)
   return (
     <>
     <ListPage
       title={m.nav_sessions()}
       notice={reportNotice}
-      summary={sessions.data ? (listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed })) : undefined}
+      summary={(filter === "needs-review" ? !queue.pending : sessions.data) ? (listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed })) : undefined}
       table={{
         label: m.sessions_table_label({ filter: filterLabel(m, filter) }),
         rows,
@@ -166,8 +166,8 @@ export function SessionsPage() {
               compare: (a, b) => b.localeCompare(a),
             }
           : undefined,
-        loading: sessions.isPending || (filter === "needs-review" && queue.pending),
-        error: sessions.error ? { message: readError(m, sessions.error), onRetry: () => void sessions.refetch() } : undefined,
+        loading: filter === "needs-review" ? queue.pending : sessions.isPending,
+        error: filter === "needs-review" && queue.error ? { message: readError(m, queue.error), onRetry: queue.refetch } : sessions.error ? { message: readError(m, sessions.error), onRetry: () => void sessions.refetch() } : undefined,
         toolbar: {
           search: { label: m.sessions_search(), placeholder: m.sessions_search_placeholder(), value: query, onChange: (q) => setParams({ q }) },
           facets: {

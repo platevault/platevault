@@ -663,8 +663,9 @@ describe("Session intake", () => {
     expect(screen.queryByText(m.action_failure_persistence_failure())).toBeNull()
   })
 
-  it("hosts the injected review body on Review and opens the session once it reports Finish", async () => {
+  it("hosts the injected review body on Review and returns to Sessions once it reports Finish with nothing else queued", async () => {
     mockIPC((command) => {
+      if (command === "library_list_sessions") return []
       if (command === "library_session") return librarySession()
       if (command === "pix_session_intake") return admission({ targetConfirmed: true, rigId: "rig-1" })
       if (command === "rig_filters_get") return null
@@ -672,8 +673,7 @@ describe("Session intake", () => {
     })
     const { user, router } = renderAt(`/sessions/${SESSION_ID}?step=review`)
     await user.click(await screen.findByRole("button", { name: `stand-in review of ${SESSION_ID}` }))
-    await waitFor(() => expect(router.state.location.search).toEqual({}))
-    expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("12 Sep · Ha")
+    await waitFor(() => expect(router.state.location.pathname).toBe("/sessions"))
   })
 
   it("adds to a Project at the revisions read again after a conflict", async () => {
@@ -1370,5 +1370,68 @@ describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
     const { user, router } = renderAt("/import?import=imp-1&step=run")
     await user.click(await screen.findByRole("button", { name: m.import_review_first() }))
     await waitFor(() => expect(router.state.location.pathname).toBe("/sessions/s-26"))
+  })
+
+  it("Finish review reads past the first 500 sessions to find the queued one", async () => {
+    const many = Array.from({ length: 501 }, (_, i) => listed(`s-${i}`, "2026-09-01"))
+    mockIPC((command, args?: unknown) => {
+      if (command === "library_list_sessions") {
+        const { offset, limit } = args as { offset: number; limit: number }
+        return many.slice(offset, offset + limit)
+      }
+      if (command === "library_session") return librarySession()
+      return readiness({ "s-500": "needs_review" })(command, args)
+    })
+    const { user, router } = renderAt(`/sessions/${SESSION_ID}?step=review`)
+    await user.click(await screen.findByRole("button", { name: `stand-in review of ${SESSION_ID}` }))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/sessions/s-500"))
+  })
+
+  it("the Needs review facet lists a queued session past the first 500", async () => {
+    const many = Array.from({ length: 501 }, (_, i) => listed(`s-${i}`, "2026-09-01"))
+    mockIPC((command, args?: unknown) => {
+      if (command === "library_list_sessions") {
+        const { offset, limit } = args as { offset: number; limit: number }
+        return many.slice(offset, offset + limit)
+      }
+      return readiness({ "s-500": "needs_review" })(command, args)
+    })
+    renderAt("/sessions?filter=needs-review")
+    const table = await screen.findByRole("table")
+    await waitFor(() => expect(within(table).getAllByRole("row").filter((r) => r.querySelector('th[scope="row"]'))).toHaveLength(1), { timeout: 5000 })
+  })
+
+  it("Finish review shows an error with a retry when an intake read fails", async () => {
+    mockIPC((command, args?: unknown) => {
+      if (command === "library_session") return librarySession()
+      if (command === "pix_session_intake" && (args as { sessionId?: string }).sessionId === "s-26") throw PERSISTENCE
+      return readiness({ "s-24": "needs_review" })(command, args)
+    })
+    const { user, router } = renderAt(`/sessions/${SESSION_ID}?step=review`)
+    await user.click(await screen.findByRole("button", { name: `stand-in review of ${SESSION_ID}` }))
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe(`/sessions/${SESSION_ID}`)
+  })
+
+  it("a settled import shows an error when an intake read fails, and does not navigate", async () => {
+    mockIPC((command, args?: unknown) => {
+      if (command === "import_status") return importOp({ state: "settled", mode: "copy", summary: { ...importOp().summary, ready: 0, imported: 2 } })
+      if (command === "pix_session_intake") throw PERSISTENCE
+      return readiness({})(command, args)
+    })
+    const { user, router } = renderAt("/import?import=imp-1&step=run")
+    await user.click(await screen.findByRole("button", { name: m.import_review_first() }))
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+    expect(router.state.location.pathname).not.toMatch(/^\/sessions/)
+  })
+
+  it("the Needs review facet shows an error, not an empty or loading list, when an intake read fails", async () => {
+    mockIPC((command, args?: unknown) => {
+      if (command === "pix_session_intake") throw PERSISTENCE
+      return readiness({})(command, args)
+    })
+    renderAt("/sessions?filter=needs-review")
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+    expect(screen.queryByText(m.sessions_empty_needs_review())).not.toBeInTheDocument()
   })
 })

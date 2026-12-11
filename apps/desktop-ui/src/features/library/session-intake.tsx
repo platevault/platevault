@@ -160,17 +160,18 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
     next: nextStep ? linkFor(nextStep) : null,
     linkFor,
   }
+  const [finishError, setFinishError] = useState<unknown>(null)
   const onFinished = () => {
     // Finish review opens the next session in the Needs review queue; an empty queue returns to the list (PIX-FR-18).
+    // A queue that cannot be read is shown with a retry, never taken for an empty one.
+    setFinishError(null)
     void invalidateLibraryReads(client)
       .then(() => readReviewQueue(client))
-      .then(
-        (ids) => {
-          const next = nextInQueue(ids, sessionId)
-          return next ? navigate({ to: "/sessions/$sessionId", params: { sessionId: next }, search: { step: "review" } }) : navigate({ to: "/sessions" })
-        },
-        () => navigate(detail),
-      )
+      .then((ids) => {
+        const next = nextInQueue(ids, sessionId)
+        return next ? navigate({ to: "/sessions/$sessionId", params: { sessionId: next }, search: { step: "review" } }) : navigate({ to: "/sessions" })
+      })
+      .catch((error: unknown) => setFinishError(error))
   }
   const body =
     viewing === "target" ? (
@@ -193,6 +194,7 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
       step={
         <>
           {refreshError}
+          {finishError ? <ActionError message={readError(m, finishError)} onRetry={onFinished} /> : null}
           {body}
         </>
       }
