@@ -2966,6 +2966,8 @@ mod tests {
         }
         let mut made = Made::default();
         prepare_attempt(&folder, Some(&copies), originals, &mut made).unwrap();
+        // Held by a second link, so the replacement cannot reuse its inode.
+        fs::hard_link(copies.join("a.fits"), temp.path().join("held")).unwrap();
         fs::remove_file(copies.join("a.fits")).unwrap();
         fs::write(copies.join("a.fits"), b"someone else's").unwrap();
         assert!(remove_attempt(&folder, &made).is_err(), "a replaced copy needs attention");

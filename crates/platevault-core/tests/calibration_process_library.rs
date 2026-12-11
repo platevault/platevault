@@ -1595,6 +1595,10 @@ struct ReplacingRefuser;
 impl ViewLauncher for ReplacingRefuser {
     fn launch(&self, launch: &ViewLaunch) -> Result<(), String> {
         let copy = launch.args.iter().map(PathBuf::from).find(|arg| arg.is_file()).unwrap();
+        // Held by a second link in the output folder, so the replacement
+        // cannot reuse the copy's inode.
+        let output = copy.parent().and_then(Path::parent).and_then(Path::parent).unwrap();
+        fs::hard_link(&copy, output.join("held copy")).unwrap();
         fs::remove_file(&copy).unwrap();
         fs::write(&copy, b"someone else's file").unwrap();
         Err("not installed".into())
