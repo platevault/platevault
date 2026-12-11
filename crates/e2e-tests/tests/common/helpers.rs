@@ -36,9 +36,15 @@ use super::boot::{check_status_path, BridgeRun, InstanceEnv};
 /// wrapper and app. On Windows the tree under the driver is killed with
 /// `taskkill /T` while the driver still runs; `tauri-webdriver` also puts
 /// itself in a kill-on-close job object that ends the rest when it dies.
+///
+/// Gone means positive proof, after the driver is reaped: on Unix
+/// `kill(-pgid, 0)` failing with ESRCH, on Windows a process-table query
+/// that lists no descendant of the driver. A failed or timed-out command,
+/// EPERM, or any other answer is a cleanup failure.
 pub(super) fn kill_driver_proc(child: &mut Child, limit: Duration) -> bool {
     let until = Instant::now() + limit;
-    let group = kill_group(child, until);
+    let root = child.id();
+    signal_tree(child, until);
     let _ = child.kill();
     let reaped = loop {
         match child.try_wait() {
@@ -47,7 +53,70 @@ pub(super) fn kill_driver_proc(child: &mut Child, limit: Duration) -> bool {
             _ => break false,
         }
     };
-    group && reaped
+    // The reaped driver's orphans are reaped by init (or the job ends
+    // them) shortly after: poll for the proof until the limit.
+    reaped
+        && loop {
+            match tree_probe(root, until) {
+                Probe::Empty => break true,
+                Probe::Alive if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                _ => break false,
+            }
+        }
+}
+
+/// What a query of the driver's tree proved.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Probe {
+    /// Positively empty.
+    Empty,
+    /// A process of it still exists (a zombie included).
+    Alive,
+    /// Nothing proven: the query failed, timed out or was refused.
+    Unknown,
+}
+
+/// Run `cmd` to completion by `until`, capturing its stdout and stderr: its
+/// success and output, or `None` when it could not run or did not finish in
+/// time (it is then killed, not waited on).
+fn run_capturing(mut cmd: Command, until: Instant) -> Option<(bool, String, String)> {
+    use std::io::Read as _;
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_string(&mut text);
+            }
+            text
+        })
+    };
+    let out = read(child.stdout.take().map(|p| Box::new(p) as _));
+    let err = read(child.stderr.take().map(|p| Box::new(p) as _));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                return None;
+            }
+        }
+    };
+    Some((status.success(), out.join().ok()?, err.join().ok()?))
+}
+
+/// Read `kill -0 -- -<pgid>`'s outcome (run under `LC_ALL=C`): success means
+/// a member exists; only a failure that names ESRCH ("No such process")
+/// proves the group empty.
+pub(super) fn classify_group_signal(outcome: Option<(bool, String, String)>) -> Probe {
+    match outcome {
+        Some((true, _, _)) => Probe::Alive,
+        Some((false, _, stderr)) if stderr.contains("No such process") => Probe::Empty,
+        _ => Probe::Unknown,
+    }
 }
 
 /// Run `cmd` to completion by `until`: its success, or `None` when it could
@@ -66,38 +135,91 @@ fn run_until(mut cmd: Command, until: Instant) -> Option<bool> {
     }
 }
 
-/// Signal the driver's whole process group by `until`: true when it was
-/// signalled, or holds no process at all.
+/// `kill(1)` run under `LC_ALL=C`, so its error names the errno in English.
+/// shortcut: `kill(1)` because the workspace forbids the `unsafe` a
+/// `killpg` call needs; replace it if a safe process-group API appears.
 #[cfg(unix)]
-fn kill_group(child: &Child, until: Instant) -> bool {
-    // shortcut: `kill(1)` because the workspace forbids the `unsafe` a
-    // `killpg` call needs; replace it if a safe process-group API appears.
-    let group = format!("-{}", child.id());
-    let signal = |sig: &str| {
-        let mut cmd = Command::new("kill");
-        cmd.args([sig, "--", &group]);
-        run_until(cmd, until)
-    };
-    match signal("-KILL") {
-        Some(true) => true,
-        // `kill` fails on an empty group; `-0` then fails too.
-        Some(false) => signal("-0") == Some(false),
-        None => false,
+fn kill_command(sig: &str, group: &str) -> Command {
+    let mut cmd = Command::new("kill");
+    cmd.env("LC_ALL", "C").args([sig, "--", group]);
+    cmd
+}
+
+/// Send SIGKILL to the driver's whole process group by `until`. Its outcome
+/// proves nothing; [`tree_probe`] does.
+#[cfg(unix)]
+fn signal_tree(child: &mut Child, until: Instant) {
+    let _ = run_until(kill_command("-KILL", &format!("-{}", child.id())), until);
+}
+
+/// Whether process group `pgid` is empty, by `kill(-pgid, 0)`.
+#[cfg(unix)]
+pub(super) fn tree_probe(pgid: u32, until: Instant) -> Probe {
+    classify_group_signal(run_capturing(kill_command("-0", &format!("-{pgid}")), until))
+}
+
+/// Kill the tree under the driver with `taskkill /T` by `until`, while the
+/// driver still runs. Its outcome proves nothing; [`tree_probe`] does.
+#[cfg(windows)]
+fn signal_tree(child: &mut Child, until: Instant) {
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/T", "/F", "/PID", &child.id().to_string()]);
+    let _ = run_until(cmd, until);
+}
+
+/// Whether the process table lists no descendant of `root`. Windows keeps a
+/// dead parent's id in its children's `ParentProcessId`, so the tree is
+/// still found after the driver is gone.
+#[cfg(windows)]
+pub(super) fn tree_probe(root: u32, until: Instant) -> Probe {
+    let mut cmd = Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId)\" }",
+    ]);
+    match run_capturing(cmd, until) {
+        Some((true, table, _)) => classify_process_table(root, &table),
+        _ => Probe::Unknown,
     }
 }
 
-/// Kill the tree under the driver by `until`: true when `taskkill` did, or
-/// the driver is already gone (its kill-on-close job then ended the rest).
-#[cfg(windows)]
-fn kill_group(child: &mut Child, until: Instant) -> bool {
-    let mut cmd = Command::new("taskkill");
-    cmd.args(["/T", "/F", "/PID", &child.id().to_string()]);
-    run_until(cmd, until) == Some(true) || matches!(child.try_wait(), Ok(Some(_)))
+/// Read a `<pid> <parent pid>` table: [`Probe::Alive`] when it lists a
+/// descendant of `root`, [`Probe::Unknown`] when it lists nothing at all.
+pub(super) fn classify_process_table(root: u32, table: &str) -> Probe {
+    let pairs: Vec<(u32, u32)> = table
+        .lines()
+        .filter_map(|line| {
+            let (pid, parent) = line.trim().split_once(' ')?;
+            Some((pid.parse().ok()?, parent.trim().parse().ok()?))
+        })
+        .collect();
+    if pairs.is_empty() {
+        return Probe::Unknown;
+    }
+    let mut tree = vec![root];
+    let mut i = 0;
+    while let Some(&parent) = tree.get(i) {
+        for &(pid, ppid) in &pairs {
+            if ppid == parent && pid != parent && !tree.contains(&pid) {
+                tree.push(pid);
+            }
+        }
+        i += 1;
+    }
+    if tree.len() > 1 {
+        Probe::Alive
+    } else {
+        Probe::Empty
+    }
 }
 
 /// The total time one cleanup request may take, connect to last byte, and,
-/// separately, the total time the tree kill and reap may take.
-pub const CLEANUP_LIMIT: Duration = Duration::from_secs(2);
+/// separately, the total time the tree kill, reap and proof may take. Longer
+/// on Windows, where the proof is a PowerShell process-table query.
+pub const CLEANUP_LIMIT: Duration =
+    if cfg!(windows) { Duration::from_secs(10) } else { Duration::from_secs(2) };
 
 /// End a launch attempt's driver: ask it to kill its app over the network
 /// only when `verified` (this attempt spawned it, saw it serving on
@@ -655,6 +777,85 @@ pub(super) fn reset_webview_storage(vars: &[(&'static str, String)]) {
     }
 }
 
+/// The directories that hold an instance's webview storage, in a fixed
+/// order, so two instances' lists pair up: what a preserving restart copies
+/// into its new profile.
+pub(super) fn webview_storage_dirs(vars: &[(&'static str, String)]) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if cfg!(target_os = "windows") {
+        dirs.extend(lookup(vars, "WEBVIEW2_USER_DATA_FOLDER").map(PathBuf::from));
+    } else if cfg!(target_os = "macos") {
+        dirs.extend(lookup(vars, "HOME").map(|home| PathBuf::from(home).join("Library/WebKit")));
+    } else {
+        // WebKitGTK keeps website data under `XDG_DATA_HOME`; the app data
+        // dir's `localstorage`/`storage` are where `reset_webview_storage`
+        // looks.
+        dirs.extend(lookup(vars, "XDG_DATA_HOME").map(PathBuf::from));
+        if let Some(dir) = app_data_dir(vars) {
+            dirs.push(dir.join("localstorage"));
+            dirs.push(dir.join("storage"));
+        }
+    }
+    dirs
+}
+
+/// Copy `from`'s webview storage into `to`'s, for a restart that preserves
+/// it on a brand-new profile. A directory `from` never created is skipped.
+pub(super) fn copy_webview_storage(
+    from: &[(&'static str, String)],
+    to: &[(&'static str, String)],
+) -> Result<()> {
+    let (sources, targets) = (webview_storage_dirs(from), webview_storage_dirs(to));
+    anyhow::ensure!(sources.len() == targets.len(), "webview storage layouts differ");
+    for (source, target) in sources.iter().zip(&targets) {
+        if source.exists() {
+            copy_tree(source, target).with_context(|| {
+                format!(
+                    "failed to copy webview storage {} -> {}",
+                    source.display(),
+                    target.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Copy `from`'s window-state file into `to`'s, when it has one.
+pub(super) fn copy_window_state(
+    from: &[(&'static str, String)],
+    to: &[(&'static str, String)],
+) -> Result<()> {
+    let (Some(source), Some(target)) = (window_state_path(from), window_state_path(to)) else {
+        anyhow::bail!("no isolated window-state path");
+    };
+    if source.exists() {
+        if let Some(dir) = target.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::copy(&source, &target).with_context(|| {
+            format!("failed to copy window state {} -> {}", source.display(), target.display())
+        })?;
+    }
+    Ok(())
+}
+
+/// Copy the directory tree `from` to `to`, files and directories only.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 /// Reset `tauri-plugin-window-state`'s persisted geometry (spec 051 US4)
 /// before each journey launch, for the same reason `reset_database()` and
 /// `reset_webview_storage()` exist: sequential journeys in the same CI job
@@ -1073,5 +1274,55 @@ mod launcher_tests {
             assert!(!report["cwd"].is_empty());
         }
         assert_ne!(reports[0]["profile"], reports[1]["profile"], "one profile per journey");
+    }
+}
+
+#[cfg(test)]
+mod tree_proof_tests {
+    use std::time::{Duration, Instant};
+
+    use super::{classify_group_signal, classify_process_table, Probe};
+
+    fn failed(stderr: &str) -> Option<(bool, String, String)> {
+        Some((false, String::new(), stderr.to_owned()))
+    }
+
+    /// Only a kill that fails with ESRCH proves a group empty: a failure for
+    /// any other reason, or no answer, proves nothing.
+    #[test]
+    fn only_esrch_proves_a_group_empty() {
+        assert_eq!(classify_group_signal(failed("kill: (-42) - No such process")), Probe::Empty);
+        assert_eq!(
+            classify_group_signal(failed("kill: (-42) - Operation not permitted")),
+            Probe::Unknown
+        );
+        assert_eq!(classify_group_signal(failed("")), Probe::Unknown);
+        assert_eq!(classify_group_signal(None), Probe::Unknown);
+        assert_eq!(classify_group_signal(Some((true, String::new(), String::new()))), Probe::Alive);
+    }
+
+    /// A process table proves a tree empty only when it lists processes and
+    /// none descends from the root.
+    #[test]
+    fn a_process_table_proves_only_what_it_lists() {
+        assert_eq!(classify_process_table(10, "11 10\n12 11\n20 1\n"), Probe::Alive);
+        assert_eq!(classify_process_table(10, "12 11\n20 1\n"), Probe::Empty);
+        assert_eq!(classify_process_table(10, ""), Probe::Unknown);
+    }
+
+    /// The real probe proves a reaped child's group empty.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reaped_group_is_proven_empty() {
+        use super::tree_probe;
+        let until = || Instant::now() + Duration::from_secs(2);
+        let mut child = {
+            let mut cmd = std::process::Command::new("true");
+            std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+            cmd.spawn().expect("spawn true")
+        };
+        let pgid = child.id();
+        child.wait().expect("reap true");
+        assert_eq!(tree_probe(pgid, until()), Probe::Empty);
     }
 }

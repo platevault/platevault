@@ -74,7 +74,15 @@
 //! `GET .../window/handles`) without a reply. Every request line the driver
 //! reads is appended to `driver-requests.log` beside it in these modes.
 //!
-//! An app whose file name contains [`COUNTED`] logs `<instance id> <pid>`.
+//! An app whose file name contains [`COUNTED`] logs `<instance id> <pid>`,
+//! and appends `<PV_DATA_DIR> <seen>` to `profiles.log` beside itself, where
+//! `seen` says whether an earlier app's marker was already in that data
+//! directory, then leaves its own marker there.
+//!
+//! With [`MAIN`] in the app's file name the splash app stays up and the
+//! driver lists a `main` window: the session opens. With [`ZOMBIE`] the app
+//! also leaves a process in the driver's group whose parent is outside it
+//! and never reaps it, so the group stays non-empty after a kill.
 //!
 //! With [`FOREIGN`] the driver exits at once, as one that could not bind its
 //! port does, after starting a "foreign" listener of its own process group
@@ -139,6 +147,17 @@ const LOST_AFTER: &str = "pv-standin-lostafter";
 
 /// The application file-name marker for an app that logs each launch.
 const COUNTED: &str = "pv-counted";
+
+/// The application file-name marker for a live app whose `main` window the
+/// driver lists.
+const MAIN: &str = "pv-standin-main";
+
+/// The application file-name marker for an app that leaves an unreaped
+/// process in the driver's process group.
+const ZOMBIE: &str = "pv-zombie";
+
+/// The marker a [`COUNTED`] app leaves in its data directory.
+const PROFILE_MARKER: &str = "pv-standin-marker";
 
 /// The stand-in's own file-name marker for a driver that leaves its port to
 /// a foreign listener.
@@ -211,7 +230,37 @@ fn serve_foreign(port: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// [`ZOMBIE`]: hold a child placed in process group `pgid` (the driver's)
+/// without ever reaping it, from outside that group, for 15 s.
+#[cfg(unix)]
+fn hold_zombie(pgid: &str) -> Result<(), String> {
+    let pgid: i32 = pgid.parse().map_err(|e| format!("pgid {pgid}: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+    let mut child = std::process::Command::new(exe);
+    child.env_remove("PV_STANDIN_ZOMBIE_PGID").env("PV_STANDIN_ZOMBIE_CHILD", "1");
+    std::os::unix::process::CommandExt::process_group(&mut child, pgid);
+    let held = child.spawn().map_err(|e| format!("spawn the group child: {e}"))?;
+    std::thread::sleep(std::time::Duration::from_secs(15));
+    drop(held);
+    Ok(())
+}
+
+/// This process's group id (Linux: `/proc/self/stat`).
+fn own_pgid() -> Option<String> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(2).map(str::to_owned)
+}
+
 fn main() -> Result<(), String> {
+    #[cfg(unix)]
+    if let Ok(pgid) = std::env::var("PV_STANDIN_ZOMBIE_PGID") {
+        return hold_zombie(&pgid);
+    }
+    if std::env::var_os("PV_STANDIN_ZOMBIE_CHILD").is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        return Ok(());
+    }
     if let Ok(port) = std::env::var("PV_STANDIN_FOREIGN") {
         return serve_foreign(&port);
     }
@@ -224,7 +273,21 @@ fn main() -> Result<(), String> {
         if own_location().0.contains(COUNTED) {
             let id = std::env::var("PV_E2E_INSTANCE_ID").unwrap_or_default();
             log_beside("launches.log", &format!("{id} {}", std::process::id()));
+            if let Some(dir) = std::env::var_os("PV_DATA_DIR").map(PathBuf::from) {
+                let marker = dir.join(PROFILE_MARKER);
+                log_beside("profiles.log", &format!("{} {}", dir.display(), marker.exists()));
+                let _ = std::fs::write(marker, "an earlier app ran here");
+            }
             println!("started");
+        }
+        if own_location().0.contains(ZOMBIE) {
+            let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+            let mut holder = std::process::Command::new(exe);
+            holder.env("PV_STANDIN_ZOMBIE_PGID", own_pgid().ok_or("no process group id")?);
+            // The holder leads a group of its own: outside the driver's.
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut holder, 0);
+            holder.spawn().map_err(|e| format!("spawn the zombie holder: {e}"))?;
         }
         if mode == "splash" {
             // Hold the splash until the driver closes stdin.
@@ -326,6 +389,8 @@ fn serve_refusing_driver() -> Result<(), String> {
     let mut hold = false;
     // Whether the live splash app's window-list reply is held ([`STALL`]).
     let mut stall = false;
+    // Whether the live splash app lists a `main` window ([`MAIN`]).
+    let mut main_window = false;
     // The splash app, when the driver reaps it once it is told to refuse.
     let mut reaped = None;
     // Close the splash app's stdin (it refuses and exits) and, in [`REAP`]
@@ -424,9 +489,15 @@ fn serve_refusing_driver() -> Result<(), String> {
             let name = std::env::var("PV_E2E_APP").unwrap_or_else(|_| app.clone());
             hold = name.contains(HOLD);
             stall = name.contains(STALL);
+            main_window = name.contains(MAIN);
             let reap = name.contains(REAP) && !hang;
-            let splash =
-                hang || hold || stall || drop_timeouts || drop_windows || name.contains(SPLASH);
+            let splash = hang
+                || hold
+                || stall
+                || main_window
+                || drop_timeouts
+                || drop_windows
+                || name.contains(SPLASH);
             let mut command = std::process::Command::new(&app);
             let mode = match (splash, reap) {
                 (true, _) => "splash",
@@ -461,6 +532,8 @@ fn serve_refusing_driver() -> Result<(), String> {
             }
         } else if path == "/status" {
             reply = (200, r#"{"value":{"ready":true,"message":"standin"}}"#.to_owned());
+        } else if main_window && path.ends_with("/window/handles") {
+            reply = (200, r#"{"value":["main"]}"#.to_owned());
         } else if stall && path.ends_with("/window/handles") {
             // The app stays up; the reply is never sent.
             std::thread::sleep(std::time::Duration::from_secs(300));

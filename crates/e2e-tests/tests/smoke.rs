@@ -18,7 +18,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use common::{has_display, standin_path, AppExited, AppSpawnFailed, E2eApp, CLEANUP_LIMIT};
+use common::{
+    has_display, standin_path, AppExited, AppSpawnFailed, E2eApp, Profiles, ResetScope,
+    CLEANUP_LIMIT,
+};
 use serde_json::json;
 
 /// Real top-level routes (`apps/desktop/src/app/router.tsx`). `/setup` and
@@ -296,9 +299,10 @@ async fn a_hung_driver_cannot_outlast_the_launch_deadline() {
     let started = std::time::Instant::now();
     let app = standin_path();
     let launch = E2eApp::launch_through(hung.as_os_str(), Path::new(&app), deadline);
-    // Three attempts, each ending at its deadline; a driver that lost a
-    // reply gets no cleanup request.
-    let limit = 3 * deadline + Duration::from_secs(5);
+    // Three attempts, each ending at its deadline and its bounded teardown
+    // (on Windows that includes a process-table query); a driver that lost
+    // a reply gets no cleanup request.
+    let limit = 3 * (deadline + CLEANUP_LIMIT) + Duration::from_secs(5);
     let err = match tokio::time::timeout(limit, launch).await {
         Ok(Ok(_)) => panic!("a hung driver launched"),
         Ok(Err(err)) => err,
@@ -328,7 +332,8 @@ async fn a_lost_session_reply_never_launches_a_second_app() {
         let app = standin_named(dir.path(), "pv-counted");
         let deadline = Duration::from_secs(3);
         let launch = E2eApp::launch_through(driver.as_os_str(), &app, deadline);
-        let err = match tokio::time::timeout(3 * deadline + Duration::from_secs(5), launch).await {
+        let limit = 3 * (deadline + CLEANUP_LIMIT) + Duration::from_secs(5);
+        let err = match tokio::time::timeout(limit, launch).await {
             Ok(Ok(_)) => panic!("a driver that drops every reply launched"),
             Ok(Err(err)) => err,
             Err(_) => panic!("the launch outlived its deadlines: {}", driver.display()),
@@ -433,6 +438,78 @@ async fn failed_launch(driver: &str, limit: Duration) -> (anyhow::Error, tempfil
         Err(_) => panic!("the launch outlived {limit:?}: {}", driver.display()),
     };
     (err, dir)
+}
+
+/// The data directories the counted apps beside `dir` ran on, in launch
+/// order, each with whether an earlier app's marker was already there.
+fn profiles_seen(dir: &Path) -> Vec<(String, bool)> {
+    let log = std::fs::read_to_string(dir.join("profiles.log")).unwrap_or_default();
+    log.lines()
+        .filter_map(|l| {
+            let (path, seen) = l.rsplit_once(' ')?;
+            Some((path.to_owned(), seen == "true"))
+        })
+        .collect()
+}
+
+/// Every launch attempt runs on a brand-new profile: a retry never sees what
+/// a killed attempt's app wrote, even when that app's teardown was
+/// confirmed.
+#[tokio::test]
+async fn every_attempt_runs_on_a_profile_of_its_own() {
+    let (err, dir) = failed_launch("pv-standin-hangdriver", Duration::from_secs(30)).await;
+    assert!(err.downcast_ref::<AppExited>().is_none(), "{err:#}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let seen = profiles_seen(dir.path());
+    assert_eq!(seen.len(), 3, "one app per attempt: {seen:?}");
+    let dirs: std::collections::BTreeSet<&str> = seen.iter().map(|(d, _)| d.as_str()).collect();
+    assert_eq!(dirs.len(), 3, "an attempt reused a profile: {seen:?}");
+    assert!(seen.iter().all(|(_, s)| !s), "an app saw an earlier app's marker: {seen:?}");
+}
+
+/// A shutdown whose process tree cannot be proven gone (a zombie stays in
+/// the driver's group) fails. A restart that preserves state then refuses,
+/// and a fresh launch runs on a new profile; neither touches the old
+/// database. Once a shutdown is confirmed, a preserving restart carries the
+/// webview storage into a new profile. Linux: the stand-in reads its own
+/// process group from `/proc`.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_unconfirmed_shutdown_fails_and_retires_its_profile() {
+    let chain: &'static Profiles = Box::leak(Box::new(Profiles::new()));
+    let dir = tempfile::tempdir().expect("temp dir");
+    let driver = standin_path();
+    let zombie = standin_named(dir.path(), "pv-counted-pv-standin-main-pv-zombie");
+    let plain = standin_named(dir.path(), "pv-counted-pv-standin-main");
+    let launch = |scope, app| {
+        E2eApp::launch_through_chain(chain, scope, driver.as_os_str(), app, LAUNCH_DEADLINE)
+    };
+
+    let first = launch(ResetScope::Full, &zombie).await.expect("the first launch");
+    let (old_db, old_dir) = (first.db_path().to_owned(), first.data_dir());
+    std::fs::write(&old_db, b"the first app's database").expect("write the old db");
+    let err = first.shutdown().await.expect_err("an unproven teardown reported success");
+    assert!(format!("{err:#}").contains("not confirmed"), "{err:#}");
+
+    let refused = launch(ResetScope::PreserveWebviewStorage, &plain).await;
+    let refused = refused.err().expect("a preserving restart ran on an unconfirmed profile");
+    assert!(format!("{refused:#}").contains("not confirmed"), "{refused:#}");
+
+    let second = launch(ResetScope::Full, &plain).await.expect("a fresh launch");
+    assert_ne!(second.data_dir(), old_dir, "the fresh launch reused the old profile");
+    let storage = second.data_dir().join("localstorage");
+    std::fs::create_dir_all(&storage).expect("storage dir");
+    std::fs::write(storage.join("kept"), "yes").expect("write storage");
+    second.shutdown().await.expect("a proven teardown");
+
+    let third = launch(ResetScope::PreserveWebviewStorage, &plain).await.expect("a restart");
+    assert!(third.data_dir().join("localstorage/kept").is_file(), "storage was not carried");
+    third.shutdown().await.expect("a proven teardown");
+
+    assert_eq!(std::fs::read(&old_db).expect("old db"), b"the first app's database");
+    let seen = profiles_seen(dir.path());
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(seen.iter().all(|(_, s)| !s), "a launch reused a profile: {seen:?}");
 }
 
 /// A driver that answers the session request naming the app with HTTP 500

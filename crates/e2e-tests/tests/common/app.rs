@@ -21,15 +21,14 @@ use thirtyfour::prelude::*;
 
 use super::boot::{app_url, DEFAULT_FIND_TIMEOUT};
 use super::boot::{
-    instance_env, pick_port_pair, BridgeRun, InstanceEnv, LAUNCH_TIMEOUT, SCRIPT_TIMEOUT,
+    pick_port_pair, profiles, BridgeRun, InstanceEnv, Profiles, LAUNCH_TIMEOUT, SCRIPT_TIMEOUT,
     SCRIPT_TIMEOUT_PAGE_LOAD,
 };
 use super::guard::{Guard, GuardedClient};
 use super::helpers::{
-    app_binary_path, clean_shutdown_marker, drain_into, end_driver, group_owns_listener,
-    port_accepts, preflight, reset_database, reset_webview_storage, reset_window_state,
-    spawn_launcher, window_state_path, wrapper_path, AppExited, AppSpawnFailed, ProcLog,
-    CLEANUP_LIMIT,
+    app_binary_path, clean_shutdown_marker, copy_webview_storage, copy_window_state, drain_into,
+    end_driver, group_owns_listener, port_accepts, preflight, spawn_launcher, window_state_path,
+    wrapper_path, AppExited, AppSpawnFailed, ProcLog, CLEANUP_LIMIT,
 };
 #[cfg(target_os = "windows")]
 use super::helpers::{describe_stores, local_storage_dirs, local_storage_on_disk_contains};
@@ -92,28 +91,10 @@ pub struct E2eApp {
     native_port: u16,
     /// This spawn's dev MCP bridge token and hand-off path ([`BridgeRun`]).
     bridge: BridgeRun,
-    /// The isolated instance this app runs on: the process-wide one, or its
-    /// own for an app launched alongside another ([`Self::launch_alongside`]).
-    /// Last, so an owned instance's folder outlives every other field.
-    env: EnvHandle,
-}
-
-/// The instance an app runs on. An owned one is removed with the app, so a
-/// launch alongside others leaves no profile or database behind.
-enum EnvHandle {
-    Shared(&'static InstanceEnv),
-    Owned(Box<InstanceEnv>),
-}
-
-impl std::ops::Deref for EnvHandle {
-    type Target = InstanceEnv;
-
-    fn deref(&self) -> &InstanceEnv {
-        match self {
-            Self::Shared(env) => env,
-            Self::Owned(env) => env,
-        }
-    }
+    /// The brand-new isolated instance this app runs on ([`Profiles`]). It
+    /// is kept until the process exits, so an app that outlives its
+    /// teardown never loses or shares its profile.
+    env: Arc<InstanceEnv>,
 }
 
 /// Label of the app's main window: the `WebDriver` handle the session binds to
@@ -140,22 +121,62 @@ const NO_BRIDGE: &str = "no window.__PV_E2E__ bridge to send the close through";
 #[cfg(target_os = "windows")]
 const LOCAL_STORAGE_FLUSH_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// How much persisted state [`E2eApp::launch_with`] wipes before spawning
-/// the app process. See [`E2eApp::launch`] vs [`E2eApp::relaunch`].
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ResetScope {
-    /// Wipe DB + webview storage + window-state (a fresh journey).
+/// What a launch carries over from the current profile into the brand-new
+/// one it runs on. Nothing else is carried: the database, and everything not
+/// named here, starts fresh. See [`E2eApp::launch`] vs [`E2eApp::relaunch`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ResetScope {
+    /// Nothing (a fresh journey).
     Full,
-    /// Wipe DB + window-state, but keep webview storage (localStorage) —
-    /// simulates a real app restart within one journey.
+    /// The webview storage (localStorage) — simulates a real app restart
+    /// within one journey.
     PreserveWebviewStorage,
-    /// Wipe DB + webview storage, but retain a seeded window-state file.
+    /// A seeded window-state file.
     PreserveWindowState,
 }
 
-impl ResetScope {
-    const fn resets_window_state(self) -> bool {
-        !matches!(self, Self::PreserveWindowState)
+/// Where each attempt of one launch gets its brand-new profile from.
+struct Plan<'a> {
+    /// The chain this launch belongs to; `None` for an instance of its own.
+    chain: Option<&'static Profiles>,
+    /// The profile whose state `scope` carries over, fixed before the first
+    /// attempt, so a retry starts from it too, never from a failed attempt.
+    source: Option<Arc<InstanceEnv>>,
+    scope: ResetScope,
+    /// An instance whose webview profile every attempt shares (a negative
+    /// control only).
+    share_with: Option<&'a InstanceEnv>,
+}
+
+impl Plan<'_> {
+    /// A launch in `chain`: it carries `scope`'s state from the chain's
+    /// current profile, refused while that profile's app was not confirmed
+    /// gone.
+    fn chained(chain: &'static Profiles, scope: ResetScope) -> Result<Self> {
+        let source = match scope {
+            ResetScope::Full => None,
+            _ => Some(chain.restorable()?),
+        };
+        Ok(Self { chain: Some(chain), source, scope, share_with: None })
+    }
+
+    /// A brand-new profile for one attempt, with this launch's state.
+    fn env(&self) -> Result<Arc<InstanceEnv>> {
+        Profiles::fresh(|env| {
+            if let Some(source) = &self.source {
+                match self.scope {
+                    ResetScope::Full => {}
+                    ResetScope::PreserveWebviewStorage => {
+                        copy_webview_storage(&source.vars, &env.vars)?;
+                    }
+                    ResetScope::PreserveWindowState => copy_window_state(&source.vars, &env.vars)?,
+                }
+            }
+            if let Some(other) = self.share_with {
+                env.share_webview_profile(other)?;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -211,13 +232,26 @@ impl E2eApp {
         Self::launch_with(ResetScope::PreserveWindowState).await
     }
 
-    /// Path to this test process's isolated `tauri-plugin-window-state` JSON.
-    /// Seed it before calling [`Self::launch_preserving_window_state`].
+    /// Path to the current profile's isolated `tauri-plugin-window-state`
+    /// JSON. Seed it before calling [`Self::launch_preserving_window_state`],
+    /// which copies it into the profile it launches on.
     #[must_use]
     pub fn window_state_path() -> PathBuf {
-        let env = instance_env();
+        let env = profiles().current().expect("failed to allocate an isolated E2E profile");
         super::helpers::window_state_path(&env.vars)
             .expect("isolated E2E window-state path is unavailable")
+    }
+
+    /// This app's data directory (`PV_DATA_DIR`).
+    #[must_use]
+    pub fn data_dir(&self) -> PathBuf {
+        super::helpers::app_data_dir(&self.env.vars).expect("PV_DATA_DIR is always set")
+    }
+
+    /// This app's isolated SQLite file (`PV_DB_URL`).
+    #[must_use]
+    pub fn db_path(&self) -> &std::path::Path {
+        &self.env.db_path
     }
 
     /// Simulate a real app restart WITHIN one journey: a fresh WebDriver
@@ -247,8 +281,12 @@ impl E2eApp {
     /// pre-existing, and left alone here deliberately rather than fixed
     /// blind alongside a Windows change.
     ///
-    /// Still resets the database and window-state store (same as `launch()`)
-    /// — those are unrelated to the webview storage this exists to preserve,
+    /// Runs on a brand-new profile with the previous one's webview storage
+    /// copied in, and only once the previous app was confirmed gone: after an
+    /// unconfirmed shutdown it fails instead of touching that profile.
+    ///
+    /// Still starts a fresh database and window-state store (same as
+    /// `launch()`) — those are unrelated to the webview storage this exists to preserve,
     /// and journeys that use this (see `settings_journeys.rs`) already expect
     /// a fresh DB / first-run gate after "relaunching".
     pub async fn relaunch() -> Result<Self> {
@@ -262,29 +300,22 @@ impl E2eApp {
     /// never what a journey wants. Its webview storage is never reset, so a
     /// shared profile keeps what the other app wrote.
     pub async fn launch_alongside(share_profile_with: Option<&Self>) -> Result<Self> {
-        let mut env = InstanceEnv::new()?;
-        if let Some(other) = share_profile_with {
-            env.share_webview_profile(&other.env)?;
-        }
-        Self::launch_in(EnvHandle::Owned(Box::new(env)), ResetScope::PreserveWebviewStorage).await
+        preflight()?;
+        let plan = Plan {
+            chain: None,
+            source: None,
+            scope: ResetScope::Full,
+            share_with: share_profile_with.map(|other| &*other.env),
+        };
+        let app_binary = app_binary_path()?;
+        Self::start_session(plan, "tauri-webdriver".as_ref(), &app_binary, LAUNCH_TIMEOUT).await
     }
 
     async fn launch_with(scope: ResetScope) -> Result<Self> {
-        Self::launch_in(EnvHandle::Shared(instance_env()), scope).await
-    }
-
-    async fn launch_in(env: EnvHandle, scope: ResetScope) -> Result<Self> {
         preflight()?;
-        reset_database(&env.db_path)?;
-        if matches!(scope, ResetScope::Full | ResetScope::PreserveWindowState) {
-            reset_webview_storage(&env.vars);
-        }
-        if scope.resets_window_state() {
-            reset_window_state(&env.vars);
-        }
-
+        let plan = Plan::chained(profiles(), scope)?;
         let app_binary = app_binary_path()?;
-        Self::start_session(env, "tauri-webdriver".as_ref(), &app_binary, LAUNCH_TIMEOUT).await
+        Self::start_session(plan, "tauri-webdriver".as_ref(), &app_binary, LAUNCH_TIMEOUT).await
     }
 
     /// Launch `app_binary` through `launcher` (a stand-in for
@@ -296,8 +327,22 @@ impl E2eApp {
         app_binary: &std::path::Path,
         launch_timeout: Duration,
     ) -> Result<Self> {
-        let env = EnvHandle::Owned(Box::new(InstanceEnv::new()?));
-        Self::start_session(env, launcher, app_binary, launch_timeout).await
+        let plan = Plan { chain: None, source: None, scope: ResetScope::Full, share_with: None };
+        Self::start_session(plan, launcher, app_binary, launch_timeout).await
+    }
+
+    /// [`Self::launch_through`], as a launch in `chain` carrying `scope`'s
+    /// state, the way [`Self::launch`] and [`Self::relaunch`] use the
+    /// process-wide chain.
+    pub async fn launch_through_chain(
+        chain: &'static Profiles,
+        scope: ResetScope,
+        launcher: &std::ffi::OsStr,
+        app_binary: &std::path::Path,
+        launch_timeout: Duration,
+    ) -> Result<Self> {
+        let plan = Plan::chained(chain, scope)?;
+        Self::start_session(plan, launcher, app_binary, launch_timeout).await
     }
 
     /// The driver is given the app wrapper (`src/bin/e2e_app_wrapper.rs`)
@@ -316,10 +361,11 @@ impl E2eApp {
     /// reply is lost or never comes ends the attempt: that driver gets no
     /// further request, its process tree (driver, wrapper, app) is killed,
     /// and the next attempt starts a fresh driver, so no attempt ever
-    /// launches two apps. An attempt whose tree could not be confirmed gone
-    /// leaves its profile to it: the next attempt runs on a new instance.
+    /// launches two apps. Every attempt runs on a brand-new profile
+    /// ([`Plan::env`]), whatever became of the last one's tree: an app that
+    /// was killed can still have written to its profile.
     async fn start_session(
-        mut env: EnvHandle,
+        plan: Plan<'_>,
         launcher: &std::ffi::OsStr,
         app_binary: &std::path::Path,
         launch_timeout: Duration,
@@ -346,6 +392,7 @@ impl E2eApp {
                 format!("failed to pick ephemeral port pair on attempt {attempt_no}")
             })?;
             let webdriver_url = format!("http://127.0.0.1:{proxy_port}");
+            let env = plan.env()?;
 
             // A fresh bridge token, hand-off path and status path for every
             // spawn: an earlier attempt's or launch's file is never this one's.
@@ -390,12 +437,11 @@ impl E2eApp {
                         proc_log.dump()
                     )));
                     if !attempt.end() {
-                        // Its app may still hold the profile: never reuse it.
                         eprintln!(
                             "[e2e harness] attempt {attempt_no}'s process tree was not confirmed \
-                             gone; the next attempt runs on a new instance"
+                             gone; its profile {} is kept for it",
+                            env._root.path().display()
                         );
-                        env = EnvHandle::Owned(Box::new(InstanceEnv::new()?));
                     }
                     if attempt_no < PORT_REBIND_ATTEMPTS {
                         // Brief pause so the OS reclaims the port before the
@@ -467,6 +513,10 @@ impl E2eApp {
             }
 
             guard.launched();
+            if let Some(chain) = plan.chain {
+                chain.launched(&env);
+                attempt.settle = Some((chain, env.clone()));
+            }
             return Ok(Self { driver, attempt, proc_log, native_port, bridge, env });
         }
 
@@ -2137,7 +2187,7 @@ impl E2eApp {
     #[cfg(target_os = "windows")]
     pub async fn wait_for_local_storage_on_disk(fragment: &str) -> Result<Duration> {
         use super::helpers::lookup;
-        let profile = lookup(&instance_env().vars, "WEBVIEW2_USER_DATA_FOLDER")
+        let profile = lookup(&profiles().current()?.vars, "WEBVIEW2_USER_DATA_FOLDER")
             .map(PathBuf::from)
             .context("WEBVIEW2_USER_DATA_FOLDER was not configured")?;
         let started = Instant::now();
@@ -2171,8 +2221,19 @@ impl E2eApp {
     /// `DELETE /session/{id}` if no reply from that driver was ever lost
     /// (the CLI then terminates the app it launched), and kills its whole
     /// process tree either way, which frees the proxy port ([`Attempt`]).
+    ///
+    /// Fails when the tree is not confirmed gone: the app may still run on
+    /// its profile, so a restart that preserves state refuses it, and every
+    /// later launch runs on a new profile.
     pub async fn shutdown(self) -> Result<()> {
-        drop(self);
+        let Self { driver, attempt, env, .. } = self;
+        drop(driver);
+        anyhow::ensure!(
+            attempt.end(),
+            "the app's process tree was not confirmed gone at shutdown; its profile {} is \
+             retired",
+            env._root.path().display()
+        );
         Ok(())
     }
 }
@@ -2267,6 +2328,9 @@ struct Attempt {
     guard: Arc<Guard>,
     /// Set by `Drop`: the tree is known to be gone.
     confirmed: Arc<AtomicBool>,
+    /// The chain and profile of the app this attempt launched, told by
+    /// `Drop` whether its tree is confirmed gone.
+    settle: Option<(&'static Profiles, Arc<InstanceEnv>)>,
 }
 
 impl Attempt {
@@ -2276,6 +2340,7 @@ impl Attempt {
             proxy_port,
             guard: Arc::new(Guard::default()),
             confirmed: Arc::new(AtomicBool::new(false)),
+            settle: None,
         }
     }
 
@@ -2296,6 +2361,9 @@ impl Drop for Attempt {
         if let Some(mut child) = self.child.take() {
             let confirmed = end_driver(&mut child, self.proxy_port, self.guard.verified());
             self.confirmed.store(confirmed, Ordering::SeqCst);
+            if let Some((chain, env)) = self.settle.take() {
+                chain.ended(&env, confirmed);
+            }
         }
     }
 }
@@ -2527,17 +2595,5 @@ mod deadline_tests {
             assert!(err.is::<AppExited>(), "the exit read as a timeout: {err:#}");
             assert!(started.elapsed() < Duration::from_millis(150), "{:?}", started.elapsed());
         }
-    }
-}
-
-#[cfg(test)]
-mod reset_scope_tests {
-    use super::ResetScope;
-
-    #[test]
-    fn preserving_window_state_skips_only_state_reset() {
-        assert!(ResetScope::Full.resets_window_state());
-        assert!(ResetScope::PreserveWebviewStorage.resets_window_state());
-        assert!(!ResetScope::PreserveWindowState.resets_window_state());
     }
 }

@@ -7,7 +7,7 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -102,18 +102,16 @@ pub(super) fn prewarmed_cache() -> &'static PrewarmedCache {
     })
 }
 
-/// Per-process isolated E2E instance environment: an isolated
+/// Per-launch-attempt isolated E2E instance environment: an isolated
 /// app-data/app-config/DB root — so concurrent `cargo-nextest` PROCESSES
 /// (`test-threads > 1`; nextest gives each `#[test]` its own OS process, so
 /// there is no in-process races to guard, only cross-process port/file
 /// collisions) never share a SQLite file or webview profile.
 ///
-/// Lazily allocated once per process and reused for every
-/// [`E2eApp::launch`]/[`E2eApp::relaunch`] call in that test: `relaunch()`
-/// (`ResetScope::PreserveWebviewStorage`) depends on the SAME app-data root
-/// surviving across a launch -> shutdown -> relaunch sequence within one
-/// journey (that's the whole point of the webview-storage-preserving
-/// restart), so this must NOT be re-picked per `launch_with` call.
+/// Every launch attempt, and every relaunch, gets a new one ([`Profiles`]):
+/// an app that may still run keeps its profile to itself, and a restart
+/// that preserves webview storage copies it from the previous profile once
+/// that app is confirmed gone.
 ///
 /// Ports are intentionally NOT stored here; they are picked fresh on every
 /// [`E2eApp::launch_with`] call (see [`pick_port_pair`]) so that a relaunch
@@ -331,16 +329,97 @@ pub(super) fn check_status_path(status: &Path) -> Result<()> {
         })
 }
 
-/// The process-wide [`InstanceEnv`] singleton — see its docs for why this
-/// must be lazily-allocated-once rather than per-launch.
-pub(super) fn instance_env() -> &'static InstanceEnv {
-    static ENV: OnceLock<InstanceEnv> = OnceLock::new();
-    ENV.get_or_init(|| {
-        InstanceEnv::new().expect(
-            "failed to allocate an isolated E2E instance environment \
-             (temp dir creation or pre-warmed cache copy failed)",
-        )
-    })
+/// The journey's chain of isolated profiles. Every launch attempt runs on a
+/// brand-new [`InstanceEnv`] ([`Profiles::fresh`]); none is ever launched
+/// twice. `current` is the newest one an app launched on (or, before any
+/// launch, the one a journey seeds, e.g. its window-state file): a
+/// preserving restart copies its state from there into the next profile,
+/// and only once that app's teardown was confirmed.
+pub struct Profiles {
+    state: std::sync::Mutex<ProfilesState>,
+}
+
+struct ProfilesState {
+    current: Option<Arc<InstanceEnv>>,
+    /// No process launched on `current` is still known to run.
+    confirmed: bool,
+}
+
+/// Every profile this process created, kept until it exits: a profile an
+/// app ran on is never deleted while that app could still write to it.
+/// shortcut: they are left on disk at exit, like the old process-wide
+/// instance; add an exit sweep if temp space on runners becomes a problem.
+static KEPT: std::sync::Mutex<Vec<Arc<InstanceEnv>>> = std::sync::Mutex::new(Vec::new());
+
+impl Profiles {
+    /// An empty chain; a test keeps one of its own with `Box::leak`.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { state: std::sync::Mutex::new(ProfilesState { current: None, confirmed: true }) }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ProfilesState> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A brand-new profile, given its starting state by `seed`, and kept
+    /// until the process exits.
+    pub(super) fn fresh(
+        seed: impl FnOnce(&mut InstanceEnv) -> Result<()>,
+    ) -> Result<Arc<InstanceEnv>> {
+        let mut env = InstanceEnv::new()?;
+        seed(&mut env)?;
+        let env = Arc::new(env);
+        KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(env.clone());
+        Ok(env)
+    }
+
+    /// The current profile; a fresh one nothing ran on when there is none.
+    pub(super) fn current(&self) -> Result<Arc<InstanceEnv>> {
+        let mut state = self.lock();
+        if let Some(env) = &state.current {
+            return Ok(env.clone());
+        }
+        let env = Self::fresh(|_| Ok(()))?;
+        state.current = Some(env.clone());
+        state.confirmed = true;
+        Ok(env)
+    }
+
+    /// The current profile, to copy state from: refused while an app that ran
+    /// on it was not confirmed gone.
+    pub(super) fn restorable(&self) -> Result<Arc<InstanceEnv>> {
+        let env = self.current()?;
+        anyhow::ensure!(
+            self.lock().confirmed,
+            "cannot restart preserving state: the previous app's teardown was not confirmed, \
+             so its profile {} may still be in use; it is retired, not copied",
+            env._root.path().display()
+        );
+        Ok(env)
+    }
+
+    /// An app launched on `env`: it is now the current profile.
+    pub(super) fn launched(&self, env: &Arc<InstanceEnv>) {
+        let mut state = self.lock();
+        state.current = Some(env.clone());
+        state.confirmed = false;
+    }
+
+    /// The app launched on `env` was torn down; `confirmed` when its whole
+    /// process tree is known gone.
+    pub(super) fn ended(&self, env: &Arc<InstanceEnv>, confirmed: bool) {
+        let mut state = self.lock();
+        if state.current.as_ref().is_some_and(|c| Arc::ptr_eq(c, env)) {
+            state.confirmed = confirmed;
+        }
+    }
+}
+
+/// The process-wide profile chain [`E2eApp::launch`] and its variants use.
+pub(super) fn profiles() -> &'static Profiles {
+    static PROFILES: Profiles = Profiles::new();
+    &PROFILES
 }
 
 /// Bind two ephemeral (`:0`) TCP ports on loopback and return them, dropping
