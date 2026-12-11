@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use metadata_core::FrameType;
-use platevault_pixels::level::{sample_level, LevelSample, SampleGrid};
+use platevault_pixels::level::{sample_level, LevelSample, SampleGrid, MIN_VALID_SAMPLES};
 use platevault_pixels::{Container, PixelError};
 
 /// The classification provenance of an accepted suggestion (FR-010), distinct
@@ -178,15 +178,20 @@ impl Suggestion {
 ///
 /// # Errors
 ///
-/// The reason, when `measured` holds no valid sample or a non-finite or
+/// The reason, when `measured` holds fewer than [`MIN_VALID_SAMPLES`] valid
+/// samples (the sampler's own floor) or a non-finite or
 /// inconsistent level: no rule applies, so nothing is suggested.
 pub fn suggest(measured: Measured) -> Result<Suggestion, String> {
     use SuggestedFrameType::{Bias, Dark, Flat, Light};
     let level = measured.level;
     let finite = level.median.is_finite() && level.min.is_finite() && level.max.is_finite();
-    if level.samples == 0 || !finite || !(level.min <= level.median && level.median <= level.max) {
+    if level.samples < MIN_VALID_SAMPLES
+        || !finite
+        || !(level.min <= level.median && level.median <= level.max)
+    {
         return Err(format!(
-            "no valid measurement: {} samples, median {}, range {} to {}",
+            "no valid measurement: {} samples (at least {MIN_VALID_SAMPLES} needed), median {}, \
+             range {} to {}",
             level.samples, level.median, level.min, level.max
         ));
     }
@@ -379,6 +384,27 @@ mod tests {
     fn an_empty_measurement_is_no_suggestion() {
         let reason = suggest(empty(f64::NAN, f64::NAN, f64::NAN, 0)).unwrap_err();
         assert!(reason.contains("no valid"), "{reason}");
+    }
+
+    #[test]
+    fn fewer_than_the_sampler_floor_is_no_suggestion() {
+        let bright = |samples| Measured {
+            level: LevelSample {
+                median: 65535.0,
+                min: 65535.0,
+                max: 65535.0,
+                samples,
+                full_scale: None,
+            },
+            exposure_s: Some(0.0),
+            camera_min_exposure_s: None,
+        };
+        for samples in [1, MIN_VALID_SAMPLES - 1] {
+            let reason = suggest(bright(samples)).unwrap_err();
+            assert!(reason.contains(&format!("{samples} samples")), "{reason}");
+        }
+        let suggestion = suggest(bright(MIN_VALID_SAMPLES)).unwrap();
+        assert_eq!(suggestion.verdict, Verdict::Type(SuggestedFrameType::Flat));
     }
 
     #[test]
