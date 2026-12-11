@@ -434,8 +434,10 @@ pub struct ImportItemRecord {
     #[serde(default)]
     pub indexed_asset: Option<Uuid>,
     /// The capture key whose raw set this item claimed for the camera Start
-    /// saved on it, before any file operation (LIB-FR-26). Indexing links a
-    /// new raw set of that key to that camera, never by a model match.
+    /// saved on it, before any file operation (LIB-FR-26): the claim links
+    /// each raw set of that key with no camera to that camera, and refuses
+    /// the item when one is on another camera. A raw set formed later is
+    /// linked only when this import's frames alone form it.
     #[serde(default)]
     pub claimed_key: Option<String>,
 }

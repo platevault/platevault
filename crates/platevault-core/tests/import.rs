@@ -2303,11 +2303,7 @@ async fn a_camera_model_edited_after_start_keeps_the_raw_set_on_the_saved_camera
 /// before it queues the transfer.
 async fn claim_now(library: &Library, id: Uuid, relative: &str) {
     let record = library.catalog().import_record(id).await.unwrap();
-    let held = record
-        .items
-        .iter()
-        .find(|held| held.item.relative_path.display().ends_with(relative))
-        .unwrap();
+    let held = record.items.iter().find(|held| held.item.relative_path == rel(relative)).unwrap();
     let key = platevault_core::import::claim_key(held).unwrap();
     library.catalog().claim_raw_sets(id, &[(held.item.seq, key)]).await.unwrap();
 }
@@ -2482,8 +2478,74 @@ async fn an_error_after_start_settles_the_import_instead_of_running() {
     assert!(failed.is_err(), "{failed:?}");
     let after = library.import_operation(started.id).await.unwrap();
     assert_eq!(after.state, ImportState::Settled, "never left Running");
-    assert_eq!(item(&after, "darks/dark_1.fits").phase, ImportItemPhase::Moved);
+    let dark_1 = item(&after, "darks/dark_1.fits");
+    assert!(dark_1.landed && !dark_1.indexed, "the transfer landed, indexing did not");
+    assert_eq!(dark_1.phase, ImportItemPhase::Uncertain);
+    assert_eq!(reason_code(dark_1), Some(ReasonCode::Interrupted));
     assert!(!source.exists());
+    assert_eq!((after.summary.imported, after.summary.uncertain), (1, 1));
+    assert!(after.summary.falls_short(), "{:?}", after.summary);
+    let clean = listed(library, &[ImportListState::Settled]).await;
+    assert_eq!(clean, Vec::<Uuid>::new(), "never clean Settled");
+    let short = listed(library, &[ImportListState::Failed, ImportListState::Partial]).await;
+    assert_eq!(short, [started.id]);
+}
+
+/// Review 10 (1): a raw set formed after the claim by a dark from elsewhere
+/// and the dark Move transfers holds both: the import's camera is never
+/// applied to the dark it did not transfer, so the set stays unlinked.
+#[tokio::test]
+async fn a_mixed_raw_set_formed_after_the_claim_keeps_no_camera_after_a_move() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, _b) = two_cameras(library).await;
+    let source = dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    let started = library.start_import(chosen.id, chosen.revision, ImportMode::Move).await.unwrap();
+    claim_now(library, started.id, "darks/dark_1.fits").await;
+    scan_unlinked_dark(&fixture).await;
+
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    assert_eq!(item(&done, "darks/dark_1.fits").phase, ImportItemPhase::Moved);
+    assert!(!source.exists());
+    let sets = raw_set_sessions(library).await;
+    assert_eq!(sets.len(), 1, "{sets:?}");
+    let detail = library.catalog().session(sets[0].0).await.unwrap();
+    assert_eq!(detail.assets.len(), 2, "the scanned dark and the moved one");
+    assert_eq!(sets[0].1, None, "A is never applied to the dark it did not transfer");
+}
+
+/// Review 10 (3): confirming the camera a session already holds is
+/// idempotent, even with a stale revision; only another camera conflicts.
+#[tokio::test]
+async fn confirming_the_held_camera_again_with_a_stale_revision_succeeds() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, b) = two_cameras(library).await;
+    scan_unlinked_dark(&fixture).await;
+    let assets: BTreeSet<Uuid> = library
+        .catalog()
+        .location_assets(fixture.calibration_id.unwrap())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|asset| asset.id)
+        .collect();
+    let stale = library.catalog().sessions_holding(&assets).await.unwrap();
+    let fresh = library.catalog().confirm_session_camera(&stale, a.id).await.unwrap();
+
+    let again = library.catalog().confirm_session_camera(&stale, a.id).await.unwrap();
+    let revisions = |sessions: &[ExpectedSession]| -> Vec<(Uuid, u64, u64)> {
+        sessions.iter().map(|s| (s.session_id, s.grouping_revision, s.decision_revision)).collect()
+    };
+    assert_eq!(revisions(&again), revisions(&fresh), "the same camera, the current revisions");
+    let other = library.catalog().confirm_session_camera(&stale, b.id).await;
+    assert!(matches!(other, Err(LibraryError::Conflict { .. })), "{other:?}");
+    assert_eq!(raw_set_cameras(library).await, [a.id]);
 }
 
 /// Round 3 (2): a redundant type override keys the frame as indexing

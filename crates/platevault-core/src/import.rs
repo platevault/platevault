@@ -588,33 +588,56 @@ impl Library {
 
     /// An error after Start never leaves the import Running: each approved
     /// item without an outcome ends with the typed reason `Interrupted`,
-    /// Failed when nothing was queued for it, else Uncertain, and the import
-    /// settles. Best effort: when the catalog cannot record it, the error the
-    /// run returns already says why.
+    /// Failed when nothing was queued for it, else Uncertain, and so does a
+    /// transferred copy the error left unindexed: it keeps its destination
+    /// and `landed`, the detail says what happened to its source, and the
+    /// import then falls short instead of reading clean. The import settles.
+    /// When the catalog cannot record that, the import is left Interrupted
+    /// for a Retry, never settled clean; the error the run returns already
+    /// says why.
     async fn fail_import(&self, id: Uuid, error: &LibraryError) {
-        let Ok(record) = self.catalog().import_record(id).await else { return };
+        let Ok(record) = self.catalog().import_record(id).await else {
+            let _ = self.catalog().set_import_state(id, ImportState::Interrupted).await;
+            return;
+        };
         if record.state != ImportState::Running {
             return;
         }
         let open: Vec<ImportItemRecord> = record
             .items
             .iter()
-            .filter(|item| {
-                matches!(item.item.phase, ImportItemPhase::Pending | ImportItemPhase::Landed)
-            })
-            .map(|item| {
+            .filter_map(|item| {
                 let mut next = item.clone();
-                let queued = item.storage.is_some() || item.item.phase == ImportItemPhase::Landed;
-                next.item.phase =
-                    if queued { ImportItemPhase::Uncertain } else { ImportItemPhase::Failed };
-                next.item.reason = Some(ItemReason::new(
-                    ReasonCode::Interrupted,
-                    format!("the import stopped on an error: {error}"),
-                ));
-                next
+                let detail = match item.item.phase {
+                    ImportItemPhase::Pending | ImportItemPhase::Landed => {
+                        let queued =
+                            item.storage.is_some() || item.item.phase == ImportItemPhase::Landed;
+                        next.item.phase = if queued {
+                            ImportItemPhase::Uncertain
+                        } else {
+                            ImportItemPhase::Failed
+                        };
+                        format!("the import stopped on an error: {error}")
+                    }
+                    phase @ (ImportItemPhase::Copied
+                    | ImportItemPhase::Moved
+                    | ImportItemPhase::SourceKept)
+                        if item.item.landed && !item.item.indexed =>
+                    {
+                        next.item.phase = ImportItemPhase::Uncertain;
+                        format!(
+                            "the copy landed ({phase:?}), but the import stopped on an error \
+                             before indexing it: {error}"
+                        )
+                    }
+                    _ => return None,
+                };
+                next.item.reason = Some(ItemReason::new(ReasonCode::Interrupted, detail));
+                Some(next)
             })
             .collect();
         if !open.is_empty() && self.catalog().record_import_progress(id, &open).await.is_err() {
+            let _ = self.catalog().set_import_state(id, ImportState::Interrupted).await;
             return;
         }
         let _ = self.catalog().set_import_state(id, ImportState::Settled).await;
@@ -1577,7 +1600,9 @@ impl Library {
         self.record_decisions(&decisions, &margins).await?;
         let landed: BTreeSet<Uuid> = decisions.iter().map(|decision| decision.asset_id).collect();
         self.file_under_targets(&filed, &landed).await?;
-        self.confirm_cameras(&mut indexed, &decisions, &landed).await?;
+        let imported: BTreeSet<Uuid> =
+            record.items.iter().filter_map(|item| item.indexed_asset).chain(landed).collect();
+        self.confirm_cameras(&mut indexed, &decisions, &imported).await?;
         if !indexed.is_empty() {
             self.catalog().record_import_progress(id, &indexed).await?;
         }
@@ -1641,17 +1666,20 @@ impl Library {
     /// Confirm the camera the user chose in review on each calibration
     /// session its frames now form (LIB-FR-26). A session whose frames were
     /// given different cameras is left as it is: no one answer is the user's.
-    /// A session only this import's frames form takes the saved camera over a
-    /// link made by model. A session confirmed on another camera keeps it,
-    /// and this import's frames in it end Failed with `CameraMismatch`: they
-    /// are in the library, but the camera was not applied. `indexed` and
-    /// `decisions` are the indexed frames and their assets, in step; `landed`
-    /// holds every asset this round indexed.
+    /// Only a session this import's frames alone form takes the saved camera,
+    /// over a link made by model. A session that also holds frames from
+    /// elsewhere is never linked by the import: unlinked, it stays for the
+    /// user to answer; a session the claim linked before the transfer already
+    /// reads the camera. A session on another camera keeps it, and this
+    /// import's frames in it end Failed with `CameraMismatch`: they are in
+    /// the library, but the camera was not applied. `indexed` and
+    /// `decisions` are the indexed frames and their assets, in step;
+    /// `imported` holds every asset this import indexed, in any round.
     async fn confirm_cameras(
         &self,
         indexed: &mut [ImportItemRecord],
         decisions: &[ReviewDecision],
-        landed: &BTreeSet<Uuid>,
+        imported: &BTreeSet<Uuid>,
     ) -> Result<(), LibraryError> {
         let mut taken_with: HashMap<Uuid, BTreeSet<Uuid>> = HashMap::new();
         for (record, decision) in indexed.iter().zip(decisions) {
@@ -1674,38 +1702,65 @@ impl Library {
             let (Some(camera_id), None) = (cameras.next(), cameras.next()) else { continue };
             let detail = self.catalog().session(session_id).await?;
             let members: BTreeSet<Uuid> = detail.assets.iter().map(|asset| asset.id).collect();
-            // shortcut: "only this import's frames" means frames this round
-            // indexed; a set grown over an interrupted import's earlier
-            // rounds keeps its model link and is confirmed as any other.
-            let confirmed = if members.is_subset(landed) {
-                self.catalog().confirm_imported_camera(&[expected], camera_id).await
+            let held = if members.is_subset(imported) {
+                self.confirm_imported(expected, camera_id, &members).await?
             } else {
-                self.catalog().confirm_session_camera(&[expected], camera_id).await
+                self.catalog().session_camera(session_id).await?.map(|camera| camera.id)
             };
-            match confirmed {
-                Ok(_) => {}
-                Err(LibraryError::Conflict { successors, .. }) if successors.is_empty() => {
+            let Some(held) = held.filter(|held| *held != camera_id) else { continue };
+            for (record, decision) in indexed.iter_mut().zip(decisions) {
+                if !members.contains(&decision.asset_id) {
+                    continue;
+                }
+                record.item.phase = ImportItemPhase::Failed;
+                record.item.reason = Some(ItemReason::new(
+                    ReasonCode::CameraMismatch,
+                    format!(
+                        "{} is in the library, but its raw set is confirmed on camera \
+                         {held}, not {camera_id} as Start saved",
+                        record.item.relative_path.display()
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Confirm `camera_id` on a session only this import's frames form.
+    /// Returns the camera it reads after: `camera_id`, or another camera it
+    /// is linked to. A conflict on a session neither superseded nor on
+    /// another camera is a stale revision: it is read again and retried.
+    async fn confirm_imported(
+        &self,
+        mut expected: ExpectedSession,
+        camera_id: Uuid,
+        members: &BTreeSet<Uuid>,
+    ) -> Result<Option<Uuid>, LibraryError> {
+        let session_id = expected.session_id;
+        let mut tries = 0;
+        loop {
+            match self.catalog().confirm_imported_camera(&[expected], camera_id).await {
+                Ok(_) => return Ok(Some(camera_id)),
+                Err(LibraryError::Conflict { id, current, successors })
+                    if successors.is_empty() =>
+                {
                     let held = self.catalog().session_camera(session_id).await?;
-                    let held = held.map_or_else(|| "another camera".into(), |c| c.id.to_string());
-                    for (record, decision) in indexed.iter_mut().zip(decisions) {
-                        if !members.contains(&decision.asset_id) {
-                            continue;
-                        }
-                        record.item.phase = ImportItemPhase::Failed;
-                        record.item.reason = Some(ItemReason::new(
-                            ReasonCode::CameraMismatch,
-                            format!(
-                                "{} is in the library, but its raw set is confirmed on camera \
-                                 {held}, not {camera_id} as Start saved",
-                                record.item.relative_path.display()
-                            ),
-                        ));
+                    if let Some(held) = held.filter(|held| held.id != camera_id) {
+                        return Ok(Some(held.id));
                     }
+                    let fresh = self.catalog().sessions_holding(members).await?;
+                    let Some(fresh) = fresh.into_iter().find(|s| s.session_id == session_id) else {
+                        return Err(LibraryError::Conflict { id, current, successors });
+                    };
+                    tries += 1;
+                    if tries > 2 {
+                        return Err(LibraryError::Conflict { id, current, successors });
+                    }
+                    expected = fresh;
                 }
                 Err(error) => return Err(error),
             }
         }
-        Ok(())
     }
 
     /// Record what the user set in review on the indexed frames, in one
