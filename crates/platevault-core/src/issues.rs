@@ -35,7 +35,7 @@
 
 use uuid::Uuid;
 
-use crate::library::Library;
+use crate::library::{InventoryProbe, Library};
 use crate::storage::{duplicate_candidates, DuplicateCandidate};
 use crate::{
     ApplyOutcome, CalibrationNeed, Issue, IssueKind, IssueOwner, IssueView, LibraryError, Location,
@@ -103,7 +103,7 @@ impl Library {
     }
 
     async fn session_issues(&self, out: &mut Vec<Issue>) -> Result<(), LibraryError> {
-        let sources = self.catalog().session_issue_sources().await?;
+        let sources = self.catalog().session_issue_sources(InventoryProbe::default()).await?;
         let counts = sources.counts;
         for (kind, count) in [
             (IssueKind::NeedsTarget, counts.needs_target),

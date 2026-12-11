@@ -563,6 +563,7 @@ pub enum NoWindowReason {
     MoonExcluded,
     ShorterThanMinimum,
     NoOverlap,
+    BelowMinimumAltitude,
 }
 
 /// Why a Target yields no nights at all. Unknown coordinates never become a
