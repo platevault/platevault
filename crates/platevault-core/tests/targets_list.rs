@@ -889,6 +889,36 @@ async fn page_carries_per_band_required_separation_and_moon_age() {
     assert!(new_age > 10.0, "new Moon age {new_age}");
 }
 
+/// astro_plan-9vpwc: the page's required separations and its band grades take
+/// the saved library Moon curves, as Tonight does, not the workflow settings'
+/// copy: a library-only save moves them.
+#[tokio::test]
+async fn page_takes_the_saved_library_moon_curves() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
+    let before = library.workflow_settings().await.unwrap();
+    let catalog = library.catalog();
+    let saved = catalog.library_plan_criteria().await.unwrap();
+    let mut values = saved.criteria;
+    let ha = MoonAvoidanceCurve { distance_deg: 177.0, width_days: 7.0 };
+    values.moon.set(Band::Ha, ha);
+    catalog.save_library_plan_criteria(saved.revision, &values).await.unwrap();
+    assert_eq!(library.workflow_settings().await.unwrap(), before);
+    let full = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25));
+    let page = library.target_rows(&full).await.unwrap();
+    let age = page.moon.as_ref().unwrap().age_days;
+    let required =
+        page.band_separations.iter().find(|s| s.band == Band::Ha).unwrap().required_separation_deg;
+    assert!((required - ha.min_separation_deg(age)).abs() < 1e-9, "Ha required {required}");
+    assert!((required - 176.32).abs() < 0.01, "Ha required {required}");
+    // 176° from a full Moon that is up all night leaves Ha no window.
+    let ha_state = row(&page, andromeda).bands.iter().find(|s| s.band == Band::Ha).unwrap();
+    assert_eq!((ha_state.grade, ha_state.clear_minutes), (BandGrade::Poor, 0));
+}
+
 /// PLAN-FR-02, PLAN-TGT-FR-06 (D-W88): each band of the Filters strip is
 /// graded under its own saved Moon-avoidance curve, saved through the
 /// library's revision-checked workflow settings.

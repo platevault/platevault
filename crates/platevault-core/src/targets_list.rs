@@ -85,7 +85,7 @@ impl Library {
         let planning_unavailable = planning.as_ref().err().copied();
         let marks = self.catalog().my_target_marks().await?;
         let activity = self.catalog().target_activity().await?;
-        let avoidance = self.catalog().workflow_settings().await?.0.moon_avoidance;
+        let avoidance = self.effective_moon(None).await?;
         let curves: Vec<(Band, MoonAvoidanceCurve)> =
             strip.iter().map(|band| (*band, avoidance.curve(*band))).collect();
         let night = context.night;
@@ -152,7 +152,7 @@ impl Library {
         // The filter bar narrows the records before they are planned and paged.
         records.retain(|record| bar_keeps(query, &record.candidate));
         let activity = self.catalog().target_activity().await?;
-        let avoidance = self.catalog().workflow_settings().await?.0.moon_avoidance;
+        let avoidance = self.effective_moon(query.project_id).await?;
         let curves: Vec<(Band, MoonAvoidanceCurve)> =
             strip.iter().map(|band| (*band, avoidance.curve(*band))).collect();
         let night = query.night;
@@ -477,6 +477,21 @@ impl Library {
             .await?
             .map(|site| (site, criteria))
             .ok_or(PlanningUnknownReason::NoSite))
+    }
+
+    /// The saved Moon curves a list grades under: the library's, as Tonight
+    /// reads them, merged with a Project's override when one is given. The
+    /// query's flat `criteria` carry no curves, so they leave these alone.
+    async fn effective_moon(
+        &self,
+        project_id: Option<Uuid>,
+    ) -> Result<MoonAvoidance, LibraryError> {
+        Ok(match project_id {
+            Some(project_id) => {
+                self.catalog().project_plan_criteria(project_id).await?.effective.values.moon
+            }
+            None => self.catalog().library_plan_criteria().await?.criteria.moon,
+        })
     }
 
     /// The stored criteria a list plans under: Home's, for a Project's list
