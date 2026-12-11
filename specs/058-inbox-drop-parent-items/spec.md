@@ -1,5 +1,7 @@
 # Feature Specification: Inbox — Drop Parent Items
 
+> **Status: Superseded** by spec 063 D-W33 (Inbox dropped) and D-W24 (2026-12-11). See specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 **Feature Branch**: `spec/058-inbox-drop-parent-items`
 
 **Created**: 2026-07-19

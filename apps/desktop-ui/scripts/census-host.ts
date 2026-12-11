@@ -122,8 +122,8 @@ const CALENDAR: PlanningCalendar_Serialize = {
   timeZone: "Europe/Amsterdam",
   criteria: CRITERIA,
   nights: [
-    { night: NIGHT, moon: { illumination: 0.42, phase: "waxing_gibbous", riseUtc: "2026-10-29T13:05:00Z", setUtc: null }, darkness: DARKNESS, darkSeconds: 38_100, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
-    { night: "2026-10-30", moon: { illumination: null, phase: "full", riseUtc: null, setUtc: null }, darkness: null, darkSeconds: 0, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
+    { night: NIGHT, moon: { illumination: 0.42, phase: "waxing_gibbous", ageDays: 10.2, riseUtc: "2026-10-29T13:05:00Z", setUtc: null }, darkness: DARKNESS, darkSeconds: 38_100, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
+    { night: "2026-10-30", moon: { illumination: null, phase: "full", ageDays: 0, riseUtc: null, setUtc: null }, darkness: null, darkSeconds: 0, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
   ],
   method: "skymath",
   unavailableReason: null,
@@ -175,7 +175,7 @@ const ANSWERS: LibraryAnswers = {
   project_inputs: () => INPUTS,
   project_progress: () => ({ projectId: PROJECT_ID, revision: 4, goals: [], warnings: [] }),
   // Wrap up… in the Project menu (D-W180): an open Project at its first step.
-  project_wrap_up_status: () => ({ projectId: PROJECT_ID, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up" }) satisfies WrapUpStatus,
+  project_wrap_up_status: () => ({ projectId: PROJECT_ID, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up", transitions: [] }) satisfies WrapUpStatus,
   // Its first step's review: one copy in the View, ticked.
   project_clean_up_review: () =>
     ({

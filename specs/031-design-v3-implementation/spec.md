@@ -1,5 +1,7 @@
 # Spec 031: Design V3 Implementation
 
+> **Status: Superseded** by spec 032 (2026-12-11). See specs/032-design-v4-implementation/spec.md.
+
 **Status**: Closed (2026-06-11) — Design V3 shipped, then superseded by
 [Spec 032 — Design V4](../032-design-v4-implementation/spec.md), which unified the
 detail layout, sidebar, and status bar. V4 is the current UI truth; this spec is

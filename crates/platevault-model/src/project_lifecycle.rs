@@ -21,7 +21,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{GoalProgress, LibraryError, ProjectBasis, Revision};
+use crate::{GoalProgress, LibraryError, ProjectBasis, Revision, WrapUpBlocker};
 
 fn invalid(message: String) -> LibraryError {
     LibraryError::InvalidInput(message)
@@ -73,6 +73,38 @@ impl ProjectLifecycle {
         }
     }
 
+    /// Every move from this state to each other one, with what triggers it
+    /// and, when it can't happen now, why (J12 S1). `blocker` and `current`
+    /// are the Project's [`crate::WrapUpStatus`] fields: Close project…
+    /// waits for Wrap up to open and for its Archive step.
+    #[must_use]
+    pub fn transitions(
+        self,
+        blocker: Option<&WrapUpBlocker>,
+        current: Option<WrapUpStep>,
+    ) -> Vec<LifecycleTransition> {
+        use ProjectLifecycle::{Archived, Closed, Closing, Open};
+        [Open, Closing, Closed, Archived]
+            .into_iter()
+            .filter(|to| *to != self)
+            .map(|to| {
+                let trigger = TransitionTrigger::of(self, to);
+                let refusal = ClosePolicy::CURRENT.refusal(self, to).or_else(|| {
+                    if trigger != Some(TransitionTrigger::CloseProject) {
+                        None
+                    } else if let Some(blocker) = blocker {
+                        Some(TransitionRefusal::WrapUpBlocked { blocker: blocker.clone() })
+                    } else {
+                        current
+                            .filter(|step| *step != WrapUpStep::Archive)
+                            .map(|step| TransitionRefusal::StepOutstanding { step })
+                    }
+                });
+                LifecycleTransition { from: self, to, trigger, refusal }
+            })
+            .collect()
+    }
+
     /// One operation runs per Project: any on an open Project, only its
     /// archive transfer while Closing, none once Closed or Archived.
     #[must_use]
@@ -112,12 +144,88 @@ impl ClosePolicy {
         }
     }
 
+    /// Why this policy refuses the move, or `None` when it allows it.
+    #[must_use]
+    pub const fn refusal(
+        self,
+        from: ProjectLifecycle,
+        to: ProjectLifecycle,
+    ) -> Option<TransitionRefusal> {
+        if self.allows(from, to) {
+            None
+        } else if matches!(TransitionTrigger::of(from, to), Some(TransitionTrigger::Reopen)) {
+            Some(TransitionRefusal::ReopenOff)
+        } else {
+            Some(TransitionRefusal::Forbidden)
+        }
+    }
+
     /// Whether Wrap up opens: never while an operation runs on the Project,
     /// and, under this policy, only once no change is pending.
     #[must_use]
     pub const fn wrap_up_opens(self, pending_changes: usize, operation_running: bool) -> bool {
         !operation_running && (!self.wrap_up_waits_for_pending || pending_changes == 0)
     }
+}
+
+// ── Transitions ──────────────────────────────────────────────────────────────
+
+/// What carries out a lifecycle move.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum TransitionTrigger {
+    /// Archive's Proceed, Close project…: Open to Closing, or to Closed
+    /// when nothing is archived.
+    CloseProject,
+    /// The archive transfer settling: Closing to Archived, or Closed when
+    /// nothing moved. No control offers it.
+    ArchiveRun,
+    /// Reopen of a Closed or Archived Project, off under [`ClosePolicy`].
+    Reopen,
+}
+
+impl TransitionTrigger {
+    /// The trigger of `from` to `to`; `None` when no trigger moves it.
+    #[must_use]
+    pub const fn of(from: ProjectLifecycle, to: ProjectLifecycle) -> Option<Self> {
+        use ProjectLifecycle::{Archived, Closed, Closing, Open};
+        match (from, to) {
+            (Open, Closing | Closed) => Some(Self::CloseProject),
+            (Closing, Closed | Archived) => Some(Self::ArchiveRun),
+            (Closed | Archived, Open) => Some(Self::Reopen),
+            _ => None,
+        }
+    }
+}
+
+/// Why a lifecycle move can't happen now (J12 S1). A `Forbidden` move is
+/// never offered as a control; every other refusal is shown with its reason.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum TransitionRefusal {
+    /// Not a move of the lifecycle.
+    Forbidden,
+    /// Reopen exists, but [`ClosePolicy::reopen`] is off.
+    ReopenOff,
+    /// Wrap up doesn't open: changes are pending or an operation runs.
+    WrapUpBlocked { blocker: WrapUpBlocker },
+    /// Wrap up must record `step` before Archive's Close project….
+    StepOutstanding { step: WrapUpStep },
+}
+
+/// One lifecycle move from a Project's current state.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct LifecycleTransition {
+    pub from: ProjectLifecycle,
+    pub to: ProjectLifecycle,
+    /// What carries the move out; `None` for a forbidden one.
+    pub trigger: Option<TransitionTrigger>,
+    /// Why it can't happen now; `None` when it can.
+    pub refusal: Option<TransitionRefusal>,
 }
 
 // ── Operations ───────────────────────────────────────────────────────────────
