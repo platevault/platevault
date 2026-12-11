@@ -356,6 +356,19 @@ describe("DataTable", () => {
       )
     }
 
+    it("Ctrl/Cmd-click toggles a row into the selection and Shift-click selects a range", () => {
+      render(<Selectable />)
+      const cell = (name: string) => screen.getByRole("rowheader", { name })
+      fireEvent.click(cell("Vega"), { ctrlKey: true })
+      fireEvent.click(cell("Deneb"), { metaKey: true })
+      expect(screen.getAllByText(/^2 selected/)[0]).toBeInTheDocument()
+      fireEvent.click(cell("Vega"), { ctrlKey: true })
+      expect(screen.getAllByText(/^1 selected/)[0]).toBeInTheDocument()
+      fireEvent.click(cell("Deneb"))
+      fireEvent.click(cell("Vega"), { shiftKey: true })
+      expect(screen.getAllByText(/^3 selected/)[0]).toBeInTheDocument()
+    })
+
     it("membership: selecting keeps the toolbar row, shows no batch bar, and counts the members", async () => {
       const user = userEvent.setup()
       render(<Selectable membership initial={["gone"]} onShowHidden={vi.fn()} />)

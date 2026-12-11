@@ -733,6 +733,8 @@ export function DataTable<T>({
     selection.onChange(next)
   }
 
+  const selectionAnchor = useRef<string | null>(null)
+
   function toggleRow(id: string, checked: boolean) {
     if (!selection) return
     selection.onChange(checked ? [...selection.selected, id] : selection.selected.filter((s) => s !== id))
@@ -802,6 +804,22 @@ export function DataTable<T>({
     const target = event.target as HTMLElement
     if (!event.currentTarget.contains(target) || target.closest(ROW_CONTROLS)) return
     if (window.getSelection()?.isCollapsed === false) return
+    // Ctrl/Cmd toggles the row, Shift selects from the last clicked row to this one (PIX-FR-15).
+    if (selection && (event.ctrlKey || event.metaKey || event.shiftKey) && (selection.isSelectable?.(row) ?? true)) {
+      const id = getRowId(row)
+      const anchor = selectionAnchor.current
+      const from = event.shiftKey && anchor !== null ? selectable.findIndex((r) => getRowId(r) === anchor) : -1
+      if (from >= 0) {
+        const to = selectable.findIndex((r) => getRowId(r) === id)
+        const range = selectable.slice(Math.min(from, to), Math.max(from, to) + 1).map(getRowId)
+        selection.onChange([...new Set([...selection.selected, ...range])])
+      } else {
+        toggleRow(id, !selectedSet.has(id))
+        selectionAnchor.current = id
+      }
+    } else if (selection) {
+      selectionAnchor.current = getRowId(row)
+    }
     onRowClick?.(row)
   }
   /** Enter on the row opens it (`onRowClick`, else its primary action); Space selects it. Its controls keep both keys. */
@@ -1066,7 +1084,7 @@ export function DataTable<T>({
                     // A row that acts (click to act, or a primary action) tints under the pointer; the others stay still.
                     interactive={onRowClick !== undefined || primary !== null}
                     tabIndex={roving ? (inCurrentRow && id === currentRowId ? 0 : -1) : undefined}
-                    onClick={onRowClick ? rowClick(row) : undefined}
+                    onClick={onRowClick || selection ? rowClick(row) : undefined}
                     onKeyDown={roving ? rowKey(row, id, primary, canSelect, isSelected) : undefined}
                     className={cn(roving && "outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring", rowClassName?.(row))}
                   >
