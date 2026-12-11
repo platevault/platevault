@@ -671,16 +671,28 @@ pub fn files_below(folder: &Path) -> Result<Vec<PathBuf>, Unreadable> {
 /// # Errors
 /// The entries that couldn't be read, each with why.
 pub fn files_below_from(base: &Path, relative: &Path) -> Result<Vec<PathBuf>, Unreadable> {
-    let walked = walk_from(base, relative);
-    if !walked.unreadable.is_empty() {
-        return Err(walked.unreadable);
+    let (files, unreadable) = files_below_from_partial(base, relative);
+    if unreadable.is_empty() {
+        Ok(files)
+    } else {
+        Err(unreadable)
     }
+}
+
+/// [`files_below_from`] that keeps what it could read beside what it
+/// couldn't: the files of every readable folder, and the unreadable entries.
+/// For a caller that checks named paths itself and must not fail on a folder
+/// it never asked about.
+#[must_use]
+pub fn files_below_from_partial(base: &Path, relative: &Path) -> (Vec<PathBuf>, Unreadable) {
+    let walked = walk_from(base, relative);
     let folder = base.join(relative);
-    Ok(walked
+    let files = walked
         .files
         .into_iter()
         .filter_map(|path| path.strip_prefix(&folder).ok().map(Path::to_path_buf))
-        .collect())
+        .collect();
+    (files, walked.unreadable)
 }
 
 // ── Foreign files ────────────────────────────────────────────────────────────

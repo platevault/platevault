@@ -759,6 +759,54 @@ async fn a_refused_file_changed_since_review_does_not_block_an_approved_move() {
     assert!(log.exists(), "the refused log stays");
 }
 
+/// STO-FR-15: execution rechecks only the approved paths. A folder holding
+/// only the refused log, unreadable at execution, never fails the batch or
+/// stops the approved output beside it from moving.
+#[cfg(unix)] // An unreadable folder needs Unix permissions.
+#[tokio::test]
+async fn an_unreadable_folder_of_a_refused_file_does_not_block_an_approved_move() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    /// Restores the folder's mode however the test ends.
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    past_clean_up(&world).await;
+    let output = write(&world, "Processing/WBPP/registered/r_001.xisf", b"registered frame");
+    let log = write(&world, "Processing/WBPP/logs/run.log", b"first run");
+    let bin = bin(&world);
+    let trash: Arc<dyn OsTrash> =
+        Arc::new(Refuses { inner: Arc::clone(&bin), refused: log.clone() });
+    let review = world.library.trash_review(world.project, Arc::clone(&trash)).await.unwrap();
+    let processing = group(&review, TrashGroup::ProcessingFiles);
+    assert_eq!(processing.items.len(), 1, "{processing:#?}");
+    assert_eq!(processing.refused.len(), 1, "{processing:#?}");
+
+    let folder = log.parent().unwrap().to_path_buf();
+    let _restore = Restore(folder.clone());
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads any folder whatever its mode: the probe needs a real denial.
+    if fs::read_dir(&folder).is_ok() {
+        return;
+    }
+
+    let request = TrashRequest {
+        project_id: world.project,
+        digest: review.digest,
+        ticked: vec![TrashGroup::ProcessingFiles],
+    };
+    let report = world.library.wrap_up_trash(&request, trash).await.unwrap();
+
+    assert_eq!(report.moved, [NativePath::from_path(&output)], "{report:#?}");
+    assert_eq!(bin.moved(), std::slice::from_ref(&output));
+}
+
 /// STO-FR-15: the digest binds which items the review offered. A digest
 /// whose offered-item mask was damaged is refused before anything is
 /// journaled, moved or recorded.

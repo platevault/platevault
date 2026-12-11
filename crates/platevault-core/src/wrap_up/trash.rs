@@ -99,7 +99,7 @@ impl Library {
         project_id: Uuid,
         trash: Arc<dyn OsTrash>,
     ) -> Result<TrashReview, LibraryError> {
-        let plan = self.trash_plan(project_id).await?;
+        let plan = self.trash_plan(project_id, Scan::Full).await?;
         blocking(move || review(&plan, trash.as_ref())).await
     }
 
@@ -120,7 +120,7 @@ impl Library {
         trash: Arc<dyn OsTrash>,
     ) -> Result<TrashReport, LibraryError> {
         let project_id = request.project_id;
-        let mut plan = self.trash_plan(project_id).await?;
+        let mut plan = self.trash_plan(project_id, Scan::Approved).await?;
         let conflict =
             |current| LibraryError::Conflict { id: project_id, current, successors: Vec::new() };
         let Some(consent) = parse_digest(&request.digest) else {
@@ -165,7 +165,7 @@ impl Library {
         self.drive_trash(journal, &trash).await
     }
 
-    async fn trash_plan(&self, project_id: Uuid) -> Result<Plan, LibraryError> {
+    async fn trash_plan(&self, project_id: Uuid, scan: Scan) -> Result<Plan, LibraryError> {
         let status = self.catalog().wrap_up_status(project_id).await?;
         if !status.lifecycle.is_open() {
             return Err(LibraryError::InvalidInput(format!(
@@ -176,7 +176,7 @@ impl Library {
         let basis = self.catalog().trash_basis(project_id).await?;
         let protection = self.output_protection(project_id).await?;
         let custody = self.calibration_custody_facts().await?;
-        blocking(move || plan(&basis, &protection, &custody)).await
+        blocking(move || plan(&basis, &protection, &custody, scan)).await
     }
 
     /// Run or resume a journaled Trash step until it settles, record the
@@ -476,6 +476,7 @@ fn plan(
     basis: &TrashBasis,
     protection: &OutputProtection,
     custody: &[CustodyFact],
+    scan: Scan,
 ) -> Result<Plan, LibraryError> {
     let no_pins = BTreeSet::new();
     let trash = &KeepsAll;
@@ -501,7 +502,21 @@ fn plan(
     let mut protected_masters = Vec::new();
     if let Some(project) = project_folder(basis.parent.as_ref(), &basis.name)? {
         let processing = project.join(PROCESSING_FOLDER);
-        match files::files_below_from(&project, Path::new(PROCESSING_FOLDER)) {
+        let scanned = match scan {
+            Scan::Full => files::files_below_from(&project, Path::new(PROCESSING_FOLDER)),
+            // Execution rechecks only what the user approved: a folder it can't
+            // read may hold nothing offered, so it's logged, not failed. An
+            // approved file inside it is simply missing, a conflict.
+            Scan::Approved => {
+                let (found, unreadable) =
+                    files::files_below_from_partial(&project, Path::new(PROCESSING_FOLDER));
+                for (path, reason) in &unreadable {
+                    tracing::warn!(path = %path.display(), ?reason, "trash: unreadable path ignored at execution");
+                }
+                Ok(found)
+            }
+        };
+        match scanned {
             Ok(found) => {
                 for relative in found {
                     let path = processing.join(&relative);
@@ -578,6 +593,14 @@ fn plan(
         refused,
         protected_masters,
     })
+}
+
+/// How far the `Processing/` scan must succeed: the review reads all of it,
+/// execution tolerates unreadable folders (it looks only for approved paths).
+#[derive(Clone, Copy)]
+enum Scan {
+    Full,
+    Approved,
 }
 
 /// The review as the user sees it: of each row's planned items, those whose
