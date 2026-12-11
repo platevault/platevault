@@ -38,13 +38,13 @@ type Matching = Pick<WorkflowSettings_Serialize, "framing" | "flats" | "darkBias
 /** One threshold row: its group, its setting, its value ("–" while it is not set) and its unit. */
 interface Threshold {
   id: string
-  group: "framing" | "flats" | "darkBias"
+  group: "framing" | "flats" | "darks" | "bias"
   setting: string
   value: string
   unit: string
 }
 
-const GROUPS: readonly Threshold["group"][] = ["framing", "flats", "darkBias"]
+const GROUPS: readonly Threshold["group"][] = ["framing", "flats", "darks", "bias"]
 
 const valueText = (value: number | null) => (value === null ? "–" : numberText(value))
 
@@ -53,6 +53,7 @@ export function thresholdRows(m: Messages, settings: Matching): Threshold[] {
   const deg = m.criteria_unit_degrees()
   const pct = m.settings_unit_percent()
   const row = (group: Threshold["group"], id: string, setting: string, value: number | null, unit: string): Threshold => ({ id, group, setting, value: valueText(value), unit })
+  const check = (group: Threshold["group"], id: string, setting: string): Threshold => ({ id: `${group}-${id}`, group, setting, value: m.settings_matching_check_value(), unit: "–" })
   return [
     row("framing", "centre", m.equipment_matching_centre(), framing.maxCentreOffsetArcmin, m.settings_unit_arcmin()),
     row("framing", "rotation", m.equipment_matching_rotation(), framing.maxRotationDeg, deg),
@@ -62,14 +63,23 @@ export function thresholdRows(m: Messages, settings: Matching): Threshold[] {
     row("flats", "flat-fine", m.equipment_matching_flat_fine(), flats.fineWithinDeg, deg),
     row("flats", "flat-warn", m.equipment_matching_flat_warn(), flats.offeredWithinDeg, deg),
     row("flats", "window-nights", m.equipment_matching_window_nights(), flats.windowNights, m.equipment_unit_nights()),
-    row("darkBias", "window-days", m.equipment_matching_window_days(), darkBias.windowDays, m.calibration_unit_days()),
+    // One saved window serves both groups (CAL-FR-21); each check below it is made on every match, within tolerance.
+    ...(["darks", "bias"] as const).flatMap((group) => [
+      row(group, `${group}-window-days`, m.equipment_matching_window_days(), darkBias.windowDays, m.calibration_unit_days()),
+      ...(group === "darks" ? [check(group, "exposure", m.domain_criterion_exposure())] : []),
+      check(group, "gain", m.domain_criterion_gain()),
+      check(group, "offset", m.domain_criterion_offset()),
+      check(group, "binning", m.domain_criterion_binning()),
+      check(group, "readout", m.settings_matching_check_readout()),
+      check(group, "temperature", m.domain_criterion_temperature()),
+    ]),
   ]
 }
 
 function groupTitle(m: Messages, group: Threshold["group"]): string {
   if (group === "framing") return m.equipment_matching_framing()
   if (group === "flats") return m.calibration_heading_flats()
-  return m.settings_joined({ first: m.calibration_heading_darks(), second: m.calibration_heading_bias() })
+  return group === "darks" ? m.calibration_heading_darks() : m.calibration_heading_bias()
 }
 
 function MatchingValues({ record }: { record: WorkflowSettingsRecord_Serialize }) {

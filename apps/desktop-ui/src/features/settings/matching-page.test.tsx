@@ -54,9 +54,21 @@ describe("Settings › Matching", () => {
       expect(screen.getAllByRole("table").filter((t) => t.closest("main") === table.closest("main")).length).toBe(1)
       expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual([m.settings_matching_col_setting(), m.settings_matching_col_value(), m.settings_matching_col_unit()])
       const groups = within(table).getAllByRole("rowheader").filter((h) => h.getAttribute("scope") === "rowgroup").map((h) => h.textContent)
-      expect(groups).toEqual([m.equipment_matching_framing(), m.calibration_heading_flats(), m.settings_joined({ first: m.calibration_heading_darks(), second: m.calibration_heading_bias() })])
+      expect(groups).toEqual([m.equipment_matching_framing(), m.calibration_heading_flats(), m.calibration_heading_darks(), m.calibration_heading_bias()])
       expect(cells(within(table).getByRole("row", { name: new RegExp(m.equipment_matching_centre()) }))).toEqual([m.equipment_matching_centre(), "5", m.settings_unit_arcmin()])
-      expect(cells(within(table).getByRole("row", { name: new RegExp(m.equipment_matching_window_days()) }))).toEqual([m.equipment_matching_window_days(), "90", m.calibration_unit_days()])
+      const sections: Record<string, string[]> = {}
+      let current = ""
+      for (const row of within(table).getAllByRole("row")) {
+        const head = within(row).queryAllByRole("rowheader")[0]
+        if (head?.getAttribute("scope") === "rowgroup") sections[(current = head.textContent ?? "")] = []
+        else if (current) sections[current]?.push(cells(row)[0] ?? "")
+      }
+      const window = m.equipment_matching_window_days()
+      const common = [m.domain_criterion_gain(), m.domain_criterion_offset(), m.domain_criterion_binning(), m.settings_matching_check_readout(), m.domain_criterion_temperature()]
+      expect(sections[m.calibration_heading_darks()]).toEqual([window, m.domain_criterion_exposure(), ...common])
+      expect(sections[m.calibration_heading_bias()]).toEqual([window, ...common])
+      const darkRows = within(table).getAllByRole("row", { name: new RegExp(window) })
+      expect(darkRows.map(cells)).toEqual([[window, "90", m.calibration_unit_days()], [window, "90", m.calibration_unit_days()]])
       expect(screen.queryByText(m.settings_default_input_mode())).not.toBeInTheDocument()
     },
     TEST_MS,

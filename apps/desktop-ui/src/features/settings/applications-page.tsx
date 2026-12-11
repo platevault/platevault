@@ -91,14 +91,12 @@ export function parseArgs(line: string): string[] {
   return args
 }
 
-/**
- * How the profile receives corrected values (PREP-FR-02, PREP-FR-03): through the application's own
- * settings only with a recorded configuration proof, never from its kind alone, and never for a
- * generic application (D04); otherwise as patched copies.
- */
+/** How the profile receives corrected values: the route Apply reports for it (PREP-FR-03). */
 export function correctionsText(m: Messages, profile: Profile): string {
-  const configured = profile.kind !== "generic" && (profile.capabilityEvidence.proofs ?? []).some((p) => p.capability === "configuration")
-  return configured ? m.apps_corrections_settings({ name: profile.name }) : m.apps_corrections_copies()
+  switch (profile.correctionRoute) {
+    case "patched_copies":
+      return m.apps_corrections_copies()
+  }
 }
 
 /** The application name a picked executable names: its last path part without `.app` or `.exe`. */

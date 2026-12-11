@@ -1954,8 +1954,8 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       mockIPC(host.handler)
       renderAt("/settings/matching")
       // The thresholds table shows the saved value with its unit (CAL-FR-24).
-      const saved = await screen.findByRole("row", { name: new RegExp(m.equipment_matching_window_days()) })
-      expect(within(saved).getAllByRole("cell").map((c) => c.textContent)).toEqual(["120", m.calibration_unit_days()])
+      const saved = await screen.findAllByRole("row", { name: new RegExp(m.equipment_matching_window_days()) })
+      expect(saved.map((row) => within(row).getAllByRole("cell").map((c) => c.textContent))).toEqual([["120", m.calibration_unit_days()], ["120", m.calibration_unit_days()]])
     },
     TEST_MS,
   )

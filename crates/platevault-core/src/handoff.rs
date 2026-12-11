@@ -993,6 +993,7 @@ mod tests {
             kind: ProfileKind::Siril,
             executable: None,
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            correction_route: Default::default(),
             capability_evidence: crate::CapabilityEvidence::default(),
             revision: 1,
             created_at: String::new(),

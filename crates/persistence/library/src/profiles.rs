@@ -196,6 +196,7 @@ fn profile_row(row: &SqliteRow) -> Result<Profile> {
         kind: from_text(row.try_get("kind")?)?,
         executable: executable.as_deref().map(from_json).transpose()?,
         args: from_json(row.try_get("args")?)?,
+        correction_route: Default::default(),
         capability_evidence: from_json(row.try_get("capability_evidence")?)?,
         revision: revision(row.try_get("revision")?)?,
         created_at: row.try_get("created_at")?,

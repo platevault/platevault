@@ -84,7 +84,7 @@ const TEMPLATES: GoalTemplate[] = [
   { id: "tpl-1", name: "My LRGB", builtin: false, revision: 2, goals: [{ kind: "frame_count", channel: "L", goalFrames: 120 }] },
 ]
 
-const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", executable: nativePath("/Applications/PixInsight.app"), args: ["{view}"], capabilityEvidence: {}, revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", executable: nativePath("/Applications/PixInsight.app"), args: ["{view}"], correctionRoute: "patched_copies", capabilityEvidence: {}, revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
 
 export interface Catalog {
   locations: LocationState[]

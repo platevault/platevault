@@ -1008,10 +1008,12 @@ fn patch_corrections(inputs: &ApplyInputs, plan: &mut Plan, blockers: &mut Vec<A
             .to_path_buf()
             .map_or(Ok(()), |path| patched_copy::check(&path, corrected.format, &changes));
         match checked {
-            Ok(()) => {
-                entry.placement = EntryPlacement::Copy;
-                entry.patch = Some(HeaderPatch { format: corrected.format, changes });
-            }
+            Ok(()) => match crate::CorrectionRoute::default() {
+                crate::CorrectionRoute::PatchedCopies => {
+                    entry.placement = EntryPlacement::Copy;
+                    entry.patch = Some(HeaderPatch { format: corrected.format, changes });
+                }
+            },
             Err(refused) => blockers.push(ApplyBlocker::CorrectionUndeliverable {
                 session_id: corrected.session_id,
                 path: source.path.clone(),
@@ -2478,6 +2480,7 @@ mod tests {
             kind: ProfileKind::Generic,
             executable: None,
             args: Vec::new(),
+            correction_route: Default::default(),
             capability_evidence: CapabilityEvidence { input_behavior: behavior, proofs },
             revision: 1,
             created_at: String::new(),

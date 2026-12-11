@@ -61,7 +61,7 @@ function serve(opts: { detect?: DetectedApplication[] | "fail"; profiles?: Profi
       if (answer instanceof Promise) return answer
       const input = a.input as ProfileInput
       created.push(input)
-      const profile: Profile = { id: `prof-${created.length + 1}`, name: input.name, kind: input.kind, executable: input.executable, args: input.args ?? [], capabilityEvidence: {}, revision: 1, createdAt: "2026-01-02T00:00:00Z", updatedAt: "2026-01-02T00:00:00Z" }
+      const profile: Profile = { id: `prof-${created.length + 1}`, name: input.name, kind: input.kind, executable: input.executable, args: input.args ?? [], correctionRoute: "patched_copies", capabilityEvidence: {}, revision: 1, createdAt: "2026-01-02T00:00:00Z", updatedAt: "2026-01-02T00:00:00Z" }
       host.state.profiles = [...host.state.profiles, profile]
       return profile
     }
@@ -192,7 +192,8 @@ describe("Settings › Applications", () => {
       const table = await screen.findByRole("table", { name: m.apps_list_title() })
       expect(within(table).getByRole("columnheader", { name: m.apps_corrected_values() })).toBeInTheDocument()
       expect(within(table).getByRole("row", { name: /PixInsight/ })).toHaveTextContent(m.apps_corrections_copies())
-      expect(within(table).getByRole("row", { name: /Siril/ })).toHaveTextContent(m.apps_corrections_settings({ name: "Siril" }))
+      expect(within(table).getByRole("row", { name: /Siril/ })).toHaveTextContent(m.apps_corrections_copies())
+      expect(within(table).getByRole("row", { name: /Siril/ })).not.toHaveTextContent("settings")
     },
     TEST_MS,
   )
