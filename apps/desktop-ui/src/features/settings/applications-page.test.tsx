@@ -12,14 +12,14 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
-import type { DetectedApplication, Profile, ProfileInput } from "@/api/ipc"
+import type { CorrectionRoute, DetectedApplication, Profile, ProfileInput } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { catalog, nativePath, refusal, settingsHost } from "./__fixtures__/settings-host"
-import { executableName } from "./applications-page"
+import { correctionsText, executableName } from "./applications-page"
 
 const TEST_MS = 30_000
 
@@ -197,6 +197,15 @@ describe("Settings › Applications", () => {
     },
     TEST_MS,
   )
+
+  it("reads the route from the profile's correctionRoute, the field Apply plans by", () => {
+    // Record<CorrectionRoute, …> fails typecheck when the wire enum gains a route this page doesn't name.
+    const shown: Record<CorrectionRoute, string> = { patched_copies: m.apps_corrections_copies() }
+    const base = catalog().profiles[0]!
+    for (const [route, text] of Object.entries(shown) as [CorrectionRoute, string][]) {
+      expect(correctionsText(m, { ...base, correctionRoute: route })).toBe(text)
+    }
+  })
 
   it(
     "saves the default View mode from Applications",

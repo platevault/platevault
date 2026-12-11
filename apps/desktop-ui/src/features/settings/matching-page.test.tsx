@@ -64,11 +64,18 @@ describe("Settings › Matching", () => {
         else if (current) sections[current]?.push(cells(row)[0] ?? "")
       }
       const window = m.equipment_matching_window_days()
-      const common = [m.domain_criterion_gain(), m.domain_criterion_offset(), m.domain_criterion_binning(), m.settings_matching_check_readout(), m.domain_criterion_temperature()]
+      const common = [m.domain_criterion_gain(), m.domain_criterion_offset(), m.domain_criterion_binning(), m.settings_matching_check_readout(), m.domain_token_set_temp()]
       expect(sections[m.calibration_heading_darks()]).toEqual([window, m.domain_criterion_exposure(), ...common])
       expect(sections[m.calibration_heading_bias()]).toEqual([window, ...common])
       const darkRows = within(table).getAllByRole("row", { name: new RegExp(window) })
       expect(darkRows.map(cells)).toEqual([[window, "90", m.calibration_unit_days()], [window, "90", m.calibration_unit_days()]])
+      // The engine compares these by equal values (calibration.rs `exact`/`pair`), so each reads exact match with no unit.
+      for (const setting of [m.domain_criterion_exposure(), ...common]) {
+        for (const row of within(table).getAllByRole("row", { name: new RegExp(`^${setting}`) })) {
+          expect(cells(row)).toEqual([setting, m.settings_matching_check_value(), "–"])
+        }
+      }
+      expect(m.settings_matching_check_value()).toBe("Exact match")
       expect(screen.queryByText(m.settings_default_input_mode())).not.toBeInTheDocument()
     },
     TEST_MS,

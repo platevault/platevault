@@ -5398,7 +5398,7 @@
   "settings_matching_flat_rotation_order": "The fine flat rotation is above the warning level",
   "settings_matching_panel_overlap_order": "The lowest panel overlap is above the highest",
   "settings_matching_check_readout": "Readout mode",
-  "settings_matching_check_value": "Within tolerance",
+  "settings_matching_check_value": "Exact match",
   "settings_matching_col_setting": "Setting",
   "settings_matching_col_value": "Value",
   "settings_matching_col_unit": "Unit",

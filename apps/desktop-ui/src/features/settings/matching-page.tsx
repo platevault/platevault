@@ -63,7 +63,8 @@ export function thresholdRows(m: Messages, settings: Matching): Threshold[] {
     row("flats", "flat-fine", m.equipment_matching_flat_fine(), flats.fineWithinDeg, deg),
     row("flats", "flat-warn", m.equipment_matching_flat_warn(), flats.offeredWithinDeg, deg),
     row("flats", "window-nights", m.equipment_matching_window_nights(), flats.windowNights, m.equipment_unit_nights()),
-    // One saved window serves both groups (CAL-FR-21); each check below it is made on every match, within tolerance.
+    // One saved window serves both groups (CAL-FR-21). Each check below it needs equal values on both sides
+    // (calibration.rs `exact`/`pair`); measured temperature is only shown, the set temperature is checked.
     ...(["darks", "bias"] as const).flatMap((group) => [
       row(group, `${group}-window-days`, m.equipment_matching_window_days(), darkBias.windowDays, m.calibration_unit_days()),
       ...(group === "darks" ? [check(group, "exposure", m.domain_criterion_exposure())] : []),
@@ -71,7 +72,7 @@ export function thresholdRows(m: Messages, settings: Matching): Threshold[] {
       check(group, "offset", m.domain_criterion_offset()),
       check(group, "binning", m.domain_criterion_binning()),
       check(group, "readout", m.settings_matching_check_readout()),
-      check(group, "temperature", m.domain_criterion_temperature()),
+      check(group, "temperature", m.domain_token_set_temp()),
     ]),
   ]
 }

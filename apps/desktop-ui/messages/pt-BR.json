@@ -5780,7 +5780,7 @@
   "settings_matching_flat_rotation_order": "A rotação aceitável dos flats está acima do nível de aviso",
   "settings_matching_panel_overlap_order": "A sobreposição mínima dos painéis está acima da máxima",
   "settings_matching_check_readout": "Modo de leitura",
-  "settings_matching_check_value": "Dentro da tolerância",
+  "settings_matching_check_value": "Correspondência exata",
   "settings_matching_col_setting": "Configuração",
   "settings_matching_col_value": "Valor",
   "settings_matching_col_unit": "Unidade",
