@@ -305,6 +305,23 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
     expect(screen.queryByRole("dialog")).toBeNull()
   })
 
+  it("locks a row's cells while one of its saves is in flight, so the two cells cannot undo each other", async () => {
+    const user = userEvent.setup()
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const { sent } = host({ project_output_set_details: async (args) => { await held; return file("b.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }) } })
+    renderOutput()
+    const r = await row("b.fit")
+    await pick(user, r, m.output_label_kind({ name: "b.fit" }), m.domain_result_final_image())
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    expect(within(r).getByRole("combobox", { name: m.output_label_channel({ name: "b.fit" }) })).toBeDisabled()
+    release()
+    await waitFor(() => expect(within(r).getByRole("combobox", { name: m.output_label_channel({ name: "b.fit" }) })).toBeEnabled())
+    await pick(user, await row("b.fit"), m.output_label_channel({ name: "b.fit" }), "G")
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(2))
+    expect(sent("project_output_set_details")[1]!.args).toEqual({ projectId: P, path: path("b.fit"), kind: { kind: "final_image" }, channel: "G" })
+  })
+
   it("starts Copy to Output in the Project's Processing folder", async () => {
     const user = userEvent.setup()
     const { sent } = host({ library_pick_file_in: () => null })
@@ -313,7 +330,8 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
     const dialog = await screen.findByRole("dialog")
     await user.click(within(dialog).getByRole("button", { name: `${m.verb_choose()}…` }))
     await waitFor(() => expect(sent("library_pick_file_in")).toHaveLength(1))
-    expect(sent("library_pick_file_in")[0]!.args.startDir).toEqual(path("/p/Cygnus HOO/Processing"))
+    // The library resolves the folder from the Project; the caller sends only its id.
+    expect(sent("library_pick_file_in")[0]!.args).toEqual({ projectId: P })
     expect(sent("library_pick_file")).toHaveLength(0)
   })
 

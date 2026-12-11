@@ -5,13 +5,17 @@
 //! reveal, the catalog data directory query, and the Windows Developer Mode
 //! settings launcher.
 
+use std::sync::Arc;
+
 use app_core::native::{reveal_path, RevealOpener};
 use contracts_core::error_code::ErrorCode;
 use contracts_core::native::RevealSelection;
+use platevault_core::library::Library;
 use platevault_core::{ErrorResponse, FolderListing, FolderRoot, LibraryError, NativePath};
-use tauri::AppHandle;
+use tauri::{AppHandle, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
+use uuid::Uuid;
 
 use super::library::fail;
 use super::native::TauriRevealOpener;
@@ -335,22 +339,26 @@ pub async fn library_pick_file(app: AppHandle) -> Result<Option<NativePath>, Err
     native(chosen)
 }
 
-/// Pick a file, the picker opening in `start_dir` (a folder that is missing
-/// leaves the OS's own starting folder).
+/// Pick a file, the picker opening in the Project's `Processing/` folder,
+/// which the library resolves from the Project's record (a folder that is
+/// missing, or a Project with no processing location, leaves the OS's own
+/// starting folder). The caller supplies no path.
 ///
 /// # Errors
-/// `SourceUnavailable` when the picker could not run; `InvalidInput` when
-/// `start_dir` is not a local path or the picker answered something other than
-/// a local path.
+/// `NotFound` for an unknown Project; `SourceUnavailable` when the picker
+/// could not run; `InvalidInput` when it answered something other than a local
+/// path.
 #[tauri::command]
 #[specta::specta]
 pub async fn library_pick_file_in(
     app: AppHandle,
-    start_dir: NativePath,
+    library: State<'_, Arc<Library>>,
+    project_id: Uuid,
 ) -> Result<Option<NativePath>, ErrorResponse> {
-    let start = start_dir.to_path_buf().map_err(fail(None))?;
+    let start =
+        library.project_processing_folder(project_id).await.map_err(fail(Some(project_id)))?;
     let mut dialog = app.dialog().file();
-    if start.is_dir() {
+    if let Some(start) = start.filter(|start| start.is_dir()) {
         dialog = dialog.set_directory(start);
     }
     let chosen = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file()).await;

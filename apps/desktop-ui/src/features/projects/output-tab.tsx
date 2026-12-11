@@ -86,17 +86,9 @@ export function outputName(name: string, like: NativePathWire): NativePathWire {
   return { encoding: "unix-bytes", payload: [...new TextEncoder().encode(name)], display: name }
 }
 
-/** `<parent>/<Project>/Processing`, in the encoding of `parent`, where Copy to Output… starts its picker. */
-export function processingFolder(parent: NativePathWire, project: string): NativePathWire {
-  const windows = parent.encoding === "windows-utf16"
-  const sep = windows ? "\\" : "/"
-  const joined = `${parent.display.replace(/[\\/]+$/, "")}${sep}${project}${sep}Processing`
-  return outputName(joined, parent)
-}
-
 /** A compact dropdown inside a table cell; the row's file names it for assistive tech. */
-function CellSelect<V extends string>({ label, value, options, onChange }: { label: string; value: V; options: { value: V; label: string }[]; onChange: (next: V) => void }) {
-  return <SelectField label={label} hideLabel value={value} options={options} onChange={onChange} />
+function CellSelect<V extends string>({ label, value, options, onChange, disabled }: { label: string; value: V; options: { value: V; label: string }[]; onChange: (next: V) => void; disabled?: boolean }) {
+  return <SelectField label={label} hideLabel value={value} options={options} onChange={onChange} disabled={disabled} />
 }
 
 export function OutputTab({ header, chrome }: ProjectTabProps) {
@@ -133,9 +125,22 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
     { id: "size", header: m.dialog_col_size(), cell: (f) => formatBytes(f.sizeBytes), sortValue: (f) => f.sizeBytes, align: "right" },
   ]
   const [editing, setEditing] = useState<{ file: OutputObservation_Serialize; start: "kind" | "channel" | null } | null>(null)
+  // A row's two cells each write both values from the rendered row, so a second write before the
+  // first one's refetch would send the old value of the other cell and undo it: lock the row meanwhile.
+  const [saving, setSaving] = useState<ReadonlySet<string>>(new Set())
   const save = async (f: OutputObservation_Serialize, kind: OutputKind | null, channel: string | null) => {
-    const result = await projectWrite(client, () => library.projectOutputSetDetails(header.id, f.path, kind, channel))
-    if (!result.ok) toast({ message: failureMessage(m, result.failure) })
+    const key = pathKey(f.path)
+    setSaving((now) => new Set(now).add(key))
+    try {
+      const result = await projectWrite(client, () => library.projectOutputSetDetails(header.id, f.path, kind, channel))
+      if (!result.ok) toast({ message: failureMessage(m, result.failure) })
+    } finally {
+      setSaving((now) => {
+        const next = new Set(now)
+        next.delete(key)
+        return next
+      })
+    }
   }
   const kindCell = (file: OutputObservation_Serialize) => {
     const name = pathText(file.path)
@@ -154,6 +159,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
         label={m.output_label_kind({ name })}
         value={file.kind?.kind ?? "none"}
         options={options}
+        disabled={saving.has(pathKey(file.path))}
         onChange={(next) => (next === "other" ? setEditing({ file, start: "kind" }) : void save(file, kindOf(next, "", file.kind), file.channel))}
       />
     )
@@ -171,6 +177,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
         label={m.output_label_channel({ name })}
         value={file.channel === null ? "none" : (`channel:${file.channel}` as ChannelChoice)}
         options={options}
+        disabled={saving.has(pathKey(file.path))}
         onChange={(next) => (next === "other" ? setEditing({ file, start: "channel" }) : void save(file, file.kind, next === "none" ? null : next.slice("channel:".length)))}
       />
     )
@@ -198,7 +205,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
       <DetailPage {...chrome} title={header.name} sections={sections} />
       {copying ? (
         <CopyToOutputDialog
-          startDir={inputs.data?.desired.settings.parent ? processingFolder(inputs.data.desired.settings.parent, header.name) : null}
+          projectId={header.id}
           onClose={() => setCopying(false)}
           run={async (source, name) => {
             // The write refetched the list; a reply patched over it could undo a later rescan.
@@ -267,13 +274,13 @@ function KindChannelDialog({ file, start, onClose, run }: { file: OutputObservat
 }
 
 /** Copy to Output…: the file to copy, and its name inside `Output/` (a sub-folder may come first). */
-function CopyToOutputDialog({ startDir, onClose, run }: { startDir: NativePathWire | null; onClose: () => void; run: (source: NativePathWire, name: string) => ReturnType<Action["run"]> }) {
+function CopyToOutputDialog({ projectId, onClose, run }: { projectId: string; onClose: () => void; run: (source: NativePathWire, name: string) => ReturnType<Action["run"]> }) {
   const m = useMessages()
   const [source, setSource] = useState<NativePathWire | null>(null)
   const [name, setName] = useState("")
   const [pickFailed, setPickFailed] = useState<string | null>(null)
   const choose = async () => {
-    const picked = await (startDir ? library.libraryPickFileIn(startDir) : library.libraryPickFile())
+    const picked = await library.libraryPickFileIn(projectId)
     if (!picked.ok) setPickFailed(failureMessage(m, picked.failure))
     else if (picked.data) {
       setPickFailed(null)
