@@ -180,8 +180,10 @@ pub enum ReasonCode {
     /// A library frame, an original source, a file in `Output/` or a master
     /// `Processing/` offered: Clean up, Trash and Close never touch it.
     Protected,
-    /// Import only: the raw set this calibration frame would join is held
-    /// for another camera than the one Start saved for it; nothing moved.
+    /// Import only: the raw set this calibration frame joins is held for
+    /// another camera than the one Start saved for it. Found before the
+    /// transfer, nothing moved; found after, the frame is in the library but
+    /// the camera was not applied.
     CameraMismatch,
 }
 

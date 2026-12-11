@@ -162,6 +162,9 @@ impl Catalog {
     /// decision revision advances; the fresh expectations come back in
     /// input order.
     ///
+    /// A session already confirmed on this camera is success whatever
+    /// revision `expected` holds, and comes back with its current revisions.
+    ///
     /// # Errors
     /// `NotFound` for an unknown camera or session; `Conflict` (with
     /// successors for a superseded session) for stale expectations, and
@@ -198,9 +201,41 @@ impl Catalog {
     ) -> Result<Vec<ExpectedSession>> {
         let confirmed = write_txn!(self, |conn| {
             load_camera(conn, camera_id).await?;
-            let sessions = check_expected_sessions(conn, expected).await?;
+            let mut seen = BTreeSet::new();
+            if expected.is_empty() || !expected.iter().all(|item| seen.insert(item.session_id)) {
+                return Err(LibraryError::InvalidInput(
+                    "expected sessions must be unique and non-empty".into(),
+                ));
+            }
+            // A session already confirmed on this camera is idempotent
+            // success, whatever revision the caller holds: only a superseded
+            // session or another camera conflicts.
+            let mut held = Vec::with_capacity(expected.len());
+            let mut rest = Vec::new();
+            for item in expected {
+                let row = load_session_row(conn, item.session_id).await?;
+                let same = row.superseded_by.is_none()
+                    && matches!(
+                        load_session_camera_link(conn, item.session_id).await?,
+                        Some(CameraLink { camera_id: held, basis: CameraBasis::Confirmed })
+                            if held == camera_id
+                    );
+                held.push(same.then_some(ExpectedSession {
+                    session_id: row.session.id,
+                    grouping_revision: row.session.grouping_revision,
+                    decision_revision: row.session.decision_revision,
+                }));
+                if !same {
+                    rest.push(item.clone());
+                }
+            }
+            let sessions = if rest.is_empty() {
+                Vec::new()
+            } else {
+                check_expected_sessions(conn, &rest).await?
+            };
             let link = CameraLink { camera_id, basis: CameraBasis::Confirmed };
-            let mut confirmed = Vec::with_capacity(sessions.len());
+            let mut written = Vec::with_capacity(sessions.len());
             for session in sessions {
                 // An existing link is never moved to another camera, however
                 // it was made; the same confirmed camera changes nothing.
@@ -208,7 +243,7 @@ impl Catalog {
                     Some(CameraLink { camera_id: held, basis: CameraBasis::Confirmed })
                         if held == camera_id =>
                     {
-                        confirmed.push(ExpectedSession {
+                        written.push(ExpectedSession {
                             session_id: session.id,
                             grouping_revision: session.grouping_revision,
                             decision_revision: session.decision_revision,
@@ -232,13 +267,14 @@ impl Catalog {
                     .bind(session.id.to_string())
                     .execute(&mut *conn)
                     .await?;
-                confirmed.push(ExpectedSession {
+                written.push(ExpectedSession {
                     session_id: session.id,
                     grouping_revision: session.grouping_revision,
                     decision_revision,
                 });
             }
-            confirmed
+            let mut written = written.into_iter();
+            held.into_iter().filter_map(|same| same.or_else(|| written.next())).collect()
         });
         Ok(confirmed)
     }
