@@ -4681,11 +4681,18 @@ async fn load_operation_issues(
 ) -> Result<ScanOperation> {
     let id = row.id;
     let rows = sqlx::query(
-        "SELECT path_key, reason, availability FROM scan_issues WHERE operation_id = ?1 ORDER BY id",
+        "SELECT path_key, reason, availability, kind FROM scan_issues WHERE operation_id = ?1 ORDER BY id",
     )
     .bind(id.to_string())
     .fetch_all(&mut *conn)
     .await?;
+    let interrupted = rows.iter().any(|issue| {
+        issue
+            .try_get::<String, _>("kind")
+            .ok()
+            .and_then(|kind| from_text::<ScanIssueKind>(&kind).ok())
+            == Some(ScanIssueKind::Interrupted)
+    });
     let issues = rows
         .iter()
         .map(|issue| {
@@ -4705,6 +4712,7 @@ async fn load_operation_issues(
         issues,
         complete_scopes: row.complete,
         incomplete_scopes: row.incomplete,
+        interrupted,
         started_at: row.started_at,
         finished_at: row.finished_at,
     })

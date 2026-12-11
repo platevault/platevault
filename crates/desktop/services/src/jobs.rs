@@ -273,6 +273,7 @@ mod tests {
             issues: Vec::new(),
             complete_scopes: Vec::new(),
             incomplete_scopes: Vec::new(),
+            interrupted: false,
             started_at: "2026-10-06T00:00:00Z".into(),
             finished_at: None,
         }

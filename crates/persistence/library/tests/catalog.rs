@@ -3453,6 +3453,10 @@ async fn activity_recovered_scan_reads_interrupted_and_keeps_its_failure() {
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let row = activity_row(&catalog, &clean).await;
     assert_eq!(catalog.scan_status(clean.id).await.unwrap().state, ScanState::Partial);
+    assert!(
+        catalog.scan_status(clean.id).await.unwrap().interrupted,
+        "the wire scan says interrupted"
+    );
     assert_eq!(row.status, OperationStatus::Interrupted);
     assert_eq!(row.item_outcomes.len(), 0);
     assert_eq!(row.reasons.len(), 1);

@@ -1570,6 +1570,10 @@ pub struct ScanOperation {
     pub issues: Vec<ScanIssue>,
     pub complete_scopes: Vec<NativePath>,
     pub incomplete_scopes: Vec<NativePath>,
+    /// True when a restart found this scan still running and recorded it as
+    /// stopped (spec 063 FR-039); its Retry continues from the recorded progress.
+    #[serde(default)]
+    pub interrupted: bool,
     pub started_at: String,
     pub finished_at: Option<String>,
 }

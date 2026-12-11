@@ -9605,6 +9605,11 @@ export type ScanOperation = {
 	issues: ScanIssue[],
 	completeScopes: NativePathWire[],
 	incompleteScopes: NativePathWire[],
+	/**
+	 *  True when a restart found this scan still running and recorded it as
+	 *  stopped (spec 063 FR-039); its Retry continues from the recorded progress.
+	 */
+	interrupted?: boolean,
 	startedAt: string,
 	finishedAt: string | null,
 };
