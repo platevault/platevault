@@ -21,6 +21,7 @@ import { failureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { formatBytes } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { OutputMasters } from "./output-masters"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, projectWrite } from "./queries"
 import { kindText, pathText } from "./words"
@@ -199,6 +200,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
     )
   const sections: DetailSection[] = [
     { id: "output", title: m.project_tab_output(), count: output.data?.length, actions: locked ? [] : [copy], more: locked ? [] : [rescan], flush: output.data !== undefined && !locked, content },
+    { id: "masters", title: m.project_output_masters(), flush: true, content: <OutputMasters projectId={header.id} locked={locked} /> },
   ]
   return (
     <>

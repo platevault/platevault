@@ -6287,6 +6287,7 @@
   "project_output_empty": "Nada em Output ainda",
   "project_output_hide_offer": "Ocultar",
   "project_output_masters": "Masters encontrados em Processing",
+  "project_output_masters_empty": "Nenhum master gerado encontrado em Processing",
   "project_output_of": "Output de {name}",
   "project_output_offer_again": "Oferecer de novo",
   "project_output_offline": "O volume da pasta Output não está conectado",

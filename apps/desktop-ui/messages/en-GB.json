@@ -5873,6 +5873,7 @@
   "project_output_empty": "Nothing in Output yet",
   "project_output_hide_offer": "Hide",
   "project_output_masters": "Masters found in Processing",
+  "project_output_masters_empty": "No generated masters found in Processing",
   "project_output_of": "Output of {name}",
   "project_output_offer_again": "Offer again",
   "project_output_offline": "The Output folder's volume isn't connected",
