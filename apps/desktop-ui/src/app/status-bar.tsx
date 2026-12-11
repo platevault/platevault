@@ -132,7 +132,7 @@ const SESSION_FILTERS: Partial<Record<LibraryIssue["kind"], { filter: "needs-tar
 }
 
 /** One severity's Sessions issues, one entry per filter its library counts name, the rest under the Issues facet (J37 S1, J38 S2). */
-function sessionPages(m: Messages, view: IssueView, severity: IssueSeverity): StatusCounterPage[] {
+function sessionPages(m: Messages, view: IssueView, severity: IssueSeverity, rows: number): StatusCounterPage[] {
   const groups = new Map<string, { link: StepLink; count: number; filter?: string }>()
   for (const issue of view.issues) {
     if (issue.severity !== severity || issue.page.kind !== "sessions") continue
@@ -143,8 +143,8 @@ function sessionPages(m: Messages, view: IssueView, severity: IssueSeverity): St
     groups.set(key, group)
   }
   const lone = groups.size === 1
-  // J38 S2: several kinds share Sessions, so the menu also offers every affected row at once (the count of distinct sessions is not in the issue view, so none is shown).
-  const combined: StatusCounterPage[] = lone || groups.size === 0 ? [] : [{ id: `${severity}:sessions:all`, link: { to: "/sessions", search: { ...WITH_ISSUES, severity, library: "1" } }, label: m.nav_sessions() }]
+  // J38 S2: several kinds share Sessions, so the menu also offers every affected row at once, counting each session once however many issues it has.
+  const combined: StatusCounterPage[] = lone || groups.size === 0 ? [] : [{ id: `${severity}:sessions:all`, link: { to: "/sessions", search: { ...WITH_ISSUES, severity, library: "1" } }, label: m.status_bar_issue_page({ page: m.nav_sessions(), count: formatCount(rows) }) }]
   return [...combined, ...[...groups].map(([key, group]) => ({
     id: `${severity}:sessions:${key}`,
     link: group.link,
@@ -158,7 +158,7 @@ export function counterPages(m: Messages, view: IssueView, severity: IssueSeveri
     .filter((page) => page.severity === severity)
     .flatMap((page) =>
       page.page.kind === "sessions"
-        ? sessionPages(m, view, severity)
+        ? sessionPages(m, view, severity, page.rows)
         : [{ id: `${severity}:${JSON.stringify(page.page)}`, link: issuePageLink(page.page), label: m.status_bar_issue_page({ page: pageName(m, page.page, view.issues), count: formatCount(page.count) }) }],
     )
     .filter(({ link }) => routable(link.to))

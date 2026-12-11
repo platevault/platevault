@@ -16,12 +16,13 @@ const library = (kind: Issue["kind"], severity: Issue["severity"], count: number
   dismissable: true,
 })
 
-const view = (issues: Issue[]): IssueView => {
+/** The issue view of `issues`; `rows` is the distinct sessions the Sessions page covers, which the client cannot work out from the issues. */
+const view = (issues: Issue[], rows = 0): IssueView => {
   const pages: IssueView["pages"] = []
   for (const i of issues) {
     const hit = pages.find((p) => p.severity === i.severity)
     if (hit) hit.count += 1
-    else pages.push({ severity: i.severity, page: i.page, count: 1 })
+    else pages.push({ severity: i.severity, page: i.page, count: 1, rows })
   }
   return { issues, dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages }
 }
@@ -38,17 +39,19 @@ describe("counterPages on the Sessions page", () => {
   })
 
   it("names the filter when one severity has several", () => {
-    const v = view([library("needs-target", "warning", 2), library("needs-calibration", "warning", 4)])
+    const v = view([library("needs-target", "warning", 2), library("needs-calibration", "warning", 4)], 6)
     const pages = counterPages(m, v, "warning", () => true)
     expect(pages.map((p) => p.link.search)).toEqual([{ issues: "with-issues", severity: "warning", library: "1" }, { filter: "needs-target" }, { filter: "needs-calibration" }])
-    expect(pages[0]?.label).toBe(m.nav_sessions())
+    expect(pages[0]?.label).toBe(m.status_bar_issue_page({ page: m.nav_sessions(), count: "6" }))
     expect(pages[1]?.label).toBe(m.status_bar_issue_page({ page: m.status_bar_page_in({ area: m.nav_sessions(), page: m.sessions_filter_needs_target() }), count: "2" }))
   })
 
   it("offers the combined entry and per-severity fallback links when library and session issues share Sessions (J38 S2)", () => {
     const sessionOwned = (kind: Issue["kind"], severity: Issue["severity"]): Issue => ({ ...library(kind, severity, 1), id: `${kind}-${severity}`, owner: { kind: "session", id: "s1" } })
-    const v = view([library("needs-target", "warning", 2), library("needs-calibration", "warning", 1), sessionOwned("pin-drift", "warning"), sessionOwned("pin-drift", "danger")])
+    // One session needs calibration and has drifted: three sessions, not four issues (J38 S2, "Sessions · 3").
+    const v = view([library("needs-target", "warning", 2), library("needs-calibration", "warning", 1), sessionOwned("pin-drift", "warning"), sessionOwned("pin-drift", "danger")], 3)
     const warning = counterPages(m, v, "warning", () => true)
+    expect(warning[0]?.label).toBe(m.status_bar_issue_page({ page: m.nav_sessions(), count: "3" }))
     expect(warning.map((p) => p.link.search)).toEqual([{ issues: "with-issues", severity: "warning", library: "1" }, { filter: "needs-target" }, { filter: "needs-calibration" }, { issues: "with-issues", severity: "warning" }])
     const danger = counterPages(m, v, "danger", () => true)
     expect(danger.map((p) => p.link.search)).toEqual([{ issues: "with-issues", severity: "danger" }])
