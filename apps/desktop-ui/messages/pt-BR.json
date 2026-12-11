@@ -2194,7 +2194,6 @@
   "location_retire_pin_no_project": "Em nenhum Projeto",
   "location_retire_copy": "{path} · {projects}",
   "location_retire_view_entries": "Entradas da Visualização",
-  "location_retire_view_entries_unchecked": "Não verificado. Esta revisão ainda não lista entradas da Visualização.",
   "location_retire_view_entries_none": "Nenhuma",
   "location_retire_view_entry": "{path} · Visualização de {project}",
   "location_retire_pinned": [
