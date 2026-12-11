@@ -107,6 +107,36 @@ afterEach(() => {
 })
 
 describe("Targets list", () => {
+  it(
+    "opens each recommendation in place with the Moon, the row separation and the required separation per band",
+    async () => {
+      const bands = (grade: "marginal" | "poor") => [{ band: "Ha" as const, grade, clearMinutes: 120 }]
+      host({
+        planning_target_rows: () =>
+          targetsPage(
+            [
+              row(M31, { bands: bands("marginal"), recommendation: "narrowband_only", lunarSeparationDeg: 48 }),
+              row(M33, { bands: bands("poor"), recommendation: "avoid_tonight", lunarSeparationDeg: 12 }),
+            ],
+            { bands: ["Ha"], bandSeparations: [{ band: "Ha", requiredSeparationDeg: 35 }] },
+          ),
+      })
+      renderAt("/targets")
+      const table = await screen.findByRole("table", { name: m.nav_targets() })
+      const user = userEvent.setup()
+      for (const [recommendation, separation] of [["narrowband_only", "48°"], ["avoid_tonight", "12°"]] as const) {
+        const text = recommendation === "narrowband_only" ? m.targets_recommend_narrowband() : m.targets_recommend_avoid()
+        await user.click(await within(table).findByRole("button", { name: m.targets_explain_label({ recommendation: text }) }))
+        const panel = await screen.findByRole("dialog", { name: m.targets_explain_label({ recommendation: text }) })
+        expect(within(panel).getByText(m.targets_explain_moon({ illumination: "42", age: "6.8" }))).toBeInTheDocument()
+        expect(within(panel).getByText(m.targets_explain_row({ separation }))).toBeInTheDocument()
+        expect(within(panel).getByText(m.targets_explain_band({ band: "Ha", required: "35°" }))).toBeInTheDocument()
+        await user.keyboard("{Escape}")
+      }
+    },
+    TEST_MS,
+  )
+
   it.each(["en-GB", "pt-BR"] as const)(
     "lists My targets without Home's criteria, says why each planning value is unknown and sends the user to Home, in %s",
     async (locale) => {

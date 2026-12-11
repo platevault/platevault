@@ -40,9 +40,10 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { BellRing, CalendarArrowDown, CalendarClock, Check, Crosshair, MoonStar, Search, Star, Telescope } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
-import { library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCriteria, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
+import { library, type ObservingWindow_Serialize, type Recommendation, type PlanCalendarQuery_Deserialize, type PlanCriteria, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
+import { ListOperationRow, ListPopover, ListRows } from "@/components/app/status-bar"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
 import { ActionError, EmptyState, type PageNotice } from "@/components/app/feedback"
 import type { FacetPatch } from "@/components/app/filter-bar"
@@ -54,7 +55,7 @@ import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-
 import { AltitudeSpark, DarkLine, MoonLine, type Darkness } from "@/components/domain/sky-lines"
 import { ListPage } from "@/components/templates/list-page"
 import { DetailPage } from "@/components/templates/detail-page"
-import { formatCount, formatDegrees, formatList } from "@/lib/format"
+import { formatCount, formatDecimal, formatDegrees, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { suitableFacet } from "./good-tonight"
 import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown } from "./parts"
@@ -76,6 +77,7 @@ import {
   presetDefinition,
   presetFilters,
   presetSearch,
+  recommendationText,
   readState,
   type SearchParams,
   sortColumn,
@@ -606,7 +608,7 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
     { id: "max_alt", header: m.targets_max_alt(), align: "right", sortValue: order, cell: (v) => (v.row.maxAltitudeDeg === null ? unknown(v.row) : formatDegrees(v.row.maxAltitudeDeg, 0)) },
     { id: "lunar", header: m.tonight_lunar(), align: "right", hideable: true, defaultHidden: true, sortValue: order, cell: (v) => (v.row.lunarSeparationDeg === null ? unknown(v.row) : formatDegrees(v.row.lunarSeparationDeg, 0)) },
     { id: "img_time", header: m.tonight_img_time(), align: "right", sortValue: order, cell: (v) => imgTimeText(m, v.row) ?? unknown(v.row) },
-    { id: "filters", header: m.domain_suitable_filters(), sortValue: order, cell: (v) => filtersCell(v.row) },
+    { id: "filters", header: m.domain_suitable_filters(), sortValue: order, cell: (v) => filtersCell(v.row, data) },
   )
   for (const rig of data?.rigs ?? []) {
     columns.push({
@@ -641,14 +643,38 @@ function altitudeCell(basis: TargetsBasis_Serialize | null, darkness: Darkness, 
   return <AltitudeSpark night={grid} sky={sky} darkness={darkness} minAltitudeDeg={limit} timeZone={basis.timeZone} />
 }
 
-/** Each band graded for the night, then the library's recommendation; unknown with the row's reason. */
-function filtersCell(row: TargetRow_Serialize) {
+/** Each band graded for the night, then the library's recommendation, which opens its explanation; unknown with the row's reason. */
+function filtersCell(row: TargetRow_Serialize, data: TargetsPage_Serialize | undefined) {
   if (row.bands.length === 0) return <Unknown reason={row.unknownReason} />
   return (
     <>
       <GradeBadges grades={bandGrades(row.bands)} />
-      {row.recommendation ? <> <RecommendationBadge recommendation={row.recommendation} /></> : null}
+      {row.recommendation ? <> <RecommendationExplained row={row} recommendation={row.recommendation} data={data} /></> : null}
     </>
+  )
+}
+
+/** The recommendation badge as a button that opens, in place, the Moon and the separations the library compared (FR-012). */
+function RecommendationExplained({ row, recommendation, data }: { row: TargetRow_Serialize; recommendation: Recommendation; data: TargetsPage_Serialize | undefined }) {
+  const m = useMessages()
+  const [open, setOpen] = useState(false)
+  const moon = data?.moon ?? null
+  const separation = row.lunarSeparationDeg
+  const label = m.targets_explain_label({ recommendation: recommendationText(m, recommendation) })
+  return (
+    <ListPopover open={open} onOpenChange={setOpen} trigger={{ label, content: <RecommendationBadge recommendation={recommendation} />, size: "sm" }} side="bottom" align="start" width="sm">
+      <ListRows dense>
+        {moon && moon.illumination !== null && moon.ageDays !== null ? (
+          <ListOperationRow><span>{m.targets_explain_moon({ illumination: formatDecimal(moon.illumination * 100, 0), age: formatDecimal(moon.ageDays, 1) })}</span></ListOperationRow>
+        ) : null}
+        <ListOperationRow><span>{separation === null ? m.targets_explain_row_unknown() : m.targets_explain_row({ separation: formatDegrees(separation, 0) })}</span></ListOperationRow>
+        {(data?.bandSeparations ?? []).map((b) => (
+          <ListOperationRow key={b.band}><span>
+            {b.requiredSeparationDeg === null ? m.targets_explain_band_unknown({ band: b.band }) : m.targets_explain_band({ band: b.band, required: formatDegrees(b.requiredSeparationDeg, 0) })}
+          </span></ListOperationRow>
+        ))}
+      </ListRows>
+    </ListPopover>
   )
 }
 
