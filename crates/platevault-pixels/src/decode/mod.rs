@@ -117,9 +117,18 @@ pub(crate) struct RawLayout {
 }
 
 impl RawLayout {
-    /// The stored type's maximum after scaling; `None` for floats.
+    /// The largest physical value the stored integer type can hold: the
+    /// scaled maximum, or the scaled minimum when BSCALE is negative. `None`
+    /// for floats.
     pub(crate) fn full_scale(&self) -> Option<f64> {
-        type_maximum(self.format, self.scaling).level
+        let maximum = self.format.integer_maximum()? as f64;
+        let minimum = match self.format {
+            SampleFormat::I16 => f64::from(i16::MIN),
+            SampleFormat::I32 => f64::from(i32::MIN),
+            SampleFormat::I64 => i64::MIN as f64,
+            _ => 0.0,
+        };
+        Some(self.scaling.apply(maximum).max(self.scaling.apply(minimum)))
     }
 }
 

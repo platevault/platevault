@@ -371,6 +371,24 @@ mod tests {
     }
 
     #[test]
+    fn a_negative_bscale_takes_the_full_scale_from_the_stored_minimum() {
+        let scaling = Scaling { zero: 32767.0, scale: -10.0 };
+        let samples = quantize(&vec![32767.0; 400 * 300], SampleFormat::I16, scaling);
+        let bytes = write_fits(&FitsImage {
+            width: 400,
+            height: 300,
+            channels: 1,
+            samples: &samples,
+            scaling,
+            blank: None,
+            cards: &[],
+        })
+        .unwrap();
+        let level = sample(Container::Fits, bytes);
+        assert_eq!(level.full_scale, Some(32767.0 + 10.0 * 32768.0));
+    }
+
+    #[test]
     fn a_saturated_centre_does_not_move_the_median() {
         let bytes = fits_u16(400, 300, 200.0, 65535.0);
         let level = sample_level(

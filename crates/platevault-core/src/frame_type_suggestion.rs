@@ -341,14 +341,7 @@ fn measure(
     // Unbuffered: each patch row is one short positioned read, and a buffer
     // would refill on every seek (FR-011).
     let mut file = File::open(path)?;
-    let level = sample_level(container, &mut file, grid, canceled)?;
-    if level.full_scale.is_some_and(|full| !full.is_finite() || full <= 0.0) {
-        return Err(PixelError::Unsupported(format!(
-            "scaled full scale {:?} is not positive",
-            level.full_scale
-        )));
-    }
-    Ok(level)
+    sample_level(container, &mut file, grid, canceled)
 }
 
 #[cfg(test)]
@@ -622,7 +615,7 @@ mod tests {
         }
 
         #[test]
-        fn a_negative_full_scale_frame_is_not_measured() {
+        fn a_negative_full_scale_frame_gets_no_preferred_type() {
             let dir = tempfile::tempdir().unwrap();
             let scaling = Scaling { zero: -32768.0, scale: 1.0 };
             let samples = quantize(&vec![-500.0; 400 * 300], SampleFormat::I16, scaling);
@@ -640,11 +633,36 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             let frames = [FrameToMeasure { path, exposure_s: Some(1.0) }];
             let report = deep_classify(&request(), &frames, &AtomicBool::new(false));
-            assert!(
-                matches!(&report.outcomes[0], FrameOutcome::CouldNotMeasure(reason) if reason.contains("not positive")),
-                "{:?}",
-                report.outcomes
-            );
+            let FrameOutcome::Suggested(suggestion) = &report.outcomes[0] else {
+                panic!("{:?}", report.outcomes)
+            };
+            assert_eq!(suggestion.candidates().len(), 4);
+            assert!(!suggestion.preselect());
+        }
+
+        #[test]
+        fn integer_zeros_scaled_into_the_unit_range_are_a_master() {
+            let dir = tempfile::tempdir().unwrap();
+            let scaling = Scaling { zero: -32767.0, scale: 1.0 };
+            let samples = quantize(&vec![0.0; 400 * 300], SampleFormat::I16, scaling);
+            let bytes = write_fits(&FitsImage {
+                width: 400,
+                height: 300,
+                channels: 1,
+                samples: &samples,
+                scaling,
+                blank: None,
+                cards: &[],
+            })
+            .unwrap();
+            let path = dir.path().join("zeros.fits");
+            std::fs::write(&path, bytes).unwrap();
+            let frames = [FrameToMeasure { path, exposure_s: Some(1.0) }];
+            let report = deep_classify(&request(), &frames, &AtomicBool::new(false));
+            let FrameOutcome::Suggested(suggestion) = &report.outcomes[0] else {
+                panic!("{:?}", report.outcomes)
+            };
+            assert_eq!(suggestion.verdict, Verdict::MasterOrProcessed);
         }
 
         #[test]
