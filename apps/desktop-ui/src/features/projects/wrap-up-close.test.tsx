@@ -200,7 +200,7 @@ describe("Wrap up Finish", { timeout: TEST_MS }, () => {
 
   it("is not reachable before Finish: Wrap up resumes at Clean up", async () => {
     const user = userEvent.setup()
-    host({ ...atArchive, records: [], current: "clean_up" }, { project_clean_up_review: () => ({ projectId: P, desiredRevision: 4, generation: 1, entries: [] }) })
+    host({ ...atArchive, records: [], current: "clean_up" }, { project_clean_up_review: () => ({ projectId: P, desiredRevision: 4, generation: 1, digest: "c", locations: [], entries: [] }) })
     renderAt(`/projects/${P}`)
     const dialog = await openWrapUp(user)
     await within(dialog).findByRole("button", { name: m.stepflow_proceed() })

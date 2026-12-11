@@ -254,6 +254,7 @@ pub struct StorageOperation {
 /// Why an entry's volume cannot take it to the OS Trash.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum TrashUnsupported {
     /// The OS would delete the entry immediately instead of keeping it restorable.
     DeletesImmediately,
@@ -268,6 +269,7 @@ pub enum TrashUnsupported {
 /// Whether the OS Trash keeps an entry restorable, decided per location.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "support", rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum TrashSupport {
     Supported,
     Unsupported { reason: TrashUnsupported, detail: String },

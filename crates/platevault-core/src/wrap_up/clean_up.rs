@@ -11,6 +11,9 @@
 //! proven to hold when written) and its original re-verifies, both
 //! immediately before the move; a leftover goes to the OS Trash after its
 //! recorded evidence re-verifies. Anything that fails stays, named.
+//! Review reports each row's evidence and whether the OS Trash can take it,
+//! per folder with movable and blocked counts, and Clean up runs only the
+//! review it was given, by its digest.
 //! `Processing/`, `Output/`, originals and library frames are never listed.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +22,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use persistence_library::ApplyInputs;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::project_folder;
@@ -28,22 +32,27 @@ use crate::custody::trash::{self, OsTrash, Retirement};
 use crate::layout::{VIEW_FOLDER, VIEW_PREVIOUS_FOLDER};
 use crate::library::{blocking, Library};
 use crate::{
-    inventory, CleanUpEntry, CleanUpEntryKind, CleanUpOutcome, CleanUpReference, CleanUpReport,
-    CleanUpRequest, CleanUpResult, CleanUpReview, EntryEvidence, EntryKind, EntryPlacement,
-    ItemReason, KeptCopy, LibraryError, ManifestEntry, NativePath, ObservationFingerprint,
-    PreviousItem, PreviousItemReason, PreviousItemReview, ReasonCode, RetainedOriginal,
-    WrapUpOutcome, WrapUpStep,
+    inventory, CleanUpAction, CleanUpEntry, CleanUpEntryKind, CleanUpEvidence, CleanUpLocation,
+    CleanUpOutcome, CleanUpReference, CleanUpReport, CleanUpRequest, CleanUpResult, CleanUpReview,
+    EntryEvidence, EntryKind, EntryPlacement, ItemReason, KeptCopy, LibraryError, ManifestEntry,
+    NativePath, ObservationFingerprint, PreviousItem, PreviousItemReason, PreviousItemReview,
+    ReasonCode, RetainedOriginal, WrapUpOutcome, WrapUpStep,
 };
 
 impl Library {
     /// The Clean up step as it opens (STO-FR-01): every entry still in the
     /// installed View, Copies preselected, and every file `View (previous)/`
-    /// still holds, unticked. Read-only; it hashes nothing.
+    /// still holds, unticked. Each row names what it relies on and whether
+    /// `trash` can take it (STO-FR-04/05). Read-only; it hashes no file.
     ///
     /// # Errors
     /// `InvalidInput` for a Project that is not open; `NotFound` for an
     /// unknown Project; catalog errors.
-    pub async fn clean_up_review(&self, project_id: Uuid) -> Result<CleanUpReview, LibraryError> {
+    pub async fn clean_up_review(
+        &self,
+        project_id: Uuid,
+        trash: Arc<dyn OsTrash>,
+    ) -> Result<CleanUpReview, LibraryError> {
         let inputs = self.catalog().apply_inputs(project_id).await?;
         if !inputs.lifecycle.is_open() {
             return Err(LibraryError::InvalidInput(format!(
@@ -69,7 +78,7 @@ impl Library {
             .catalog()
             .clean_up_references(project_id, &sources, Path::new(VIEW_PREVIOUS_FOLDER))
             .await?;
-        blocking(move || review(&inputs, &removed, &references)).await
+        blocking(move || review(&inputs, &removed, &references, trash.as_ref())).await
     }
 
     /// Clean up the rows the user confirmed (STO-FR-04/05) and record the
@@ -78,7 +87,8 @@ impl Library {
     /// manifest retired; once `View (previous)/` is empty it goes too.
     ///
     /// # Errors
-    /// `Conflict` when the Project or its View moved since the review;
+    /// `Conflict` when the Project, its View or the review moved since the
+    /// user saw it;
     /// `InvalidInput` for a row the review doesn't offer, while Wrap up
     /// doesn't open or out of order; catalog errors.
     #[allow(clippy::too_many_lines)]
@@ -88,9 +98,10 @@ impl Library {
         trash: Arc<dyn OsTrash>,
     ) -> Result<CleanUpReport, LibraryError> {
         let project_id = request.project_id;
-        let review = self.clean_up_review(project_id).await?;
+        let review = self.clean_up_review(project_id, Arc::clone(&trash)).await?;
         if review.desired_revision != request.desired_revision
             || review.generation != request.generation
+            || review.digest != request.digest
         {
             return Err(LibraryError::Conflict {
                 id: project_id,
@@ -270,12 +281,16 @@ fn placed_leftover<'a>(inputs: &'a ApplyInputs, item: &PreviousItem) -> Option<&
 /// the catalogue records for it. A leftover an earlier Apply placed names
 /// the original it was placed from, without claiming it still matches; a
 /// file the user added has none on record. Each row's size is read now,
-/// without following a link. An entry another Project still references is
+/// without following a link. Each row records the evidence execution
+/// re-verifies and what it does with the row: a placed link is deleted, and
+/// anything else goes to the OS Trash only where `trash` can take it. An
+/// entry another Project still references, or one the Trash can't take, is
 /// never preselected.
 fn review(
     inputs: &ApplyInputs,
     removed: &BTreeSet<u32>,
     references: &BTreeMap<Uuid, Vec<CleanUpReference>>,
+    trash: &dyn OsTrash,
 ) -> Result<CleanUpReview, LibraryError> {
     let project = project_folder(inputs.parent.as_ref(), &inputs.name)?;
     let originals = files::Original::all(inputs);
@@ -288,7 +303,8 @@ fn review(
             let link = entry.placement == EntryPlacement::Symlink;
             let source = files::source_id(entry);
             let other_projects = references.get(&source).cloned().unwrap_or_default();
-            let retained_original = match originals.get(&source) {
+            let original = originals.get(&source);
+            let retained_original = match original {
                 Some(original) => RetainedOriginal::OnRecord {
                     root: original.root.clone(),
                     path: original.path.clone(),
@@ -297,13 +313,25 @@ fn review(
                 },
                 None => RetainedOriginal::Missing,
             };
+            let size_bytes = if link { 0 } else { metadata.len() };
+            let action = if link {
+                CleanUpAction::Delete
+            } else {
+                trash_action(trash, &view.join(&relative), size_bytes)
+            };
             entries.push(CleanUpEntry {
                 path: NativePath::from_path(&Path::new(VIEW_FOLDER).join(&relative)),
                 kind: CleanUpEntryKind::Placed { seq: entry.seq, placement: entry.placement },
-                size_bytes: if link { 0 } else { metadata.len() },
-                preselected: !link && other_projects.is_empty(),
+                size_bytes,
+                preselected: !link && other_projects.is_empty() && action == CleanUpAction::Trash,
                 other_projects,
                 retained_original,
+                evidence: CleanUpEvidence {
+                    identity: entry.written.clone(),
+                    sha256: (!link).then(|| entry.copy_sha256().to_owned()),
+                    link_target: original.filter(|_| link).map(|original| original.path.clone()),
+                },
+                action,
             });
         }
     }
@@ -323,27 +351,121 @@ fn review(
         };
         // The recorded evidence stays the removal check; the size shown is
         // what the file holds now. A link or a vanished file frees nothing.
-        let size_bytes = project
+        let absolute = project
             .as_ref()
-            .and_then(|project| Some(project.join(item.path.relative_path().ok()?)))
+            .and_then(|project| Some(project.join(item.path.relative_path().ok()?)));
+        let size_bytes = absolute
+            .as_ref()
             .and_then(|path| fs::symlink_metadata(path).ok())
             .filter(fs::Metadata::is_file)
             .map_or(0, |metadata| metadata.len());
+        // A leftover link goes to the OS Trash itself, like a file.
+        let action = match &absolute {
+            Some(path) => trash_action(trash, path, size_bytes),
+            None => CleanUpAction::Blocked {
+                reason: ItemReason::new(
+                    ReasonCode::SourceUnavailable,
+                    format!("{} has no Project folder to be found in", item.path.display()),
+                ),
+            },
+        };
         entries.push(CleanUpEntry {
             path: item.path.clone(),
             kind: CleanUpEntryKind::Leftover { reason: item.reason },
             size_bytes,
             other_projects,
             retained_original,
+            evidence: recorded(&item.evidence),
+            action,
             preselected: false,
         });
     }
+    let locations = locations(project.as_deref(), &entries, trash);
+    let generation = inputs.installed.as_ref().map(|installed| installed.generation);
+    let digest = consent_digest(inputs, generation, &locations, &entries)?;
     Ok(CleanUpReview {
         project_id: inputs.project_id,
         desired_revision: inputs.desired_revision,
-        generation: inputs.installed.as_ref().map(|installed| installed.generation),
+        generation,
+        digest,
+        locations,
         entries,
     })
+}
+
+/// A leftover's evidence as Apply recorded it.
+fn recorded(evidence: &EntryEvidence) -> CleanUpEvidence {
+    CleanUpEvidence {
+        identity: Some(evidence.fingerprint.identity.clone()),
+        sha256: evidence.sha256.clone(),
+        link_target: match &evidence.kind {
+            EntryKind::Link { target } => Some(target.clone()),
+            EntryKind::File => None,
+        },
+    }
+}
+
+/// What the user consents to: each row's identity, evidence and action.
+/// A size read now stays out: drift in one file stops that row at
+/// execution, not the whole Clean up (STO-FR-04).
+fn consent_digest(
+    inputs: &ApplyInputs,
+    generation: Option<crate::Revision>,
+    locations: &[CleanUpLocation],
+    entries: &[CleanUpEntry],
+) -> Result<String, LibraryError> {
+    let rows: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            (&entry.path, &entry.kind, &entry.retained_original, &entry.evidence, &entry.action)
+        })
+        .collect();
+    let encoded = serde_json::to_vec(&(inputs.desired_revision, generation, locations, rows))
+        .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
+    Ok(hex::encode(Sha256::digest(encoded)))
+}
+
+/// A row bound for the OS Trash: moved where its location's Trash keeps it
+/// restorable, else blocked, naming why (STO-FR-04/05).
+fn trash_action(trash: &dyn OsTrash, path: &Path, size_bytes: u64) -> CleanUpAction {
+    match trash::refusal(&trash.support(path, size_bytes), path) {
+        Some(reason) => CleanUpAction::Blocked { reason },
+        None => CleanUpAction::Trash,
+    }
+}
+
+/// Trash support per folder that has rows (`View/`, then `View (previous)/`),
+/// with its rows counted as movable or blocked.
+fn locations(
+    project: Option<&Path>,
+    entries: &[CleanUpEntry],
+    trash: &dyn OsTrash,
+) -> Vec<CleanUpLocation> {
+    let Some(project) = project else { return Vec::new() };
+    [VIEW_FOLDER, VIEW_PREVIOUS_FOLDER]
+        .into_iter()
+        .filter_map(|folder| {
+            let rows: Vec<&CleanUpEntry> = entries
+                .iter()
+                .filter(|entry| {
+                    entry.path.relative_path().is_ok_and(|path| path.starts_with(folder))
+                })
+                .collect();
+            if rows.is_empty() {
+                return None;
+            }
+            let blocked = rows
+                .iter()
+                .filter(|entry| matches!(entry.action, CleanUpAction::Blocked { .. }))
+                .count();
+            Some(CleanUpLocation {
+                folder: NativePath::from_path(Path::new(folder)),
+                support: trash.support(&project.join(folder), 0),
+                movable: rows.len() - blocked,
+                blocked,
+            })
+        })
+        .collect()
 }
 
 /// Retire one placed entry (STO-FR-04): a link deleted once it is still the

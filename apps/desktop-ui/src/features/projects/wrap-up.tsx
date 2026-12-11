@@ -326,7 +326,7 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
         label,
         kind: chosen.length > 0 ? "destructive" : undefined,
         run: async () => {
-          const result = await projectWrite(client, () => library.projectCleanUp({ projectId: header.id, desiredRevision: review.desiredRevision, generation: review.generation, selected: chosen.map((e) => e.path) }))
+          const result = await projectWrite(client, () => library.projectCleanUp({ projectId: header.id, desiredRevision: review.desiredRevision, generation: review.generation, digest: review.digest, selected: chosen.map((e) => e.path) }))
           if (result.ok) setReport(result.data)
           return result
         },

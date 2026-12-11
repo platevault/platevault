@@ -49,6 +49,8 @@ const copy = (name: string, over: Partial<CleanUpEntry> = {}): CleanUpEntry => (
   otherProjects: [],
   // As Rust sends it: the path is already at its root.
   retainedOriginal: { evidence: "on_record", root: path("/Astro"), path: path(`/Astro/Captures/${name}`), sizeBytes: 2048, sha256: SHA },
+  evidence: { identity: null, sha256: SHA, linkTarget: null },
+  action: { action: "trash" },
   preselected: true,
   ...over,
 })
@@ -60,6 +62,8 @@ const leftover: CleanUpEntry = {
   sizeBytes: 8,
   otherProjects: [],
   retainedOriginal: { evidence: "missing" },
+  evidence: { identity: null, sha256: null, linkTarget: null },
+  action: { action: "trash" },
   preselected: false,
 }
 const edited: CleanUpEntry = {
@@ -68,9 +72,11 @@ const edited: CleanUpEntry = {
   sizeBytes: 4096,
   otherProjects: [{ projectId: SADR, name: "Sadr region" }],
   retainedOriginal: { evidence: "placed_from", root: path("/Astro"), path: path("/Astro/Captures/Light_003.fits"), sizeBytes: 2048, sha256: SHA },
+  evidence: { identity: null, sha256: null, linkTarget: null },
+  action: { action: "trash" },
   preselected: false,
 }
-const review = (entries: CleanUpEntry[]): CleanUpReview => ({ projectId: P, desiredRevision: 4, generation: 1, entries })
+const review = (entries: CleanUpEntry[]): CleanUpReview => ({ projectId: P, desiredRevision: 4, generation: 1, digest: "c", locations: [], entries })
 const link = copy("Light_004.fits", { kind: { kind: "placed", seq: 2, placement: { kind: "symlink" } }, preselected: false })
 
 type Answer = (args: Record<string, unknown>) => unknown
