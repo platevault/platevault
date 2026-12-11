@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -336,7 +337,7 @@ impl E2eApp {
 
             let deadline = Instant::now() + LAUNCH_TIMEOUT;
             let mut launched = false;
-            let mut watch = AppWatch { driver_pid: driver_proc.id(), seen: false };
+            let mut watch = AppWatch::new(driver_proc.id(), bridge.started.clone());
 
             let session_result: Result<WebDriver> = loop {
                 // Check whether `tauri-webdriver` exited early — this is the
@@ -390,7 +391,11 @@ impl E2eApp {
                 .await
                 {
                     Err(exited) => break Err(exited),
-                    Ok(Ok(driver)) => break Ok(driver),
+                    Ok(Ok(driver)) => {
+                        // An open session is the app's own answer: it ran.
+                        watch.mark_ran();
+                        break Ok(driver);
+                    }
                     Ok(Err(e)) => {
                         // A typed WebDriver response means the CLI handled
                         // the POST and so already spawned the app; a seen
@@ -403,7 +408,7 @@ impl E2eApp {
                             WebDriverErrorInner::RequestFailed(_)
                                 | WebDriverErrorInner::HttpError(_)
                         );
-                        launched |= !transport || watch.seen;
+                        launched |= !transport || watch.ran();
                         if Instant::now() >= deadline {
                             // Ask the CLI to kill the app it launched (any
                             // DELETE /session/{id} triggers that), then kill
@@ -2220,28 +2225,68 @@ impl Drop for E2eApp {
 }
 
 /// Watches the app a launch's driver (`driver_pid`) spawned. An exit counts
-/// only once the app was seen: a driver that has spawned nothing yet (still
-/// starting, its port not up) has no app that could have exited.
+/// only once the app is known to have run: a driver that has spawned nothing
+/// yet (still starting, its port not up) has no app that could have exited.
+/// The process table shows only what runs now (on Windows an exited app
+/// leaves it at once), so it never proves an exit alone: the app ran when it
+/// wrote its start file, opened a session, or was seen in the table; then a
+/// table with none of it running is the exit.
 struct AppWatch {
     driver_pid: u32,
-    /// The driver was seen with a child.
-    seen: bool,
+    /// The file the app writes first thing (`PV_E2E_APP_STARTED`).
+    started: PathBuf,
+    /// The app ran; set by any check, never cleared.
+    ran: Arc<AtomicBool>,
+    /// A check found the app gone; never cleared.
+    gone: Arc<AtomicBool>,
 }
 
 impl AppWatch {
-    /// One look at the process table: `true` when the app was seen and none
-    /// of it runs now. `false` while the table cannot be read.
-    async fn exited_now(&mut self) -> bool {
-        let pid = self.driver_pid;
-        let Ok(Some(children)) = tokio::task::spawn_blocking(move || app_children(pid)).await
-        else {
-            return false;
-        };
-        self.seen |= children.spawned;
-        self.seen && !children.live
+    fn new(driver_pid: u32, started: PathBuf) -> Self {
+        Self { driver_pid, started, ran: Arc::default(), gone: Arc::default() }
     }
 
-    /// Resolves once the app was seen and has exited; pending while it runs.
+    /// The app is known to have run.
+    fn ran(&self) -> bool {
+        if !self.ran.load(Ordering::SeqCst) && self.started.exists() {
+            self.ran.store(true, Ordering::SeqCst);
+        }
+        self.ran.load(Ordering::SeqCst)
+    }
+
+    fn mark_ran(&self) {
+        self.ran.store(true, Ordering::SeqCst);
+    }
+
+    /// One look at the process table: `true` when the app ran and none of
+    /// it runs now. `false` while the table cannot be read. The check
+    /// records what it found itself, so a caller that stops waiting for it
+    /// (a quick reply won the race) loses nothing.
+    async fn exited_now(&mut self) -> bool {
+        if self.gone.load(Ordering::SeqCst) {
+            return true;
+        }
+        // Proof taken before the look: a table read after it that shows no
+        // app means the app is gone, not that it has yet to start.
+        let ran_before = self.ran();
+        let (pid, ran, gone) = (self.driver_pid, self.ran.clone(), self.gone.clone());
+        let check = tokio::task::spawn_blocking(move || {
+            let Some(children) = app_children(pid) else {
+                return false;
+            };
+            if children.spawned {
+                ran.store(true, Ordering::SeqCst);
+            }
+            let exited = (ran_before || children.spawned) && !children.live;
+            if exited {
+                gone.store(true, Ordering::SeqCst);
+            }
+            exited
+        });
+        check.await.unwrap_or(false)
+    }
+
+    /// Resolves once the app ran and has exited; pending while it runs.
     async fn exited(&mut self) {
         while !self.exited_now().await {
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -2252,7 +2297,7 @@ impl AppWatch {
 /// `request`'s result, unless the watched app exits first: then
 /// [`AppExited`], whatever the driver does with the pending reply. A failed
 /// result is checked once more, for an app that exited just before the
-/// driver answered.
+/// driver answered, and any result loses to an exit a check already found.
 async fn unless_app_exits<T, E: fmt::Display>(
     watch: &mut AppWatch,
     attempt: u32,
@@ -2267,10 +2312,16 @@ async fn unless_app_exits<T, E: fmt::Display>(
             return Err(app_exited(attempt, &pending, proc_log).await);
         }
     };
-    if let Err(e) = &result {
-        if watch.exited_now().await {
-            return Err(app_exited(attempt, e, proc_log).await);
-        }
+    let gone = match &result {
+        Err(_) => watch.exited_now().await,
+        Ok(_) => watch.gone.load(Ordering::SeqCst),
+    };
+    if gone {
+        let answer = match &result {
+            Err(e) => e.to_string(),
+            Ok(_) => format!("the app exited as {what} returned"),
+        };
+        return Err(app_exited(attempt, &answer, proc_log).await);
     }
     Ok(result)
 }

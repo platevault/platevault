@@ -31,6 +31,11 @@
 //! `POST /session/splash-session/timeouts` and the driver holds that reply
 //! open until it is killed.
 //!
+//! When it contains [`REAP`], the app is gone before any process check can
+//! see it: the refusing app refuses at once and the driver reaps every app
+//! it ends, so no zombie stays behind (a splash or hold app with it keeps its
+//! session, then is reaped when it refuses).
+//!
 //! When the stand-in's own file name contains [`SLOW_DRIVER`], the driver
 //! waits three seconds before it binds its port, as a slow `tauri-webdriver`
 //! start does.
@@ -65,12 +70,22 @@ const HOLD: &str = "pv-standin-hold";
 /// The stand-in's own file-name marker that delays the driver's bind.
 const SLOW_DRIVER: &str = "pv-standin-slowdriver";
 
+/// The application file-name marker for an app that is gone before any
+/// process check can see it: a refusing app refuses at once, and the driver
+/// reaps every app it ends, so no exited child stays in the process table
+/// (as Windows lists only running processes).
+const REAP: &str = "pv-reaped";
+
 fn main() -> Result<(), String> {
     if let Some(mode) = std::env::var_os("PV_STANDIN_APP") {
+        // The app's proof that it ran, as the real app writes it first thing.
+        if let Some(path) = std::env::var_os("PV_E2E_APP_STARTED") {
+            let _ = std::fs::write(path, std::process::id().to_string());
+        }
         if mode == "splash" {
             // Hold the splash until the driver closes stdin.
             let _ = std::io::stdin().lock().read_line(&mut String::new());
-        } else {
+        } else if mode == "refuse" {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
         eprintln!("{REFUSAL}");
@@ -123,6 +138,18 @@ fn serve_refusing_driver() -> Result<(), String> {
     let mut splash_stdin = None;
     // Whether that app refuses during its timeouts, behind a held reply.
     let mut hold = false;
+    // The splash app, when the driver reaps it once it is told to refuse.
+    let mut reaped = None;
+    // Close the splash app's stdin (it refuses and exits) and, in [`REAP`]
+    // mode, reap it before answering.
+    let refuse_splash = |stdin: &mut Option<std::process::ChildStdin>,
+                         reaped: &mut Option<std::process::Child>| {
+        let refused = stdin.take().is_some();
+        if let Some(mut child) = reaped.take() {
+            let _ = child.wait();
+        }
+        refused
+    };
     for stream in listener.incoming() {
         let mut stream = stream.map_err(|e| format!("accept: {e}"))?;
         let mut request = Vec::new();
@@ -157,9 +184,15 @@ fn serve_refusing_driver() -> Result<(), String> {
         let mut reply = (500, REFUSED_SESSION.to_owned());
         if let Some(app) = application(&body) {
             hold = app.contains(HOLD);
+            let reap = app.contains(REAP);
             let splash = hold || app.contains(SPLASH);
             let mut command = std::process::Command::new(&app);
-            command.env("PV_STANDIN_APP", if splash { "splash" } else { "refuse" });
+            let mode = match (splash, reap) {
+                (true, _) => "splash",
+                (false, true) => "refuse-now",
+                (false, false) => "refuse",
+            };
+            command.env("PV_STANDIN_APP", mode);
             if splash {
                 command.stdin(std::process::Stdio::piped());
             }
@@ -167,22 +200,30 @@ fn serve_refusing_driver() -> Result<(), String> {
             if splash {
                 splash_stdin = child.stdin.take();
                 reply = (200, SPLASH_SESSION.to_owned());
+            } else if reap {
+                // Gone, and reaped, before the driver answers.
+                let _ = child.wait();
             } else {
                 // Answer once the app is gone, as the driver does after its plugin wait.
                 std::thread::sleep(std::time::Duration::from_millis(1500));
             }
-            apps.push(child);
+            if reap && splash {
+                reaped = Some(child);
+            } else if !reap {
+                apps.push(child);
+            }
         } else if path == "/status" {
             reply = (200, r#"{"value":{"ready":true,"message":"standin"}}"#.to_owned());
         } else if path.ends_with("/window/handles") {
-            if splash_stdin.take().is_some() {
+            let reaping = reaped.is_some();
+            if refuse_splash(&mut splash_stdin, &mut reaped) && !reaping {
                 // The app is refusing; answer once it is gone.
                 std::thread::sleep(std::time::Duration::from_millis(500));
             }
             reply = (500, GONE.to_owned());
         } else if hold && path.ends_with("/timeouts") {
             // The app refuses; the reply is never sent.
-            drop(splash_stdin.take());
+            refuse_splash(&mut splash_stdin, &mut reaped);
             std::thread::sleep(std::time::Duration::from_secs(300));
         } else if path.starts_with("/session/splash-session") {
             // Timeouts, and the DELETE of cleanup.

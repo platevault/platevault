@@ -270,6 +270,9 @@ pub struct BridgeRun {
     pub token: String,
     /// `PV_MCP_BRIDGE_HANDOFF` for this spawn.
     pub handoff: PathBuf,
+    /// `PV_E2E_APP_STARTED` for this spawn: the app writes this file first
+    /// thing, so it proves the app ran after the app is gone.
+    pub started: PathBuf,
 }
 
 impl BridgeRun {
@@ -280,13 +283,18 @@ impl BridgeRun {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let dir = env._root.path().join("mcp-bridge").join(&id);
         std::fs::create_dir_all(&dir).context("failed to create a hand-off dir for this spawn")?;
-        Ok(Self { token: uuid::Uuid::new_v4().to_string(), handoff: dir.join("mcp-bridge.json") })
+        Ok(Self {
+            token: uuid::Uuid::new_v4().to_string(),
+            handoff: dir.join("mcp-bridge.json"),
+            started: dir.join("app-started"),
+        })
     }
 
-    pub(super) fn vars(&self) -> [(&'static str, String); 2] {
+    pub(super) fn vars(&self) -> [(&'static str, String); 3] {
         [
             ("PV_MCP_BRIDGE_TOKEN", self.token.clone()),
             ("PV_MCP_BRIDGE_HANDOFF", self.handoff.display().to_string()),
+            ("PV_E2E_APP_STARTED", self.started.display().to_string()),
         ]
     }
 }

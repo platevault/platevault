@@ -12,6 +12,14 @@ use tauri::Manager;
 
 #[tokio::main]
 async fn main() {
+    // E2E: the launcher's proof that this launch's app ran (its PID in the
+    // file it named), which outlives the app. Written first, before anything
+    // can refuse.
+    #[cfg(feature = "e2e")]
+    if let Some(path) = std::env::var_os("PV_E2E_APP_STARTED") {
+        let _ = std::fs::write(path, std::process::id().to_string());
+    }
+
     // astro-plan-uyguq: before anything else, where this process was launched
     // from. An update replaces that app or nothing, so one swapped in at its
     // path from here on is refused instead of being updated.

@@ -206,7 +206,10 @@ fn only_a_shared_profile_failure_passes_the_control() {
 /// refuses before its session opens, one that opens a splash session, accepts
 /// the timeouts and refuses at the `main`-window wait, one that refuses while
 /// the driver holds its timeouts reply, and a driver that starts three
-/// seconds late, which is not an exit, before its app refuses. Only the app
+/// seconds late, which is not an exit, before its app refuses. Each app is
+/// also run gone before any process check can see it, with no zombie left
+/// (the driver reaps it): its start file and its session prove it ran, as
+/// they must on Windows, where an exited app leaves the process list. Only the app
 /// prints the refusal, so the log proves the app itself ran and refused.
 #[tokio::test]
 async fn a_refusing_app_ends_its_launch_at_once() {
@@ -221,12 +224,19 @@ async fn a_refusing_app_ends_its_launch_at_once() {
     };
     let (splash, hold, slow) =
         (copy("pv-standin-splash"), copy("pv-standin-hold"), copy("pv-standin-slowdriver"));
+    // Gone before the first process check returns, with no zombie (`REAP`):
+    // as on Windows, where an exited app leaves the process list at once.
+    let (reaped, reaped_splash, reaped_hold) =
+        (copy("pv-reaped"), copy("pv-standin-splash-pv-reaped"), copy("pv-standin-hold-pv-reaped"));
     let refusing = Path::new(&standin);
     let cases = [
         (refusing, refusing),
         (refusing, splash.as_path()),
         (refusing, hold.as_path()),
         (slow.as_path(), refusing),
+        (refusing, reaped.as_path()),
+        (refusing, reaped_splash.as_path()),
+        (refusing, reaped_hold.as_path()),
     ];
     for (driver, app) in cases {
         for (shared, windows) in [(false, true), (true, true), (true, false)] {
