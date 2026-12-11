@@ -13,7 +13,7 @@ pub mod shared;
 
 pub use shared::{
     AuditRecord, BoundedList, CanonicalId, CommandFence, ContractEvent, Cursor, CursorBinding,
-    Digest, ErrorCode, FiniteDecimal, KeysetListOperation, LocalDate, MutationContext,
-    NonBlankSafeText, Page, PageBasis, PageRequest, PortableContractError, ProtectedResourceState,
-    Rfc3339Timestamp, SafeErrorDetails, SafeText, ValidationError,
+    Digest, ErrorCode, FiniteDecimal, KeysetListOperation, LegacyCanonicalId, LocalDate,
+    MutationContext, NonBlankSafeText, Page, PageBasis, PageRequest, PortableContractError,
+    ProtectedResourceState, Rfc3339Timestamp, SafeErrorDetails, SafeText, ValidationError,
 };

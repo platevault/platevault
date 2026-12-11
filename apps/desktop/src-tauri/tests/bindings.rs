@@ -131,6 +131,14 @@ fn exports_typescript_bindings() {
         "sessions_calendar",
         "sessions_split",
         "sessions_merge",
+        // spec 062 US2 group queries
+        "panel_group_query",
+        "panel_group_list",
+        "panel_group_membership_list",
+        "mosaic_query",
+        "mosaic_edge_list",
+        "mosaic_panel_list",
+        "mosaic_object_evidence_list",
         // calibration
         "calibration_masters_list",
         "calibration_masters_get",
@@ -276,6 +284,14 @@ fn exports_typescript_bindings() {
     for cmd in &snake_case_invoke_strings {
         assert!(written.contains(cmd), "binding missing snake_case invoke string: {cmd}");
     }
+
+    // specta-serde drops the generic argument of a phase-split generic type a
+    // command returns directly, so a command typed `Page<T>` emits an unbound
+    // `Page_Serialize<T>`. Commands return named page types instead.
+    assert!(
+        !written.contains("typedError<Page_Serialize<T>"),
+        "a command returns the generic Page directly; wrap it in a named page type"
+    );
 }
 
 /// Regression guard: every `__TAURI_INVOKE("…")` string in the generated

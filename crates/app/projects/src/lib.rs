@@ -14,6 +14,7 @@
 //! `app_core::<module>` paths so the public surface is byte-identical.
 #![allow(clippy::doc_markdown)] // spec/domain terminology not appropriate for backticks
 
+pub mod group_queries;
 pub mod prepared_views;
 pub mod project_health;
 pub mod project_manifests;

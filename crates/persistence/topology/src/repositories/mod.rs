@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 pub mod cross_target;
+pub mod group_reads;
 pub mod mosaics;
 pub mod panels;
 pub mod project_membership;

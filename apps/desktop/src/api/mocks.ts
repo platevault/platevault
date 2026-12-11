@@ -702,6 +702,13 @@ const mockHandlers = {
   sessions_calendar: async () => {
     return mockCalendarData;
   },
+  // Spec 062 US2 group reads: mock mode has no panel groups or mosaics, so
+  // every list reads as an empty page at one watermark.
+  panel_group_list: async () => ({ items: [], watermark: '0' }),
+  panel_group_membership_list: async () => ({ items: [], watermark: '0' }),
+  mosaic_edge_list: async () => ({ items: [], watermark: '0' }),
+  mosaic_panel_list: async () => ({ items: [], watermark: '0' }),
+  mosaic_object_evidence_list: async () => ({ items: [], watermark: '0' }),
   calibration_masters_list: async () => {
     const { masters } = await import('@/data/fixtures/calibration');
     return masters;
