@@ -160,6 +160,7 @@ macro_rules! library_commands {
             // Shell data directory and Windows Developer Mode settings.
             crate::commands::library_dialogs::library_data_location,
             crate::commands::library_dialogs::library_open_developer_settings,
+            crate::commands::library_dialogs::library_developer_mode,
             // session filters (064 LIB-FR-17, 065 PRJ-FR-19)
             crate::commands::session_filters::library_session_filter_counts,
             crate::commands::session_filters::project_prefill_from_session,
@@ -186,6 +187,7 @@ macro_rules! library_commands {
             crate::commands::project_inputs::project_add_sessions,
             crate::commands::project_inputs::project_remove_sessions,
             crate::commands::project_inputs::project_move_sessions,
+            crate::commands::project_inputs::project_discard_change,
             crate::commands::project_inputs::project_create_group,
             crate::commands::project_inputs::project_split_group,
             crate::commands::project_inputs::project_rename_group,
@@ -309,6 +311,8 @@ macro_rules! library_commands {
             crate::commands::rigs::rig_filters_get,
             crate::commands::rigs::rig_filters_save,
             crate::commands::rigs::rig_unknown_filters,
+            crate::commands::rigs::rig_hidden_filters,
+            crate::commands::rigs::rig_filter_set_hidden,
             crate::commands::rigs::library_list_rig_filters,
             crate::commands::rigs::library_list_cameras,
             crate::commands::rigs::library_save_camera,

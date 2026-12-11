@@ -876,6 +876,27 @@ async fn a_plan_calendar_export_holds_every_planned_targets_windows_in_one_file(
     listed.sort();
     assert_eq!(listed, want_ids);
     assert_eq!(review.suggested_file_name, "Plan-Backyard-2026-10-21-to-2026-10-22.ics");
+    // Each night with its darkness, and every window's Moon separation, each window inside its night's dark period.
+    assert_eq!(
+        review.nights.iter().map(|n| n.night).collect::<Vec<_>>(),
+        nights.iter().copied().collect::<Vec<_>>()
+    );
+    let windows: Vec<_> = review.snapshots.iter().flat_map(|s| s.windows.iter()).collect();
+    for window in &windows {
+        let night = review.nights.iter().find(|n| n.night == window.night).unwrap();
+        let dark = night.darkness.as_ref().expect("a window's night is dark");
+        assert!(
+            dark.start_utc <= window.start_utc && window.end_utc <= dark.end_utc,
+            "{window:?} inside {dark:?}"
+        );
+        let separation = review
+            .moon_separations
+            .iter()
+            .find(|s| s.key == window.key)
+            .expect("a separation per window");
+        assert!((0.0..=180.0).contains(&separation.moon_separation_deg));
+    }
+    assert_eq!(review.moon_separations.len(), windows.len());
     assert_eq!(worked.planning_rows().await, rows, "a review writes nothing");
 
     let path = worked.temp.path().join("plan.ics");

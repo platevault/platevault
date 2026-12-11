@@ -495,7 +495,7 @@
       "journeyStep": "J20/S3, J20/S7, J20/S8, J20/S9, J14/S6, J29/S12, J34/S1",
       "spec": "065-project-goals PRJ-FR-02, PRJ-FR-04, PRJ-FR-07, PRJ-FR-08, PRJ-FR-09, PRJ-FR-31, PRJ-FR-32, PRJ-FR-25; 072-observing-plans PLAN-FR-09, PLAN-FR-10; D-W89, D-W94, D-W95, D-W96, D-W97",
       "action": "Open the Project page, review its subjects, rigs, goals, sessions, suggestions, steps and planning, and open the Planner.",
-      "expect": "The page shows Project-level sessions and groups, suggestions, goals, and Sessions, Calibrate, View, Output and Wrap up steps. Planning lists windows for the Project's subjects, and Open in Planner opens Targets with the Project context. A rig or subject removal changes suggestions only; held sessions remain until the user removes them.",
+      "expect": "The page shows Project-level sessions and groups, suggestions, goals, the Sessions, Calibrate, View and Output steps, and Wrap up ▾ in the header. Planning lists windows for the Project's subjects, and Open in Planner opens Targets with the Project context. A rig or subject removal changes suggestions only; held sessions remain until the user removes them.",
       "negative": "The page has no run list, stage rail or Project Trash list. Editing a rig or subject does not silently remove a held session or alter its View."
     },
     {
@@ -517,12 +517,12 @@
       "negative": "The duplicate has no Duplicated from note or link to the original, and duplicating a Closed or Archived Project does not reopen or edit it."
     },
     {
-      "flowStep": "Project Wrap up: Clean up → Trash → Archive, then Close project (D-W80, D-W97)",
+      "flowStep": "Project Wrap up ▾: Close, Clean up, Move to Trash, Archive (D-W80, D-W97, D-W174)",
       "owner": "065-project-goals",
       "journeyStep": "J34/S1, J34/S2, J34/S3, J34/S3a, J34/S3b, J34/S4, J34/S5, J34/S6, J34/S7, J34/S8, J34/S9, J34/S9a, J34/S10, J34/S11, J34/S11a, J34/S12, J34/S12a, J28/S1",
       "spec": "065-project-goals PRJ-FR-14, PRJ-FR-15, PRJ-FR-16, PRJ-FR-32, PRJ-FR-25, PRJ-AC-15, PRJ-AC-16, PRJ-AC-17, PRJ-AC-21, PRJ-AC-27, PRJ-AC-28, PRJ-AC-30; 064-library-inventory LIB-FR-18; 071-storage-custody STO-FR-13, STO-FR-14, STO-FR-15, STO-FR-16; 070-results-reuse RES-FR-06; D19, D-W80, D-W97, D-W98",
-      "action": "Open Wrap up after all Project changes are applied or discarded. Proceed through Clean up, Trash and Archive in order, then Close project…; inspect refused custody items and the Closed or Archived Project menu.",
-      "expect": "Wrap up is a strict Clean up → Trash → Archive flow, and Archive's Proceed is Close project…. Clean up offers the View and View (previous)/ entries; Trash offers rejected frames, Processing/ files and duplicate copies; Archive transfers selected sessions. Close keeps Output/ and locks the Project; a Closed or Archived Project offers Duplicate, not Reopen.",
+      "action": "After all Project changes are applied or discarded, open Wrap up ▾ in the Project header and confirm Clean up, Move to Trash and Archive in order, each in its own dialog; inspect refused custody items and the Closed or Archived Project menu.",
+      "expect": "Wrap up ▾ lists Close, Clean up, Move to Trash and Archive; the library runs Clean up → Trash → Archive in order, each dialog has one confirm, and Archive's confirm closes the Project. Close closes it with no archive. Clean up offers the View and View (previous)/ entries; Trash offers rejected frames, Processing/ files and duplicate copies; Archive transfers selected sessions. Close keeps Output/ and locks the Project; a Closed or Archived Project offers Duplicate, not Reopen.",
       "negative": "No file moves before approval, nothing is permanently deleted, and no file in `Output/`, adopted master or kept duplicate copy is trashed. Close requires no Result and does not infer external success."
     },
     {

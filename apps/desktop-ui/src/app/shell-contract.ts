@@ -61,7 +61,7 @@ export interface SessionReviewProps {
  * on the Project's processing location.
  */
 export interface ProjectPageProps {
-  developerMode?: ComponentType<{ rows: { state: LocationState }[] }>
+  developerMode?: ComponentType<{ rows: { state: LocationState }[]; refusal?: { recheck: () => Promise<unknown> } }>
 }
 
 /** What the router hands the session intake page. */

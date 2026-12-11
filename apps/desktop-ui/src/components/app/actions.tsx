@@ -390,6 +390,8 @@ export interface ActionBarProps {
   overflow?: MenuItem[]
   /** The menu's name: "Project" for an object menu; default "More". */
   menuLabel?: string
+  /** Named pull-downs before the bar's menu: "Wrap up ▾" in a Project's header. */
+  menus?: { label: string; items: MenuItem[] }[]
   runner?: ActionRunner
   /** How many standard actions get a button: 3 in a page header (default), 2 in a narrow detail panel. The rest go to the menu. */
   buttons?: number
@@ -416,16 +418,19 @@ function OwnActionBar(props: Omit<ActionBarProps, "runner">) {
   )
 }
 
-function ActionBarView({ actions, overflow = [], menuLabel, runner, buttons = MAX_STANDARD }: Omit<ActionBarProps, "runner"> & { runner: ActionRunner }) {
+function ActionBarView({ actions, overflow = [], menuLabel, menus = [], runner, buttons = MAX_STANDARD }: Omit<ActionBarProps, "runner"> & { runner: ActionRunner }) {
   const m = useMessages()
   const primary = actions.find((action) => action.kind === "primary")
   const standard = actions.filter((action) => (action.kind ?? "standard") === "standard").slice(0, buttons)
   const menu: MenuItem[] = [...actions.filter((action) => action !== primary && !standard.includes(action)), ...overflow]
-  if (!primary && standard.length === 0 && !hasAction(menu)) return null
+  if (!primary && standard.length === 0 && !hasAction(menu) && !menus.some((named) => hasAction(named.items))) return null
   return (
     <div className="flex flex-wrap items-center justify-end gap-2" data-action-bar="">
       {standard.map((action) => (
         <ActionTrigger key={action.id} action={action} runner={runner} />
+      ))}
+      {menus.map((named) => (
+        <ActionMenuView key={named.label} label={named.label} items={named.items} runner={runner} />
       ))}
       <ActionMenuView label={menuLabel ?? m.common_more()} items={menu} runner={runner} />
       {primary ? <ActionTrigger action={primary} runner={runner} /> : null}
@@ -522,8 +527,8 @@ function OrderedItems({ items, runner }: { items: MenuItem[]; runner: ActionRunn
 
 /**
  * One action in a menu. An unavailable one stays reachable by the arrow keys
- * (a disabled menu item keeps focus) and shows its reason under the label,
- * at full strength: the reason is what the item says.
+ * (a disabled menu item keeps focus) and shows its reason in a tooltip
+ * on hover and focus, and to a screen reader as its description.
  */
 function ActionItem({ action: declared, runner }: { action: Action; runner: ActionRunner }) {
   const action = runner.resolve(declared)
@@ -531,7 +536,7 @@ function ActionItem({ action: declared, runner }: { action: Action; runner: Acti
   const Icon = action.icon
   const label = actionLabel(action)
   const unavailable = action.unavailable
-  return (
+  const item = (
     <DropdownMenuItem
       variant={action.kind === "destructive" ? "destructive" : "default"}
       disabled={unavailable !== undefined}
@@ -539,20 +544,29 @@ function ActionItem({ action: declared, runner }: { action: Action; runner: Acti
       aria-label={label}
       aria-describedby={unavailable ? reasonId : undefined}
       data-action={action.id}
-      className={unavailable ? "items-start data-disabled:opacity-100" : undefined}
-      onClick={() => runner.run(action)}
+      // The base item sets pointer-events:none while disabled, which also stops the hover that opens the reason tooltip.
+      className={unavailable ? "data-disabled:pointer-events-auto data-disabled:opacity-100" : undefined}
+      onClick={() => {
+        if (!unavailable) runner.run(action)
+      }}
     >
-      {Icon ? <Icon aria-hidden="true" className={unavailable ? "mt-0.5 opacity-50" : undefined} /> : null}
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className={unavailable ? "opacity-50" : undefined}>{label}</span>
-        {unavailable ? (
-          <span id={reasonId} className="text-xs text-muted-foreground">
-            {unavailable.reason}
-          </span>
-        ) : null}
-      </span>
+      {Icon ? <Icon aria-hidden="true" className={unavailable ? "opacity-50" : undefined} /> : null}
+      <span className={unavailable ? "flex-1 opacity-50" : "flex-1"}>{label}</span>
+      {unavailable ? (
+        <span id={reasonId} className="sr-only">
+          {unavailable.reason}
+        </span>
+      ) : null}
       {action.shortcut ? <DropdownMenuShortcut className={unavailable ? "opacity-50" : undefined}>{action.shortcut}</DropdownMenuShortcut> : null}
     </DropdownMenuItem>
+  )
+  if (!unavailable) return item
+  // The reason shows on hover and focus only, like a header button's; the sr-only copy keeps it described.
+  return (
+    <Tooltip>
+      <TooltipTrigger render={item} />
+      <TooltipContent side="left">{unavailable.reason}</TooltipContent>
+    </Tooltip>
   )
 }
 

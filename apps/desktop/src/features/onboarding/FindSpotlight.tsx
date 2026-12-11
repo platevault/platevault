@@ -35,6 +35,11 @@ import { m } from '@/lib/i18n';
 import { OnboardingJoyride, type OnboardingStep } from './joyrideAdapter';
 import { prefersReducedMotion } from './choreography';
 import {
+  pickVerticalSide,
+  settleIntoView,
+  type VerticalSide,
+} from './placementSide';
+import {
   ONBOARDING_PAGE_PATHS,
   itemLabel,
   itemTooltip,
@@ -219,6 +224,8 @@ function SpotlightFor({
   const [resolvedPath, setResolvedPath] = useState<string | null>(null);
   /** True once the target PAGE has been on screen — drives away-dismissal. */
   const visitedRef = useRef(false);
+  // Chosen once, with `found`, from the anchor's rect: never re-decided.
+  const [side, setSide] = useState<VerticalSide>('bottom');
   /** When the RESOLVED route came on screen; `null` until it does. */
   const arrivedAtRef = useRef<number | null>(null);
 
@@ -256,12 +263,20 @@ function SpotlightFor({
     }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let cancelSettle: (() => void) | null = null;
     const startedAt = Date.now();
     const navigationDeadline = startedAt + NAVIGATION_GRACE_MS;
     const tick = () => {
       if (cancelled) return;
-      if (document.querySelector(selector)) {
-        setStatus('found');
+      const anchor = document.querySelector(selector);
+      if (anchor) {
+        // Joyride's own scroll repositions the floater after it has mounted at
+        // the pre-scroll spot; scroll first and open only on a settled rect.
+        cancelSettle = settleIntoView(anchor, (rect) => {
+          if (cancelled) return;
+          setSide(pickVerticalSide(rect, window.innerHeight));
+          setStatus('found');
+        });
         return;
       }
       // Before arrival the navigation grace applies; arrival restarts the clock
@@ -282,6 +297,7 @@ function SpotlightFor({
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
+      cancelSettle?.();
     };
   }, [selector]);
 
@@ -366,7 +382,7 @@ function SpotlightFor({
     content: target?.viaPrerequisite
       ? m.onboarding_find_prerequisite_first({ item: itemLabel(target.itemId) })
       : itemTooltip(item.itemId),
-    placement: 'auto',
+    placement: side,
     // Open immediately on activation — a single-step tour would otherwise wait
     // on joyride's click-to-open beacon.
     skipBeacon: true,

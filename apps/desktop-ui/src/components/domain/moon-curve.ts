@@ -1,0 +1,37 @@
+/**
+ * The pure checks behind the Moon limits table: which cells of a band's curve
+ * are out of range. The ranges are the library's, as `MoonAvoidanceCurve`
+ * validates them in crates/platevault-model/src/workflow_settings.rs.
+ */
+import type { Band, MoonAvoidance, MoonAvoidanceCurve } from "@/api/ipc"
+
+/** The bands the workflow settings hold a curve for, in `Band` order. */
+export const MOON_BANDS = ["L", "R", "G", "B", "Ha", "SII", "OIII"] as const satisfies readonly (keyof MoonAvoidance & Band)[]
+
+/** Distance in [0, 180] degrees, width in [0.5, 30] days. */
+export const DISTANCE = { min: 0, max: 180 }
+export const WIDTH = { min: 0.5, max: 30 }
+
+export type CurveField = "distanceDeg" | "widthDays"
+export const CURVE_FIELDS: readonly CurveField[] = ["distanceDeg", "widthDays"]
+
+const inRange = (value: number | null, range: { min: number; max: number }) => value !== null && Number.isFinite(value) && value >= range.min && value <= range.max
+
+/** Whether each cell of a curve is missing or out of range. */
+export function curveInvalid(curve: MoonAvoidanceCurve): Record<CurveField, boolean> {
+  return { distanceDeg: !inRange(curve.distanceDeg, DISTANCE), widthDays: !inRange(curve.widthDays, WIDTH) }
+}
+
+/** The invalid cells of every band, in reading order: band by band, separation then width. */
+export function invalidCells(curves: MoonAvoidance): Array<{ band: Band; field: CurveField }> {
+  return MOON_BANDS.flatMap((band) => {
+    const bad = curveInvalid(curves[band])
+    return CURVE_FIELDS.filter((field) => bad[field]).map((field) => ({ band, field }))
+  })
+}
+
+/** The position, among all cells in reading order, of the first invalid one; -1 when all are valid. */
+export function firstInvalidIndex(curves: MoonAvoidance): number {
+  const first = invalidCells(curves)[0]
+  return first ? MOON_BANDS.indexOf(first.band) * CURVE_FIELDS.length + CURVE_FIELDS.indexOf(first.field) : -1
+}

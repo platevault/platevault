@@ -40,7 +40,7 @@ import { library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deseria
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
-import { EmptyState, type PageNotice } from "@/components/app/feedback"
+import { ActionError, EmptyState, type PageNotice } from "@/components/app/feedback"
 import type { FacetPatch } from "@/components/app/filter-bar"
 import { NightPicker, SitePicker } from "@/components/app/pickers"
 import { failureMessage } from "@/components/app/run-result"
@@ -49,10 +49,12 @@ import { MoonLimitsDialog } from "@/components/domain/moon-limits"
 import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
 import { AltitudeSpark, DarkLine, MoonLine, type Darkness } from "@/components/domain/sky-lines"
 import { ListPage } from "@/components/templates/list-page"
-import { formatCount, formatDegrees, formatList, formatNight } from "@/lib/format"
+import { DetailPage } from "@/components/templates/detail-page"
+import { formatCount, formatDegrees, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { suitableFacet } from "./good-tonight"
-import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
+import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown } from "./parts"
+import { PlannedCalendar, plannedNights } from "./planned-calendar"
 import { ExportPlanCalendarDialog, PlanRemindersDialog, usePlanNotificationsNotice } from "./planned-tools"
 import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite } from "./queries"
 import { useResultAction } from "./search"
@@ -326,24 +328,24 @@ export function TargetsPage() {
   }
 
   if (planned) {
+    const planError = plan.error ?? page.error
+    const nights = plan.data ? plannedNights(plan.data) : null
+    const plannedBody = planError ? (
+      <ActionError message={readFailure(m, planError)} onRetry={() => void (plan.error ? plan.refetch() : page.refetch())} />
+    ) : !plan.data || !nights ? null : plan.data.planned.length === 0 || nights.length === 0 ? (
+      <EmptyState icon={CalendarClock} title={plan.data.planned.length > 0 ? m.plan_nothing_upcoming() : m.targets_planned_empty()} action={null} />
+    ) : (
+      <PlannedCalendar label={m.targets_planned_windows()} nights={nights} onOpenTarget={openTarget} />
+    )
     return (
       <>
-        <ListPage
-          {...header}
-          table={{
-            label: m.targets_planned_windows(),
-            rows: planRows,
-            columns: planColumns(m),
-            getRowId: (r) => r.window.key,
-            onRowClick: (r) => openTarget(r.targetId),
-            rowLabel: (r) => r.designation,
-            groups: { key: (r) => r.window.night, label: (night) => formatNight(night, true) },
-            loading: page.isLoading || plan.isLoading,
-            error: plan.error ? { message: readFailure(m, plan.error), onRetry: () => void plan.refetch() } : page.error ? { message: readFailure(m, page.error), onRetry: () => void page.refetch() } : undefined,
-            toolbar: { matchCount: planRows.length },
-            empty: <EmptyState icon={CalendarClock} title={plan.data && plan.data.planned.length > 0 ? m.plan_nothing_upcoming() : m.targets_planned_empty()} action={null} />,
-            columnsId: "targets-planned",
-          }}
+        <DetailPage
+          title={header.title}
+          status={header.context}
+          actions={header.actions}
+          views={header.views}
+          notice={header.notice}
+          sections={[{ id: "planned-calendar", title: m.targets_planned_windows(), content: plannedBody }]}
         />
         {dialogs}
       </>
@@ -614,11 +616,4 @@ interface PlanRow {
 function planWindows(review: { snapshots: { targetId: string; designation: string; windows: ObservingWindow_Serialize[] }[] } | undefined): PlanRow[] {
   const rows = (review?.snapshots ?? []).flatMap((s) => s.windows.map((window) => ({ targetId: s.targetId, designation: s.designation, window })))
   return rows.sort((a, b) => a.window.startUtc.localeCompare(b.window.startUtc))
-}
-
-function planColumns(m: Messages): Column<PlanRow>[] {
-  return [
-    { id: "designation", header: m.targets_designation(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (r) => r.designation, cell: (r) => r.designation },
-    { id: "window", header: m.targets_planned_windows(), sortValue: (r) => r.window.startUtc, cell: (r) => windowText(m, r.window) },
-  ]
 }
