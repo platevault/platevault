@@ -1,7 +1,7 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
-//! Flat frame matching rule (spec 007 US2, FR-004, FR-008, FR-009).
+//! Flat frame matching rule.
 #![allow(
     clippy::collapsible_match,
     clippy::single_match_else,

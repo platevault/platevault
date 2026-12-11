@@ -9,12 +9,12 @@
 
 use std::fmt::Write as _;
 
-use calibration_core::assign::evaluate_assign;
-use calibration_core::families::{
+use calibration_match::assign::evaluate_assign;
+use calibration_match::families::{
     dark_bias_age_state, dark_exposure_tolerance_us, flat_age_state,
 };
-use calibration_core::ranking::{multi_kind_suggest_status, night_distance, suggest_status};
-use calibration_core::{
+use calibration_match::ranking::{multi_kind_suggest_status, night_distance, suggest_status};
+use calibration_match::{
     batch_suggest, flat_light_rotation_match, CalibrationKind, MasterInfo, MatchingRuleConfig,
     SessionInfo,
 };
@@ -68,7 +68,7 @@ fn master(
 
 fn sessions() -> Vec<SessionInfo> {
     let mut mixed = light("s-mixed", 300.0, -10.0, None);
-    mixed.session_type = "mixed".to_owned();
+    "mixed".clone_into(&mut mixed.session_type);
     let mut sparse = light("s-sparse", 300.0, -10.0, None);
     sparse.temp_c = None;
     sparse.filter = None;
@@ -90,8 +90,26 @@ fn masters() -> Vec<MasterInfo> {
         master("d-short", Dark, 100.0, Some(120.0), Some(-5.0), None, None, Some("2026-03-09")),
         master("d-gain", Dark, 200.0, Some(300.0), Some(-10.0), None, None, None),
         master("f-ha", Flat, 100.0, Some(2.0), None, Some("Ha"), Some(90.0), Some("2026-03-10")),
-        master("f-ha-seam", Flat, 100.0, Some(2.0), None, Some("Ha"), Some(0.1), Some("2026-03-08")),
-        master("f-oiii", Flat, 100.0, Some(2.0), None, Some("OIII"), Some(90.0), Some("2026-03-10")),
+        master(
+            "f-ha-seam",
+            Flat,
+            100.0,
+            Some(2.0),
+            None,
+            Some("Ha"),
+            Some(0.1),
+            Some("2026-03-08"),
+        ),
+        master(
+            "f-oiii",
+            Flat,
+            100.0,
+            Some(2.0),
+            None,
+            Some("OIII"),
+            Some(90.0),
+            Some("2026-03-10"),
+        ),
         master("b-1", Bias, 100.0, Some(0.0), None, None, None, Some("2026-01-15")),
         master("b-gain", Bias, 0.0, Some(0.0), None, None, None, Some("2026-03-10")),
         master("df-1", DarkFlat, 100.0, Some(2.0), None, None, None, None),
@@ -149,7 +167,9 @@ fn render() -> String {
     for nights in [0_u32, 1, 3, 8] {
         writeln!(out, "flat_age {nights} {:?}", flat_age_state(nights, 7)).unwrap();
     }
-    for (a, b) in [("2026-03-10", "2026-03-01"), ("2026-03-10", "bad"), ("2025-12-31", "2026-01-01")] {
+    for (a, b) in
+        [("2026-03-10", "2026-03-01"), ("2026-03-10", "bad"), ("2025-12-31", "2026-01-01")]
+    {
         writeln!(out, "night_distance {a} {b} {:?}", night_distance(a, b)).unwrap();
     }
     out

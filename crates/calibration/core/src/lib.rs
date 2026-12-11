@@ -1,7 +1,7 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
-//! Calibration matching engine (spec 007).
+//! Calibration matching engine.
 //!
 //! Pure domain crate — no filesystem reads, no header parsing, no persistence.
 //! All inputs arrive as already-extracted metadata.
@@ -36,9 +36,9 @@ use serde::{Deserialize, Serialize};
 
 /// Kind of calibration frame.
 ///
-/// `DarkFlat` is reserved for forward-compatibility (FR-001) but MUST NOT be
+/// `DarkFlat` is reserved for forward-compatibility but MUST NOT be
 /// matched, suggested, or assigned in v1. Files landing with dark_flat IMAGETYP
-/// are classified as `unclassified` at the inbox level (spec 005).
+/// should be treated as unclassified by the caller.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CalibrationKind {
@@ -165,15 +165,15 @@ pub struct SessionInfo {
     pub camera_body_id: Option<String>,
     /// ISO-8601 date string of the observing night (local date, noon-to-noon).
     pub observing_night_date: Option<String>,
-    /// Whether the session has a known observer_location (required for
-    /// observing-night semantics; guards A6).
+    /// Whether the session has a known observer_location (needed for
+    /// observing-night semantics).
     pub has_observer_location: bool,
-    /// Whether exposure_start_utc is populated (required for A6 guard).
+    /// Whether exposure_start_utc is populated.
     pub has_exposure_start_utc: bool,
 }
 
 impl SessionInfo {
-    /// True when the session contains mixed frame types (guard E5).
+    /// True when the session contains mixed frame types.
     ///
     /// A mixed session must be split before calibration can be suggested or
     /// assigned; the `session_type == "mixed"` check is the single authoritative
@@ -212,8 +212,8 @@ pub struct MasterInfo {
 /// Suggest ranked calibration masters for a single light session.
 ///
 /// Returns an error string for hard-guard failures (`session.mixed_state`
-/// only — #867 removed the `match.observer_location_missing` hard guard, see
-/// the doc comment below). Returns an empty vec when no masters match;
+/// only; a missing observer location or exposure start only lowers
+/// confidence). Returns an empty vec when no masters match;
 /// callers map that to `"no_match"` status.
 ///
 /// # Errors
@@ -300,7 +300,12 @@ fn evaluate_master(
     }
 }
 
-pub const CRATE_NAME: &str = "calibration_core";
+pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
+
+/// Compiles and runs the README example as a doctest.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
 
 #[cfg(test)]
 mod tests {

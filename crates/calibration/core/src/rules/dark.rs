@@ -1,7 +1,7 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
-//! Dark frame matching rule (spec 007 US1, FR-003).
+//! Dark frame matching rule.
 //!
 //! Hard dimensions: `gain`, `offset` — exact match required unless the user
 //! clears the corresponding Settings toggle, which turns the dimension into a
@@ -11,7 +11,7 @@
 //! when both the session and the master carry an observing night.
 //!
 //! Missing temperature metadata falls back to gain+offset+exposure matching
-//! with reduced confidence (metadata_missing penalty per spec edge-case).
+//! with reduced confidence (a metadata_missing penalty).
 #![allow(clippy::collapsible_match, clippy::single_match_else, clippy::must_use_candidate)]
 
 use crate::candidate::{CalibrationMatch, MatchedDim, MismatchedDim, SelectionReason};
