@@ -640,6 +640,23 @@ impl Library {
         if transfers.is_empty() {
             self.queue_retirements(id, &retirements, roots).await?;
         } else {
+            // Claim each calibration item's raw set for the camera Start
+            // saved before any file moves; a refused item is Failed, and the
+            // next step queues the rest.
+            let claims: Vec<(u32, String)> = transfers
+                .iter()
+                .filter(|item| item.storage.is_none() && item.claimed_key.is_none())
+                .filter(|item| item.item.camera.as_ref().and_then(|q| q.chosen).is_some())
+                .filter_map(|item| {
+                    let metadata = item.metadata.as_ref()?;
+                    let key = grouping::capture_key(&recorded_metadata(&item.item, metadata)).0;
+                    Some((item.item.seq, key))
+                })
+                .collect();
+            if !claims.is_empty() {
+                self.catalog().claim_raw_sets(id, &claims).await?;
+                return Ok(Advance::Continue);
+            }
             let kind = match mode {
                 ImportMode::Copy => StorageOperationKind::Copy,
                 ImportMode::Move => StorageOperationKind::Move,
@@ -1949,6 +1966,7 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
         storage: None,
         written: None,
         indexed_asset: None,
+        claimed_key: None,
     }
 }
 

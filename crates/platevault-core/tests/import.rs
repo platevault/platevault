@@ -2225,6 +2225,79 @@ async fn a_second_import_never_replaces_a_confirmed_camera() {
     assert_eq!(raw_set_cameras(library).await, [a.id], "B never replaces A: {relabel:?}");
 }
 
+/// Review 8 (1): Copy on A and Move on B of one raw set, both started before
+/// either runs. Copy claims the raw set for A; Move then refuses B before any
+/// file moves: its source stays, no destination appears, and it settles.
+#[tokio::test]
+async fn a_move_started_beside_a_copy_of_another_camera_refuses_before_moving() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, b) = two_cameras(library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    dark(&fixture.card.join("darks/dark_2.fits"), "2026-10-14T12:10:00");
+    let only = |preview: &ImportOperation, kept: &str, dropped: &str, camera: Uuid| {
+        let preview = preview.clone();
+        let kept = seqs(&preview, &[kept]);
+        let dropped = seqs(&preview, &[dropped])[0];
+        async move {
+            let excluded = library
+                .set_import_excluded(preview.id, preview.revision, dropped, true)
+                .await
+                .unwrap();
+            library
+                .choose_import_camera(excluded.id, excluded.revision, &kept, camera)
+                .await
+                .unwrap()
+        }
+    };
+    let first = fixture.preview().await;
+    let first = only(&first, "darks/dark_1.fits", "darks/dark_2.fits", a.id).await;
+    let second = fixture.preview().await;
+    let second = only(&second, "darks/dark_2.fits", "darks/dark_1.fits", b.id).await;
+    let first = library.start_import(first.id, first.revision, ImportMode::Copy).await.unwrap();
+    let second = library.start_import(second.id, second.revision, ImportMode::Move).await.unwrap();
+    let source = fixture.card.join("darks/dark_2.fits");
+    let destination = fixture.destination(item(&second, "darks/dark_2.fits"));
+
+    library.run_import(first.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(raw_set_cameras(library).await, [a.id]);
+    let refused = library.run_import(second.id, as_dyn(&fixture.trash())).await.unwrap();
+
+    assert_eq!(refused.state, ImportState::Settled, "never left Running");
+    let dark_2 = item(&refused, "darks/dark_2.fits");
+    assert_eq!(dark_2.phase, ImportItemPhase::Failed);
+    assert_eq!(dark_2.reason.as_ref().map(|reason| reason.code), Some(ReasonCode::CameraMismatch));
+    assert!(source.is_file(), "the source stays");
+    assert!(!destination.exists(), "no destination appears");
+    assert_eq!(raw_set_cameras(library).await, [a.id]);
+}
+
+/// Review 8 (2): a camera model edited after Start never refiles a dark.
+/// Move was started on A; A's model then stops matching the header, which
+/// only B still names. The new raw set is linked to A, as Start saved.
+#[tokio::test]
+async fn a_camera_model_edited_after_start_keeps_the_raw_set_on_the_saved_camera() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, _b) = two_cameras(library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    let started = library.start_import(chosen.id, chosen.revision, ImportMode::Move).await.unwrap();
+    library
+        .catalog()
+        .save_cameras(&[Camera { model: "ZWO ASI294MM Pro".into(), ..a.clone() }])
+        .await
+        .unwrap();
+
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    assert_eq!(item(&done, "darks/dark_1.fits").phase, ImportItemPhase::Moved);
+    assert_eq!(raw_set_cameras(library).await, [a.id], "filed under the camera Start saved");
+}
+
 /// Round 3 (2): a redundant type override keys the frame as indexing
 /// does, so two masters of one session given A and B refuse Start.
 #[tokio::test]

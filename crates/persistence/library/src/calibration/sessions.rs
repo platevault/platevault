@@ -44,6 +44,7 @@ use crate::admission::read_calibration;
 use crate::project_output::require_open;
 use crate::rigs::cameras::{
     link_session_camera_by_model, load_cameras, load_session_camera, load_session_camera_link,
+    write_session_camera,
 };
 use crate::rigs::versions::{load_rig_versions, load_session_rig_version};
 use crate::workflow_settings::read_workflow_settings;
@@ -687,10 +688,32 @@ pub async fn session_ingested(
             camera_defaults(conn, session_id).await
         }
         Some(false) => {
-            link_session_camera_by_model(conn, session_id).await?;
+            link_claimed_or_by_model(conn, session_id).await?;
             calibration_arrived(conn).await
         }
         None => Ok(()),
+    }
+}
+
+/// Link a new raw set to the camera a started import claimed its capture
+/// key for before moving its frames (LIB-FR-26): the camera Start saved,
+/// whatever a camera edit since says of the model. With no claim, it is
+/// linked by model as before.
+async fn link_claimed_or_by_model(conn: &mut SqliteConnection, session_id: Uuid) -> Result<()> {
+    let key: Option<String> = sqlx::query_scalar("SELECT capture_key FROM sessions WHERE id = ?1")
+        .bind(session_id.to_string())
+        .fetch_optional(&mut *conn)
+        .await?;
+    let claimed = match key {
+        Some(key) => crate::import::claimed_camera(conn, &key).await?,
+        None => None,
+    };
+    match claimed {
+        Some(camera_id) if load_session_camera_link(conn, session_id).await?.is_none() => {
+            let link = CameraLink { camera_id, basis: CameraBasis::Confirmed };
+            write_session_camera(conn, session_id, link).await
+        }
+        _ => link_session_camera_by_model(conn, session_id).await.map(drop),
     }
 }
 
