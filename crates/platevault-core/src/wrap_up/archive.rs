@@ -19,7 +19,9 @@
 //! read the original is rebuilt to read the copy after a no-follow check
 //! that it is still the recorded link, and recorded beside the frozen
 //! manifest; only then is the original retired to the OS Trash, re-verified
-//! first. Once the original settled, retired or kept, the source is
+//! first, unless the archive keeps originals (D-W174): then the journal is
+//! a Copy and each original stays where it is once its references moved.
+//! Once the original settled, retired or kept, the source is
 //! announced; until then discovery holds the original at its path by the
 //! size and time the move started from. A link that can't be repointed
 //! keeps the original. Every step is durable, so a stop resumes from the
@@ -45,11 +47,11 @@ use crate::inventory::RootRefusal;
 use crate::layout::VIEW_FOLDER;
 use crate::library::{blocking, Library};
 use crate::{
-    inventory, ArchiveDestinationCheck, ArchiveFile, ArchiveMoveOutcome, ArchiveProgress,
-    ArchiveReview, ArchiveSelection, ArchiveSessionOffer, Availability, CloseReport, CloseRequest,
-    EntryEvidence, EntryKind, FileIdentity, ItemChange, ItemOutcome, ItemPhase, ItemReason,
-    KeptViewLink, LibraryError, Location, MeasurementMethod, NamingFallback, NativePath,
-    ObservationFingerprint, ReasonCode, Revision, StorageItem, StorageItemDraft,
+    inventory, ArchiveDestinationCheck, ArchiveFile, ArchiveMoveOutcome, ArchiveOriginals,
+    ArchiveProgress, ArchiveReview, ArchiveSelection, ArchiveSessionOffer, Availability,
+    CloseReport, CloseRequest, EntryEvidence, EntryKind, FileIdentity, ItemChange, ItemOutcome,
+    ItemPhase, ItemReason, KeptViewLink, LibraryError, Location, MeasurementMethod, NamingFallback,
+    NativePath, ObservationFingerprint, ReasonCode, Revision, StorageItem, StorageItemDraft,
     StorageOperationState, TransferDestination, Writability,
 };
 
@@ -152,7 +154,7 @@ impl Library {
     ) -> Result<ArchiveProgress, LibraryError> {
         let sessions: BTreeSet<Uuid> = selection.sessions.iter().copied().collect();
         let drafts = self.confirmed(None, &sessions, selection).await?;
-        let storage = self.catalog().begin_sessions_archive(&drafts).await?;
+        let storage = self.catalog().begin_sessions_archive(&drafts, selection.originals).await?;
         self.run_archive(storage, &trash, control).await
     }
 
@@ -175,17 +177,17 @@ impl Library {
         control: &dyn ArchiveControl,
     ) -> Result<CloseReport, LibraryError> {
         let project_id = request.project_id;
-        let drafts = match &request.archive {
+        let (drafts, originals) = match &request.archive {
             Some(selection) if !selection.sessions.is_empty() => {
                 let sessions = self.archivable_sessions(project_id).await?;
-                self.confirmed(Some(project_id), &sessions, selection).await?
+                (self.confirmed(Some(project_id), &sessions, selection).await?, selection.originals)
             }
-            _ => Vec::new(),
+            _ => (Vec::new(), ArchiveOriginals::default()),
         };
         let method = MeasurementMethod::new(measure::METHOD.name, measure::METHOD.version);
         let closed = self
             .catalog()
-            .close_project(project_id, request.desired_revision, &method, &drafts)
+            .close_project(project_id, request.desired_revision, &method, &drafts, originals)
             .await?;
         let archive = match closed.storage_operation_id {
             Some(storage) => Some(self.run_archive(storage, &trash, control).await?),
@@ -543,10 +545,13 @@ impl Library {
             }
             self.step_storage_operation(storage, Arc::clone(trash)).await?;
         };
-        if let Some(outcome) = item.outcome {
+        // An archive that keeps originals journals a Copy, which settles
+        // Copied once the copy verifies: its references move after that.
+        let copied = item.outcome == Some(ItemOutcome::Copied);
+        if let Some(outcome) = item.outcome.filter(|_| !copied) {
             return self.settle_move(storage, step.seq, step.repointed, outcome, item.reason).await;
         }
-        if item.phase == ItemPhase::DestinationVerified
+        if (copied || item.phase == ItemPhase::DestinationVerified)
             && self.move_references(run, index, &item, control, locations).await?.is_break()
         {
             return Ok(());
@@ -682,7 +687,7 @@ impl Library {
         reason: Option<ItemReason>,
     ) -> Result<(), LibraryError> {
         let outcome = match (outcome, repointed) {
-            (ItemOutcome::Moved, true) => ArchiveMoveOutcome::Archived,
+            (ItemOutcome::Moved | ItemOutcome::Copied, true) => ArchiveMoveOutcome::Archived,
             (ItemOutcome::Uncertain, _) => ArchiveMoveOutcome::Uncertain,
             (_, true) => ArchiveMoveOutcome::SourceRetained,
             (_, false) => ArchiveMoveOutcome::Blocked,
@@ -709,6 +714,13 @@ impl Library {
         outcome: ArchiveMoveOutcome,
         reason: ItemReason,
     ) -> Result<(), LibraryError> {
+        // A kept original's item already settled Copied; only the move settles.
+        if item.phase == ItemPhase::Settled {
+            return self
+                .catalog()
+                .settle_archive_move(storage, item.seq, outcome, Some(&reason))
+                .await;
+        }
         let kept = if item.phase == ItemPhase::DestinationVerified {
             ItemOutcome::SourceKept
         } else {

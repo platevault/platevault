@@ -649,7 +649,8 @@ async fn archive_in_flight(
             destination: Some(TransferDestination { root: archive.path.clone(), relative }),
         },
     };
-    let storage = catalog.begin_sessions_archive(&[draft]).await.unwrap();
+    let storage =
+        catalog.begin_sessions_archive(&[draft], crate::ArchiveOriginals::Trash).await.unwrap();
     let copy = ObservationFingerprint { content_sha256: Some(sha256), ..asset.fingerprint };
     catalog.record_archive_repoint(storage, 0, &copy).await.unwrap();
     storage

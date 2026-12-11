@@ -23,10 +23,10 @@ use std::path::Path;
 
 use platevault_model::{
     counts_as_confirmed, ApplicableQuality, ArchiveFile, ArchiveMove, ArchiveMoveOutcome,
-    ArchiveProgress, Asset, AssociationState, Availability, CleanUpReference, ClosePolicy,
-    ClosedSnapshot, EvidenceItem, FileIdentity, InputRef, ItemChange, ItemOutcome, ItemPhase,
-    ItemReason, KeptViewLink, LibraryError, Location, ManifestEntry, MeasurementMethod, NativePath,
-    ObservationFingerprint, PinState, PinTarget, ProjectLifecycle, ProjectOperation,
+    ArchiveOriginals, ArchiveProgress, Asset, AssociationState, Availability, CleanUpReference,
+    ClosePolicy, ClosedSnapshot, EvidenceItem, FileIdentity, InputRef, ItemChange, ItemOutcome,
+    ItemPhase, ItemReason, KeptViewLink, LibraryError, Location, ManifestEntry, MeasurementMethod,
+    NativePath, ObservationFingerprint, PinState, PinTarget, ProjectLifecycle, ProjectOperation,
     ProjectOperationKind, Revision, StorageItemDraft, StorageOperationKind, TrashGroup,
     WrapUpBlocker, WrapUpOutcome, WrapUpRecord, WrapUpStatus, WrapUpStep,
 };
@@ -1674,7 +1674,8 @@ impl Catalog {
     /// Archive step (Finished with its operation when `archive` moves
     /// anything, else Skipped), take the Closed snapshot of the last
     /// installed View's basis, or the desired basis labelled never applied,
-    /// with the goals frozen as `method` counts them, journal the archive,
+    /// with the goals frozen as `method` counts them, journal the archive
+    /// (a Move, or a Copy when it keeps `originals`),
     /// and move the lifecycle to Closing, or Closed with no archive. No
     /// Reopen follows (`ClosePolicy::CURRENT`).
     ///
@@ -1688,6 +1689,7 @@ impl Catalog {
         expected: Revision,
         method: &MeasurementMethod,
         archive: &[ArchiveDraft],
+        originals: ArchiveOriginals,
     ) -> Result<ClosedProject> {
         Ok(write_txn!(self, |conn| {
             require_step(conn, project_id, WrapUpStep::Archive, expected).await?;
@@ -1717,9 +1719,10 @@ impl Catalog {
             .await?;
             let snapshot = take_snapshot(conn, project_id, method).await?;
             let storage_operation_id = match &operation {
-                Some(operation) => {
-                    Some(journal_archive(conn, Some((project_id, operation.id)), archive).await?)
-                }
+                Some(operation) => Some(
+                    journal_archive(conn, Some((project_id, operation.id)), archive, originals)
+                        .await?,
+                ),
                 None => None,
             };
             let next = if operation.is_some() {
@@ -1761,14 +1764,18 @@ impl Catalog {
     /// # Errors
     /// `InvalidInput` for no file or naming the open Projects that keep a
     /// session.
-    pub async fn begin_sessions_archive(&self, archive: &[ArchiveDraft]) -> Result<Uuid> {
+    pub async fn begin_sessions_archive(
+        &self,
+        archive: &[ArchiveDraft],
+        originals: ArchiveOriginals,
+    ) -> Result<Uuid> {
         if archive.is_empty() {
             return Err(invalid("an archive needs a file to move"));
         }
         Ok(write_txn!(self, |conn| {
             let sessions: BTreeSet<Uuid> = archive.iter().map(|draft| draft.session_id).collect();
             require_unheld(conn, None, &sessions).await?;
-            journal_archive(conn, None, archive).await?
+            journal_archive(conn, None, archive, originals).await?
         }))
     }
 
@@ -2043,9 +2050,15 @@ async fn journal_archive(
     conn: &mut SqliteConnection,
     project: Option<(Uuid, Uuid)>,
     archive: &[ArchiveDraft],
+    originals: ArchiveOriginals,
 ) -> Result<Uuid> {
     let drafts: Vec<StorageItemDraft> = archive.iter().map(|draft| draft.draft.clone()).collect();
-    let storage = storage::insert_operation(conn, StorageOperationKind::Move, &drafts).await?;
+    // Keep journals a Copy: each original stays where it is (D-W174).
+    let kind = match originals {
+        ArchiveOriginals::Trash => StorageOperationKind::Move,
+        ArchiveOriginals::Keep => StorageOperationKind::Copy,
+    };
+    let storage = storage::insert_operation(conn, kind, &drafts).await?;
     for (seq, draft) in archive.iter().enumerate() {
         sqlx::query(
             "INSERT INTO archive_moves (storage_operation_id, seq, project_id, \

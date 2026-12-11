@@ -926,6 +926,7 @@ async fn a_stopped_close_resumes_to_archived_with_its_kept_view_repointed() {
             destination: archive.id,
             sessions,
             digest: review.digest,
+            originals: ArchiveOriginals::Trash,
         }),
     };
     let stop = StopAfter(AtomicUsize::new(9));
@@ -974,6 +975,74 @@ async fn a_stopped_close_resumes_to_archived_with_its_kept_view_repointed() {
     );
     let after = world.library.catalog().project_desired(world.project).await.unwrap();
     assert_eq!(after.sessions, desired.sessions, "archiving changes no Project's sessions");
+}
+
+/// D-W174: Archive keeping the originals copies and verifies each file,
+/// moves its catalog record and every kept-View link to the copy, and
+/// leaves the original where it is with its bytes; nothing goes to the OS
+/// Trash. The choice is durable: a stop resumes it as Keep.
+#[tokio::test]
+async fn archive_keeping_originals_leaves_each_original_in_place() {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let originals: Vec<(Uuid, std::path::PathBuf, Vec<u8>)> = review
+        .sessions
+        .iter()
+        .flat_map(|offer| &offer.files)
+        .map(|file| {
+            let path = file.from.to_path_buf().unwrap();
+            let bytes = fs::read(&path).unwrap();
+            (file.asset_id, path, bytes)
+        })
+        .collect();
+    assert_eq!(originals.len(), 4, "{review:#?}");
+    let request = close_all_with(&world, &archive, &review, ArchiveOriginals::Keep).await;
+
+    let stop = StopAfter(AtomicUsize::new(9));
+    let report = world.library.close_project(&request, trash.dyn_trash(), &stop).await.unwrap();
+    assert_eq!(report.lifecycle, ProjectLifecycle::Closing, "{report:#?}");
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    assert_eq!(settled.len(), 1);
+    let progress = &settled[0];
+    assert!(progress.settled, "{progress:#?}");
+    assert!(progress.moves.iter().all(|step| step.outcome == Some(ArchiveMoveOutcome::Archived)));
+    assert!(progress.moves.iter().all(|step| step.repointed && step.reason.is_none()));
+    assert_eq!(progress.repointed_links.len(), 4);
+    let status = world.library.wrap_up_status(world.project).await.unwrap();
+    assert_eq!(status.lifecycle, ProjectLifecycle::Archived);
+
+    assert!(trash.moved().is_empty(), "no original went to the OS Trash");
+    for (asset, path, bytes) in &originals {
+        assert_eq!(&fs::read(path).unwrap(), bytes, "{} stays as it was", path.display());
+        assert!(!catalogued_at_source(&world, *asset).await, "the record moved to the copy");
+    }
+    let archived = world.catalog().location_assets(archive.id).await.unwrap();
+    for (asset, _, bytes) in &originals {
+        let record = archived.iter().find(|record| record.id == *asset).expect("catalogued");
+        let copy = archive_root.join(record.relative_path.relative_path().unwrap());
+        assert_eq!(&fs::read(copy).unwrap(), bytes, "the archive copy holds the bytes");
+    }
+    for link in &review.links {
+        let path = link.link.to_path_buf().unwrap();
+        assert!(reads_below(&path, &archive_root), "{} reads outside the archive", path.display());
+    }
+}
+
+/// D-W174: a request without `originals` trashes them, as before.
+#[test]
+fn an_archive_selection_without_originals_trashes_them() {
+    let selection: ArchiveSelection = serde_json::from_value(serde_json::json!({
+        "destination": Uuid::nil(),
+        "sessions": [],
+        "digest": "",
+    }))
+    .unwrap();
+    assert_eq!(selection.originals, ArchiveOriginals::Trash);
 }
 
 /// STO-IMP-FR-07, D-W107, D-W129: `{target}` is the session's confirmed
@@ -1082,6 +1151,7 @@ async fn archive_refuses_a_session_another_open_project_holds() {
             destination: archive.id,
             sessions,
             digest: review.digest.clone(),
+            originals: ArchiveOriginals::Trash,
         }),
     };
 
@@ -1134,8 +1204,19 @@ fn replace_folder(root: &Path) {
     fs::create_dir(root).unwrap();
 }
 
-/// Close with Archive of every reviewed session to `archive`.
+/// Close with Archive of every reviewed session to `archive`, trashing the
+/// originals.
 async fn close_all(world: &World, archive: &Location, review: &ArchiveReview) -> CloseRequest {
+    close_all_with(world, archive, review, ArchiveOriginals::Trash).await
+}
+
+/// Close with Archive of every reviewed session to `archive`.
+async fn close_all_with(
+    world: &World,
+    archive: &Location,
+    review: &ArchiveReview,
+    originals: ArchiveOriginals,
+) -> CloseRequest {
     CloseRequest {
         project_id: world.project,
         desired_revision: revision(world).await,
@@ -1143,6 +1224,7 @@ async fn close_all(world: &World, archive: &Location, review: &ArchiveReview) ->
             destination: archive.id,
             sessions: review.sessions.iter().map(|offer| offer.session_id).collect(),
             digest: review.digest.clone(),
+            originals,
         }),
     }
 }

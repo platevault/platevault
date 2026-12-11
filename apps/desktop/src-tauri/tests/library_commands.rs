@@ -415,7 +415,13 @@ fn project_get_reports_a_closed_project_lifecycle() {
         }
         library
             .catalog()
-            .close_project(project, revision, &MeasurementMethod::new("platevault.stars", 1), &[])
+            .close_project(
+                project,
+                revision,
+                &MeasurementMethod::new("platevault.stars", 1),
+                &[],
+                platevault_core::ArchiveOriginals::Trash,
+            )
             .await
             .expect("close Project without an archive");
     });

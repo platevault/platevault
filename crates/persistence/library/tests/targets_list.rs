@@ -105,7 +105,10 @@ async fn marks_hold_favourites_and_open_project_subjects_only() {
         catalog.record_wrap_up_step(old.id, revision, step, WrapUpOutcome::Skipped).await.unwrap();
     }
     let method = MeasurementMethod::new("platevault.stars", 1);
-    catalog.close_project(old.id, revision, &method, &[]).await.unwrap();
+    catalog
+        .close_project(old.id, revision, &method, &[], platevault_model::ArchiveOriginals::Trash)
+        .await
+        .unwrap();
 
     let marks = catalog.my_target_marks().await.unwrap();
     assert_eq!(marks.favourites.iter().copied().collect::<Vec<_>>(), [m31.candidate.id]);
