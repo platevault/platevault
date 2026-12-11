@@ -998,7 +998,13 @@ async fn set_overrides_writes_all_columns_and_resets_stale() {
     .unwrap();
 
     // First manually mark stale so we can verify it is reset.
-    mark_override_stale(pool, "item-overrides-1", "folder/file.fits").await.unwrap();
+    mark_override_stale_conn(
+        pool.acquire().await.unwrap().as_mut(),
+        "item-overrides-1",
+        "folder/file.fits",
+    )
+    .await
+    .unwrap();
 
     // Apply full overrides — now actually writes non-type values to
     // inbox_file_overrides and frame-type to the evidence row.
@@ -1058,7 +1064,13 @@ async fn mark_override_stale_sets_flag() {
     let rows_before = list_evidence(pool, "item-stale-1").await.unwrap();
     assert_eq!(rows_before[0].override_stale, 0);
 
-    mark_override_stale(pool, "item-stale-1", "folder/stale.fits").await.unwrap();
+    mark_override_stale_conn(
+        pool.acquire().await.unwrap().as_mut(),
+        "item-stale-1",
+        "folder/stale.fits",
+    )
+    .await
+    .unwrap();
 
     let rows_after = list_evidence(pool, "item-stale-1").await.unwrap();
     assert_eq!(rows_after[0].override_stale, 1, "override_stale must be 1 after mark");
@@ -1123,7 +1135,13 @@ async fn mark_file_override_stale_sets_flag_for_path_only() {
     assert_eq!(a_temp.file_mtime.as_deref(), Some("2025-10-10T22:00:00Z"));
     assert_eq!(a_temp.override_stale, 0);
 
-    mark_file_override_stale(pool, "sg-fovr-1", "folder/a.fits").await.unwrap();
+    mark_file_override_stale_conn(
+        pool.acquire().await.unwrap().as_mut(),
+        "sg-fovr-1",
+        "folder/a.fits",
+    )
+    .await
+    .unwrap();
 
     let after = list_file_overrides_for_group(pool, "sg-fovr-1").await.unwrap();
     for o in after.iter().filter(|o| o.relative_file_path == "folder/a.fits") {
@@ -1168,7 +1186,9 @@ async fn rekey_file_overrides_moves_a_files_overrides_and_keeps_existing_ones() 
     ] {
         set_file_override(pool, group, path, key, value, identity.0, identity.1).await.unwrap();
     }
-    mark_file_override_stale(pool, "sg-rekey", "a/b.fits").await.unwrap();
+    mark_file_override_stale_conn(pool.acquire().await.unwrap().as_mut(), "sg-rekey", "a/b.fits")
+        .await
+        .unwrap();
 
     let mut conn = pool.acquire().await.unwrap();
     assert_eq!(

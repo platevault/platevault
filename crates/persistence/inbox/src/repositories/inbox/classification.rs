@@ -723,19 +723,6 @@ pub async fn delete_evidence_for_items(
 ///
 /// # Errors
 /// Returns [`persistence_core::DbError::Database`] on connection failure.
-pub async fn mark_override_stale(
-    pool: &SqlitePool,
-    inbox_item_id: &str,
-    relative_file_path: &str,
-) -> DbResult<()> {
-    mark_override_stale_conn(pool.acquire().await?.as_mut(), inbox_item_id, relative_file_path)
-        .await
-}
-
-/// Connection-level variant of [`mark_override_stale`].
-///
-/// # Errors
-/// Returns [`persistence_core::DbError::Database`] on connection failure.
 pub async fn mark_override_stale_conn(
     conn: &mut SqliteConnection,
     inbox_item_id: &str,
@@ -755,28 +742,11 @@ pub async fn mark_override_stale_conn(
 
 /// Mark every generic property override for one file in a source group as
 /// stale (spec 041 FR-046, R-4 — the `inbox_file_overrides` counterpart to
-/// [`mark_override_stale`]'s evidence-table check).
+/// [`mark_override_stale_conn`]'s evidence-table check).
 ///
 /// All property rows for the path share one file identity, so this flags
 /// every `(source_group_id, relative_file_path, *)` row at once rather than
 /// taking a single `property_key`.
-///
-/// # Errors
-/// Returns [`persistence_core::DbError::Database`] on connection failure.
-pub async fn mark_file_override_stale(
-    pool: &SqlitePool,
-    source_group_id: &str,
-    relative_file_path: &str,
-) -> DbResult<()> {
-    mark_file_override_stale_conn(
-        pool.acquire().await?.as_mut(),
-        source_group_id,
-        relative_file_path,
-    )
-    .await
-}
-
-/// Connection-level variant of [`mark_file_override_stale`].
 ///
 /// # Errors
 /// Returns [`persistence_core::DbError::Database`] on connection failure.

@@ -766,7 +766,13 @@ mod tests {
         .unwrap();
 
         // Simulate R-4 detection: size/mtime changed → mark stale.
-        repo::mark_override_stale(db.pool(), item_id, "lights/light_001.fits").await.unwrap();
+        repo::mark_override_stale_conn(
+            db.pool().acquire().await.unwrap().as_mut(),
+            item_id,
+            "lights/light_001.fits",
+        )
+        .await
+        .unwrap();
 
         let files = get_inbox_item_metadata(db.pool(), item_id).await.unwrap();
         assert_eq!(files.len(), 1);
