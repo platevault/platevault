@@ -24,6 +24,15 @@ use uuid::Uuid;
 
 use super::{from_text, now, parse_uuid, scan_activity_rows, to_json, Catalog, Result, MAX_PAGE};
 
+/// The running-ids read. `state <> 'settled'` is redundant with `= 'running'`
+/// but lets SQLite use the partial index `storage_operations_open`, so the poll
+/// never scans settled history.
+#[doc(hidden)]
+pub const RUNNING_IDS_SQL: &str = "SELECT o.id FROM storage_operations o \
+     WHERE o.kind IN ('copy', 'move') AND o.state = 'running' AND o.state <> 'settled' \
+     AND NOT EXISTS (SELECT 1 FROM import_transfers t WHERE t.storage_op_id = o.id) \
+     ORDER BY o.created_at DESC, o.id DESC";
+
 impl Catalog {
     /// Durable Activity, newest first: scans, measurement runs, Imports,
     /// transfers, master adoptions, refusals and failed saves, in one snapshot. A location filter
@@ -55,14 +64,7 @@ impl Catalog {
     pub async fn running_activity_operations(&self) -> Result<Vec<ActivityOperation>> {
         let mut conn = self.reader().await?;
         let mut tx = conn.begin().await?;
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT o.id FROM storage_operations o \
-             WHERE o.kind IN ('copy', 'move') AND o.state = 'running' \
-             AND NOT EXISTS (SELECT 1 FROM import_transfers t WHERE t.storage_op_id = o.id) \
-             ORDER BY o.created_at DESC, o.id DESC",
-        )
-        .fetch_all(&mut *tx)
-        .await?;
+        let ids: Vec<String> = sqlx::query_scalar(RUNNING_IDS_SQL).fetch_all(&mut *tx).await?;
         let ids = ids.iter().map(|id| parse_uuid(id)).collect::<Result<Vec<_>>>()?;
         let rows = transfer_rows(&mut tx, &ids).await?;
         tx.commit().await?;
