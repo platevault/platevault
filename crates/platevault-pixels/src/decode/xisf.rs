@@ -10,7 +10,9 @@ use std::sync::atomic::AtomicBool;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::XmlVersion;
 
-use super::{check, data_len, read_exact, samples_from_bytes, skip, type_maximum, Footprint};
+use super::{
+    check, data_len, read_exact, samples_from_bytes, skip, type_maximum, Footprint, RawLayout,
+};
 use crate::{
     ByteOrder, CfaEvidence, CfaSource, Codec, Compression, Container, DecodedImage, PixelError,
     PixelStorage, Plane, PlaneKind, SampleFormat, Saturation, SaturationSource, Scaling,
@@ -272,12 +274,11 @@ fn bounds(attribute: &str) -> Result<(f64, f64), PixelError> {
     Ok((parse(low)?, parse(high)?))
 }
 
-#[allow(clippy::too_many_lines)]
-pub(super) fn decode<G>(
+/// Reads the preamble and XML header; with the XML header's length.
+fn read_header(
     reader: &mut dyn Read,
     canceled: &AtomicBool,
-    admit: impl FnOnce(Footprint) -> Result<G, PixelError>,
-) -> Result<(DecodedImage, G), PixelError> {
+) -> Result<(Vec<u8>, usize), PixelError> {
     let preamble = read_exact(reader, 16, canceled, "XISF preamble")?;
     if &preamble[..8] != SIGNATURE {
         return Err(malformed("XISF signature"));
@@ -290,13 +291,29 @@ pub(super) fn decode<G>(
     let xml_bytes = read_exact(reader, xml_len, canceled, "XISF header")?;
     let mut header_bytes = preamble;
     header_bytes.extend_from_slice(&xml_bytes);
-    let keywords = xisf_header::Header::parse(&header_bytes)
-        .map_err(|error| malformed(format!("XISF header: {error}")))?;
-    let xml = std::str::from_utf8(&xml_bytes)
-        .map_err(|error| malformed(format!("XISF header UTF-8: {error}")))?;
-    let image = image_element(xml)?;
-    let attribute = |name: &str| image.attributes.get(name).map(String::as_str);
+    Ok((header_bytes, xml_len))
+}
 
+fn header_xml(header_bytes: &[u8]) -> Result<&str, PixelError> {
+    std::str::from_utf8(&header_bytes[16..])
+        .map_err(|error| malformed(format!("XISF header UTF-8: {error}")))
+}
+
+/// The image attributes every read needs.
+struct Basics {
+    geometry: Vec<u64>,
+    width: u32,
+    height: u32,
+    channels: u32,
+    format: SampleFormat,
+    position: u64,
+    size: u64,
+    storage: PixelStorage,
+    byte_order: ByteOrder,
+}
+
+fn basics(image: &ImageElement) -> Result<Basics, PixelError> {
+    let attribute = |name: &str| image.attributes.get(name).map(String::as_str);
     let geometry: Vec<u64> = attribute("geometry")
         .ok_or_else(|| malformed("XISF Image without geometry"))?
         .split(':')
@@ -322,7 +339,6 @@ pub(super) fn decode<G>(
     )?;
     let (position, size) =
         attachment(attribute("location").ok_or_else(|| malformed("XISF Image without location"))?)?;
-    let compression = attribute("compression").map(compression).transpose()?;
     let storage = match attribute("pixelStorage").unwrap_or("Planar") {
         "Planar" => PixelStorage::Planar,
         "Normal" => PixelStorage::Normal,
@@ -333,6 +349,60 @@ pub(super) fn decode<G>(
         "big" => ByteOrder::Big,
         other => return Err(malformed(format!("XISF byte order {other:?}"))),
     };
+    Ok(Basics { geometry, width, height, channels, format, position, size, storage, byte_order })
+}
+
+/// Where the first plane's samples sit, from the header alone (spec 053).
+/// A compressed attachment cannot be sampled without inflating it whole.
+pub(super) fn layout(
+    reader: &mut dyn Read,
+    canceled: &AtomicBool,
+) -> Result<RawLayout, PixelError> {
+    let (header_bytes, _) = read_header(reader, canceled)?;
+    let image = image_element(header_xml(&header_bytes)?)?;
+    if image.attributes.contains_key("compression") {
+        return Err(unsupported("XISF compressed data cannot be sampled without a full read"));
+    }
+    let Basics { width, height, channels, format, position, size, storage, byte_order, .. } =
+        basics(&image)?;
+    let expected =
+        data_len(u64::from(width), u64::from(height), u64::from(channels), format, "XISF")?;
+    if size != expected as u64 {
+        return Err(malformed(format!(
+            "XISF attachment holds {size} bytes, geometry needs {expected}"
+        )));
+    }
+    let item = format.bytes() as u64;
+    let sample_stride = match storage {
+        PixelStorage::Normal => item * u64::from(channels),
+        PixelStorage::Planar => item,
+    };
+    Ok(RawLayout {
+        offset: position,
+        width,
+        height,
+        format,
+        order: byte_order,
+        sample_stride,
+        scaling: Scaling::IDENTITY,
+        blank: None,
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+pub(super) fn decode<G>(
+    reader: &mut dyn Read,
+    canceled: &AtomicBool,
+    admit: impl FnOnce(Footprint) -> Result<G, PixelError>,
+) -> Result<(DecodedImage, G), PixelError> {
+    let (header_bytes, xml_len) = read_header(reader, canceled)?;
+    let keywords = xisf_header::Header::parse(&header_bytes)
+        .map_err(|error| malformed(format!("XISF header: {error}")))?;
+    let image = image_element(header_xml(&header_bytes)?)?;
+    let attribute = |name: &str| image.attributes.get(name).map(String::as_str);
+    let Basics { geometry, width, height, channels, format, position, size, storage, byte_order } =
+        basics(&image)?;
+    let compression = attribute("compression").map(compression).transpose()?;
     let color_space = attribute("colorSpace").unwrap_or("Gray").to_owned();
     let recorded_bounds = attribute("bounds").map(bounds).transpose()?;
     let subblocks = attribute("subblocks").map(subblocks).transpose()?;
