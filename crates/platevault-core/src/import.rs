@@ -81,11 +81,15 @@ const HASH_BUFFER: usize = 1 << 20;
 pub struct ImportCheck {
     /// Minimum time between the consecutive checks a file must pass unchanged.
     pub settle_interval: Duration,
+    /// Test seam: called with the source folder after the first observation
+    /// of a file and before the settle wait, so a test can change the source
+    /// at a fixed point instead of racing a writer thread against the wait.
+    pub between_checks: Option<fn(&Path)>,
 }
 
 impl Default for ImportCheck {
     fn default() -> Self {
-        Self { settle_interval: DEFAULT_SETTLE_INTERVAL }
+        Self { settle_interval: DEFAULT_SETTLE_INTERVAL, between_checks: None }
     }
 }
 
@@ -792,6 +796,9 @@ impl Library {
             }
         }
         if !second.is_empty() {
+            if let Some(hook) = check.between_checks {
+                hook(root);
+            }
             tokio::time::sleep(check.settle_interval.saturating_sub(started.elapsed())).await;
         }
         for index in second {
