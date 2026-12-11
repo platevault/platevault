@@ -9,13 +9,14 @@
 import { QueryObserver } from "@tanstack/react-query"
 import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { Issue, IssueView, LocationState, NativeQuitRequest, ScanOperation, ScanProgressEvent } from "@/api/ipc"
 import { NATIVE_QUIT_CONFIRM_EVENT, SCAN_PROGRESS_EVENT } from "@/api/ipc"
 import { createQueryClient, libraryKey } from "@/api/query"
 import { SessionReview } from "@/features/review/review-workspace"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { footprintsQuery } from "@/features/settings/queries"
 import { endWalk } from "@/features/settings/walk"
 import { commandsSent, reviewHost as createReviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
@@ -441,20 +442,67 @@ describe("navigation", () => {
     expect(within(help).queryByText(m.shortcuts_go_to({ name: m.nav_projects() }))).toBeNull()
   })
 
-  it("opens the keyboard help from a key pressed in a popup that is closing", async () => {
+  it("opens the keyboard help from a key pressed in the palette while it closes, but not one being composed", async () => {
     const user = userEvent.setup()
     libraryHost()
     renderShell(["/", "/sessions"], "/")
     await screen.findByRole("heading", { level: 1, name: "page /" })
-    // Base UI keeps a closed popup, and the focus inside it, mounted until its exit animation ends.
-    const popup = document.body.appendChild(document.createElement("div"))
-    popup.setAttribute("role", "dialog")
-    popup.setAttribute("data-closed", "")
-    const field = popup.appendChild(document.createElement("input"))
-    field.focus()
+    // Hold the palette's exit animation open: Base UI keeps it, with aria-modal and the focus inside it, until it ends.
+    let finish = () => {}
+    const exit = { finished: new Promise<void>((resolve) => (finish = resolve)), effect: { getTiming: () => ({ duration: 100, iterations: 1 }) } }
+    const getAnimations = function (this: Element) {
+      return this.matches("[data-palette][data-closed]") ? [exit] : []
+    }
+    Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: getAnimations })
+    try {
+      await openPalette(user)
+      await user.keyboard("{Escape}")
+      const closing = await waitFor(() => {
+        const palette = document.querySelector<HTMLElement>("[data-palette][data-closed]")
+        if (!palette) throw new Error("the palette is not closing")
+        return palette
+      })
+      expect(closing).toHaveAttribute("aria-modal", "true")
+      const field = within(closing).getByRole("combobox")
+      field.focus()
+      fireEvent.keyDown(field, { key: "?", isComposing: true })
+      fireEvent.keyDown(field, { key: "?", keyCode: 229 })
+      expect(screen.queryByRole("dialog", { name: m.shortcuts_title() })).toBeNull()
+      await user.keyboard("?")
+      expect(await screen.findByRole("dialog", { name: m.shortcuts_title() })).toBeInTheDocument()
+    } finally {
+      finish()
+      delete (Element.prototype as { getAnimations?: unknown }).getAnimations
+    }
+  })
+
+  it("keeps ? in a text field beside a closed disclosure", async () => {
+    const user = userEvent.setup()
+    libraryHost()
+    renderShell(["/", "/sessions"], "/")
+    await screen.findByRole("heading", { level: 1, name: "page /" })
+    render(
+      <Collapsible data-testid="disclosure">
+        <input aria-label="beside the disclosure" />
+        <CollapsibleTrigger>More</CollapsibleTrigger>
+        <CollapsibleContent>Hidden</CollapsibleContent>
+      </Collapsible>
+    )
+    expect(screen.getByTestId("disclosure")).toHaveAttribute("data-closed")
+    const field = screen.getByRole("textbox", { name: "beside the disclosure" })
+    await user.click(field)
     await user.keyboard("?")
-    expect(await screen.findByRole("dialog", { name: m.shortcuts_title() })).toBeInTheDocument()
-    popup.remove()
+    expect(field).toHaveValue("?")
+    expect(screen.queryByRole("dialog", { name: m.shortcuts_title() })).toBeNull()
+  })
+
+  it("fires no single-key shortcut for a key pressed during IME composition", async () => {
+    libraryHost()
+    renderShell(["/", "/sessions"], "/")
+    const heading = await screen.findByRole("heading", { level: 1, name: "page /" })
+    fireEvent.keyDown(heading, { key: "?", isComposing: true })
+    fireEvent.keyDown(heading, { key: "?", keyCode: 229 })
+    expect(screen.queryByRole("dialog", { name: m.shortcuts_title() })).toBeNull()
   })
 
   it("opens a page by its G key with single-key shortcuts on, never while typing in a field", async () => {
