@@ -30,10 +30,10 @@ pub use classification::{
     list_evidence, list_evidence_conn, list_file_override_paths_conn,
     list_file_overrides_for_group, list_file_overrides_for_group_conn,
     list_manual_overrides_for_items_conn, mark_file_override_stale_conn, mark_override_stale_conn,
-    rekey_file_overrides_conn, set_file_override, set_overrides, set_overrides_conn,
-    upsert_classification, upsert_classification_batch, upsert_classification_conn,
-    FileOverrideRow, InboxClassificationRow, InboxEvidenceRow, InsertEvidence, ManualOverrideRow,
-    UpsertClassification, UpsertClassificationRow,
+    rekey_file_overrides_conn, set_file_override, set_file_override_conn, set_overrides,
+    set_overrides_conn, upsert_classification, upsert_classification_batch,
+    upsert_classification_conn, FileOverrideRow, InboxClassificationRow, InboxEvidenceRow,
+    InsertEvidence, ManualOverrideRow, UpsertClassification, UpsertClassificationRow,
 };
 pub use items::{
     delete_stale_old_text_master_conn, delete_sub_item_if_unlinked_conn,

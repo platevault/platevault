@@ -411,20 +411,25 @@ pub async fn reclassify_v2(
 
     let effective_overrides = expand_effective_overrides(&req.overrides, &req.bulk, &path_to_item);
 
-    // ── 7. Persist overrides ──────────────────────────────────────────────────
+    // ── 7. Stage overrides ────────────────────────────────────────────────────
     //
-    // For `frameType`: write `manual_override` on the evidence row (the one
-    // explicit-correction exception, R-13).
+    // For `frameType`: `manual_override` on the evidence row (the one
+    // explicit-correction exception, R-13) plus the durable override.
     //
-    // For all other overridable properties: persist to `inbox_file_overrides`
-    // via `set_file_override`. Fill-missing-only semantics: the UI enforces this
-    // by not sending overrides for header-present values; we do NOT re-read
-    // headers here (no root path available). The contract states: "fills only
-    // MISSING/unreadable properties — values present in the header are read-only"
-    // (R-13 editing semantics). Index-only — never writes to user files.
+    // For all other overridable properties: `inbox_file_overrides`.
+    // Fill-missing-only semantics: the UI enforces this by not sending
+    // overrides for header-present values; we do NOT re-read headers here
+    // (no root path available). The contract states: "fills only
+    // MISSING/unreadable properties — values present in the header are
+    // read-only" (R-13 editing semantics). Index-only — never writes to user
+    // files.
+    //
+    // The edits stay in memory until the re-split's write transaction has
+    // checked the group revision and plan links, so a refused call
+    // (`ClassificationStale`, `InboxHasOpenPlan`) leaves every saved
+    // override as it was.
 
-    persist_overrides(pool, &source_group_id, &effective_overrides, &path_to_item, &file_identity)
-        .await?;
+    let staged = stage_overrides(&effective_overrides, &path_to_item, &file_identity)?;
 
     // ── 8. Re-run classification + grouping via materialize_sub_items ─────────
     //
@@ -466,10 +471,19 @@ pub async fn reclassify_v2(
     // because set_file_override / the reclassify_v2 pipeline strips JSON
     // quoting before writing: serde_json::Value::String(s) → s.clone(),
     // other → other.to_string() (so numbers like 300.0 and 100 are bare).
-    let overrides_index: HashMap<(&str, &str), &str> = all_overrides
+    // The staged edits are layered on top: they are what the write
+    // transaction will store, in request order (last write wins).
+    let mut overrides_index: HashMap<(&str, &str), &str> = all_overrides
         .iter()
         .map(|o| ((o.relative_file_path.as_str(), o.property_key.as_str()), o.value.as_str()))
         .collect();
+    let mut staged_frame_types: HashMap<&str, &str> = HashMap::new();
+    for o in &staged {
+        overrides_index.insert((o.file_path.as_str(), o.key.as_str()), o.value.as_str());
+        if o.key == "frameType" {
+            staged_frame_types.insert(o.file_path.as_str(), o.value.as_str());
+        }
+    }
 
     // Collect all evidence (with overrides) across the group's CURRENT
     // authoritative items (`evidence_item_ids`) — see the doc comment above,
@@ -483,7 +497,14 @@ pub async fn reclassify_v2(
     )> = Vec::new();
 
     for item_id in &evidence_item_ids {
-        collect_file_records_for_item(pool, item_id, &overrides_index, &mut file_records).await?;
+        collect_file_records_for_item(
+            pool,
+            item_id,
+            &overrides_index,
+            &staged_frame_types,
+            &mut file_records,
+        )
+        .await?;
     }
 
     // Absolute paths positionally aligned with `file_records`, so each group's
@@ -505,6 +526,7 @@ pub async fn reclassify_v2(
         &lane,
         &file_paths,
         &file_records,
+        &staged,
     )
     .await?;
 
@@ -741,6 +763,7 @@ async fn collect_file_records_for_item(
     pool: &SqlitePool,
     item_id: &str,
     overrides_index: &HashMap<(&str, &str), &str>,
+    staged_frame_types: &HashMap<&str, &str>,
     out: &mut Vec<(
         String,
         Option<metadata_core::FrameType>,
@@ -760,6 +783,18 @@ async fn collect_file_records_for_item(
 
     for ev in &evidence {
         let fp = ev.relative_file_path.as_str();
+        // A frame type this call will save replaces the stored correction.
+        let staged_ev;
+        let ev = match staged_frame_types.get(fp) {
+            Some(ft) => {
+                staged_ev = persistence_inbox::repositories::inbox::InboxEvidenceRow {
+                    manual_override: Some((*ft).to_owned()),
+                    ..ev.clone()
+                };
+                &staged_ev
+            }
+            None => ev,
+        };
         // Effective frame type: manual_override > 'frameType' override > header.
         let eff_ft_str = ev
             .manual_override
@@ -974,22 +1009,30 @@ async fn guard_no_open_plans(
     Ok(sub_item_ids)
 }
 
-/// Persist a flat list of `(file_path, property_key, json_value)` overrides
-/// for a source group (spec 041 T068, section 7).
-///
-/// `frameType` writes through the evidence row (`set_manual_override_reset_stale`)
-/// AND the durable group-keyed table (`set_file_override`) so it survives
-/// evidence rebuilds (#854).  All other keys write only to `inbox_file_overrides`
-/// (index-only, fill-missing semantics, R-13).
-async fn persist_overrides(
-    pool: &SqlitePool,
-    source_group_id: &str,
+/// One override `reclassify_v2` saves, held in memory until the re-split's
+/// write transaction has passed its checks.
+#[derive(Debug)]
+pub(crate) struct StagedOverride {
+    item_id: String,
+    file_path: String,
+    key: String,
+    value: String,
+    size: Option<i64>,
+    mtime: Option<String>,
+}
+
+/// Turn a flat list of `(file_path, property_key, json_value)` overrides
+/// for a source group into writes (spec 041 T068, section 7). Writes
+/// nothing: [`write_staged_overrides`] does, inside the re-split's write
+/// transaction.
+fn stage_overrides(
     effective_overrides: &[(String, String, serde_json::Value)],
     path_to_item: &HashMap<String, String>,
     file_identity: &HashMap<String, (Option<i64>, Option<String>)>,
-) -> Result<(), ContractError> {
+) -> Result<Vec<StagedOverride>, ContractError> {
+    let mut staged = Vec::with_capacity(effective_overrides.len());
     for (file_path, property_key, json_val) in effective_overrides {
-        let inbox_item_id = path_to_item.get(file_path.as_str()).ok_or_else(|| {
+        let item_id = path_to_item.get(file_path.as_str()).ok_or_else(|| {
             ContractError::new(
                 ErrorCode::FileNotFound,
                 format!("File path '{file_path}' not found in group during write phase"),
@@ -997,51 +1040,54 @@ async fn persist_overrides(
                 false,
             )
         })?;
+        let value = match (property_key.as_str(), json_val) {
+            ("frameType", serde_json::Value::String(s)) if !s.is_empty() => s.clone(),
+            // An empty or non-text frame type is no correction.
+            ("frameType", _) => continue,
+            (_, serde_json::Value::String(s)) => s.clone(),
+            (_, other) => other.to_string(),
+        };
+        let (size, mtime) = file_identity.get(file_path.as_str()).cloned().unwrap_or((None, None));
+        staged.push(StagedOverride {
+            item_id: item_id.clone(),
+            file_path: file_path.clone(),
+            key: property_key.clone(),
+            value,
+            size,
+            mtime,
+        });
+    }
+    Ok(staged)
+}
 
-        let (id_size, id_mtime) =
-            file_identity.get(file_path.as_str()).cloned().unwrap_or((None, None));
-
-        if property_key == "frameType" {
-            let frame_type_str = match json_val {
-                serde_json::Value::String(s) if !s.is_empty() => s.as_str(),
-                _ => continue,
-            };
-            q_inbox::set_manual_override_reset_stale(
-                pool,
-                inbox_item_id,
-                file_path,
-                frame_type_str,
-            )
-            .await
-            .map_err(|e| db_internal_ctx(e, "write frameType manual_override"))?;
-            inbox_repo::set_file_override(
-                pool,
-                source_group_id,
-                file_path,
-                "frameType",
-                frame_type_str,
-                id_size,
-                id_mtime.as_deref(),
-            )
-            .await
-            .map_err(|e| db_internal_ctx(e, "write durable frameType override"))?;
-        } else {
-            let value_str = match json_val {
-                serde_json::Value::String(s) => s.clone(),
-                other => other.to_string(),
-            };
-            inbox_repo::set_file_override(
-                pool,
-                source_group_id,
-                file_path,
-                property_key,
-                &value_str,
-                id_size,
-                id_mtime.as_deref(),
-            )
-            .await
-            .map_err(|e| db_internal_ctx(e, "write generic file override"))?;
+/// Save `staged` in the caller's transaction, in order.
+///
+/// `frameType` writes through the evidence row (`set_manual_override_reset_stale`)
+/// AND the durable group-keyed table (`set_file_override`) so it survives
+/// evidence rebuilds (#854).  All other keys write only to `inbox_file_overrides`
+/// (index-only, fill-missing semantics, R-13).
+pub(crate) async fn write_staged_overrides(
+    conn: &mut sqlx::SqliteConnection,
+    source_group_id: &str,
+    staged: &[StagedOverride],
+) -> Result<(), ContractError> {
+    for o in staged {
+        if o.key == "frameType" {
+            q_inbox::set_manual_override_reset_stale_conn(conn, &o.item_id, &o.file_path, &o.value)
+                .await
+                .map_err(|e| db_internal_ctx(e, "write frameType manual_override"))?;
         }
+        inbox_repo::set_file_override_conn(
+            conn,
+            source_group_id,
+            &o.file_path,
+            &o.key,
+            &o.value,
+            o.size,
+            o.mtime.as_deref(),
+        )
+        .await
+        .map_err(|e| db_internal_ctx(e, "write file override"))?;
     }
     Ok(())
 }

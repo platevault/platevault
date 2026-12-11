@@ -9,7 +9,7 @@
 //! shapes live here. Follows the `inventory.rs`/`targets.rs` free-fn idiom —
 //! no repo struct/trait.
 
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::repositories::inbox::InboxSourceGroupRow;
 use persistence_core::DbResult;
@@ -58,6 +58,26 @@ pub async fn set_manual_override_reset_stale(
     relative_file_path: &str,
     frame_type: &str,
 ) -> DbResult<()> {
+    set_manual_override_reset_stale_conn(
+        pool.acquire().await?.as_mut(),
+        inbox_item_id,
+        relative_file_path,
+        frame_type,
+    )
+    .await
+}
+
+/// Connection-level variant of [`set_manual_override_reset_stale`], for a
+/// caller's transaction.
+///
+/// # Errors
+/// Returns `persistence_core::DbError::Database` on connection failure.
+pub async fn set_manual_override_reset_stale_conn(
+    conn: &mut SqliteConnection,
+    inbox_item_id: &str,
+    relative_file_path: &str,
+    frame_type: &str,
+) -> DbResult<()> {
     sqlx::query(
         "UPDATE inbox_classification_evidence
          SET manual_override = ?,
@@ -68,7 +88,7 @@ pub async fn set_manual_override_reset_stale(
     .bind(frame_type)
     .bind(inbox_item_id)
     .bind(relative_file_path)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(())
 }

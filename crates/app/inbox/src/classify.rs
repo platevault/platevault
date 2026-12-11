@@ -1840,6 +1840,9 @@ pub(crate) fn build_frame_metadata(
 /// caller read the records: the write transaction checks it, so a group
 /// another classify wrote meanwhile is `ClassificationStale`. A group with a
 /// plan-linked child is `InboxHasOpenPlan`. Both refuse before any write.
+/// `staged` are the caller's override edits: they are written in the same
+/// transaction, after both checks and before the children, so a refusal
+/// leaves them unsaved.
 ///
 /// Every write error propagates: the caller's transaction then rolls back,
 /// keeping the previous children.
@@ -1857,6 +1860,7 @@ pub(crate) async fn materialize_sub_items(
         Option<FrameType>,
         Option<std::sync::Arc<metadata_core::RawFileMetadata>>,
     )],
+    staged: &[crate::reclassify::StagedOverride],
 ) -> Result<(), ContractError> {
     // Read every file before touching the database, off the runtime thread.
     let paths = file_paths.to_vec();
@@ -1871,11 +1875,21 @@ pub(crate) async fn materialize_sub_items(
     .map_err(|e| worker_failed("classify: read file identities", &e))?;
     let preview_ctx = load_preview_context(pool).await;
     let plan = plan_sub_items(&identities, file_records).with_previews(&preview_ctx);
-    write_sub_items(pool, revision_before, source_group_id, root_id, relative_path, lane, &plan)
-        .await
+    write_sub_items(
+        pool,
+        revision_before,
+        source_group_id,
+        root_id,
+        relative_path,
+        lane,
+        &plan,
+        staged,
+    )
+    .await
 }
 
-/// Apply `plan` in one transaction of its own.
+/// Apply `staged`, then `plan`, in one transaction of its own.
+#[allow(clippy::too_many_arguments)]
 async fn write_sub_items(
     pool: &sqlx::SqlitePool,
     revision_before: &str,
@@ -1884,11 +1898,13 @@ async fn write_sub_items(
     relative_path: &str,
     lane: &str,
     plan: &SubItemPlan,
+    staged: &[crate::reclassify::StagedOverride],
 ) -> Result<(), ContractError> {
     let mut tx =
         pool.begin().await.map_err(|e| db_internal_ctx(e, "classify: begin sub-item write"))?;
     check_group_revision(&mut tx, source_group_id, revision_before, source_group_id).await?;
     refuse_if_group_linked(&mut tx, source_group_id).await?;
+    crate::reclassify::write_staged_overrides(&mut tx, source_group_id, staged).await?;
     let files: Vec<&str> = plan.file_texts().collect();
     let manual_by_path =
         read_child_manual_overrides_conn(&mut tx, source_group_id, &files)
@@ -5609,6 +5625,7 @@ mod tests {
             "fits",
             &[tmp.path().join("light_a.fits")],
             &records,
+            &[],
         )
         .await
         .expect_err("a panicked worker must fail materialize_sub_items");
@@ -6389,6 +6406,92 @@ mod tests {
             assert_eq!(evidence[0].manual_override.as_deref(), Some("dark"));
         }
 
+        /// Review 7 blocker: a plan opens on another connection after
+        /// `reclassify_v2` passed its first plan check but before its edit
+        /// is written. The call is refused and the saved frame type, on the
+        /// evidence row and in the durable override table, stays `dark`.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn refused_reclassify_keeps_the_saved_frame_type() {
+            use contracts_core::inbox::{InboxReclassifyFileOverride, InboxReclassifyV2Request};
+            use persistence_plans::repositories::plans;
+            let sg = "sg-r7-staged";
+            let db_dir = tempfile::tempdir().unwrap();
+            let url = format!("sqlite://{}?mode=rwc", db_dir.path().join("r7.db").display());
+            let db = Database::connect(&url).await.unwrap();
+            db.migrate().await.unwrap();
+            let tmp = tempfile::tempdir().unwrap();
+            write_complete_light(tmp.path(), "light_a.fits");
+            write_fits_full(tmp.path(), "dark_b.fits", "Dark Frame", None, None, Some(300.0), None);
+            insert_source_group_with_item(&db, sg, "item-r7", "root-r7", "").await;
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+
+            let request = |frame_type: &str| {
+                let mut props = std::collections::HashMap::new();
+                props.insert("frameType".to_owned(), serde_json::json!(frame_type).into());
+                InboxReclassifyV2Request {
+                    root_absolute_path: tmp.path().to_string_lossy().into_owned(),
+                    source_group_id: Some(sg.to_owned()),
+                    inbox_item_id: None,
+                    overrides: vec![InboxReclassifyFileOverride {
+                        file_path: "dark_b.fits".to_owned(),
+                        properties: props,
+                    }],
+                    bulk: vec![],
+                }
+            };
+            crate::reclassify::reclassify_v2(db.pool(), request("dark")).await.unwrap();
+
+            let pool = db.pool().clone();
+            test_hooks::set(test_hooks::Point::ReadWorker, sg, move || {
+                let rows =
+                    block_on_db(inbox_repo::list_inbox_sub_items(&pool, "sg-r7-staged")).unwrap();
+                let light = child_of(&rows, "type=light").id.clone();
+                block_on_db(plans::insert_plan(
+                    &pool,
+                    &plans::InsertPlan {
+                        id: "plan-r7",
+                        title: "Test plan",
+                        origin: "inbox",
+                        origin_path: None,
+                        plan_type: "split",
+                        destructive_destination: "archive",
+                        parent_plan_id: None,
+                        total_bytes_required: 0,
+                    },
+                ))
+                .unwrap();
+                let mut conn = block_on_db(pool.acquire()).unwrap();
+                block_on_db(inbox_repo::insert_plan_link_conn(conn.as_mut(), &light, "plan-r7"))
+                    .unwrap();
+                drop(conn);
+                block_on_db(inbox_repo::update_inbox_item_state(&pool, &light, "plan_open"))
+                    .unwrap();
+            });
+            let err = crate::reclassify::reclassify_v2(db.pool(), request("light"))
+                .await
+                .expect_err("a plan opened meanwhile must refuse the edit");
+            assert!(
+                matches!(err.code, ErrorCode::InboxHasOpenPlan | ErrorCode::ClassificationStale),
+                "{err:?}"
+            );
+
+            let rows = children(&db, sg).await;
+            let dark = child_of(&rows, "type=dark");
+            let evidence = inbox_repo::list_evidence(db.pool(), &dark.id).await.unwrap();
+            let saved = evidence.iter().find(|e| e.relative_file_path == "dark_b.fits").unwrap();
+            assert_eq!(saved.manual_override.as_deref(), Some("dark"), "{evidence:#?}");
+            let durable: Option<String> = sqlx::query_scalar(
+                "SELECT value FROM inbox_file_overrides \
+                 WHERE source_group_id = ? AND relative_file_path = 'dark_b.fits' \
+                 AND property_key = 'frameType'",
+            )
+            .bind(sg)
+            .fetch_optional(db.pool())
+            .await
+            .unwrap();
+            assert_eq!(durable.as_deref(), Some("dark"));
+        }
+
         /// Finding 4: a filter-only override keeps its stale warning across
         /// child and group rescans; only a save clears it.
         #[tokio::test]
@@ -6457,8 +6560,9 @@ mod tests {
             .unwrap();
             for resp in [&fresh, &cached] {
                 assert_eq!(resp.breakdown.len(), 1, "{resp:#?}");
+                // The light's own header: OBJECT, FILTER, DATE-OBS, type.
                 let preview = resp.breakdown[0].destination_preview.as_deref();
-                assert!(preview.is_some_and(|p| !p.is_empty()), "{resp:#?}");
+                assert_eq!(preview, Some("M42/Ha/2025-10-10/light/"), "{resp:#?}");
             }
             assert_eq!(
                 fresh.breakdown[0].destination_preview,

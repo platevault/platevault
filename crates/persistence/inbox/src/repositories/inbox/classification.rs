@@ -539,6 +539,32 @@ pub async fn set_file_override(
     file_size_bytes: Option<i64>,
     file_mtime: Option<&str>,
 ) -> DbResult<()> {
+    set_file_override_conn(
+        pool.acquire().await?.as_mut(),
+        source_group_id,
+        relative_file_path,
+        property_key,
+        value,
+        file_size_bytes,
+        file_mtime,
+    )
+    .await
+}
+
+/// Connection-level variant of [`set_file_override`], for a caller's
+/// transaction.
+///
+/// # Errors
+/// Returns [`persistence_core::DbError::Database`] on connection failure.
+pub async fn set_file_override_conn(
+    conn: &mut SqliteConnection,
+    source_group_id: &str,
+    relative_file_path: &str,
+    property_key: &str,
+    value: &str,
+    file_size_bytes: Option<i64>,
+    file_mtime: Option<&str>,
+) -> DbResult<()> {
     use uuid::Uuid;
     let id = Uuid::new_v4().to_string();
     let now = time::OffsetDateTime::now_utc()
@@ -565,7 +591,7 @@ pub async fn set_file_override(
     .bind(file_size_bytes)
     .bind(file_mtime)
     .bind(&now)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(())
 }
