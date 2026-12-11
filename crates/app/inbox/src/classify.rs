@@ -6686,5 +6686,40 @@ mod tests {
             .unwrap();
             assert_eq!(saved.as_deref(), Some("dark"));
         }
+
+        /// astro_plan-yiq2w: a rejected child insert fails the group command,
+        /// and the old children and count stay.
+        #[tokio::test]
+        async fn rejected_child_insert_fails_the_group_command() {
+            let db = test_db().await;
+            let sg = "sg-yiq2w";
+            let tmp = tempfile::tempdir().unwrap();
+            write_fits_full(
+                tmp.path(),
+                "light_a.fits",
+                "Light Frame",
+                Some("M42"),
+                Some("Ha"),
+                Some(300.0),
+                None,
+            );
+            insert_source_group_with_item(&db, sg, "item-yiq2w", "root-yiq2w", "").await;
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+            write_fits_full(tmp.path(), "dark_b.fits", "Dark Frame", None, None, Some(300.0), None);
+            let before = classify_state(&db, sg).await;
+            sqlx::query(
+                "CREATE TRIGGER fail_child BEFORE INSERT ON inbox_items \
+                 BEGIN SELECT RAISE(ABORT, 'injected: child insert failed'); END",
+            )
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+            let err = classify_source_group(db.pool(), sg, tmp.path())
+                .await
+                .expect_err("a rejected child insert must fail the command");
+            assert_eq!(err.code, ErrorCode::InternalDatabase, "{err:?}");
+            assert_eq!(classify_state(&db, sg).await, before, "no child or count change");
+        }
     }
 }
