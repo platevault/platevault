@@ -533,7 +533,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       host({ targets_get: () => targetDetail(row(M31, { projects: [{ projectId: "p1", name: "NGC 7000 HOO" }] })) })
       renderTarget()
       const box = await screen.findByRole("region", { name: m.nav_projects() })
-      expect(within(box).getByText("NGC 7000 HOO")).toBeInTheDocument()
+      expect(within(box).getByRole("link", { name: "NGC 7000 HOO" })).toHaveAttribute("href", "/projects/p1")
       expect(within(box).queryByText(m.sessions_no_project())).not.toBeInTheDocument()
     },
     TEST_MS,

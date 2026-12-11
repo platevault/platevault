@@ -31,9 +31,9 @@
  * values read unknown with that reason; an unsaved Target reads as missing.
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { CalendarArrowDown, CalendarClock, Crosshair, FolderInput, FolderPlus, Star } from "lucide-react"
-import { useState } from "react"
+import { Fragment, useState } from "react"
 import {
   failureOf,
   type AngularSize,
@@ -211,7 +211,12 @@ function TargetBody({
       title: m.nav_projects(),
       content: (
         <>
-          <KeyValueList items={[{ label: m.nav_projects(), value: row.projects.length > 0 ? formatList(row.projects.map((p) => p.name)) : m.sessions_no_project() }]} />
+          <KeyValueList items={[{ label: m.nav_projects(), value: row.projects.length > 0 ? row.projects.map((p, i) => (
+            <Fragment key={p.projectId}>
+              {i > 0 ? ", " : null}
+              <Link to="/projects/$projectId" params={{ projectId: p.projectId }} className="underline underline-offset-2">{p.name}</Link>
+            </Fragment>
+          )) : m.sessions_no_project() }]} />
           {projects.error ? <ActionError message={readFailure(m, projects.error)} onRetry={() => void projects.refetch()} /> : null}
         </>
       ),
