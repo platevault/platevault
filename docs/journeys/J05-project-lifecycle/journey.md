@@ -101,8 +101,9 @@ safe-by-construction or was explicitly reviewed.
   the project.
 - **Expect:** Each lifecycle-relevant change appends a new manifest
   snapshot to an append-only list; opening "reveal" on a manifest opens its
-  folder. Notes autosave a few seconds after typing stops, showing a live
-  byte counter against a hard size cap.
+  folder. Notes are edited in the Project's Edit… dialog (spec 065
+  PRJ-FR-01, PRJ-FR-05) and written when the user chooses Save, against the
+  record's revision. There is no autosave and no byte counter.
 - **Expect (negative):** No manifest is ever overwritten or removed by a
   later change — the history of prior snapshots stays intact.
 - **Trace:** e2e-agentic-test/024-project-manifests-and-notes/manifests-notes-reveal-labels/scenario.md
