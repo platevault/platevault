@@ -137,6 +137,23 @@ describe("Activity and running work", () => {
     },
     TEST_MS,
   )
+
+  it(
+    "offers a ⋯ menu on an archive row that opens its project, and none on a row with no subject (J13 S3)",
+    async () => {
+      const transfer = operation({ id: "op-2", kind: "transfer", status: "succeeded", settledAt: "2026-12-11T08:05:00Z", subject: null })
+      serve({ feed: [operation({ status: "succeeded", settledAt: "2026-12-11T08:01:00Z" }), transfer] })
+      const user = renderAt("/activity")
+
+      const bare = (await screen.findByText(m.activity_transfer())).closest("tr") as HTMLElement
+      expect(within(bare).queryByRole("button", { name: /more|actions|⋯/i })).toBeNull()
+      const row = (await screen.findByText(m.op_archive_title({ name: "NGC 7000" }))).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: /more|actions|⋯/i }))
+      await user.click(await screen.findByRole("menuitem", { name: m.verb_open() }))
+      await waitFor(() => expect(screen.queryByText(m.activity_transfer())).toBeNull())
+    },
+    TEST_MS,
+  )
 })
 
 describe("Running work reads", () => {
