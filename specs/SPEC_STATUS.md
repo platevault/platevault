@@ -64,7 +64,7 @@ absence from this table is correct.
 | 016 source-protection-defaults | ✅ Implemented | 20/20 (underpins 017); closed by `cae0acf1` / #405 |
 | 017 cleanup-archive-review-plans | 🟡 42/51 — small remainder open | Backend + archive/trash executor done; Archive UI exists; cleanup-plan review UI (WP-E) shipped via `d758b532`/#413. PR #492 (`bbbd11ff`) added the destination-path preview, retry-plan action in the plan review dialog, the virtualized overlay, and quickstart/a11y/perf-honest tasks. Remaining open (9 tasks): T015/T016/T021 (`[MOCKUP-DONE]` markers not yet promoted), T017/T018 (destination-conflict + archive-path integration tests), T023/T024 (approved→draft reopen state-machine test + spec-025 mock-executor coordination test), T050 (200-plan render perf check), T052 (spec-025 applying-state handoff coordination) |
 | 018 settings-configuration-model | ✅ Reconciled + implemented (#348) | 42/46; spec reconciled to as-built scope/values architecture; backend + UI shipped & verified (live T034 walkthrough); 4 obsolete (contracts mirror, 014 key); open: FR-006↔043 density tension (cross-spec decision) |
-| 019 bottom-log-viewer | ✅ Implemented (closed 2026-07-03) | Panel + backend + forwarder shipped; closeout added T006/T011 jsdom tests + T029 docs index + fixed dotted `log.recent`→`log_recent` binding bug; 1 open (T028 Playwright quickstart) DEFERRED (needs Tauri runtime host) |
+| 019 bottom-log-viewer | 🔴 Superseded (2026-12-11) | Owner ruling astro_plan-xp23l: rebuilt app has no bottom log panel; legacy LogPanel and log.rs removed with the legacy app |
 | 020 router-url-state | ✅ Implemented | 22/23 |
 | 021 developer-contract-diagnostics | 🟡 Closeout-ready — 35/37, 2 honest open (behind `dev-tools` feature) | PR #589 (`f8cea5eb`, lane nH2) re-verified the prior open set with dev-tools evidence; 2 genuinely stay open: T015 (`ts_hash`/`rust_hash` mismatch computation) and T033 (manual `devMode` + Cmd+K quickstart pass, human-driven) |
 | 022 mantine-prototype-design-system | 🔴 Superseded by 027 | Mantine is not a dependency; only the banned-token lint rule `apps/desktop/biome-plugins/no-legacy-token-namespace.grit` still names it. `tasks.md` retired 2026-08-17 |
@@ -146,7 +146,7 @@ PROJECTS CHAIN
                   011 tool-launch ✅ ─▶ 012 artifact-observation 🟡
 
 INFRA / CROSS-CUTTING (mostly independent)
-  018 settings ✅   021 dev-diagnostics 🟡   019 log-viewer ✅
+  018 settings ✅   021 dev-diagnostics 🟡   019 log-viewer 🔴 superseded
   046 i18n ✅   042 stdlib ✅   043 ui-redesign 🟡 (merged to main via #349; remainder open)
   037 e2e ✅ ◀── Layer-2 tauri-driver journeys merged (#403); closed out via #531 (35/40, 5 open by design as SUPERSEDED)
   037 ipc-removal ✅ (all phases done+merged; commands.ts deleted, guards in CI)
