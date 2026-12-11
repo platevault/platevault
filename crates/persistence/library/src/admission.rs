@@ -12,17 +12,17 @@
 //! calibration is unsettled, Ready or not: this contract only gates joining.
 
 use platevault_model::{
-    admit_session, counts_as_confirmed, session_blockers, AdmissionBasis, ApplicableQuality, Asset,
-    AssociationKind, InputKind, LibraryError, PinState, ProjectLifecycle, SessionAdmission,
-    SessionCalibration, SessionIntake,
+    admit_session, counts_as_confirmed, session_blockers, AdmissionBasis, AngularSize,
+    ApplicableQuality, Asset, AssociationKind, AssociationState, InputKind, LibraryError, PinState,
+    ProjectLifecycle, SessionAdmission, SessionCalibration, SessionIntake,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::Row;
 use uuid::Uuid;
 
 use super::{
-    calibration, from_json, from_text, load_associations, load_session_row, parse_uuid, revision,
-    scoped_members, successors_of, CaptureView, Catalog, Members, Result,
+    calibration, footprint, from_json, from_text, load_associations, load_session_row, parse_uuid,
+    revision, scoped_members, successors_of, CaptureView, Catalog, Members, Result,
 };
 
 impl Catalog {
@@ -135,12 +135,8 @@ pub async fn read_intake(conn: &mut SqliteConnection, session_id: Uuid) -> Resul
     let mut row = load_session_row(conn, session_id).await?;
     let grouping_revision = row.session.grouping_revision;
     let superseded = row.superseded_by.is_some();
-    // A Target associated by agreeing evidence counts as confirmed (D-W124).
-    let target_confirmed = load_associations(conn, session_id).await?.iter().any(|association| {
-        association.kind == AssociationKind::Target
-            && association.subject_id.is_some()
-            && counts_as_confirmed(&association.state, &association.evidence)
-    });
+    let assets: Vec<Asset> = scoped_members(conn, &mut row, Members::Live).await?;
+    let target_confirmed = target_confirmed(conn, session_id, &assets).await?;
     let rig_id = calibration::confirmed_equipment(conn, session_id).await?;
     let reviewed: Option<i64> =
         sqlx::query_scalar("SELECT grouping_revision FROM session_reviews WHERE session_id = ?1")
@@ -148,7 +144,6 @@ pub async fn read_intake(conn: &mut SqliteConnection, session_id: Uuid) -> Resul
             .fetch_optional(&mut *conn)
             .await?;
     let review_finished = reviewed.map(revision).transpose()? == Some(grouping_revision);
-    let assets: Vec<Asset> = scoped_members(conn, &mut row, Members::Live).await?;
     let view = CaptureView::read(conn, &[session_id], &assets).await?;
     let (mut unreviewed, mut changed) = (0_usize, 0_usize);
     for member in view.members(&assets) {
@@ -168,6 +163,105 @@ pub async fn read_intake(conn: &mut SqliteConnection, session_id: Uuid) -> Resul
         unreviewed_frames: u64::try_from(unreviewed).unwrap_or(u64::MAX),
         changed_frames: u64::try_from(changed).unwrap_or(u64::MAX),
     })
+}
+
+/// Whether the session's Target counts as confirmed: the user confirmed it, or
+/// it is associated by agreeing pointing evidence AND, recomputed now against
+/// the current library Targets, it is the one Target whose footprint holds
+/// every frame. A stored inferred association is never trusted as it stands:
+/// a Target added, edited or deleted since it was assessed may have made the
+/// pointing ambiguous or left it outside (D-W124).
+async fn target_confirmed(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    assets: &[Asset],
+) -> Result<bool> {
+    let associations = load_associations(conn, session_id).await?;
+    let Some(association) = associations.iter().find(|association| {
+        association.kind == AssociationKind::Target
+            && association.subject_id.is_some()
+            && counts_as_confirmed(&association.state, &association.evidence)
+    }) else {
+        return Ok(false);
+    };
+    if association.state == AssociationState::Confirmed {
+        return Ok(true);
+    }
+    Ok(sole_container(conn, assets).await? == association.subject_id)
+}
+
+/// The one library Target whose footprint holds every frame's pointing, read
+/// from the current `targets` rows; `None` when no frame is given, a frame has
+/// no pointing, or no Target or several hold them.
+async fn sole_container(conn: &mut SqliteConnection, assets: &[Asset]) -> Result<Option<Uuid>> {
+    let pointings: Option<Vec<_>> = assets
+        .iter()
+        .map(|asset| footprint::frame_pointing(&asset.effective).map(|(_, _, pointing)| pointing))
+        .collect();
+    let Some(pointings) = pointings.filter(|pointings| !pointings.is_empty()) else {
+        return Ok(None);
+    };
+    let rows = sqlx::query(
+        "SELECT id, ra_deg, dec_deg, size_major_arcmin, size_minor_arcmin, size_pa_deg \
+         FROM targets WHERE frame = ?1 AND size_major_arcmin IS NOT NULL",
+    )
+    .bind(footprint::ICRS_FRAME)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut found = None;
+    for row in rows {
+        let Some(centre) = footprint::position(row.try_get("ra_deg")?, row.try_get("dec_deg")?)
+        else {
+            continue;
+        };
+        let size = AngularSize {
+            major_arcmin: row.try_get("size_major_arcmin")?,
+            minor_arcmin: row.try_get("size_minor_arcmin")?,
+            pa_deg: row.try_get("size_pa_deg")?,
+        };
+        let holds = pointings
+            .iter()
+            .all(|pointing| footprint::footprint_holds(centre, &size, *pointing) == Some(true));
+        if holds {
+            if found.is_some() {
+                return Ok(None);
+            }
+            found = Some(parse_uuid(&row.try_get::<String, _>("id")?)?);
+        }
+    }
+    Ok(found)
+}
+
+/// Stamp the session's inferred Target association with the current
+/// `target_generation` when a recompute still finds its Target the sole
+/// container, so `project_sessions_admit_ready` admits it in this
+/// transaction. A membership insert calls it just before inserting; a stale
+/// or ambiguous association loses its stamp and the trigger refuses it.
+pub async fn stamp_target_containment(conn: &mut SqliteConnection, session_id: Uuid) -> Result<()> {
+    let mut row = load_session_row(conn, session_id).await?;
+    let assets: Vec<Asset> = scoped_members(conn, &mut row, Members::Live).await?;
+    let associations = load_associations(conn, session_id).await?;
+    let Some(subject) = associations
+        .iter()
+        .find(|association| {
+            association.kind == AssociationKind::Target
+                && association.state == AssociationState::Suggested
+        })
+        .and_then(|association| association.subject_id)
+    else {
+        return Ok(());
+    };
+    let contained = sole_container(conn, &assets).await? == Some(subject);
+    sqlx::query(
+        "UPDATE associations SET contained_generation = CASE WHEN ?2 THEN \
+         (SELECT value FROM catalog_meta WHERE key = 'target_generation') END \
+         WHERE session_id = ?1 AND kind = 'target'",
+    )
+    .bind(session_id.to_string())
+    .bind(contained)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// The session's calibration record; a session without one reads every kind

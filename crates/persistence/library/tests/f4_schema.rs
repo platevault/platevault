@@ -275,6 +275,39 @@ impl F4 {
         .await
     }
 
+    /// Points every frame of the session at NGC 7000's centre and gives the
+    /// Target a 30' footprint, so a recompute finds it the sole container.
+    async fn contain(&mut self) {
+        ok(
+            &mut self.conn,
+            "UPDATE assets SET effective = json_set(effective, '$.raDeg', 314.75, \
+             '$.decDeg', 44.33) WHERE id IN \
+             (SELECT asset_id FROM session_members WHERE session_id = ?1)",
+            &[&self.session],
+        )
+        .await;
+        ok(
+            &mut self.conn,
+            "UPDATE targets SET frame = 'icrs', ra_deg = 314.75, dec_deg = 44.33, \
+             size_major_arcmin = 30.0, size_minor_arcmin = 30.0 WHERE id = ?1",
+            &[&self.world.ngc.candidate.id.to_string()],
+        )
+        .await;
+    }
+
+    /// What a membership insert does first: stamp the containment it
+    /// recomputed at the current `target_generation`.
+    async fn stamp(&mut self) {
+        ok(
+            &mut self.conn,
+            "UPDATE associations SET contained_generation = \
+             (SELECT value FROM catalog_meta WHERE key = 'target_generation') \
+             WHERE session_id = ?1 AND kind = 'target'",
+            &[&self.session],
+        )
+        .await;
+    }
+
     async fn first_asset(&mut self) -> String {
         sqlx::query_scalar(
             "SELECT asset_id FROM session_members WHERE session_id = ?1 ORDER BY asset_id",
@@ -525,6 +558,7 @@ async fn sql_admits_only_ready_settled_sessions_at_their_current_basis_once() {
 async fn an_associated_target_counts_as_confirmed_alike_in_rust_and_sql() {
     let mut f4 = F4::new().await;
     f4.admissible().await;
+    f4.contain().await;
     let session: Uuid = f4.session.parse().unwrap();
     let alias = EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true };
     let other_alias = EvidenceItem::Alias { normalized: "ic 5070".into(), agrees: false };
@@ -563,7 +597,7 @@ async fn an_associated_target_counts_as_confirmed_alike_in_rust_and_sql() {
         let evidence_text = serde_json::to_string(&evidence).unwrap();
         ok(
             &mut f4.conn,
-            "UPDATE associations SET state = ?2, evidence = ?3 \
+            "UPDATE associations SET state = ?2, evidence = ?3, contained_generation = NULL \
              WHERE session_id = ?1 AND kind = 'target'",
             &[&f4.session, state_text.as_str().unwrap(), &evidence_text],
         )
@@ -572,6 +606,12 @@ async fn an_associated_target_counts_as_confirmed_alike_in_rust_and_sql() {
             f4.world.catalog.session_admission(session).await.unwrap().intake.readiness();
         let expected = if counts { SessionReadiness::Ready } else { SessionReadiness::NeedsTarget };
         assert_eq!(readiness, expected, "{case}: the admission contract");
+        if state == AssociationState::Suggested {
+            // An inferred row the insert did not recompute is never trusted.
+            let error = f4.add_session().await.unwrap_err();
+            assert!(error.contains("only a Ready session"), "{case}: unstamped: {error}");
+        }
+        f4.stamp().await;
         let added = f4.add_session().await;
         if counts {
             assert_eq!(added, Ok(()), "{case}: the trigger admits it");
@@ -628,6 +668,7 @@ async fn an_upgraded_version_32_suggestion_without_a_footprint_never_admits() {
          ALTER TABLE targets DROP COLUMN size_major_arcmin; \
          ALTER TABLE targets DROP COLUMN size_minor_arcmin; \
          ALTER TABLE targets DROP COLUMN size_pa_deg; \
+         ALTER TABLE associations DROP COLUMN contained_generation; \
          UPDATE catalog_meta SET value = 32 WHERE key = 'schema_version'",
     )
     .execute(&mut f4.conn)

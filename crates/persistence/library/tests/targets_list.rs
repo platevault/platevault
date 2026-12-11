@@ -16,8 +16,9 @@ use platevault_model::{
     AssociationKind, AssociationState, Availability, Band, BuiltinPreset, Catalogue,
     ChannelIntegration, Equipment, EvidenceItem, FieldPath, LibraryError, Location,
     MeasurementMethod, PresetFilters, ProjectBadge, ProjectInput, Provenance, ScanFile,
-    ScanObservation, ScanProgress, ScanState, Session, SubjectInput, TargetActivity, TargetRecord,
-    TargetsColumn, TargetsSearchAction, TargetsShow, TargetsSort, WrapUpOutcome, WrapUpStep,
+    ScanObservation, ScanProgress, ScanState, Session, SubjectInput, TargetActivity,
+    TargetCandidate, TargetRecord, TargetsColumn, TargetsSearchAction, TargetsShow, TargetsSort,
+    WrapUpOutcome, WrapUpStep,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
@@ -307,8 +308,27 @@ fn scan_file(fx: &Fixture, frame: &Frame) -> ScanFile {
 }
 
 async fn scan_frames(catalog: &Catalog, fx: &Fixture, location: &Location) {
+    scan_frames_at(catalog, fx, location, None).await;
+}
+
+/// [`scan_frames`] with every frame's header pointing at `pointing` (RA, Dec).
+async fn scan_frames_at(
+    catalog: &Catalog,
+    fx: &Fixture,
+    location: &Location,
+    pointing: Option<(f64, f64)>,
+) {
     use persistence_library::SourceProbe;
-    let files: Vec<ScanFile> = FRAMES.iter().map(|frame| scan_file(fx, frame)).collect();
+    let files: Vec<ScanFile> = FRAMES
+        .iter()
+        .map(|frame| {
+            let mut file = scan_file(fx, frame);
+            if let Some((ra, dec)) = pointing {
+                (file.metadata.ra_deg, file.metadata.dec_deg) = (Some(ra), Some(dec));
+            }
+            file
+        })
+        .collect();
     let operation = catalog.begin_scan(location.id, None).await.unwrap();
     let root = DiskProbe.root_identity(location).unwrap();
     let count = files.len() as u64;
@@ -524,25 +544,38 @@ async fn saved_presets_persist_rename_and_delete_at_their_revision() {
     assert_eq!(catalog.saved_presets().await.unwrap(), [other]);
 }
 
-/// D-W124: pointing evidence holds only for the footprint it was assessed
-/// against. Shrinking a saved Target's extent turns its inferred association
-/// back into a review; an assessment from before the edit that arrives after
-/// it is recorded as a review too. A user's confirmation stands.
+/// D-W124: admission recomputes containment from the current library Targets
+/// and never trusts a stored inferred association as it stands. With no new
+/// assessment, shrinking the Target off the pointing, or adding a second
+/// Target that also holds it, ends its admission; restoring the footprint
+/// restores it. An assessment from before an edit that lands after it is
+/// recorded as a review. A user's confirmation stands throughout.
 #[tokio::test]
-async fn editing_a_targets_footprint_voids_its_inferred_associations() {
+async fn admission_recomputes_containment_against_the_current_targets() {
     let fx = Fixture::new();
     for frame in &FRAMES {
         fx.write(frame.path, frame.path.as_bytes());
     }
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let location = catalog.register_location(&fx.registration()).await.unwrap();
-    scan_frames(&catalog, &fx, &location).await;
-    let mut wide = target("My nebula", "my nebula");
-    wide.angular_size = Some(platevault_model::AngularSize {
-        major_arcmin: 30.0,
-        minor_arcmin: Some(30.0),
-        pa_deg: None,
-    });
+    // 6' north of the Target's centre: inside a 30' circle, outside a 2' one.
+    scan_frames_at(&catalog, &fx, &location, Some((314.75, 44.43))).await;
+    let circle = |diameter: f64| {
+        Some(platevault_model::AngularSize {
+            major_arcmin: diameter,
+            minor_arcmin: Some(diameter),
+            pa_deg: None,
+        })
+    };
+    let sized = |designation: &str, diameter: f64| {
+        let mut candidate = target(designation, &designation.to_lowercase());
+        if let Some(coordinates) = candidate.coordinates.as_mut() {
+            coordinates.frame = "icrs".into();
+        }
+        candidate.angular_size = circle(diameter);
+        candidate
+    };
+    let wide = sized("My nebula", 30.0);
     let saved = catalog.save_target(&wide, None).await.unwrap();
     let confirmed = save(&catalog, "M 31").await;
 
@@ -578,24 +611,6 @@ async fn editing_a_targets_footprint_voids_its_inferred_associations() {
         let catalog = &catalog;
         async move { catalog.session_admission(id).await.unwrap().intake.target_confirmed }
     };
-    let detail = catalog.session(inferred.id).await.unwrap();
-    let generation = catalog.target_generation().await.unwrap();
-    catalog.record_suggestions(&[suggest(&detail, generation)]).await.unwrap();
-    assert!(confirmed_now(inferred.id).await, "a qualified footprint counts as confirmed");
-
-    // Saving the same footprint again keeps the evidence.
-    let saved = catalog.save_target(&wide, Some(saved.decision_revision)).await.unwrap();
-    assert!(confirmed_now(inferred.id).await, "an unchanged footprint keeps its evidence");
-
-    // Shrink the footprint to 2': the old evidence no longer holds.
-    let mut narrow = wide.clone();
-    narrow.angular_size = Some(platevault_model::AngularSize {
-        major_arcmin: 2.0,
-        minor_arcmin: Some(2.0),
-        pa_deg: None,
-    });
-    catalog.save_target(&narrow, Some(saved.decision_revision)).await.unwrap();
-    assert!(!confirmed_now(inferred.id).await, "the shrunken footprint asks for review");
     let state = |detail: &persistence_library::SessionDetail| {
         detail
             .associations
@@ -603,19 +618,33 @@ async fn editing_a_targets_footprint_voids_its_inferred_associations() {
             .find(|a| a.kind == AssociationKind::Target)
             .map(|a| a.state.clone())
     };
-    let reviewed = catalog.session(inferred.id).await.unwrap();
-    assert_eq!(state(&reviewed), Some(AssociationState::NeedsReview));
+    let detail = catalog.session(inferred.id).await.unwrap();
+    let generation = catalog.target_generation().await.unwrap();
+    catalog.record_suggestions(&[suggest(&detail, generation)]).await.unwrap();
+    assert!(confirmed_now(inferred.id).await, "the sole containing Target counts as confirmed");
+
+    // Shrink the footprint to 2': the stored row is untouched, yet the
+    // pointing now lies outside it.
+    let narrow = TargetCandidate { angular_size: circle(2.0), ..wide.clone() };
+    let saved = catalog.save_target(&narrow, Some(saved.decision_revision)).await.unwrap();
+    let unchanged = catalog.session(inferred.id).await.unwrap();
+    assert_eq!(state(&unchanged), Some(AssociationState::Suggested), "no new assessment");
+    assert!(!confirmed_now(inferred.id).await, "the shrunken footprint no longer holds it");
     assert!(confirmed_now(user.id).await, "a user's confirmation stands");
 
-    // An assessment read before the edit lands after it: recorded as a review.
+    // Restore the footprint: it holds the pointing again.
+    catalog.save_target(&wide, Some(saved.decision_revision)).await.unwrap();
+    assert!(confirmed_now(inferred.id).await, "the restored footprint holds it again");
+
+    // A second Target that also holds the pointing makes it ambiguous.
+    catalog.save_target(&sized("Big nebula", 60.0), None).await.unwrap();
+    assert!(!confirmed_now(inferred.id).await, "two containing Targets: none counts");
+    assert!(confirmed_now(user.id).await, "a user's confirmation stands");
+
+    // An assessment read before an edit lands after it: recorded as a review.
     let before_edit = catalog.session(inferred.id).await.unwrap();
     catalog.record_suggestions(&[suggest(&before_edit, generation)]).await.unwrap();
     let late = catalog.session(inferred.id).await.unwrap();
     assert_eq!(state(&late), Some(AssociationState::NeedsReview));
-    assert!(!confirmed_now(inferred.id).await);
-    // One assessed against the current footprint still counts.
-    let current = catalog.target_generation().await.unwrap();
-    catalog.record_suggestions(&[suggest(&late, current)]).await.unwrap();
-    assert!(confirmed_now(inferred.id).await);
     catalog.close().await.unwrap();
 }

@@ -1612,3 +1612,49 @@ async fn a_saved_targets_extent_survives_a_reopen_and_decides_containment() {
     .await;
     assert_eq!(state, (AssociationState::Unresolved, None), "the saved 2' extent, not the seed's");
 }
+
+/// D-W124: admission recomputes containment against the current library
+/// Targets instead of trusting the stored suggestion. A scan with only M 31
+/// saved suggests M 31 for frames pointed at M 32, inside both footprints.
+/// Adding M 32 afterwards, with no rescan, makes the pointing ambiguous:
+/// M 31 no longer counts as confirmed, though the stored row still names it.
+#[tokio::test]
+async fn a_target_added_after_the_scan_makes_the_pointing_ambiguous_at_admission() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("captures");
+    std::fs::create_dir(&root).unwrap();
+    support::fits(&root.join("light.fits"), &pointed_fields("10.67427", "40.86517", true)).unwrap();
+    let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
+    let location = library
+        .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
+        .await
+        .unwrap();
+    assert_eq!(scan_to_end(&library, location.id).await.state, ScanState::Completed);
+    let stored_target = |detail: &persistence_library::SessionDetail| {
+        detail
+            .associations
+            .iter()
+            .find(|association| association.kind == AssociationKind::Target)
+            .map(|association| (association.state.clone(), association.subject_id))
+            .unwrap()
+    };
+    let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+    let session = sessions[0].session.id;
+    let stored = library.catalog().session(session).await.unwrap();
+    let (state, subject) = stored_target(&stored);
+    assert_eq!(state, AssociationState::Suggested, "M 31 is the one saved match");
+    let confirmed = || async {
+        library.catalog().session_admission(session).await.unwrap().intake.target_confirmed
+    };
+    assert!(confirmed().await, "the sole containing Target counts as confirmed");
+
+    let query = TargetQuery { text: Some("M32".into()), cone: None, limit: 1 };
+    let m32 = library.search_targets(&query).await.unwrap().remove(0).candidate;
+    assert_eq!(m32.designation, "M 32");
+    library.catalog().act_on_target_search_result(&m32, true).await.unwrap();
+
+    let stored = library.catalog().session(session).await.unwrap();
+    assert_eq!(stored_target(&stored), (state, subject), "no rescan: the row is unchanged");
+    assert!(!confirmed().await, "two containing Targets: M 31 no longer counts as confirmed");
+}

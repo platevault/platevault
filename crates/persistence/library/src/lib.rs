@@ -285,6 +285,7 @@ mod storage_overview;
 pub use storage_overview::{ArchiveOwner, DuplicateCopy, VerifiedTransfer};
 mod location_inventory;
 pub use location_inventory::LocationFootprint;
+pub mod footprint;
 mod targets_list;
 // Handoff profiles: the application a Project's View opens in.
 mod home;
@@ -1847,31 +1848,9 @@ impl Catalog {
                     .fetch_optional(&mut *conn)
                     .await?;
             let revision = next_revision(candidate.id, current, expected_revision, "target")?;
-            let before = match current {
-                Some(_) => Some(load_target(conn, candidate.id).await?.candidate),
-                None => None,
-            };
             upsert_target(conn, candidate, revision).await?;
             next_counter(conn, "target_generation").await?;
-            let record = load_target(conn, candidate.id).await?;
-            // A new footprint voids pointing evidence assessed against the old
-            // one: an inferred association asks for review again (D-W124). A
-            // user's confirmation stands.
-            if before.is_some_and(|before| {
-                before.coordinates != record.candidate.coordinates
-                    || before.angular_size != record.candidate.angular_size
-            }) {
-                sqlx::query(
-                    "UPDATE associations SET state = ?1 WHERE kind = 'target' \
-                     AND target_id = ?2 AND state = ?3",
-                )
-                .bind(to_text(&AssociationState::NeedsReview)?)
-                .bind(candidate.id.to_string())
-                .bind(to_text(&AssociationState::Suggested)?)
-                .execute(&mut *conn)
-                .await?;
-            }
-            record
+            load_target(conn, candidate.id).await?
         });
         Ok(record)
     }
@@ -6623,7 +6602,8 @@ async fn upsert_association(
          SET target_id = excluded.target_id, equipment_id = excluded.equipment_id, \
          state = excluded.state, evidence = excluded.evidence, provenance = excluded.provenance, \
          observation_basis = excluded.observation_basis, \
-         decision_revision = excluded.decision_revision, updated_at = excluded.updated_at",
+         decision_revision = excluded.decision_revision, updated_at = excluded.updated_at, \
+         contained_generation = NULL",
     )
     .bind(association.session_id.to_string())
     .bind(kind_text(association.kind))

@@ -73,7 +73,10 @@ BEGIN SELECT RAISE(ABORT, 'a superseded session never joins a Project; add its s
 
 -- The Target counts as confirmed when the user confirmed it or it is
 -- associated by agreeing pointing evidence: Suggested with a qualified
--- footprint (every frame's pointing inside the Target) and no conflict. Neither
+-- footprint (every frame's pointing inside the Target) and no conflict, and
+-- recomputed as the sole containing library Target at the current
+-- target_generation (`admission::stamp_target_containment`, run by the
+-- insert in the same transaction). Neither
 -- an OBJECT alias nor the camera field holding the Target's centre assigns
 -- (D-W124, PRJ-FR-09). This restates the Rust rule
 -- `platevault_model::counts_as_confirmed`; f4_schema.rs checks they agree.
@@ -92,7 +95,9 @@ WHEN NOT EXISTS (
     SELECT 1 FROM associations a WHERE a.session_id = NEW.session_id AND a.kind = 'target'
         AND a.target_id IS NOT NULL
         AND (a.state = 'confirmed' OR (a.state = 'suggested'
-            AND EXISTS (
+            AND a.contained_generation = (
+                SELECT value FROM catalog_meta WHERE key = 'target_generation'
+            ) AND EXISTS (
                 SELECT 1 FROM json_each(a.evidence) e
                 WHERE json_extract(e.value, '$.kind') = 'footprint'
                     AND json_extract(e.value, '$.qualified') = 1

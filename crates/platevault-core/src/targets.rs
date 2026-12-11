@@ -219,11 +219,7 @@ fn validated_coordinates(ra_deg: f64, dec_deg: f64) -> Option<SkyCoordinates> {
 
 /// Bridge degrees into target-match's skymath 0.6 coordinate type.
 fn match_position(ra_deg: f64, dec_deg: f64) -> Option<match_sky::Equatorial> {
-    match_sky::Equatorial::j2000(
-        match_sky::Angle::from_degrees(ra_deg),
-        match_sky::Angle::from_degrees(dec_deg),
-    )
-    .ok()
+    persistence_library::footprint::position(ra_deg, dec_deg)
 }
 
 fn candidate_position(candidate: &TargetCandidate) -> Option<match_sky::Equatorial> {
@@ -1254,21 +1250,8 @@ fn footprint_evidence(
 /// pointing.
 fn footprint_holds(candidate: &TargetCandidate, frame: &CaptureMetadata) -> Option<bool> {
     let size = candidate.angular_size.as_ref()?;
-    let centre = candidate_position(candidate)?;
     let (_, _, pointing) = frame_pointing(frame)?;
-    let major = size.major_arcmin / 2.0;
-    let minor = (size.minor_arcmin? / 2.0).min(major);
-    if !(major.is_finite() && minor.is_finite() && minor > 0.0) {
-        return None;
-    }
-    let separation = match_sky::separation(centre, pointing).degrees() * 60.0;
-    let Some(pa_deg) = size.pa_deg.filter(|_| minor < major) else {
-        return Some(separation <= minor);
-    };
-    let bearing = match_sky::position_angle(centre, pointing).degrees();
-    let offset = (bearing - pa_deg).to_radians();
-    let (along, across) = (separation * offset.cos() / major, separation * offset.sin() / minor);
-    Some(along.mul_add(along, across * across) <= 1.0)
+    persistence_library::footprint::footprint_holds(candidate_position(candidate)?, size, pointing)
 }
 
 /// Records the frames' mean pointing as `Coordinates`, `qualified` when the
@@ -1321,12 +1304,7 @@ fn coordinate_evidence(
 
 /// Plate-solved centre when valid, else the header pointing.
 fn frame_pointing(frame: &CaptureMetadata) -> Option<(f64, f64, match_sky::Equatorial)> {
-    [(frame.wcs_ra_deg, frame.wcs_dec_deg), (frame.ra_deg, frame.dec_deg)].into_iter().find_map(
-        |(ra, dec)| {
-            let (ra, dec) = (ra?, dec?);
-            match_position(ra, dec).map(|pointing| (ra, dec, pointing))
-        },
-    )
+    persistence_library::footprint::frame_pointing(frame)
 }
 
 /// Radius of the circle inscribed in the frame, which holds for any sky

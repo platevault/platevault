@@ -204,6 +204,8 @@ fn scan_file(fx: &Fixture, frame: &Frame) -> ScanFile {
     file.metadata.filter = Some(frame.filter.into());
     file.metadata.camera = Some(frame.camera.into());
     file.metadata.object = None;
+    // Every frame points at the fixture Targets' centre.
+    (file.metadata.ra_deg, file.metadata.dec_deg) = (Some(314.75), Some(44.33));
     file
 }
 
@@ -337,6 +339,18 @@ async fn needs_target_lists_unconfirmed_incl_needs_review() {
 async fn a_target_associated_by_agreeing_evidence_counts_as_confirmed() {
     let world = world().await;
     let catalog = &world.catalog;
+    // Admission recomputes containment: M 81 gets a footprint that holds the
+    // frames' pointing, as the scan would have assessed it.
+    let mut m81 = world.m81.candidate.clone();
+    if let Some(coordinates) = m81.coordinates.as_mut() {
+        coordinates.frame = "icrs".into();
+    }
+    m81.angular_size = Some(platevault_model::AngularSize {
+        major_arcmin: 30.0,
+        minor_arcmin: Some(20.0),
+        pa_deg: None,
+    });
+    catalog.save_target(&m81, Some(world.m81.decision_revision)).await.unwrap();
     world.associate(RC_OIII, &world.m81).await;
     let oiii = world.id(RC_OIII).await;
     let unconfirmed = world.ids(&[RC_HB, RC_R, RC_G]).await;
