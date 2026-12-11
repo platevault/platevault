@@ -16,10 +16,12 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use apply_support::{world, World};
+use apply_support::{world, World, OIII};
 use cleanup_support::ScopedTrash;
+use persistence_library::NewGroup;
 use platevault_core::apply::Unattended;
 use platevault_core::*;
+use uuid::Uuid;
 
 fn bin(world: &World) -> Arc<ScopedTrash> {
     ScopedTrash::new(&world.temp.path().join("bin"))
@@ -32,9 +34,12 @@ fn write(world: &World, relative: &str, bytes: &[u8]) {
 }
 
 /// Every path under `root` (files and folders), with each file's bytes.
+/// Panics when a folder cannot be read, so a deleted `Output/` never reads
+/// as an empty one.
 fn snapshot(root: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
     fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Option<Vec<u8>>>) {
-        let Ok(entries) = fs::read_dir(dir) else { return };
+        let entries =
+            fs::read_dir(dir).unwrap_or_else(|error| panic!("read {}: {error}", dir.display()));
         for entry in entries {
             let path = entry.unwrap().path();
             let name = path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
@@ -49,6 +54,44 @@ fn snapshot(root: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
     let mut out = BTreeMap::new();
     walk(root, root, &mut out);
     out
+}
+
+/// Make the Project a mosaic as the Project page does (PRJ-FR-29): split
+/// the OIII session into a second group, then mark both groups as panels.
+/// Returns the panel names, in group order.
+async fn make_mosaic(world: &World) -> Vec<String> {
+    let catalog = world.catalog();
+    let desired = catalog.project_desired(world.project).await.unwrap();
+    let [first] = desired.groups.as_slice() else { panic!("{desired:#?}") };
+    let oiii = world.session_of(&world.captures, OIII[0]).await.id;
+    let second = NewGroup {
+        id: Uuid::new_v4(),
+        rig_id: world.rig,
+        name: GroupName::new("RedCat OIII").unwrap(),
+        origin: GroupOrigin::User,
+        optics: first.optics.clone(),
+        framing: first.framing,
+    };
+    let split = catalog
+        .create_project_group(world.project, desired.revision, &second, &[oiii])
+        .await
+        .unwrap();
+    let mut revision = split.revision;
+    let mut marked = None;
+    for group in [world.group, second.id] {
+        let desired = world
+            .library
+            .set_project_group_panel(world.project, revision, group, true, None)
+            .await
+            .unwrap();
+        revision = desired.revision;
+        marked = Some(desired);
+    }
+    let desired = marked.unwrap();
+    // PlateVault calls a Project a mosaic when any group is a panel.
+    assert_eq!(desired.groups.len(), 2, "{desired:#?}");
+    assert!(desired.groups.iter().all(|group| group.panel), "{desired:#?}");
+    desired.groups.iter().map(|group| group.name.as_str().to_owned()).collect()
 }
 
 /// Clean up and Trash with nothing ticked, then Close without an archive.
@@ -82,19 +125,23 @@ async fn an_empty_output_folder_closes() {
     let report = close_without_archive(&world).await;
 
     assert_eq!(report.lifecycle, ProjectLifecycle::Closed);
+    assert!(world.folder().join("Output").is_dir(), "Close keeps the empty Output/");
     assert_eq!(snapshot(&world.folder().join("Output")), BTreeMap::new());
 }
 
-/// RES-AC-06, RES-FR-06: a mosaic with panel results in `Output/Panels/` and
-/// no assembled image closes; the panels stay where they were.
+/// RES-AC-06, RES-FR-06, RES-FR-08: a mosaic of two panel groups, each with
+/// its result in its own `Output/Panels/<panel>/` folder and no assembled
+/// image, closes; the panels stay where they were.
 #[tokio::test]
 async fn a_mosaic_with_panel_results_and_no_assembled_image_closes() {
     let world = world(ViewMode::Symlinks).await;
+    let panels = make_mosaic(&world).await;
+    assert_eq!(panels, ["Panel 1", "Panel 2"]);
     world.apply().await;
-    write(&world, "Output/Panels/panel_1.xisf", b"panel one");
-    write(&world, "Output/Panels/panel_2.xisf", b"panel two");
+    write(&world, "Output/Panels/Panel-1/panel_1.xisf", b"panel one");
+    write(&world, "Output/Panels/Panel-2/panel_2.xisf", b"panel two");
     let before = snapshot(&world.folder().join("Output"));
-    assert_eq!(before.len(), 3, "Panels folder and two panels: {before:?}");
+    assert_eq!(before.len(), 5, "Panels, two panel folders, two results: {before:?}");
 
     let report = close_without_archive(&world).await;
 
