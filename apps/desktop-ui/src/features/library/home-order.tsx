@@ -33,7 +33,7 @@ const LEFT = 3
 export const libraryKey = (location: NativePathWire) => `${location.encoding}:${location.payload.join(",")}`
 export const homeOrderKey = (library: string) => KEY_PREFIX + library
 
-/** Orders storage refused, per library ("" when the data location could not be read): they last until the window reloads. */
+/** Orders storage refused, per library: they last until the window reloads. */
 const unsaved = new Map<string, readonly HomeSectionId[]>()
 
 /** A stored order, or the default when it does not name each section exactly once. */
@@ -55,12 +55,11 @@ function readOrder(library: string): readonly HomeSectionId[] {
 
 function writeOrder(library: string, order: readonly HomeSectionId[]) {
   try {
-    if (!library) throw new Error("no data location")
     if (isDefaultOrder(order)) localStorage.removeItem(homeOrderKey(library))
     else localStorage.setItem(homeOrderKey(library), JSON.stringify(order))
     unsaved.delete(library)
   } catch {
-    // Storage refused, or no library to key it by: the order applies until the window reloads.
+    // Storage refused: the order applies until the window reloads.
     unsaved.set(library, order)
   }
 }
@@ -79,13 +78,13 @@ export function movedOrder(order: readonly HomeSectionId[], id: HomeSectionId, b
 }
 
 /**
- * The order in effect and its setter, null until the data location has been
- * read: moves wait for it, so none is made under the wrong library.
+ * The order in effect and its setter, null while no data location is known:
+ * moves wait for it, so none is made under the wrong library or lost. A
+ * failed refetch keeps the last location read.
  */
 function useHomeOrder(): [readonly HomeSectionId[], ((next: readonly HomeSectionId[]) => void) | null] {
   const location = useQuery(libraryQuery("libraryDataLocation"))
-  // A location without bytes (an unread or odd answer) is no library to key by: moves then last until the window reloads.
-  const library = location.isSuccess && location.data?.payload ? libraryKey(location.data) : location.isPending ? null : ""
+  const library = location.data?.payload ? libraryKey(location.data) : null
   const stored = useMemo(() => (library === null ? DEFAULT_ORDER : readOrder(library)), [library])
   const [moved, setMoved] = useState<{ library: string; order: readonly HomeSectionId[] } | null>(null)
   if (library === null) return [DEFAULT_ORDER, null]

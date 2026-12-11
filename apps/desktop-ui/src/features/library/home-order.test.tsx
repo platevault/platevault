@@ -210,6 +210,15 @@ describe.each(LOCALES)("Home section order in %s", (locale) => {
     expect(await screen.findByRole("menuitem", { name: m.plan_move_up() })).toBeInTheDocument()
   })
 
+  it("offers no move while the data location can't be read", async () => {
+    act(() => setLocale(locale))
+    renderHome(Promise.reject(new Error("refused")))
+    // The dashboard has drawn, and the failed lookup settled well before it.
+    await within(await screen.findByRole("region", { name: new RegExp(`^${m.home_status()}`) })).findByText(m.home_nothing_running())
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    for (const box of boxes()) expect(within(box).queryByRole("button", { name: m.common_more() })).toBeNull()
+  })
+
   it("keeps a move storage refuses for the rest of the window", async () => {
     act(() => setLocale(locale))
     const setItem = Storage.prototype.setItem
