@@ -3299,6 +3299,59 @@ async fn a_failed_claim_release_is_retried_then_recorded_for_review() {
     active_runs().remove(plan_id);
 }
 
+/// B6: a pause whose unused claims could not be released is not written as a
+/// resumable pause. The stranded rows would read `applying`, which resume
+/// skips and completion cancels. They read interrupted instead, for review,
+/// and the items outside the claim window stay `pending` for resume.
+#[tokio::test]
+async fn a_pause_with_unreleased_claims_leaves_none_applying() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-b6-pause";
+    let run_id = "run-b6-pause";
+    insert_approved_plan_with_items(&db, plan_id, 40).await;
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, run_id, "test-token", 40, 40)
+        .await
+        .unwrap();
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus.clone(),
+        plan_id.to_owned(),
+        run_id.into(),
+        None,
+    );
+    let first = format!("{plan_id}-item-0");
+    assert!(callbacks.on_item_start(&first).await, "one window of 32 is claimed");
+    callbacks
+        .on_item_progress(ItemProgressEvent::terminal(first, "pending", "succeeded", None, None))
+        .await;
+    assert!(callbacks.flush().await);
+    test_fail::fail(plan_id, test_fail::Point::ReleaseClaims, 10);
+    assert!(!callbacks.release_unstarted_claims().await);
+
+    terminal::handle_paused_with_unreleased_claims(
+        db.pool(),
+        &bus,
+        plan_id,
+        run_id,
+        None,
+        unshared_claim(plan_id),
+    )
+    .await;
+
+    assert_eq!(count_items_in(&db, plan_id, "applying").await, 0, "no claim is left applying");
+    assert_eq!(count_items_in(&db, plan_id, "failed").await, 31, "stranded claims: interrupted");
+    assert_eq!(count_items_in(&db, plan_id, "pending").await, 8, "the rest is left for resume");
+    let (state, reason): (String, Option<String>) = sqlx::query_as(
+        "SELECT p.state, r.pause_reason FROM plans p JOIN plan_apply_runs r ON r.plan_id = p.id \
+         WHERE p.id = ?",
+    )
+    .bind(plan_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!((state.as_str(), reason.as_deref()), ("paused", Some("crash")));
+}
+
 // ── G-RUNSTATE-TRUTH: a reported lifecycle state is a written one ────────────
 
 /// `pause_run`'s last argument is `items_pending`. It received the settled sum

@@ -298,6 +298,7 @@ async fn drain_retries<C: ExecutorCallbacks>(
 #[cfg(feature = "test-pacing")]
 pub mod pacing {
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::time::Duration;
 
@@ -315,6 +316,9 @@ pub mod pacing {
         /// Loses a permit each time the loop leaves an item boundary. Closed by
         /// [`ItemGate`]'s drop, which releases every later boundary at once.
         release: Semaphore,
+        /// Set by [`ItemGate::hold_timed_flush`]; read by the caller's flush
+        /// timer through [`super::super::timed_flush_held`].
+        hold_flush: AtomicBool,
     }
 
     static GATES: Mutex<Option<HashMap<String, Arc<GateState>>>> = Mutex::new(None);
@@ -361,8 +365,11 @@ pub mod pacing {
         /// If a gate is already installed for `plan_id`.
         #[must_use]
         pub fn install(plan_id: &str) -> Self {
-            let state =
-                Arc::new(GateState { arrived: Semaphore::new(0), release: Semaphore::new(0) });
+            let state = Arc::new(GateState {
+                arrived: Semaphore::new(0),
+                release: Semaphore::new(0),
+                hold_flush: AtomicBool::new(false),
+            });
             let prior = registry()
                 .get_or_insert_with(HashMap::new)
                 .insert(plan_id.to_owned(), Arc::clone(&state));
@@ -391,6 +398,21 @@ pub mod pacing {
         pub fn release(&self, n: usize) {
             self.state.release.add_permits(n);
         }
+
+        /// Hold the caller's timed flush for this plan while the gate is
+        /// installed, so buffered outcomes reach the database only at a
+        /// mandatory flush, never because a slow runner passed the interval.
+        pub fn hold_timed_flush(&self) {
+            self.state.hold_flush.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether an installed gate holds `plan_id`'s timed flush.
+    pub(in crate::run) fn timed_flush_held(plan_id: &str) -> bool {
+        registry()
+            .as_ref()
+            .and_then(|g| g.get(plan_id))
+            .is_some_and(|gate| gate.hold_flush.load(Ordering::SeqCst))
     }
 
     impl Drop for ItemGate {

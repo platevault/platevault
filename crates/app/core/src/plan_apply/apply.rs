@@ -370,8 +370,9 @@ pub(super) fn spawn_executor_run(params: SpawnExecutorParams) {
         // Give back start claims the executor never used (a pause or cancel
         // stopped it first), so they read `pending`, not maybe-started
         // (astro_plan-x21gg PR-B). After the flush, so started items already
-        // hold their outcome.
-        let _ = callbacks.release_unstarted_claims().await;
+        // hold their outcome. A failed release decides how a pause is written
+        // (B6).
+        let claims_released = callbacks.release_unstarted_claims().await;
 
         // Restore any retry accepted by this run but never executed (the
         // executor halted on cancel or pause before draining it). Runs BEFORE
@@ -406,6 +407,17 @@ pub(super) fn spawn_executor_run(params: SpawnExecutorParams) {
                     &run_id,
                     op_emitter.as_ref(),
                     counts,
+                    run_guard,
+                )
+                .await;
+            }
+            ApplyOutcome::Paused { .. } if !claims_released => {
+                super::terminal::handle_paused_with_unreleased_claims(
+                    &pool,
+                    &bus,
+                    &plan_id,
+                    &run_id,
+                    op_emitter.as_ref(),
                     run_guard,
                 )
                 .await;

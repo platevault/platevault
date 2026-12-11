@@ -624,6 +624,9 @@ fn apply_then_crash(db_path: &Path, dir: &Path, plan: &str, moves: usize) -> Vec
         let (ids, _) = seed_plan(db.pool(), plan, &root, &items, false).await;
 
         let gate = fs_executor::run::pacing::ItemGate::install(plan);
+        // The crash must find every outcome still buffered, however slow the
+        // runner: only a mandatory flush may write them, and none runs.
+        gate.hold_timed_flush();
         // Let the first `moves` items through; the next one parks.
         gate.release(moves);
         app_core::plan_apply::apply_plan(db.pool(), &bus, plan, TOKEN, None).await.expect("apply");
@@ -684,6 +687,14 @@ fn finished_but_unflushed_items_are_interrupted_not_rerun() {
             .expect("run")
             .expect("an open run")
             .id;
+        // Any event resume writes for an interrupted item means it ran again,
+        // whatever the outcome: a replayed move fails, its source is gone.
+        let item_events = |all: Vec<EventRow>| {
+            all.into_iter()
+                .filter(|e| ids.iter().take(5).any(|id| e.0.as_deref() == Some(id)))
+                .count()
+        };
+        let before = item_events(events(db.pool(), &plan).await);
         app_core::plan_apply::resume_plan(db.pool(), &bus, &plan, &run_id).await.expect("resume");
         support::wait_plan_terminal(db.pool(), &plan).await;
 
@@ -691,13 +702,7 @@ fn finished_but_unflushed_items_are_interrupted_not_rerun() {
             assert_eq!(item_row(db.pool(), id).await.0, "failed", "item {i} not re-run");
             assert!(dir.path().join(format!("out/{i}.fits")).exists());
         }
-        let reran = events(db.pool(), &plan)
-            .await
-            .into_iter()
-            .filter(|e| {
-                e.2 == "succeeded" && ids.iter().take(5).any(|id| e.0.as_deref() == Some(id))
-            })
-            .count();
-        assert_eq!(reran, 0, "resume wrote no outcome for an interrupted item");
+        let after = item_events(events(db.pool(), &plan).await);
+        assert_eq!(after, before, "resume wrote no event for an interrupted item");
     });
 }

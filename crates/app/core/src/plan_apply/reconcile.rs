@@ -97,7 +97,7 @@ fn recovery_owner() -> ActiveRun {
 
 /// Recover one plan under its owner entry. Returns whether this call
 /// recovered it; every other outcome is logged.
-async fn recover_one(pool: &SqlitePool, plan_id: &str) -> bool {
+pub(super) async fn recover_one(pool: &SqlitePool, plan_id: &str) -> bool {
     let guard = match check_overlap_and_register(plan_id, recovery_owner()) {
         Ok(guard) => guard,
         Err(error) => {

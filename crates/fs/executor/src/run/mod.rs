@@ -55,6 +55,22 @@ pub const CLAIM_FAILED_REASON: &str = "plan_apply.claim_failed";
 #[cfg(feature = "test-pacing")]
 pub use loop_::pacing;
 
+/// Whether a test holds the caller's timed flush for `plan_id` (see
+/// `pacing::ItemGate::hold_timed_flush`). Always `false` without the
+/// `test-pacing` feature, so a release build never delays a flush.
+#[must_use]
+pub fn timed_flush_held(plan_id: &str) -> bool {
+    #[cfg(feature = "test-pacing")]
+    {
+        loop_::pacing::timed_flush_held(plan_id)
+    }
+    #[cfg(not(feature = "test-pacing"))]
+    {
+        let _ = plan_id;
+        false
+    }
+}
+
 // ── Public types ──────────────────────────────────────────────────────────────
 
 /// Snapshot of counters at the end of a run (for terminal state computation).

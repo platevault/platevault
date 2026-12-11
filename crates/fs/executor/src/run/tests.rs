@@ -939,7 +939,10 @@ fn claim_callbacks(claim: bool, source: &Utf8Path) -> ClaimCallbacks {
 }
 
 /// The claim is committed before the first mutation: `on_item_start` runs
-/// while the source is still in place.
+/// while the source is still in place. A regression guard only: main already
+/// awaited this callback before mutating, so this passes there too. What the
+/// claim adds, that a refused claim runs nothing, is shown by
+/// `an_uncommitted_claim_runs_nothing_and_pauses`.
 #[tokio::test]
 async fn claim_commits_before_first_mutation() {
     let dir = tempfile::tempdir().unwrap();

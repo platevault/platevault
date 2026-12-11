@@ -424,6 +424,52 @@ pub(super) async fn handle_paused(
         .await;
 }
 
+/// Handle `ApplyOutcome::Paused` when start claims the run never used could
+/// not be put back to `pending`. Those rows still read `applying`: a plain
+/// pause would let resume skip them and the completion sweep cancel them,
+/// dropping work that never ran. So the pause is not written as a resumable
+/// pause. The plan goes through boot recovery instead, which pauses it with
+/// the `crash` reason and marks the stranded rows interrupted, for the user to
+/// review and retry (astro_plan-x21gg B6). If that write fails too, the plan
+/// row stays `applying` and the next boot recovers it.
+pub(super) async fn handle_paused_with_unreleased_claims(
+    pool: &SqlitePool,
+    bus: &EventBus,
+    plan_id: &str,
+    run_id: &str,
+    op_emitter: Option<&OpEventEmitter>,
+    run_guard: ActiveRunGuard,
+) {
+    // Recovery registers its own owner entry, so the run's must go first.
+    drop(run_guard);
+    let at = Timestamp::now_iso();
+    if !super::reconcile::recover_one(pool, plan_id).await {
+        report_unwritten_state(
+            plan_id,
+            run_id,
+            "paused",
+            Some("crash"),
+            "unused start claims were not released and recovery did not commit",
+            op_emitter,
+            &at,
+        );
+        return;
+    }
+    append_plan_transition(pool, plan_id, run_id, "applying", "paused", &at).await;
+    let _ = bus
+        .publish(
+            TOPIC_PLAN_APPLYING_PAUSED,
+            Source::System,
+            PlanApplyingPaused {
+                plan_id: plan_id.to_owned(),
+                run_id: run_id.to_owned(),
+                pause_reason: "crash".to_owned(),
+                at,
+            },
+        )
+        .await;
+}
+
 // ── Internal helpers ─────────────────────────────────────────────────────────
 
 /// Batch-cancel pending items with retry-once resilience.

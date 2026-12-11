@@ -76,9 +76,11 @@ impl FlushBuffer {
         Self { items: Vec::with_capacity(FLUSH_ITEM_COUNT + 1), last_flush: Instant::now() }
     }
 
-    fn should_flush(&self) -> bool {
+    fn should_flush(&self, timer_held: bool) -> bool {
         self.items.len() >= FLUSH_ITEM_COUNT
-            || (!self.items.is_empty() && self.last_flush.elapsed() >= FLUSH_INTERVAL)
+            || (!timer_held
+                && !self.items.is_empty()
+                && self.last_flush.elapsed() >= FLUSH_INTERVAL)
     }
 }
 
@@ -670,10 +672,13 @@ impl ExecutorCallbacks for PlanApplyCallbacks {
                 op_event,
             };
 
+            // A test can hold the timer through the executor's pacing seam;
+            // always false in a release build.
+            let timer_held = fs_executor::run::timed_flush_held(&self.plan_id);
             let should_flush = {
                 let mut buf = self.buffer.lock().expect("flush buffer poisoned");
                 buf.items.push(buffered);
-                buf.should_flush()
+                buf.should_flush(timer_held)
             };
 
             if should_flush {
