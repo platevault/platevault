@@ -213,9 +213,18 @@ impl Shelf {
 
 /// Request until no thumbnail reads Pending.
 async fn settled(review: &FrameReview, assets: &[Uuid]) -> Vec<ThumbnailEntry> {
+    settled_under(review, assets, &Stretch::Auto).await
+}
+
+/// Request under `stretch` until no thumbnail reads Pending.
+async fn settled_under(
+    review: &FrameReview,
+    assets: &[Uuid],
+    stretch: &Stretch,
+) -> Vec<ThumbnailEntry> {
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            let entries = review.thumbnails(assets).await.unwrap();
+            let entries = review.thumbnails(assets, stretch).await.unwrap();
             if entries.iter().all(|entry| entry.state != ThumbnailState::Pending) {
                 return entries;
             }
@@ -265,7 +274,7 @@ async fn thumbnail_cached_by_sha_and_redecoded_on_change() {
     let ids = shelf.assets();
 
     // Nothing is cached yet: every frame reads Pending while it decodes.
-    let first = shelf.review().thumbnails(&ids).await.unwrap();
+    let first = shelf.review().thumbnails(&ids, &Stretch::Auto).await.unwrap();
     assert_eq!(first.iter().map(|entry| entry.asset_id).collect::<Vec<_>>(), ids);
     assert!(first.iter().all(|entry| entry.state == ThumbnailState::Pending), "{first:?}");
     let cached = ready(settled(shelf.review(), &ids).await);
@@ -282,7 +291,7 @@ async fn thumbnail_cached_by_sha_and_redecoded_on_change() {
     assert_eq!(shelf.thumbnail_rows().await, 2);
 
     // Served from the cache: no frame reads Pending again.
-    let again = ready(shelf.review().thumbnails(&ids).await.unwrap());
+    let again = ready(shelf.review().thumbnails(&ids, &Stretch::Auto).await.unwrap());
     assert_eq!(again, cached);
 
     // Reopening shows the cached thumbnails without decoding the frames. On
@@ -290,7 +299,7 @@ async fn thumbnail_cached_by_sha_and_redecoded_on_change() {
     shelf.reopen().await;
     #[cfg(unix)]
     let readable = lock_read(&shelf.path(0));
-    let reopened = shelf.review().thumbnails(&ids).await.unwrap();
+    let reopened = shelf.review().thumbnails(&ids, &Stretch::Auto).await.unwrap();
     #[cfg(unix)]
     std::fs::set_permissions(shelf.path(0), readable).unwrap();
     assert_eq!(ready(reopened), cached);
@@ -301,7 +310,7 @@ async fn thumbnail_cached_by_sha_and_redecoded_on_change() {
     let digest =
         shelf.library().catalog().verify_digest(ids[0], InventoryProbe::default()).await.unwrap();
     assert_eq!(digest.sha256, support::digest(&shelf.path(0)));
-    let changed = shelf.review().thumbnails(&ids).await.unwrap();
+    let changed = shelf.review().thumbnails(&ids, &Stretch::Auto).await.unwrap();
     assert_eq!(changed[0].state, ThumbnailState::Pending, "{changed:?}");
     assert_eq!(changed[1].state, ThumbnailState::Ready { thumbnail: Box::new(cached[1].clone()) });
     let redecoded = ready(settled(shelf.review(), &ids).await);
@@ -314,7 +323,7 @@ async fn thumbnail_cached_by_sha_and_redecoded_on_change() {
     write_star_frame(&shelf.path(1), 202, 1);
     shelf.scan().await;
     assert_eq!(shelf.assets(), ids, "the rewritten frame keeps its asset");
-    let observed = shelf.review().thumbnails(&ids).await.unwrap();
+    let observed = shelf.review().thumbnails(&ids, &Stretch::Auto).await.unwrap();
     let current = ThumbnailState::Ready { thumbnail: Box::new(redecoded[0].clone()) };
     assert_eq!(observed[0].state, current);
     assert_eq!(observed[1].state, ThumbnailState::Pending, "{observed:?}");
@@ -322,6 +331,60 @@ async fn thumbnail_cached_by_sha_and_redecoded_on_change() {
     assert_eq!(rescanned[1].sha256, support::digest(&shelf.path(1)));
     assert_ne!(rescanned[1].sha256, cached[1].sha256);
     assert_eq!(shelf.thumbnail_rows().await, 2, "only the current bytes stay cached");
+}
+
+/// J22, spec 067 (T3-E2): a thumbnail request names the display stretch;
+/// the thumbnail renders under it, replaces the cached one for the same
+/// bytes, and starts or feeds no measurement and changes no other record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thumbnail_renders_the_requested_display_stretch() {
+    let shelf = Shelf::new(|root| write_star_frames(root, 2)).await;
+    let ids = shelf.assets();
+    let manifest = shelf.manifest();
+    let before = shelf.library_state().await;
+    let auto = ready(settled(shelf.review(), &ids).await);
+
+    let linear = Stretch::Linear { black: 0.0, white: 4000.0 };
+    let requested = shelf.review().thumbnails(&ids, &linear).await.unwrap();
+    assert!(requested.iter().all(|entry| entry.state == ThumbnailState::Pending), "{requested:?}");
+    let stretched = ready(settled_under(shelf.review(), &ids, &linear).await);
+    for (thumbnail, earlier) in stretched.iter().zip(&auto) {
+        let applied = thumbnail.image.applied_stretch;
+        assert_eq!(
+            (applied.kind, applied.black, applied.white),
+            (StretchKind::Linear, 0.0, 4000.0)
+        );
+        assert_eq!(thumbnail.sha256, earlier.sha256, "the same bytes");
+        assert_ne!(thumbnail.image.gray, earlier.image.gray, "rendered under the stretch");
+    }
+    assert_eq!(shelf.thumbnail_rows().await, 2, "one cached thumbnail per frame");
+    let again = ready(shelf.review().thumbnails(&ids, &linear).await.unwrap());
+    assert_eq!(again, stretched, "served from the cache under the same stretch");
+
+    let mtf = Stretch::Mtf { shadows: 0.1, midtones: 0.25, highlights: 0.9 };
+    let toned = ready(settled_under(shelf.review(), &ids, &mtf).await);
+    let applied = toned[0].image.applied_stretch;
+    assert_eq!(
+        (applied.kind, applied.shadows, applied.midtones, applied.highlights),
+        (StretchKind::Mtf, 0.1, 0.25, 0.9)
+    );
+    let back = ready(settled_under(shelf.review(), &ids, &Stretch::Auto).await);
+    assert_eq!(
+        back.iter().map(|thumbnail| &thumbnail.image.gray).collect::<Vec<_>>(),
+        auto.iter().map(|thumbnail| &thumbnail.image.gray).collect::<Vec<_>>()
+    );
+
+    let refused =
+        shelf.review().thumbnails(&ids, &Stretch::Linear { black: 1.0, white: 1.0 }).await;
+    assert!(matches!(refused, Err(LibraryError::InvalidField { .. })), "{refused:?}");
+
+    let review = shelf.review();
+    assert!(review.list_runs(0, 10).await.unwrap().is_empty(), "no measurement run exists");
+    for state in review.frame_states(&ids).await.unwrap() {
+        assert_eq!(state.state, FrameStateKind::NotMeasured, "{state:?}");
+    }
+    assert_eq!(shelf.library_state().await, before, "no asset, digest or session changes");
+    assert_eq!(shelf.manifest(), manifest, "sources are only read");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -333,7 +396,7 @@ async fn thumbnail_failure_response_excludes_path_and_os_diagnostic() {
     std::fs::remove_file(&sentinel).unwrap();
     let os_error_text = std::fs::File::open(&sentinel).unwrap_err().to_string();
 
-    let entries = shelf.review().thumbnails(&[asset]).await.unwrap();
+    let entries = shelf.review().thumbnails(&[asset], &Stretch::Auto).await.unwrap();
     assert_eq!(entries[0].state, ThumbnailState::Pending);
     let entries = settled(shelf.review(), &[asset]).await;
     let response = serde_json::to_value(&entries[0]).unwrap();
@@ -376,7 +439,7 @@ async fn thumbnail_folder_response_excludes_path_and_os_diagnostic() {
     std::fs::create_dir(&sentinel).unwrap();
     let os_error_text = read_folder_error(&sentinel).to_string();
 
-    let entries = shelf.review().thumbnails(&[asset]).await.unwrap();
+    let entries = shelf.review().thumbnails(&[asset], &Stretch::Auto).await.unwrap();
     assert_eq!(entries[0].state, ThumbnailState::Pending);
     let entries = settled(shelf.review(), &[asset]).await;
     let response = serde_json::to_value(&entries[0]).unwrap();
@@ -512,7 +575,8 @@ async fn repeated_thumbnail_requests_store_one_decode_per_digest() {
                 let mut seen: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
                 let mut settled_calls = 0;
                 while settled_calls < SETTLED_CALLS {
-                    let entries = library.frame_review().thumbnails(&ids).await.unwrap();
+                    let entries =
+                        library.frame_review().thumbnails(&ids, &Stretch::Auto).await.unwrap();
                     let mut all_ready = true;
                     for entry in entries {
                         match entry.state {
@@ -546,7 +610,7 @@ async fn repeated_thumbnail_requests_store_one_decode_per_digest() {
     .expect("every client settles");
     // A redundant decode still running would replace a row within this time.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    for entry in shelf.review().thumbnails(&ids).await.unwrap() {
+    for entry in shelf.review().thumbnails(&ids, &Stretch::Auto).await.unwrap() {
         let ThumbnailState::Ready { thumbnail } = entry.state else {
             panic!("{}: {:?}", entry.asset_id, entry.state);
         };

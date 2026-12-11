@@ -5,8 +5,8 @@
 //! a frame's current observation and recorded digest is served from the
 //! catalog without reading the source. Any other frame reads Pending while the
 //! PIX decoder decodes plane 0 through a verified contained read and renders
-//! it under the auto display stretch. Decoding never starts, joins or feeds
-//! measurement, and writes nothing but the thumbnail cache.
+//! it under the requested display stretch. Decoding never starts, joins or
+//! feeds measurement, and writes nothing but the thumbnail cache.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,12 +19,12 @@ use platevault_pixels::display;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use super::{applied_stretch, container_of, now, pixel_error, FrameReview, BASE64};
+use super::{applied_stretch, container_of, now, pixel_error, pixel_stretch, FrameReview, BASE64};
 use crate::library::{blocking, InventoryProbe};
 use crate::{
-    availability_reason, Availability, FrameThumbnail, LibraryError, LibraryErrorCode,
-    MeasurementFailureParameters, ObservationFingerprint, PreviewTile, ThumbnailEntry,
-    ThumbnailState,
+    availability_reason, AppliedStretch, Availability, FrameThumbnail, LibraryError,
+    LibraryErrorCode, MeasurementFailureParameters, ObservationFingerprint, PreviewTile, Stretch,
+    StretchKind, ThumbnailEntry, ThumbnailState,
 };
 
 /// Thumbnails decoded at once; each holds one decoded frame in memory.
@@ -71,23 +71,37 @@ impl ThumbnailWork {
         self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The entry for one asset; queues a decode when none is current.
-    fn entry(&self, basis: ThumbnailBasis, queue: &mut Vec<Decode>) -> ThumbnailEntry {
+    /// The entry for one asset; queues a decode when none is current under
+    /// `stretch`. A source that cannot be read serves its cached thumbnail
+    /// under whichever stretch it was rendered with, named by the tile.
+    fn entry(
+        &self,
+        basis: ThumbnailBasis,
+        stretch: Stretch,
+        queue: &mut Vec<Decode>,
+    ) -> ThumbnailEntry {
         let ThumbnailBasis { asset, thumbnail } = basis;
+        let (rendered, other) = match thumbnail {
+            Some(stored) if renders(stretch, &stored.stretch) => (Some(stored), None),
+            stored => (None, stored),
+        };
         let asset_id = asset.id;
         let unavailable = |availability| ThumbnailState::Unavailable {
             reason: availability_reason(availability).into(),
         };
         let state = if matches!(asset.availability, Availability::Retired | Availability::Trashed) {
             unavailable(asset.availability)
-        } else if let Some(stored) = thumbnail {
+        } else if let Some(stored) = rendered {
             ThumbnailState::Ready { thumbnail: Box::new(frame_thumbnail(stored)) }
         } else if asset.availability != Availability::Available {
-            unavailable(asset.availability)
+            other.map_or_else(
+                || unavailable(asset.availability),
+                |stored| ThumbnailState::Ready { thumbnail: Box::new(frame_thumbnail(stored)) },
+            )
         } else if let Some(container) = container_of(asset.format) {
             let (state, queued) = self.claim(asset_id, &asset.fingerprint);
             if queued {
-                queue.push(Decode { asset_id, container, recorded: asset.fingerprint });
+                queue.push(Decode { asset_id, container, recorded: asset.fingerprint, stretch });
             }
             state
         } else {
@@ -150,13 +164,17 @@ struct Decode {
     container: px::Container,
     /// The asset's recorded observation when it was queued.
     recorded: ObservationFingerprint,
+    /// The display stretch the request named.
+    stretch: Stretch,
 }
 
 impl FrameReview {
-    /// One thumbnail state per asset in request order (PIX-FR-12). A thumbnail
-    /// cached for the frame's current observation and recorded digest reads
-    /// Ready without reading the source, so a frame whose bytes changed under
-    /// a new observation or a new recorded digest decodes again. Other frames
+    /// One thumbnail state per asset in request order (PIX-FR-12), rendered
+    /// under `stretch`, the view's display stretch. A thumbnail cached for the
+    /// frame's current observation and recorded digest under that stretch
+    /// reads Ready without reading the source, so a frame whose bytes changed
+    /// under a new observation or a new recorded digest, or one cached under
+    /// another stretch, decodes again and replaces its cached thumbnail. Other frames
     /// read Pending while they decode in the background; the next request
     /// reads them Ready, or Unreadable with the failure until the frame's
     /// observation changes. Retired and Trashed frames, and unavailable copies
@@ -164,13 +182,21 @@ impl FrameReview {
     /// and no record other than the thumbnail cache changes.
     ///
     /// # Errors
+    /// `InvalidField` naming the stretch field for an invalid stretch;
     /// `InvalidInput` for an asset listed twice; `NotFound` for an unknown
     /// asset; `PersistenceFailure` for an unreadable catalog.
-    pub async fn thumbnails(&self, assets: &[Uuid]) -> Result<Vec<ThumbnailEntry>, LibraryError> {
+    pub async fn thumbnails(
+        &self,
+        assets: &[Uuid],
+        stretch: &Stretch,
+    ) -> Result<Vec<ThumbnailEntry>, LibraryError> {
+        stretch.validate().map_err(|error| error.within_field("stretch"))?;
         let bases = self.shared.catalog.thumbnail_bases(assets).await?;
         let mut queue = Vec::new();
-        let entries =
-            bases.into_iter().map(|basis| self.thumbnails.entry(basis, &mut queue)).collect();
+        let entries = bases
+            .into_iter()
+            .map(|basis| self.thumbnails.entry(basis, *stretch, &mut queue))
+            .collect();
         // One run of reads: the batch's decodes reuse each root's volume probe.
         let probe = InventoryProbe::default();
         for decode in queue {
@@ -186,8 +212,9 @@ impl FrameReview {
     }
 }
 
-/// Decode plane 0 through a verified contained read, render it and cache it,
-/// unless the asset already holds a current thumbnail.
+/// Decode plane 0 through a verified contained read, render it under the
+/// decode's stretch and cache it, unless the asset already holds a current
+/// thumbnail under that stretch.
 async fn decode_thumbnail(
     work: &Arc<ThumbnailWork>,
     catalog: &Catalog,
@@ -204,7 +231,10 @@ async fn decode_thumbnail(
     // the current thumbnail. Re-read under the claim: a frame and digest are
     // decoded once.
     let bases = catalog.thumbnail_bases(&[decode.asset_id]).await?;
-    if bases.iter().any(|basis| basis.thumbnail.is_some()) {
+    let stretch = decode.stretch;
+    if bases.iter().any(|basis| {
+        basis.thumbnail.as_ref().is_some_and(|stored| renders(stretch, &stored.stretch))
+    }) {
         return Ok(());
     }
     let container = decode.container;
@@ -221,7 +251,7 @@ async fn decode_thumbnail(
             .first()
             .ok_or_else(|| LibraryError::MetadataUnreadable("the image has no plane".into()))?;
         let statistics = display::statistics(plane);
-        display::render_thumbnail(plane, &statistics, &display::Stretch::Auto).map_err(pixel_error)
+        display::render_thumbnail(plane, &statistics, &pixel_stretch(stretch)).map_err(pixel_error)
     })
     .await?;
     let thumbnail = StoredThumbnail {
@@ -241,6 +271,27 @@ async fn decode_thumbnail(
     // queues a decode of the bytes the catalog then records.
     catalog.store_thumbnail(&thumbnail).await?;
     Ok(())
+}
+
+/// Whether a thumbnail rendered under `applied` shows the requested stretch.
+/// Auto resolves its points from the bytes, so any Auto rendering of the
+/// current bytes is the Auto stretch.
+fn renders(requested: Stretch, applied: &AppliedStretch) -> bool {
+    let same = |a: f64, b: f64| a.to_bits() == b.to_bits();
+    match requested {
+        Stretch::Auto => applied.kind == StretchKind::Auto,
+        Stretch::Linear { black, white } => {
+            applied.kind == StretchKind::Linear
+                && same(applied.black, black)
+                && same(applied.white, white)
+        }
+        Stretch::Mtf { shadows, midtones, highlights } => {
+            applied.kind == StretchKind::Mtf
+                && same(applied.shadows, shadows)
+                && same(applied.midtones, midtones)
+                && same(applied.highlights, highlights)
+        }
+    }
 }
 
 fn frame_thumbnail(stored: StoredThumbnail) -> FrameThumbnail {

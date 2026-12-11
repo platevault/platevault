@@ -3,7 +3,8 @@
 
 //! Frame review thumbnails (spec 067 PIX-FR-12, D-W40) in the library
 //! catalog: one cached display-only decode per asset, bound to the SHA-256 of
-//! the bytes it was decoded from and the observation they were read under.
+//! the bytes it was decoded from, the observation they were read under and
+//! the display stretch it was rendered with.
 //! A thumbnail is current while that observation is the asset's recorded one
 //! and, once the catalog records a digest, while the digests agree. Reading
 //! thumbnails reads no source; storing one changes no other row.
@@ -92,7 +93,8 @@ impl Catalog {
     /// when the observation it was decoded under is still the asset's current
     /// one and the asset is neither Retired nor Trashed. Returns whether it was
     /// stored: a source that changed after it was read stores nothing, and a
-    /// current row for the same digest is kept as written by its first decode.
+    /// current row for the same digest and stretch is kept as written by its
+    /// first decode; one under another stretch is replaced.
     ///
     /// # Errors
     /// `NotFound` for an unknown asset; `PersistenceFailure`.
@@ -102,17 +104,21 @@ impl Catalog {
         let asset_id = thumbnail.asset_id.to_string();
         let stored = write_txn!(self, |conn| {
             let asset = load_asset(conn, thumbnail.asset_id).await?;
-            let existing: Option<String> = sqlx::query_scalar(
-                "SELECT fingerprint FROM frame_thumbnails WHERE asset_id = ?1 AND sha256 = ?2",
+            let existing: Option<(String, String)> = sqlx::query_as(
+                "SELECT fingerprint, stretch FROM frame_thumbnails \
+                 WHERE asset_id = ?1 AND sha256 = ?2",
             )
             .bind(&asset_id)
             .bind(&thumbnail.sha256)
             .fetch_optional(&mut *conn)
             .await?;
-            let kept = existing
-                .map(|recorded| from_json::<ObservationFingerprint>(&recorded))
-                .transpose()?
-                .is_some_and(|recorded| fingerprint_matches(&asset.fingerprint, &recorded));
+            let kept = match existing {
+                Some((recorded, rendered)) => {
+                    fingerprint_matches(&asset.fingerprint, &from_json(&recorded)?)
+                        && from_json::<AppliedStretch>(&rendered)? == thumbnail.stretch
+                }
+                None => false,
+            };
             if current(&asset, thumbnail) && !kept {
                 sqlx::query("DELETE FROM frame_thumbnails WHERE asset_id = ?1 AND sha256 <> ?2")
                     .bind(&asset_id)
