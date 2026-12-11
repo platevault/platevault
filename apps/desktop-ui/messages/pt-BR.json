@@ -6155,6 +6155,7 @@
   "project_group_framing_n": "{rig} · Enquadramento {n}",
   "project_group_kind_group": "Grupo",
   "project_group_mark_panel": "Marcar como painel",
+  "project_group_marked_panel": "{name} marcado como painel",
   "project_group_missing": "um grupo ausente do Projeto",
   "project_group_new": "Novo grupo",
   "project_group_remove": "Remover grupo",
