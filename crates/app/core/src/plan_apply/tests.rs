@@ -3479,6 +3479,58 @@ async fn an_executor_pause_over_unreleased_claims_is_a_recovery_pause() {
         "31 stranded claims and the stale item"
     );
     assert_eq!(count_items_in(&db, plan_id, "pending").await, 8, "the rest is left for resume");
+
+    // Resume must run exactly those eight. Point their rows at real sources
+    // under the temp dir (the executor items above carried absolute paths;
+    // resume rebuilds them from the rows), then stamp their snapshots.
+    let pending_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM plan_items WHERE plan_id = ? AND item_state = 'pending' ORDER BY item_index",
+    )
+    .bind(plan_id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(pending_ids.len(), 8);
+    for (n, id) in pending_ids.iter().enumerate() {
+        let from = root.join(format!("resume-src-{n}.fits"));
+        std::fs::write(&from, b"data").unwrap();
+        sqlx::query(
+            "UPDATE plan_items SET from_relative_path = ?, to_relative_path = ? WHERE id = ?",
+        )
+        .bind(from.as_str())
+        .bind(root.join(format!("resume-dest-{n}.fits")).as_str())
+        .bind(id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+    stamp_snapshots(&db, plan_id).await;
+    let run = apply_repo::get_active_run(db.pool(), plan_id).await.unwrap().unwrap();
+    resume_plan(db.pool(), &bus, plan_id, &run.id).await.expect("resume");
+    for _ in 0..400 {
+        let state = repo::get_plan(db.pool(), plan_id, false).await.unwrap().state;
+        if state != "applying" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(count_items_in(&db, plan_id, "pending").await, 0, "resume ran the pending rows");
+    assert_eq!(count_items_in(&db, plan_id, "applying").await, 0);
+    assert_eq!(count_items_in(&db, plan_id, "succeeded").await, 8, "all eight succeeded");
+    assert_eq!(
+        count_items_in(&db, plan_id, "failed").await,
+        32,
+        "the stranded claims stay failed for review"
+    );
+    for (n, id) in pending_ids.iter().enumerate() {
+        let (state, reason) = item_state_and_reason(&db, id).await;
+        assert_eq!((state.as_str(), reason), ("succeeded", None), "{id}");
+        assert!(root.join(format!("resume-dest-{n}.fits")).exists(), "{id} moved");
+        assert!(!root.join(format!("resume-src-{n}.fits")).exists(), "{id} source gone");
+        let events = item_events(&db, id).await;
+        assert_eq!(events.len(), 1, "{id}: one terminal event, {events:?}");
+        assert_eq!(events[0].1, "succeeded");
+    }
 }
 
 // ── G-RUNSTATE-TRUTH: a reported lifecycle state is a written one ────────────
