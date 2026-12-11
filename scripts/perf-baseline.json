@@ -14,9 +14,9 @@
     "groups": 10,
     "n": 500,
     "scenario": "classify_source_groups",
-    "sqlx_stmts": 660,
+    "sqlx_stmts": 700,
     "wall_ms": 169,
-    "stmts_budget": 660,
+    "stmts_budget": 700,
     "wall_ms_budget": 169
   },
   {

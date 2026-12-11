@@ -1190,11 +1190,15 @@ async fn rekey_file_overrides_moves_a_files_overrides_and_keeps_existing_ones() 
         .await
         .unwrap();
 
+    let mut paths: Vec<String> = list_file_overrides_for_group(pool, "sg-rekey")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|o| o.relative_file_path)
+        .collect();
+    paths.dedup();
+    assert_eq!(paths, ["a/b.fits", "a\\b.fits", "x.fits"]);
     let mut conn = pool.acquire().await.unwrap();
-    assert_eq!(
-        list_file_override_paths_conn(&mut conn, "sg-rekey").await.unwrap(),
-        ["a/b.fits", "a\\b.fits", "x.fits"]
-    );
     rekey_file_overrides_conn(&mut conn, "sg-rekey", "a/b.fits", "a\\b.fits").await.unwrap();
     drop(conn);
 

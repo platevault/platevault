@@ -442,10 +442,12 @@ pub async fn classify(
     {
         return Err(stale_classification(&req.inbox_item_id));
     }
+    // The group's children as the fence read them; no write comes before
+    // their reuse below.
+    let mut children = None;
     if let (Some(sg_id), Some(before)) = (item.source_group_id.as_deref(), &revision_before) {
-        check_group_revision(conn, sg_id, before, &req.inbox_item_id).await?;
         // A group with a plan-linked child is never rescanned, from any entry.
-        refuse_if_group_linked(conn, sg_id).await?;
+        children = Some(fence_group(conn, sg_id, before, &req.inbox_item_id).await?);
         if !item.group_key.is_empty() && !is_master_item && item.state == "plan_open" {
             return Err(has_open_plan(&item.id));
         }
@@ -466,6 +468,7 @@ pub async fn classify(
         let resp = classify_child_conn(
             conn,
             &group,
+            children.as_deref().unwrap_or_default(),
             &item,
             &file_work,
             &current,
@@ -488,9 +491,14 @@ pub async fn classify(
     // The group's overrides as they are now, read in this transaction.
     let group_overrides = match item.source_group_id.as_deref() {
         Some(sg_id) => Some(
-            read_group_overrides_conn(conn, sg_id, &current, sg_id_for_split.is_some())
-                .await
-                .map_err(|e| db_internal_ctx(e, "classify: read file overrides"))?,
+            read_group_overrides_conn(
+                conn,
+                sg_id,
+                &current,
+                children.as_deref().filter(|_| sg_id_for_split.is_some()),
+            )
+            .await
+            .map_err(|e| db_internal_ctx(e, "classify: read file overrides"))?,
         ),
         None => None,
     };
@@ -737,10 +745,18 @@ async fn group_revision_conn(
     conn: &mut SqliteConnection,
     source_group_id: &str,
 ) -> persistence_core::DbResult<String> {
-    let mut rows = repo::list_inbox_sub_items_conn(conn, source_group_id).await?;
+    let rows = repo::list_inbox_sub_items_conn(conn, source_group_id).await?;
+    Ok(revision_of(rows.iter()))
+}
+
+/// The revision text of `children`: one text that changes with every child
+/// write (id, key, signature, count, state and scan time), in id order.
+fn revision_of<'a>(
+    children: impl Iterator<Item = &'a persistence_inbox::repositories::inbox::InboxItemRow>,
+) -> String {
+    let mut rows: Vec<_> = children.collect();
     rows.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(rows
-        .iter()
+    rows.iter()
         .map(|r| {
             format!(
                 "{}|{}|{}|{}|{}|{}",
@@ -753,7 +769,7 @@ async fn group_revision_conn(
             )
         })
         .collect::<Vec<_>>()
-        .join("\n"))
+        .join("\n")
 }
 
 /// [`group_revision_conn`] on a connection of its own, read before a scan.
@@ -768,38 +784,34 @@ pub(crate) async fn group_revision(
         .map_err(|e| db_internal_ctx(e, "classify: read group revision"))
 }
 
-/// Refuse with `ClassificationStale` when the group's children changed since
-/// `before` was read: another classify wrote the group during this scan.
-pub(crate) async fn check_group_revision(
+/// The write transaction's fence for a rescan of `source_group_id`, from
+/// one read of the group's items and their plan links. Refuse with
+/// `ClassificationStale` when the children changed since `before` was read
+/// (another classify wrote the group during this scan), then with
+/// `InboxHasOpenPlan` when a plan links any item of the group: a rescan could
+/// regroup a file into or out of that item, so the whole group waits until
+/// the plan is done. Call it in the write transaction, before any write.
+///
+/// Returns the children (group key not `''`) as read, ordered by group key,
+/// so the caller does not read them again before its first write.
+pub(crate) async fn fence_group(
     conn: &mut SqliteConnection,
     source_group_id: &str,
     before: &str,
     key: &str,
-) -> Result<(), ContractError> {
-    let now = group_revision_conn(conn, source_group_id)
+) -> Result<Vec<persistence_inbox::repositories::inbox::InboxItemRow>, ContractError> {
+    let items = repo::list_group_items_with_plan_links_conn(conn, source_group_id)
         .await
         .map_err(|e| db_internal_ctx(e, "classify: re-read group revision"))?;
-    if now == before {
-        Ok(())
-    } else {
-        Err(stale_classification(key))
+    let linked = items.iter().filter(|(_, l)| *l).map(|(r, _)| r.id.clone()).min();
+    let children: Vec<_> =
+        items.into_iter().map(|(r, _)| r).filter(|r| !r.group_key.is_empty()).collect();
+    if revision_of(children.iter()) != before {
+        return Err(stale_classification(key));
     }
-}
-
-/// Refuse with `InboxHasOpenPlan` when a plan links any child of
-/// `source_group_id`: a rescan could regroup a file into or out of that
-/// child, so the whole group waits until the plan is done. Call it in the
-/// write transaction, before any write.
-pub(crate) async fn refuse_if_group_linked(
-    conn: &mut SqliteConnection,
-    source_group_id: &str,
-) -> Result<(), ContractError> {
-    let linked = repo::list_plan_linked_item_ids_conn(conn, source_group_id)
-        .await
-        .map_err(|e| db_internal_ctx(e, "classify: read plan links"))?;
-    match linked.first() {
-        Some(id) => Err(has_open_plan(id)),
-        None => Ok(()),
+    match linked {
+        Some(id) => Err(has_open_plan(&id)),
+        None => Ok(children),
     }
 }
 
@@ -914,11 +926,11 @@ pub async fn classify_source_group(
         .begin()
         .await
         .map_err(|e| db_internal_ctx(e, "classify source group: begin transaction"))?;
-    check_group_revision(&mut tx, &sg.id, &revision_before, &sg.id).await?;
-    refuse_if_group_linked(&mut tx, &sg.id).await?;
+    let before = fence_group(&mut tx, &sg.id, &revision_before, &sg.id).await?;
     let children = classify_group_conn(
         &mut tx,
         &group,
+        &before,
         &scan.file_work,
         &current,
         &identity_by_path,
@@ -973,9 +985,9 @@ struct GroupOverrides {
     child_manual: HashMap<String, repo::ManualOverrideRow>,
 }
 
-/// Read the group's durable overrides and, when `with_children`, its
-/// children's manual frame types, keyed by the files the scan read
-/// ([`file_for_stored_text`]).
+/// Read the group's durable overrides and, when given its `children` (as
+/// [`fence_group`] read them), their manual frame types, keyed by the files
+/// the scan read ([`file_for_stored_text`]).
 ///
 /// # Errors
 /// Any read error: the caller aborts rather than plan without an override.
@@ -983,7 +995,7 @@ async fn read_group_overrides_conn(
     conn: &mut SqliteConnection,
     source_group_id: &str,
     current: &[(String, &Path)],
-    with_children: bool,
+    children: Option<&[persistence_inbox::repositories::inbox::InboxItemRow]>,
 ) -> persistence_core::DbResult<GroupOverrides> {
     let rows = repo::list_file_overrides_for_group_conn(conn, source_group_id).await?;
     let paths = rows
@@ -993,11 +1005,12 @@ async fn read_group_overrides_conn(
                 .map_or_else(|| o.relative_file_path.clone(), |(text, _)| text.clone())
         })
         .collect();
-    let child_manual = if with_children {
-        let files: Vec<&str> = current.iter().map(|(text, _)| text.as_str()).collect();
-        read_child_manual_overrides_conn(conn, source_group_id, &files).await?
-    } else {
-        HashMap::new()
+    let child_manual = match children {
+        Some(children) => {
+            let files: Vec<&str> = current.iter().map(|(text, _)| text.as_str()).collect();
+            read_child_manual_overrides_conn(conn, children, &files).await?
+        }
+        None => HashMap::new(),
     };
     Ok(GroupOverrides { rows, paths, child_manual })
 }
@@ -1090,6 +1103,7 @@ fn effective_records(
 /// overrides stored under a file's old backslash text to the file's own text
 /// (bd astro-plan-3pvvc), mark stale the durable overrides whose file changed
 /// (spec 041 FR-046 / R-4), and replace the children from `plan` when given.
+/// Returns the children as written when `plan` is given.
 ///
 /// # Errors
 /// Any write error: the caller rolls the classify back.
@@ -1100,9 +1114,9 @@ async fn write_group_conn(
     current: &[(String, &Path)],
     identity_by_path: &HashMap<&Path, &FileIdentity>,
     plan: Option<&SubItemPlan>,
-) -> Result<(), ContractError> {
+) -> Result<Option<Vec<persistence_inbox::repositories::inbox::InboxItemRow>>, ContractError> {
     let sg_id = group.source_group_id;
-    rekey_old_text_file_overrides(conn, sg_id, current)
+    rekey_old_text_file_overrides(conn, sg_id, &overrides.rows, current)
         .await
         .map_err(|e| db_internal_ctx(e, "classify: move file overrides stored under old text"))?;
     let stale =
@@ -1112,20 +1126,19 @@ async fn write_group_conn(
             .await
             .map_err(|e| db_internal_ctx(e, "classify: mark file override stale"))?;
     }
-    if let Some(plan) = plan {
-        materialize_sub_items_tx(
-            conn,
-            sg_id,
-            group.root_id,
-            group.relative_path,
-            group.lane,
-            plan,
-            &overrides.child_manual,
-        )
-        .await
-        .map_err(|e| db_internal_ctx(e, "classify: materialize sub-items"))?;
-    }
-    Ok(())
+    let Some(plan) = plan else { return Ok(None) };
+    materialize_sub_items_tx(
+        conn,
+        sg_id,
+        group.root_id,
+        group.relative_path,
+        group.lane,
+        plan,
+        &overrides.child_manual,
+    )
+    .await
+    .map(Some)
+    .map_err(|e| db_internal_ctx(e, "classify: materialize sub-items"))
 }
 
 /// The folder pipeline for a source group, in the caller's write
@@ -1138,21 +1151,21 @@ async fn write_group_conn(
 async fn classify_group_conn(
     conn: &mut SqliteConnection,
     group: &GroupTarget<'_>,
+    children: &[persistence_inbox::repositories::inbox::InboxItemRow],
     file_work: &[FileWork],
     current: &[(String, &Path)],
     identity_by_path: &HashMap<&Path, &FileIdentity>,
     preview_ctx: &PreviewContext,
 ) -> Result<Vec<persistence_inbox::repositories::inbox::InboxItemRow>, ContractError> {
-    let overrides = read_group_overrides_conn(conn, group.source_group_id, current, true)
+    let overrides = read_group_overrides_conn(conn, group.source_group_id, current, Some(children))
         .await
         .map_err(|e| db_internal_ctx(e, "classify: read file overrides"))?;
     let records = effective_records(file_work, Some(&overrides), &[]);
     let identities: Vec<FileIdentity> = file_work.iter().map(|w| w.identity.clone()).collect();
     let plan = plan_sub_items(&identities, &records).with_previews(preview_ctx);
-    write_group_conn(conn, group, &overrides, current, identity_by_path, Some(&plan)).await?;
-    repo::list_inbox_sub_items_conn(conn, group.source_group_id)
-        .await
-        .map_err(|e| db_internal_ctx(e, "classify: list sub-items"))
+    Ok(write_group_conn(conn, group, &overrides, current, identity_by_path, Some(&plan))
+        .await?
+        .unwrap_or_default())
 }
 
 /// Classify a materialized child: run the folder pipeline for its group
@@ -1171,14 +1184,23 @@ async fn classify_group_conn(
 async fn classify_child_conn(
     conn: &mut SqliteConnection,
     group: &GroupTarget<'_>,
+    children: &[persistence_inbox::repositories::inbox::InboxItemRow],
     item: &persistence_inbox::repositories::inbox::InboxItemRow,
     file_work: &[FileWork],
     current: &[(String, &Path)],
     identity_by_path: &HashMap<&Path, &FileIdentity>,
     preview_ctx: &PreviewContext,
 ) -> Result<Result<ClassifyResponse, ContractError>, ContractError> {
-    let children =
-        classify_group_conn(conn, group, file_work, current, identity_by_path, preview_ctx).await?;
+    let children = classify_group_conn(
+        conn,
+        group,
+        children,
+        file_work,
+        current,
+        identity_by_path,
+        preview_ctx,
+    )
+    .await?;
     let Some(child) = children.into_iter().find(|c| c.group_key == item.group_key) else {
         return Ok(Err(ContractError::new(
             ErrorCode::InboxItemNotFound,
@@ -1616,15 +1638,21 @@ fn match_stored_key<'a, T>(
 /// key. A path moves only when [`file_for_stored_text`] names a file for it;
 /// otherwise its rows stay where they are and apply to no file, as for a
 /// file that left the scan.
+///
+/// `rows` are the group's overrides as read in this transaction, in path
+/// order ([`read_group_overrides_conn`]); nothing has written them since.
 async fn rekey_old_text_file_overrides(
     conn: &mut SqliteConnection,
     source_group_id: &str,
+    rows: &[persistence_inbox::repositories::inbox::FileOverrideRow],
     current: &[(String, &Path)],
 ) -> persistence_core::DbResult<()> {
-    for stored in repo::list_file_override_paths_conn(conn, source_group_id).await? {
-        if let Some((text, _)) = file_for_stored_text(&stored, current) {
-            if *text != stored {
-                repo::rekey_file_overrides_conn(conn, source_group_id, &stored, text).await?;
+    let mut stored_paths: Vec<&str> = rows.iter().map(|o| o.relative_file_path.as_str()).collect();
+    stored_paths.dedup();
+    for stored in stored_paths {
+        if let Some((text, _)) = file_for_stored_text(stored, current) {
+            if text.as_str() != stored {
+                repo::rekey_file_overrides_conn(conn, source_group_id, stored, text).await?;
             }
         }
     }
@@ -1902,14 +1930,14 @@ async fn write_sub_items(
 ) -> Result<(), ContractError> {
     let mut tx =
         pool.begin().await.map_err(|e| db_internal_ctx(e, "classify: begin sub-item write"))?;
-    check_group_revision(&mut tx, source_group_id, revision_before, source_group_id).await?;
-    refuse_if_group_linked(&mut tx, source_group_id).await?;
+    let children = fence_group(&mut tx, source_group_id, revision_before, source_group_id).await?;
+    // The staged writes touch overrides and evidence, never `inbox_items`, so
+    // `children` is still the group's children.
     crate::reclassify::write_staged_overrides(&mut tx, source_group_id, staged).await?;
     let files: Vec<&str> = plan.file_texts().collect();
-    let manual_by_path =
-        read_child_manual_overrides_conn(&mut tx, source_group_id, &files)
-            .await
-            .map_err(|e| db_internal_ctx(e, "classify: read child manual overrides"))?;
+    let manual_by_path = read_child_manual_overrides_conn(&mut tx, &children, &files)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: read child manual overrides"))?;
     materialize_sub_items_tx(
         &mut tx,
         source_group_id,
@@ -1934,10 +1962,9 @@ async fn write_sub_items(
 /// Any read error: the caller aborts rather than drop a manual type.
 async fn read_child_manual_overrides_conn(
     conn: &mut SqliteConnection,
-    source_group_id: &str,
+    children: &[persistence_inbox::repositories::inbox::InboxItemRow],
     files: &[&str],
 ) -> persistence_core::DbResult<HashMap<String, repo::ManualOverrideRow>> {
-    let children = repo::list_inbox_sub_items_conn(conn, source_group_id).await?;
     let ids: Vec<&str> = children.iter().map(|r| r.id.as_str()).collect();
     let mut by_file: HashMap<String, repo::ManualOverrideRow> = HashMap::new();
     for row in repo::list_manual_overrides_for_items_conn(conn, &ids).await? {
@@ -2109,7 +2136,7 @@ pub(crate) async fn materialize_sub_items_tx(
     lane: &str,
     plan: &SubItemPlan,
     manual_by_path: &HashMap<String, repo::ManualOverrideRow>,
-) -> persistence_core::DbResult<()> {
+) -> persistence_core::DbResult<Vec<persistence_inbox::repositories::inbox::InboxItemRow>> {
     let child_count = i64::try_from(plan.groups.len()).unwrap_or(i64::MAX);
 
     // ── Step 1: upsert sub-items; collect persisted ids ───────────────────────
@@ -2118,7 +2145,7 @@ pub(crate) async fn materialize_sub_items_tx(
     // pre-existing row's id). All subsequent batch writes key on persisted_id,
     // not on the freshly-generated candidate id (issue #854).
     // Callers refuse a group with a plan-linked child before this runs
-    // (`refuse_if_group_linked`).
+    // (`fence_group`).
     let mut seeds: Vec<SubItemSeed<'_>> = Vec::with_capacity(plan.groups.len());
     for group in &plan.groups {
         let file_count = i64::try_from(group.files.len()).unwrap_or(i64::MAX);
@@ -2147,15 +2174,21 @@ pub(crate) async fn materialize_sub_items_tx(
     // ── Step 6: orphan cleanup, also when no group is left ────────────────────
     let current_keys: std::collections::HashSet<&str> =
         plan.groups.iter().map(|g| g.group_key.as_str()).collect();
-    let existing = repo::list_inbox_sub_items_conn(conn, source_group_id).await?;
-    for row in existing {
-        if !current_keys.contains(row.group_key.as_str()) {
-            repo::delete_sub_item_if_unlinked_conn(conn, &row.id).await?;
+    // The children left after the cleanup are returned as written: nothing
+    // below writes `inbox_items`.
+    let mut children = repo::list_inbox_sub_items_conn(conn, source_group_id).await?;
+    let mut deleted = std::collections::HashSet::new();
+    for row in &children {
+        if !current_keys.contains(row.group_key.as_str())
+            && repo::delete_sub_item_if_unlinked_conn(conn, &row.id).await?
+        {
+            deleted.insert(row.id.clone());
         }
     }
+    children.retain(|r| !deleted.contains(&r.id));
 
     repo::update_source_group_child_count_conn(conn, source_group_id, child_count).await?;
-    Ok(())
+    Ok(children)
 }
 
 /// Steps 2-5 of [`materialize_sub_items_tx`]: replace the evidence, metadata,

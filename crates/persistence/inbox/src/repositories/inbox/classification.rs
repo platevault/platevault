@@ -651,25 +651,6 @@ pub async fn list_file_overrides_for_group_conn(
     .await?)
 }
 
-/// The distinct file paths that have at least one override in
-/// `source_group_id`, in path order.
-///
-/// # Errors
-/// Returns [`persistence_core::DbError::Database`] on connection failure.
-pub async fn list_file_override_paths_conn(
-    conn: &mut SqliteConnection,
-    source_group_id: &str,
-) -> DbResult<Vec<String>> {
-    Ok(sqlx::query_scalar(
-        "SELECT DISTINCT relative_file_path FROM inbox_file_overrides
-         WHERE source_group_id = ?
-         ORDER BY relative_file_path",
-    )
-    .bind(source_group_id)
-    .fetch_all(&mut *conn)
-    .await?)
-}
-
 /// Move every override of the file `from` in `source_group_id` to the file
 /// `to`, with its value, recorded file identity, staleness flag and set time.
 ///
