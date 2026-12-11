@@ -15,8 +15,8 @@ use contracts_core::updates::UpdatePhase;
 use desktop_services::update::offer::Offers;
 use desktop_services::update::{LaunchedApp, Updater};
 use desktop_shell::commands::library_update;
-use desktop_shell::library_shell;
-use platevault_core::preferences::{PreferenceStore, PREFERENCES_FILE};
+use desktop_shell::library_shell::{self, DATA_DIR_ENV};
+use platevault_core::preferences::PreferenceStore;
 use serde_json::json;
 use tauri::test::{mock_builder, mock_context, noop_assets};
 use tauri::Manager;
@@ -85,17 +85,19 @@ fn library_startup_registers_updates_and_a_manual_check_makes_the_offer() {
         .plugins
         .0
         .insert("updater".to_owned(), json!({ "pubkey": public_key(), "endpoints": [endpoint] }));
-    let app = mock_builder().build(context).expect("mock app");
+    // The settings store goes beside an isolated catalog, as a test run's does.
     let store = tempfile::tempdir().expect("store dir");
-    let preferences = PreferenceStore::open(store.path().join(PREFERENCES_FILE));
+    std::env::set_var(DATA_DIR_ENV, store.path());
 
-    // The host's own startup step, as `library_shell::run` calls it.
-    library_shell::manage_preferences_and_updates(
-        app.handle(),
-        preferences,
+    // `library_shell::run` gets its app only from this step.
+    let app = library_shell::build_host(
+        mock_builder(),
+        context,
         LaunchedApp::record(),
         Updater::for_local_feed,
-    );
+    )
+    .expect("library host");
+    assert!(app.try_state::<Arc<PreferenceStore>>().is_some(), "the settings store is managed");
 
     let handle = app.handle();
     assert_eq!(library_update::status(handle).expect("status").phase, UpdatePhase::Idle);
