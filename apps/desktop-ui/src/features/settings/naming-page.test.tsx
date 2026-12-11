@@ -84,7 +84,7 @@ describe("Settings › Naming", () => {
       await user.clear(field)
       await user.type(field, "{{nope}")
       await waitFor(() => expect(field).toHaveAccessibleDescription(new RegExp(escapeRegExp(m.naming_template_error_unknown_token()))))
-      expect(field).not.toHaveAccessibleDescription(new RegExp(escapeRegExp(m.action_failure_invalid_input())))
+      expect(field).not.toHaveAccessibleDescription(new RegExp(escapeRegExp(m.action_failure_invalid_input().replace(/[.!?]$/, ""))))
       await waitFor(() => expect(save()).toHaveAttribute("aria-disabled", "true"))
 
       await user.clear(field)
