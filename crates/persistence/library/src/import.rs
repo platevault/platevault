@@ -830,7 +830,7 @@ mod tests {
 
     use super::*;
 
-    // An import with no items; a second connection then commits an item row
+    // An import with no items; a second connection then commits a valid item
     // between the snapshot reader's row read and its items read.
     #[tokio::test]
     async fn import_reads_row_and_items_from_one_snapshot() {
@@ -854,13 +854,26 @@ mod tests {
         let record = catalog.record_import(&draft).await.unwrap();
         let id = record.id.to_string();
         let mut conn = catalog.reader().await.unwrap();
+        let relative = NativePath::from_path(std::path::Path::new("a.fits"));
+        let source = path_key(&NativePath::from_path(&dir.path().join("a.fits")));
+        let detail = serde_json::json!({
+            "relativePath": relative,
+            "sizeBytes": 5,
+            "excluded": false,
+            "fallbacks": [],
+            "landed": false,
+            "indexed": false,
+        })
+        .to_string();
         let read = load_import_snapshot(&mut conn, record.id, || async {
             let mut writer = catalog.writer().await.unwrap();
             sqlx::query(
                 "INSERT INTO import_items (op_id, seq, source_path, phase, detail) \
-                 VALUES (?1, 0, x'01', 'ready', '{}')",
+                 VALUES (?1, 0, ?2, 'ready', ?3)",
             )
             .bind(&id)
+            .bind(&source)
+            .bind(&detail)
             .execute(&mut *writer)
             .await
             .unwrap();
@@ -870,14 +883,10 @@ mod tests {
         .unwrap();
         drop(conn);
         assert!(read.items.is_empty(), "{read:?}");
-        let mut conn = catalog.reader().await.unwrap();
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM import_items WHERE op_id = ?1")
-            .bind(&id)
-            .fetch_one(&mut *conn)
-            .await
-            .unwrap();
-        assert_eq!(count, 1, "the writer committed after the first read");
-        drop(conn);
+        let fresh = catalog.import_record(record.id).await.unwrap();
+        assert_eq!(fresh.items.len(), 1, "the writer committed after the first read");
+        assert_eq!(fresh.items[0].item.relative_path, relative);
+        assert_eq!(fresh.items[0].item.size_bytes, 5);
         catalog.close().await.unwrap();
     }
 }

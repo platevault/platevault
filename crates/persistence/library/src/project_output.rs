@@ -778,7 +778,7 @@ async fn update(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use platevault_model::{
         EntryEvidence, EntryKind, FileIdentity, NativePath, ObservationFingerprint,

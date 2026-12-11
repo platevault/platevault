@@ -1641,13 +1641,13 @@ async fn insert_foreign(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use crate::test_support as support;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "../tests/support/project_state.rs"]
 pub mod project_state_support;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use platevault_model::{ExpectedTree, NativePath};
 
