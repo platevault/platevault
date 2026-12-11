@@ -338,7 +338,8 @@ async fn a_lost_session_reply_never_launches_a_second_app() {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let log = std::fs::read_to_string(dir.path().join("launches.log")).unwrap_or_default();
         let mut per_attempt = std::collections::BTreeMap::<&str, usize>::new();
-        for id in log.lines() {
+        for line in log.lines() {
+            let id = line.split(' ').next().unwrap_or_default();
             *per_attempt.entry(id).or_default() += 1;
         }
         assert!(
@@ -399,6 +400,122 @@ async fn a_failed_launch_sends_no_delete_to_a_foreign_listener() {
     let log = std::fs::read_to_string(dir.path().join("foreign-requests.log")).unwrap_or_default();
     assert!(log.contains("listening"), "no foreign listener ran: {log:?}");
     assert!(!log.contains("DELETE"), "a foreign listener got a DELETE: {log:?}");
+}
+
+/// The launched apps' `launches.log` beside `dir`'s stand-ins: one
+/// `(instance id, pid)` per launch.
+fn launches(dir: &Path) -> Vec<(String, u32)> {
+    let log = std::fs::read_to_string(dir.join("launches.log")).unwrap_or_default();
+    log.lines()
+        .filter_map(|l| {
+            let (id, pid) = l.split_once(' ')?;
+            Some((id.to_owned(), pid.parse().ok()?))
+        })
+        .collect()
+}
+
+/// Whether `pid` still runs (Linux: `/proc`; elsewhere unknown, `false`).
+fn alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .is_ok_and(|stat| stat.rsplit_once(')').is_some_and(|(_, rest)| !rest.starts_with(" Z")))
+}
+
+/// Run `driver` (a stand-in name) against a counted app, expecting the
+/// launch to fail inside `limit`; returns the error and the stand-ins' dir.
+async fn failed_launch(driver: &str, limit: Duration) -> (anyhow::Error, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let driver = standin_named(dir.path(), driver);
+    let app = standin_named(dir.path(), "pv-counted");
+    let launch = E2eApp::launch_through(driver.as_os_str(), &app, Duration::from_secs(3));
+    let err = match tokio::time::timeout(limit, launch).await {
+        Ok(Ok(_)) => panic!("{} launched", driver.display()),
+        Ok(Err(err)) => err,
+        Err(_) => panic!("the launch outlived {limit:?}: {}", driver.display()),
+    };
+    (err, dir)
+}
+
+/// A driver that answers the session request naming the app with HTTP 500
+/// `unknown error` (the reply thirtyfour resends a session request on, and
+/// `tauri-webdriver` relaunches its app on) launches the app exactly once
+/// per attempt: the request is never resent to it.
+#[tokio::test]
+async fn an_unknown_error_reply_never_launches_a_second_app() {
+    let (err, dir) = failed_launch("pv-standin-unknown500", Duration::from_secs(30)).await;
+    assert!(err.downcast_ref::<AppExited>().is_none(), "{err:#}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let spawns = std::fs::read_to_string(dir.path().join("spawns.log")).unwrap_or_default();
+    let mut per_attempt = std::collections::BTreeMap::<&str, usize>::new();
+    for id in spawns.lines() {
+        *per_attempt.entry(id).or_default() += 1;
+    }
+    assert_eq!(per_attempt.len(), 3, "one launch per attempt: {per_attempt:?}: {err:#}");
+    assert!(per_attempt.values().all(|&n| n == 1), "a second launch: {per_attempt:?}");
+}
+
+/// A port that a process outside the driver's tree serves, while the
+/// driver itself still runs, is never sent a request: neither the session
+/// request naming the app nor a cleanup DELETE. Linux only: there the
+/// harness can tell whose tree a listener is in.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_port_served_outside_the_drivers_tree_is_sent_nothing() {
+    let (err, dir) = failed_launch("pv-standin-squatter", Duration::from_secs(30)).await;
+    assert!(err.downcast_ref::<AppExited>().is_none(), "{err:#}");
+    let log = std::fs::read_to_string(dir.path().join("foreign-requests.log")).unwrap_or_default();
+    assert!(log.contains("listening"), "no squatter ran: {log:?}");
+    assert!(!log.contains("POST") && !log.contains("DELETE"), "the squatter got: {log:?}");
+    assert!(launches(dir.path()).is_empty(), "an app launched: {err:#}");
+}
+
+/// A reply lost during the timeout setup, or during the window list, ends
+/// the attempt at once: the driver gets no further request (no second
+/// window list, no cleanup DELETE), and its tree is killed, app included.
+#[tokio::test]
+async fn a_reply_lost_after_the_session_opened_ends_the_attempt() {
+    for (driver, dropped) in
+        [("pv-standin-droptimeouts", "/timeouts"), ("pv-standin-dropwindows", "/window/handles")]
+    {
+        let started = std::time::Instant::now();
+        let (err, dir) = failed_launch(driver, Duration::from_secs(30)).await;
+        assert!(err.downcast_ref::<AppExited>().is_none(), "{err:#}");
+        assert!(started.elapsed() < Duration::from_secs(9), "{:?}: {err:#}", started.elapsed());
+        let log =
+            std::fs::read_to_string(dir.path().join("driver-requests.log")).unwrap_or_default();
+        let lines: Vec<&str> = log.lines().collect();
+        let dropped_at = lines.iter().position(|l| l.contains(dropped));
+        let dropped_at = dropped_at.unwrap_or_else(|| panic!("{dropped} never sent: {lines:?}"));
+        // Requests after the lost reply: only the next attempt's, which
+        // starts with its own session request.
+        let after: Vec<&&str> = lines[dropped_at + 1..]
+            .iter()
+            .take_while(|l| !l.starts_with("GET /status") && !l.starts_with("POST /session "))
+            .collect();
+        assert!(after.is_empty(), "{driver}: requests after the lost reply: {after:?}");
+        assert!(!log.contains("DELETE"), "{driver}: a cleanup DELETE after a lost reply: {log:?}");
+        if cfg!(target_os = "linux") {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            for (_, pid) in launches(dir.path()) {
+                assert!(!alive(pid), "{driver}: app {pid} outlived its attempt");
+            }
+        }
+    }
+}
+
+/// A launch cancelled mid-attempt (its future dropped, as an outer timeout
+/// does) still kills the attempt's tree, app included.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_cancelled_launch_leaves_no_app_behind() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let driver = standin_named(dir.path(), "pv-standin-hangdriver");
+    let app = standin_named(dir.path(), "pv-counted");
+    let launch = E2eApp::launch_through(driver.as_os_str(), &app, Duration::from_secs(30));
+    assert!(tokio::time::timeout(Duration::from_secs(3), launch).await.is_err(), "it ended");
+    let pids: Vec<u32> = launches(dir.path()).into_iter().map(|(_, pid)| pid).collect();
+    assert_eq!(pids.len(), 1, "one app launched before the cancel: {pids:?}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(pids.iter().all(|&pid| !alive(pid)), "an app outlived the cancelled launch");
 }
 
 /// An app path the wrapper cannot run (a regular file that is not

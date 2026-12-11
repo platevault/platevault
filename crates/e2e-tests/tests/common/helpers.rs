@@ -11,7 +11,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 
@@ -22,7 +22,10 @@ use super::boot::{check_status_path, BridgeRun, InstanceEnv};
 // ---------------------------------------------------------------------------
 
 /// Kill and reap the `tauri-webdriver` CLI child process and every process
-/// it started (best-effort).
+/// it started, all within `limit`. Returns whether the whole tree is known
+/// to be gone: the group kill was confirmed and the driver reaped. The kill
+/// command and the reap are polled, never waited on, so nothing here
+/// outlives `limit`.
 ///
 /// `std::process::Child` does NOT kill on drop — letting it fall out of scope
 /// leaves the CLI alive and its port occupied (the CI TRY-2 leak).
@@ -33,40 +36,164 @@ use super::boot::{check_status_path, BridgeRun, InstanceEnv};
 /// wrapper and app. On Windows the tree under the driver is killed with
 /// `taskkill /T` while the driver still runs; `tauri-webdriver` also puts
 /// itself in a kill-on-close job object that ends the rest when it dies.
-pub(super) fn kill_driver_proc(child: &mut Child) {
-    // shortcut: `kill(1)` because the workspace forbids the `unsafe` a
-    // `killpg` call needs; replace it if a safe process-group API appears.
-    #[cfg(unix)]
-    let _ = Command::new("kill")
-        .args(["-KILL", "--", &format!("-{}", child.id())])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    #[cfg(windows)]
-    let _ = Command::new("taskkill")
-        .args(["/T", "/F", "/PID", &child.id().to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+pub(super) fn kill_driver_proc(child: &mut Child, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    let group = kill_group(child, until);
     let _ = child.kill();
-    let _ = child.wait();
+    let reaped = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break true,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            _ => break false,
+        }
+    };
+    group && reaped
 }
 
-/// The total time one cleanup request may take, connect to last byte.
+/// Run `cmd` to completion by `until`: its success, or `None` when it could
+/// not run or did not finish in time (it is then killed, not waited on).
+fn run_until(mut cmd: Command, until: Instant) -> Option<bool> {
+    let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status.success()),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                return None;
+            }
+        }
+    }
+}
+
+/// Signal the driver's whole process group by `until`: true when it was
+/// signalled, or holds no process at all.
+#[cfg(unix)]
+fn kill_group(child: &Child, until: Instant) -> bool {
+    // shortcut: `kill(1)` because the workspace forbids the `unsafe` a
+    // `killpg` call needs; replace it if a safe process-group API appears.
+    let group = format!("-{}", child.id());
+    let signal = |sig: &str| {
+        let mut cmd = Command::new("kill");
+        cmd.args([sig, "--", &group]);
+        run_until(cmd, until)
+    };
+    match signal("-KILL") {
+        Some(true) => true,
+        // `kill` fails on an empty group; `-0` then fails too.
+        Some(false) => signal("-0") == Some(false),
+        None => false,
+    }
+}
+
+/// Kill the tree under the driver by `until`: true when `taskkill` did, or
+/// the driver is already gone (its kill-on-close job then ended the rest).
+#[cfg(windows)]
+fn kill_group(child: &mut Child, until: Instant) -> bool {
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/T", "/F", "/PID", &child.id().to_string()]);
+    run_until(cmd, until) == Some(true) || matches!(child.try_wait(), Ok(Some(_)))
+}
+
+/// The total time one cleanup request may take, connect to last byte, and,
+/// separately, the total time the tree kill and reap may take.
 pub const CLEANUP_LIMIT: Duration = Duration::from_secs(2);
 
 /// End a launch attempt's driver: ask it to kill its app over the network
-/// only when `verified` (this attempt spawned it, saw it accept on
-/// `proxy_port`, and never lost a reply from it) and it still runs, then
-/// kill its whole process tree. A driver that exited, or one never seen
-/// serving, may have left its port to another listener, which must never be
-/// sent a DELETE: another `tauri-webdriver` kills its own app on any
-/// session DELETE.
-pub(super) fn end_driver(child: &mut Child, proxy_port: u16, verified: bool) {
+/// only when `verified` (this attempt spawned it, saw it serving on
+/// `proxy_port` from its own process tree, and never lost a reply from it)
+/// and it still runs, then kill its whole process tree. A driver that
+/// exited, or one never seen serving, may have left its port to another
+/// listener, which must never be sent a DELETE: another `tauri-webdriver`
+/// kills its own app on any session DELETE. Returns whether the tree is
+/// known to be gone ([`kill_driver_proc`]).
+///
+/// Call it only from the attempt's `Drop` (`app.rs`, `Attempt`).
+pub(super) fn end_driver(child: &mut Child, proxy_port: u16, verified: bool) -> bool {
     if verified && matches!(child.try_wait(), Ok(None)) {
         blocking_session_delete(proxy_port, CLEANUP_LIMIT);
     }
-    kill_driver_proc(child);
+    kill_driver_proc(child, CLEANUP_LIMIT)
+}
+
+/// Whether a listener on loopback `port` belongs to `child`'s tree: the
+/// driver, a descendant of it, or a process of its process group (the
+/// driver leads its own, [`spawn_logged`]). `Some(false)`: there is a
+/// listener on `port` and none of it is the tree's. `None`: no listener, or
+/// this OS gives no way to tell.
+///
+/// Linux only, from `/proc`: the listening sockets' inodes in
+/// `/proc/net/tcp{,6}` against the file descriptors of the tree's
+/// processes. A descendant orphaned by a dead parent, outside the group,
+/// reads as foreign.
+#[cfg(target_os = "linux")]
+pub(super) fn group_owns_listener(child: &Child, port: u16) -> Option<bool> {
+    let mut inodes = std::collections::HashSet::new();
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let Ok(text) = std::fs::read_to_string(table) else { continue };
+        for line in text.lines().skip(1) {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let (Some(local), Some(state), Some(inode)) =
+                (fields.get(1), fields.get(3), fields.get(9))
+            else {
+                continue;
+            };
+            let listening = *state == "0A";
+            let on_port = local
+                .rsplit_once(':')
+                .and_then(|(_, p)| u16::from_str_radix(p, 16).ok())
+                .is_some_and(|p| p == port);
+            if listening && on_port && *inode != "0" {
+                inodes.insert(format!("socket:[{inode}]"));
+            }
+        }
+    }
+    if inodes.is_empty() {
+        return None;
+    }
+    let root = child.id();
+    // `pid (comm) state ppid pgrp ...`; `comm` may hold spaces.
+    let mut procs: Vec<(u32, u32, u32)> = Vec::new();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else { continue };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+        let mut rest = stat.rsplit_once(')').map(|(_, r)| r.split_whitespace().skip(1));
+        let mut next = || rest.as_mut()?.next()?.parse().ok();
+        if let (Some(ppid), Some(pgrp)) = (next(), next()) {
+            procs.push((pid, ppid, pgrp));
+        }
+    }
+    let mut tree: std::collections::HashSet<u32> =
+        procs.iter().filter(|p| p.0 == root || p.2 == root).map(|p| p.0).collect();
+    loop {
+        let before = tree.len();
+        for p in &procs {
+            if tree.contains(&p.1) {
+                tree.insert(p.0);
+            }
+        }
+        if tree.len() == before {
+            break;
+        }
+    }
+    for pid in tree {
+        let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else { continue };
+        for fd in fds.flatten() {
+            if std::fs::read_link(fd.path())
+                .is_ok_and(|target| inodes.contains(&*target.to_string_lossy()))
+            {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
+}
+
+/// Elsewhere there is no check: a live driver on a freshly picked port is
+/// taken as the owner (the accepted gap, documented on the PR).
+#[cfg(not(target_os = "linux"))]
+pub(super) fn group_owns_listener(_child: &Child, _port: u16) -> Option<bool> {
+    None
 }
 
 /// Synchronously send `DELETE /session/e2e-cleanup` to the `tauri-webdriver`
@@ -78,8 +205,8 @@ pub(super) fn end_driver(child: &mut Child, proxy_port: u16, verified: bool) {
 /// The CLI kills the app process it launched after ANY `/session/{id}` DELETE
 /// round trip (it does not validate the id).
 fn blocking_session_delete(proxy_port: u16, limit: Duration) {
-    let until = std::time::Instant::now() + limit;
-    let left = || until.saturating_duration_since(std::time::Instant::now());
+    let until = Instant::now() + limit;
+    let left = || until.saturating_duration_since(Instant::now());
     let attempt = || -> std::io::Result<()> {
         use std::io::{Read, Write};
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], proxy_port));

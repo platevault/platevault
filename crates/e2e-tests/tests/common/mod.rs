@@ -65,6 +65,7 @@
 mod app;
 mod boot;
 mod fixtures;
+mod guard;
 mod helpers;
 
 pub use app::E2eApp;

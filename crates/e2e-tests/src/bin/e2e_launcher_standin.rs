@@ -59,6 +59,23 @@
 //! to `launches.log` beside itself when it starts, so a test counts real
 //! launches.
 //!
+//! With [`UNKNOWN_500`] the driver answers every session request naming the
+//! app with HTTP 500 `unknown error`, the reply thirtyfour resends a session
+//! request on, after launching the app it names and appending this attempt's
+//! instance id to `spawns.log` beside it.
+//!
+//! With [`SQUATTER`] the driver never binds its port and stays up, after
+//! starting a listener outside its tree (its own process group, reparented
+//! away from the driver) that binds the port at once, records each request line to `foreign-requests.log` and never
+//! replies: a port served by a process outside the driver's tree.
+//!
+//! With [`DROP_TIMEOUTS`] (or [`DROP_WINDOWS`]) the driver opens a splash
+//! session and closes the connection of `POST .../timeouts` (of
+//! `GET .../window/handles`) without a reply. Every request line the driver
+//! reads is appended to `driver-requests.log` beside it in these modes.
+//!
+//! An app whose file name contains [`COUNTED`] logs `<instance id> <pid>`.
+//!
 //! With [`FOREIGN`] the driver exits at once, as one that could not bind its
 //! port does, after starting a "foreign" listener of its own process group
 //! that binds the port 300 ms later, records each request line it reads to
@@ -127,6 +144,22 @@ const COUNTED: &str = "pv-counted";
 /// a foreign listener.
 const FOREIGN: &str = "pv-standin-foreign";
 
+/// The stand-in's own file-name marker for a driver that answers the session
+/// request naming the app with HTTP 500 `unknown error`.
+const UNKNOWN_500: &str = "pv-standin-unknown500";
+
+/// The stand-in's own file-name marker for a driver whose port a process of
+/// another tree serves.
+const SQUATTER: &str = "pv-standin-squatter";
+
+/// The stand-in's own file-name marker for a driver that drops the timeouts
+/// request.
+const DROP_TIMEOUTS: &str = "pv-standin-droptimeouts";
+
+/// The stand-in's own file-name marker for a driver that drops the window
+/// list request.
+const DROP_WINDOWS: &str = "pv-standin-dropwindows";
+
 /// This program's own file name, and the directory it sits in.
 fn own_location() -> (String, PathBuf) {
     let exe = std::env::current_exe().unwrap_or_default();
@@ -146,7 +179,18 @@ fn log_beside(file: &str, line: &str) {
 /// The [`FOREIGN`] listener: see the module docs.
 fn serve_foreign(port: &str) -> Result<(), String> {
     use std::io::Read as _;
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    if std::env::var_os("PV_STANDIN_FOREIGN_DETACH").is_some() {
+        // Start the listener and exit: it is reparented, outside the tree.
+        let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+        std::process::Command::new(exe)
+            .env_remove("PV_STANDIN_FOREIGN_DETACH")
+            .spawn()
+            .map_err(|e| format!("spawn the detached listener: {e}"))?;
+        return Ok(());
+    }
+    if std::env::var_os("PV_STANDIN_FOREIGN_NOW").is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
     let listener = std::net::TcpListener::bind(format!("127.0.0.1:{port}"))
         .map_err(|e| format!("bind {port}: {e}"))?;
     log_beside("foreign-requests.log", &format!("listening {port}"));
@@ -179,7 +223,7 @@ fn main() -> Result<(), String> {
     if let Some(mode) = std::env::var_os("PV_STANDIN_APP") {
         if own_location().0.contains(COUNTED) {
             let id = std::env::var("PV_E2E_INSTANCE_ID").unwrap_or_default();
-            log_beside("launches.log", &id);
+            log_beside("launches.log", &format!("{id} {}", std::process::id()));
             println!("started");
         }
         if mode == "splash" {
@@ -232,6 +276,23 @@ fn serve_refusing_driver() -> Result<(), String> {
     }
     let hang = own_name.contains(HANG_DRIVER);
     let (lost_before, lost_after) = (own_name.contains(LOST_BEFORE), own_name.contains(LOST_AFTER));
+    if own_name.contains(SQUATTER) {
+        let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+        let mut foreign = std::process::Command::new(exe);
+        foreign
+            .env("PV_STANDIN_FOREIGN", port)
+            .env("PV_STANDIN_FOREIGN_NOW", "1")
+            .env("PV_STANDIN_FOREIGN_DETACH", "1");
+        // Its own process group: a listener outside this driver's tree.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut foreign, 0);
+        foreign.spawn().map_err(|e| format!("spawn the squatter: {e}"))?;
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        return Ok(());
+    }
+    let unknown_500 = own_name.contains(UNKNOWN_500);
+    let (drop_timeouts, drop_windows) =
+        (own_name.contains(DROP_TIMEOUTS), own_name.contains(DROP_WINDOWS));
     if own_name.contains(FOREIGN) {
         let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
         let mut foreign = std::process::Command::new(exe);
@@ -309,7 +370,30 @@ fn serve_refusing_driver() -> Result<(), String> {
         let (_, path) = line.split_once(' ').unwrap_or((line, ""));
         let path = path.split(' ').next().unwrap_or_default();
         let mut reply = (500, REFUSED_SESSION.to_owned());
-        if lost_before || lost_after {
+        if (drop_timeouts || drop_windows) && !line.is_empty() {
+            log_beside("driver-requests.log", line);
+        }
+        if unknown_500 {
+            if let Some(app) = application(&body) {
+                let child = std::process::Command::new(&app)
+                    .env("PV_STANDIN_APP", "splash")
+                    .stdin(std::process::Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("spawn the app: {e}"))?;
+                // Recorded by the driver, before it replies: the count does
+                // not depend on the app living long enough to log itself.
+                log_beside("spawns.log", &std::env::var("PV_E2E_INSTANCE_ID").unwrap_or_default());
+                apps.push(child);
+                reply = (500, GONE.to_owned());
+            } else if path == "/status" {
+                reply = (200, r#"{"value":{"ready":true,"message":"standin"}}"#.to_owned());
+            }
+        } else if (drop_timeouts && path.ends_with("/timeouts"))
+            || (drop_windows && path.ends_with("/window/handles"))
+        {
+            // The connection closes without a reply.
+            continue;
+        } else if lost_before || lost_after {
             // Every session request is dropped without a reply.
             if let Some(app) = application(&body) {
                 if lost_before {
@@ -341,7 +425,8 @@ fn serve_refusing_driver() -> Result<(), String> {
             hold = name.contains(HOLD);
             stall = name.contains(STALL);
             let reap = name.contains(REAP) && !hang;
-            let splash = hang || hold || stall || name.contains(SPLASH);
+            let splash =
+                hang || hold || stall || drop_timeouts || drop_windows || name.contains(SPLASH);
             let mut command = std::process::Command::new(&app);
             let mode = match (splash, reap) {
                 (true, _) => "splash",

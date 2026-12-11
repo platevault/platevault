@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,10 +24,12 @@ use super::boot::{
     instance_env, pick_port_pair, BridgeRun, InstanceEnv, LAUNCH_TIMEOUT, SCRIPT_TIMEOUT,
     SCRIPT_TIMEOUT_PAGE_LOAD,
 };
+use super::guard::{Guard, GuardedClient};
 use super::helpers::{
-    app_binary_path, clean_shutdown_marker, drain_into, end_driver, kill_driver_proc, port_accepts,
-    preflight, reset_database, reset_webview_storage, reset_window_state, spawn_launcher,
-    window_state_path, wrapper_path, AppExited, AppSpawnFailed, ProcLog, CLEANUP_LIMIT,
+    app_binary_path, clean_shutdown_marker, drain_into, end_driver, group_owns_listener,
+    port_accepts, preflight, reset_database, reset_webview_storage, reset_window_state,
+    spawn_launcher, window_state_path, wrapper_path, AppExited, AppSpawnFailed, ProcLog,
+    CLEANUP_LIMIT,
 };
 #[cfg(target_os = "windows")]
 use super::helpers::{describe_stores, local_storage_dirs, local_storage_on_disk_contains};
@@ -69,14 +72,13 @@ impl InvokeOutcome {
 ///
 /// Call [`E2eApp::launch`] to start, [`E2eApp::shutdown`] to tear down.
 pub struct E2eApp {
+    /// The session. Its handle never sends a request of its own: thirtyfour's
+    /// implicit quit is disabled and its client refuses a session DELETE
+    /// (`guard.rs`); [`Attempt`] owns teardown.
     pub driver: WebDriver,
-    driver_proc: Option<std::process::Child>,
-    /// Proxy port this instance's `tauri-webdriver` CLI is listening on.
-    /// Stored here (rather than read from the `InstanceEnv` singleton) because
-    /// ports are re-picked on every [`E2eApp::launch_with`] call — the singleton
-    /// no longer owns ports, so `Drop` and `shutdown` must use the port that was
-    /// actually bound for this session.
-    proxy_port: u16,
+    /// The launch attempt that opened this session: its driver, wrapper and
+    /// app, torn down when this handle drops.
+    attempt: Attempt,
     /// Retained past launch so failures *after* a successful launch can still
     /// read it (#1204). [`drain_into`] threads keep filling these buffers for
     /// the session's lifetime, so this stays current rather than frozen at
@@ -304,16 +306,20 @@ impl E2eApp {
     /// That file and an open session are the only evidence of the app this
     /// loop uses.
     ///
-    /// Each attempt spawns its own driver and fixes one deadline when it
-    /// starts; nothing moves it, and every request and pause is bounded by
-    /// it and by its own per-call cap. The attempt waits until its driver
-    /// accepts connections, then sends that driver exactly one session
-    /// request naming the app. A request whose reply is lost or never comes
-    /// ends the attempt: that driver gets no further request, its process
-    /// tree (driver, wrapper, app) is killed, and the next attempt starts a
-    /// fresh driver, so no attempt ever launches two apps.
+    /// Each attempt picks fresh ports, spawns its own driver, owns both in an
+    /// [`Attempt`] from the spawn on (so a cancelled launch still tears them
+    /// down), and fixes one deadline when it starts; nothing moves it, and
+    /// every request and pause is bounded by it and by its own per-call cap.
+    /// The attempt waits until its driver serves from its own process tree,
+    /// then sends that driver exactly one session request naming the app
+    /// (its client refuses a resend, [`GuardedClient`]). A request whose
+    /// reply is lost or never comes ends the attempt: that driver gets no
+    /// further request, its process tree (driver, wrapper, app) is killed,
+    /// and the next attempt starts a fresh driver, so no attempt ever
+    /// launches two apps. An attempt whose tree could not be confirmed gone
+    /// leaves its profile to it: the next attempt runs on a new instance.
     async fn start_session(
-        env: EnvHandle,
+        mut env: EnvHandle,
         launcher: &std::ffi::OsStr,
         app_binary: &std::path::Path,
         launch_timeout: Duration,
@@ -328,15 +334,16 @@ impl E2eApp {
         // never reuses a port that was freed by the preceding shutdown and
         // grabbed by another process in the TOCTOU window between
         // `pick_port_pair`'s listener drop and `tauri-webdriver`'s own bind.
-        // A driver that exits before it accepts (it could not bind its port),
-        // or one whose reply was lost, ends its attempt; the next one picks
-        // new ports and a new driver.
+        // A driver that exits before it serves (it could not bind its port),
+        // one whose port another process serves, or one whose reply was
+        // lost, ends its attempt; the next one picks new ports and a new
+        // driver.
         const PORT_REBIND_ATTEMPTS: u32 = 3;
         let mut last_err: Option<anyhow::Error> = None;
 
-        for attempt in 1..=PORT_REBIND_ATTEMPTS {
+        for attempt_no in 1..=PORT_REBIND_ATTEMPTS {
             let (proxy_port, native_port) = pick_port_pair().with_context(|| {
-                format!("failed to pick ephemeral port pair on attempt {attempt}")
+                format!("failed to pick ephemeral port pair on attempt {attempt_no}")
             })?;
             let webdriver_url = format!("http://127.0.0.1:{proxy_port}");
 
@@ -344,42 +351,53 @@ impl E2eApp {
             // spawn: an earlier attempt's or launch's file is never this one's.
             // An unwritable status path fails here, before the driver starts.
             let bridge = BridgeRun::new(&env, app_binary)?;
-            let (mut driver_proc, proc_log) =
+            let (driver_proc, proc_log) =
                 spawn_launcher(launcher, &env, &bridge, proxy_port, native_port).with_context(
                     || {
                         format!(
                             "failed to spawn the tauri-webdriver CLI on port {proxy_port} \
-                         (attempt {attempt})"
+                         (attempt {attempt_no})"
                         )
                     },
                 )?;
+            // Owned from here: any return, `?` or cancellation below tears it down.
+            let mut attempt = Attempt::new(driver_proc, proxy_port);
+            let guard = attempt.guard.clone();
 
             // The attempt's one deadline, fixed here.
             let deadline = Instant::now() + launch_timeout;
             let watch = AppWatch::new(bridge.status.clone());
-            let ctx = AttemptCtx { watch: &watch, deadline, attempt, proc_log: &proc_log };
-            // Network cleanup only for a driver seen serving whose replies
-            // all arrived ([`end_driver`]).
-            let mut verified = false;
+            let ctx = AttemptCtx {
+                watch: &watch,
+                deadline,
+                attempt: attempt_no,
+                proc_log: &proc_log,
+                guard: &guard,
+            };
 
-            let opened =
-                Self::open_session(&ctx, &mut driver_proc, proxy_port, &wrapper, &mut verified)
-                    .await;
+            let opened = Self::open_session(&ctx, &mut attempt, native_port, &wrapper).await;
             let driver = match opened {
                 Ok(driver) => driver,
                 Err(e) => {
-                    end_driver(&mut driver_proc, proxy_port, verified);
                     if stops_the_launch(&e) {
                         return Err(e);
                     }
                     last_err = Some(e.context(format!(
                         "WebDriver session not created within {launch_timeout:?} against \
-                         {webdriver_url} (attempt {attempt}) — is `tauri-webdriver` running, \
+                         {webdriver_url} (attempt {attempt_no}) — is `tauri-webdriver` running, \
                          and was {} built with `--features e2e`?\n{}",
                         app_binary.display(),
                         proc_log.dump()
                     )));
-                    if attempt < PORT_REBIND_ATTEMPTS {
+                    if !attempt.end() {
+                        // Its app may still hold the profile: never reuse it.
+                        eprintln!(
+                            "[e2e harness] attempt {attempt_no}'s process tree was not confirmed \
+                             gone; the next attempt runs on a new instance"
+                        );
+                        env = EnvHandle::Owned(Box::new(InstanceEnv::new()?));
+                    }
+                    if attempt_no < PORT_REBIND_ATTEMPTS {
                         // Brief pause so the OS reclaims the port before the
                         // next pick.
                         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -418,21 +436,19 @@ impl E2eApp {
             // kills anything, even while the driver holds the reply. The
             // session's remaining requests share the attempt's deadline; an
             // open session gives no extra time.
+            // A dead app is its refusal: the watch reports it before cleanup
+            // kills anything, even while the driver holds the reply. The
+            // session's remaining requests share the attempt's deadline; an
+            // open session gives no extra time. A lost reply poisons the
+            // guard in the client itself.
             let setup = driver.update_timeouts(timeouts);
-            let failed = match unless_app_exits(&ctx, CALL_CAP, "the timeout setup", setup).await {
-                Ok(Ok(())) => None,
-                Ok(Err(e)) => {
-                    Some(anyhow::Error::new(e).context("failed to set explicit WebDriver timeouts"))
-                }
+            match unless_app_exits(&ctx, CALL_CAP, "the timeout setup", setup).await? {
+                Ok(()) => {}
                 Err(e) => {
-                    // No reply: the driver gets no further request.
-                    verified = false;
-                    Some(e)
+                    return Err(
+                        anyhow::Error::new(e).context("failed to set explicit WebDriver timeouts")
+                    )
                 }
-            };
-            if let Some(e) = failed {
-                end_driver(&mut driver_proc, proxy_port, verified);
-                return Err(e);
             }
 
             // The plugin binds a new session to
@@ -444,23 +460,14 @@ impl E2eApp {
             // has no `__PV_E2E__` bridge, and every journey would fail in
             // `wait_bridge_ready` with no indication why.
             if let Err(e) = Self::switch_to_main_window(&driver, &ctx).await {
-                // A missed reply or a timeout leaves the driver unverified.
-                end_driver(&mut driver_proc, proxy_port, false);
                 if stops_the_launch(&e) {
                     return Err(e);
                 }
                 return Err(e).context(proc_log.dump());
             }
 
-            return Ok(Self {
-                driver,
-                driver_proc: Some(driver_proc),
-                proxy_port,
-                proc_log,
-                native_port,
-                bridge,
-                env,
-            });
+            guard.launched();
+            return Ok(Self { driver, attempt, proc_log, native_port, bridge, env });
         }
 
         Err(last_err.unwrap_or_else(|| {
@@ -468,36 +475,36 @@ impl E2eApp {
         }))
     }
 
-    /// One attempt's session: wait until this attempt's own driver accepts
-    /// on `proxy_port`, then send it ONE session request naming the app.
+    /// One attempt's session: wait until this attempt's own driver serves on
+    /// its proxy port, then send it ONE session request naming the app.
     /// While the driver answers with a typed error (its app's plugin is not
     /// up yet), the request is repeated without the app, which the driver
     /// forwards to the app it already launched. A request with no reply (a
     /// transport error, or none by its cap or the deadline) is an error, and
-    /// the caller ends the attempt.
-    ///
-    /// `verified` becomes true once the driver is seen accepting while it
-    /// runs, and false again when a reply is lost.
+    /// the caller ends the attempt. A session served from a native port that
+    /// another process tree listens on is refused too.
     async fn open_session(
         ctx: &AttemptCtx<'_>,
-        driver_proc: &mut std::process::Child,
-        proxy_port: u16,
+        attempt: &mut Attempt,
+        native_port: u16,
         wrapper: &std::path::Path,
-        verified: &mut bool,
     ) -> Result<WebDriver> {
+        let proxy_port = attempt.proxy_port;
         let webdriver_url = format!("http://127.0.0.1:{proxy_port}");
-        wait_driver_ready(ctx, driver_proc, proxy_port).await?;
-        *verified = true;
+        wait_driver_ready(ctx, attempt.child(), proxy_port).await?;
+        ctx.guard.verify();
+        let client = GuardedClient::new(attempt.guard.clone());
 
         let mut with_app = true;
         let mut last: Option<thirtyfour::error::WebDriverError> = None;
         loop {
             if Instant::now() >= ctx.deadline {
                 let e = anyhow!("no session by the launch deadline (attempt {})", ctx.attempt);
-                return Err(match last {
+                let e = match last {
                     Some(last) => anyhow::Error::new(last).context(e),
                     None => e,
-                });
+                };
+                return Err(exit_or(ctx, e).await);
             }
             let mut caps = Capabilities::new();
             if std::mem::take(&mut with_app) {
@@ -507,30 +514,43 @@ impl E2eApp {
                 caps.set("tauri:options", json!({ "application": wrapper.to_string_lossy() }))
                     .context("failed to set the tauri:options.application capability")?;
             }
-            let request = WebDriver::new(&webdriver_url, caps);
-            match unless_app_exits(ctx, SESSION_CALL_CAP, "the session request", request).await {
-                Err(e) => {
-                    // No reply: never ask this driver again.
-                    *verified = false;
-                    return Err(e);
+            let request = WebDriver::builder(&webdriver_url, caps).client(client.clone()).connect();
+            match unless_app_exits(ctx, SESSION_CALL_CAP, "the session request", request).await? {
+                Ok(driver) => {
+                    // The handle's own quit (a DELETE from its `Drop`, with
+                    // no deadline) is disabled: [`Attempt`] owns teardown.
+                    let _ = driver.clone().leak();
+                    if group_owns_listener(attempt.child(), native_port) == Some(false) {
+                        ctx.guard.poison();
+                        anyhow::bail!(
+                            "the session came from native port {native_port}, which another \
+                             process tree listens on (attempt {}); this driver gets no further \
+                             request",
+                            ctx.attempt
+                        );
+                    }
+                    return Ok(driver);
                 }
-                Ok(Ok(driver)) => return Ok(driver),
-                Ok(Err(e)) => {
+                Err(e) => {
                     use thirtyfour::error::WebDriverErrorInner;
+                    let refused = ctx.guard.refused_resends() > 0;
                     let transport = matches!(
                         e.as_inner(),
                         WebDriverErrorInner::RequestFailed(_) | WebDriverErrorInner::HttpError(_)
                     );
-                    if transport {
-                        // The reply is lost: the app may or may not be up.
-                        *verified = false;
-                        let exited = match driver_proc.try_wait() {
+                    if refused || transport || !ctx.guard.verified() {
+                        let why = if refused {
+                            "the driver failed the session request naming the app, and it is \
+                             never resent"
+                        } else {
+                            "the session request's reply was lost"
+                        };
+                        let exited = match attempt.child().try_wait() {
                             Ok(Some(status)) => format!("; the driver exited with {status}"),
                             _ => String::new(),
                         };
                         return Err(anyhow::Error::new(e).context(format!(
-                            "the session request's reply was lost (attempt {}){exited}; this \
-                             driver gets no further request",
+                            "{why} (attempt {}){exited}; this driver gets no further request",
                             ctx.attempt
                         )));
                     }
@@ -566,7 +586,8 @@ impl E2eApp {
     /// Every request and pause races the attempt's watch and deadline: an
     /// app that exited (one that refused after its splash opened) ends the
     /// wait at once as [`AppExited`], even while the driver holds a reply,
-    /// and before the caller's cleanup kills anything.
+    /// and before the caller's cleanup kills anything. A lost reply ends it
+    /// at once too: the driver gets no further request.
     async fn switch_to_main_window(driver: &WebDriver, ctx: &AttemptCtx<'_>) -> Result<()> {
         let main = WindowHandle::from(MAIN_WINDOW_LABEL);
         loop {
@@ -574,6 +595,13 @@ impl E2eApp {
                 unless_app_exits(ctx, CALL_CAP, "the window list", driver.windows()).await?;
             let (handles, error) = match listed {
                 Ok(handles) => (handles, None),
+                Err(e) if !ctx.guard.verified() => {
+                    return Err(anyhow::Error::new(e).context(format!(
+                        "the window list's reply was lost (attempt {}); this driver gets no \
+                         further request",
+                        ctx.attempt
+                    )));
+                }
                 Err(e) => (Vec::new(), Some(e.to_string())),
             };
             if handles.contains(&main) {
@@ -585,7 +613,8 @@ impl E2eApp {
             if Instant::now() >= ctx.deadline {
                 let seen =
                     error.unwrap_or_else(|| format!("no `main` window; handles: {handles:?}"));
-                return Err(anyhow!("the app never created its `main` window; {seen}"));
+                let e = anyhow!("the app never created its `main` window; {seen}");
+                return Err(exit_or(ctx, e).await);
             }
             let pause = async {
                 tokio::time::sleep(Duration::from_millis(250)).await;
@@ -2138,18 +2167,12 @@ impl E2eApp {
         }
     }
 
-    /// Quit the WebDriver session and kill the `tauri-webdriver` CLI process
-    /// if present. Quitting the session (a `DELETE /session/{id}` through the
-    /// CLI) makes the CLI terminate the app process it launched on our
-    /// behalf; killing the CLI afterwards frees its proxy port.
-    pub async fn shutdown(mut self) -> Result<()> {
-        // `quit()` consumes the WebDriver, which can't be moved out of a
-        // Drop-implementing type; WebDriver is a cheap Arc-backed handle, so
-        // quitting a clone quits the same underlying session.
-        let _ = tokio::time::timeout(CLEANUP_LIMIT, self.driver.clone().quit()).await;
-        if let Some(mut child) = self.driver_proc.take() {
-            kill_driver_proc(&mut child);
-        }
+    /// End the session: the attempt that opened it sends its driver one
+    /// `DELETE /session/{id}` if no reply from that driver was ever lost
+    /// (the CLI then terminates the app it launched), and kills its whole
+    /// process tree either way, which frees the proxy port ([`Attempt`]).
+    pub async fn shutdown(self) -> Result<()> {
+        drop(self);
         Ok(())
     }
 }
@@ -2223,23 +2246,56 @@ impl fmt::Display for ShutdownReport {
     }
 }
 
-impl Drop for E2eApp {
-    /// Best-effort teardown for journeys that bail mid-way with `?` and never
-    /// reach [`E2eApp::shutdown`]. Without this, the failed test leaks the
-    /// `tauri-webdriver` CLI AND the app it launched, which would poison every
-    /// later launch sharing this process — this is exactly what CI run
-    /// 28694907445's TRY-2 `can not listen to address: 127.0.0.1:4444` /
-    /// `Plugin server not ready after timeout` cascade was, back when ports
-    /// were fixed at 4444/4445 instead of allocated per process
-    /// ([`InstanceEnv`]).
-    ///
-    /// `driver.quit()` is async and cannot be awaited here, so the app-kill
-    /// is requested with a synchronous raw-HTTP `DELETE /session/…` instead:
-    /// the CLI kills its app process after ANY session-delete round trip,
-    /// regardless of the session id being real.
+/// One launch attempt's processes and evidence, owned from the moment its
+/// driver is spawned: the driver (whose process tree holds the wrapper and
+/// the app), its proxy port, and the [`Guard`] its session client shares.
+///
+/// Its `Drop` is the only teardown of a driver, for every way an attempt
+/// ends: a failed attempt, a `?` or cancellation mid-launch, and the end of
+/// a launched [`E2eApp`] (a journey that bails with `?` included). It sends
+/// the driver a session DELETE only while the guard is verified, then kills
+/// the tree under one deadline ([`end_driver`]). Without it a failed test
+/// leaks the `tauri-webdriver` CLI AND the app it launched, which would
+/// poison every later launch sharing this process — this is exactly what CI
+/// run 28694907445's TRY-2 `can not listen to address: 127.0.0.1:4444` /
+/// `Plugin server not ready after timeout` cascade was, back when ports
+/// were fixed at 4444/4445 instead of allocated per process
+/// ([`InstanceEnv`]).
+struct Attempt {
+    child: Option<std::process::Child>,
+    proxy_port: u16,
+    guard: Arc<Guard>,
+    /// Set by `Drop`: the tree is known to be gone.
+    confirmed: Arc<AtomicBool>,
+}
+
+impl Attempt {
+    fn new(child: std::process::Child, proxy_port: u16) -> Self {
+        Self {
+            child: Some(child),
+            proxy_port,
+            guard: Arc::new(Guard::default()),
+            confirmed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn child(&mut self) -> &mut std::process::Child {
+        self.child.as_mut().expect("an attempt owns its driver until it drops")
+    }
+
+    /// Drop the attempt, and say whether its tree is known to be gone.
+    fn end(self) -> bool {
+        let confirmed = self.confirmed.clone();
+        drop(self);
+        confirmed.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Attempt {
     fn drop(&mut self) {
-        if let Some(mut child) = self.driver_proc.take() {
-            end_driver(&mut child, self.proxy_port, true);
+        if let Some(mut child) = self.child.take() {
+            let confirmed = end_driver(&mut child, self.proxy_port, self.guard.verified());
+            self.confirmed.store(confirmed, Ordering::SeqCst);
         }
     }
 }
@@ -2259,6 +2315,7 @@ struct AttemptCtx<'a> {
     deadline: Instant,
     attempt: u32,
     proc_log: &'a ProcLog,
+    guard: &'a Guard,
 }
 
 impl AttemptCtx<'_> {
@@ -2275,8 +2332,11 @@ fn stops_the_launch(e: &anyhow::Error) -> bool {
 }
 
 /// Wait until this attempt's driver accepts a connection on `proxy_port`
-/// while it still runs. A driver that exits first could not bind its port.
-/// Every probe and pause is bounded by the deadline and its own cap.
+/// while it still runs, from a listener of its own process tree where the
+/// OS can tell ([`group_owns_listener`]). A driver that exits first could
+/// not bind its port; a port another process tree serves ends the attempt
+/// before that process is sent anything. Every probe and pause is bounded
+/// by the deadline and its own cap.
 async fn wait_driver_ready(
     ctx: &AttemptCtx<'_>,
     driver_proc: &mut std::process::Child,
@@ -2293,16 +2353,24 @@ async fn wait_driver_ready(
         }
         let left = ctx.deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            anyhow::bail!(
+            let e = anyhow!(
                 "tauri-webdriver did not accept connections on port {proxy_port} by the launch \
                  deadline (attempt {})",
                 ctx.attempt
             );
+            return Err(exit_or(ctx, e).await);
         }
         let probe = std::net::SocketAddr::from(([127, 0, 0, 1], proxy_port));
         if std::net::TcpStream::connect_timeout(&probe, left.min(READY_PROBE_CAP)).is_ok()
             && matches!(driver_proc.try_wait(), Ok(None))
         {
+            if group_owns_listener(driver_proc, proxy_port) == Some(false) {
+                anyhow::bail!(
+                    "port {proxy_port} is served by a process outside this driver's tree \
+                     (attempt {}); it is sent nothing — will retry with fresh ports",
+                    ctx.attempt
+                );
+            }
             return Ok(());
         }
         tokio::time::sleep_until(ctx.until(Duration::from_millis(100)).into()).await;
@@ -2384,11 +2452,12 @@ async fn unless_app_exits<T, E: fmt::Display>(
             return Err(app_ended(ctx, record, &pending).await);
         }
         () = tokio::time::sleep_until(until.into()) => {
-            return Err(if by_deadline {
+            let e = if by_deadline {
                 anyhow!("{what} had no reply by the launch deadline (attempt {})", ctx.attempt)
             } else {
                 anyhow!("{what} had no reply within its {cap:?} cap (attempt {})", ctx.attempt)
-            });
+            };
+            return Err(exit_or(ctx, e).await);
         }
     };
     if let Some(record) = ctx.watch.record() {
@@ -2404,8 +2473,9 @@ async fn unless_app_exits<T, E: fmt::Display>(
 /// [`AppExited`] or [`AppSpawnFailed`] for what the wrapper recorded, with
 /// `context` as what the driver was doing or last answered.
 async fn app_ended(ctx: &AttemptCtx<'_>, record: WrapperRecord, context: &str) -> anyhow::Error {
-    // Let the drain threads take the app's last lines.
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    // Let the drain threads take the app's last lines, within the deadline.
+    let left = ctx.deadline.saturating_duration_since(Instant::now());
+    tokio::time::sleep(left.min(Duration::from_millis(250))).await;
     let (attempt, log) = (ctx.attempt, ctx.proc_log.dump());
     match record {
         WrapperRecord::Exited(status) => {
@@ -2414,6 +2484,48 @@ async fn app_ended(ctx: &AttemptCtx<'_>, record: WrapperRecord, context: &str) -
         }
         WrapperRecord::SpawnFailed(error) => {
             AppSpawnFailed { attempt, error: format!("{error} {context}"), log }.into()
+        }
+    }
+}
+
+/// `timeout`, unless the wrapper has recorded the app's end by now: a
+/// record that landed as a deadline passed is still the app's end.
+async fn exit_or(ctx: &AttemptCtx<'_>, timeout: anyhow::Error) -> anyhow::Error {
+    match ctx.watch.record() {
+        Some(record) => app_ended(ctx, record, &format!("as the attempt gave up: {timeout}")).await,
+        None => timeout,
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    /// An exit recorded by the time the deadline passes is the app's end,
+    /// never a timeout, and reporting it waits no longer than the deadline.
+    #[tokio::test]
+    async fn an_exit_at_the_deadline_is_the_apps_end() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let status = dir.path().join("app-status");
+        std::fs::write(&status, "exited exit status: 1").expect("write the record");
+        let watch = AppWatch::new(status);
+        let proc_log = ProcLog { stdout: Arc::default(), stderr: Arc::default() };
+        let guard = Guard::default();
+        for _ in 0..20 {
+            let ctx = AttemptCtx {
+                watch: &watch,
+                deadline: Instant::now(),
+                attempt: 1,
+                proc_log: &proc_log,
+                guard: &guard,
+            };
+            let started = Instant::now();
+            let pending = std::future::pending::<std::result::Result<(), String>>();
+            let err = unless_app_exits(&ctx, CALL_CAP, "a request", pending)
+                .await
+                .expect_err("a pending request at the deadline");
+            assert!(err.is::<AppExited>(), "the exit read as a timeout: {err:#}");
+            assert!(started.elapsed() < Duration::from_millis(150), "{:?}", started.elapsed());
         }
     }
 }

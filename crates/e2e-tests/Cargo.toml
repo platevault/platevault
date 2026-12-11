@@ -14,6 +14,14 @@ path = "src/lib.rs"
 [dev-dependencies]
 # W3C WebDriver client (spec 037 adopted stack — see rust.tauri steering).
 thirtyfour = "0.38"
+# The session's HTTP client (`tests/common/guard.rs`): thirtyfour's own
+# reqwest client behind a guard that never resends the app-bearing session
+# request, never sends the library's implicit session DELETE, and stops at
+# the first lost reply. All three are already in the lockfile (thirtyfour's
+# own dependencies), at the versions thirtyfour uses.
+reqwest = { workspace = true }
+http = "1"
+bytes = "1"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 anyhow = "1"
 serde = { workspace = true }
