@@ -110,11 +110,13 @@ impl Catalog {
 
     /// The Sessions filters' counts, the Needs calibration queue and each
     /// session's changed frames, listing the default Sessions scope once in
-    /// one snapshot. Read-only.
+    /// one snapshot, after the Needs calibration sessions' drifted pins are
+    /// hashed ([`Catalog::hash_queued_drift`]); nothing else is written.
     ///
     /// # Errors
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn session_issue_sources(&self) -> Result<SessionIssueSources> {
+        self.hash_queued_drift().await?;
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         let listed = listed_sessions(&mut snapshot, false, None, Members::Live).await?;

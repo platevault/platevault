@@ -7687,6 +7687,29 @@ fn hash_contained(
     Ok(hex::encode(hasher.finalize()))
 }
 
+/// SHA-256 of the `recorded` file below `root`, read from one handle opened
+/// without following links: the handle's fstat must name the recorded volume,
+/// file id, size and nanosecond mtime before and after the read, and the
+/// folders above it must be unchanged. A file swapped in with equal size and
+/// mtime is refused, so its digest is never taken for the recorded file.
+pub(crate) fn hash_recorded(
+    root: &SourceRoot,
+    relative: &Path,
+    recorded: &ObservationFingerprint,
+) -> Result<String> {
+    let (mut file, chain) = open_contained(root, relative)?;
+    require_recorded_handle(root, relative, &file, recorded)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(
+        &mut HashingReader { inner: &mut file, hasher: &mut hasher },
+        &mut std::io::sink(),
+    )
+    .map_err(|error| LibraryError::from_io(&root.path.join(relative), &error))?;
+    require_recorded_handle(root, relative, &file, recorded)?;
+    chain.verify_unchanged()?;
+    Ok(hex::encode(hasher.finalize()))
+}
+
 /// What a consumer read from a contained source: its value, the asset as
 /// loaded, the SHA-256 of every byte of the file and the fingerprint observed
 /// around the read with that digest.

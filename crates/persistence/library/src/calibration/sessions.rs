@@ -49,7 +49,7 @@ use crate::rigs::versions::{load_rig_versions, load_session_rig_version};
 use crate::workflow_settings::read_workflow_settings;
 use crate::{
     blocking, current_digest, current_member_assets, fingerprint_matches, from_json, from_text,
-    hash_contained, listed_sessions, load_assets, load_location, load_session_row, now, parse_uuid,
+    hash_recorded, listed_sessions, load_assets, load_location, load_session_row, now, parse_uuid,
     successors_of, to_json, to_text, Catalog, Members, Result, SourceProbe, SourceRoot,
 };
 
@@ -108,26 +108,36 @@ impl Catalog {
         Ok(matched)
     }
 
-    /// Hash each file session `session_id` pins whose observation drifted
-    /// from its pin without a digest, outside the writer, only when
-    /// [`pin_matches`] needs its bytes. Each digest is recorded on the
-    /// observation it hashed as soon as it is read (D19), one write per file,
-    /// so an interrupted pass keeps the files it finished and a later read
-    /// hashes none of them again. A file that can't be read, or that changed
-    /// while hashed, keeps no digest and is tried again on the next read.
-    async fn hash_drifted_pins(&self, session_id: Uuid) -> Result<()> {
+    /// Hash each file the sessions in `sessions` pin whose observation
+    /// drifted from its pin without a digest, outside the writer, only when
+    /// [`pin_matches`] needs its bytes. Each file is hashed from one handle
+    /// whose fstat must be the observation the catalog records
+    /// ([`crate::hash_recorded`]), and its digest is recorded on that
+    /// observation as soon as it is read (D19), one write per file, so an
+    /// interrupted pass keeps the files it finished and a later read hashes
+    /// none of them again. A file that can't be read, or whose identity
+    /// changed while hashed, keeps no digest and is tried again on the next
+    /// read.
+    async fn hash_drifted_pins(&self, sessions: &[Uuid]) -> Result<()> {
         let work = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
-            let work = drifted_unhashed_work(&mut snapshot, session_id).await?;
+            let mut work = Vec::new();
+            let mut seen = BTreeSet::new();
+            for &session_id in sessions {
+                for item in drifted_unhashed_work(&mut snapshot, session_id).await? {
+                    if seen.insert(item.0.asset_id) {
+                        work.push(item);
+                    }
+                }
+            }
             snapshot.rollback().await?;
             work
         };
         for (frame, revision) in work {
             let FrameWork { asset_id, root, relative, fingerprint } = frame;
-            let (size, modified) = (fingerprint.size_bytes, fingerprint.modified_ns);
-            let Ok(sha256) =
-                blocking(move || hash_contained(&root, &relative, size, modified)).await
+            let hashed = fingerprint.clone();
+            let Ok(sha256) = blocking(move || hash_recorded(&root, &relative, &hashed)).await
             else {
                 continue;
             };
@@ -138,6 +148,22 @@ impl Catalog {
         Ok(())
     }
 
+    /// Hash the drifted pins of the default Sessions scope's sessions that
+    /// Needs calibration would list, and only theirs, so a pin whose recorded
+    /// bytes returned as a new file leaves the queue and its count without
+    /// its details being read (LIB-AC-33).
+    pub(crate) async fn hash_queued_drift(&self) -> Result<()> {
+        let queued: Vec<Uuid> = {
+            let mut conn = self.reader().await?;
+            let mut snapshot = conn.begin().await?;
+            let listed = listed_sessions(&mut snapshot, false, None, Members::Live).await?;
+            let queue = calibration_queue(&mut snapshot, &listed).await?;
+            snapshot.rollback().await?;
+            queue.into_iter().map(|row| row.session_id).collect()
+        };
+        self.hash_drifted_pins(&queued).await
+    }
+
     /// One session's calibration with each pin's health and why it waits in
     /// Needs calibration. A pinned file that drifted without a digest is
     /// hashed first and its digest recorded, so recorded bytes that returned
@@ -146,7 +172,7 @@ impl Catalog {
     /// # Errors
     /// `NotFound` for an unknown session.
     pub async fn session_calibration(&self, session_id: Uuid) -> Result<SessionCalibrationStatus> {
-        self.hash_drifted_pins(session_id).await?;
+        self.hash_drifted_pins(&[session_id]).await?;
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         load_session_row(&mut snapshot, session_id).await?;
@@ -160,11 +186,14 @@ impl Catalog {
     /// The Library's Needs calibration queue (LIB-FR-17), in Sessions order:
     /// every listed session with a kind neither pinned nor No, just-imported
     /// and unreviewed ones included, and every one with a pinned file that
-    /// changed or went missing. Read-only.
+    /// changed or went missing. The drifted pins of the sessions it lists are
+    /// hashed first and their digests recorded ([`Self::hash_queued_drift`]);
+    /// nothing else is written.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable or corrupt catalog.
     pub async fn needs_calibration(&self) -> Result<Vec<SessionNeeds>> {
+        self.hash_queued_drift().await?;
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         let listed = listed_sessions(&mut snapshot, false, None, Members::Live).await?;

@@ -530,6 +530,21 @@ async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
         let restored = std::fs::metadata(root.join(FLAT)).unwrap().modified().unwrap();
         assert_ne!(restored, modified, "{drift:?}: the restore has a new mtime");
         calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
+        // The queue and its count resolve the restored pin themselves, before
+        // anything reads the session's details; each one leads in one case.
+        let in_queue = || async {
+            catalog.needs_calibration().await.unwrap().iter().any(|row| row.session_id == session)
+        };
+        let count = || async { catalog.session_filter_counts().await.unwrap().needs_calibration };
+        let (listed, counted) = if drift == PinHealth::Changed {
+            let listed = in_queue().await;
+            (listed, count().await)
+        } else {
+            let counted = count().await;
+            (in_queue().await, counted)
+        };
+        assert!(!listed, "{drift:?}: the session leaves the queue");
+        assert_eq!(counted, settled_count, "{drift:?}: and its count");
         let status = catalog.session_calibration(session).await.unwrap();
         assert_eq!(
             status.calibration.flat, pinned_before,
@@ -537,9 +552,65 @@ async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
         );
         assert_eq!(status.health.flat, PinHealth::Intact, "{drift:?}: the bytes are back");
         let (listed, count) = queued().await;
-        assert!(!listed, "{drift:?}: the session leaves the queue");
+        assert!(!listed, "{drift:?}: the session stays out of the queue");
         assert_eq!(count, settled_count, "{drift:?}: and its count");
     }
+}
+
+/// LIB-AC-33, D19: the recorded bytes return as a new file, and before any
+/// read hashes it another file with the same size and mtime takes its place.
+/// The digest is read from a handle that is not the file the catalog records,
+/// so none is kept and the pin stays changed until a scan observes the new
+/// file.
+#[tokio::test]
+async fn a_restored_pin_swapped_for_an_equal_stat_file_keeps_no_digest() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let session: Uuid = f4.session.parse().unwrap();
+    let catalog = &f4.world.catalog;
+    let (flats, root) = pin_scanned_flat(&f4).await;
+    let path = root.join(FLAT);
+    let recorded = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"rewritten in place").unwrap();
+    calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
+    assert_eq!(catalog.session_calibration(session).await.unwrap().health.flat, PinHealth::Changed);
+
+    std::fs::remove_file(&path).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&path, &recorded).unwrap();
+    calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
+    // An equal-stat copy replaces the scanned file: new inode, same size and mtime.
+    let scanned = std::fs::metadata(&path).unwrap();
+    let swap = root.join("swap.bin");
+    std::fs::write(&swap, &recorded).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&swap)
+        .unwrap()
+        .set_modified(scanned.modified().unwrap())
+        .unwrap();
+    std::fs::rename(&swap, &path).unwrap();
+    let swapped = std::fs::metadata(&path).unwrap();
+    assert_eq!(
+        (swapped.len(), swapped.modified().unwrap()),
+        (scanned.len(), scanned.modified().unwrap())
+    );
+    #[cfg(unix)]
+    assert_ne!(
+        std::os::unix::fs::MetadataExt::ino(&swapped),
+        std::os::unix::fs::MetadataExt::ino(&scanned),
+        "the swap is another file"
+    );
+
+    let queue = catalog.needs_calibration().await.unwrap();
+    assert!(queue.iter().any(|row| row.session_id == session), "no digest of the swapped file");
+    let status = catalog.session_calibration(session).await.unwrap();
+    assert_eq!(status.health.flat, PinHealth::Changed, "the swapped file proves nothing");
+
+    calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
+    let queue = catalog.needs_calibration().await.unwrap();
+    assert!(!queue.iter().any(|row| row.session_id == session), "a scan of it lets it be hashed");
+    assert_eq!(catalog.session_calibration(session).await.unwrap().health.flat, PinHealth::Intact);
 }
 
 /// The same rule in SQL: each refusal while one condition is missing, then

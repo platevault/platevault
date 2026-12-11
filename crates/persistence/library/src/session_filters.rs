@@ -44,11 +44,13 @@ const IN_A_PROJECT: &str = "SELECT DISTINCT session_id FROM project_sessions";
 impl Catalog {
     /// The lengths of the "Needs a Target", "Not in any Project" and "Needs
     /// calibration" lists over the default Sessions scope, from one catalog
-    /// snapshot. Read-only.
+    /// snapshot, after the Needs calibration sessions' drifted pins are hashed
+    /// ([`Catalog::hash_queued_drift`]); nothing else is written.
     ///
     /// # Errors
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn session_filter_counts(&self) -> Result<SessionFilterCounts> {
+        self.hash_queued_drift().await?;
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         let listed = listed_sessions(&mut snapshot, false, None, Members::Live).await?;
