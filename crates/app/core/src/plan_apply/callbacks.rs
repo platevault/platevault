@@ -267,14 +267,23 @@ impl PlanApplyCallbacks {
             drained
         };
 
-        self.flush_items(items).await
+        let committed = self.flush_items(&items).await;
+        if !committed {
+            // Retain the failed batch (ahead of anything buffered meanwhile) so
+            // the next flush retries it and `claim_start` stays blocked until
+            // it commits (x21gg review 2119 B5).
+            let mut buf = self.buffer.lock().expect("flush buffer poisoned");
+            let newer = std::mem::replace(&mut buf.items, items);
+            buf.items.extend(newer);
+        }
+        committed
     }
 
     #[expect(
         clippy::cognitive_complexity,
         reason = "batched item flush aggregating per-outcome counter deltas before one UPDATE"
     )]
-    async fn flush_items(&self, items: Vec<BufferedItem>) -> bool {
+    async fn flush_items(&self, items: &[BufferedItem]) -> bool {
         if items.is_empty() {
             return true;
         }
@@ -285,7 +294,7 @@ impl PlanApplyCallbacks {
         let mut delta_skipped: i64 = 0;
         let mut owned_states: Vec<(String, String, Option<String>, bool)> =
             Vec::with_capacity(items.len());
-        for item in &items {
+        for item in items {
             match item.new_state.as_str() {
                 "succeeded" => delta_applied += 1,
                 "skipped" => delta_skipped += 1,
@@ -339,7 +348,7 @@ impl PlanApplyCallbacks {
         }
 
         // plan_apply_events — one row per item.
-        for item in &items {
+        for item in items {
             let failure_ref = event_failure(item);
             let rollback_ref = item.rollback_attempted.then(|| apply_repo::EventRollback {
                 attempted: item.rollback_attempted,
@@ -366,7 +375,7 @@ impl PlanApplyCallbacks {
         }
 
         // audit_log_entry — one row per item.
-        for item in &items {
+        for item in items {
             if let Err(e) = audit_writes::insert_audit_entry_conn(&mut tx, &item.audit_entry).await
             {
                 tracing::error!(item_id = %item.item_id, error = %e, "group-commit flush: insert_audit_entry_conn failed");
@@ -376,7 +385,7 @@ impl PlanApplyCallbacks {
         // events — one row per item (the log forwarder wakes once per flush
         // broadcast, but each item still gets a durable events row).
         let emitted_at = domain_core::ids::Timestamp::now_iso();
-        for item in &items {
+        for item in items {
             if let Err(e) = events_repo::insert_event_conn(
                 &mut tx,
                 TOPIC_PLAN_ITEM_PROGRESS,
@@ -393,11 +402,11 @@ impl PlanApplyCallbacks {
         if let Err(e) = tx.commit().await {
             tracing::error!(error = %e, item_count = items.len(), "group-commit flush: commit failed; retrying once");
             // GF-15: Retry once — terminal-state persist is TIER-1 durability.
-            match self.retry_flush_once(&items).await {
+            match self.retry_flush_once(items).await {
                 Ok(()) => {}
                 Err(retry_err) => {
                     tracing::error!(error = %retry_err, item_count = items.len(), "group-commit flush: retry also failed; recording divergence");
-                    self.record_divergence(&items).await;
+                    self.record_divergence(items).await;
                     return false;
                 }
             }
@@ -427,7 +436,7 @@ impl PlanApplyCallbacks {
                 .collect();
 
             // Individual failure emits (kept for per-item detail in the UI).
-            for item in &items {
+            for item in items {
                 if let Some(ref op) = item.op_event {
                     if op.event_type == OperationEventType::ItemFailed {
                         emitter.emit(op.event_type, op.payload.clone());

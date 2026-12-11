@@ -904,6 +904,10 @@ pub async fn batch_flush_item_states(
     if states.is_empty() {
         return Ok(());
     }
+    #[cfg(any(test, feature = "test-fixture"))]
+    if test_fail::take(plan_id, test_fail::Point::BatchFlush) {
+        return Err(sqlx::Error::PoolTimedOut.into());
+    }
 
     for item in states {
         // A terminal row is never overwritten (astro_plan-x21gg I3): boot
@@ -1273,6 +1277,8 @@ pub mod test_fail {
         ReleaseClaims,
         /// [`super::skip_pending_item`], before its transaction.
         SkipWrite,
+        /// [`super::batch_flush_item_states`], before any write.
+        BatchFlush,
     }
 
     static FAILS: Mutex<Option<HashMap<(String, Point), u32>>> = Mutex::new(None);

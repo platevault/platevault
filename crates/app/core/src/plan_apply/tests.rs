@@ -3244,6 +3244,59 @@ async fn at_most_one_claim_window_is_outstanding_across_a_boundary() {
     active_runs().remove(plan_id);
 }
 
+/// B5: a timed flush that fails keeps its batch. The next window is not
+/// claimed until the batch commits, so 32 outstanding claims is the ceiling
+/// even across a failed write.
+#[tokio::test]
+async fn a_failed_timed_flush_blocks_the_next_claim_window() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-b5-failed-flush";
+    applying_plan(&db, plan_id, 64).await;
+    let callbacks =
+        PlanApplyCallbacks::new(db.pool().clone(), bus, plan_id.to_owned(), "run-x".into(), None);
+    callbacks.hold_auto_flush();
+    for i in 0..32 {
+        let id = format!("{plan_id}-item-{i}");
+        assert!(callbacks.on_item_start(&id).await);
+        callbacks
+            .on_item_progress(ItemProgressEvent::terminal(id, "pending", "succeeded", None, None))
+            .await;
+    }
+    test_fail::fail(plan_id, test_fail::Point::BatchFlush, 1);
+    assert!(!callbacks.flush().await, "the timed write fails");
+    assert_eq!(callbacks.buffered_len(), 32, "the failed batch is kept");
+
+    let next = format!("{plan_id}-item-32");
+    assert!(callbacks.on_item_start(&next).await, "the retry commits, then the window is claimed");
+    assert_eq!(count_items_in(&db, plan_id, "succeeded").await, 32, "the batch is durable");
+    assert_eq!(count_items_in(&db, plan_id, "applying").await, 32, "one window only");
+    active_runs().remove(plan_id);
+}
+
+/// B5: while the batch cannot be written, no new window is claimed at all.
+#[tokio::test]
+async fn a_persistently_failing_flush_claims_no_second_window() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-b5-no-second-window";
+    applying_plan(&db, plan_id, 64).await;
+    let callbacks =
+        PlanApplyCallbacks::new(db.pool().clone(), bus, plan_id.to_owned(), "run-x".into(), None);
+    callbacks.hold_auto_flush();
+    for i in 0..32 {
+        let id = format!("{plan_id}-item-{i}");
+        assert!(callbacks.on_item_start(&id).await);
+        callbacks
+            .on_item_progress(ItemProgressEvent::terminal(id, "pending", "succeeded", None, None))
+            .await;
+    }
+    test_fail::fail(plan_id, test_fail::Point::BatchFlush, 10);
+    let next = format!("{plan_id}-item-32");
+    assert!(!callbacks.on_item_start(&next).await);
+    assert!(!callbacks.on_item_start(&next).await, "a second try finds the batch still unwritten");
+    assert_eq!(count_items_in(&db, plan_id, "applying").await, 32, "no second window");
+    active_runs().remove(plan_id);
+}
+
 /// B6: a checkpoint failure after the claim commits still returns the claim,
 /// so the run knows which items to release.
 #[tokio::test]
@@ -3350,6 +3403,82 @@ async fn a_pause_with_unreleased_claims_leaves_none_applying() {
     .await
     .unwrap();
     assert_eq!((state.as_str(), reason.as_deref()), ("paused", Some("crash")));
+}
+
+/// B6, through the executor: item 0 pauses the run (stale source) while the
+/// claim window still holds 31 unused claims, and the release fails.
+/// `spawn_executor_run` must pick the recovery pause, so no row stays
+/// `applying`, the stranded claims are left for review and the items outside
+/// the window stay `pending`.
+#[tokio::test]
+async fn an_executor_pause_over_unreleased_claims_is_a_recovery_pause() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-b6-executor";
+    let run_id = "run-b6-executor";
+    insert_approved_plan_with_items(&db, plan_id, 40).await;
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, run_id, "test-token", 40, 40)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = Utf8Path::from_path(dir.path()).unwrap().to_path_buf();
+    let src = root.join("file.fits");
+    std::fs::write(&src, b"data").unwrap();
+    let items: Vec<ExecutorItem> = (0..40)
+        .map(|i| ExecutorItem {
+            id: format!("{plan_id}-item-{i}"),
+            plan_id: plan_id.to_owned(),
+            action: ExecutorItemAction::Move,
+            source_path: Some(src.clone()),
+            destination_path: Some(root.join(format!("dest-{i}.fits"))),
+            library_root: None,
+            destination_root: None,
+            // No approved snapshot: the source reads stale and pauses the run.
+            cas_snapshot: CasSnapshot { approved_mtime: None, approved_size_bytes: None },
+            is_protected: false,
+            requires_destructive_confirm: false,
+            destructive_confirmed: false,
+            current_state: "pending".to_owned(),
+        })
+        .collect();
+    test_fail::fail(plan_id, test_fail::Point::ReleaseClaims, 10);
+    spawn_executor_run(apply::SpawnExecutorParams {
+        pool: db.pool().clone(),
+        bus: bus.clone(),
+        plan_id: plan_id.to_owned(),
+        run_id: run_id.to_owned(),
+        executor_items: items,
+        plan_origin: "cleanup".to_owned(),
+        plan_project_id: None,
+        cancel_token: CancellationToken::new(),
+        skip_set: SkipSet::new(),
+        retry_queue: RetryQueue::new(),
+        run_guard: unshared_claim(plan_id),
+        op_emitter: None,
+    });
+
+    for _ in 0..400 {
+        let state = repo::get_plan(db.pool(), plan_id, false).await.unwrap().state;
+        if state != "applying" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let (state, reason): (String, Option<String>) = sqlx::query_as(
+        "SELECT p.state, r.pause_reason FROM plans p JOIN plan_apply_runs r ON r.plan_id = p.id \
+         WHERE p.id = ?",
+    )
+    .bind(plan_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!((state.as_str(), reason.as_deref()), ("paused", Some("crash")));
+    assert_eq!(count_items_in(&db, plan_id, "applying").await, 0, "no claim is left applying");
+    assert_eq!(
+        count_items_in(&db, plan_id, "failed").await,
+        32,
+        "31 stranded claims and the stale item"
+    );
+    assert_eq!(count_items_in(&db, plan_id, "pending").await, 8, "the rest is left for resume");
 }
 
 // ── G-RUNSTATE-TRUTH: a reported lifecycle state is a written one ────────────
