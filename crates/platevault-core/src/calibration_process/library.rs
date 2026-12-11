@@ -43,6 +43,15 @@ fn live() -> MutexGuard<'static, HashSet<Uuid>> {
     LIVE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Processes whose watch pass failed in this run (review 10, blocker 4): the
+/// next pass, relaunch or not, runs the relaunch recovery on them, so a step
+/// left To do after Detect read Done runs on without an app restart.
+static PENDING_RECOVERY: LazyLock<Mutex<HashSet<Uuid>>> = LazyLock::new(Mutex::default);
+
+fn pending_recovery() -> MutexGuard<'static, HashSet<Uuid>> {
+    PENDING_RECOVERY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// This run's claim on one process, released when dropped.
 struct Claim(Uuid);
 
@@ -71,7 +80,8 @@ impl Drop for Claim {
 enum Watched {
     /// Examined: recovered when the pass is a relaunch.
     Done,
-    /// The relaunch recovery failed; the next relaunch pass retries it.
+    /// The pass failed (a store error included); the next pass, relaunch or
+    /// not, recovers it.
     Unrecovered,
     /// Another operation held it, so the relaunch pass left it untouched;
     /// the next relaunch pass examines it.
@@ -86,14 +96,6 @@ impl Watched {
             return Self::Busy;
         }
         Self::Done
-    }
-
-    fn unrecovered_if(relaunch: bool) -> Self {
-        if relaunch {
-            Self::Unrecovered
-        } else {
-            Self::Done
-        }
     }
 }
 
@@ -120,6 +122,8 @@ struct Store<'a>(&'a Library);
 
 impl ProcessStore for Store<'_> {
     async fn save(&self, process: &mut CalibrationProcess) -> Result<(), LibraryError> {
+        #[cfg(feature = "test-pacing")]
+        super::pacing::refuse_save(process)?;
         self.0.catalog().save_calibration_process(process).await
     }
 }
@@ -218,14 +222,25 @@ impl Library {
             &effects,
             &Store(self),
             profile_id,
-            attempt,
+            attempt.clone(),
             frozen,
             evidence,
             &now(),
         )
         .await;
         if let Err(refusal) = stacked {
-            // Only an empty folder goes: whatever the refused attempt left stays.
+            // Only a refused launch leaves the folder for removal, and only an
+            // empty one goes. Once the application started, the folder is
+            // its own: a failed save after the launch keeps it and the
+            // process needs attention, the saved Stack claim watched on the
+            // next relaunch pass (review 10, blocker 3).
+            if process.output_folder.as_ref() == Some(&attempt) {
+                return Err(LibraryError::PersistenceFailure(format!(
+                    "the application started on {} but its launch was not saved ({refusal}); \
+                     the folder stays and the process needs attention",
+                    folder.display()
+                )));
+            }
             let _ = fs::remove_dir(&folder);
             return Err(refusal);
         }
@@ -331,20 +346,47 @@ impl Library {
         // relaunch pass has not examined it, so it stays pending, untouched
         // and reported, for the next relaunch pass (review 9, blocker 6).
         let Some(_claim) = Claim::take(process.id) else { return Watched::busy(process, relaunch) };
-        // Re-read under the claim: the listing may predate a live write.
-        if let Err(error) = self.reread(process).await {
-            tracing::warn!(%error, process = %process.id, "calibration watch read failed");
-            return Watched::unrecovered_if(relaunch);
+        let watched = self.watch_claimed(process, host, relaunch, keep).await;
+        if matches!(watched, Watched::Unrecovered) {
+            pending_recovery().insert(process.id);
         }
-        let effects = Effects { library: self, host };
-        if relaunch {
-            if let Err(error) = self.recover_one(process, &effects, keep).await {
-                tracing::warn!(%error, process = %process.id, "calibration recovery failed");
-                return Watched::Unrecovered;
+        watched
+    }
+
+    /// One claimed process's pass. Any failure, a store error included, is
+    /// `Unrecovered` on every pass (review 10, blocker 4); the process is
+    /// then recovered on the next pass.
+    async fn watch_claimed(
+        &self,
+        process: &mut CalibrationProcess,
+        host: &ProcessHost,
+        relaunch: bool,
+        keep: bool,
+    ) -> Watched {
+        match self.pass(process, host, relaunch, keep).await {
+            Ok(()) => Watched::Done,
+            Err(error) => {
+                tracing::warn!(%error, process = %process.id, "calibration watch pass failed");
+                Watched::Unrecovered
             }
         }
-        self.detect_running(process, &effects, keep).await;
-        Watched::Done
+    }
+
+    async fn pass(
+        &self,
+        process: &mut CalibrationProcess,
+        host: &ProcessHost,
+        relaunch: bool,
+        keep: bool,
+    ) -> Result<(), LibraryError> {
+        // Re-read under the claim: the listing may predate a live write.
+        self.reread(process).await?;
+        let effects = Effects { library: self, host };
+        if relaunch || pending_recovery().contains(&process.id) {
+            self.recover_one(process, &effects, keep).await?;
+            pending_recovery().remove(&process.id);
+        }
+        self.detect_running(process, &effects, keep).await
     }
 
     /// Run Detect when the watch has it Running.
@@ -353,11 +395,11 @@ impl Library {
         process: &mut CalibrationProcess,
         effects: &Effects<'_>,
         keep: bool,
-    ) {
+    ) -> Result<(), LibraryError> {
         if process.steps.detect.state == StepState::Running {
-            let outcome = super::detect(process, effects, &Store(self), keep, false, &now()).await;
-            warn_failed(process, outcome.err());
+            super::detect(process, effects, &Store(self), keep, false, &now()).await?;
         }
+        Ok(())
     }
 
     async fn reread(&self, process: &mut CalibrationProcess) -> Result<(), LibraryError> {
@@ -499,12 +541,6 @@ impl Library {
 
     async fn keep_raw_frames(&self) -> Result<bool, LibraryError> {
         Ok(self.workflow_settings().await?.settings.calibration.keep_raw_frames)
-    }
-}
-
-fn warn_failed(process: &CalibrationProcess, error: Option<LibraryError>) {
-    if let Some(error) = error {
-        tracing::warn!(%error, process = %process.id, "calibration watch pass failed");
     }
 }
 
@@ -664,16 +700,17 @@ impl ProcessEffects for Effects<'_> {
                         let folder = target.parent().ok_or_else(|| import_error("no folder"))?;
                         let name =
                             format!(".platevault-import-{}.partial", Uuid::new_v4().simple());
-                        let staging = folder.join(name);
-                        process.import_staging = Some(NativePath::from_path(&staging));
-                        process.import_staged = None;
-                        Store(self.library)
-                            .save(process)
-                            .await
-                            .map_err(step(ProcessReason::ImportFailed))?;
-                        staging
+                        folder.join(name)
                     }
                 };
+                // A new stage forgets every receipt of the attempt before it
+                // (review 10, blocker 7), saved before the copy starts.
+                if restage(process, &staging) {
+                    Store(self.library)
+                        .save(process)
+                        .await
+                        .map_err(step(ProcessReason::ImportFailed))?;
+                }
                 let (stage_root, stage_source) = (root.clone(), source.clone());
                 let staged = blocking(move || {
                     Ok(stage_copy(
@@ -819,8 +856,18 @@ impl Effects<'_> {
         blocking(move || recheck_stored(&recheck_root, &recheck, &held, &held_identity)).await?;
         #[cfg(feature = "test-pacing")]
         super::pacing::before_register_writer(&stored);
-        let in_txn = move || recheck_stored(&root, &stored, &handle, &identity);
-        self.library.catalog().register_process_master(process_id, master, in_txn).await
+        // The check gets a clone; `handle` itself stays open until the
+        // catalog future returns, COMMIT included (review 10, blocker 2).
+        let check = std::sync::Arc::clone(&handle);
+        #[cfg(feature = "test-pacing")]
+        let committed = stored.clone();
+        let in_txn = move || recheck_stored(&root, &stored, &check, &identity);
+        let registered =
+            self.library.catalog().register_process_master(process_id, master, in_txn).await;
+        #[cfg(feature = "test-pacing")]
+        super::pacing::after_register_commit(&committed);
+        drop(handle);
+        registered
     }
 
     /// The target the naming template gives the master, journaled before
@@ -857,15 +904,19 @@ impl Effects<'_> {
         let planned = NativePath::from_path(&target);
         if process.import_target.as_ref() != Some(&planned) {
             let (probe, contained_root) = (target.clone(), root.path.clone());
+            // The one NotFound-only probe (review 10, blocker 1): a denied or
+            // failed lookup returns before any receipt is written.
             let taken = blocking(move || {
-                if fs::symlink_metadata(&probe).is_err() {
-                    return Ok(None);
-                }
-                require_contained(&contained_root, &probe)?;
-                Ok(Some(probe))
+                Ok(present(&probe).and_then(|taken| {
+                    if !taken {
+                        return Ok(None);
+                    }
+                    require_contained(&contained_root, &probe).map_err(import_error)?;
+                    Ok(Some(probe))
+                }))
             })
             .await
-            .map_err(step(ProcessReason::ImportFailed))?;
+            .map_err(step(ProcessReason::ImportFailed))??;
             if let Some(taken) = taken {
                 return Err(StepError::new(
                     ProcessReason::NameTaken,
@@ -1208,6 +1259,21 @@ fn require_contained(root: &Path, path: &Path) -> Result<(), LibraryError> {
     Ok(())
 }
 
+/// Journal a new stage at `staging`: the attempt's earlier per-attempt
+/// receipts (staged copy, installed master, stored bytes) are cleared with
+/// it, so recovery never takes an obsolete install for this one (review 10,
+/// blocker 7). The fixed target stays. Returns whether anything changed.
+fn restage(process: &mut CalibrationProcess, staging: &Path) -> bool {
+    let before = process.clone();
+    process.import_staging = Some(NativePath::from_path(staging));
+    process.import_staged = None;
+    process.import_installed = None;
+    process.stored = None;
+    process.stored_sha256 = None;
+    process.stored_fingerprint = None;
+    *process != before
+}
+
 /// What a resumed Import finds of its journaled install.
 enum Resume {
     /// The target is the object this process installed: its digest and
@@ -1411,6 +1477,9 @@ struct InstallFolder {
     chain: Vec<(PathBuf, crate::FileIdentity)>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     handle: rustix::fd::OwnedFd,
+    /// The device the registered root's handle is on.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    root_dev: rustix::fs::Dev,
 }
 
 impl InstallFolder {
@@ -1427,10 +1496,16 @@ impl InstallFolder {
         root.check()?;
         let identity =
             crate::inventory::observe_folder_identity(&root.path).map_err(import_error)?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let handle = open_dir(rustix::fs::CWD, &root.path).map_err(import_error)?;
         let mut this = Self {
             chain: vec![(root.path.clone(), identity)],
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            handle: open_dir(rustix::fs::CWD, &root.path).map_err(import_error)?,
+            root_dev: rustix::fs::fstat(&handle)
+                .map_err(|error| import_error(std::io::Error::from(error)))?
+                .st_dev,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            handle,
         };
         // The handle is the folder the check validated.
         this.verify()?;
@@ -1447,7 +1522,14 @@ impl InstallFolder {
             root.check()?;
             this.verify()?;
             if create.is_some() {
-                this.make(part, &current)?;
+                // The folder the new one goes in is on the registered volume
+                // with stable IDs, checked on the opened handle before each
+                // mkdirat (review 10, blocker 5); a new folder's name is
+                // synced through its parent (review 10, blocker 8).
+                this.on_registered_volume(root)?;
+                if this.make(part, &current)? {
+                    this.sync()?;
+                }
             }
             this.descend(part, &current)?;
             root.check()?;
@@ -1485,19 +1567,58 @@ impl InstallFolder {
         Ok(())
     }
 
+    /// Refuse unless this level is on the registered volume, with stable
+    /// file IDs: its recorded identity, and on Linux and macOS the device of
+    /// the opened handle itself.
+    fn on_registered_volume(&self, root: &CalibrationRoot) -> Result<(), StepError> {
+        let (path, identity) = self.chain.last().expect("the root is always there");
+        #[cfg(test)]
+        let identity = &tests::seen_level(path, identity);
+        let mut same = installable(identity, root);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let held = rustix::fs::fstat(&self.handle)
+                .map_err(|error| import_error(std::io::Error::from(error)))?;
+            same &= held.st_dev == self.root_dev;
+        }
+        if !same {
+            return Err(import_error(format!(
+                "{} is on another volume than the Calibration location, or one without stable \
+                 file IDs; Import makes no folder there",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Flush this folder, so a name just made in it survives a power loss.
+    fn sync(&self) -> Result<(), StepError> {
+        #[cfg(test)]
+        tests::count_folder_sync();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let synced = rustix::fs::fsync(&self.handle).map_err(std::io::Error::from);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let synced = crate::custody::transfer::sync_folder(
+            &self.chain.last().expect("the root is always there").0,
+        );
+        synced.map_err(import_error)
+    }
+
+    /// Make `part` in this folder; returns whether it was made now.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn make(&self, part: &std::ffi::OsStr, _: &Path) -> Result<(), StepError> {
+    fn make(&self, part: &std::ffi::OsStr, _: &Path) -> Result<bool, StepError> {
         match rustix::fs::mkdirat(&self.handle, part, rustix::fs::Mode::from_raw_mode(0o777)) {
-            Ok(()) | Err(rustix::io::Errno::EXIST) => Ok(()),
+            Ok(()) => Ok(true),
+            Err(rustix::io::Errno::EXIST) => Ok(false),
             Err(error) => Err(import_error(std::io::Error::from(error))),
         }
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    fn make(&self, _: &std::ffi::OsStr, path: &Path) -> Result<(), StepError> {
+    fn make(&self, _: &std::ffi::OsStr, path: &Path) -> Result<bool, StepError> {
         match fs::create_dir(path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
             Err(error) => Err(import_error(error)),
         }
     }
@@ -1535,6 +1656,26 @@ impl InstallFolder {
             fs::OpenOptions::new().read(true).write(true).create_new(true).open(path.join(name))?
         };
         Ok(file)
+    }
+
+    /// The identity of the entry `name` in this folder, read relative to the
+    /// opened folder on Linux and macOS, no link followed.
+    fn entry(&self, name: &std::ffi::OsStr) -> std::io::Result<impl PartialEq> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let id = {
+            use rustix::fs::{statat, AtFlags};
+            let stat = statat(&self.handle, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            (stat.st_dev, stat.st_ino)
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let id = {
+            let (path, _) = self.chain.last().expect("the root is always there");
+            InventoryProbe::default()
+                .fingerprint(&path.join(name))
+                .map_err(|error| std::io::Error::other(error.to_string()))?
+                .identity
+        };
+        Ok(id)
     }
 
     /// Rename `from` to `to` in this folder, never replacing an entry; the
@@ -1589,6 +1730,19 @@ fn place(
     staged: &crate::ObservationFingerprint,
     current: &CalibrationProcess,
 ) -> Result<CalibrationProcess, StepError> {
+    place_with(root, staging, target, staged, current, &mut || {})
+}
+
+/// [`place`], running `before_rename` between the last check of the stage
+/// and its publication (a test replaces the stage there).
+fn place_with(
+    root: &CalibrationRoot,
+    staging: &Path,
+    target: &Path,
+    staged: &crate::ObservationFingerprint,
+    current: &CalibrationProcess,
+    before_rename: &mut dyn FnMut(),
+) -> Result<CalibrationProcess, StepError> {
     let journaled = current.import_target.as_ref() == Some(&NativePath::from_path(target))
         && current.import_staging.as_ref() == Some(&NativePath::from_path(staging))
         && current.import_staged.as_ref() == Some(staged);
@@ -1606,11 +1760,32 @@ fn place(
     // relative to it (review 9, blocker 1).
     let opened = InstallFolder::open(root, folder, None)?;
     require_contained(&root.path, staging).map_err(import_error)?;
+    // The entry the folder handle names, pinned before the stage is proved
+    // and checked again right before the rename: placement publishes only
+    // the entry it staged (review 10, blocker 6). shortcut: no system call
+    // renames by handle, so an entry swapped between that last check and
+    // the rename itself is caught only after it (the identity check below);
+    // upgrade if a rename-by-handle call becomes available.
+    let changed = || {
+        import_error(format!(
+            "{} changed before publication; it stays and the attempt needs attention",
+            staging.display()
+        ))
+    };
+    let pinned = opened.entry(from).map_err(import_error)?;
     if !same_object(staging, staged) {
         return Err(import_error(format!(
             "{} is not the staged master any more; it stays",
             staging.display()
         )));
+    }
+    if opened.entry(from).map_err(import_error)? != pinned {
+        return Err(changed());
+    }
+    before_rename();
+    opened.verify()?;
+    if opened.entry(from).ok().as_ref() != Some(&pinned) {
+        return Err(changed());
     }
     // A rename keeps the staged identity, which the journal recorded before
     // the move: a stop before the catalog commits still finds this object at
@@ -1627,6 +1802,12 @@ fn place(
         Err(error) => return Err(import_error(error)),
     }
     opened.verify()?;
+    if opened.entry(to).ok().as_ref() != Some(&pinned) {
+        return Err(import_error(format!(
+            "{} is not the entry the install staged; it stays and the attempt needs attention",
+            target.display()
+        )));
+    }
     let expected = staged.identity.clone();
     let now = InventoryProbe::default().fingerprint(target).map_err(import_error)?;
     if now.identity != expected {
@@ -1814,6 +1995,28 @@ fn read_stored(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        /// A folder this thread's checks see on another volume, as a mount
+        /// below the Calibration location would be.
+        static FOREIGN: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+        static FOLDER_SYNCS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// The identity a level's volume check sees (`FOREIGN` reads as another
+    /// volume).
+    pub(super) fn seen_level(path: &Path, identity: &crate::FileIdentity) -> crate::FileIdentity {
+        let mut seen = identity.clone();
+        if FOREIGN.with_borrow(|foreign| foreign.as_deref() == Some(path)) {
+            seen.volume.stable_id = Some("ANOTHER-VOLUME".into());
+        }
+        seen
+    }
+
+    pub(super) fn count_folder_sync() {
+        FOLDER_SYNCS.set(FOLDER_SYNCS.get() + 1);
+    }
 
     /// `folder` as a registered Calibration location.
     fn root_at(folder: &Path) -> CalibrationRoot {
@@ -2350,5 +2553,90 @@ mod tests {
         assert!(stage_copy(&root, &source, &staging, None, &mut replace).is_err());
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "the replacement keeps nothing");
         assert_eq!(fs::read_dir(&aside).unwrap().count(), 0);
+    }
+    /// Review 10, blocker 5: a child folder on another volume (a mount below
+    /// the location) with a missing grandchild is refused before anything is
+    /// made in it, and nothing is staged.
+    #[test]
+    fn a_folder_on_another_volume_gets_no_new_child() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source.fits");
+        fs::write(&source, b"master bytes").unwrap();
+        let mount = temp.path().join("mount");
+        fs::create_dir(&mount).unwrap();
+        FOREIGN.with_borrow_mut(|foreign| *foreign = Some(mount.clone()));
+        let staging = mount.join("darks/.platevault-import-x.partial");
+        let staged = stage_copy(&root_at(temp.path()), &source, &staging, None, &mut |_| {});
+        FOREIGN.with_borrow_mut(|foreign| *foreign = None);
+        let error = staged.expect_err("a folder on another volume is refused");
+        assert_eq!(error.reason, ProcessReason::ImportFailed, "{}", error.detail);
+        assert_eq!(fs::read_dir(&mount).unwrap().count(), 0, "nothing made on the other volume");
+    }
+
+    /// Review 10, blocker 8: each folder Import makes is synced through its
+    /// parent; a folder that is already there is not made or synced again.
+    #[test]
+    fn each_new_folder_is_synced_through_its_parent() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source.fits");
+        fs::write(&source, b"master bytes").unwrap();
+        let root = root_at(temp.path());
+        let before = FOLDER_SYNCS.get();
+        let staging = temp.path().join("masters/darks/.platevault-import-a.partial");
+        stage_copy(&root, &source, &staging, None, &mut |_| {}).unwrap();
+        assert_eq!(FOLDER_SYNCS.get() - before, 2, "masters and darks, each through its parent");
+        let again = temp.path().join("masters/darks/.platevault-import-b.partial");
+        stage_copy(&root, &source, &again, None, &mut |_| {}).unwrap();
+        assert_eq!(FOLDER_SYNCS.get() - before, 2, "existing folders are not made again");
+    }
+
+    /// Review 10, blocker 6: a stage entry replaced between its last check
+    /// and its publication keeps its name; the replacement is not moved to
+    /// the target, and the attempt needs attention.
+    #[test]
+    fn a_stage_entry_replaced_before_publication_keeps_its_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        let root = root_at(temp.path());
+        let (staging, staged) = stage(&root, &source, &target, None).unwrap();
+        let journal = journaled(&target, &staging, &staged);
+        let aside = temp.path().join("aside.partial");
+        let mut swap = || {
+            fs::rename(&staging, &aside).unwrap();
+            fs::write(&staging, b"master bytes").unwrap();
+        };
+        let error = place_with(&root, &staging, &target, &staged, &journal, &mut swap)
+            .expect_err("a changed entry is not published");
+        assert!(error.detail.contains("needs attention"), "{}", error.detail);
+        assert!(!target.exists(), "the replacement is not moved to the target");
+        assert!(staging.exists() && aside.exists(), "both entries keep their names");
+    }
+
+    /// Review 10, blocker 7: a new stage clears every receipt of the attempt
+    /// before it, the installed one included; the fixed target stays.
+    #[test]
+    fn restaging_clears_every_earlier_receipt() {
+        let temp = tempfile::tempdir().unwrap();
+        let (_, target, staged) = staged_master(temp.path());
+        let old = temp.path().join("Masters/.platevault-import-old.partial");
+        let mut process = journaled(&target, &old, &staged);
+        process.import_installed = Some(staged.clone());
+        process.stored = Some(NativePath::from_path(&target));
+        process.stored_sha256 = staged.content_sha256.clone();
+        process.stored_fingerprint = Some(staged);
+        let new = temp.path().join("Masters/.platevault-import-new.partial");
+        assert!(restage(&mut process, &new));
+        assert_eq!(process.import_target, Some(NativePath::from_path(&target)), "target fixed");
+        assert_eq!(process.import_staging, Some(NativePath::from_path(&new)));
+        assert_eq!(process.import_staged, None);
+        assert_eq!(process.import_installed, None, "no obsolete install survives");
+        assert_eq!(
+            (process.stored.as_ref(), process.stored_sha256.as_ref()),
+            (None, None),
+            "no stored bytes survive"
+        );
+        assert_eq!(process.stored_fingerprint, None);
+        assert!(!restage(&mut process, &new), "nothing more to clear");
     }
 }

@@ -357,4 +357,46 @@ pub mod pacing {
             hook(path);
         }
     }
+
+    static AFTER_REGISTER_COMMIT: Mutex<Option<Hook>> = Mutex::new(None);
+
+    /// Run `hook` with the stored master's path once Register's catalog
+    /// write, COMMIT included, has returned (review 10, blocker 2).
+    pub fn set_after_register_commit(hook: Option<Hook>) {
+        *AFTER_REGISTER_COMMIT.lock().unwrap_or_else(PoisonError::into_inner) = hook;
+    }
+
+    pub(crate) fn after_register_commit(path: &Path) {
+        if let Some(hook) = &*AFTER_REGISTER_COMMIT.lock().unwrap_or_else(PoisonError::into_inner) {
+            hook(path);
+        }
+    }
+
+    type SaveHook = Box<dyn Fn(&crate::CalibrationProcess) -> bool + Send>;
+    static REFUSE_SAVE: Mutex<Vec<(uuid::Uuid, SaveHook)>> = Mutex::new(Vec::new());
+
+    /// Fail each library save of process `id` for which `hook` answers true,
+    /// as a store error would (review 10, blockers 3 and 4); `None` clears.
+    /// Keyed by process, so parallel tests do not meet each other's hooks.
+    pub fn set_refuse_save(id: uuid::Uuid, hook: Option<SaveHook>) {
+        let mut hooks = REFUSE_SAVE.lock().unwrap_or_else(PoisonError::into_inner);
+        hooks.retain(|(held, _)| *held != id);
+        if let Some(hook) = hook {
+            hooks.push((id, hook));
+        }
+    }
+
+    pub(crate) fn refuse_save(
+        process: &crate::CalibrationProcess,
+    ) -> Result<(), crate::LibraryError> {
+        let refused = REFUSE_SAVE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|(id, hook)| *id == process.id && hook(process));
+        if refused {
+            return Err(crate::LibraryError::PersistenceFailure("a test refused the save".into()));
+        }
+        Ok(())
+    }
 }

@@ -1166,3 +1166,121 @@ async fn a_busy_process_stays_pending_until_a_free_relaunch_pass() {
     let after = catalog.calibration_process(id).await.unwrap();
     assert_ne!(after.steps.import.state, StepState::Running, "the free pass examined it");
 }
+
+/// Review 10, blocker 1: a first target lookup that is denied (here the
+/// Calibration folder without search permission) fails Import before any
+/// receipt is written: target, staging, staged and installed stay unset.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_denied_first_lookup_writes_no_receipt() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let root = fx.world.calibration.path.to_path_buf().unwrap();
+    let mode = fs::metadata(&root).unwrap().permissions().mode();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::symlink_metadata(&fx.raws[0].0).is_ok() {
+        // Running with privileges that ignore folder permissions.
+        fs::set_permissions(&root, fs::Permissions::from_mode(mode)).unwrap();
+        return;
+    }
+    let watched = fx.library().calibration_watch(&fx.host, false).await;
+    fs::set_permissions(&root, fs::Permissions::from_mode(mode)).unwrap();
+    watched.unwrap();
+    let after = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(after.failure().map(|f| f.step), Some(ProcessStep::Import), "{:?}", after.steps);
+    assert_eq!(
+        (
+            &after.import_target,
+            &after.import_staging,
+            &after.import_staged,
+            &after.import_installed
+        ),
+        (&None, &None, &None, &None),
+        "a denied lookup writes no receipt"
+    );
+}
+
+/// Review 10, blocker 2: Register keeps the stored master's handle open until
+/// its catalog write, COMMIT included, has returned. Run with
+/// `--features test-pacing`.
+#[cfg(all(feature = "test-pacing", target_os = "linux"))]
+#[tokio::test]
+async fn register_holds_the_stored_master_open_through_its_commit() {
+    use platevault_core::calibration_process::pacing;
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let root = fx.world.calibration.path.to_path_buf().unwrap();
+    let open_at_commit = Arc::new(Mutex::new(None));
+    let seen = open_at_commit.clone();
+    pacing::set_after_register_commit(Some(Box::new(move |path: &Path| {
+        if !path.starts_with(&root) {
+            return;
+        }
+        let real = fs::canonicalize(path).unwrap();
+        let open = fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+            .any(|target| target == real);
+        *seen.lock().unwrap() = Some(open);
+    })));
+    let watched = fx.library().calibration_watch(&fx.host, false).await;
+    pacing::set_after_register_commit(None);
+    watched.unwrap();
+    assert_eq!(*open_at_commit.lock().unwrap(), Some(true), "the handle outlives the commit");
+    let after = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert!(after.master_id.is_some(), "{:?}", after.steps);
+}
+
+/// Review 10, blocker 3: once the application started, a failed final save
+/// keeps its output folder; nothing is removed by name. Run with
+/// `--features test-pacing`.
+#[cfg(feature = "test-pacing")]
+#[tokio::test]
+async fn a_failed_save_after_the_launch_keeps_the_folder() {
+    use platevault_core::calibration_process::pacing;
+    let fx = fixture().await;
+    let id = fx.dark_process().await.id;
+    pacing::set_refuse_save(
+        id,
+        Some(Box::new(|process: &CalibrationProcess| process.steps.stack.state == StepState::Done)),
+    );
+    let output = NativePath::from_path(&fx.output);
+    let stacked = fx.library().calibration_stack(id, fx.profile, output, &fx.host).await;
+    pacing::set_refuse_save(id, None);
+    let error = stacked.expect_err("the final save failed");
+    assert!(error.to_string().contains("needs attention"), "{error}");
+    assert_eq!(fx.launcher.0.lock().unwrap().len(), 1, "the application started");
+    let folders = fs::read_dir(&fx.output).unwrap().count();
+    assert_eq!(folders, 1, "the launched folder stays");
+}
+
+/// Review 10, blocker 4: a store error on an ordinary watch pass, after
+/// Detect saved Done and before Import saved Running, is reported, and the
+/// next ordinary pass runs the process on, without an app restart. Run with
+/// `--features test-pacing`.
+#[cfg(feature = "test-pacing")]
+#[tokio::test]
+async fn a_watch_store_error_is_reported_and_the_next_pass_runs_on() {
+    use platevault_core::calibration_process::pacing;
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    pacing::set_refuse_save(
+        id,
+        Some(Box::new(|process: &CalibrationProcess| {
+            process.steps.import.state == StepState::Running
+        })),
+    );
+    let failed = fx.library().calibration_watch(&fx.host, false).await;
+    pacing::set_refuse_save(id, None);
+    assert!(failed.is_err(), "the store error is reported");
+    let stranded = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(stranded.steps.detect.state, StepState::Done);
+    assert_eq!(stranded.steps.import.state, StepState::Todo);
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let after = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(after.status(), ProcessStatus::Done, "{:?}", after.failure());
+}
