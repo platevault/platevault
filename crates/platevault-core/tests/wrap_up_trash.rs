@@ -452,11 +452,13 @@ fn duplicate_of<'r>(offer: &'r TrashGroupOffer, path: &Path) -> Option<&'r Trash
 }
 
 /// What a frame's record holds: its applicable quality, the sessions and
-/// Projects its copies belong to, and how many copies are online.
+/// Projects its copies belong to, and how many copies are online. A
+/// membership names its owner only: a Project holding the moved copy is
+/// repointed to the kept one.
 #[derive(Debug)]
 struct FrameRecord {
     quality: ApplicableQuality,
-    memberships: Vec<(Uuid, Uuid)>,
+    memberships: Vec<Uuid>,
     available: usize,
 }
 
@@ -471,12 +473,9 @@ async fn frame_record(world: &World, light: &str) -> FrameRecord {
         .unwrap_or_else(|| panic!("{light} has no frame: {:#?}", basis.frames));
     let session = world.session_of(&world.captures, light).await.id;
     let (_, held) = world.catalog().project_desired_and_held_frames(world.project).await.unwrap();
-    let mut memberships: Vec<(Uuid, Uuid)> = held
-        .iter()
-        .filter(|held| held.capture_key == frame.key)
-        .map(|held| (world.project, held.asset_id))
-        .collect();
-    memberships.push((session, original));
+    let mut memberships: Vec<Uuid> =
+        held.iter().filter(|held| held.capture_key == frame.key).map(|_| world.project).collect();
+    memberships.push(session);
     memberships.sort();
     FrameRecord {
         quality: frame.quality,
@@ -705,4 +704,101 @@ async fn a_kept_copy_whose_identity_changed_since_review_stales_the_consent() {
     assert_eq!(trash.moved(), Vec::<PathBuf>::new());
     let again = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
     assert_ne!(again.digest, review.digest);
+}
+
+/// An OS Trash that won't keep `refused`: the review lists it as refused.
+struct Refuses {
+    inner: Arc<ScopedTrash>,
+    refused: PathBuf,
+}
+
+impl OsTrash for Refuses {
+    fn support(&self, entry: &Path, size_bytes: u64) -> TrashSupport {
+        if entry == self.refused {
+            return TrashSupport::Unsupported {
+                reason: TrashUnsupported::DeletesImmediately,
+                detail: format!("removing {} deletes it immediately", entry.display()),
+            };
+        }
+        self.inner.support(entry, size_bytes)
+    }
+
+    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+        self.inner.move_to_trash(entry)
+    }
+}
+
+/// STO-FR-15: the consent covers only the offered items. A `Processing/`
+/// file the review refused, rewritten in place afterwards, never stops the
+/// approved file beside it from moving, and is itself left in place.
+#[tokio::test]
+async fn a_refused_file_changed_since_review_does_not_block_an_approved_move() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    past_clean_up(&world).await;
+    let output = write(&world, "Processing/WBPP/registered/r_001.xisf", b"registered frame");
+    let log = write(&world, "Processing/WBPP/logs/run.log", b"first run");
+    let bin = bin(&world);
+    let trash: Arc<dyn OsTrash> =
+        Arc::new(Refuses { inner: Arc::clone(&bin), refused: log.clone() });
+    let review = world.library.trash_review(world.project, Arc::clone(&trash)).await.unwrap();
+    let processing = group(&review, TrashGroup::ProcessingFiles);
+    assert_eq!(processing.items.len(), 1, "{processing:#?}");
+    assert_eq!(processing.refused.len(), 1, "{processing:#?}");
+    rewrite_in_place(&log);
+
+    let request = TrashRequest {
+        project_id: world.project,
+        digest: review.digest,
+        ticked: vec![TrashGroup::ProcessingFiles],
+    };
+    let report = world.library.wrap_up_trash(&request, trash).await.unwrap();
+
+    assert_eq!(report.moved, [NativePath::from_path(&output)], "{report:#?}");
+    assert_eq!(bin.moved(), std::slice::from_ref(&output));
+    assert!(log.exists(), "the refused log stays");
+}
+
+/// STO-FR-15: the digest binds which items the review offered. A digest
+/// whose offered-item mask was damaged is refused before anything is
+/// journaled, moved or recorded.
+#[tokio::test]
+async fn a_damaged_offer_mask_is_refused_before_anything_moves() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    past_clean_up(&world).await;
+    let files = [
+        write(&world, "Processing/WBPP/registered/r_001.xisf", b"first"),
+        write(&world, "Processing/WBPP/registered/r_002.xisf", b"second"),
+    ];
+    let trash = bin(&world);
+    let review = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+    assert_eq!(group(&review, TrashGroup::ProcessingFiles).items.len(), 2, "{review:#?}");
+    // Each row's part is `<hash>:<mask>[:...]`; drop one offered item.
+    let damaged: Vec<String> = review
+        .digest
+        .split('.')
+        .map(|part| {
+            let mut fields: Vec<String> = part.split(':').map(str::to_owned).collect();
+            if fields[1] == "03" {
+                fields[1] = "02".into();
+            }
+            fields.join(":")
+        })
+        .collect();
+    let damaged = damaged.join(".");
+    assert_ne!(damaged, review.digest, "the processing mask was found");
+
+    let request = TrashRequest {
+        project_id: world.project,
+        digest: damaged,
+        ticked: vec![TrashGroup::ProcessingFiles],
+    };
+    let result = world.library.wrap_up_trash(&request, trash.dyn_trash()).await;
+
+    assert_eq!(result.unwrap_err().code(), LibraryErrorCode::Conflict);
+    assert_eq!(trash.moved(), Vec::<PathBuf>::new());
+    assert!(files.iter().all(|file| file.exists()));
+    let again = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+    assert_eq!(again.digest, review.digest, "nothing was recorded or moved");
 }

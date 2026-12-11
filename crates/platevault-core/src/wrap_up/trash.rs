@@ -21,10 +21,10 @@
 //!   registered location; a tie in one location keeps the copy catalogued
 //!   first. A copy another open Project's View places is refused.
 //!
-//! Every refusal is listed with its reason. The consent is per row: an
-//! unticked row's changes never stale a ticked one. Execution recomputes the
-//! plan and refuses a ticked row that moved, journals exactly the items the
-//! review offered, re-verifies each copy (and the kept copy a duplicate
+//! Every refusal is listed with its reason. The consent is per offered item:
+//! an unticked row's changes, or a refused item's, never stale a ticked one.
+//! Execution recomputes the plan and refuses a ticked row whose offered item
+//! moved, journals exactly the items the review offered, re-verifies each copy (and the kept copy a duplicate
 //! relies on) and asks the OS Trash again immediately before its move through
 //! the storage journal, and moves a rejected frame whole or not at all. Moved
 //! library copies are recorded Trashed.
@@ -61,7 +61,7 @@ pub(super) struct Planned {
 
 /// The review's rows before the OS Trash is asked about them: every row the
 /// custody checks offer, whatever the Trash supports where it lies, and
-/// every other refusal. The consent covers this plan per row; Trash support
+/// every other refusal. The consent covers its offered items; Trash support
 /// is asked at the review (which rows the user saw offered) and again at
 /// each move, never in the consent itself.
 struct Plan {
@@ -110,7 +110,8 @@ impl Library {
     /// one the OS Trash no longer keeps is refused by name at its move.
     ///
     /// # Errors
-    /// `Conflict` when a ticked row moved since the user saw it;
+    /// `Conflict` when an offered item of a ticked row moved since the user
+    /// saw it, or for a damaged digest;
     /// `InvalidInput` while Wrap up doesn't open or before Clean up is
     /// recorded; journal and catalog failures.
     pub async fn wrap_up_trash(
@@ -129,17 +130,19 @@ impl Library {
         let mut seen = BTreeSet::new();
         let mut items = Vec::new();
         for group in TrashGroup::ORDER.into_iter().filter(|group| ticked.contains(group)) {
-            let Some((hash, mask)) = consent.get(&group) else {
+            let Some(offer) = consent.get(&group) else {
                 return Err(conflict(plan.desired_revision));
             };
-            if group_hash(&plan, group)? != *hash {
-                return Err(conflict(plan.desired_revision));
+            // Each approved item is checked on its own: a refused or
+            // unoffered item, changed or gone, stales nothing.
+            let mut current = BTreeMap::new();
+            for planned in plan.rows.remove(&group).unwrap_or_default() {
+                current.insert(row_hash(group, &planned)?, planned);
             }
-            let rows = plan.rows.remove(&group).unwrap_or_default();
-            for (row, planned) in rows.into_iter().enumerate() {
-                if !offered(mask, row) {
-                    continue;
-                }
+            for hash in offer.approved() {
+                let Some(planned) = current.remove(hash) else {
+                    return Err(conflict(plan.desired_revision));
+                };
                 // A copy the rejected-frames row moves isn't moved again.
                 items.extend(
                     planned
@@ -150,7 +153,7 @@ impl Library {
             }
         }
         if items.is_empty() {
-            let offered = consent.values().any(|(_, mask)| mask.iter().any(|byte| *byte != 0));
+            let offered = consent.values().any(|offer| offer.approved().next().is_some());
             let outcome = if offered { WrapUpOutcome::Skipped } else { WrapUpOutcome::Finished };
             let record = self
                 .catalog()
@@ -579,25 +582,32 @@ fn plan(
 
 /// The review as the user sees it: of each row's planned items, those whose
 /// copies the OS Trash keeps are offered, the rest are refused by name. Its
-/// digest holds, per row, the consent hash ([`group_hash`]) and which of the
-/// planned items it offered, so execution journals exactly those.
+/// digest holds, per row, every planned item's hash ([`row_hash`]), which
+/// of them it offered, and a binding hash over both ([`binding`]), so
+/// execution journals exactly the offered items and each on its own check.
 fn review(plan: &Plan, trash: &dyn OsTrash) -> Result<TrashReview, LibraryError> {
     let mut groups = Vec::new();
     let mut digest = Vec::new();
     for group in TrashGroup::ORDER {
         let rows = plan.rows.get(&group).map_or(&[][..], Vec::as_slice);
         let mut refused = plan.refused.get(&group).cloned().unwrap_or_default();
-        let mut mask = vec![0_u8; rows.len().div_ceil(8)];
+        let mut offer = Offer { hashes: Vec::new(), mask: vec![0_u8; rows.len().div_ceil(8)] };
         let mut offered_rows = Vec::new();
         for (index, row) in rows.iter().enumerate() {
+            offer.hashes.push(row_hash(group, row)?);
             if let Some((path, reason)) = unsupported(row, trash) {
                 refused.push(TrashRefusal { id: row.candidate.id, path, reason });
             } else {
-                mask[index / 8] |= 1 << (index % 8);
+                offer.mask[index / 8] |= 1 << (index % 8);
                 offered_rows.push(row);
             }
         }
-        digest.push(format!("{}:{}", group_hash(plan, group)?, hex::encode(&mask)));
+        digest.push(format!(
+            "{}:{}:{}",
+            offer.binding(group)?,
+            hex::encode(&offer.mask),
+            offer.hashes.join(",")
+        ));
         groups.push(TrashGroupOffer {
             group,
             size_bytes: reclaim(
@@ -632,38 +642,66 @@ fn unsupported(row: &Planned, trash: &dyn OsTrash) -> Option<(NativePath, ItemRe
     })
 }
 
-/// What the user's consent to one row covers: its planned items with the
-/// source and every kept copy each move relies on (a `Processing/` file
-/// rewritten whatever its size, or a kept copy whose recorded identity was
-/// refreshed, stales it), its refusals and, for `Processing/`, the masters
-/// it keeps. Not the reclaim estimates, nor what the OS Trash supports: that
-/// is asked again at each move. Another row's changes never stale it.
-fn group_hash(plan: &Plan, group: TrashGroup) -> Result<String, LibraryError> {
-    let rows: Vec<_> = plan
-        .rows
-        .get(&group)
-        .into_iter()
-        .flatten()
-        .map(|row| {
-            let candidate = TrashCandidate { size_bytes: 0, ..row.candidate.clone() };
-            let drafts: Vec<_> = row
-                .items
-                .iter()
-                .map(|item| (item.asset_id, &item.draft.source, &item.draft.relied_on))
-                .collect();
-            (candidate, drafts)
-        })
+/// What the user's consent to one planned item covers: its candidate (the
+/// item id, files and kept path) with the source and every kept copy each
+/// move relies on (a `Processing/` file rewritten whatever its size, or a
+/// kept copy whose recorded identity was refreshed, stales it). Not the
+/// reclaim estimate, nor what the OS Trash supports: that is asked again at
+/// each move. No other item's changes, offered or not, stale it.
+fn row_hash(group: TrashGroup, row: &Planned) -> Result<String, LibraryError> {
+    let candidate = TrashCandidate { size_bytes: 0, ..row.candidate.clone() };
+    let drafts: Vec<_> = row
+        .items
+        .iter()
+        .map(|item| (item.asset_id, &item.draft.source, &item.draft.relied_on))
         .collect();
-    let masters: &[NativePath] =
-        if group == TrashGroup::ProcessingFiles { &plan.protected_masters } else { &[] };
-    let encoded = serde_json::to_vec(&(group, rows, plan.refused.get(&group), masters))
+    sha256_json(&(group, candidate, drafts))
+}
+
+fn sha256_json(value: &impl serde::Serialize) -> Result<String, LibraryError> {
+    let encoded = serde_json::to_vec(value)
         .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
     Ok(hex::encode(Sha256::digest(encoded)))
 }
 
-/// A review digest's per-row consent hash and offered-item mask; `None` for
-/// a digest no review of this step wrote.
-fn parse_digest(digest: &str) -> Option<BTreeMap<TrashGroup, (String, Vec<u8>)>> {
+/// One row of a review digest: every planned item's [`row_hash`] in review
+/// order and which of them the review offered.
+struct Offer {
+    hashes: Vec<String>,
+    mask: Vec<u8>,
+}
+
+impl Offer {
+    /// The hash binding the ordered (item hash, offered) list, so a damaged
+    /// mask or item list fails the check.
+    fn binding(&self, group: TrashGroup) -> Result<String, LibraryError> {
+        let rows: Vec<(&str, bool)> = self
+            .hashes
+            .iter()
+            .enumerate()
+            .map(|(index, hash)| (hash.as_str(), self.offered(index)))
+            .collect();
+        sha256_json(&(group, rows))
+    }
+
+    /// Whether the review offered item `index`.
+    fn offered(&self, index: usize) -> bool {
+        self.mask.get(index / 8).is_some_and(|byte| byte & (1 << (index % 8)) != 0)
+    }
+
+    /// The hashes of the items the review offered, in review order.
+    fn approved(&self) -> impl Iterator<Item = &str> {
+        self.hashes
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.offered(*index))
+            .map(|(_, hash)| hash.as_str())
+    }
+}
+
+/// A review digest's rows, each checked against its binding hash; `None`
+/// for a digest no review of this step wrote, or one damaged since.
+fn parse_digest(digest: &str) -> Option<BTreeMap<TrashGroup, Offer>> {
     let parts: Vec<&str> = digest.split('.').collect();
     if parts.len() != TrashGroup::ORDER.len() {
         return None;
@@ -672,15 +710,25 @@ fn parse_digest(digest: &str) -> Option<BTreeMap<TrashGroup, (String, Vec<u8>)>>
         .into_iter()
         .zip(parts)
         .map(|(group, part)| {
-            let (hash, mask) = part.split_once(':')?;
-            Some((group, (hash.to_owned(), hex::decode(mask).ok()?)))
+            let mut fields = part.split(':');
+            let (binding, mask, hashes) = (fields.next()?, fields.next()?, fields.next()?);
+            if fields.next().is_some() {
+                return None;
+            }
+            let hashes: Vec<String> = if hashes.is_empty() {
+                Vec::new()
+            } else {
+                hashes.split(',').map(str::to_owned).collect()
+            };
+            let offer = Offer { mask: hex::decode(mask).ok()?, hashes };
+            let stray =
+                (offer.hashes.len()..offer.mask.len() * 8).any(|index| offer.offered(index));
+            if offer.mask.len() != offer.hashes.len().div_ceil(8) || stray {
+                return None;
+            }
+            (offer.binding(group).ok()? == binding).then_some((group, offer))
         })
         .collect()
-}
-
-/// Whether the review offered a row's item `index`.
-fn offered(mask: &[u8], index: usize) -> bool {
-    mask.get(index / 8).is_some_and(|byte| byte & (1 << (index % 8)) != 0)
 }
 
 /// The custody checks of one library copy, reading no bytes (STO-FR-15/16):
