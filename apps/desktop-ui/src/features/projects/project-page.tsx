@@ -39,6 +39,7 @@ import { DuplicateProjectDialog } from "./duplicate-dialog"
 import { ProjectDetailsDialog } from "./details-dialog"
 import { OutputTab } from "./output-tab"
 import { PlanningLead } from "./planning-box"
+import { useCloseRun } from "./close-run"
 import { closedSnapshotQuery, inputsQuery, isLocked, missingInputs, type ProjectHeader, useProjectHeader, useProjectRecord } from "./queries"
 import { SessionsTab } from "./sessions-tab"
 import { ViewTab } from "./view-tab"
@@ -167,6 +168,8 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, wrapUp: Wrap
   const record = useProjectRecord(header.id)
   const issues = useProjectIssues()
   const locked = isLocked(header.lifecycle)
+  // The Project reads Closing from the moment Archive and close is sent, not when the run settles.
+  const lifecycle = useCloseRun(header.id)?.phase === "running" ? "closing" : header.lifecycle
   const inputs = useQuery(inputsQuery(header.id))
   const snapshot = useQuery({ ...closedSnapshotQuery(header.id), enabled: locked })
   const planningSite = usePlanningSite()
@@ -214,7 +217,7 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, wrapUp: Wrap
   ]
   return {
     path: [{ label: m.nav_projects(), link: { to: "/projects" } }],
-    status: <StatusBadge kind="project" value={header.lifecycle} />,
+    status: <StatusBadge kind="project" value={lifecycle} />,
     actions: locked ? [] : [planner, apply],
     menu: {
       label: m.project_noun(),
