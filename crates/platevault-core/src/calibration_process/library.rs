@@ -922,11 +922,15 @@ impl Effects<'_> {
         };
         let frame_type = master_type(process.kind);
         // A failed catalog read is a store error, never Import failing
-        // (review 12, blocker 1); a refused template is.
-        #[cfg(feature = "test-pacing")]
-        super::pacing::refuse_read(process.id, "naming overrides").map_err(StepFailure::Store)?;
-        let overrides =
-            self.library.catalog().naming_overrides().await.map_err(StepFailure::Store)?;
+        // (review 12, blocker 1); a refused template is. A test fault joins
+        // the real read before the one mapping below.
+        let overrides = async {
+            #[cfg(feature = "test-pacing")]
+            super::pacing::refuse_read(process.id, "naming overrides")?;
+            self.library.catalog().naming_overrides().await
+        }
+        .await
+        .map_err(StepFailure::Store)?;
         let resolution = crate::naming::resolve_with(
             frame_type,
             &overrides,
@@ -1065,29 +1069,28 @@ async fn calibration_root(
     id: Uuid,
     reason: ProcessReason,
 ) -> Result<CalibrationRoot, StepFailure> {
-    #[cfg(feature = "test-pacing")]
-    super::pacing::refuse_read(
-        id,
-        if reason == ProcessReason::ImportFailed {
-            "import locations"
-        } else {
-            "register locations"
-        },
-    )
-    .map_err(StepFailure::Store)?;
-    #[cfg(not(feature = "test-pacing"))]
-    let _ = id;
-    let location = library
-        .catalog()
-        .list_locations()
-        .await
-        .map_err(StepFailure::Store)?
-        .into_iter()
-        .find(|location| {
-            location.role == LocationRole::Calibration
-                && location.lifecycle == LocationLifecycle::Active
-        })
-        .ok_or_else(|| StepError::new(reason, "no active Calibration location"))?;
+    let location = async {
+        #[cfg(feature = "test-pacing")]
+        super::pacing::refuse_read(
+            id,
+            if reason == ProcessReason::ImportFailed {
+                "import locations"
+            } else {
+                "register locations"
+            },
+        )?;
+        #[cfg(not(feature = "test-pacing"))]
+        let _ = id;
+        library.catalog().list_locations().await
+    }
+    .await
+    .map_err(StepFailure::Store)?
+    .into_iter()
+    .find(|location| {
+        location.role == LocationRole::Calibration
+            && location.lifecycle == LocationLifecycle::Active
+    })
+    .ok_or_else(|| StepError::new(reason, "no active Calibration location"))?;
     blocking(move || CalibrationRoot::checked(location))
         .await
         .map_err(|error| step(reason)(error).into())
@@ -1157,13 +1160,23 @@ fn copy_id(file: &fs::File) -> std::io::Result<CopyId> {
 }
 
 /// Create `name` new in the working-copies folder `dir` (`O_EXCL`, no link
-/// followed): an entry already there is refused, never replaced.
+/// followed) with the source's permission bits `mode`: an entry already
+/// there is refused, never replaced, and a private raw stays private
+/// (review 13, blocker 2).
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn create_new_at(dir: &rustix::fd::OwnedFd, name: &std::ffi::OsStr) -> std::io::Result<fs::File> {
+fn create_new_at(
+    dir: &rustix::fd::OwnedFd,
+    name: &std::ffi::OsStr,
+    mode: u32,
+) -> std::io::Result<fs::File> {
     use rustix::fs::{Mode, OFlags};
     let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mode = Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::ROTH;
-    Ok(fs::File::from(rustix::fs::openat(dir, name, flags, mode)?))
+    let mode = Mode::from_raw_mode((mode & 0o777) as _);
+    let file = fs::File::from(rustix::fs::openat(dir, name, flags, mode)?);
+    // The umask only narrows the bits at creation; set them as the source has
+    // them, the way `fs::copy` did.
+    rustix::fs::fchmod(&file, mode)?;
+    Ok(file)
 }
 
 /// The identity of the object `path` names, without following a link;
@@ -1225,16 +1238,20 @@ fn prepare_attempt(
             .file_name()
             .map(ToOwned::to_owned)
             .ok_or_else(|| LibraryError::invalid_field("raws", "a working copy names no file"))?;
+        let mut source = fs::File::open(&original).map_err(io("raw frame"))?;
         // Created new in the fresh folder, never over an entry already there,
         // and recorded by identity before it is filled: a partial copy is
         // ours too, a replaced one is not (review 12, blocker 4).
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let created = create_new_at(&dir, &name);
+        let created = {
+            use std::os::unix::fs::PermissionsExt;
+            let bits = source.metadata().map_err(io("raw frame"))?.permissions().mode();
+            create_new_at(&dir, &name, bits)
+        };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let created = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&copy);
         let mut file = created.map_err(io("working copy"))?;
         made.names.push((name, copy_id(&file).map_err(io("working copy"))?));
-        let mut source = fs::File::open(&original).map_err(io("raw frame"))?;
         std::io::copy(&mut source, &mut file).map_err(io("working copy"))?;
         if sha256_of_file(&file).map_err(io("working copy"))? != sha256 {
             return Err(LibraryError::IdentityConflict(format!(
@@ -1271,6 +1288,9 @@ fn remove_attempt(folder: &Path, made: &Made) -> std::io::Result<()> {
             for (name, id) in &made.names {
                 // shortcut: the identity check and the unlink are two calls,
                 // not one atomic step; a swap between them is not caught.
+                // Accepted gap (review 13, blocker 1): a reused inode passes
+                // the dev/ino check, but only another program writing into
+                // our private UUID folder can place one there.
                 let entry = match openat(&copies, name.as_os_str(), flags, Mode::empty()) {
                     Err(rustix::io::Errno::NOENT) => continue,
                     Err(error) => return Err(error.into()),
@@ -2948,6 +2968,34 @@ mod tests {
         assert_eq!(made.names.len(), 1, "only the created copy is recorded");
         remove_attempt(&folder, &made).unwrap();
         assert!(!folder.exists());
+    }
+
+    /// Review 13, blocker 2: a working copy keeps the raw's permission bits;
+    /// a private raw gives a private copy under umask 022.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_private_raw_gives_a_private_copy() {
+        use rustix::fs::Mode;
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("attempt");
+        let copies = folder.join(WORKING_COPIES);
+        let original = temp.path().join("raw.fits");
+        fs::write(&original, b"raw").unwrap();
+        fs::set_permissions(&original, fs::Permissions::from_mode(0o600)).unwrap();
+        let sha = sha256_of(&original).unwrap();
+        let previous = rustix::process::umask(Mode::from_raw_mode(0o022));
+        let mut made = Made::default();
+        let prepared = prepare_attempt(
+            &folder,
+            Some(&copies),
+            vec![(original, copies.join("a.fits"), sha)],
+            &mut made,
+        );
+        rustix::process::umask(previous);
+        prepared.unwrap();
+        let copy_bits = fs::metadata(copies.join("a.fits")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(copy_bits, 0o600, "no group or other access");
     }
 
     /// Review 12, blocker 4: a copy replaced after it was made is not
