@@ -704,6 +704,19 @@ pub async fn activity_list_operations(
         .map_err(fail(location_id))
 }
 
+/// The transfers and archive moves running now, newest first: the cheap read
+/// the status bar polls, whose cost follows the running work, not the history.
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be read.
+#[tauri::command]
+#[specta::specta]
+pub async fn activity_running_operations(
+    library: State<'_, Arc<Library>>,
+) -> Reply<Vec<ActivityOperation>> {
+    library.catalog().running_activity_operations().await.map_err(fail(None))
+}
+
 /// Record a refusal or failed save the UI saw, so Activity lists it with its
 /// identity and retry. Returns the row Activity will list.
 ///
