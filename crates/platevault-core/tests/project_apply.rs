@@ -2448,4 +2448,16 @@ async fn switching_a_session_from_its_master_flat_to_raw_flats_places_the_raw_fl
     assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
     let tree = World::tree(&world.view());
     assert!(!tree.iter().any(|path| path.contains("masterFlat")), "{tree:#?}");
+    // Apply placed both raw flats: each is in the View and reads its HA_FLATS source.
+    let view = world.view();
+    let mut placed_nodes: Vec<_> = tree
+        .iter()
+        .filter(|path| path.to_lowercase().contains("flat"))
+        .map(|path| file_node(&view.join(path)))
+        .collect();
+    let mut source_nodes: Vec<_> =
+        HA_FLATS.iter().map(|path| file_node(&world.calibration_file(path))).collect();
+    placed_nodes.sort_unstable();
+    source_nodes.sort_unstable();
+    assert_eq!(placed_nodes, source_nodes, "both raw flats, each from its source: {tree:#?}");
 }
