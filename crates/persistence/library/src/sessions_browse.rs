@@ -758,6 +758,19 @@ mod tests {
     use super::*;
     use crate::tests::indexed_catalog;
     use crate::SessionQuery;
+    use platevault_model::{FileIdentity, Location, ObservationFingerprint};
+    use std::path::Path;
+
+    /// No pinned source drifted, so no source is read.
+    struct UnusedProbe;
+    impl crate::SourceProbe for UnusedProbe {
+        fn fingerprint(&self, _: &Path) -> crate::Result<ObservationFingerprint> {
+            unreachable!("no pinned source is read")
+        }
+        fn root_identity(&self, _: &Location) -> crate::Result<FileIdentity> {
+            unreachable!("no pinned source is read")
+        }
+    }
 
     /// S has changed content (one issue); S2 holds only Trashed copies. The
     /// writer lists S2 again and, in the same transaction, ends S's issue by
@@ -910,7 +923,7 @@ mod tests {
                 .unwrap();
             drop(writer);
         }
-        let sources = catalog.session_issue_sources().await.unwrap();
+        let sources = catalog.session_issue_sources(UnusedProbe).await.unwrap();
         assert!(sources.changed_frames.is_empty(), "core raises no issue for it");
         let query = SessionBrowseQuery { include_superseded: true, ..Default::default() };
         let all = catalog.sessions_browse(&query).await.unwrap();
