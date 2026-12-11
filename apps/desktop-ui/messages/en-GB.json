@@ -8052,6 +8052,7 @@
   "updates_check_action": "Check for updates",
   "updates_install_now_action": "Install now",
   "updates_install_on_quit_action": "Install on quit",
+  "updates_later_action": "Later",
   "updates_restart_title": "Install update {version} and restart?",
   "updates_restart_summary": "PlateVault closes, installs the update and opens the new version.",
   "updates_restart_confirm_action": "Install and restart",

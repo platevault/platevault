@@ -8602,6 +8602,7 @@
   "updates_check_action": "Verificar atualizações",
   "updates_install_now_action": "Instalar agora",
   "updates_install_on_quit_action": "Instalar ao sair",
+  "updates_later_action": "Mais tarde",
   "updates_restart_title": "Instalar a atualização {version} e reiniciar?",
   "updates_restart_summary": "O PlateVault fecha, instala a atualização e abre a nova versão.",
   "updates_restart_confirm_action": "Instalar e reiniciar",

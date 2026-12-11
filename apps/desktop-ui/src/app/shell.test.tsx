@@ -452,6 +452,38 @@ describe("startup update check (J17 S1, astro_plan-iqxyc)", () => {
   })
 })
 
+describe("in-app update offer (J17 S1, astro_plan-iqxyc)", () => {
+  const AVAILABLE = { phase: "available", version: "0.7.0", body: "Faster scans.", error: null }
+  const INAPP = { version: "0.7.0", channel: "in-app" }
+  const answers = (offer: unknown, over: Record<string, (args: Record<string, unknown>) => unknown> = {}) => ({
+    library_update_status: () => AVAILABLE,
+    library_update_offer: () => offer,
+    ...over,
+  })
+
+  it("shows an in-app offer with its notes outside Settings, and Later dismisses it without installing", async () => {
+    const user = userEvent.setup()
+    const host = libraryHost(answers(INAPP))
+    const history = createMemoryHistory({ initialEntries: ["/design-system"] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    expect(await screen.findByText(m.updates_available({ version: "0.7.0" }))).toBeInTheDocument()
+    expect(screen.getByText("Faster scans.")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.updates_later_action() }))
+    await waitFor(() => expect(screen.queryByText(m.updates_available({ version: "0.7.0" }))).toBeNull())
+    expect(host.calls).not.toContain("library_update_install_now")
+    expect(host.calls).not.toContain("library_update_install_on_quit")
+  })
+
+  it("shows nothing when a system notification carries the offer", async () => {
+    const host = libraryHost(answers({ version: "0.7.0", channel: "system" }))
+    const history = createMemoryHistory({ initialEntries: ["/design-system"] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    expect(await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
+    await waitFor(() => expect(host.calls).toContain("library_update_offer"))
+    expect(screen.queryByText(m.updates_available({ version: "0.7.0" }))).toBeNull()
+  })
+})
+
 describe("navigation", () => {
   it("lists only registered pages in the source list, the palette and Help", async () => {
     const user = userEvent.setup()

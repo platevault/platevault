@@ -18,10 +18,10 @@
  *   library preferences (`library_change_preference`).
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useCallback } from "react"
+import { useCallback, useState } from "react"
 import { appVersion } from "@/api/app-info"
-import { UPDATE_STATUS_EVENT, useLibraryEvent } from "@/api/events"
-import { failureOf, library, type PreferenceChange, type PreferencesView, type UpdateFailure, type UpdatePhase, type UpdateStatus } from "@/api/ipc"
+import { UPDATE_OFFER_EVENT, UPDATE_STATUS_EVENT, useLibraryEvent } from "@/api/events"
+import { failureOf, library, type PreferenceChange, type PreferencesView, type UpdateFailure, type UpdateOffer, type UpdatePhase, type UpdateStatus } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton, onSuccess, useAction } from "@/components/app/actions"
@@ -96,10 +96,11 @@ export function updateStatusText(m: Messages, status: UpdateStatus): string {
 }
 
 /** The actions `status` offers: a check before a release is found or after a failed check, the two install choices once one is. */
-function updateActions(m: Messages, status: UpdateStatus, includeCandidates: boolean, reread: () => void): Action[] {
+function updateActions(m: Messages, status: UpdateStatus, includeCandidates: boolean | undefined, reread: () => void): Action[] {
   const after = (pending: ReturnType<Action["run"]>) => onSuccess(pending, reread)
   const actions: Action[] = []
-  if (status.phase === "idle" || status.phase === "up-to-date" || status.phase === "check-failed") {
+  // A check needs the stored release-candidate choice: guessing it could report "latest" after a stable-only check.
+  if (includeCandidates !== undefined && (status.phase === "idle" || status.phase === "up-to-date" || status.phase === "check-failed")) {
     actions.push({
       id: "update-check",
       label: status.phase === "check-failed" ? m.apps_check_again() : m.updates_check_action(),
@@ -122,7 +123,7 @@ function updateActions(m: Messages, status: UpdateStatus, includeCandidates: boo
   return actions
 }
 
-function UpdateStatusRow({ status, includeCandidates }: { status: UpdateStatus; includeCandidates: boolean }) {
+function UpdateStatusRow({ status, includeCandidates }: { status: UpdateStatus; includeCandidates: boolean | undefined }) {
   const m = useMessages()
   const client = useQueryClient()
   const runner = useAction()
@@ -174,7 +175,7 @@ export function SoftwareUpdatePage() {
   useLibraryEvent(UPDATE_STATUS_EVENT, push, attached)
   const unavailable = failureOf(statusQuery.error)
   const noUpdater = unavailable?.source === "library" && unavailable.error.code === "provider_unavailable"
-  const includeCandidates = preferences.data?.preferences.releaseCandidates ?? false
+  const includeCandidates = preferences.data?.preferences.releaseCandidates
   return (
     <SettingsPage title={m.settings_updates()}>
       <SettingsSection title={m.settings_updates()}>
@@ -198,5 +199,55 @@ export function SoftwareUpdatePage() {
         ) : null}
       </SettingsSection>
     </SettingsPage>
+  )
+}
+
+const OFFER_KEY = libraryKey("libraryUpdateOffer")
+const OFFERED: ReadonlySet<UpdatePhase> = new Set(["available", "download-failed", "install-failed"])
+
+/**
+ * The in-app update offer (J17 S1), shown above any page when the host
+ * chose the in-app channel: the version, its notes, Install now, Install on
+ * quit and Later. Later hides it for this window load only; it installs
+ * nothing. A system-notification offer shows nothing here.
+ */
+export function UpdateOfferNotice() {
+  const m = useMessages()
+  const client = useQueryClient()
+  const runner = useAction()
+  const [dismissed, setDismissed] = useState<string | null>(null)
+  const statusQuery = useQuery(libraryQuery("libraryUpdateStatus"))
+  const offerQuery = useQuery(libraryQuery("libraryUpdateOffer"))
+  const pushStatus = useCallback(
+    (status: UpdateStatus) => {
+      client.setQueryData(STATUS_KEY, status)
+      void client.invalidateQueries({ queryKey: OFFER_KEY })
+    },
+    [client],
+  )
+  const pushOffer = useCallback((offer: UpdateOffer) => client.setQueryData(OFFER_KEY, offer), [client])
+  const attached = useCallback(() => void client.invalidateQueries({ queryKey: OFFER_KEY }), [client])
+  useLibraryEvent(UPDATE_STATUS_EVENT, pushStatus, attached)
+  useLibraryEvent(UPDATE_OFFER_EVENT, pushOffer)
+  const status = statusQuery.data
+  const offer = offerQuery.data
+  if (!status || !offer || offer.channel !== "in-app" || !offer.version) return null
+  if (!OFFERED.has(status.phase) || status.version !== offer.version || dismissed === offer.version) return null
+  const version = offer.version
+  const reread = () => void client.invalidateQueries({ queryKey: STATUS_KEY })
+  const actions: Action[] = [...updateActions(m, status, undefined, reread), { id: "update-later", label: m.updates_later_action(), run: async () => setDismissed(version) }]
+  return (
+    <Notice
+      tone="info"
+      title={updateStatusText(m, status)}
+      className="mx-4 mt-3"
+      actions={actions.map((action) => (
+        <ActionButton key={action.id} action={action} runner={runner} />
+      ))}
+    >
+      {status.body ? status.body.split("\n").map((line, index) => <p key={index}>{line}</p>) : null}
+      {runner.feedback}
+      {runner.dialog}
+    </Notice>
   )
 }

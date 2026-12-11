@@ -54,6 +54,7 @@ import { useMessages } from "./preferences"
 import { PALETTE_SHORTCUT, ShortcutsDialog, useGlobalShortcuts } from "./shortcuts"
 import { ISSUES_QUERY, StatusBar, useStatusRefresh } from "./status-bar"
 import { openPanel, toggleSidebar, useShellUi } from "./ui-state"
+import { UpdateOfferNotice } from "@/features/settings/software-update-page"
 
 /** The palette field shows its whole label from 1200 px; below that an icon button with the same name. */
 const WIDE_SEARCH = "(min-width: 1200px)"
@@ -309,6 +310,7 @@ export function AppShell() {
   return (
     <AppWindow>
       <FirstRunGuard>
+        <UpdateOfferNotice />
         <Outlet />
       </FirstRunGuard>
     </AppWindow>

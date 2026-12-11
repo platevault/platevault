@@ -46,7 +46,7 @@ function updateHost(initial: UpdateStatus | ErrorResponse, onCheck: UpdateStatus
   const settings = settingsHost()
   const listeners = new Map<number, string>()
   const calls: { command: string; args: Record<string, unknown> }[] = []
-  const state = { status: initial, preferences: { ...PREFERENCES } }
+  const state = { status: initial, preferences: { ...PREFERENCES }, preferencesGate: null as Promise<void> | null, preferencesRefused: false }
   const read = () => {
     if ("code" in state.status) throw state.status
     return state.status
@@ -71,6 +71,8 @@ function updateHost(initial: UpdateStatus | ErrorResponse, onCheck: UpdateStatus
         read()
         return null
       case "library_preferences":
+        if (state.preferencesRefused) throw { code: "internal", message: "refused" }
+        if (state.preferencesGate) return state.preferencesGate.then(() => ({ preferences: { ...state.preferences }, fallbacks: [] }))
         return { preferences: { ...state.preferences }, fallbacks: [] }
       case "library_change_preference": {
         const change = a.change as { field: string; enabled: boolean }
@@ -122,6 +124,36 @@ afterEach(() => {
 })
 
 describe("Settings › Software update", () => {
+  it(
+    "keeps Check for updates off until the stored release-candidate preference is read",
+    async () => {
+      let release = () => {}
+      const host = updateHost(status("idle"))
+      host.state.preferences.releaseCandidates = true
+      host.state.preferencesGate = new Promise<void>((resolve) => (release = resolve))
+      const user = renderUpdates()
+      expect(await screen.findByText(m.updates_not_checked())).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: m.updates_check_action() })).toBeNull()
+      release()
+      await user.click(await screen.findByRole("button", { name: m.updates_check_action() }))
+      expect(host.called("library_update_check")).toEqual([{ command: "library_update_check", args: { includeCandidates: true } }])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers no check while the stored preferences are refused",
+    async () => {
+      const host = updateHost(status("idle"))
+      host.state.preferencesRefused = true
+      renderUpdates()
+      expect(await screen.findByText(m.updates_not_checked())).toBeInTheDocument()
+      await waitFor(() => expect(host.called("library_preferences").length).toBeGreaterThan(0))
+      expect(screen.queryByRole("button", { name: m.updates_check_action() })).toBeNull()
+    },
+    TEST_MS,
+  )
+
   it(
     "is a General section; before any check it says so, and Check for updates lands on the result",
     async () => {
