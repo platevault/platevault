@@ -369,6 +369,8 @@ impl Catalog {
             return Ok(BTreeMap::new());
         }
         let mut conn = self.reader().await?;
+        // One read transaction: the reference, previous-entry and held reads agree.
+        let mut conn = conn.begin().await?;
         let project = project_id.to_string();
         let ids = json_ids(sources)?;
         let mut add = |source: Uuid, other: Uuid, name: String| {
@@ -725,7 +727,10 @@ impl Catalog {
     /// `NotFound` for an operation no Trash step recorded.
     pub async fn wrap_up_trash(&self, storage_operation_id: Uuid) -> Result<WrapUpTrash> {
         let mut conn = self.reader().await?;
-        read_trash(&mut conn, storage_operation_id).await
+        let mut snapshot = conn.begin().await?;
+        let trash = read_trash(&mut snapshot, storage_operation_id).await?;
+        snapshot.rollback().await?;
+        Ok(trash)
     }
 
     /// Every live capture of the library with its copies, read in one
@@ -750,7 +755,10 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn cleanup_holds(&self, assets: &BTreeSet<Uuid>) -> Result<BTreeMap<Uuid, String>> {
         let mut conn = self.reader().await?;
-        holds_now(&mut conn, assets).await
+        let mut snapshot = conn.begin().await?;
+        let holds = holds_now(&mut snapshot, assets).await?;
+        snapshot.rollback().await?;
+        Ok(holds)
     }
 
     /// Reserve items `seqs` of library clean-up `storage_operation_id` for
@@ -1581,6 +1589,8 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn archive_assets(&self, sessions: &BTreeSet<Uuid>) -> Result<Vec<ArchiveAsset>> {
         let mut conn = self.reader().await?;
+        // One read transaction: each row's session read agrees with the rows.
+        let mut conn = conn.begin().await?;
         let rows = sqlx::query(asset_sql!(live
             "WHERE a.session_id IN (SELECT value FROM json_each(?1)) \
              ORDER BY l.created_at, l.id, a.path_key"
@@ -1614,6 +1624,8 @@ impl Catalog {
         assets: &BTreeSet<Uuid>,
     ) -> Result<Vec<KeptLinkRecord>> {
         let mut conn = self.reader().await?;
+        // One read transaction: each link's repoint read agrees with the links.
+        let mut conn = conn.begin().await?;
         let rows = sqlx::query(KEPT_LINKS)
             .bind(json_ids(assets)?)
             .bind(project.map(|id| id.to_string()))
@@ -1778,7 +1790,10 @@ impl Catalog {
     /// `NotFound` for an operation no archive journaled.
     pub async fn archive_run(&self, storage_operation_id: Uuid) -> Result<ArchiveRun> {
         let mut conn = self.reader().await?;
-        read_archive(&mut conn, storage_operation_id).await
+        let mut snapshot = conn.begin().await?;
+        let run = read_archive(&mut snapshot, storage_operation_id).await?;
+        snapshot.rollback().await?;
+        Ok(run)
     }
 
     /// The latest durable Close/archive run for `project_id`, if it closed with an archive.

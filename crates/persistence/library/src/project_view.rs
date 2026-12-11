@@ -484,16 +484,7 @@ impl Catalog {
     /// `PersistenceFailure` for a corrupt record.
     pub async fn unsettled_applies(&self) -> Result<Vec<ApplyJournal>> {
         let mut conn = self.reader().await?;
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT operation_id FROM apply_operations WHERE phase <> 'settled'",
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut journals = Vec::with_capacity(ids.len());
-        for id in ids {
-            journals.push(read_journal(&mut conn, parse_uuid(&id)?).await?);
-        }
-        Ok(journals)
+        read_unsettled_applies(&mut conn, || async {}).await
     }
 
     /// One Apply's journal.
@@ -1336,6 +1327,31 @@ pub async fn read_manifest(
     })
 }
 
+// The unsettled journals, ids and rows read in one read transaction, so a
+// commit between the reads cannot name an Apply the rows no longer hold.
+// `between` runs after the ids are read; production passes a no-op.
+async fn read_unsettled_applies<F, Fut>(
+    conn: &mut SqliteConnection,
+    between: F,
+) -> Result<Vec<ApplyJournal>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut snapshot = conn.begin().await?;
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT operation_id FROM apply_operations WHERE phase <> 'settled'")
+            .fetch_all(&mut *snapshot)
+            .await?;
+    between().await;
+    let mut journals = Vec::with_capacity(ids.len());
+    for id in ids {
+        journals.push(read_journal(&mut snapshot, parse_uuid(&id)?).await?);
+    }
+    snapshot.rollback().await?;
+    Ok(journals)
+}
+
 async fn read_journal(conn: &mut SqliteConnection, operation_id: Uuid) -> Result<ApplyJournal> {
     let row = sqlx::query(
         "SELECT project_id, generation, phase, settled_from, outcome, expected, stop \
@@ -1623,4 +1639,62 @@ async fn insert_foreign(
     .execute(&mut *conn)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+use crate::test_support as support;
+#[cfg(test)]
+#[path = "../tests/support/project_state.rs"]
+pub mod project_state_support;
+
+#[cfg(test)]
+mod tests {
+    use platevault_model::{ExpectedTree, NativePath};
+
+    use super::*;
+    use super::{project_state_support, support};
+
+    // A reserved Apply that a second connection then drops between the id
+    // read and the journal read: the snapshot reader still returns it whole.
+    #[tokio::test]
+    async fn unsettled_applies_read_ids_and_journals_from_one_snapshot() {
+        let world = project_state_support::world().await;
+        let project = world.project("Apply", Vec::new()).await;
+        let inputs = world.catalog.apply_inputs(project.id).await.unwrap();
+        let dir = world.fx.temp.path();
+        let expected = ExpectedTree {
+            root: NativePath::from_path(dir),
+            root_identity: support::folder_identity(dir).unwrap(),
+            view: None,
+            building: None,
+            previous: None,
+        };
+        let reserved = world
+            .catalog
+            .reserve_apply(&ApplyReservation {
+                project_id: project.id,
+                desired_revision: inputs.desired_revision,
+                basis_digest: &inputs.basis_digest,
+                names: &[],
+                expected: &expected,
+                previous_gone: false,
+            })
+            .await
+            .unwrap();
+        let mut conn = world.catalog.reader().await.unwrap();
+        let read = read_unsettled_applies(&mut conn, || async {
+            let mut writer = world.catalog.writer().await.unwrap();
+            sqlx::query("DELETE FROM apply_operations WHERE operation_id = ?1")
+                .bind(reserved.operation_id.to_string())
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            drop(writer);
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(read.len(), 1, "{read:?}");
+        assert_eq!(world.catalog.unsettled_applies().await.unwrap(), []);
+    }
 }
