@@ -398,6 +398,7 @@ macro_rules! library_commands {
             crate::commands::library_dialogs::library_browse_folder,
             crate::commands::library_dialogs::library_pick_folder,
             crate::commands::library_dialogs::library_pick_file,
+            crate::commands::library_dialogs::library_pick_file_in,
             crate::commands::library_dialogs::library_reveal,
             crate::native_shell_surfaces::library_native_menu_set_labels,
             crate::native_shell_surfaces::library_native_quit_answer,
