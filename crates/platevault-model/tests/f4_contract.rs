@@ -471,13 +471,31 @@ fn group_keywords_are_wbpp_keyword_names_distinct_from_each_other_and_the_reserv
         ("GROUP", "NIGHT-SET", "NIGHT"),
         ("GROUP", "TILE-gain-2", "GAIN"),
         ("MOSAIC-PANEL", "PANEL", "PANEL"),
+        // A whole compound keyword is read at the hyphens, in either field.
+        ("MOSAIC-PANEL", "SET-MOSAIC-PANEL", "MOSAIC-PANEL"),
+        ("SET-MOSAIC-PANEL", "MOSAIC-PANEL", "MOSAIC-PANEL"),
+        ("mosaic-panel-2", "Mosaic-Panel", "Mosaic-Panel"),
     ] {
         let error = GroupKeywords::new(group, panel).unwrap_err().to_string();
         assert!(error.contains(read) && error.contains("WBPP"), "{group} / {panel}: {error}");
     }
-    let parsed: Result<GroupKeywords, _> =
-        serde_json::from_str(r#"{"group":"NIGHT","panel":"PANEL"}"#);
-    assert!(parsed.is_err(), "deserializing validates too");
+    // Runs of parts that only share some of the other keyword's parts pass.
+    GroupKeywords::new("MOSAIC-PANEL", "MOSAIC-TILE").unwrap();
+    GroupKeywords::new("MOSAIC-PANEL", "PANEL-MOSAIC").unwrap();
+    GroupKeywords::new("MOSAIC-PANEL", "MOSAICPANEL").unwrap();
+    // Decoding takes a recorded or sent keyword-shaped name; the save path
+    // applies the WBPP rules through validate.
+    let parsed: GroupKeywords =
+        serde_json::from_str(r#"{"group":"GROUP","panel":"2PANEL"}"#).unwrap();
+    assert!(parsed.validate().is_err(), "2PANEL reads back but does not save");
+    let parsed: GroupKeywords =
+        serde_json::from_str(r#"{"group":"NIGHT","panel":"PANEL"}"#).unwrap();
+    let refused = parsed.validate().unwrap_err();
+    assert_eq!(refused.field().map(platevault_model::FieldPath::as_str), Some("group"));
+    for shape in [r#""GR_OUP""#, r#""../x""#, r#""""#, r#""GR OUP""#] {
+        let parsed: Result<platevault_model::GroupKeyword, _> = serde_json::from_str(shape);
+        assert!(parsed.is_err(), "{shape} is not a keyword shape");
+    }
     round_trip(&GroupKeywords::default());
     round_trip(&ProjectViewSettings {
         mode: ViewMode::Copies,

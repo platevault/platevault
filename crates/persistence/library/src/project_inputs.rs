@@ -365,6 +365,13 @@ impl Catalog {
                 }
             }
             let keywords = settings.keywords.as_ref();
+            // STO-IMP-FR-09: keywords being saved meet the WBPP rules; the
+            // recorded ones a save keeps are not refused for an older rule.
+            if let Some(saving) = keywords {
+                if read_desired(conn, id).await?.settings.keywords.as_ref() != Some(saving) {
+                    saving.validate().map_err(|error| error.within_field("keywords"))?;
+                }
+            }
             sqlx::query(
                 "UPDATE projects SET view_mode = ?2, group_keyword = ?3, panel_keyword = ?4, \
                  profile_id = ?5, processing_parent = ?6 WHERE id = ?1",
@@ -1125,7 +1132,7 @@ pub async fn read_desired(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
         row.try_get::<Option<String>, _>("group_keyword")?,
         row.try_get::<Option<String>, _>("panel_keyword")?,
     ) {
-        (Some(group), Some(panel)) => Some(GroupKeywords::new(&group, &panel)?),
+        (Some(group), Some(panel)) => Some(GroupKeywords::recorded(&group, &panel)?),
         _ => None,
     };
     let settings = ProjectViewSettings {

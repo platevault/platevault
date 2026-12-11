@@ -11,8 +11,8 @@
 
 use persistence_library::{Catalog, WORKFLOW_SETTINGS_ID};
 use platevault_model::{
-    Band, CalibrationSettings, DarkBiasRules, FieldPath, FlatRules, LibraryError, LibraryErrorCode,
-    MoonAvoidanceCurve, Revision, StorageSettings, ViewMode, WorkflowSettings,
+    Band, CalibrationSettings, DarkBiasRules, FieldPath, FlatRules, GroupKeywords, LibraryError,
+    LibraryErrorCode, MoonAvoidanceCurve, Revision, StorageSettings, ViewMode, WorkflowSettings,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
@@ -154,4 +154,60 @@ async fn a_row_saved_before_the_low_space_share_reads_the_default_share() {
         .unwrap();
     let expected = WorkflowSettings { storage: StorageSettings::default(), ..changed() };
     assert_eq!(catalog.workflow_settings().await.unwrap(), (expected, revision));
+}
+
+// The keywords as the desktop sends them: decoding takes any keyword-shaped
+// name, so the save, not the argument, refuses one WBPP would misread.
+fn wire_keywords(group: &str, panel: &str) -> GroupKeywords {
+    serde_json::from_value(serde_json::json!({ "group": group, "panel": panel })).unwrap()
+}
+
+#[tokio::test]
+async fn a_keyword_wbpp_would_misread_is_refused_naming_its_field_and_wbpp() {
+    let (_dir, catalog) = catalog().await;
+    for (group, panel, field, read) in [
+        ("GROUP", "NIGHT-SET", "keywords.panel", "NIGHT"),
+        ("GROUP", "SET-GROUP", "keywords.panel", "GROUP"),
+        ("MOSAIC-PANEL", "SET-MOSAIC-PANEL", "keywords.panel", "MOSAIC-PANEL"),
+        ("SET-MOSAIC-PANEL", "MOSAIC-PANEL", "keywords.group", "MOSAIC-PANEL"),
+        ("GROUP", "2PANEL", "keywords.panel", "letter"),
+        ("GROUP", "group", "keywords.panel", "GROUP"),
+    ] {
+        let settings = WorkflowSettings { keywords: wire_keywords(group, panel), ..changed() };
+        let refused = catalog.save_workflow_settings(0, &settings).await.unwrap_err();
+        assert_eq!(refused.code(), LibraryErrorCode::InvalidInput, "{refused:?}");
+        assert_eq!(refused.field().map(FieldPath::as_str), Some(field), "{group}/{panel}");
+        let message = refused.to_string();
+        assert!(message.contains(read) && message.contains("WBPP"), "{message}");
+    }
+    assert_eq!(catalog.workflow_settings().await.unwrap().1, 0, "nothing is recorded");
+    let settings =
+        WorkflowSettings { keywords: wire_keywords("GROUP", "MOSAIC-PANEL"), ..changed() };
+    catalog.save_workflow_settings(0, &settings).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_row_saved_under_the_older_keyword_rule_reads_and_can_be_corrected() {
+    let (dir, catalog) = catalog().await;
+    let revision = catalog.save_workflow_settings(0, &changed()).await.unwrap();
+    let mut row = serde_json::to_value(changed()).unwrap();
+    row["keywords"] = serde_json::json!({ "group": "GROUP", "panel": "2PANEL" });
+    let mut raw = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("catalog.sqlite")),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE workflow_settings SET settings = ?1 WHERE id = 1")
+        .bind(row.to_string())
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    let (old, at) = catalog.workflow_settings().await.unwrap();
+    assert_eq!((old.keywords.panel().as_str(), at), ("2PANEL", revision));
+    // A save that keeps the recorded keywords is not refused for them.
+    let kept = WorkflowSettings { view_mode: ViewMode::Symlinks, ..old.clone() };
+    let at = catalog.save_workflow_settings(at, &kept).await.unwrap();
+    let corrected = WorkflowSettings { keywords: wire_keywords("GROUP", "PANEL2"), ..old };
+    let at = catalog.save_workflow_settings(at, &corrected).await.unwrap();
+    assert_eq!(catalog.workflow_settings().await.unwrap(), (corrected, at));
 }

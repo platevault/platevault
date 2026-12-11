@@ -751,7 +751,7 @@ async fn read_project(conn: &mut SqliteConnection, project_id: Uuid) -> Result<P
         row.try_get::<Option<String>, _>("group_keyword")?,
         row.try_get::<Option<String>, _>("panel_keyword")?,
     ) {
-        (Some(group), Some(panel)) => GroupKeywords::new(&group, &panel)?,
+        (Some(group), Some(panel)) => GroupKeywords::recorded(&group, &panel)?,
         _ => settings_keywords(conn).await?,
     };
     Ok(ProjectRow {
