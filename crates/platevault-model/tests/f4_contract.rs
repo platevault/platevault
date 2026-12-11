@@ -492,9 +492,16 @@ fn group_keywords_are_wbpp_keyword_names_distinct_from_each_other_and_the_reserv
         serde_json::from_str(r#"{"group":"NIGHT","panel":"PANEL"}"#).unwrap();
     let refused = parsed.validate().unwrap_err();
     assert_eq!(refused.field().map(platevault_model::FieldPath::as_str), Some("group"));
-    for shape in [r#""GR_OUP""#, r#""../x""#, r#""""#, r#""GR OUP""#] {
-        let parsed: Result<platevault_model::GroupKeyword, _> = serde_json::from_str(shape);
-        assert!(parsed.is_err(), "{shape} is not a keyword shape");
+    // Any string decodes, so the save names the field and WBPP; the shape
+    // check refuses it for a stored read.
+    for name in ["MOSAIC_PANEL", "../x", "", "GR OUP"] {
+        let parsed: GroupKeywords =
+            serde_json::from_value(serde_json::json!({ "group": "GROUP", "panel": name })).unwrap();
+        let refused = parsed.validate().unwrap_err();
+        assert_eq!(refused.field().map(platevault_model::FieldPath::as_str), Some("panel"));
+        assert!(refused.to_string().contains("WBPP"), "{name}: {refused}");
+        let stored = parsed.check_recorded().unwrap_err();
+        assert_eq!(stored.field().map(platevault_model::FieldPath::as_str), Some("panel"));
     }
     round_trip(&GroupKeywords::default());
     round_trip(&ProjectViewSettings {

@@ -427,6 +427,7 @@ impl WorkflowSettings {
     pub fn validate(&self) -> Result<(), LibraryError> {
         self.framing.validate().map_err(|error| error.within_field("framing"))?;
         self.flats.validate().map_err(|error| error.within_field("flats"))?;
+        self.keywords.check_recorded().map_err(|error| error.within_field("keywords"))?;
         self.calibration.validate().map_err(|error| error.within_field("calibration"))?;
         self.moon_avoidance.validate().map_err(|error| error.within_field("moonAvoidance"))?;
         self.storage.validate().map_err(|error| error.within_field("storage"))

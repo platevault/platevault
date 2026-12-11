@@ -681,6 +681,23 @@ async fn project_keywords_wbpp_would_misread_are_refused_naming_the_field() {
     assert!(error.to_string().contains("WBPP"), "{error}");
     assert_eq!(desired(&world).await.revision, before.revision, "nothing is stored");
 
+    // STO-IMP-AC-12: an underscore reaches the save and is named there.
+    for (json, field) in [
+        (r#"{"group":"GROUP","panel":"MOSAIC_PANEL"}"#, "keywords.panel"),
+        (r#"{"group":"MOSAIC_PANEL","panel":"PANEL"}"#, "keywords.group"),
+    ] {
+        settings.keywords = Some(serde_json::from_str(json).unwrap());
+        let error = world
+            .library
+            .set_project_view_settings(world.project, before.revision, &settings)
+            .await
+            .unwrap_err();
+        assert_eq!(error.field().map(FieldPath::as_str), Some(field), "{error:?}");
+        let message = error.to_string();
+        assert!(message.contains("MOSAIC_PANEL") && message.contains("WBPP"), "{message}");
+        assert_eq!(desired(&world).await.revision, before.revision, "nothing is stored");
+    }
+
     settings.keywords = Some(GroupKeywords::new("GROUP", "MOSAIC-PANEL").unwrap());
     world
         .library

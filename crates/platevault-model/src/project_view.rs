@@ -129,6 +129,7 @@ impl ProjectBasis {
     /// # Errors
     /// `InvalidInput` naming the broken invariant.
     pub fn validate(&self) -> Result<(), LibraryError> {
+        self.keywords.check_recorded().map_err(|error| error.within_field("keywords"))?;
         let mut groups = BTreeSet::new();
         let mut names = BTreeSet::new();
         let mut sessions = BTreeSet::new();

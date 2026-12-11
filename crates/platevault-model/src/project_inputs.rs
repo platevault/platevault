@@ -48,8 +48,13 @@ pub enum ViewMode {
 /// letters and digits, because WBPP reads `KEYWORD_value` folder names and an
 /// underscore ends the keyword. NIGHT, GAIN and OFFSET are the View's own
 /// keywords and never a group's.
+///
+/// Decoding takes any string (STO-IMP-FR-09): a save checks the name with
+/// [`GroupKeywords::validate`], which names the field and the WBPP reason,
+/// and a read of stored keywords checks their shape with
+/// [`GroupKeywords::check_recorded`] before any folder is named from them.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[serde(from = "String", into = "String")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct GroupKeyword(String);
 
@@ -78,10 +83,9 @@ impl GroupKeyword {
         Ok(Self(name.to_owned()))
     }
 
-    /// A keyword as it was recorded or sent (STO-IMP-FR-09): only its shape
-    /// is checked, ASCII letters, digits and `-`, so a row saved under an
-    /// older rule still reads and a save reaches [`GroupKeywords::validate`],
-    /// which names the field WBPP would misread.
+    /// A keyword as it was recorded (STO-IMP-FR-09): only its shape is
+    /// checked, ASCII letters, digits and `-`, so a row saved under an older
+    /// rule still reads while no stored name can leave its folder.
     ///
     /// # Errors
     /// `InvalidInput` for an empty name or any other character.
@@ -89,7 +93,8 @@ impl GroupKeyword {
         if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         {
             return Err(invalid(format!(
-                "keyword {name:?} must hold only ASCII letters, digits and -, with no underscore"
+                "keyword {name:?} must hold only ASCII letters, digits and -, because WBPP \
+                 keeps only those in a keyword"
             )));
         }
         Ok(Self(name.to_owned()))
@@ -101,10 +106,9 @@ impl GroupKeyword {
     }
 }
 
-impl TryFrom<String> for GroupKeyword {
-    type Error = LibraryError;
-    fn try_from(name: String) -> Result<Self, Self::Error> {
-        Self::recorded(&name)
+impl From<String> for GroupKeyword {
+    fn from(name: String) -> Self {
+        Self(name)
     }
 }
 
@@ -169,6 +173,19 @@ impl GroupKeywords {
     /// `InvalidInput` for a name that is not keyword-shaped.
     pub fn recorded(group: &str, panel: &str) -> Result<Self, LibraryError> {
         Ok(Self { group: GroupKeyword::recorded(group)?, panel: GroupKeyword::recorded(panel)? })
+    }
+
+    /// The shape check of [`GroupKeywords::recorded`] for decoded keywords:
+    /// stored ones are read with it, so a name that could leave its folder
+    /// is never used for one.
+    ///
+    /// # Errors
+    /// `InvalidField` naming `group` or `panel` for a name that is not
+    /// keyword-shaped.
+    pub fn check_recorded(&self) -> Result<(), LibraryError> {
+        GroupKeyword::recorded(self.group.as_str()).map_err(|error| error.within_field("group"))?;
+        GroupKeyword::recorded(self.panel.as_str()).map_err(|error| error.within_field("panel"))?;
+        Ok(())
     }
 
     /// The WBPP rules of [`GroupKeywords::new`] for keywords about to be

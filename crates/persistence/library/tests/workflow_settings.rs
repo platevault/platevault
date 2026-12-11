@@ -156,8 +156,8 @@ async fn a_row_saved_before_the_low_space_share_reads_the_default_share() {
     assert_eq!(catalog.workflow_settings().await.unwrap(), (expected, revision));
 }
 
-// The keywords as the desktop sends them: decoding takes any keyword-shaped
-// name, so the save, not the argument, refuses one WBPP would misread.
+// The keywords as the desktop sends them: decoding takes any string, so the
+// save, not the argument, refuses one WBPP would misread.
 fn wire_keywords(group: &str, panel: &str) -> GroupKeywords {
     serde_json::from_value(serde_json::json!({ "group": group, "panel": panel })).unwrap()
 }
@@ -172,6 +172,9 @@ async fn a_keyword_wbpp_would_misread_is_refused_naming_its_field_and_wbpp() {
         ("SET-MOSAIC-PANEL", "MOSAIC-PANEL", "keywords.group", "MOSAIC-PANEL"),
         ("GROUP", "2PANEL", "keywords.panel", "letter"),
         ("GROUP", "group", "keywords.panel", "GROUP"),
+        // STO-IMP-AC-12: an underscore reaches the save and is named there.
+        ("GROUP", "MOSAIC_PANEL", "keywords.panel", "MOSAIC_PANEL"),
+        ("MOSAIC_PANEL", "PANEL", "keywords.group", "MOSAIC_PANEL"),
     ] {
         let settings = WorkflowSettings { keywords: wire_keywords(group, panel), ..changed() };
         let refused = catalog.save_workflow_settings(0, &settings).await.unwrap_err();
@@ -184,6 +187,26 @@ async fn a_keyword_wbpp_would_misread_is_refused_naming_its_field_and_wbpp() {
     let settings =
         WorkflowSettings { keywords: wire_keywords("GROUP", "MOSAIC-PANEL"), ..changed() };
     catalog.save_workflow_settings(0, &settings).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_recorded_keyword_that_could_leave_its_folder_is_not_read() {
+    let (dir, catalog) = catalog().await;
+    catalog.save_workflow_settings(0, &changed()).await.unwrap();
+    let mut row = serde_json::to_value(changed()).unwrap();
+    row["keywords"] = serde_json::json!({ "group": "GROUP", "panel": "../x" });
+    let mut raw = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("catalog.sqlite")),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE workflow_settings SET settings = ?1 WHERE id = 1")
+        .bind(row.to_string())
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    let refused = catalog.workflow_settings().await.unwrap_err();
+    assert!(matches!(refused, LibraryError::PersistenceFailure(_)), "{refused:?}");
 }
 
 #[tokio::test]
