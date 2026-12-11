@@ -10,6 +10,7 @@
 mod scan_support;
 mod support;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -2296,6 +2297,193 @@ async fn a_camera_model_edited_after_start_keeps_the_raw_set_on_the_saved_camera
     assert_eq!(done.state, ImportState::Settled);
     assert_eq!(item(&done, "darks/dark_1.fits").phase, ImportItemPhase::Moved);
     assert_eq!(raw_set_cameras(library).await, [a.id], "filed under the camera Start saved");
+}
+
+/// Claim `relative`'s raw set for its saved camera now, as Run does right
+/// before it queues the transfer.
+async fn claim_now(library: &Library, id: Uuid, relative: &str) {
+    let record = library.catalog().import_record(id).await.unwrap();
+    let held = record
+        .items
+        .iter()
+        .find(|held| held.item.relative_path.display().ends_with(relative))
+        .unwrap();
+    let key = platevault_core::import::claim_key(held).unwrap();
+    library.catalog().claim_raw_sets(id, &[(held.item.seq, key)]).await.unwrap();
+}
+
+/// Scan a dark of the fixture's capture key into Calibration: both cameras
+/// match its model, so it forms a raw set with no camera.
+async fn scan_unlinked_dark(fixture: &Fixture) {
+    dark(&fixture.calibration.join("darks/dark_0.fits"), "2026-10-14T12:10:00");
+    let calibration = fixture.calibration_id.unwrap();
+    let scanned = scan_support::scan_to_end(&fixture.library, calibration).await;
+    assert_eq!(scanned.state, ScanState::Completed);
+    let sets = raw_set_sessions(&fixture.library).await;
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0].1, None, "two cameras of the model: no camera");
+}
+
+/// Review 9 (1): a raw set scanned after Start with no camera is linked to
+/// the saved camera by the claim itself, before any transfer: with the
+/// source gone nothing lands, and the set still reads A.
+#[tokio::test]
+async fn the_claim_links_an_existing_raw_set_with_no_camera_before_any_transfer() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, _b) = two_cameras(library).await;
+    let source = dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    let started = library.start_import(chosen.id, chosen.revision, ImportMode::Move).await.unwrap();
+    scan_unlinked_dark(&fixture).await;
+    fs::remove_file(&source).unwrap();
+
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    assert_eq!(item(&done, "darks/dark_1.fits").phase, ImportItemPhase::Failed);
+    assert_eq!(raw_set_cameras(library).await, [a.id], "claimed for A before the transfer");
+}
+
+/// Review 9 (1): a raw set linked to B after the claim refuses the item at
+/// the check right before its transfer: the source stays, no destination
+/// appears, the set still reads B and the import settles.
+#[tokio::test]
+async fn a_raw_set_linked_to_another_camera_after_the_claim_refuses_before_moving() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, b) = two_cameras(library).await;
+    let source = dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    let started = library.start_import(chosen.id, chosen.revision, ImportMode::Move).await.unwrap();
+    let destination = fixture.destination(item(&started, "darks/dark_1.fits"));
+    claim_now(library, started.id, "darks/dark_1.fits").await;
+    scan_unlinked_dark(&fixture).await;
+    let assets: BTreeSet<Uuid> = library
+        .catalog()
+        .location_assets(fixture.calibration_id.unwrap())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|asset| asset.id)
+        .collect();
+    let sessions = library.catalog().sessions_holding(&assets).await.unwrap();
+    library.catalog().confirm_session_camera(&sessions, b.id).await.unwrap();
+
+    let refused = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(refused.state, ImportState::Settled, "never left Running");
+    let dark_1 = item(&refused, "darks/dark_1.fits");
+    assert_eq!(dark_1.phase, ImportItemPhase::Failed);
+    assert_eq!(reason_code(dark_1), Some(ReasonCode::CameraMismatch));
+    assert!(source.is_file(), "the source stays");
+    assert!(!destination.exists(), "no destination appears");
+    assert_eq!(raw_set_cameras(library).await, [b.id]);
+}
+
+/// Review 9 (2): an import's camera reaches only the files it transfers. A
+/// dark scanned after Move claimed A, while its own source is gone, keeps
+/// no camera: nothing landed, so A never reaches it.
+#[tokio::test]
+async fn an_unrelated_scan_never_inherits_a_claimed_camera() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, _b) = two_cameras(library).await;
+    let source = dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    let started = library.start_import(chosen.id, chosen.revision, ImportMode::Move).await.unwrap();
+    claim_now(library, started.id, "darks/dark_1.fits").await;
+    fs::remove_file(&source).unwrap();
+    scan_unlinked_dark(&fixture).await;
+
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled);
+    assert_eq!(item(&done, "darks/dark_1.fits").phase, ImportItemPhase::Failed);
+    assert_eq!(done.summary.imported, 0);
+    assert_eq!(raw_set_sessions(library).await[0].1, None, "the scanned set keeps no camera");
+}
+
+/// Ruling 3: a raw set confirmed on B while Move transfers its A frame
+/// leaves the frame in the library, Failed with `CameraMismatch`; the
+/// import settles and the set still reads B.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_raw_set_confirmed_elsewhere_during_the_transfer_fails_the_item_and_settles() {
+    let fixture = Fixture::new().await;
+    let library = Arc::clone(&fixture.library);
+    let (a, b) = two_cameras(&library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    let started = library.start_import(chosen.id, chosen.revision, ImportMode::Move).await.unwrap();
+    let destination = fixture.destination(item(&started, "darks/dark_1.fits"));
+    let mut trash = FakeTrash::new(&fixture.temp.path().join("bin"));
+    {
+        let (library, calibration, root) =
+            (Arc::clone(&library), fixture.calibration_id.unwrap(), fixture.calibration.clone());
+        let handle = tokio::runtime::Handle::current();
+        trash.on_support = Some(Box::new(move |_| {
+            tokio::task::block_in_place(|| {
+                handle.block_on(async {
+                    dark(&root.join("darks/dark_0.fits"), "2026-10-14T12:10:00");
+                    scan_support::scan_to_end(&library, calibration).await;
+                    let assets: BTreeSet<Uuid> = library
+                        .catalog()
+                        .location_assets(calibration)
+                        .await
+                        .unwrap()
+                        .into_iter()
+                        .map(|asset| asset.id)
+                        .collect();
+                    let sessions = library.catalog().sessions_holding(&assets).await.unwrap();
+                    library.catalog().confirm_session_camera(&sessions, b.id).await.unwrap();
+                });
+            });
+        }));
+    }
+
+    let done = library.run_import(started.id, as_dyn(&Arc::new(trash))).await.unwrap();
+    assert_eq!(done.state, ImportState::Settled, "never left Running");
+    let dark_1 = item(&done, "darks/dark_1.fits");
+    assert_eq!(dark_1.phase, ImportItemPhase::Failed);
+    assert_eq!(reason_code(dark_1), Some(ReasonCode::CameraMismatch));
+    assert!(dark_1.landed && destination.is_file(), "the frame is in the library");
+    assert_eq!(raw_set_cameras(&library).await, [b.id]);
+}
+
+/// Ruling 3: any other error after Start settles the import too. With the
+/// Calibration location retired after Start, the dark still moves but its
+/// indexing fails: Run returns the error and the import settles instead of
+/// staying Running.
+#[tokio::test]
+async fn an_error_after_start_settles_the_import_with_a_typed_reason() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, _b) = two_cameras(library).await;
+    let source = dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    let started = library.start_import(chosen.id, chosen.revision, ImportMode::Move).await.unwrap();
+    let calibration = fixture.calibration_id.unwrap();
+    let review = library.review_retire_location(calibration).await.unwrap();
+    library.retire_location(review.id, calibration, review.expected_revision).await.unwrap();
+
+    let failed = library.run_import(started.id, as_dyn(&fixture.trash())).await;
+    assert!(failed.is_err(), "{failed:?}");
+    let after = library.import_operation(started.id).await.unwrap();
+    assert_eq!(after.state, ImportState::Settled, "never left Running");
+    assert_eq!(item(&after, "darks/dark_1.fits").phase, ImportItemPhase::Moved);
+    assert!(!source.exists());
 }
 
 /// Round 3 (2): a redundant type override keys the frame as indexing

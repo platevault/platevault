@@ -171,6 +171,31 @@ impl Catalog {
         expected: &[ExpectedSession],
         camera_id: Uuid,
     ) -> Result<Vec<ExpectedSession>> {
+        self.confirm_camera_on(expected, camera_id, false).await
+    }
+
+    /// Confirm the camera Start saved on raw sets an import's own frames
+    /// alone form (LIB-FR-26): as [`Self::confirm_session_camera`], except
+    /// that a link made by model is replaced, since the saved camera is the
+    /// user's answer for those frames. A confirmed link to another camera is
+    /// never moved.
+    ///
+    /// # Errors
+    /// As [`Self::confirm_session_camera`].
+    pub async fn confirm_imported_camera(
+        &self,
+        expected: &[ExpectedSession],
+        camera_id: Uuid,
+    ) -> Result<Vec<ExpectedSession>> {
+        self.confirm_camera_on(expected, camera_id, true).await
+    }
+
+    async fn confirm_camera_on(
+        &self,
+        expected: &[ExpectedSession],
+        camera_id: Uuid,
+        replace_model: bool,
+    ) -> Result<Vec<ExpectedSession>> {
         let confirmed = write_txn!(self, |conn| {
             load_camera(conn, camera_id).await?;
             let sessions = check_expected_sessions(conn, expected).await?;
@@ -190,6 +215,7 @@ impl Catalog {
                         });
                         continue;
                     }
+                    Some(CameraLink { basis: CameraBasis::Model, .. }) if replace_model => {}
                     Some(CameraLink { camera_id: held, .. }) if held != camera_id => {
                         return Err(LibraryError::Conflict {
                             id: session.id,
