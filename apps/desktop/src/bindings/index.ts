@@ -6945,6 +6945,12 @@ export type ManifestBodyDto_Serialize = {
 	notes?: string | null,
 };
 
+/**  Request for `project.manifest.detect_existing`. */
+export type ManifestDetectRequest = {
+	/**  The project path exactly as the wizard sends it to `projects.create`. */
+	path: string,
+};
+
 /**  Full manifest including structured body. */
 export type ManifestDto = ManifestDto_Serialize | ManifestDto_Deserialize;
 
@@ -6968,12 +6974,6 @@ export type ManifestDto_Serialize = {
 	path: string,
 	version: number,
 	body: ManifestBodyDto_Serialize,
-};
-
-/**  Request for `project.manifest.detect_existing`. */
-export type ManifestDetectRequest = {
-	/**  The project path exactly as the wizard sends it to `projects.create`. */
-	path: string,
 };
 
 /**  Request for `project.manifest.export_copy`. */

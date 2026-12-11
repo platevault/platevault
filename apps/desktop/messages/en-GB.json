@@ -717,6 +717,7 @@
   "projects_wizard_dir_preview_title": "Folder structure preview",
   "projects_wizard_disk_title": "What will exist on disk",
   "projects_wizard_existing_manifests_desc": "This project folder already has manifest files. PlateVault will not change them. How should they be treated?",
+  "projects_wizard_existing_manifests_error_title": "Could not check the project folder for manifests",
   "projects_wizard_existing_manifests_inspect": "Check the folder first",
   "projects_wizard_existing_manifests_keep": "Keep them and start a new series",
   "projects_wizard_existing_manifests_kept": "They stay as they are. New manifests get new file names.",

@@ -34,6 +34,9 @@ export interface StepReviewState {
  */
 export interface StepReviewExistingManifests {
   files: string[];
+  /** Set when the folder could not be checked; Create stays blocked. */
+  error: string | null;
+  onRetry: () => void;
   kept: boolean;
   onKeep: () => void;
   onInspect: () => void;
@@ -71,6 +74,21 @@ export function StepReview({
           </div>
         </div>
       </div>
+
+      {existingManifests?.error != null && (
+        <div role="alert" data-testid="wizard-manifests-error">
+          <Box title={m.projects_wizard_existing_manifests_error_title()}>
+            <p>{existingManifests.error}</p>
+            <Btn
+              size="sm"
+              onClick={existingManifests.onRetry}
+              data-testid="wizard-manifests-retry"
+            >
+              {m.settings_advanced_updates_check_retry()}
+            </Btn>
+          </Box>
+        </div>
+      )}
 
       {existingManifests && existingManifests.files.length > 0 && (
         <div data-testid="wizard-existing-manifests">

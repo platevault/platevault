@@ -30,6 +30,9 @@
 
 use audit::bus::EventBus;
 use audit::event_bus::Source;
+use audit::{AuditLogEntry, Outcome, Severity};
+use domain_core::ids::EntityId;
+use domain_core::lifecycle::data_asset::EntityType;
 use sqlx::SqlitePool;
 
 use contracts_core::manifests::{
@@ -276,55 +279,93 @@ pub async fn write(
 
 // ── export_copy (FR-005) ──────────────────────────────────────────────────────
 
-/// Audit topic recorded once per export attempt, with `outcome` set to
-/// `"success"` or `"failure"` (FR-005).
+/// Audit topic recorded once per export attempt (FR-005).
 pub const TOPIC_MANIFEST_EXPORT_COPY: &str = "manifest.export.copy";
 
-/// Copy a manifest's file into `dest_dir` and record the outcome in the audit
-/// log as one `manifest.export.copy` event, success or failure (FR-005).
+/// Copy a manifest's file into `dest_dir` and record the outcome as one
+/// `manifest.export.copy` audit entry: `applied` on success, `failed`
+/// otherwise, including early refusals (FR-005).
 ///
 /// The copy keeps the manifest's file name and never overwrites a file that
-/// already exists at the destination (Constitution II).
+/// already exists at the destination (Constitution II). It is written to a
+/// temporary file first, so a failed write never leaves a partial copy under
+/// the final name.
 ///
 /// Returns the absolute path of the copy.
 ///
 /// # Errors
-/// `"manifest.not_found"` for an unknown manifest, `"manifest.export_exists"`
-/// when the destination file exists, `"manifest.export_failed"` on any other
-/// read or write failure, `"internal"` on database failure.
+/// `"manifest.not_found"` for an unknown manifest, `"path.invalid"` for a
+/// destination that is not an absolute path, `"manifest.export_exists"` when
+/// the destination file exists, `"manifest.export_failed"` on any other read
+/// or write failure, `"internal"` on database failure or when the audit entry
+/// cannot be written.
 pub async fn export_copy(
     pool: &SqlitePool,
     bus: &EventBus,
     manifest_id: &str,
     dest_dir: &Path,
 ) -> Result<String, ManifestOpError> {
-    let result = export_copy_inner(pool, manifest_id, dest_dir).await;
-    let payload = match &result {
-        Ok((project_id, dest)) => serde_json::json!({
-            "manifestId": manifest_id,
-            "projectId": project_id,
-            "destination": dest,
-            "outcome": "success",
-        }),
-        Err(e) => serde_json::json!({
-            "manifestId": manifest_id,
-            "destination": dest_dir.to_string_lossy(),
-            "outcome": "failure",
-            "code": e.code,
-            "error": e.message,
-        }),
+    let mut project_id = None;
+    let result = export_copy_inner(pool, manifest_id, dest_dir, &mut project_id).await;
+
+    let (outcome, payload) = match &result {
+        Ok(dest) => (
+            Outcome::Applied,
+            serde_json::json!({
+                "manifestId": manifest_id,
+                "projectId": project_id,
+                "destination": dest,
+                "outcome": "success",
+            }),
+        ),
+        Err(e) => (
+            Outcome::Failed,
+            serde_json::json!({
+                "manifestId": manifest_id,
+                "projectId": project_id,
+                "destination": dest_dir.to_string_lossy(),
+                "outcome": "failure",
+                "code": e.code,
+                "error": e.message,
+            }),
+        ),
     };
-    if let Err(e) = bus.publish(TOPIC_MANIFEST_EXPORT_COPY, Source::User, payload).await {
-        tracing::warn!(manifest_id, error = %e, "manifest export audit event not recorded");
+    let mut entry = AuditLogEntry::new(
+        EntityType::Project,
+        audit_entity_id(project_id.as_deref().unwrap_or(manifest_id)),
+        TOPIC_MANIFEST_EXPORT_COPY,
+        "user",
+        outcome,
+        Severity::Workflow,
+        EntityId::new(),
+    )
+    .with_payload(payload.clone());
+    if let Err(e) = &result {
+        entry = entry.with_reason_code(e.code.clone());
     }
-    result.map(|(_, dest)| dest)
+    bus.write_audit(entry, TOPIC_MANIFEST_EXPORT_COPY, Source::User, payload).await.map_err(
+        |e| manifest_op_error("internal", &format!("manifest export audit not recorded: {e}")),
+    )?;
+    result
+}
+
+/// The project's own id when it is a UUID, else a stable UUIDv5 of it.
+fn audit_entity_id(id: &str) -> EntityId {
+    uuid::Uuid::parse_str(id).map_or_else(
+        |_| {
+            let ns = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_DNS, b"astro-plan.audit.project");
+            EntityId::from_uuid(uuid::Uuid::new_v5(&ns, id.as_bytes()))
+        },
+        EntityId::from_uuid,
+    )
 }
 
 async fn export_copy_inner(
     pool: &SqlitePool,
     manifest_id: &str,
     dest_dir: &Path,
-) -> Result<(String, String), ManifestOpError> {
+    project_id: &mut Option<String>,
+) -> Result<String, ManifestOpError> {
     let row = get_manifest(pool, manifest_id).await.map_err(|e| {
         if matches!(e, persistence_core::DbError::NotFound(_)) {
             manifest_op_error("manifest.not_found", &format!("manifest {manifest_id} not found"))
@@ -332,6 +373,13 @@ async fn export_copy_inner(
             manifest_op_error("internal", &format!("DB error: {e}"))
         }
     })?;
+    *project_id = Some(row.project_id.clone());
+    if !dest_dir.is_absolute() {
+        return Err(manifest_op_error(
+            "path.invalid",
+            &format!("export folder must be an absolute path: {}", dest_dir.display()),
+        ));
+    }
     let project = persistence_plans::repositories::projects::get_project(pool, &row.project_id)
         .await
         .map_err(|e| manifest_op_error("internal", &format!("DB error: {e}")))?;
@@ -341,29 +389,27 @@ async fn export_copy_inner(
         .file_name()
         .ok_or_else(|| manifest_op_error("manifest.export_failed", "manifest has no file name"))?;
     let dest = dest_dir.join(file_name);
-    let failed = |e: std::io::Error| {
-        manifest_op_error("manifest.export_failed", &format!("{}: {e}", dest.display()))
+    let tmp = dest_dir.join(format!(".{}.partial-{}", file_name.to_string_lossy(), new_uuid()));
+    let failed = |path: &Path, e: std::io::Error| {
+        manifest_op_error("manifest.export_failed", &format!("{}: {e}", path.display()))
     };
 
-    let bytes = tokio::fs::read(&source).await.map_err(|e| {
-        manifest_op_error("manifest.export_failed", &format!("{}: {e}", source.display()))
-    })?;
-    // `create_new` refuses an existing file atomically: never overwrite.
-    let mut file =
-        match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&dest).await {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err(manifest_op_error(
-                    "manifest.export_exists",
-                    &format!("{} already exists", dest.display()),
-                ));
-            }
-            Err(e) => return Err(failed(e)),
-        };
-    tokio::io::AsyncWriteExt::write_all(&mut file, &bytes).await.map_err(failed)?;
-    tokio::io::AsyncWriteExt::flush(&mut file).await.map_err(failed)?;
-
-    Ok((row.project_id, dest.to_string_lossy().into_owned()))
+    let bytes = tokio::fs::read(&source).await.map_err(|e| failed(&source, e))?;
+    if let Err(e) = tokio::fs::write(&tmp, &bytes).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(failed(&dest, e));
+    }
+    // `hard_link` refuses an existing destination atomically: never overwrite.
+    let linked = tokio::fs::hard_link(&tmp, &dest).await;
+    let _ = tokio::fs::remove_file(&tmp).await;
+    match linked {
+        Ok(()) => Ok(dest.to_string_lossy().into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(manifest_op_error(
+            "manifest.export_exists",
+            &format!("{} already exists", dest.display()),
+        )),
+        Err(e) => Err(failed(&dest, e)),
+    }
 }
 
 // ── detect_existing (FR-006) ──────────────────────────────────────────────────
@@ -399,8 +445,10 @@ pub async fn detect_existing(
         .await
         .map_err(|e| manifest_op_error("internal", &format!("{}: {e}", notes.display())))?
     {
+        let is_file = entry.file_type().await.is_ok_and(|t| t.is_file());
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("manifest-")
+        if is_file
+            && name.starts_with("manifest-")
             && Path::new(&name).extension().is_some_and(|e| e.eq_ignore_ascii_case("md"))
         {
             found.push(format!("notes/{name}"));
@@ -1220,14 +1268,23 @@ mod tests {
         .unwrap();
     }
 
+    /// The authoritative `audit_log_entry` rows for exports, oldest first,
+    /// each payload with the row's `outcome` column added.
     async fn export_events(pool: &SqlitePool) -> Vec<serde_json::Value> {
-        let rows: Vec<(String,)> =
-            sqlx::query_as("SELECT payload FROM events WHERE topic = ? ORDER BY rowid")
-                .bind(TOPIC_MANIFEST_EXPORT_COPY)
-                .fetch_all(pool)
-                .await
-                .unwrap();
-        rows.into_iter().map(|(p,)| serde_json::from_str(&p).unwrap()).collect()
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT outcome, payload FROM audit_log_entry WHERE trigger = ? ORDER BY rowid",
+        )
+        .bind(TOPIC_MANIFEST_EXPORT_COPY)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        rows.into_iter()
+            .map(|(outcome, p)| {
+                let mut v: serde_json::Value = serde_json::from_str(&p).unwrap();
+                v["auditOutcome"] = outcome.into();
+                v
+            })
+            .collect()
     }
 
     async fn written_manifest(pool: &SqlitePool, bus: &EventBus, root: &Path) -> String {
@@ -1267,6 +1324,7 @@ mod tests {
         assert!(std::fs::read_to_string(&copied).unwrap().contains("proj-exp"));
         let events = export_events(&pool).await;
         assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["auditOutcome"], "applied");
         assert_eq!(events[0]["outcome"], "success");
         assert_eq!(events[0]["manifestId"], id.as_str());
         assert_eq!(events[0]["destination"], out.as_str());
@@ -1285,6 +1343,7 @@ mod tests {
         assert_eq!(err.code, "manifest.export_failed");
         let events = export_events(&pool).await;
         assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["auditOutcome"], "failed");
         assert_eq!(events[0]["outcome"], "failure");
         assert!(events[0]["error"].as_str().is_some_and(|e| !e.is_empty()));
     }
@@ -1322,6 +1381,22 @@ mod tests {
         assert_eq!(events[0]["outcome"], "failure");
     }
 
+    #[tokio::test]
+    async fn export_copy_to_relative_folder_records_failure() {
+        let pool = setup().await;
+        let bus = make_bus(&pool);
+        let root = tempfile::tempdir().unwrap();
+        let id = written_manifest(&pool, &bus, root.path()).await;
+
+        let err = export_copy(&pool, &bus, &id, Path::new("exports")).await.unwrap_err();
+
+        assert_eq!(err.code, "path.invalid");
+        let events = export_events(&pool).await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["auditOutcome"], "failed");
+        assert_eq!(events[0]["projectId"], "proj-exp");
+    }
+
     // ── FR-006: onboarding detects existing manifests ─────────────────────────
 
     #[tokio::test]
@@ -1333,6 +1408,7 @@ mod tests {
         for f in ["manifest-b.md", "manifest-a.md", "notes.md", "manifest-c.txt"] {
             std::fs::write(notes.join(f), "x").unwrap();
         }
+        std::fs::create_dir(notes.join("manifest-dir.md")).unwrap();
 
         let found = detect_existing(&pool, &root.path().to_string_lossy()).await.unwrap();
 

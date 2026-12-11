@@ -260,8 +260,37 @@ describe('FR-006: existing manifests in the project folder', () => {
     renderWizard();
     await advanceToReview();
 
-    await waitFor(() => expect(mockDetect).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(screen.getByTestId('wizard-create-btn')).toBeEnabled(),
+    );
     expect(screen.queryByTestId('wizard-existing-manifests')).toBeNull();
-    expect(screen.getByTestId('wizard-create-btn')).toBeEnabled();
+  });
+
+  it('holds Create while the folder check is still running', async () => {
+    mockDetect.mockReturnValue(new Promise(() => {}));
+    renderWizard();
+    await advanceToReview();
+
+    await waitFor(() => expect(mockDetect).toHaveBeenCalled());
+    expect(screen.getByTestId('wizard-create-btn')).toBeDisabled();
+  });
+
+  it('holds Create after a failed check until a retry succeeds', async () => {
+    mockDetect.mockResolvedValueOnce({
+      status: 'error',
+      error: { code: 'internal', message: 'notes: permission denied' },
+    });
+    renderWizard();
+    await advanceToReview();
+
+    const alert = await screen.findByTestId('wizard-manifests-error');
+    expect(alert).toHaveTextContent('notes: permission denied');
+    expect(screen.getByTestId('wizard-create-btn')).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('wizard-manifests-retry'));
+    await waitFor(() =>
+      expect(screen.getByTestId('wizard-create-btn')).toBeEnabled(),
+    );
+    expect(screen.queryByTestId('wizard-manifests-error')).toBeNull();
   });
 });

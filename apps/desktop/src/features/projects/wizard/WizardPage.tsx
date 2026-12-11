@@ -258,17 +258,20 @@ export function WizardPage() {
   // Spec 024 FR-006: on the review step, list `notes/manifest-*.md` files
   // already in the folder this project will use, and hold Create until the
   // user says how to treat them. The writer never overwrites them either way.
-  // A failed probe shows no prompt; `projects.create` still reports a bad path.
+  // Create also waits while the probe runs, and after it fails until a retry
+  // succeeds, so an unchecked folder never counts as an empty one.
   const reviewPath = deriveProjectPath(wizardData.name.name.trim());
-  const { data: existingManifests = [] } = useQuery({
+  const manifestProbe = useQuery({
     queryKey: ['manifests', 'detectExisting', reviewPath],
     queryFn: async () =>
       unwrap(await commands.manifestDetectExisting({ path: reviewPath })),
     enabled: currentStep === 5,
   });
+  const existingManifests = manifestProbe.data ?? [];
   const [manifestsKeptFor, setManifestsKeptFor] = useState<string | null>(null);
   const manifestsUnanswered =
-    existingManifests.length > 0 && manifestsKeptFor !== reviewPath;
+    !manifestProbe.isSuccess ||
+    (existingManifests.length > 0 && manifestsKeptFor !== reviewPath);
 
   const { data: allSessions } = useQuery({
     queryKey: queryKeys.sessions.all(),
@@ -780,6 +783,10 @@ export function WizardPage() {
             }}
             existingManifests={{
               files: existingManifests,
+              error: manifestProbe.isError
+                ? manifestProbeErrorMessage(manifestProbe.error)
+                : null,
+              onRetry: () => void manifestProbe.refetch(),
               kept: !manifestsUnanswered,
               onKeep: () => setManifestsKeptFor(reviewPath),
               // The draft stays saved, so the user can come back after
@@ -791,6 +798,13 @@ export function WizardPage() {
       </WizardShell>
     </div>
   );
+}
+
+function manifestProbeErrorMessage(err: unknown): string {
+  if (err && typeof err === 'object' && 'message' in err) {
+    return String((err as { message: unknown }).message);
+  }
+  return String(err);
 }
 
 function SummaryRow({ label, value }: { label: string; value: string }) {
