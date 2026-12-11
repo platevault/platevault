@@ -71,9 +71,12 @@ impl PinTarget {
         }
         match self.input {
             InputRef::Master { master_id, .. } => {
-                if self.files.len() != 1 || self.files[0].asset_id.is_some() {
-                    let message = format!("master {master_id} is pinned as its one file");
-                    return Err(invalid("files", message));
+                let message = || format!("master {master_id} is pinned as its one file");
+                if self.files.len() != 1 {
+                    return Err(invalid("files", message()));
+                }
+                if self.files[0].asset_id.is_some() {
+                    return Err(invalid("files.0.assetId", message()));
                 }
             }
             InputRef::RawSet { session_id, .. } => {

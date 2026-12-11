@@ -253,7 +253,26 @@ pub async fn library_preview_metadata(
             value: value.0.clone(),
         })
         .collect::<Vec<_>>();
-    library.preview_correction(&expected, &corrections).await.map_err(fail(None))
+    library
+        .preview_correction(&expected, &corrections)
+        .await
+        .map_err(|error| fail(None)(request_field(error)))
+}
+
+/// The command's own `field` or `value` for a refusal of the correction it
+/// built from them, so the client finds the field it sent (063 FR-045).
+fn request_field(error: LibraryError) -> LibraryError {
+    match error {
+        LibraryError::InvalidField { field, message } => {
+            let path = field.as_str();
+            let sent = path.strip_prefix("corrections.").and_then(|rest| rest.split_once('.'));
+            match sent {
+                Some((_, name @ ("field" | "value"))) => LibraryError::invalid_field(name, message),
+                _ => LibraryError::InvalidField { field, message },
+            }
+        }
+        other => other,
+    }
 }
 
 /// Apply a reviewed plan atomically with regroup and lineage, then re-derive the
@@ -716,4 +735,27 @@ pub async fn activity_record(
     input: ActivityRecordInput,
 ) -> Reply<ActivityOperation> {
     library.catalog().record_activity(&input).await.map_err(fail(input.subject.id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(error: LibraryError) -> Option<String> {
+        match request_field(error) {
+            LibraryError::InvalidField { field, .. } => Some(field.to_string()),
+            _ => None,
+        }
+    }
+
+    /// The preview takes one `field` and `value`; a refusal of either names
+    /// it, not the correction list the command builds from them.
+    #[test]
+    fn a_refused_preview_names_the_field_or_value_it_was_sent() {
+        let refused = |path: &str| LibraryError::invalid_field(path, "refused");
+        assert_eq!(field(refused("corrections.0.field")).as_deref(), Some("field"));
+        assert_eq!(field(refused("corrections.3.value")).as_deref(), Some("value"));
+        assert_eq!(field(refused("expected.1.assetId")).as_deref(), Some("expected.1.assetId"));
+        assert_eq!(field(LibraryError::InvalidInput("plain".into())), None);
+    }
 }

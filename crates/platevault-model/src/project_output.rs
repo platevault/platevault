@@ -230,10 +230,12 @@ impl ProcessingMasterOffer {
             })?;
         }
         if self.classification.master.is_none() {
-            return Err(invalid(format!("{} is not a master", self.path.display())));
+            let message = format!("{} is not a master", self.path.display());
+            return Err(LibraryError::invalid_field("classification.master", message));
         }
         if (self.state == MasterOfferState::Offered) != self.decided_at.is_none() {
-            return Err(invalid(format!("offer {}: decided exactly once answered", self.id)));
+            let message = format!("offer {}: decided exactly once answered", self.id);
+            return Err(LibraryError::invalid_field("decidedAt", message));
         }
         Ok(())
     }

@@ -129,35 +129,50 @@ impl ProjectBasis {
     /// # Errors
     /// `InvalidInput` naming the broken invariant.
     pub fn validate(&self) -> Result<(), LibraryError> {
+        let refuse =
+            |field: String, message: String| Err(LibraryError::invalid_field(&field, message));
         let mut groups = BTreeSet::new();
         let mut names = BTreeSet::new();
         let mut sessions = BTreeSet::new();
-        for group in &self.groups {
-            if !groups.insert(group.id) {
-                return Err(invalid(format!("group {} is listed twice", group.id)));
-            }
-            if !names.insert(group.name.key()) {
-                return Err(invalid(format!("two groups are named {}", group.name.as_str())));
-            }
-            for session in &group.sessions {
-                if !sessions.insert(session.session_id) {
-                    return Err(invalid(format!(
-                        "session {} sits in two groups",
-                        session.session_id
-                    )));
-                }
-                session.calibration.validate(session.session_id)?;
-            }
-        }
         let mut keys = BTreeSet::new();
         let mut copies = BTreeSet::new();
-        for capture in self.captures() {
-            validate_copies(capture.capture_key, &capture.copies)?;
-            if !keys.insert(capture.capture_key) {
-                return Err(invalid(format!("capture {} is listed twice", capture.capture_key)));
+        for (g, group) in self.groups.iter().enumerate() {
+            if !groups.insert(group.id) {
+                return refuse(
+                    format!("groups.{g}.id"),
+                    format!("group {} is listed twice", group.id),
+                );
             }
-            if let Some(copy) = capture.copies.iter().find(|copy| !copies.insert(copy.asset_id)) {
-                return Err(invalid(format!("copy {} is allocated twice", copy.asset_id)));
+            if !names.insert(group.name.key()) {
+                let message = format!("two groups are named {}", group.name.as_str());
+                return refuse(format!("groups.{g}.name"), message);
+            }
+            for (s, session) in group.sessions.iter().enumerate() {
+                let at = format!("groups.{g}.sessions.{s}");
+                if !sessions.insert(session.session_id) {
+                    let message = format!("session {} sits in two groups", session.session_id);
+                    return refuse(format!("{at}.sessionId"), message);
+                }
+                session
+                    .calibration
+                    .validate(session.session_id)
+                    .map_err(|error| error.within_field(&format!("{at}.calibration")))?;
+                for (c, capture) in session.captures.iter().enumerate() {
+                    let at = format!("{at}.captures.{c}");
+                    validate_copies(capture.capture_key, &capture.copies)
+                        .map_err(|error| error.within_field(&at))?;
+                    if !keys.insert(capture.capture_key) {
+                        let message = format!("capture {} is listed twice", capture.capture_key);
+                        return refuse(format!("{at}.captureKey"), message);
+                    }
+                    let twice =
+                        capture.copies.iter().position(|copy| !copies.insert(copy.asset_id));
+                    if let Some(index) = twice {
+                        let message =
+                            format!("copy {} is allocated twice", capture.copies[index].asset_id);
+                        return refuse(format!("{at}.copies.{index}.assetId"), message);
+                    }
+                }
             }
         }
         Ok(())
@@ -295,54 +310,62 @@ impl ViewManifest {
     /// # Errors
     /// `InvalidInput` naming the entry.
     pub fn validate(&self) -> Result<(), LibraryError> {
-        self.basis.validate()?;
+        self.basis.validate().map_err(|error| error.within_field("basis"))?;
         let included = self.basis.included_captures();
         let mut seqs = BTreeSet::new();
         let mut paths = BTreeSet::new();
         for (index, entry) in self.entries.iter().enumerate() {
             let seq = entry.seq;
+            let invalid = |name: &str, message: String| {
+                LibraryError::invalid_field(&format!("entries.{index}.{name}"), message)
+            };
             crate::relative_parts(&format!("entries.{index}.path"), &entry.path)?;
             require_sha256(&format!("entries.{index}.sourceSha256"), &entry.source_sha256)?;
             if !paths.insert(&entry.path) {
-                return Err(invalid(format!(
-                    "entry {seq}: {} is placed twice",
-                    entry.path.display()
-                )));
+                let message = format!("entry {seq}: {} is placed twice", entry.path.display());
+                return Err(invalid("path", message));
             }
             let patched = !entry.header_patch.is_empty();
             if patched && entry.placement != EntryPlacement::Copy {
-                return Err(invalid(format!("entry {seq}: only a copy carries a patch")));
+                return Err(invalid(
+                    "placement",
+                    format!("entry {seq}: only a copy carries a patch"),
+                ));
             }
             if !(entry.placement.fits(self.basis.mode) || patched) {
-                return Err(invalid(format!(
-                    "entry {seq}: Symlinks mode places links and patched copies only"
-                )));
+                return Err(invalid(
+                    "placement",
+                    format!("entry {seq}: Symlinks mode places links and patched copies only"),
+                ));
             }
             match (&entry.patched_sha256, patched) {
                 (Some(digest), true) => {
                     require_sha256(&format!("entries.{index}.patchedSha256"), digest)?;
                 }
                 (None, true) if entry.written.is_some() => {
-                    return Err(invalid(format!(
-                        "entry {seq}: a written patched copy records its digest"
-                    )));
+                    return Err(invalid(
+                        "patchedSha256",
+                        format!("entry {seq}: a written patched copy records its digest"),
+                    ));
                 }
                 (Some(_), false) => {
-                    return Err(invalid(format!(
-                        "entry {seq}: only a patched copy records a patched digest"
-                    )));
+                    return Err(invalid(
+                        "patchedSha256",
+                        format!("entry {seq}: only a patched copy records a patched digest"),
+                    ));
                 }
                 _ => {}
             }
             if let EntrySource::Light { capture_key, asset_id } = entry.source {
                 if !included.get(&capture_key).is_some_and(|copies| copies.contains(&asset_id)) {
-                    return Err(invalid(format!(
-                        "entry {seq}: capture {capture_key} is not an included input"
-                    )));
+                    return Err(invalid(
+                        "source",
+                        format!("entry {seq}: capture {capture_key} is not an included input"),
+                    ));
                 }
             }
             if !seqs.insert(seq) {
-                return Err(invalid(format!("entry {seq} is listed twice")));
+                return Err(invalid("seq", format!("entry {seq} is listed twice")));
             }
         }
         Ok(())

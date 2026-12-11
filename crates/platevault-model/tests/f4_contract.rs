@@ -552,6 +552,10 @@ fn the_desired_state_holds_whole_sessions_in_groups_and_each_capture_once() {
     same_id.groups.push(group(10, "Esprit"));
     assert_eq!(named(same_id.validate()), "groups.1.id", "a group is listed once");
 
+    let mut unfocused = desired();
+    unfocused.groups[0].optics.focal_length_mm = Some("-1".into());
+    assert_eq!(named(unfocused.validate()), "groups.0.optics.focalLengthMm");
+
     let mut bad_copy = desired();
     bad_copy.captures[0].copies.reverse();
     assert_eq!(named(bad_copy.validate()), "captures.0.captureKey", "a capture keeps its order");
@@ -660,6 +664,9 @@ fn a_pin_names_its_exact_files_and_digests() {
     let mut master_with_frames = master_target();
     master_with_frames.files.push(master_with_frames.files[0].clone());
     assert_eq!(named(master_with_frames.validate()), "files", "a master is one file");
+    let mut master_as_frame = master_target();
+    master_as_frame.files[0].asset_id = Some(id(801));
+    assert_eq!(named(master_as_frame.validate()), "files.0.assetId", "a master is no frame");
     let mut raw_without_ids = raw_target();
     raw_without_ids.files[0].asset_id = None;
     assert_eq!(named(raw_without_ids.validate()), "files.0.assetId", "a raw set names its frames");
@@ -881,7 +888,11 @@ fn the_applied_basis_holds_each_session_and_capture_once_with_settled_calibratio
     second.name = GroupName::new("Panel 1").unwrap();
     twice.groups.push(second);
     assert!(twice.has_group_folders());
-    assert!(twice.validate().is_err(), "a session sits in one group");
+    assert_eq!(
+        named(twice.validate()),
+        "groups.1.sessions.0.sessionId",
+        "a session sits in one group"
+    );
 }
 
 /// D-W81, 063 FR-005: every Copies entry is its own file, so no placement
@@ -908,7 +919,11 @@ fn a_manifest_places_each_path_once_in_its_mode_and_never_as_a_hard_link() {
     }];
     patched.validate().unwrap();
     patched.entries[0].written = Some(fingerprint(30).identity);
-    assert!(patched.validate().is_err(), "a written patched copy records its digest");
+    assert_eq!(
+        named(patched.validate()),
+        "entries.0.patchedSha256",
+        "a written patched copy records its digest"
+    );
     patched.entries[0].patched_sha256 = Some(SHA.into());
     patched.validate().unwrap();
     round_trip(&patched);
@@ -919,7 +934,7 @@ fn a_manifest_places_each_path_once_in_its_mode_and_never_as_a_hard_link() {
         light_entry(0, "NIGHT_2026-10-14/Lights/Ha/a.fits", EntryPlacement::Copy),
         light_entry(1, "NIGHT_2026-10-14/Lights/Ha/a.fits", EntryPlacement::Clone),
     ]);
-    assert!(clash.validate().is_err(), "a path is placed once");
+    assert_eq!(named(clash.validate()), "entries.1.path", "a path is placed once");
 
     let hard_link = serde_json::json!({"kind": "hardlink", "of": 0});
     assert!(
@@ -1111,9 +1126,9 @@ fn a_processing_master_is_offered_as_a_master_with_its_digest() {
         classification: Classification { kind: InputKind::Flat, master: None },
         ..offer.clone()
     };
-    assert!(raw.validate().is_err(), "only a master is offered");
+    assert_eq!(named(raw.validate()), "classification.master", "only a master is offered");
     let undecided = ProcessingMasterOffer { state: MasterOfferState::Dismissed, ..offer };
-    assert!(undecided.validate().is_err(), "a decision records when");
+    assert_eq!(named(undecided.validate()), "decidedAt", "a decision records when");
 }
 
 // ── Foreign files and leftovers ──────────────────────────────────────────────

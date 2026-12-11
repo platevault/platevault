@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! A refused capture correction names the field of its request that failed
-//! (spec 063 FR-045, SC-015): the empty list, the correction's `field` or
-//! its `assetId`, by position, and changes nothing.
+//! (spec 063 FR-045, SC-015): the empty list, or the correction's `field`,
+//! `value` or `assetId` by position, and changes nothing.
 #![cfg(unix)]
 
 mod support;
@@ -33,7 +33,14 @@ async fn a_refused_correction_names_the_failing_field_of_its_request() {
         value: serde_json::json!("OIII"),
     };
 
-    let cases: [(Vec<CorrectionInput>, &str); 4] = [
+    let exposure =
+        |value| CorrectionInput { asset_id: asset.id, field: "exposureSeconds".into(), value };
+    let cases: [(Vec<CorrectionInput>, &str); 6] = [
+        (vec![exposure(serde_json::json!("long"))], "corrections.0.value"),
+        (
+            vec![filter("filter", asset.id), exposure(serde_json::json!(-1.0))],
+            "corrections.1.value",
+        ),
         (Vec::new(), "corrections"),
         (vec![filter("filter", asset.id), filter("raw", asset.id)], "corrections.1.field"),
         (vec![filter("filter", uuid::Uuid::new_v4())], "corrections.0.assetId"),
@@ -49,6 +56,9 @@ async fn a_refused_correction_names_the_failing_field_of_its_request() {
     let no_expected = [filter("filter", asset.id)];
     let error = catalog.preview_correction(&[], &no_expected, group).await.unwrap_err();
     assert_eq!(named(&error), "expected", "a correction names the assets it expects");
+    let twice = [expected[0].clone(), expected[0].clone()];
+    let error = catalog.preview_correction(&twice, &no_expected, group).await.unwrap_err();
+    assert_eq!(named(&error), "expected.1.assetId", "each expected asset once");
     let unchanged = catalog.asset(asset.id).await.unwrap();
     assert_eq!(
         (unchanged.effective.filter.as_deref(), unchanged.decision_revision),

@@ -322,8 +322,9 @@ impl ProjectGroup {
     /// # Errors
     /// `InvalidInput` for invalid optics or framing.
     pub fn validate(&self) -> Result<(), LibraryError> {
-        self.optics.validate()?;
-        self.framing.as_ref().map_or(Ok(()), FramingEvidence::validate)
+        self.optics.validate().map_err(|error| error.within_field("optics"))?;
+        let framing = self.framing.as_ref().map_or(Ok(()), FramingEvidence::validate);
+        framing.map_err(|error| error.within_field("framing"))
     }
 }
 

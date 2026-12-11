@@ -5789,12 +5789,17 @@ fn fingerprint_matches(
     current.equivalent(expected)
 }
 
+/// # Errors
+/// `InvalidInput` naming the empty `expected` list, or the
+/// `expected.<index>.assetId` listed again.
 fn require_unique_assets(expected: &[ExpectedAsset]) -> Result<()> {
+    const MESSAGE: &str = "expected assets must be unique and non-empty";
+    if expected.is_empty() {
+        return Err(LibraryError::invalid_field("expected", MESSAGE));
+    }
     let mut seen = BTreeSet::new();
-    if expected.is_empty() || !expected.iter().all(|item| seen.insert(item.asset_id)) {
-        return Err(LibraryError::InvalidInput(
-            "expected assets must be unique and non-empty".into(),
-        ));
+    if let Some(index) = expected.iter().position(|item| !seen.insert(item.asset_id)) {
+        return Err(LibraryError::invalid_field(&format!("expected.{index}.assetId"), MESSAGE));
     }
     Ok(())
 }
@@ -5848,7 +5853,7 @@ fn validate_correction_request(
     expected: &[ExpectedAsset],
     corrections: &[CorrectionInput],
 ) -> Result<()> {
-    require_unique_assets(expected).map_err(|error| error.within_field("expected"))?;
+    require_unique_assets(expected)?;
     if corrections.is_empty() {
         return Err(LibraryError::invalid_field("corrections", "no corrections supplied"));
     }
@@ -5873,6 +5878,10 @@ fn validate_correction_request(
         }
         if !targets.insert((correction.asset_id, correction.field.as_str())) {
             return refuse("field", "duplicate correction field".into());
+        }
+        let alone = [(correction.field.clone(), correction.value.clone())];
+        if let Err(error) = apply_corrections(&CaptureMetadata::default(), &alone) {
+            return Err(error.within_field(&format!("corrections.{index}.value")));
         }
     }
     Ok(())
