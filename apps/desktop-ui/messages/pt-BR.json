@@ -1709,7 +1709,7 @@
   "targets_preset_mosaic": "Candidatos a mosaico",
   "targets_preset_mosaic_definition": "Painéis ≥ 2 · Equipamento selecionado",
   "targets_preset_fits": "Cabe bem",
-  "targets_preset_fits_definition": "Cobertura do campo 25%–90% · Equipamento selecionado",
+  "targets_preset_fits_definition": "Cobertura do campo 25%-90% · Equipamento selecionado",
   "targets_preset_needs_rig": "Nenhum equipamento escolhido",
   "targets_preset_needs_narrowband": "Equipamento sem Ha, SII ou OIII",
   "targets_result_gone": "Resultado indisponível",

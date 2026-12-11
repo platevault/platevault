@@ -917,6 +917,8 @@ jobs:
         run: python3 -m pip install --user slopvac==3.0.0rc3
       - name: Lint en-GB catalogue copy
         run: scripts/check-catalog-copy.sh
+      - name: Self-test the copy check
+        run: scripts/check-catalog-copy.test.sh
 
   # Supply-chain gate: license compliance, duplicate-version policy, and security
   # advisories via cargo-deny. Runs on the Rust lane only (deny.toml + Cargo.lock
