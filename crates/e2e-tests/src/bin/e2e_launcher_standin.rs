@@ -47,6 +47,22 @@
 //! its whole life, so a process check of the driver's children never finds
 //! them all gone. With [`HANG_DRIVER`] it launches a splash app that stays
 //! up and never answers the session request.
+//!
+//! When the app's file name contains [`STALL`], the splash app stays up and
+//! the driver holds the window-list reply open: a live app with an open
+//! session.
+//!
+//! With [`LOST_BEFORE`] the driver drops every session request without a
+//! reply, and launches the app 200 ms after it dropped one naming the app;
+//! with [`LOST_AFTER`] it drops the request only once the app it launched is
+//! up. An app whose file name contains [`COUNTED`] appends its instance id
+//! to `launches.log` beside itself when it starts, so a test counts real
+//! launches.
+//!
+//! With [`FOREIGN`] the driver exits at once, as one that could not bind its
+//! port does, after starting a "foreign" listener of its own process group
+//! that binds the port 300 ms later, records each request line it reads to
+//! `foreign-requests.log` beside the stand-in, and never replies.
 
 use std::io::BufRead as _;
 use std::path::PathBuf;
@@ -92,13 +108,80 @@ const SIDECAR: &str = "pv-standin-sidecar";
 /// session request.
 const HANG_DRIVER: &str = "pv-standin-hangdriver";
 
+/// The application file-name marker for a live splash app whose window-list
+/// reply the driver holds.
+const STALL: &str = "pv-standin-stall";
+
+/// The stand-in's own file-name marker for a driver that drops session
+/// requests, launching the app just after it dropped one.
+const LOST_BEFORE: &str = "pv-standin-lostbefore";
+
+/// The stand-in's own file-name marker for a driver that drops session
+/// requests once the app it launched is up.
+const LOST_AFTER: &str = "pv-standin-lostafter";
+
+/// The application file-name marker for an app that logs each launch.
+const COUNTED: &str = "pv-counted";
+
+/// The stand-in's own file-name marker for a driver that leaves its port to
+/// a foreign listener.
+const FOREIGN: &str = "pv-standin-foreign";
+
+/// This program's own file name, and the directory it sits in.
+fn own_location() -> (String, PathBuf) {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    (name, exe.parent().map(PathBuf::from).unwrap_or_default())
+}
+
+/// Append `line` to `file` beside this program.
+fn log_beside(file: &str, line: &str) {
+    use std::io::Write as _;
+    let path = own_location().1.join(file);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// The [`FOREIGN`] listener: see the module docs.
+fn serve_foreign(port: &str) -> Result<(), String> {
+    use std::io::Read as _;
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let listener = std::net::TcpListener::bind(format!("127.0.0.1:{port}"))
+        .map_err(|e| format!("bind {port}: {e}"))?;
+    log_beside("foreign-requests.log", &format!("listening {port}"));
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        std::process::exit(0);
+    });
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue };
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(1)));
+        let mut buf = [0u8; 1024];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        let text = String::from_utf8_lossy(&buf[..n]);
+        if let Some(line) = text.lines().next().filter(|l| !l.is_empty()) {
+            log_beside("foreign-requests.log", line);
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), String> {
+    if let Ok(port) = std::env::var("PV_STANDIN_FOREIGN") {
+        return serve_foreign(&port);
+    }
     if std::env::var_os("PV_STANDIN_SIDECAR").is_some() {
         // Live until the driver that holds its stdin ends.
         let _ = std::io::stdin().lock().read_line(&mut String::new());
         return Ok(());
     }
     if let Some(mode) = std::env::var_os("PV_STANDIN_APP") {
+        if own_location().0.contains(COUNTED) {
+            let id = std::env::var("PV_E2E_INSTANCE_ID").unwrap_or_default();
+            log_beside("launches.log", &id);
+            println!("started");
+        }
         if mode == "splash" {
             // Hold the splash until the driver closes stdin.
             let _ = std::io::stdin().lock().read_line(&mut String::new());
@@ -148,6 +231,18 @@ fn serve_refusing_driver() -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_secs(3));
     }
     let hang = own_name.contains(HANG_DRIVER);
+    let (lost_before, lost_after) = (own_name.contains(LOST_BEFORE), own_name.contains(LOST_AFTER));
+    if own_name.contains(FOREIGN) {
+        let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+        let mut foreign = std::process::Command::new(exe);
+        foreign.env("PV_STANDIN_FOREIGN", port);
+        // Its own process group: a listener that is not this driver's.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut foreign, 0);
+        foreign.spawn().map_err(|e| format!("spawn the foreign listener: {e}"))?;
+        eprintln!("bind {port}: address in use");
+        std::process::exit(1);
+    }
     // Held for the driver's whole life: the sidecar reads EOF when it ends.
     let _sidecar = if own_name.contains(SIDECAR) {
         let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
@@ -168,6 +263,8 @@ fn serve_refusing_driver() -> Result<(), String> {
     let mut splash_stdin = None;
     // Whether that app refuses during its timeouts, behind a held reply.
     let mut hold = false;
+    // Whether the live splash app's window-list reply is held ([`STALL`]).
+    let mut stall = false;
     // The splash app, when the driver reaps it once it is told to refuse.
     let mut reaped = None;
     // Close the splash app's stdin (it refuses and exits) and, in [`REAP`]
@@ -212,12 +309,39 @@ fn serve_refusing_driver() -> Result<(), String> {
         let (_, path) = line.split_once(' ').unwrap_or((line, ""));
         let path = path.split(' ').next().unwrap_or_default();
         let mut reply = (500, REFUSED_SESSION.to_owned());
-        if let Some(app) = application(&body) {
+        if lost_before || lost_after {
+            // Every session request is dropped without a reply.
+            if let Some(app) = application(&body) {
+                if lost_before {
+                    drop(stream);
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                let mut child = std::process::Command::new(&app)
+                    .env("PV_STANDIN_APP", "splash")
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("spawn the app: {e}"))?;
+                if lost_after {
+                    // Up once it says so.
+                    let out = child.stdout.take().ok_or("no app stdout")?;
+                    let _ = std::io::BufReader::new(out).read_line(&mut String::new());
+                }
+                apps.push(child);
+                continue;
+            }
+            if path == "/status" {
+                reply = (200, r#"{"value":{"ready":true,"message":"standin"}}"#.to_owned());
+            } else {
+                continue;
+            }
+        } else if let Some(app) = application(&body) {
             // The modes key on the real app the wrapper launches.
             let name = std::env::var("PV_E2E_APP").unwrap_or_else(|_| app.clone());
             hold = name.contains(HOLD);
+            stall = name.contains(STALL);
             let reap = name.contains(REAP) && !hang;
-            let splash = hang || hold || name.contains(SPLASH);
+            let splash = hang || hold || stall || name.contains(SPLASH);
             let mut command = std::process::Command::new(&app);
             let mode = match (splash, reap) {
                 (true, _) => "splash",
@@ -252,6 +376,9 @@ fn serve_refusing_driver() -> Result<(), String> {
             }
         } else if path == "/status" {
             reply = (200, r#"{"value":{"ready":true,"message":"standin"}}"#.to_owned());
+        } else if stall && path.ends_with("/window/handles") {
+            // The app stays up; the reply is never sent.
+            std::thread::sleep(std::time::Duration::from_secs(300));
         } else if path.ends_with("/window/handles") {
             let reaping = reaped.is_some();
             if refuse_splash(&mut splash_stdin, &mut reaped) && !reaping {

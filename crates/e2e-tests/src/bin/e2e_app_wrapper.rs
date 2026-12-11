@@ -4,16 +4,18 @@
 //! The program the E2E harness gives `tauri-webdriver` as the app to launch
 //! (`tests/common/app.rs`, `start_session`). It spawns the real app named by
 //! [`APP_VAR`] as its own child, with this process's arguments, environment
-//! and standard streams, and waits for it. When the app exits, and before
-//! this process exits, it writes the app's exit status to the per-launch file
-//! named by [`STATUS_VAR`]: first to a temporary file beside it, then renamed
-//! into place, so a reader sees either no file or the whole status. It then
-//! exits with the app's own exit code. Once the app is spawned it also writes
-//! `<status>.spawned`, which says only that the app was launched.
+//! and standard streams, and waits for it. Before it exits it writes one
+//! [`Record`] to the per-launch file named by [`STATUS_VAR`]: first to a
+//! temporary file beside it, then renamed into place, so a reader sees either
+//! no file or the whole record. It then exits with the app's own exit code,
+//! or 127 when the app never ran.
 //!
-//! That file is the harness's only evidence that the app exited before a
-//! session opened: the launcher owns it, so an app that refuses before its
-//! `main` runs, or one the driver reaps at once, still leaves it.
+//! That file is the harness's only evidence of the app before a session
+//! opens: the launcher owns it, so an app that refuses before its `main`
+//! runs, or one the driver reaps at once, still leaves it. Only an
+//! [`Record::Exited`] record says the app ran and exited; a
+//! [`Record::SpawnFailed`] record is a setup error. The wrapper writes
+//! nothing else: the harness never infers a launch from a file.
 //!
 //! On Windows Cargo builds this as `e2e_app_wrapper.exe`; the harness takes
 //! its path, suffix included, from nextest's or Cargo's binary variable.
@@ -26,6 +28,32 @@ pub const APP_VAR: &str = "PV_E2E_APP";
 /// Where to write the app's exit status.
 pub const STATUS_VAR: &str = "PV_E2E_APP_STATUS";
 
+/// What the wrapper saw of the app: the one line it writes to the status
+/// file. `tests/common/app.rs` (`WrapperRecord`) reads the same two forms.
+enum Record {
+    /// The app ran and exited: `exited exit N` or `exited signal N`.
+    Exited(ExitStatus),
+    /// The app could not be spawned, or waited on: `spawn-failed <error>`.
+    /// No exit of the app was observed.
+    SpawnFailed(String),
+}
+
+impl Record {
+    fn line(&self) -> String {
+        match self {
+            Self::Exited(status) => format!("exited {}", describe(*status)),
+            Self::SpawnFailed(error) => format!("spawn-failed {error}"),
+        }
+    }
+
+    fn code(&self) -> i32 {
+        match self {
+            Self::Exited(status) => exit_code(*status),
+            Self::SpawnFailed(_) => 127,
+        }
+    }
+}
+
 fn main() {
     let var = |name: &str| {
         std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| {
@@ -34,22 +62,17 @@ fn main() {
         })
     };
     let (app, status_path) = (var(APP_VAR), var(STATUS_VAR));
-    let spawned = std::process::Command::new(&app).args(std::env::args_os().skip(1)).spawn();
-    let (status, code) = match spawned.and_then(|mut child| {
-        // Tells the harness the app was launched, so its next session
-        // request must not name the app again; never evidence of an exit.
-        let mut marker = status_path.as_os_str().to_owned();
-        marker.push(".spawned");
-        let _ = std::fs::write(PathBuf::from(marker), child.id().to_string());
-        child.wait()
-    }) {
-        Ok(status) => (describe(status), exit_code(status)),
-        Err(e) => (format!("spawn or wait failed: {}: {e}", app.display()), 127),
+    let record = match std::process::Command::new(&app).args(std::env::args_os().skip(1)).spawn() {
+        Err(e) => Record::SpawnFailed(format!("spawn {}: {e}", app.display())),
+        Ok(mut child) => match child.wait() {
+            Ok(status) => Record::Exited(status),
+            Err(e) => Record::SpawnFailed(format!("wait for {}: {e}", app.display())),
+        },
     };
-    if let Err(e) = write_atomically(&status_path, &status) {
+    if let Err(e) = write_atomically(&status_path, &record.line()) {
         eprintln!("e2e_app_wrapper: cannot write {}: {e}", status_path.display());
     }
-    std::process::exit(code);
+    std::process::exit(record.code());
 }
 
 /// `exit N`, or `signal N` for an app a signal ended.

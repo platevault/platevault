@@ -18,7 +18,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use common::{has_display, standin_path, AppExited, E2eApp};
+use common::{has_display, standin_path, AppExited, AppSpawnFailed, E2eApp, CLEANUP_LIMIT};
 use serde_json::json;
 
 /// Real top-level routes (`apps/desktop/src/app/router.tsx`). `/setup` and
@@ -296,8 +296,10 @@ async fn a_hung_driver_cannot_outlast_the_launch_deadline() {
     let started = std::time::Instant::now();
     let app = standin_path();
     let launch = E2eApp::launch_through(hung.as_os_str(), Path::new(&app), deadline);
-    // Three attempts, each its deadline plus a bounded (5 s) cleanup request.
-    let err = match tokio::time::timeout(Duration::from_secs(45), launch).await {
+    // Three attempts, each ending at its deadline; a driver that lost a
+    // reply gets no cleanup request.
+    let limit = 3 * deadline + Duration::from_secs(5);
+    let err = match tokio::time::timeout(limit, launch).await {
         Ok(Ok(_)) => panic!("a hung driver launched"),
         Ok(Err(err)) => err,
         Err(_) => panic!("the launch outlived its deadline: {:?}", started.elapsed()),
@@ -305,6 +307,125 @@ async fn a_hung_driver_cannot_outlast_the_launch_deadline() {
     assert!(err.downcast_ref::<AppExited>().is_none(), "a live app counted as exited: {err:#}");
     assert!(format!("{err:#}").contains("launch deadline"), "{err:#}");
     eprintln!("hung driver gave up in {:?}", started.elapsed());
+}
+
+/// Copy the stand-in into `dir` under `name`, the file name it keys on.
+fn standin_named(dir: &Path, name: &str) -> std::path::PathBuf {
+    let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(standin_path(), &path).expect("copy the stand-in");
+    path
+}
+
+/// A session request whose reply is lost ends its attempt: that driver gets
+/// no second request naming the app, so each attempt launches the app at
+/// most once, whether the reply was lost before the launch or after it.
+/// The app counts its own launches, one line per attempt's instance id.
+#[tokio::test]
+async fn a_lost_session_reply_never_launches_a_second_app() {
+    for (driver, launched) in [("pv-standin-lostbefore", false), ("pv-standin-lostafter", true)] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let driver = standin_named(dir.path(), driver);
+        let app = standin_named(dir.path(), "pv-counted");
+        let deadline = Duration::from_secs(3);
+        let launch = E2eApp::launch_through(driver.as_os_str(), &app, deadline);
+        let err = match tokio::time::timeout(3 * deadline + Duration::from_secs(5), launch).await {
+            Ok(Ok(_)) => panic!("a driver that drops every reply launched"),
+            Ok(Err(err)) => err,
+            Err(_) => panic!("the launch outlived its deadlines: {}", driver.display()),
+        };
+        assert!(err.downcast_ref::<AppExited>().is_none(), "{err:#}");
+        // Let an app launched just before its driver was killed log itself.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let log = std::fs::read_to_string(dir.path().join("launches.log")).unwrap_or_default();
+        let mut per_attempt = std::collections::BTreeMap::<&str, usize>::new();
+        for id in log.lines() {
+            *per_attempt.entry(id).or_default() += 1;
+        }
+        assert!(
+            per_attempt.values().all(|&n| n == 1),
+            "an attempt launched the app twice via {}: {per_attempt:?}",
+            driver.display()
+        );
+        if launched {
+            assert_eq!(per_attempt.len(), 3, "one launch per attempt: {per_attempt:?}");
+        }
+        eprintln!("{}: launches per attempt {per_attempt:?}", driver.display());
+    }
+}
+
+/// A live app whose session opened, with the driver holding a reply, ends
+/// the attempt at the deadline fixed when the attempt started: an open
+/// session gives no extra time.
+#[tokio::test]
+async fn an_open_session_cannot_outlast_the_launch_deadline() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = standin_named(dir.path(), "pv-standin-stall");
+    let deadline = Duration::from_secs(3);
+    let started = std::time::Instant::now();
+    let driver = standin_path();
+    let launch = E2eApp::launch_through(&driver, &app, deadline);
+    let err = match tokio::time::timeout(Duration::from_secs(20), launch).await {
+        Ok(Ok(_)) => panic!("a stalled session launched"),
+        Ok(Err(err)) => err,
+        Err(_) => panic!("the open session outlived its deadline: {:?}", started.elapsed()),
+    };
+    let elapsed = started.elapsed();
+    assert!(err.downcast_ref::<AppExited>().is_none(), "a live app counted as exited: {err:#}");
+    assert!(format!("{err:#}").contains("launch deadline"), "{err:#}");
+    assert!(
+        elapsed < deadline + CLEANUP_LIMIT + Duration::from_secs(1),
+        "took {elapsed:?}: {err:#}"
+    );
+    eprintln!("stalled session gave up in {elapsed:?}");
+}
+
+/// A driver that exits before it serves (it could not bind its port) gets
+/// no network cleanup: a foreign listener that takes the port is never
+/// sent a DELETE, which would make another `tauri-webdriver` kill its app.
+#[tokio::test]
+async fn a_failed_launch_sends_no_delete_to_a_foreign_listener() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let driver = standin_named(dir.path(), "pv-standin-foreign");
+    let app = std::path::PathBuf::from(standin_path());
+    let launch = E2eApp::launch_through(driver.as_os_str(), &app, Duration::from_secs(3));
+    let err = match tokio::time::timeout(Duration::from_secs(20), launch).await {
+        Ok(Ok(_)) => panic!("a driver that never served launched"),
+        Ok(Err(err)) => err,
+        Err(_) => panic!("the launch outlived its deadlines"),
+    };
+    assert!(err.downcast_ref::<AppExited>().is_none(), "{err:#}");
+    // The listeners bind 300 ms after their drivers exit.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let log = std::fs::read_to_string(dir.path().join("foreign-requests.log")).unwrap_or_default();
+    assert!(log.contains("listening"), "no foreign listener ran: {log:?}");
+    assert!(!log.contains("DELETE"), "a foreign listener got a DELETE: {log:?}");
+}
+
+/// An app path the wrapper cannot run (a regular file that is not
+/// executable) is a setup error, [`AppSpawnFailed`], never an app exit.
+#[tokio::test]
+async fn a_non_executable_app_is_a_setup_error() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = dir.path().join("not-a-program");
+    std::fs::write(&app, "not a program").expect("write the file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    }
+    let driver = standin_path();
+    let launch = E2eApp::launch_through(&driver, &app, LAUNCH_DEADLINE);
+    let err = match tokio::time::timeout(Duration::from_secs(60), launch).await {
+        Ok(Ok(_)) => panic!("a non-executable app launched"),
+        Ok(Err(err)) => err,
+        Err(_) => panic!("the launch outlived its failed spawn"),
+    };
+    assert!(
+        err.downcast_ref::<AppExited>().is_none(),
+        "a spawn failure counted as an exit: {err:#}"
+    );
+    let failed = err.downcast_ref::<AppSpawnFailed>().unwrap_or_else(|| panic!("{err:#}"));
+    assert_eq!(failed.attempt, 1, "retried on fresh ports: {err:#}");
 }
 
 /// Write `value` under [`STORAGE_PROBE_KEY`] when given, then read the key

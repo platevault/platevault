@@ -21,7 +21,8 @@ use super::boot::{check_status_path, BridgeRun, InstanceEnv};
 // Private helpers
 // ---------------------------------------------------------------------------
 
-/// Kill and reap the `tauri-webdriver` CLI child process (best-effort).
+/// Kill and reap the `tauri-webdriver` CLI child process and every process
+/// it started (best-effort).
 ///
 /// `std::process::Child` does NOT kill on drop — letting it fall out of scope
 /// leaves the CLI alive and its port occupied (the CI TRY-2 leak).
@@ -29,37 +30,61 @@ use super::boot::{check_status_path, BridgeRun, InstanceEnv};
 /// The driver's app is the wrapper's child, so killing the driver's own
 /// process alone would leave it running. On Unix the driver leads its own
 /// process group ([`spawn_logged`]), and the whole group is killed: driver,
-/// wrapper and app. On Windows `tauri-webdriver` puts itself in a job object
-/// that kills every process in it when the driver ends, the wrapper and the
-/// app it spawned included.
+/// wrapper and app. On Windows the tree under the driver is killed with
+/// `taskkill /T` while the driver still runs; `tauri-webdriver` also puts
+/// itself in a kill-on-close job object that ends the rest when it dies.
 pub(super) fn kill_driver_proc(child: &mut Child) {
     // shortcut: `kill(1)` because the workspace forbids the `unsafe` a
     // `killpg` call needs; replace it if a safe process-group API appears.
     #[cfg(unix)]
     let _ = Command::new("kill")
         .args(["-KILL", "--", &format!("-{}", child.id())])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
     let _ = child.kill();
     let _ = child.wait();
 }
 
+/// The total time one cleanup request may take, connect to last byte.
+pub const CLEANUP_LIMIT: Duration = Duration::from_secs(2);
+
+/// End a launch attempt's driver: ask it to kill its app over the network
+/// only when `verified` (this attempt spawned it, saw it accept on
+/// `proxy_port`, and never lost a reply from it) and it still runs, then
+/// kill its whole process tree. A driver that exited, or one never seen
+/// serving, may have left its port to another listener, which must never be
+/// sent a DELETE: another `tauri-webdriver` kills its own app on any
+/// session DELETE.
+pub(super) fn end_driver(child: &mut Child, proxy_port: u16, verified: bool) {
+    if verified && matches!(child.try_wait(), Ok(None)) {
+        blocking_session_delete(proxy_port, CLEANUP_LIMIT);
+    }
+    kill_driver_proc(child);
+}
+
 /// Synchronously send `DELETE /session/e2e-cleanup` to the `tauri-webdriver`
-/// CLI (on `proxy_port`) over a raw std TCP socket (best-effort, short
-/// timeouts, no async and no extra HTTP-client dependency — this must be
-/// callable from `Drop`).
+/// CLI (on `proxy_port`) over a raw std TCP socket (best-effort, no async and
+/// no extra HTTP-client dependency — this must be callable from `Drop`).
+/// The whole exchange, connect to the last byte read, ends within `limit`.
+/// Call it only through [`end_driver`].
 ///
 /// The CLI kills the app process it launched after ANY `/session/{id}` DELETE
-/// round trip (it does not validate the id) — this is the only handle we have
-/// on the app's lifetime, since the CLI spawned it, not the harness.
-pub(super) fn blocking_session_delete(proxy_port: u16) {
+/// round trip (it does not validate the id).
+fn blocking_session_delete(proxy_port: u16, limit: Duration) {
+    let until = std::time::Instant::now() + limit;
+    let left = || until.saturating_duration_since(std::time::Instant::now());
     let attempt = || -> std::io::Result<()> {
-        let addr = format!("127.0.0.1:{proxy_port}");
-        let timeout = Duration::from_secs(5);
-        let mut stream = std::net::TcpStream::connect_timeout(&addr.parse().unwrap(), timeout)?;
-        stream.set_read_timeout(Some(timeout))?;
-        stream.set_write_timeout(Some(timeout))?;
         use std::io::{Read, Write};
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], proxy_port));
+        let mut stream = std::net::TcpStream::connect_timeout(&addr, left())?;
+        stream.set_write_timeout(Some(left().max(Duration::from_millis(1))))?;
         stream.write_all(
             format!(
                 "DELETE /session/e2e-cleanup HTTP/1.1\r\n\
@@ -71,9 +96,18 @@ pub(super) fn blocking_session_delete(proxy_port: u16) {
         )?;
         // Wait for the response (the CLI kills the app only AFTER the
         // forwarded round trip completes); the body content is irrelevant.
-        let mut buf = Vec::new();
-        let _ = stream.read_to_end(&mut buf);
-        Ok(())
+        // Each read gets only what is left of the limit.
+        let mut buf = [0u8; 1024];
+        loop {
+            let remaining = left();
+            if remaining.is_zero() {
+                return Ok(());
+            }
+            stream.set_read_timeout(Some(remaining))?;
+            if stream.read(&mut buf)? == 0 {
+                return Ok(());
+            }
+        }
     };
     let _ = attempt();
 }
@@ -89,20 +123,21 @@ pub(super) fn preflight() -> Result<()> {
     Ok(())
 }
 
-/// Verify `tauri-webdriver` is reachable on `$PATH` by attempting to spawn it.
-/// A spawn failure with `NotFound` means the CLI is missing; any other
-/// outcome (including a non-zero exit from an unrecognised flag) means the
-/// binary exists.
+/// Verify `tauri-webdriver` is on `$PATH` by looking for the file, without
+/// running it: a probe that runs the CLI could hang before any launch
+/// deadline exists.
 fn check_tauri_webdriver_cli() -> Result<()> {
-    match Command::new("tauri-webdriver").arg("--help").output() {
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(anyhow!(
-            "the `tauri-webdriver` CLI is not on $PATH.\n\
-             Install it with: cargo install tauri-webdriver --locked\n\
-             (mirrors the \"Install tauri-webdriver CLI\" step in .github/workflows/e2e.yml)"
-        )),
-        Err(e) => Err(e).context("failed to probe for the tauri-webdriver CLI on $PATH"),
+    let name = format!("tauri-webdriver{}", std::env::consts::EXE_SUFFIX);
+    let found = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(&name).is_file()));
+    if found {
+        return Ok(());
     }
+    Err(anyhow!(
+        "the `tauri-webdriver` CLI is not on $PATH.\n\
+         Install it with: cargo install tauri-webdriver --locked\n\
+         (mirrors the \"Install tauri-webdriver CLI\" step in .github/workflows/e2e.yml)"
+    ))
 }
 
 /// Verify the `desktop_shell` binary this harness will launch actually
@@ -286,6 +321,32 @@ impl std::fmt::Display for AppExited {
 }
 
 impl std::error::Error for AppExited {}
+
+/// A launch whose app wrapper could not spawn (or wait on) the app: a setup
+/// error, such as an app path that is not executable. No app ran, so this is
+/// never [`AppExited`]; the launcher returns it at once, with no port retry.
+#[derive(Debug)]
+pub struct AppSpawnFailed {
+    /// The launch attempt that saw it.
+    pub attempt: u32,
+    /// The wrapper's own account of the failure.
+    pub error: String,
+    /// The launcher's captured output.
+    pub log: String,
+}
+
+impl std::fmt::Display for AppSpawnFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "test setup error: the app wrapper could not run the app (attempt {}, not \
+             retried): {}\n{}",
+            self.attempt, self.error, self.log
+        )
+    }
+}
+
+impl std::error::Error for AppSpawnFailed {}
 
 /// The launcher stand-in binary (`src/bin/e2e_launcher_standin.rs`): from
 /// nextest's runtime variable, which points at the binary where an extracted
