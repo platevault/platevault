@@ -142,6 +142,11 @@ const PLANNED_ROWS = [
 /** How the name read answers: all names, all but the first, or a refusal. */
 let rowsRead: "all" | "partial" | "fail" = "all"
 
+/** Names `targets_get` gives a Target My targets lacks, and the ids it was asked for. */
+const DETAIL_NAMES: Record<string, string> = { "t-ngc7000": "NGC 7000" }
+let detailReads: string[] = []
+let detailRead: "all" | "fail" = "all"
+
 /** Home's other reads: no location, no capture, no issue. */
 function quietHome(command: string): unknown {
   if (command === "library_list_locations") return []
@@ -163,6 +168,12 @@ function renderHome(t: Tonight_Serialize, cal: PlanningCalendar_Serialize | (() 
     if (command === "planning_target_rows") {
       if (rowsRead === "fail") throw PERSISTENCE
       return { rows: rowsRead === "partial" ? PLANNED_ROWS.slice(1) : PLANNED_ROWS }
+    }
+    if (command === "targets_get") {
+      const id = (args as { targetId: string }).targetId
+      detailReads.push(id)
+      if (detailRead === "fail") throw PERSISTENCE
+      return { row: { target: { id, designation: DETAIL_NAMES[id] ?? id } } }
     }
     if (command === "planning_calendar") {
       asked.push((args as { query: unknown }).query)
@@ -201,6 +212,8 @@ afterAll(() => {
 })
 afterEach(() => {
   rowsRead = "all"
+  detailRead = "all"
+  detailReads = []
   cleanup()
   clearMocks()
   act(() => setLocale("en-GB"))
@@ -240,8 +253,19 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     expect(within(cal).queryByText(m.home_planned_unavailable())).toBeNull()
   })
 
-  it("lists every planned Target: one the name read lacks shows its id, in plan order", async () => {
+  it("names a planned Target outside My targets with its own read, once", async () => {
     rowsRead = "partial"
+    const { user } = renderHome(tonight())
+    const cal = await region(m.home_calendar())
+    await within(cal).findByRole("grid", { name: m.home_calendar_label({ site: "Backyard" }) })
+    await user.hover(night(TONIGHT))
+    expect(await screen.findByText(formatList(["NGC 7000", "M 31"]), {}, { timeout: 2000 })).toBeInTheDocument()
+    expect(detailReads).toEqual(["t-ngc7000"])
+  })
+
+  it("lists every planned Target: one whose own read fails shows its id, in plan order", async () => {
+    rowsRead = "partial"
+    detailRead = "fail"
     const { user } = renderHome(tonight())
     const cal = await region(m.home_calendar())
     await within(cal).findByRole("grid", { name: m.home_calendar_label({ site: "Backyard" }) })

@@ -16,9 +16,11 @@
  * criteria are missing. Tonight offers to set them; the calendar under it
  * names the same gap without a second set of buttons. A night's plan comes
  * as Target ids; their designations come from the My targets read at the
- * same site, so a planned Target outside My targets counts but is unnamed.
+ * same site, and a planned Target outside My targets is named by its own
+ * `targets_get` read, one per id, cached. The id stands in until that read
+ * answers or when it fails.
  */
-import { useQuery } from "@tanstack/react-query"
+import { useQueries, useQuery } from "@tanstack/react-query"
 import { FolderPlus, MapPin, SlidersHorizontal } from "lucide-react"
 import type {
   CalendarNight_Serialize,
@@ -223,6 +225,10 @@ export function HomeCalendar({ tonight, reason }: { tonight: string | null; reas
   const siteId = data?.site?.id ?? null
   const planned = data?.nights.some((n) => n.plannedTargets.length > 0) ?? false
   const plannedRows = useQuery({ ...libraryQuery("planningTargetRows", { show: "my_targets", siteId, night: null, limit: null }), enabled: planned && siteId !== null })
+  const known = new Map((plannedRows.data?.rows ?? []).map((r) => [r.target.id, r.target.designation]))
+  // Ids the plans name that My targets lacks, once, in first-seen order.
+  const missing = plannedRows.data ? [...new Set((data?.nights ?? []).flatMap((n) => n.plannedTargets))].filter((id) => !known.has(id)) : []
+  const extra = useQueries({ queries: missing.map((id) => libraryQuery("targetsGet", id, null)) })
   if (!tonight) return reason ? <PlanningUnavailable reason={reason} /> : null
   if (calendar.error) return <ActionError message={readError(m, calendar.error)} onRetry={() => void calendar.refetch()} />
   if (!data) return null
@@ -231,13 +237,17 @@ export function HomeCalendar({ tonight, reason }: { tonight: string | null; reas
   // The library computes nights only at a site, so a reply with nights names it.
   if (!site || !timeZone) return <PlanningUnavailable reason="no_site" />
   const names = (goals: GoalGrade_Serialize[]) => (goals.length === 0 ? "–" : formatList(goals.map((g) => goalName(m, g))))
-  const designations = new Map((plannedRows.data?.rows ?? []).map((r) => [r.target.id, r.target.designation]))
+  const designations = new Map(known)
+  missing.forEach((id, i) => {
+    const name = extra[i]?.data?.row.target.designation
+    if (name) designations.set(id, name)
+  })
   // A night's plan in schedule order; its names wait on their read.
   const plannedNames = (ids: string[]) => {
     if (ids.length === 0) return "–"
     if (plannedRows.error) return <ActionError message={readError(m, plannedRows.error)} onRetry={() => void plannedRows.refetch()} />
     if (!plannedRows.data) return <UnknownValue label={m.calendar_plan_unknown()} />
-    // Every planned Target is listed: one the read doesn't name shows its id.
+    // Every planned Target is listed: one not yet named, or whose read failed, shows its id.
     return formatList(ids.map((id) => designations.get(id) ?? id))
   }
   const nights = data.nights.map((n: CalendarNight_Serialize): CalendarNight => {
