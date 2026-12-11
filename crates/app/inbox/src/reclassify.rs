@@ -1653,7 +1653,12 @@ mod tests {
         .unwrap();
 
         // Breakdown rows must now exist and reflect the overrides.
-        let rows = inbox_repo::list_breakdown(db.pool(), "item-recl-bd").await.unwrap();
+        let rows = inbox_repo::list_breakdown_conn(
+            db.pool().acquire().await.unwrap().as_mut(),
+            "item-recl-bd",
+        )
+        .await
+        .unwrap();
         assert_eq!(rows.len(), 2, "one breakdown row per distinct frame type");
 
         let mut kinds: Vec<&str> = rows.iter().map(|r| r.kind.as_str()).collect();

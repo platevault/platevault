@@ -144,11 +144,23 @@ pub async fn get_classification(
     pool: &SqlitePool,
     inbox_item_id: &str,
 ) -> DbResult<Option<InboxClassificationRow>> {
+    get_classification_conn(pool.acquire().await?.as_mut(), inbox_item_id).await
+}
+
+/// Connection-level variant of [`get_classification`], for a caller's
+/// transaction.
+///
+/// # Errors
+/// Returns [`persistence_core::DbError::Database`] on connection failure.
+pub async fn get_classification_conn(
+    conn: &mut SqliteConnection,
+    inbox_item_id: &str,
+) -> DbResult<Option<InboxClassificationRow>> {
     Ok(sqlx::query_as::<_, InboxClassificationRow>(
         "SELECT * FROM inbox_classifications WHERE inbox_item_id = ?",
     )
     .bind(inbox_item_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?)
 }
 
@@ -265,6 +277,18 @@ pub async fn list_evidence(
     pool: &SqlitePool,
     inbox_item_id: &str,
 ) -> DbResult<Vec<InboxEvidenceRow>> {
+    list_evidence_conn(pool.acquire().await?.as_mut(), inbox_item_id).await
+}
+
+/// Connection-level variant of [`list_evidence`], for a caller's transaction.
+///
+/// # Errors
+/// Returns [`persistence_core::DbError::Database`] on connection or decode
+/// failure.
+pub async fn list_evidence_conn(
+    conn: &mut SqliteConnection,
+    inbox_item_id: &str,
+) -> DbResult<Vec<InboxEvidenceRow>> {
     // Join inbox_file_overrides to recover the non-type override values
     // (filter/exposureS/binning/target) that live outside the evidence table
     // (migration 0048, plus `target` for #1294). The source_group_id is
@@ -315,7 +339,7 @@ pub async fn list_evidence(
          ORDER BY ice.relative_file_path",
     )
     .bind(inbox_item_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?)
 }
 
@@ -577,6 +601,18 @@ pub async fn list_file_overrides_for_group(
     pool: &SqlitePool,
     source_group_id: &str,
 ) -> DbResult<Vec<FileOverrideRow>> {
+    list_file_overrides_for_group_conn(pool.acquire().await?.as_mut(), source_group_id).await
+}
+
+/// Connection-level variant of [`list_file_overrides_for_group`], for a
+/// caller's transaction.
+///
+/// # Errors
+/// Returns [`persistence_core::DbError::Database`] on connection failure.
+pub async fn list_file_overrides_for_group_conn(
+    conn: &mut SqliteConnection,
+    source_group_id: &str,
+) -> DbResult<Vec<FileOverrideRow>> {
     Ok(sqlx::query_as::<_, FileOverrideRow>(
         "SELECT relative_file_path, property_key, value, override_stale,
                 file_size_bytes, file_mtime
@@ -585,7 +621,7 @@ pub async fn list_file_overrides_for_group(
          ORDER BY relative_file_path, property_key",
     )
     .bind(source_group_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?)
 }
 
@@ -765,4 +801,49 @@ pub async fn mark_file_override_stale_conn(
     .execute(&mut *conn)
     .await?;
     Ok(())
+}
+
+/// A manual frame-type override on an evidence row, with the file identity
+/// recorded beside it in `inbox_file_metadata`.
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct ManualOverrideRow {
+    pub inbox_item_id: String,
+    pub relative_file_path: String,
+    pub manual_override: String,
+    pub override_stale: i64,
+    pub file_size_bytes: Option<i64>,
+    pub file_mtime: Option<String>,
+}
+
+/// Every evidence row of `inbox_item_ids` that carries a manual frame-type
+/// override, read through the caller's transaction so a writer that replaces
+/// those rows can keep the overrides as they are now.
+///
+/// # Errors
+/// Returns [`persistence_core::DbError::Database`] on connection or decode
+/// failure.
+pub async fn list_manual_overrides_for_items_conn(
+    conn: &mut SqliteConnection,
+    inbox_item_ids: &[&str],
+) -> DbResult<Vec<ManualOverrideRow>> {
+    let mut out = Vec::new();
+    for chunk in inbox_item_ids.chunks(32766) {
+        let placeholders = (0..chunk.len()).map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "SELECT e.inbox_item_id, e.relative_file_path, e.manual_override, e.override_stale, \
+                    m.file_size_bytes, m.file_mtime \
+             FROM inbox_classification_evidence e \
+             LEFT JOIN inbox_file_metadata m \
+               ON m.inbox_item_id = e.inbox_item_id \
+              AND m.relative_file_path = e.relative_file_path \
+             WHERE e.manual_override IS NOT NULL AND e.inbox_item_id IN ({placeholders}) \
+             ORDER BY e.inbox_item_id, e.relative_file_path"
+        );
+        let mut q = sqlx::query_as::<_, ManualOverrideRow>(sqlx::AssertSqlSafe(sql));
+        for id in chunk {
+            q = q.bind(*id);
+        }
+        out.extend(q.fetch_all(&mut *conn).await?);
+    }
+    Ok(out)
 }

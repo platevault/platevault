@@ -25,12 +25,14 @@ pub mod source_groups;
 mod tests;
 
 pub use classification::{
-    delete_evidence_for_item_conn, delete_evidence_for_items, get_classification, insert_evidence,
-    insert_evidence_batch, insert_evidence_conn, list_evidence, list_file_override_paths_conn,
-    list_file_overrides_for_group, mark_file_override_stale_conn, mark_override_stale_conn,
+    delete_evidence_for_item_conn, delete_evidence_for_items, get_classification,
+    get_classification_conn, insert_evidence, insert_evidence_batch, insert_evidence_conn,
+    list_evidence, list_evidence_conn, list_file_override_paths_conn,
+    list_file_overrides_for_group, list_file_overrides_for_group_conn,
+    list_manual_overrides_for_items_conn, mark_file_override_stale_conn, mark_override_stale_conn,
     rekey_file_overrides_conn, set_file_override, set_overrides, set_overrides_conn,
     upsert_classification, upsert_classification_batch, upsert_classification_conn,
-    FileOverrideRow, InboxClassificationRow, InboxEvidenceRow, InsertEvidence,
+    FileOverrideRow, InboxClassificationRow, InboxEvidenceRow, InsertEvidence, ManualOverrideRow,
     UpsertClassification, UpsertClassificationRow,
 };
 pub use items::{
@@ -45,7 +47,7 @@ pub use items::{
 pub use list_snapshot::{read_inbox_list_snapshot, InboxListSnapshot};
 pub use metadata::{
     delete_breakdown_for_item_conn, delete_breakdown_for_items, delete_file_metadata_for_item_conn,
-    delete_file_metadata_for_items, get_file_metadata, list_breakdown,
+    delete_file_metadata_for_items, get_file_metadata_conn, list_breakdown_conn,
     list_inbox_attribution_geometry, list_inbox_file_metadata, list_inbox_pointing,
     upsert_breakdown_row, upsert_breakdown_row_conn, upsert_inbox_file_metadata,
     upsert_inbox_file_metadata_batch, upsert_inbox_file_metadata_conn, InboxAttributionGeometryRow,

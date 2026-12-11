@@ -1301,7 +1301,13 @@ async fn get_file_metadata_returns_row_after_upsert() {
     insert_inbox_item(pool, &sample_item("item-getmeta-1")).await.unwrap();
 
     // Before upsert: None.
-    let before = get_file_metadata(pool, "item-getmeta-1", "folder/light.fits").await.unwrap();
+    let before = get_file_metadata_conn(
+        pool.acquire().await.unwrap().as_mut(),
+        "item-getmeta-1",
+        "folder/light.fits",
+    )
+    .await
+    .unwrap();
     assert!(before.is_none());
 
     // Upsert metadata.
@@ -1321,8 +1327,14 @@ async fn get_file_metadata_returns_row_after_upsert() {
     .unwrap();
 
     // After upsert: row present.
-    let after =
-        get_file_metadata(pool, "item-getmeta-1", "folder/light.fits").await.unwrap().unwrap();
+    let after = get_file_metadata_conn(
+        pool.acquire().await.unwrap().as_mut(),
+        "item-getmeta-1",
+        "folder/light.fits",
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(after.filter.as_deref(), Some("Ha"));
     assert_eq!(after.exposure_s, Some(300.0));
     assert_eq!(after.file_size_bytes, Some(4_194_304));
