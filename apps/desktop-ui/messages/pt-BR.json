@@ -2922,6 +2922,7 @@
     }
   ],
   "review_mark_announcement": "{mark}: {what}. Escopo da biblioteca.",
+  "review_mark_undo_notice": "{what} marcado como {mark}.",
   "review_name_file": "Nome do arquivo",
   "review_name_filter_night": "Filtro, noite, número",
   "review_name_target_filter": "Alvo, filtro, exposição, número",

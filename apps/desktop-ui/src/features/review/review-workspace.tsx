@@ -56,7 +56,7 @@ import { REVIEW_KEYS, reviewKey } from "./keys"
 import { admitted, afterHeightKey, currentAfterMark, currentIn, FILTER_ORDER, type ListView, listHeightOf, NO_SELECTION, type Selection, selectionAfter, stepFrom, type TableHeight } from "./model"
 import { setReviewPrefs, useReviewPrefs } from "./prefs"
 import { grayBmpUrl, grayTile } from "./pixels"
-import { useMeasurement, useReviewWrites, useSessionReview, useThumbnails } from "./queries"
+import { type Restore, useMeasurement, useReviewWrites, useSessionReview, useThumbnails } from "./queries"
 import { ImportMeasurementsDialog } from "./import-measurements"
 import { StarDetails } from "./star-details"
 import { type ThresholdChoice, ThresholdDialog } from "./threshold-dialog"
@@ -187,9 +187,20 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     select(id)
   }
 
+  /** The Undo notice of written marks: each frame goes back to the quality it held, if nothing else wrote it since. */
+  function offerUndo(written: Restore[], message: string) {
+    const revert = () => void writes.restore(written).then((undone) => (undone.ok ? undefined : toast({ message: failureMessage(m, undone.failure) })))
+    toast({ message, action: { id: "undo", label: m.wrapup_undo(), run: revert } })
+  }
+
   async function mark(quality: Quality, list: readonly Frame[], always: boolean, rest?: { announce: (count: number) => string; changed: (said: { count: number; marked: number }) => string }) {
     const before = { ordered: orderedIds, current: currentId, stored: storedCurrent, filter, autoAdvance: prefs.autoAdvance }
-    const { marked, result } = await writes.mark(list, quality, rest !== undefined)
+    const { marked, written, result } = await writes.mark(list, quality, rest !== undefined)
+    // Every mark that was written can be undone: a confirmed one and a partly written batch too (063 FR-029).
+    if (written.length > 0) {
+      const what = written.length === 1 ? name(list.find((f) => f.asset.id === written[0]!.assetId) ?? list[0]!) : m.review_frames_count({ count: written.length })
+      offerUndo(written, result.ok ? m.review_mark_undo_notice({ mark: qualityName(m, quality), what }) : m.review_marked_before_refusal({ marked: formatCount(marked), total: formatCount(list.length) }))
+    }
     if (result.ok && rest && marked < list.length) toast({ message: rest.changed({ count: list.length, marked }) })
     if (result.ok && rest && marked === 0) return result
     if (result.ok) {
@@ -197,8 +208,6 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       const next = currentAfterMark({ ...before, marked: list.map((f) => f.asset.id), quality, always })
       // A frame the user moved to while the mark was under way stays current.
       if (next !== null && storedRef.current === before.stored) select(next)
-    } else if (marked > 0) {
-      toast({ message: m.review_marked_before_refusal({ marked: formatCount(marked), total: formatCount(list.length) }) })
     }
     return result
   }

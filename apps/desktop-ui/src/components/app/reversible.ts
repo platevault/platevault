@@ -7,7 +7,7 @@
  * the action's inverse with what the write returned, so an inverse that
  * needs the write's answer (a Project's new revision) has it.
  */
-import type { ActionResult } from "@/api/ipc"
+import type { ActionResult, ErrorResponse } from "@/api/ipc"
 import type { Action } from "./contracts"
 import type { RunOutcome } from "./run-result"
 
@@ -44,4 +44,18 @@ export function reversible<T>(action: Omit<Action, "run" | "confirm" | "quick">,
       openPage: "keep",
     },
   }
+}
+
+/** What the library holds is unknown after a lost reply: "changed elsewhere, review it", never "Retry" (the Undo notice is gone). */
+const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null }
+
+/**
+ * An Undo's write answer for the notice. A lost reply (the library was unreachable) may still have committed, so the
+ * affected state is read again first and the notice says the record may have changed instead of offering a Retry.
+ */
+export async function afterUndo<T>(result: ActionResult<T>, reread: () => Promise<unknown>): Promise<ActionResult<T>> {
+  if (result.ok) return result
+  // The notice does not wait for the re-read, and a failed re-read does not hide the Undo's own answer.
+  void Promise.resolve(reread()).catch((error: unknown) => console.warn("Undo re-read failed", error))
+  return result.failure.source === "ipc" ? { ok: false, failure: { source: "library", command: result.failure.command, error: CHANGED_ELSEWHERE } } : result
 }

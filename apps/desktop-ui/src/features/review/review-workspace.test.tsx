@@ -507,6 +507,83 @@ describe("Review refusals and sources", () => {
     await expectCurrent(2)
   })
 
+  /** The Undo of the last notice that offers one: the toaster is not mounted, so the test presses what the notice carries. */
+  const undoNotice = () => {
+    const shown = toasts.mock.calls.map((c) => c[0] as { message: string; action?: { id: string; run: () => void } }).filter((t) => t.action?.id === "undo")
+    return shown[shown.length - 1]
+  }
+
+  it("marks at once and Undo puts the frame back to its prior quality (063 FR-029)", async () => {
+    await renderReview()
+    press("x")
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+    await waitFor(() => expect(marksSent()).toEqual([{ assetId: "asset-1", quality: "unusable" }]))
+    await waitFor(() => expect(undoNotice()).toBeDefined())
+    act(() => undoNotice()!.action!.run())
+    await waitFor(() =>
+      expect(marksSent()).toEqual([
+        { assetId: "asset-1", quality: "unusable" },
+        { assetId: "asset-1", quality: "unreviewed" },
+      ]),
+    )
+    expect(host.frames[0]!.quality).toBe("unreviewed")
+  })
+
+  it("does not undo a frame another view has since marked, even to the same quality", async () => {
+    const client = createQueryClient()
+    await renderReview({ client })
+    press("x")
+    await waitFor(() => expect(undoNotice()).toBeDefined())
+    // Another view marked frame 1 unusable again: same quality, newer revision.
+    host.frames[0] = { ...host.frames[0]!, asset: { ...host.frames[0]!.asset, decisionRevision: host.frames[0]!.asset.decisionRevision + 3 } }
+    await act(async () => {
+      await client.invalidateQueries()
+    })
+    await waitFor(() => expect(commandsSent(host, "pix_session_review_list").length).toBeGreaterThan(1))
+    act(() => undoNotice()!.action!.run())
+    await new Promise((r) => setTimeout(r, 50))
+    expect(marksSent()).toEqual([{ assetId: "asset-1", quality: "unusable" }])
+    expect(host.frames[0]!.quality).toBe("unusable")
+  })
+
+  it("undoes the mark to the quality the frame held when its write ran, with two marks queued", async () => {
+    await renderReview()
+    host.markDelayMs = 20
+    press("p")
+    press("k")
+    press("u")
+    await waitFor(() => expect(marksSent().map((s) => s.quality)).toEqual(["usable", "unreviewed"]))
+    await waitFor(() => expect(toasts.mock.calls.filter((c) => (c[0] as { action?: { id: string } }).action?.id === "undo")).toHaveLength(2))
+    // Undo the second mark (U): the frame was Usable when it ran.
+    act(() => undoNotice()!.action!.run())
+    await waitFor(() => expect(marksSent().map((s) => s.quality)).toEqual(["usable", "unreviewed", "usable"]))
+  })
+
+  it("offers Undo on a mark that asked first, for every frame it wrote", async () => {
+    await renderReview()
+    press("a", { mod: true })
+    press("x")
+    const dialog = await screen.findByRole("alertdialog", { name: m.review_bulk_mark_title({ count: 6, n: 6, quality: m.status_unusable() }) })
+    await userEvent.setup().click(within(dialog).getByRole("button", { name: m.store_label_mark_frames({ count: 6, n: 6, quality: m.status_unusable() }) }))
+    await waitFor(() => expect(marksSent()).toHaveLength(6))
+    await waitFor(() => expect(undoNotice()).toBeDefined())
+    act(() => undoNotice()!.action!.run())
+    await waitFor(() => expect(marksSent()).toHaveLength(12))
+    expect(new Set(marksSent().slice(6).map((s) => s.quality))).toEqual(new Set(["unreviewed"]))
+  })
+
+  it("says the record changed when the library refuses an Undo, and reads the list again", async () => {
+    await renderReview()
+    press("x")
+    await waitFor(() => expect(undoNotice()).toBeDefined())
+    // Another window changed frame 1's revision, not its quality.
+    host.frames[0] = { ...host.frames[0]!, asset: { ...host.frames[0]!.asset, decisionRevision: 9 } }
+    const reads = commandsSent(host, "pix_session_review_list").length
+    act(() => undoNotice()!.action!.run())
+    await waitFor(() => expect(toasts).toHaveBeenCalledWith({ message: m.action_failure_conflict() }))
+    await waitFor(() => expect(commandsSent(host, "pix_session_review_list").length).toBeGreaterThan(reads))
+  })
+
   it("names an offline frame's reason on the stage and on its thumbnail", async () => {
     host = installReviewHost()
     const offline = host.frames[0]!
@@ -638,7 +715,7 @@ describe("Review marks in flight", () => {
     host.frames[1] = { ...host.frames[1]!, asset: { ...host.frames[1]!.asset, decisionRevision: 9 } }
     press("x")
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
-    expect(toasts).toHaveBeenCalledWith({ message: m.review_marked_before_refusal({ marked: "1", total: "2" }) })
+    expect(toasts).toHaveBeenCalledWith(expect.objectContaining({ message: m.review_marked_before_refusal({ marked: "1", total: "2" }), action: expect.objectContaining({ id: "undo" }) }))
   })
 })
 
@@ -771,7 +848,7 @@ describe("Mark rest usable (PIX-FR-14, PIX-AC-20, J22)", () => {
     const confirm = await screen.findByRole("alertdialog", { name: m.review_mark_rest_title({ count: 4, n: 4, quality: m.status_usable() }) })
     await user.click(within(confirm).getByRole("button", { name: m.store_label_mark_frames({ count: 4, n: 4, quality: m.status_usable() }) }))
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
-    expect(toasts).toHaveBeenCalledWith({ message: m.review_marked_before_refusal({ marked: "1", total: "4" }) })
+    expect(toasts).toHaveBeenCalledWith(expect.objectContaining({ message: m.review_marked_before_refusal({ marked: "1", total: "4" }), action: expect.objectContaining({ id: "undo" }) }))
     expect(announcements).not.toHaveBeenCalledWith(m.review_announce_rest_usable({ count: 4 }))
   })
 })

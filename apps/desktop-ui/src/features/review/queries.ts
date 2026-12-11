@@ -19,6 +19,7 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
 import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, type MeasurementRun, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
+import { afterUndo } from "@/components/app/reversible"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 import { labelAfterMark } from "./model"
 import { cornerRegions, detailBlocks, type GrayTile, grayTile, levelExtent, overviewLevel, type TileRect, tiledImage, wireStretch } from "./pixels"
@@ -131,9 +132,18 @@ export function withMarked(list: SessionReviewList_Serialize, asset: Asset_Seria
   return { ...list, frames, counts }
 }
 
+/** One written mark, for its Undo: the frame went from `was` to `set` and the library answered at `revision`. */
+export interface Restore {
+  assetId: string
+  was: Quality
+  revision: number
+}
+
 /** What a mark did: how many frames it marked before it finished or was refused. */
 export interface MarkOutcome {
   marked: number
+  /** Every mark that was written: the quality the frame held when its write ran, and the revision the library answered. */
+  written: Restore[]
   result: ActionResult<number>
 }
 
@@ -162,24 +172,52 @@ export function useReviewWrites(sessionId: string) {
     const stillUnreviewed = (frame: ReviewFrame_Serialize) => client.getQueryData(listKey)?.frames.find((f) => f.asset.id === frame.asset.id)?.label === "unreviewed"
     async function markNow(frames: readonly ReviewFrame_Serialize[], quality: Quality, onlyUnreviewed: boolean): Promise<MarkOutcome> {
       let marked = 0
+      const written: Restore[] = []
       for (const frame of frames) {
         // Read when this frame's turn comes: a frame marked since the caller chose its list keeps its mark.
         if (onlyUnreviewed && !stillUnreviewed(frame)) continue
-        const result = await library.pixSessionReviewMark(sessionId, { asset: expected(latest(frame)), quality })
+        const before = latest(frame)
+        const result = await library.pixSessionReviewMark(sessionId, { asset: expected(before), quality })
         if (!result.ok) {
           // A refusal (often a stale revision) waits for the re-read, so the next mark names what the library holds now.
           await refresh()
-          return { marked, result }
+          return { marked, written, result }
         }
         // A re-read still in flight began before this mark: drop it, so it cannot put back the revision this mark replaced.
         await client.cancelQueries({ queryKey: listKey })
         client.setQueryData(listKey, (list) => (list ? withMarked(list, result.data.asset) : list))
         marked += 1
+        written.push({ assetId: frame.asset.id, was: before.quality, revision: result.data.asset.decisionRevision })
       }
       void refresh()
-      return { marked, result: { ok: true, data: marked } }
+      return { marked, written, result: { ok: true, data: marked } }
+    }
+    /**
+     * Puts each frame back to the quality it had before a mark (Undo, 063 FR-029). A frame another write has touched since
+     * (its revision is no longer the one the mark returned) keeps that change. A refused or lost write re-reads
+     * the list first (afterUndo).
+     */
+    async function restoreNow(changes: readonly Restore[]): Promise<ActionResult<number>> {
+      let restored = 0
+      for (const { assetId, was, revision } of changes) {
+        const current = client.getQueryData(listKey)?.frames.find((f) => f.asset.id === assetId)
+        if (!current || current.asset.decisionRevision !== revision) continue
+        const result = await library.pixSessionReviewMark(sessionId, { asset: expected(current.asset), quality: was })
+        if (!result.ok) return afterUndo(result, refresh)
+        await client.cancelQueries({ queryKey: listKey })
+        client.setQueryData(listKey, (list) => (list ? withMarked(list, result.data.asset) : list))
+        restored += 1
+      }
+      void refresh()
+      return { ok: true, data: restored }
     }
     return {
+      /** The frames of a mark back to their prior quality, queued behind earlier marks. */
+      restore(changes: readonly Restore[]): Promise<ActionResult<number>> {
+        const run = queue.then(() => restoreNow(changes))
+        queue = run.catch(() => undefined)
+        return run
+      },
       /**
        * One mark per frame, in order; stops at the first refusal. With `onlyUnreviewed`, a frame the list no longer holds
        * Unreviewed when its turn comes is left alone, and `marked` counts the frames actually marked.
