@@ -282,13 +282,16 @@ describe.each(LOCALES)("Settings › Equipment sections in %s", (locale) => {
       await user.type(from, "2026-11-02")
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
       expect(await within(dialog).findByText(m.action_failure_invalid_input())).toBeInTheDocument()
-      expect(host.sent("library_save_equipment")).toHaveLength(1)
+      // The rig was saved, then put back once its version was refused.
+      expect(host.sent("library_save_equipment")).toHaveLength(2)
+      expect(host.state.rigs[0]?.equipment).toMatchObject({ telescope: "RedCat 51" })
       const name = within(dialog).getByRole("textbox", { name: m.equipment_rig_name() })
       await user.clear(name)
       await user.type(name, "RedCat B")
       await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
       await waitFor(() => expect(saved.versions).toHaveLength(1))
-      expect(host.sent("library_save_equipment")).toHaveLength(2)
+      // The save, the undo after the refused version, and the save of the changed draft.
+      expect(host.sent("library_save_equipment")).toHaveLength(3)
       expect(host.state.rigs[0]?.equipment).toMatchObject({ name: "RedCat B", telescope: "Esprit 100" })
     },
     TEST_MS,
@@ -353,6 +356,54 @@ describe.each(LOCALES)("Settings › Equipment sections in %s", (locale) => {
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
       expect(host.state.rigs[0]?.equipment).toMatchObject({ telescope: "Esprit 100", focalLengthMm: 600 })
       expect(saved.versions.map((v) => [v.validFrom, v.optics.telescopeId, v.optics.focalLengthMm])).toEqual([["2026-11-02", "tel-esprit", "600"]])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Retry of a rig save whose reply was lost keeps a telescope saved elsewhere since, and its version records the telescope that write sent",
+    async () => {
+      const { saved, host } = serve({ loseOnce: "library_save_equipment" })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await editRig(user)
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
+      await user.click(await screen.findByRole("option", { name: "Esprit 100" }))
+      const from = within(dialog).getByRole("textbox", { name: m.equipment_version_from() })
+      await user.clear(from)
+      await user.type(from, "2026-11-02")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      // Another editor saves RedCat 51 after this write committed.
+      const [rig] = host.state.rigs
+      if (rig) host.state.rigs = [{ ...rig, equipment: { ...rig.equipment, telescope: "RedCat 51", focalLengthMm: 250, decisionRevision: rig.equipment.decisionRevision + 1 } }]
+      const name = within(dialog).getByRole("textbox", { name: m.equipment_rig_name() })
+      await user.clear(name)
+      await user.type(name, "RedCat B")
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.equipment).toMatchObject({ name: "RedCat B", telescope: "RedCat 51", focalLengthMm: 250 })
+      expect(saved.versions.map((v) => [v.validFrom, v.optics.telescopeId, v.optics.focalLengthMm])).toEqual([["2026-11-02", "tel-esprit", "550"]])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "Cancel after a refused version leaves the rig as it was, with no version",
+    async () => {
+      const { saved, host } = serve({ refuseOnce: "library_add_rig_version" })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await editRig(user)
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
+      await user.click(await screen.findByRole("option", { name: "Esprit 100" }))
+      const from = within(dialog).getByRole("textbox", { name: m.equipment_version_from() })
+      await user.clear(from)
+      await user.type(from, "2026-11-02")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_invalid_input())).toBeInTheDocument()
+      await user.click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(saved.versions).toEqual([])
+      expect(host.state.rigs[0]?.equipment).toMatchObject({ name: "RedCat 51", telescope: "RedCat 51", focalLengthMm: 250 })
     },
     TEST_MS,
   )
