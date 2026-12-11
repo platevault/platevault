@@ -27,20 +27,11 @@ The Sessions page lists your light sessions, newest night first.
 ## Open a session and read it
 
 1. On the Sessions page, click a session. Or click **⋯** at the end of its row and choose **Open session**.
-2. Read the three sections:
-   - **Intake**: the **Target**, the **Rig** and the number of unreviewed frames.
-   - **Calibration**: the state of each calibration type:
-     - **Dark**
-     - **Flat**
-     - **Bias**
-   - **Frames**: one row per frame, with these columns:
-     - **File**
-     - **Filter**
-     - **Exposure**
-     - **Quality**
-     - **Availability**
-3. To set the target, click **Choose Target** or **Change Target**. To set the rig, click **Choose a rig** or **Change rig**.
-4. To look through the frames, click **Review frames**.
+2. Under **Intake**, check the **Target**, the **Rig** and how many frames are still unreviewed.
+3. Under **Calibration**, check the state of **Dark**, **Flat** and **Bias**.
+4. Under **Frames**, check each frame's **Filter**, **Exposure**, **Quality** and **Availability**.
+5. To set the target, click **Choose Target** or **Change Target**. To set the rig, click **Choose a rig** or **Change rig**.
+6. To look through the frames, click **Review frames**.
 
 ![A session page with its Intake, Calibration and Frames sections](images/06-sessions-session-page.png)
 
@@ -58,10 +49,11 @@ The Sessions page lists your light sessions, newest night first.
    - **Focal length**
 4. Type the right value. Leave it empty to clear the field.
 5. Click **Preview**.
-6. Under **Changes**, read the new value and the **Sessions after**. To change the value, click **Edit value**.
-7. Click **Apply correction**.
+6. Under **Changes**, read the new value and the **Sessions after**.
+7. To change the value, click the **Value** step, click **Edit value**, change the value and click **Preview** again.
+8. Click **Apply correction**.
 
-The correction applies to every frame of the session. Your files stay as they are. If the frames now form a different session, PlateVault opens that session.
+The correction applies to every frame of the session that is not in the OS Trash. Your files stay as they are. If the frames now form a different session, PlateVault opens that session.
 
 ## Add a session to a project
 
