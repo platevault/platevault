@@ -2559,9 +2559,12 @@ async fn a_raw_set_that_grows_after_an_import_reads_no_camera() {
     assert_eq!(item(&done, "darks/dark_1.fits").phase, ImportItemPhase::Moved);
     assert_eq!(raw_set_cameras(library).await, [a.id], "the import alone formed it");
 
-    scan_unlinked_dark(&fixture).await;
+    dark(&fixture.calibration.join("darks/dark_0.fits"), "2026-10-14T12:10:00");
+    scan_support::scan_to_end(library, fixture.calibration_id.unwrap()).await;
     let sets = raw_set_sessions(library).await;
+    assert_eq!(sets.len(), 1, "{sets:?}");
     assert_eq!(library.catalog().session(sets[0].0).await.unwrap().assets.len(), 2);
+    assert_eq!(sets[0].1, None, "A never labels the scanned dark");
 }
 
 /// Review 11 (3): a foreign dark hidden from the set while Move indexes
