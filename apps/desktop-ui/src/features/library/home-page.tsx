@@ -49,6 +49,7 @@ import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
 import { IngestionsTable, ROWS, useIngestions } from "./ingestions"
 import { HomeCalendar, TonightGoals } from "./home-planning"
+import { useHomeArrangement } from "./home-order"
 import { readError, Unavailable } from "./parts"
 import { dashboardQuery, homeWrite, locationsQuery, sessionsQuery } from "./queries"
 import { sessionLabel, useSessionSummaries } from "@/components/domain/session-label"
@@ -134,9 +135,10 @@ export function HomePage() {
       content: dashboardBody((d) => <HomeCalendar tonight={d.tonight.night} reason={d.tonight.unavailableReason} />),
     },
   ]
+  const arranged = useHomeArrangement([...sections, ...aside])
   return (
     <>
-      <DetailPage title={m.nav_home()} sections={sections} aside={aside} alignColumns />
+      <DetailPage title={m.nav_home()} sections={arranged.sections} aside={arranged.aside} alignColumns />
       {criteria.data ? (
         <PlanCriteriaDialog
           record={criteria.data}

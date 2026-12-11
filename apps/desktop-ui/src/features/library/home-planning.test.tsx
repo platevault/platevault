@@ -248,7 +248,7 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     const cal = await region(m.home_calendar())
     expect(await within(cal).findByText(title())).toBeInTheDocument()
     expect(within(cal).queryByRole("grid")).toBeNull()
-    expect(within(cal).queryByRole("button")).toBeNull()
+    expect(within(cal).queryAllByRole("button").map((b) => b.textContent)).toEqual([m.common_more()])
   })
 
   it("names the calendar's gap from Tonight's when no default site is set, without reading the calendar", async () => {
@@ -258,7 +258,7 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     expect(asked).toEqual([])
     // Tonight holds the one way to add the site; the calendar repeats no button.
     expect(within(await region(m.home_tonight())).getByRole("button", { name: m.tonight_add_site() })).toBeInTheDocument()
-    expect(within(cal).queryByRole("button")).toBeNull()
+    expect(within(cal).queryAllByRole("button").map((b) => b.textContent)).toEqual([m.common_more()])
   })
 
   it("grades each goal with its band and best window, and says why a goal has no grade", async () => {

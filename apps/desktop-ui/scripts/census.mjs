@@ -36,8 +36,19 @@ const routes = process.env.PV_CENSUS_ROUTES?.split(",").filter(Boolean) ?? PRODU
 const fixtureOnly = process.env.PV_CENSUS_FIXTURE_ONLY === "1"
 const appOrigin = process.env.PV_CENSUS_URL ?? "http://127.0.0.1:5180"
 const viewports = baseline.viewports
-/** Home measured again over other data: with one pending session its tables must end with their rows. */
-const HOME_VARIANTS = [{ name: "one pending session", value: "one-pending" }]
+/** Home's sections in their default order (PRJ-FR-17). */
+export const HOME_ORDER = ["home-ingestions", "home-pending", "home-open", "home-status", "home-tonight", "home-calendar"]
+/** The census host's library data location (settings-host `library_data_location`), which keys Home's stored order. */
+const CENSUS_LIBRARY = "/PlateVault/Data"
+/**
+ * Home measured again over other data: with one pending session its tables must end with their rows; and
+ * in two rearranged orders (PRJ-FR-17a), whose rows must still end on one line with no empty cell.
+ */
+const HOME_VARIANTS = [
+  { name: "one pending session", value: "one-pending" },
+  { name: "one pending session, Status first", value: "one-pending", order: ["home-status", "home-open", "home-tonight", "home-calendar", "home-ingestions", "home-pending"] },
+  { name: "one pending session, calendar first", value: "one-pending", order: ["home-calendar", "home-tonight", "home-open", "home-pending", "home-status", "home-ingestions"] },
+]
 
 /** The census clock: evening of the census host's night, so every run measures the same day. */
 const CENSUS_NOW = new Date("2026-10-29T20:00:00Z")
@@ -63,24 +74,29 @@ export function checkBudget(result, rules, errors = []) {
 }
 
 /** Every command a page sends must have a census-host answer, or the page measures a guessed empty state. */
-/** Home's grid rows at two-column widths: each pair shares a row; the cards after them span both columns. */
-export const HOME_ROWS = [
-  ["home-ingestions", "home-status"],
-  ["home-pending", "home-tonight"],
-]
+/**
+ * Home's grid rows at two-column widths for an order: the first three sections are the left column, the last
+ * three the right, and the i-th of each share a row. Open work in third place spans both columns below, so its
+ * partner does too.
+ */
+export function homeRows(order = HOME_ORDER) {
+  const pairs = order[2] === "home-open" ? 2 : 3
+  return order.slice(0, pairs).map((id, i) => [id, order[i + 3]])
+}
+export const HOME_ROWS = homeRows()
 const HOME_TWO_COLUMNS = ["1280px", "1440px"]
 
-const pairsOf = (result) => {
+const pairsOf = (result, order) => {
   const cards = result?.cards ?? []
-  return HOME_ROWS.map((ids) => ({ ids, cards: ids.map((id) => cards.find((card) => card.id === id)) }))
+  return homeRows(order).map((ids) => ({ ids, cards: ids.map((id) => cards.find((card) => card.id === id)) }))
 }
 
 // Home at two-column widths: each pair of HOME_ROWS sits side by side and ends on one line. Required,
 // not skipped: a missing card, a stacked pair or a pair whose bottoms differ fails.
-export function checkHomeRow(route, viewport, result) {
+export function checkHomeRow(route, viewport, result, order = HOME_ORDER) {
   if (route !== "/" || !HOME_TWO_COLUMNS.includes(viewport)) return []
   const violations = []
-  for (const { ids, cards } of pairsOf(result)) {
+  for (const { ids, cards } of pairsOf(result, order)) {
     if (cards.some((card) => !card)) {
       violations.push(`home: row ${ids.join(" | ")} is missing a card`)
       continue
@@ -96,7 +112,7 @@ export function checkHomeRow(route, viewport, result) {
 // Home's cards at two-column widths: an empty card is one surface to its bottom edge with its empty
 // state in the middle of the room under its headers; a table's wrapper ends with the table, so a
 // populated card paints its own spare height; every header is one height and each row's titles share a line.
-export function checkHomeCards(route, viewport, result) {
+export function checkHomeCards(route, viewport, result, order = HOME_ORDER) {
   if (route !== "/" || !HOME_TWO_COLUMNS.includes(viewport)) return []
   const cards = result?.cards ?? []
   if (cards.length === 0) return [`home: no cards measured at ${viewport}`]
@@ -108,7 +124,7 @@ export function checkHomeCards(route, viewport, result) {
   }
   const headers = [...new Set(cards.map((card) => card.header))]
   if (Math.max(...headers) - Math.min(...headers) > 0.5) violations.push(`home: header heights differ (${cards.map((card) => `${card.id}=${card.header}`).join(", ")})`)
-  for (const { ids, cards: pair } of pairsOf(result)) {
+  for (const { ids, cards: pair } of pairsOf(result, order)) {
     if (pair.some((card) => !card)) continue
     const tops = pair.map((card) => card.titleTop)
     const gap = Math.max(...tops) - Math.min(...tops)
@@ -258,6 +274,7 @@ async function measure(page, route, label, rules, variant) {
     // The host's records are for the night of 2026-10-29 at Backyard; a fixed clock keeps "tonight" on it.
     await page.clock.setFixedTime(CENSUS_NOW)
     if (variant) await page.addInitScript((value) => { window.__PV_CENSUS_HOME__ = value }, variant.value)
+    if (variant?.order) await page.addInitScript(([key, order]) => localStorage.setItem(key, JSON.stringify(order)), [`platevault.home-order:${CENSUS_LIBRARY}`, variant.order])
     await page.addInitScript(installMockHost)
   }
   const url = route === "/fixture" ? `${appOrigin}/scripts/census-fixture.html` : `${appOrigin}/#${route}`
@@ -272,8 +289,8 @@ async function measure(page, route, label, rules, variant) {
     ...checkHost(misses),
     ...checkRoute(route, result, await page.title(), mainText),
     ...checkBudget(result, rules, errors),
-    ...checkHomeRow(route, label, result),
-    ...checkHomeCards(route, label, result),
+    ...checkHomeRow(route, label, result, variant?.order),
+    ...checkHomeCards(route, label, result, variant?.order),
     ...checkTargetRows(route, label, result),
   ]
   console.log(JSON.stringify({ viewport: label, route, variant: variant?.name, result, errors, misses, violations }))

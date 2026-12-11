@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { checkBudget, checkFixture, checkHomeCards, checkHomeRow, checkTargetRows, checkHost, checkRoute, LOAD_FAILURES } from "./census.mjs"
+import { checkBudget, checkFixture, checkHomeCards, checkHomeRow, checkTargetRows, checkHost, checkRoute, homeRows, LOAD_FAILURES } from "./census.mjs"
 describe("census route budgets", () => {
   const rules = { raw: 0, pill: 0, handRolled: 0, overflowX: 0, rowMisalign: 0, tipMaximum: 1, tipApprovals: [], combosMaximum: 4, pageErrors: 0 }
   const passing = () => ({ route: "/", raw: 0, pill: 0, handRolled: 0, overflowX: 0, rowMisalign: 0, ttl: 1, ttlTruncation: 1, tip: 0, combos: 4, sort: 2, headers: 3, dataHeaders: 2 })
@@ -34,6 +34,13 @@ describe("census route budgets", () => {
     assert.equal(checkHomeRow("/", "1280px", home([])).length, 2)
     assert.deepEqual(checkHomeRow("/", "1280px at 125% zoom", home([])), [])
     assert.deepEqual(checkHomeRow("/projects", "1280px", home([])), [])
+  })
+
+  it("pairs Home's rows from a rearranged order: the i-th left section beside the i-th right one", () => {
+    assert.deepEqual(homeRows(), [["home-ingestions", "home-status"], ["home-pending", "home-tonight"]])
+    const order = ["home-status", "home-open", "home-tonight", "home-calendar", "home-ingestions", "home-pending"]
+    assert.deepEqual(homeRows(order), [["home-status", "home-calendar"], ["home-open", "home-ingestions"], ["home-tonight", "home-pending"]])
+    assert.notDeepEqual(checkHomeRow("/", "1280px", home(grid()), order), [])
   })
 
   it("requires Home's cards to be one surface with centred empty states, tables that end with their rows, one header height and each row's titles on one line", () => {
