@@ -468,45 +468,74 @@ async fn permanently_delete_archive_refuses_when_any_root_lookup_fails() {
 
 // ── Blocker 5: crash reconciliation ────────────────────────────────────────────
 
-#[tokio::test]
-async fn reconcile_refuses_when_root_lookup_fails() {
-    let (db, _repo, _bus) = support::setup().await;
-    let dir = tempfile::tempdir().expect("tempdir");
-    let plan_id = Uuid::new_v4().to_string();
-    let root = registered_root(db.pool(), dir.path()).await;
-    let src = write_file(&dir.path().join("raw/light.fits"));
-    insert_plan(db.pool(), &plan_id).await;
+/// Seed an approved one-move plan under `root` and start its run, so the boot
+/// sweep pauses it as crashed.
+async fn seed_crashed_move(pool: &SqlitePool, plan_id: &str, root: &str) -> String {
+    insert_plan(pool, plan_id).await;
     let item_id = insert_item(
-        db.pool(),
-        &plan_id,
+        pool,
+        plan_id,
         &Item {
             index: 1,
             action: "move",
-            from_root: &root,
+            from_root: root,
             from: "raw/light.fits",
-            to_root: Some(&root),
+            to_root: Some(root),
             to: "sorted/light.fits",
             archive_path: None,
         },
     )
     .await;
-    plans_repo::update_plan_state(db.pool(), &plan_id, "ready_for_review").await.expect("ready");
-    plans_repo::set_approved(db.pool(), &plan_id, "2026-07-13T00:00:00Z", "tok")
-        .await
-        .expect("approve");
+    plans_repo::update_plan_state(pool, plan_id, "ready_for_review").await.expect("ready");
+    plans_repo::set_approved(pool, plan_id, "2026-07-13T00:00:00Z", "tok").await.expect("approve");
     let run_id = Uuid::new_v4().to_string();
-    apply_repo::cas_approved_to_applying(db.pool(), &plan_id, &run_id, "tok", 1, 1)
+    apply_repo::cas_approved_to_applying(pool, plan_id, &run_id, "tok", 1, 1)
         .await
         .expect("cas_approved_to_applying");
+    item_id
+}
+
+/// A failed root lookup for plan B must not stop plan A: A's completed move
+/// heals to `succeeded`, B stays paused with its item untouched.
+#[tokio::test]
+async fn reconcile_skips_only_the_plan_whose_root_lookup_fails() {
+    let (db, _repo, _bus) = support::setup().await;
+    let a_dir = tempfile::tempdir().expect("tempdir");
+    let b_dir = tempfile::tempdir().expect("tempdir");
+    let plan_a = Uuid::new_v4().to_string();
+    let plan_b = Uuid::new_v4().to_string();
+
+    // Plan A: its move already happened on disk; the root resolves from library_root.
+    let a_root = library_root(db.pool(), a_dir.path()).await;
+    let a_item = seed_crashed_move(db.pool(), &plan_a, &a_root).await;
+    let a_dst = write_file(&a_dir.path().join("sorted/light.fits"));
+
+    // Plan B: its root lives only in registered_sources, whose lookup will fail.
+    let b_root = registered_root(db.pool(), b_dir.path()).await;
+    let b_item = seed_crashed_move(db.pool(), &plan_b, &b_root).await;
+    let b_src = write_file(&b_dir.path().join("raw/light.fits"));
+
     let swept = app_core::plan_apply::sweep_crashed_applying_plans(db.pool()).await.expect("sweep");
-    assert!(swept.contains(&plan_id));
-    let events_before = count_rows(db.pool(), "plan_apply_events", &plan_id).await;
+    assert!(swept.contains(&plan_a) && swept.contains(&plan_b));
+    let b_events_before = count_rows(db.pool(), "plan_apply_events", &plan_b).await;
     break_fallback_lookup(db.pool()).await;
 
-    app_core::plan_apply::reconcile_crashed_plans(db.pool(), std::slice::from_ref(&plan_id))
-        .await
-        .expect_err("a failed root lookup must stop reconciliation");
-    assert_eq!(item_state(db.pool(), &item_id).await, "pending", "no false failure");
-    assert_eq!(count_rows(db.pool(), "plan_apply_events", &plan_id).await, events_before);
-    assert!(src.exists());
+    let report =
+        app_core::plan_apply::reconcile_crashed_plans(db.pool(), &[plan_a.clone(), plan_b.clone()])
+            .await
+            .expect("one plan's failed lookup must not stop the sweep");
+
+    assert_eq!(report.healed, 1, "plan A's completed move heals");
+    assert_eq!(item_state(db.pool(), &a_item).await, "succeeded");
+    assert!(a_dst.exists());
+
+    assert_eq!(plan_state(db.pool(), &plan_b).await, "paused", "plan B stays paused");
+    assert_eq!(item_state(db.pool(), &b_item).await, "pending", "plan B's item is untouched");
+    assert_eq!(count_rows(db.pool(), "plan_apply_events", &plan_b).await, b_events_before);
+    assert!(b_src.exists());
+    assert!(!report.ambiguous_plan_ids.contains(&plan_b), "no false ambiguity for plan B");
+
+    // The next sweep selects neither plan, as on main.
+    let next = app_core::plan_apply::sweep_crashed_applying_plans(db.pool()).await.expect("sweep");
+    assert!(!next.contains(&plan_a) && !next.contains(&plan_b), "next sweep: {next:?}");
 }
