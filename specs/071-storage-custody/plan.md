@@ -53,7 +53,7 @@ Built means core, IPC and the production UI (`apps/desktop-ui`) deliver it, with
 
 ## Gap beads (filed under `astro-plan-mol-8c2`)
 
-Every gap has a named bead. Each blocks `astro-plan-mol-8c2` and carries label `spec:071`, except `astro_plan-i5u1j` (STO-AC-30 backend): it carries `spec:066`, and its direct dependents are `bmt16` and `qjb1i`, not `mol-8c2`.
+Every gap has a named bead. Each blocks `astro-plan-mol-8c2` and carries label `spec:071`, except two exceptions: `astro_plan-i5u1j` (STO-AC-30 backend) and `astro_plan-bmt16` (STO-AC-30 Apply sheet). Both carry `spec:066`, and neither blocks `astro-plan-mol-8c2`. The backend's direct dependents are `bmt16` and `qjb1i`.
 
 | Gap | Layer | Ids | Bead | Migration | `library-index.ts` |
 | --- | --- | --- | --- | --- | --- |
