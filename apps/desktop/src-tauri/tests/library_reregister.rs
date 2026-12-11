@@ -415,7 +415,6 @@ fn retire(shell: &Shell, location: &Value, archive: &Path) {
 
 /// Every frame the Project holds is a copy that now reads Retired.
 fn assert_held_frames_retired(shell: &Shell, session: Uuid, project: Uuid) {
-    // shortcut: no typed read names a Project frame unresolved yet (astro_plan-d3t9w).
     let held_assets: BTreeSet<String> = shell.detail(&json!(session))["assets"]
         .as_array()
         .unwrap()
@@ -435,6 +434,22 @@ fn assert_held_frames_retired(shell: &Shell, session: Uuid, project: Uuid) {
         .collect();
     assert!(!held_copies.is_empty(), "{inputs:#}");
     assert!(held_copies.is_subset(&held_assets), "{inputs:#}");
+    // The typed read, not the retire statement's prose, names each held copy unresolved.
+    let frames: BTreeSet<(String, String)> = inputs["heldFrames"]
+        .as_array()
+        .unwrap_or_else(|| panic!("typed heldFrames read: {inputs:#}"))
+        .iter()
+        .map(|f| {
+            (f["assetId"].as_str().unwrap().to_string(), f["state"].as_str().unwrap().to_string())
+        })
+        .collect();
+    let unresolved: BTreeSet<String> = frames
+        .iter()
+        .filter(|(_, state)| state == "unresolved")
+        .map(|(id, _)| id.clone())
+        .collect();
+    assert_eq!(unresolved, held_copies, "every held copy reads unresolved: {inputs:#}");
+    assert_eq!(frames.len(), held_copies.len(), "no held copy reads resolved: {inputs:#}");
 }
 
 /// What the re-registered archive's sessions must not inherit.

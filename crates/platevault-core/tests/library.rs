@@ -1161,6 +1161,15 @@ async fn retiring_an_offline_location_keeps_projects_and_counts_its_folder_once_
     };
     assert_eq!(totals(&catalog.target_coverage(m31).await.unwrap()), (600.0, 600.0, 0.0));
     let held = catalog.project_desired(project.id).await.unwrap().sessions;
+    let held_states =
+        |inputs: platevault_core::projects::ProjectInputs| -> BTreeSet<HeldFrameState> {
+            assert_eq!(inputs.held_frames.len(), assets.len(), "{inputs:?}");
+            inputs.held_frames.iter().map(|frame| frame.state).collect()
+        };
+    assert_eq!(
+        held_states(library.project_inputs(project.id).await.unwrap()),
+        [HeldFrameState::Resolved].into()
+    );
 
     // Cold-1 goes offline: its last-observed contributions still count.
     let unplugged = temp.path().join("Cold-1 unplugged");
@@ -1187,6 +1196,12 @@ async fn retiring_an_offline_location_keeps_projects_and_counts_its_folder_once_
     let retired =
         library.retire_location(review.id, location.id, review.expected_revision).await.unwrap();
     assert_eq!(retired.lifecycle, LocationLifecycle::Retired);
+
+    // J28 S13: each held copy now reads unresolved through the typed read.
+    assert_eq!(
+        held_states(library.project_inputs(project.id).await.unwrap()),
+        [HeldFrameState::Unresolved].into()
+    );
 
     // Its copies leave totals and Project progress; the Project keeps holding
     // the session, never changed silently.
@@ -1219,9 +1234,37 @@ async fn retiring_an_offline_location_keeps_projects_and_counts_its_folder_once_
         "{sessions:?}"
     );
     assert_eq!(catalog.project_desired(project.id).await.unwrap().sessions, held);
+    let session_ids: Vec<Uuid> = sessions.iter().map(|summary| summary.session.id).collect();
+    assert_held_after_reregistration(&library, project.id, &assets, again.id, &session_ids).await;
     for (path, digest) in frames.iter().zip(&originals) {
         assert_eq!(&support::digest(path), digest, "originals unchanged");
     }
+}
+
+/// J28 S13 after re-registration: Project `project` still holds exactly its
+/// `originals`, each unresolved; the copies the second scan made in `again`
+/// resolve none of them and join none.
+async fn assert_held_after_reregistration(
+    library: &Library,
+    project: Uuid,
+    originals: &[Uuid],
+    again: Uuid,
+    sessions: &[Uuid],
+) {
+    let inputs = library.project_inputs(project).await.unwrap();
+    let after: BTreeSet<(Uuid, HeldFrameState)> =
+        inputs.held_frames.iter().map(|frame| (frame.asset_id, frame.state)).collect();
+    let unresolved: BTreeSet<(Uuid, HeldFrameState)> =
+        originals.iter().map(|asset| (*asset, HeldFrameState::Unresolved)).collect();
+    assert_eq!(after, unresolved, "{inputs:?}");
+    let mut new_copies = BTreeSet::new();
+    for session in sessions {
+        let detail = library.catalog().session(*session).await.unwrap();
+        new_copies
+            .extend(detail.assets.iter().filter(|a| a.location_id == again).map(|asset| asset.id));
+    }
+    assert_eq!(new_copies.len(), 2, "the second scan made new copies");
+    assert!(new_copies.iter().all(|id| !originals.contains(id)), "{new_copies:?}");
 }
 
 fn expected_session_of(session: &Session) -> ExpectedSession {

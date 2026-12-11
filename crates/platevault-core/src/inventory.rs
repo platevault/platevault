@@ -31,6 +31,8 @@
 
 #[path = "inventory/identity.rs"]
 mod identity;
+#[cfg(test)]
+pub(crate) use identity::inode_only::{reads_inode_only, with_inode_only_ids};
 
 #[path = "inventory/browse.rs"]
 mod browse;

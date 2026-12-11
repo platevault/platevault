@@ -25,8 +25,42 @@ use crate::{
     PendingChange, ProjectLifecycle, Revision,
 };
 
-fn invalid(message: String) -> LibraryError {
-    LibraryError::InvalidInput(message)
+/// A refusal of the field at `field` on the validated value.
+fn invalid(field: &str, message: String) -> LibraryError {
+    LibraryError::invalid_field(field, message)
+}
+
+/// Whether `live`, a file's current observation, still holds the bytes pin
+/// `file` recorded (LIB-AC-33): the one pin-identity rule for pin health and
+/// Apply. An unchanged observation (volume, file id, size and mtime) holds
+/// them unless its recorded digest differs. A changed one holds them only
+/// when its size and SHA-256 equal the pin's: the digest comes from `live`
+/// when its observation carries one, else from `hash`, which is called only
+/// then, so a re-copy of the same bytes with a new mtime or inode matches
+/// and an unchanged file is never read. `hash` returns `None` when the file
+/// can't be read.
+pub fn pin_matches(
+    file: &PinnedFile,
+    live: &ObservationFingerprint,
+    hash: impl FnOnce() -> Option<String>,
+) -> bool {
+    let recorded = &file.fingerprint;
+    let pinned = Some(file.sha256.as_str())
+        .filter(|sha256| !sha256.is_empty())
+        .or(recorded.content_sha256.as_deref());
+    let observation = |fingerprint: &ObservationFingerprint| ObservationFingerprint {
+        content_sha256: None,
+        ..fingerprint.clone()
+    };
+    let unchanged = observation(live).equivalent(&observation(recorded));
+    match (pinned, live.content_sha256.as_deref()) {
+        (Some(pinned), Some(digest)) => live.size_bytes == recorded.size_bytes && digest == pinned,
+        (_, _) if unchanged => true,
+        (None, _) => false,
+        (Some(pinned), None) => {
+            live.size_bytes == recorded.size_bytes && hash().is_some_and(|digest| digest == pinned)
+        }
+    }
 }
 
 /// One file a pin binds, with the SHA-256 hashed for it. A raw set's frames
@@ -63,25 +97,34 @@ impl PinTarget {
     /// `InvalidInput` naming what is wrong.
     pub fn validate(&self) -> Result<(), LibraryError> {
         if self.files.is_empty() {
-            return Err(invalid("a pin names at least one file".into()));
+            return Err(invalid("files", "a pin names at least one file".into()));
         }
-        for file in &self.files {
-            require_sha256("a pinned file's digest", &file.sha256)?;
+        for (index, file) in self.files.iter().enumerate() {
+            require_sha256(&format!("files.{index}.sha256"), &file.sha256)?;
         }
         match self.input {
             InputRef::Master { master_id, .. } => {
-                if self.files.len() != 1 || self.files[0].asset_id.is_some() {
-                    return Err(invalid(format!("master {master_id} is pinned as its one file")));
+                let message = || format!("master {master_id} is pinned as its one file");
+                if self.files.len() != 1 {
+                    return Err(invalid("files", message()));
+                }
+                if self.files[0].asset_id.is_some() {
+                    return Err(invalid("files.0.assetId", message()));
                 }
             }
             InputRef::RawSet { session_id, .. } => {
                 let mut seen = BTreeSet::new();
-                for file in &self.files {
+                for (index, file) in self.files.iter().enumerate() {
+                    let field = format!("files.{index}.assetId");
                     let Some(asset) = file.asset_id else {
-                        return Err(invalid(format!("raw set {session_id} names each frame")));
+                        return Err(invalid(
+                            &field,
+                            format!("raw set {session_id} names each frame"),
+                        ));
                     };
                     if !seen.insert(asset) {
-                        return Err(invalid(format!("raw set {session_id} names {asset} twice")));
+                        let message = format!("raw set {session_id} names {asset} twice");
+                        return Err(invalid(&field, message));
                     }
                 }
             }
@@ -215,9 +258,10 @@ impl SettledCalibration {
     /// # Errors
     /// `InvalidInput` for an invalid pinned target.
     pub fn validate(&self, session_id: Uuid) -> Result<(), LibraryError> {
-        for pin in [&self.dark, &self.flat, &self.bias] {
+        for (kind, pin) in [("dark", &self.dark), ("flat", &self.flat), ("bias", &self.bias)] {
             if let Some(target) = pin.target() {
-                validate_target(session_id, target)?;
+                validate_target(session_id, target)
+                    .map_err(|error| error.within_field(&format!("{kind}.target")))?;
             }
         }
         Ok(())
@@ -226,7 +270,7 @@ impl SettledCalibration {
 
 fn validate_target(session_id: Uuid, target: &PinTarget) -> Result<(), LibraryError> {
     if matches!(target.input, InputRef::RawSet { session_id: own, .. } if own == session_id) {
-        return Err(invalid(format!("session {session_id} never calibrates itself")));
+        return Err(invalid("input", format!("session {session_id} never calibrates itself")));
     }
     target.validate()
 }
@@ -294,9 +338,10 @@ impl SessionCalibration {
     /// # Errors
     /// `InvalidInput` naming the target.
     pub fn validate(&self) -> Result<(), LibraryError> {
-        for state in [&self.dark, &self.flat, &self.bias] {
+        for (kind, state) in [("dark", &self.dark), ("flat", &self.flat), ("bias", &self.bias)] {
             if let Some(target) = state.target() {
-                validate_target(self.session_id, target)?;
+                validate_target(self.session_id, target)
+                    .map_err(|error| error.within_field(&format!("{kind}.target")))?;
             }
         }
         Ok(())
