@@ -216,9 +216,10 @@ function TargetStep({ session, target, onTarget, change }: { session: LibrarySes
     { source: "catalogue" as const, items: hits.filter((h) => h.candidate.provenance.source === "seed").map((h) => option(h.candidate)) },
   ]
   type Row = (typeof session.targetAssessments)[number]
-  // D-W153: the confirmed Target stays confirmed, but its footprint no longer holds the session's pointing.
+  // D-W153: the confirmed Target stays confirmed, but the library found its field no longer holds the session's pointing.
+  // The library sends coordinates (qualified: false) for that; unknown geometry also leaves it unqualified, so it is no mismatch.
   const confirmedId = confirmedTarget(session)?.id
-  const mismatch = session.targetAssessments.find((a) => a.candidate.id === confirmedId && a.evidence.some((e) => e.kind === "footprint" && !e.qualified))
+  const mismatch = session.targetAssessments.find((a) => a.candidate.id === confirmedId && a.evidence.some((e) => (e.kind === "coordinates" || e.kind === "footprint") && !e.qualified) && !a.evidence.some((e) => e.kind === "unknown" && (e.field === "pointing" || e.field === "field_of_view")))
   const columns: Column<Row>[] = [
     { id: "target", header: m.sessions_column_target(), rowHeader: true, truncate: true, sortValue: (r) => r.candidate.designation, cell: (r) => r.candidate.designation },
     {
