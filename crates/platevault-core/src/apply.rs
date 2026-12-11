@@ -2446,6 +2446,33 @@ mod tests {
         ProjectBasis, ProjectLifecycle,
     };
 
+    /// PREP-FR-03 (D-W122): one patched copy carrying three corrected fields
+    /// reports three corrected values, not one patched copy.
+    #[test]
+    fn one_copy_with_three_corrected_fields_lists_three_values() {
+        let basis = ProjectBasis {
+            mode: ViewMode::Copies,
+            keywords: GroupKeywords::default(),
+            groups: Vec::new(),
+        };
+        let field = |name: &str, header: &str, catalog: &str| CorrectedField {
+            field: name.into(),
+            keywords: Vec::new(),
+            header: Some(header.into()),
+            catalog: Some(catalog.into()),
+        };
+        let patch = [
+            field("object", "M 1", "NGC 7000"),
+            field("telescope", "A", "RedCat 51"),
+            field("filter", "Ha", "H-alpha"),
+        ];
+        let source = EntrySource::Light { capture_key: Uuid::nil(), asset_id: Uuid::nil() };
+        let values = corrected_values(&basis, [(source, patch.as_slice())]);
+        assert_eq!(values.len(), 3, "{values:#?}");
+        let fields: Vec<&str> = values.iter().map(|value| value.field.as_str()).collect();
+        assert_eq!(fields, ["equipment", "filter", "object"]);
+    }
+
     #[allow(clippy::unnecessary_wraps)]
     fn developer_mode_off(_folder: &Path) -> std::io::Result<SymlinkCapability> {
         Ok(SymlinkCapability::DeveloperModeOff)
