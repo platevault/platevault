@@ -539,6 +539,40 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
     TEST_MS,
   )
 
+  it.each([
+    { locale: "en-GB", separator: " and " },
+    { locale: "pt-BR", separator: " e " },
+  ] as const)(
+    "links each Project of a Target and joins them in the locale's words, in $locale",
+    async ({ locale, separator }) => {
+      setLocale(locale)
+      host({ targets_get: () => targetDetail(row(M31, { projects: [{ projectId: "p1", name: "NGC 7000 HOO" }, { projectId: "p2", name: "Veil" }] })) })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_projects() })
+      expect(within(box).getByRole("link", { name: "NGC 7000 HOO" })).toHaveAttribute("href", "/projects/p1")
+      expect(within(box).getByRole("link", { name: "Veil" })).toHaveAttribute("href", "/projects/p2")
+      expect(box).toHaveTextContent(`NGC 7000 HOO${separator}Veil`)
+    },
+    TEST_MS,
+  )
+
+  it.each([
+    { locale: "en-GB", separator: " and " },
+    { locale: "pt-BR", separator: " e " },
+  ] as const)(
+    "links each Project of a Target and joins them in the locale's words, in $locale",
+    async ({ locale, separator }) => {
+      setLocale(locale)
+      host({ targets_get: () => targetDetail(row(M31, { projects: [{ projectId: "p1", name: "NGC 7000 HOO" }, { projectId: "p2", name: "Veil" }] })) })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_projects() })
+      expect(within(box).getByRole("link", { name: "NGC 7000 HOO" })).toHaveAttribute("href", "/projects/p1")
+      expect(within(box).getByRole("link", { name: "Veil" })).toHaveAttribute("href", "/projects/p2")
+      expect(box).toHaveTextContent(`NGC 7000 HOO${separator}Veil`)
+    },
+    TEST_MS,
+  )
+
   it(
     "shows captured, usable and Unreviewed integration per channel from the library's coverage",
     async () => {

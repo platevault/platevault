@@ -64,7 +64,7 @@ import type { PathItem } from "@/components/app/page"
 import { type DetailSection, DetailPage } from "@/components/templates/detail-page"
 import { libraryQuery } from "@/api/query"
 import { keyParts, useSessionSummaries } from "@/components/domain/session-label"
-import { formatCount, formatDec, formatDegrees, formatHours, formatList, formatNight, formatRa, numberText } from "@/lib/format"
+import { formatCount, formatDec, formatDegrees, formatHours, formatList, formatListParts, formatNight, formatRa, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog, openProjects, openProjectsQuery } from "./add-to-project"
 import { channelCoverageText, coverageByChannel, coverageSessions } from "./coverage"
@@ -211,12 +211,7 @@ function TargetBody({
       title: m.nav_projects(),
       content: (
         <>
-          <KeyValueList items={[{ label: m.nav_projects(), value: row.projects.length > 0 ? row.projects.map((p, i) => (
-            <Fragment key={p.projectId}>
-              {i > 0 ? ", " : null}
-              <Link to="/projects/$projectId" params={{ projectId: p.projectId }} className="underline underline-offset-2">{p.name}</Link>
-            </Fragment>
-          )) : m.sessions_no_project() }]} />
+          <KeyValueList items={[{ label: m.nav_projects(), value: row.projects.length > 0 ? <ProjectLinks projects={row.projects} /> : m.sessions_no_project() }]} />
           {projects.error ? <ActionError message={readFailure(m, projects.error)} onRetry={() => void projects.refetch()} /> : null}
         </>
       ),
@@ -241,6 +236,21 @@ function TargetBody({
       {windowQuery && keys.length > 0 ? <ExportCalendarDialog selection={{ query: windowQuery, windowKeys: keys }} open={dialog === "export"} onOpenChange={(open) => setDialog(open ? "export" : null)} /> : null}
     </>
   )
+}
+
+/** The Target's open Projects as links, joined in the locale's words ("A and B" en-GB, "A e B" pt-BR). */
+function ProjectLinks({ projects }: { projects: readonly { projectId: string; name: string }[] }) {
+  let next = 0
+  return formatListParts(projects.map((p) => p.name)).map((part, k) => {
+    if (part.type !== "element") return <Fragment key={k}>{part.value}</Fragment>
+    const project = projects[next++]
+    if (!project) return null
+    return (
+      <Link key={k} to="/projects/$projectId" params={{ projectId: project.projectId }} className="underline underline-offset-2">
+        {project.name}
+      </Link>
+    )
+  })
 }
 
 function tonightItems(
