@@ -113,10 +113,23 @@ export function framingFootprint(f: { raDeg: number | null; decDeg: number | nul
   return { ra: f.raDeg, dec: f.decDeg, widthDeg: f.field.widthDeg, heightDeg: f.field.heightDeg, angleDeg: f.skyAngleDeg }
 }
 
-/** The earliest of the timestamps that parse, as an ISO string; null when none does. */
+/**
+ * A capture instant as the core reads DATE-OBS: an offsetless time is UTC, and a
+ * date with no time is no instant. NaN when it doesn't parse.
+ */
+export function captureInstant(v: string | null | undefined): number {
+  if (!v || !/T\d/.test(v)) return Number.NaN
+  return Date.parse(/(Z|[+-]\d\d:?\d\d)$/i.test(v) ? v : `${v}Z`)
+}
+
+/** The earliest capture instant that parses, as an ISO string; null when none does. */
 function earliestInstant(values: readonly (string | null | undefined)[]): string | null {
-  const times = values.map((v) => (v ? Date.parse(v) : Number.NaN)).filter((t) => Number.isFinite(t))
-  return times.length ? new Date(Math.min(...times)).toISOString() : null
+  let earliest = Number.POSITIVE_INFINITY
+  for (const v of values) {
+    const t = captureInstant(v)
+    if (t < earliest) earliest = t
+  }
+  return Number.isFinite(earliest) ? new Date(earliest).toISOString() : null
 }
 
 export interface RowInput {
@@ -275,8 +288,8 @@ function inRange(id: string, r: PickerRow, bound: string): boolean {
   const v = range.of(r)
   if (v === null) return false
   if (typeof v === "number") return range.side === "from" ? v >= Number(bound) : v <= Number(bound)
-  const t = Date.parse(v)
-  const b = Date.parse(bound)
+  const t = captureInstant(v)
+  const b = captureInstant(bound)
   if (!Number.isFinite(t) || !Number.isFinite(b)) return false
   return range.side === "from" ? t >= b : t <= b
 }

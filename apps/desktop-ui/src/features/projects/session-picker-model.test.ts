@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest"
 import { asset, REDCAT, row } from "./session-picker-fixture"
-import { equipmentField, filterRows, geometryOrder, hiddenSelected, MISSING_OBJECT, overlapShare, selectMatching, separationDeg } from "./session-picker-model"
+import { captureInstant, equipmentField, filterRows, geometryOrder, hiddenSelected, MISSING_OBJECT, overlapShare, selectMatching, separationDeg } from "./session-picker-model"
 
 describe("geometry evidence (VSEL-FR-04)", () => {
   it("computes the field from confirmed equipment with its inputs", () => {
@@ -101,6 +101,9 @@ describe("filters and selection (VSEL-FR-05/06)", () => {
       row({ id: "late", dateBasis: "date-loc-noon", assets: [asset("l", "available", { dateObs: "2026-09-25T21:00:00Z" })], qualities: ["usable"], exposureS: 300 }),
     ]
     expect(timed[1]!.startAt).toBe("2026-09-18T21:00:00.000Z")
+    expect(captureInstant("2026-09-18T21:00:00")).toBe(Date.parse("2026-09-18T21:00:00Z"))
+    expect(captureInstant("2026-09-18T23:00:00+02:00")).toBe(Date.parse("2026-09-18T21:00:00Z"))
+    expect(captureInstant("2026-09-18")).toBeNaN()
     const ids = (f: Record<string, string>) => filterRows(timed, f, "").map((r) => r.sessionId)
     expect(ids({ startFrom: "2026-09-18T21:00:00Z" })).toEqual(["mid", "late"])
     expect(ids({ startFrom: "2026-09-11T00:00:00Z", startTo: "2026-09-20T00:00:00Z" })).toEqual(["mid"])
