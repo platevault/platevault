@@ -69,9 +69,9 @@ ever touched without an acknowledged, reviewed step.
   `apps/desktop-ui/src/features/projects/wrap-up.tsx:243-296` (View entries,
   preselection, Clean up or Skip); `apps/desktop-ui/src/features/projects/output-tab.tsx:111-131`
   (Output tab: Copy to Output and Rescan), `:121,129` (file row opens the
-  Kind/Channel editor); `crates/platevault-core/src/wrap_up/clean_up.rs:360-409`
-  (symlink unlink, changed link kept); `wrap-up.tsx:304` (referenced Copies
-  start unticked).
+  Kind/Channel editor); `crates/platevault-core/src/wrap_up/clean_up.rs:304`
+  (referenced Copies start unticked), `:360-409` (symlink unlink, changed
+  link kept).
 
 ### S2 — Choose a destination and generate the plan {#S2}
 - **Do:** Pick a destructive destination — Archive folder (default) or
@@ -184,8 +184,9 @@ ever touched without an acknowledged, reviewed step.
   `apps/desktop-ui/src/features/library/session-page.tsx:95-103` (session
   actions: Review frames, Correct metadata, Add to Project; no cleanup);
   `apps/desktop-ui/src/features/projects/wrap-up.tsx:338-349` (Move to Trash);
-  `crates/platevault-core/src/wrap_up/trash.rs:459-469` (pinned-calibration refusal,
-  library Unusable clean-up).
+  `crates/platevault-core/src/wrap_up/library_cleanup.rs:64-69` (library
+  cleanup's pin set), `crates/platevault-core/src/wrap_up/trash.rs:320-327`
+  (pinned-frame refusal), `:458-460` (Wrap up passes no pins).
 
 ### S6 — Select frames and generate a session cleanup plan {#S6}
 - **Do:** Adjust the frame selection if needed, choose Archive or System
@@ -317,4 +318,5 @@ ever touched without an acknowledged, reviewed step.
   refusal is library-only, and the Keep files / Reveal location buttons are
   required but not yet in Wrap up. S2-S4, S6 and SC1-SC8 still describe the older plan flow (G12).
   Evidence: specs 070 RES-FR-06, 071 STO-FR-03/04/05, 063 FR-021/FR-022;
-  wrap-up.tsx:243-296, session-page.tsx:95-103 · by: agent (intent-gated)
+  wrap-up.tsx:243-296, session-page.tsx:95-103; clean_up.rs:304;
+  library_cleanup.rs:64-69; trash.rs:320-327 · by: agent (intent-gated)
