@@ -35,7 +35,8 @@ export function SubjectsField({ subjects, onChange }: { subjects: Subject[]; onC
   const [pickError, setPickError] = useState<string | null>(null)
   const text = query.trim()
   const search = useQuery({ ...libraryQuery("targetsSearch", text), enabled: text.length > 0 })
-  const results = search.data?.results ?? []
+  // A failed search shows the failure, never older matches as current results.
+  const results = search.isError ? [] : (search.data?.results ?? [])
   // From the search reply alone: a separate settings read can be stale by the time the name is sent.
   const state = search.data?.simbad.state
   const skipped = state === "off" ? "off" : state === "not_searched" ? "unavailable" : undefined

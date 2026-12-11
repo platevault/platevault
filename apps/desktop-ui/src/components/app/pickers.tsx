@@ -581,7 +581,7 @@ export interface TargetPickerProps extends Pick<FieldProps, "label" | "descripti
   groups: readonly TargetResultGroup[]
   /** The result's primary action: open it, add it, choose it. The input clears afterwards. */
   onPick: (option: TargetOption, source: TargetSource) => void
-  /** The search itself failed (no results to show): the list says so, with Retry, instead of "No matches". */
+  /** The current search failed: the list says so, with Retry, and shows no matches: the list says so. Loading wins while a retry runs. */
   searchFailed?: boolean
   onRetry?: () => void
   placeholder?: string
@@ -607,6 +607,8 @@ export function TargetPicker({ query, onQueryChange, groups, onPick, searchFaile
   const items = ordered.filter((g) => g.items.length > 0).map((g) => ({ value: g.source, items: g.items.map((item): PickerItem => ({ ...item, source: g.source })) }))
   const lookups = ordered.filter((g): g is TargetResultGroup & { status: NonNullable<TargetResultGroup["status"]> } => g.status !== undefined)
   const searching = lookups.some((g) => g.status === "loading")
+  // A pending retry shows loading, not the previous failure.
+  const failed = searchFailed && !searching
   const noMatch = query.trim() !== "" && items.length === 0 && !searching && !searchFailed
   const status = [...lookups.map((g) => lookupLine(m, g.status)), ...(noMatch ? [m.targets_no_match({ query: query.trim() })] : [])]
   return (
@@ -644,22 +646,18 @@ export function TargetPicker({ query, onQueryChange, groups, onPick, searchFaile
         >
           <ComboboxInput {...control} placeholder={placeholder ?? m.project_search_placeholder()} disabled={disabled} showTrigger={false} className="w-full" />
           <ComboboxContent>
-            <ComboboxEmpty>
-              {searchFailed ? (
-                <span className="flex items-center gap-2">
-                  <span>{m.picker_search_failed()}</span>
-                  {onRetry ? (
-                    <Button variant="outline" size="sm" onClick={onRetry}>
-                      {m.verb_retry()}
-                    </Button>
-                  ) : null}
-                </span>
-              ) : searching ? (
-                lookupLine(m, "loading")
-              ) : (
-                m.fields_no_match()
-              )}
-            </ComboboxEmpty>
+            {failed ? (
+              <div role="alert" className="flex items-center gap-2 px-2 py-1.5 text-sm text-muted-foreground">
+                <span>{m.picker_search_failed()}</span>
+                {onRetry ? (
+                  <Button variant="outline" size="sm" onClick={onRetry}>
+                    {m.verb_retry()}
+                  </Button>
+                ) : null}
+              </div>
+            ) : (
+              <ComboboxEmpty>{searching ? lookupLine(m, "loading") : m.fields_no_match()}</ComboboxEmpty>
+            )}
             <ComboboxList>
               {(group: (typeof items)[number]) => (
                 <ComboboxGroup key={group.value} items={group.items}>

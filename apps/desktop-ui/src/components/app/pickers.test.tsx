@@ -204,6 +204,15 @@ describe("TargetPicker search failure", () => {
     expect(onRetry).toHaveBeenCalledOnce()
   })
 
+  it("shows loading, not the failure, while a retry runs", async () => {
+    const groups = [{ source: "sesame" as const, items: [], status: "loading" as const }]
+    render(<TargetPicker label={m.project_subjects()} query="M31" onQueryChange={vi.fn()} groups={groups} onPick={vi.fn()} searchFailed onRetry={vi.fn()} />)
+    await userEvent.setup().click(screen.getByRole("combobox"))
+    expect((await screen.findAllByText(m.targets_lookup_searching())).length).toBeGreaterThan(0)
+    expect(screen.queryByText(m.picker_search_failed())).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: m.verb_retry() })).not.toBeInTheDocument()
+  })
+
   it("keeps the no-match line when the search ran and found nothing", async () => {
     render(<TargetPicker label={m.project_subjects()} query="M31" onQueryChange={vi.fn()} groups={[]} onPick={vi.fn()} />)
     await userEvent.setup().click(screen.getByRole("combobox"))
