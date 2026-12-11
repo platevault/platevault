@@ -209,7 +209,9 @@ impl ContractDigests {
                     .collect(),
             }
         };
-        let by_name = names.into_iter().zip(digests(ts).into_iter().zip(digests(rust))).collect();
+        let ts_digests = digests(ts);
+        let rust_digests = digests(rust);
+        let by_name = names.into_iter().zip(ts_digests.into_iter().zip(rust_digests)).collect();
         Self { by_name }
     }
 }

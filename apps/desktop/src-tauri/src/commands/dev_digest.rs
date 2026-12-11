@@ -9,8 +9,10 @@
 //! declaration drifted.
 //!
 //! A contract's block is every command whose name is the contract's camelCase
-//! name (or that name plus a suffix, such as `lifecycleTransitionApply`), plus
-//! every `export type` those commands name, transitively. Comments are removed
+//! name (or that name plus a suffix, such as `lifecycleTransitionApply`), the
+//! signature of every top-level function those commands call (such as
+//! `typedError`, which declares the return type), plus every `export type`
+//! those name, transitively. Comments are removed
 //! by a tokenizer and the tokens are joined by single spaces, so a field after
 //! a comment counts and spacing does not.
 //!
@@ -78,11 +80,32 @@ fn is_ident(tok: &str) -> bool {
     tok.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
 }
 
-/// Commands (`name -> tokens of its entry`) and `export type` declarations
-/// (`name -> tokens`) of a bindings text.
+/// Index of a function's body brace: the first `{` at depth 0, from `start`,
+/// that cannot open an object type. Only the signature before it counts: it
+/// carries the declared return type.
+fn signature_end(toks: &[&str], start: usize) -> usize {
+    let mut depth = 0;
+    let mut j = start;
+    while j < toks.len() {
+        if depth == 0
+            && toks[j] == "{"
+            && !matches!(toks[j - 1], ":" | "|" | "&" | "=>" | "," | "(")
+        {
+            break;
+        }
+        depth += depth_change(toks[j]);
+        j += 1;
+    }
+    j
+}
+
+/// Commands (`name -> tokens of its entry`), `export type` declarations
+/// (`name -> tokens`) and top-level function signatures (`name -> tokens from
+/// `function` to the body's opening brace`) of a bindings text.
 struct Bindings<'a> {
     commands: BTreeMap<&'a str, Vec<&'a str>>,
     types: HashMap<&'a str, Vec<&'a str>>,
+    functions: HashMap<&'a str, Vec<&'a str>>,
 }
 
 impl<'a> Bindings<'a> {
@@ -90,9 +113,14 @@ impl<'a> Bindings<'a> {
         let toks = tokenize(src);
         let mut commands = BTreeMap::new();
         let mut types = HashMap::new();
+        let mut functions = HashMap::new();
         let mut i = 0;
         while i < toks.len() {
-            if toks[i] == "export" && toks.get(i + 1) == Some(&"type") {
+            if toks[i] == "function" && toks.get(i + 1).is_some_and(|t| is_ident(t)) {
+                let j = signature_end(&toks, i + 2);
+                functions.insert(toks[i + 1], toks[i..j].to_vec());
+                i = j;
+            } else if toks[i] == "export" && toks.get(i + 1) == Some(&"type") {
                 let Some(&name) = toks.get(i + 2) else { break };
                 let mut j = i + 3;
                 let mut depth = 0;
@@ -129,7 +157,7 @@ impl<'a> Bindings<'a> {
                 i += 1;
             }
         }
-        Self { commands, types }
+        Self { commands, types, functions }
     }
 }
 
@@ -149,9 +177,9 @@ fn camel(contract: &str) -> String {
         .collect()
 }
 
-/// Canonical text of `contract`'s block in `src`: its commands, then every
-/// declaration they name, transitively, one per line in name order. `None`
-/// when `src` has no command for `contract`.
+/// Canonical text of `contract`'s block in `src`: its commands, the signatures
+/// of the functions they call, then every declaration those name, transitively,
+/// one per line in name order. `None` when `src` has no command for `contract`.
 #[must_use]
 pub fn contract_block(src: &str, contract: &str) -> Option<String> {
     Bindings::parse(src).block(contract)
@@ -192,6 +220,14 @@ impl Bindings<'_> {
             let toks = &self.commands[cmd];
             lines.push(toks.join(" "));
             pending.extend(toks.iter().copied());
+        }
+        // Helpers such as `typedError` declare the command's return type.
+        let called: BTreeSet<&str> =
+            pending.iter().copied().filter(|t| self.functions.contains_key(t)).collect();
+        for f in called {
+            let sig = &self.functions[f];
+            lines.push(sig.join(" "));
+            pending.extend(sig.iter().copied());
         }
         let mut seen = BTreeSet::new();
         while let Some(tok) = pending.pop() {
@@ -253,6 +289,8 @@ mod tests {
         assert!(b.contains("export type DevExportResponse ="));
         assert!(b.contains("export type DevExportRequest_Deserialize ="));
         assert!(b.contains("export type ContractError_Serialize ="));
+        assert!(b.contains("function typedError < T , E > ("), "{b}");
+        assert!(!b.contains("try { return"), "the helper's body does not count");
         assert!(!b.contains("devSchemaGet"));
 
         let b = block(TS_BINDINGS, "lifecycle.transition");
@@ -279,6 +317,24 @@ mod tests {
             "typedError<DevExportResponse | null, ContractError_Serialize>",
         );
         assert_ne!(block(&drifted, "dev.export"), block(TS_BINDINGS, "dev.export"));
+    }
+
+    #[test]
+    fn helper_return_type_change_changes_the_block() {
+        // `devExport` gets its return type from the `typedError` helper.
+        let drifted = edit(
+            TS_BINDINGS,
+            "Promise<{ status: \"ok\"; data: T }",
+            "Promise<{ status: \"success\"; data: T }",
+        );
+        assert_ne!(block(&drifted, "dev.export"), block(TS_BINDINGS, "dev.export"));
+        // The helper's body does not count.
+        let drifted = edit(
+            TS_BINDINGS,
+            "return { status: \"error\", error: e as any };",
+            "return { status: \"error\", error: e as unknown };",
+        );
+        assert_eq!(block(&drifted, "dev.export"), block(TS_BINDINGS, "dev.export"));
     }
 
     #[test]
