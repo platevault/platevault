@@ -208,13 +208,23 @@ describe("Sessions groups", { timeout: TEST_MS }, () => {
     )
   })
 
-  /** Marks the group, then clicks Undo, whose unmark `inverse` answers; returns how often the inputs were read before the Undo. */
-  async function markThenUndo(inverse: () => unknown) {
+  /**
+   * Marks the group, then clicks Undo, whose unmark `inverse` answers; returns how often the inputs were read before the Undo.
+   * The library is stateful: `project_inputs` reads what the writes stored, and `inverse` gets `applyUndo` to commit the unmark before it answers.
+   */
+  async function markThenUndo(inverse: (applyUndo: () => void) => unknown) {
     const user = userEvent.setup()
+    let stored = INPUTS.desired
+    const setPanel = (panel: boolean) => {
+      const [group, ...rest] = stored.groups
+      stored = { ...stored, revision: stored.revision + 1, groups: [{ ...group!, panel, name: panel ? "Panel 1" : "Rig · Framing 1" }, ...rest] }
+    }
     const lib = host({
+      project_inputs: () => ({ ...INPUTS, desired: stored }),
       project_set_group_panel: (args) => {
-        if (args.panel === false) return inverse()
-        return { ...INPUTS.desired, revision: (args.expectedRevision as number) + 1 }
+        if (args.panel === false) return inverse(() => setPanel(false))
+        setPanel(true)
+        return stored
       },
     })
     renderAt(`/projects/${P}`)
@@ -236,11 +246,16 @@ describe("Sessions groups", { timeout: TEST_MS }, () => {
 
   it("re-reads the Project when the Undo's reply is lost, and offers no Retry", async () => {
     // The unmark commits in the library; only its reply never comes back.
-    const { lib, before } = await markThenUndo(() => {
+    const { lib, before } = await markThenUndo((applyUndo) => {
+      applyUndo()
       throw "connection lost"
     })
     expect(await screen.findByText(m.action_undo_unconfirmed())).toBeInTheDocument()
     expect(lib.sent("project_inputs").length).toBeGreaterThan(before)
+    // The re-read shows the unmarked group again, not the panel the page held before the Undo.
+    expect((await screen.findAllByText("Rig · Framing 1")).length).toBeGreaterThan(0)
+    expect(screen.queryByText("Panel 1")).toBeNull()
+    expect(screen.queryByRole("button", { name: m.verb_retry() })).toBeNull()
     expect(screen.queryByText(m.action_failure_unreachable())).toBeNull()
   })
 })
