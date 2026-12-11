@@ -90,3 +90,20 @@ describe("goal hover (owner B1)", () => {
     for (const part of ["120 frames", "80 frames", "OIII", "10h", "2h"]) expect(trigger).toHaveAccessibleDescription(expect.stringContaining(part))
   })
 })
+
+describe("mosaic goals (astro_plan-hzb2v)", () => {
+  it("names each panel in the goal rows instead of repeating the channel", async () => {
+    const goal = (id: string, groupId: string) => ({ ...OIII, goal: { ...OIII.goal, id, groupId, channel: "Ha" } })
+    const user = userEvent.setup()
+    render(
+      <TooltipProvider>
+        <GoalsCell project={project([goal("a", "panel-1"), goal("b", "panel-2")])} />
+      </TooltipProvider>,
+    )
+    const group = document.querySelector("[data-goal-bar]")!.parentElement as HTMLElement
+    expect(group.getAttribute("aria-label")).toContain("Panel 1 · Ha")
+    expect(group.getAttribute("aria-label")).toContain("Panel 2 · Ha")
+    await user.hover(document.querySelector("[data-goal-bar]") as HTMLElement)
+    expect(await screen.findByText("Panel 2 · Ha", { selector: "[data-slot=tooltip-content] *" }, { timeout: 2000 })).toBeTruthy()
+  })
+})
