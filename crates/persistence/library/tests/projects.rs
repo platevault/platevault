@@ -583,9 +583,12 @@ async fn trashed_frames_never_in_candidates() {
     world.catalog.close().await.unwrap();
 }
 
-/// The built-in templates and their values, in display order (D-W47).
+/// The built-in templates, their channels, hours and quality bars, in display
+/// order (D-W47, J41 S8): L reads "Usable, FWHM <= 3 arcsec", every other channel
+/// reads "Usable"; the one-shot-colour templates use the OSC and Dual-band bands.
 fn assert_builtin_values(templates: &[GoalTemplate]) {
-    let builtins: Vec<(String, Vec<(Option<String>, u64)>)> = templates
+    type Row = (Option<String>, u64, Vec<QualityCriterion>);
+    let builtins: Vec<(String, Vec<Row>)> = templates
         .iter()
         .filter(|template| template.builtin)
         .map(|template| {
@@ -593,8 +596,8 @@ fn assert_builtin_values(templates: &[GoalTemplate]) {
                 .goals
                 .iter()
                 .map(|goal| match goal {
-                    GoalSpec::Integration { channel, goal_seconds, .. } => {
-                        (channel.clone(), *goal_seconds)
+                    GoalSpec::Integration { channel, goal_seconds, quality_bars } => {
+                        (channel.clone(), *goal_seconds, quality_bars.clone())
                     }
                     other @ GoalSpec::FrameCount { .. } => {
                         panic!("built-in templates hold integration goals: {other:?}")
@@ -604,26 +607,21 @@ fn assert_builtin_values(templates: &[GoalTemplate]) {
             (template.name.clone(), goals)
         })
         .collect();
-    let hours = |channel: Option<&str>, hours: u64| (channel.map(str::to_owned), hours * 3600);
+    let usable = || vec![QualityCriterion::UsableOnly];
+    let hours = |channel: &str, hours: u64| (Some(channel.to_owned()), hours * 3600, usable());
+    let sharp = |channel: &str, hours: u64| {
+        let mut row = (Some(channel.to_owned()), hours * 3600, vec![QualityCriterion::UsableOnly]);
+        row.2.push(QualityCriterion::MaxFwhmMedian { max_arcsec: 3.0 });
+        row
+    };
     assert_eq!(
         builtins,
         vec![
-            ("HOO".into(), vec![hours(Some("Ha"), 10), hours(Some("OIII"), 10)]),
-            (
-                "SHO".into(),
-                vec![hours(Some("Ha"), 10), hours(Some("OIII"), 10), hours(Some("SII"), 10)]
-            ),
-            (
-                "LRGB".into(),
-                vec![
-                    hours(Some("L"), 6),
-                    hours(Some("R"), 2),
-                    hours(Some("G"), 2),
-                    hours(Some("B"), 2)
-                ]
-            ),
-            ("OSC broadband".into(), vec![hours(None, 10)]),
-            ("OSC dual-band".into(), vec![hours(None, 15)]),
+            ("HOO".into(), vec![hours("Ha", 10), hours("OIII", 10)]),
+            ("SHO".into(), vec![hours("Ha", 10), hours("OIII", 10), hours("SII", 10)]),
+            ("LRGB".into(), vec![sharp("L", 6), hours("R", 2), hours("G", 2), hours("B", 2)]),
+            ("OSC broadband".into(), vec![hours("OSC", 10)]),
+            ("OSC dual-band".into(), vec![hours("Dual-band", 15)]),
         ]
     );
 }
