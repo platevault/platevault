@@ -6603,4 +6603,88 @@ mod tests {
             );
         }
     }
+
+    // ── Inbox classify fixes, w2r3 (5xe6z, opp4w, yiq2w, cdth7, bqtq3, sew65) ─
+
+    mod inbox6 {
+        use super::*;
+
+        /// A database in a file, so a second connection reads what is committed.
+        async fn file_db(dir: &Path) -> Database {
+            let url = format!("sqlite://{}?mode=rwc", dir.join("inbox6.db").display());
+            let db = Database::connect(&url).await.unwrap();
+            db.migrate().await.unwrap();
+            db
+        }
+
+        async fn insert_legacy_item(db: &Database, id: &str) {
+            repo::insert_inbox_item(
+                db.pool(),
+                &InsertInboxItem {
+                    id,
+                    root_id: "root-legacy",
+                    relative_path: "",
+                    file_count: 0,
+                    content_signature: None,
+                    lane: "fits",
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        fn force(item: &str, root: &Path) -> ClassifyRequest {
+            ClassifyRequest {
+                inbox_item_id: item.to_owned(),
+                root_absolute_path: root.to_owned(),
+                force_rescan: true,
+            }
+        }
+
+        /// astro_plan-opp4w: a failed restore of a manual frame type fails the
+        /// rescan, and a fresh connection still reads the saved type.
+        #[tokio::test]
+        async fn failed_restore_keeps_the_manual_type() {
+            let dir = tempfile::tempdir().unwrap();
+            let db = file_db(dir.path()).await;
+            let tmp = tempfile::tempdir().unwrap();
+            write_fits_with_imagetyp(tmp.path(), "light_a.fits", "Light Frame");
+            insert_legacy_item(&db, "item-opp4w").await;
+            classify(db.pool(), force("item-opp4w", tmp.path())).await.unwrap();
+            repo::set_overrides(
+                db.pool(),
+                "item-opp4w",
+                "light_a.fits",
+                Some("dark"),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            sqlx::query(
+                "CREATE TRIGGER fail_restore BEFORE UPDATE ON inbox_classification_evidence \
+                 WHEN NEW.manual_override IS NOT NULL \
+                 BEGIN SELECT RAISE(ABORT, 'injected: restore failed'); END",
+            )
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+            let err = classify(db.pool(), force("item-opp4w", tmp.path()))
+                .await
+                .expect_err("a failed restore must fail the rescan");
+            assert_eq!(err.code, ErrorCode::InternalDatabase, "{err:?}");
+
+            let fresh = file_db(dir.path()).await;
+            let saved: Option<String> = sqlx::query_scalar(
+                "SELECT manual_override FROM inbox_classification_evidence \
+                 WHERE inbox_item_id = 'item-opp4w' AND relative_file_path = 'light_a.fits'",
+            )
+            .fetch_one(fresh.pool())
+            .await
+            .unwrap();
+            assert_eq!(saved.as_deref(), Some("dark"));
+        }
+    }
 }
