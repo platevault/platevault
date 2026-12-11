@@ -31,6 +31,7 @@ const session = (first: number, items: number[], framing: number | null, object:
   target: null,
   targetChosen: false,
   recommended: null,
+  calibration: [],
 })
 
 const TWO = [session(1, [1, 2], 1, "M42"), session(3, [3, 4], 2, "M42")]
@@ -49,6 +50,7 @@ function importOp(over: Partial<ImportOperation_Serialize> = {}): ImportOperatio
     destinations: [],
     summary: { ready: 4, imported: 0, duplicates: 0, unclassified: 0, settling: 0, blocked: 0, excluded: 0, pending: 0, failed: 0, failedVerification: 0, sourcesTrashed: 0, sourcesKept: 0, uncertain: 0 },
     sessions: TWO,
+    receiving: [],
     splitLimits: { maxCentreOffsetArcmin: 5, maxRotationDeg: 5 },
     splitOverridden: false,
     createdAt: "2026-10-29T10:00:00Z",

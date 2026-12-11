@@ -5762,76 +5762,7 @@ export type ImportDuplicate =
 export type ImportFormat = "subframe_selector_csv";
 
 /**  One source file of an import. */
-export type ImportItem = {
-	seq: number,
-	/**  Absolute path of the source file. */
-	sourcePath: NativePathWire,
-	/**  The same path below the source folder. */
-	relativePath: NativePathWire,
-	sizeBytes: number,
-	/**  SHA-256 of the settled source snapshot. */
-	sha256: string | null,
-	/**  The header IMAGETYP as read. */
-	imageType: string | null,
-	/**  The frame type the header gives; `None` is Unclassified. */
-	classification: NamingFrameType | null,
-	/**  The frame type the user set; it overrides the header. */
-	userType: NamingFrameType | null,
-	/**
-	 *  The framing label a merge in import review gave the light: lights with
-	 *  one label form one session. Indexing records it as the frame's
-	 *  [`crate::FRAMING_LABEL_FIELD`] correction (LIB-FR-24, D-W107).
-	 */
-	framingLabel?: string | null,
-	/**
-	 *  The Target the user chose for the light's session in import review;
-	 *  `None` keeps the one its pointing matches (D-W129).
-	 */
-	targetChoice?: ImportTargetChoice | null,
-	/**
-	 *  What the user chose in import review for each calibration kind of
-	 *  the light's session (LIB-FR-24); a kind not listed is left to
-	 *  matching.
-	 */
-	calibrationChoice?: ImportKindChoice[],
-	/**
-	 *  The library sessions the user ticked to repin to the raw set this
-	 *  calibration frame forms: an "Also use for" or "Better for" opt-in
-	 *  (LIB-FR-25, LIB-FR-29).
-	 */
-	repinOptIns?: string[],
-	/**
-	 *  The Target the light's session files under, as its route named
-	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.
-	 */
-	targetId?: string | null,
-	excluded: boolean,
-	role: LocationRole | null,
-	destinationLocationId: string | null,
-	/**
-	 *  Below the destination location: the templated folder and the source's
-	 *  own basename.
-	 */
-	destinationPath: NativePathWire | null,
-	/**  Template tokens that resolved to their fallback. */
-	fallbacks: NamingFallback[],
-	/**
-	 *  Template tokens left out of `destination_path` for having no value, in
-	 *  template order (STO-IMP-FR-07). Empty on records written before it.
-	 */
-	omitted?: string[],
-	rig: ImportRig | null,
-	unknownFilter: UnknownFilter | null,
-	phase: ImportItemPhase,
-	duplicate: ImportDuplicate | null,
-	block: ImportBlock | null,
-	/**  Custody reason of a failed, kept or uncertain transfer. */
-	reason: ItemReason | null,
-	/**  The destination holds a verified copy. */
-	landed: boolean,
-	/**  The landed copy is indexed in the library (LIB-FR-16). */
-	indexed: boolean,
-};
+export type ImportItem = ImportItem_Serialize | ImportItem_Deserialize;
 
 /**  Where an item stands, from the preview through execution. */
 export type ImportItemPhase = 
@@ -5874,10 +5805,173 @@ export type ImportItemPhase =
 /**  An interruption left a state the recorded evidence cannot prove. */
 "uncertain";
 
+/**  One source file of an import. */
+export type ImportItem_Deserialize = {
+	seq: number,
+	/**  Absolute path of the source file. */
+	sourcePath: NativePathWire,
+	/**  The same path below the source folder. */
+	relativePath: NativePathWire,
+	sizeBytes: number,
+	/**  SHA-256 of the settled source snapshot. */
+	sha256: string | null,
+	/**  The header IMAGETYP as read. */
+	imageType: string | null,
+	/**  The frame type the header gives; `None` is Unclassified. */
+	classification: NamingFrameType | null,
+	/**  The frame type the user set; it overrides the header. */
+	userType: NamingFrameType | null,
+	/**
+	 *  The framing label a merge in import review gave the light: lights with
+	 *  one label form one session. Indexing records it as the frame's
+	 *  [`crate::FRAMING_LABEL_FIELD`] correction (LIB-FR-24, D-W107).
+	 */
+	framingLabel?: string | null,
+	/**
+	 *  The Target the user chose for the light's session in import review;
+	 *  `None` keeps the one its pointing matches (D-W129).
+	 */
+	targetChoice?: ImportTargetChoice | null,
+	/**
+	 *  What the user chose in import review for each calibration kind of
+	 *  the light's session (LIB-FR-24); a kind not listed is left to
+	 *  matching.
+	 */
+	calibrationChoice?: ImportKindChoice_Deserialize[],
+	/**
+	 *  The library sessions the user ticked to repin to the raw set this
+	 *  calibration frame forms: an "Also use for" or "Better for" opt-in
+	 *  (LIB-FR-25, LIB-FR-29), each with the state the user reviewed.
+	 */
+	repinOptIns?: ImportRepinOptIn_Deserialize[],
+	/**
+	 *  The Target the light's session files under, as its route named
+	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.
+	 */
+	targetId?: string | null,
+	excluded: boolean,
+	role: LocationRole | null,
+	destinationLocationId: string | null,
+	/**
+	 *  Below the destination location: the templated folder and the source's
+	 *  own basename.
+	 */
+	destinationPath: NativePathWire | null,
+	/**  Template tokens that resolved to their fallback. */
+	fallbacks: NamingFallback[],
+	/**
+	 *  Template tokens left out of `destination_path` for having no value, in
+	 *  template order (STO-IMP-FR-07). Empty on records written before it.
+	 */
+	omitted?: string[],
+	rig: ImportRig | null,
+	unknownFilter: UnknownFilter | null,
+	phase: ImportItemPhase,
+	duplicate: ImportDuplicate | null,
+	block: ImportBlock | null,
+	/**  Custody reason of a failed, kept or uncertain transfer. */
+	reason: ItemReason | null,
+	/**  The destination holds a verified copy. */
+	landed: boolean,
+	/**  The landed copy is indexed in the library (LIB-FR-16). */
+	indexed: boolean,
+};
+
+/**  One source file of an import. */
+export type ImportItem_Serialize = {
+	seq: number,
+	/**  Absolute path of the source file. */
+	sourcePath: NativePathWire,
+	/**  The same path below the source folder. */
+	relativePath: NativePathWire,
+	sizeBytes: number,
+	/**  SHA-256 of the settled source snapshot. */
+	sha256: string | null,
+	/**  The header IMAGETYP as read. */
+	imageType: string | null,
+	/**  The frame type the header gives; `None` is Unclassified. */
+	classification: NamingFrameType | null,
+	/**  The frame type the user set; it overrides the header. */
+	userType: NamingFrameType | null,
+	/**
+	 *  The framing label a merge in import review gave the light: lights with
+	 *  one label form one session. Indexing records it as the frame's
+	 *  [`crate::FRAMING_LABEL_FIELD`] correction (LIB-FR-24, D-W107).
+	 */
+	framingLabel: string | null,
+	/**
+	 *  The Target the user chose for the light's session in import review;
+	 *  `None` keeps the one its pointing matches (D-W129).
+	 */
+	targetChoice: ImportTargetChoice | null,
+	/**
+	 *  What the user chose in import review for each calibration kind of
+	 *  the light's session (LIB-FR-24); a kind not listed is left to
+	 *  matching.
+	 */
+	calibrationChoice: ImportKindChoice_Serialize[],
+	/**
+	 *  The library sessions the user ticked to repin to the raw set this
+	 *  calibration frame forms: an "Also use for" or "Better for" opt-in
+	 *  (LIB-FR-25, LIB-FR-29), each with the state the user reviewed.
+	 */
+	repinOptIns: ImportRepinOptIn_Serialize[],
+	/**
+	 *  The Target the light's session files under, as its route named
+	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.
+	 */
+	targetId: string | null,
+	excluded: boolean,
+	role: LocationRole | null,
+	destinationLocationId: string | null,
+	/**
+	 *  Below the destination location: the templated folder and the source's
+	 *  own basename.
+	 */
+	destinationPath: NativePathWire | null,
+	/**  Template tokens that resolved to their fallback. */
+	fallbacks: NamingFallback[],
+	/**
+	 *  Template tokens left out of `destination_path` for having no value, in
+	 *  template order (STO-IMP-FR-07). Empty on records written before it.
+	 */
+	omitted: string[],
+	rig: ImportRig | null,
+	unknownFilter: UnknownFilter | null,
+	phase: ImportItemPhase,
+	duplicate: ImportDuplicate | null,
+	block: ImportBlock | null,
+	/**  Custody reason of a failed, kept or uncertain transfer. */
+	reason: ItemReason | null,
+	/**  The destination holds a verified copy. */
+	landed: boolean,
+	/**  The landed copy is indexed in the library (LIB-FR-16). */
+	indexed: boolean,
+};
+
 /**  One kind's choice, as a light records it. */
-export type ImportKindChoice = {
+export type ImportKindChoice = ImportKindChoice_Serialize | ImportKindChoice_Deserialize;
+
+/**  One kind's choice, as a light records it. */
+export type ImportKindChoice_Deserialize = {
 	kind: InputKind,
 	choice: ImportCalibrationChoice,
+	/**
+	 *  The input review showed when the user chose Accept: Start confirms
+	 *  only a suggestion of this input, never one that replaced it.
+	 */
+	reviewed?: ImportCalibrationInput_Deserialize | null,
+};
+
+/**  One kind's choice, as a light records it. */
+export type ImportKindChoice_Serialize = {
+	kind: InputKind,
+	choice: ImportCalibrationChoice,
+	/**
+	 *  The input review showed when the user chose Accept: Start confirms
+	 *  only a suggestion of this input, never one that replaced it.
+	 */
+	reviewed: ImportCalibrationInput_Serialize | null,
 };
 
 /**  One calibration kind of a new light session in import review. */
@@ -5968,7 +6062,7 @@ export type ImportOperation_Deserialize = {
 	 *  items shown at this revision.
 	 */
 	revision: number,
-	items: ImportItem[],
+	items: ImportItem_Deserialize[],
 	destinations: ImportDestination[],
 	summary: ImportSummary,
 	/**
@@ -6009,7 +6103,7 @@ export type ImportOperation_Serialize = {
 	 *  items shown at this revision.
 	 */
 	revision: number,
-	items: ImportItem[],
+	items: ImportItem_Serialize[],
 	destinations: ImportDestination[],
 	summary: ImportSummary,
 	/**
@@ -6100,6 +6194,30 @@ export type ImportReceiving_Serialize = {
 	betterFor: ImportReceiver_Serialize[],
 	/**  The sessions the user ticked. */
 	optedIn: string[],
+};
+
+/**
+ *  A library session ticked to repin, with the kind's state the user
+ *  reviewed: a change to that state since leaves the session as it is.
+ */
+export type ImportRepinOptIn = ImportRepinOptIn_Serialize | ImportRepinOptIn_Deserialize;
+
+/**
+ *  A library session ticked to repin, with the kind's state the user
+ *  reviewed: a change to that state since leaves the session as it is.
+ */
+export type ImportRepinOptIn_Deserialize = {
+	sessionId: string,
+	reviewed: PinState_Deserialize,
+};
+
+/**
+ *  A library session ticked to repin, with the kind's state the user
+ *  reviewed: a change to that state since leaves the session as it is.
+ */
+export type ImportRepinOptIn_Serialize = {
+	sessionId: string,
+	reviewed: PinState_Serialize,
 };
 
 /**  A durable import proposal, or the confirmed import. */

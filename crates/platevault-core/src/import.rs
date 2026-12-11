@@ -58,14 +58,15 @@ use crate::{
     CorrectionInput, EntryKind, EvidenceItem, ExpectedAsset, ExpectedSession, FileIdentity,
     FramingMargins, ImageTypeEvidence, ImportBlock, ImportCalibrationChoice, ImportChoice,
     ImportDestination, ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord,
-    ImportListEntry, ImportListState, ImportMode, ImportOperation, ImportRecord, ImportRig,
-    ImportSession, ImportSessionTarget, ImportSourceSpec, ImportState, ImportSummary,
-    ImportTargetChoice, InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason, KeptCopy,
-    LibraryError, Location, LocationLifecycle, LocationRole, NamingFrameType, NamingMetadata,
-    NativePath, ObservationFingerprint, Provenance, ReasonCode, RigFilters, SavedSource,
-    SavedSourceView, ScanOperation, ScanState, SettleObservation, SplitLimits, StorageItem,
-    StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState, StorageRef,
-    TargetCandidate, TransferDestination, UnknownFilter, Writability, FRAMING_LABEL_FIELD,
+    ImportKindState, ImportListEntry, ImportListState, ImportMode, ImportOperation,
+    ImportReceiving, ImportRecord, ImportRepinOptIn, ImportRig, ImportSession, ImportSessionTarget,
+    ImportSourceSpec, ImportState, ImportSummary, ImportTargetChoice, InputKind, IssueKind,
+    ItemOutcome, ItemPhase, ItemReason, KeptCopy, LibraryError, Location, LocationLifecycle,
+    LocationRole, NamingFrameType, NamingMetadata, NativePath, ObservationFingerprint, Provenance,
+    ReasonCode, RigFilters, SavedSource, SavedSourceView, ScanOperation, ScanState,
+    SettleObservation, SplitLimits, StorageItem, StorageItemDraft, StorageOperation,
+    StorageOperationKind, StorageOperationState, StorageRef, TargetCandidate, TransferDestination,
+    UnknownFilter, Writability, FRAMING_LABEL_FIELD,
 };
 
 /// How far apart the two settle checks of a source file are, at least.
@@ -336,8 +337,37 @@ impl Library {
         kind: InputKind,
         choice: Option<ImportCalibrationChoice>,
     ) -> Result<ImportOperation, LibraryError> {
+        let reviewed = if choice == Some(ImportCalibrationChoice::Accept) {
+            let current = self.import_operation(id).await?;
+            let state = current
+                .sessions
+                .iter()
+                .find(|session| session.items.contains(&seq))
+                .and_then(|session| session.calibration.iter().find(|shown| shown.kind == kind))
+                .map(|shown| &shown.state);
+            match state {
+                Some(
+                    ImportKindState::Suggested { input, .. } | ImportKindState::Pinned { input },
+                ) => Some(input.clone()),
+                _ => {
+                    return Err(LibraryError::InvalidInput(format!(
+                        "the session of item {seq} has no {} suggestion to accept",
+                        kind.as_str()
+                    )))
+                }
+            }
+        } else {
+            None
+        };
         self.revise_preview(id, expected_revision, |record, margins| {
-            review::choose_calibration(&mut record.items, seq, margins, kind, choice)
+            review::choose_calibration(
+                &mut record.items,
+                seq,
+                margins,
+                kind,
+                choice,
+                reviewed.as_ref(),
+            )
         })
         .await
     }
@@ -377,6 +407,13 @@ impl Library {
             )));
         }
         let lead = set.items[0];
+        let reviewed = if ticked {
+            let status =
+                self.catalog().session_calibration(session_id, InventoryProbe::default()).await?;
+            Some(status.calibration.kind(set.kind).clone())
+        } else {
+            None
+        };
         self.revise_preview(id, expected_revision, |record, _| {
             let item = record
                 .items
@@ -384,9 +421,9 @@ impl Library {
                 .find(|record| record.item.seq == lead)
                 .map(|record| &mut record.item)
                 .ok_or_else(|| LibraryError::InvalidInput(format!("item {lead}")))?;
-            item.repin_opt_ins.retain(|known| *known != session_id);
-            if ticked {
-                item.repin_opt_ins.push(session_id);
+            item.repin_opt_ins.retain(|known| known.session_id != session_id);
+            if let Some(reviewed) = reviewed.clone() {
+                item.repin_opt_ins.push(ImportRepinOptIn { session_id, reviewed });
             }
             Ok(())
         })
@@ -431,8 +468,7 @@ impl Library {
         limits.validate()?;
         let record = self.catalog().import_record(id).await?;
         let margins = FramingMargins { split: *limits, ..self.framing_margins().await? };
-        let formed = review::sessions(&record.items, &margins, review::imported_light);
-        self.targeted(formed).await
+        Ok(self.reviewed_sessions(&record.items, &margins).await?.0)
     }
 
     /// Merge sessions of the import's lights into one before the import
@@ -806,6 +842,23 @@ impl Library {
                 (target, recommended)
             })
             .collect())
+    }
+
+    /// The formed sessions as import review shows them, each with its Target,
+    /// any recommendation and its calibration, and each incoming raw set's
+    /// receivers.
+    async fn reviewed_sessions(
+        &self,
+        items: &[ImportItemRecord],
+        margins: &FramingMargins,
+    ) -> Result<(Vec<ImportSession>, Vec<ImportReceiving>), LibraryError> {
+        let formed = review::sessions(items, margins, review::imported_light);
+        let shown = self.import_calibration(items, &formed, margins).await?;
+        let mut sessions = self.targeted(formed).await?;
+        for (session, calibration) in sessions.iter_mut().zip(shown.calibration) {
+            session.calibration = calibration;
+        }
+        Ok((sessions, shown.receiving))
     }
 
     /// The formed sessions as import review shows them, each with its Target
@@ -1632,12 +1685,7 @@ impl Library {
     async fn import_view(&self, record: ImportRecord) -> Result<ImportOperation, LibraryError> {
         let locations = self.active_locations().await?;
         let margins = self.import_margins(&record).await?;
-        let formed = review::sessions(&record.items, &margins, review::imported_light);
-        let shown = self.import_calibration(&record.items, &formed, &margins).await?;
-        let mut sessions = self.targeted(formed).await?;
-        for (session, calibration) in sessions.iter_mut().zip(shown.calibration) {
-            session.calibration = calibration;
-        }
+        let (sessions, receiving) = self.reviewed_sessions(&record.items, &margins).await?;
         let source = record.source_path.to_path_buf();
         let identity = record.source_identity.clone();
         let probes = locations.clone();
@@ -1691,7 +1739,7 @@ impl Library {
             items,
             destinations,
             sessions,
-            receiving: shown.receiving,
+            receiving,
             split_limits: margins.split,
             split_overridden: record.split_override.is_some(),
             created_at: record.created_at,

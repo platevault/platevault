@@ -14,7 +14,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type {
   Equipment,
   HomeDashboard_Serialize,
-  ImportItem,
+  ImportItem_Serialize,
   ImportOperation_Serialize,
   LibrarySession_Serialize,
   NativePathWire,
@@ -58,6 +58,7 @@ function importOp(over: Partial<ImportOperation_Serialize> = {}): ImportOperatio
     destinations: [{ role: "captures", locationId: "loc-1", name: "Captures", path: encode("/Astro/Captures"), chosen: true, items: 2, bytes: 2048, freeBytes: 1 << 30, writability: { state: "writable" } }],
     summary: { ready: 2, imported: 0, duplicates: 0, unclassified: 0, settling: 0, blocked: 0, excluded: 0, pending: 0, failed: 0, failedVerification: 0, sourcesTrashed: 0, sourcesKept: 0, uncertain: 0 },
     sessions: [],
+    receiving: [],
     splitLimits: { maxCentreOffsetArcmin: null, maxRotationDeg: null },
     splitOverridden: false,
     createdAt: "2026-10-29T10:00:00Z",
@@ -390,7 +391,7 @@ describe("Import", () => {
   })
 
   it("shows the destination of each file with the naming tokens it left out (STO-IMP-FR-07)", async () => {
-    const item = (seq: number, file: string, into: string, omitted?: string[]): ImportItem => ({
+    const item = (seq: number, file: string, into: string, omitted?: string[]): ImportItem_Serialize => ({
       seq,
       sourcePath: encode(`/Volumes/Card-1/${file}`),
       relativePath: encode(file),
@@ -404,7 +405,8 @@ describe("Import", () => {
       destinationLocationId: "loc-1",
       destinationPath: encode(into),
       fallbacks: [],
-      ...(omitted ? { omitted } : {}),
+      omitted: omitted ?? [],
+      framingLabel: null, targetChoice: null, calibrationChoice: [], repinOptIns: [], targetId: null,
       rig: null,
       unknownFilter: null,
       phase: "ready",
@@ -431,7 +433,7 @@ describe("Import", () => {
   })
 
   it("names the left-out tokens on a row held because its template names no folder (STO-IMP-FR-07)", async () => {
-    const held: ImportItem = {
+    const held: ImportItem_Serialize = {
       seq: 1,
       sourcePath: encode("/Volumes/Card-1/d.fits"),
       relativePath: encode("d.fits"),
@@ -446,6 +448,7 @@ describe("Import", () => {
       destinationPath: null,
       fallbacks: [],
       omitted: ["filter", "gain"],
+      framingLabel: null, targetChoice: null, calibrationChoice: [], repinOptIns: [], targetId: null,
       rig: null,
       unknownFilter: null,
       phase: "blocked",

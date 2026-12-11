@@ -17,8 +17,9 @@ use uuid::Uuid;
 use super::image_type_text;
 use crate::grouping::{file_name, group_frames, observing_night, Frame};
 use crate::{
-    CaptureMetadata, FramingMargins, ImportCalibrationChoice, ImportItemPhase, ImportItemRecord,
-    ImportKindChoice, ImportSession, ImportTargetChoice, InputKind, LibraryError, NamingFrameType,
+    CaptureMetadata, FramingMargins, ImportCalibrationChoice, ImportCalibrationInput,
+    ImportItemPhase, ImportItemRecord, ImportKindChoice, ImportSession, ImportTargetChoice,
+    InputKind, LibraryError, NamingFrameType,
 };
 
 /// A light this import brings in, as intake will read it once indexed.
@@ -231,13 +232,15 @@ pub(super) fn choose_target(
 }
 
 /// Record `choice` for `kind` on every light of the session holding `seq`;
-/// `None` takes the answer back (LIB-FR-24).
+/// `None` takes the answer back (LIB-FR-24). `reviewed` is the input review
+/// showed for an Accept.
 pub(super) fn choose_calibration(
     items: &mut [ImportItemRecord],
     seq: u32,
     margins: &FramingMargins,
     kind: InputKind,
     choice: Option<ImportCalibrationChoice>,
+    reviewed: Option<&ImportCalibrationInput>,
 ) -> Result<(), LibraryError> {
     let sessions = sessions(items, margins, imported_light);
     let members = members_of(&chosen(&sessions, &[seq])?);
@@ -245,7 +248,7 @@ pub(super) fn choose_calibration(
         let answers = &mut record.item.calibration_choice;
         answers.retain(|answered| answered.kind != kind);
         if let Some(choice) = choice {
-            answers.push(ImportKindChoice { kind, choice });
+            answers.push(ImportKindChoice { kind, choice, reviewed: reviewed.cloned() });
         }
     }
     Ok(())

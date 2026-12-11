@@ -14,8 +14,8 @@ use std::collections::HashMap;
 use platevault_model::{
     CaptureMetadata, EntryEvidence, ExpectedSession, FileIdentity, ImportBlock, ImportChoice,
     ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportKindChoice,
-    ImportMode, ImportRecord, ImportRig, ImportState, ImportTargetChoice, IssueKind, ItemReason,
-    LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
+    ImportMode, ImportRecord, ImportRepinOptIn, ImportRig, ImportState, ImportTargetChoice,
+    IssueKind, ItemReason, LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
     ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SplitLimits,
     StorageRef, UnknownFilter,
 };
@@ -44,7 +44,7 @@ struct StoredDetail {
     #[serde(default)]
     calibration_choice: Vec<ImportKindChoice>,
     #[serde(default)]
-    repin_opt_ins: Vec<Uuid>,
+    repin_opt_ins: Vec<ImportRepinOptIn>,
     #[serde(default)]
     target_id: Option<Uuid>,
     role: Option<LocationRole>,

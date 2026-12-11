@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::{
     Availability, CaptureKey, CaptureMetadata, DeclineOrigin, EntryEvidence, FileIdentity,
     InputKind, ItemReason, LocationRole, MatchCaution, NamingFallback, NamingFrameType, NativePath,
-    ObservationFingerprint, Revision, SplitLimits,
+    ObservationFingerprint, PinState, Revision, SplitLimits,
 };
 
 /// A source folder saved under a name, for Import new.
@@ -218,9 +218,9 @@ pub struct ImportItem {
     pub calibration_choice: Vec<ImportKindChoice>,
     /// The library sessions the user ticked to repin to the raw set this
     /// calibration frame forms: an "Also use for" or "Better for" opt-in
-    /// (LIB-FR-25, LIB-FR-29).
+    /// (LIB-FR-25, LIB-FR-29), each with the state the user reviewed.
     #[serde(default)]
-    pub repin_opt_ins: Vec<Uuid>,
+    pub repin_opt_ins: Vec<ImportRepinOptIn>,
     /// The Target the light's session files under, as its route named
     /// `{target}` from it; `None` is Unclassified. Never OBJECT.
     #[serde(default)]
@@ -281,12 +281,26 @@ pub enum ImportCalibrationChoice {
 }
 
 /// One kind's choice, as a light records it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct ImportKindChoice {
     pub kind: InputKind,
     pub choice: ImportCalibrationChoice,
+    /// The input review showed when the user chose Accept: Start confirms
+    /// only a suggestion of this input, never one that replaced it.
+    #[serde(default)]
+    pub reviewed: Option<ImportCalibrationInput>,
+}
+
+/// A library session ticked to repin, with the kind's state the user
+/// reviewed: a change to that state since leaves the session as it is.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportRepinOptIn {
+    pub session_id: Uuid,
+    pub reviewed: PinState,
 }
 
 /// The calibration a new light session's kind will use: a library input, or

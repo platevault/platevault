@@ -21,7 +21,7 @@ use parking_lot::{Mutex, MutexGuard};
 use persistence_library::SessionQuery;
 use platevault_core::custody::trash::OsTrash;
 use platevault_core::import::ImportCheck;
-use platevault_core::library::Library;
+use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::targets::{user_target, ObjectType, UserTargetInput, ICRS_FRAME};
 use platevault_core::*;
 use support::digest;
@@ -2125,8 +2125,252 @@ fn kind_review(session: &ImportSession, kind: InputKind) -> &ImportKindReview {
 async fn session_flat(fixture: &Fixture) -> (Uuid, SessionCalibration) {
     let sessions = light_sessions(fixture).await;
     assert_eq!(sessions.len(), 1, "one light session");
-    let status = fixture.library.catalog().session_calibration(sessions[0].id).await.unwrap();
+    let status = fixture
+        .library
+        .catalog()
+        .session_calibration(sessions[0].id, InventoryProbe::default())
+        .await
+        .unwrap();
     (sessions[0].id, status.calibration)
+}
+
+/// Index the frames written below the captures root.
+async fn index_captures(fixture: &Fixture) {
+    assert_eq!(
+        scan_support::scan_to_end(&fixture.library, fixture.captures_id).await.state,
+        ScanState::Completed
+    );
+}
+
+/// An indexed session from this camera and telescope, confirmed to the
+/// `RedCat` rig, so import routing confirms that rig for its lights.
+async fn confirmed_redcat(fixture: &Fixture) {
+    light(
+        &fixture.captures.join("earlier/NGC7000_OIII_000.fits"),
+        Some("NGC7000"),
+        "OIII",
+        "2026-04-01T22:00:00",
+    );
+    index_captures(fixture).await;
+    let redcat = fixture
+        .library
+        .catalog()
+        .save_equipment(
+            &Equipment {
+                id: Uuid::new_v4(),
+                name: "RedCat".into(),
+                camera: Some("ZWO ASI2600MM Pro".into()),
+                telescope: Some("RedCat 51".into()),
+                focal_length_mm: Some(250.0),
+                pixel_size_um: Some(3.76),
+                sensor_width_px: Some(6248),
+                sensor_height_px: Some(4176),
+                color_kind: Some(ColorKind::Mono),
+                decision_revision: 0,
+                state: AssociationState::Confirmed,
+                provenance: Provenance::User,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let sessions = fixture.library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+    let session = &sessions[0].session;
+    let expected = ExpectedSession {
+        session_id: session.id,
+        grouping_revision: session.grouping_revision,
+        decision_revision: session.decision_revision,
+    };
+    fixture.library.catalog().confirm_equipment(&[expected], redcat.id).await.unwrap();
+}
+
+/// The light session of `preview` holding the light at `path`.
+fn session_of<'a>(preview: &'a ImportOperation, path: &str) -> &'a ImportSession {
+    let seq = item(preview, path).seq;
+    preview.sessions.iter().find(|session| session.items.contains(&seq)).expect("in a session")
+}
+
+#[tokio::test]
+async fn review_checks_flats_against_the_lights_confirmed_rig() {
+    let fixture = Fixture::new().await;
+    confirmed_redcat(&fixture).await;
+    let card = &fixture.card;
+    // Every header flat matching reads, so only the rig can leave it unknown.
+    let full = |path: &str, kind: &str, exposure: &str, start: &str| {
+        let (kind, start) = (format!("'{kind}'"), format!("'{start}'"));
+        let mut keywords = vec![
+            ("IMAGETYP", kind.as_str()),
+            ("FILTER", "'Ha'"),
+            ("EXPTIME", exposure),
+            ("GAIN", "100"),
+            ("DATE-OBS", start.as_str()),
+            ("INSTRUME", CAMERA),
+            ("TELESCOP", TELESCOPE),
+            ("FOCALLEN", "250"),
+            ("XBINNING", "1"),
+            ("YBINNING", "1"),
+            ("ROTATANG", "0.0"),
+        ];
+        if kind == "'LIGHT'" {
+            keywords.push(("OBJECT", "'NGC7000'"));
+        }
+        frame(&card.join(path), &keywords);
+    };
+    full("lights/a_001.fits", "LIGHT", "300", "2026-04-12T22:00:00");
+    full("lights/b_001.fits", "LIGHT", "300", "2026-04-15T22:00:00");
+    full("flats/flat_Ha_001.fits", "FLAT", "2", "2026-04-12T21:00:00");
+
+    let preview = fixture.preview().await;
+    let flat_seq = item(&preview, "flats/flat_Ha_001.fits").seq;
+    assert!(item(&preview, "lights/a_001.fits").rig.is_some(), "routing confirms RedCat");
+    match &kind_review(session_of(&preview, "lights/a_001.fits"), InputKind::Flat).state {
+        ImportKindState::Pinned { input } => assert_eq!(input.items, [flat_seq]),
+        other => panic!("same-night flats on the confirmed rig pin: {other:?}"),
+    }
+    match &kind_review(session_of(&preview, "lights/b_001.fits"), InputKind::Flat).state {
+        ImportKindState::Suggested { input, .. } => assert_eq!(input.items, [flat_seq]),
+        other => panic!("flats three nights earlier are suggested: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn moving_a_split_slider_keeps_each_sessions_calibration() {
+    let fixture = Fixture::new().await;
+    let card = &fixture.card;
+    light(&card.join("lights/ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    flat(&card.join("flats/flat_Ha_001.fits"), "Ha", "2026-04-12T21:00:00");
+    let preview = fixture.preview().await;
+    let split = fixture.library.preview_import_split(preview.id, &limits(5.0, 5.0)).await.unwrap();
+    let [session] = split.as_slice() else { panic!("one light session") };
+    assert_eq!(session.calibration, preview.sessions[0].calibration);
+    assert!(!session.calibration.is_empty(), "each kind is shown");
+}
+
+#[tokio::test]
+async fn start_accepts_only_the_suggestion_review_showed() {
+    let fixture = Fixture::new().await;
+    // Library flats three nights before the lights: suggested, not pinned.
+    flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+    index_captures(&fixture).await;
+    let card = &fixture.card;
+    light(&card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let ImportKindState::Suggested { input, .. } =
+        &kind_review(&preview.sessions[0], InputKind::Flat).state
+    else {
+        panic!("F1 is suggested: {:?}", preview.sessions[0].calibration)
+    };
+    let f1 = input.input_id.expect("a library input");
+    let accepted = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            seq,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::Accept),
+        )
+        .await
+        .unwrap();
+
+    // Better flats reach the library after review: a night closer.
+    flat(&fixture.captures.join("flats/F2_001.fits"), "Ha", "2026-04-10T21:00:00");
+    index_captures(&fixture).await;
+    let trash = fixture.trash();
+    let done = fixture.run(&accepted, ImportMode::Copy, &trash).await;
+    assert_eq!(done.state, ImportState::Settled);
+    let (_, calibration) = session_flat(&fixture).await;
+    match &calibration.flat {
+        PinState::Suggested { target } => {
+            assert_ne!(target.input.id(), f1, "the premise: F2 replaced F1 as the suggestion");
+        }
+        other => panic!("F2 was never reviewed, so it stays a suggestion: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn start_confirms_the_reviewed_suggestion() {
+    let fixture = Fixture::new().await;
+    flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+    index_captures(&fixture).await;
+    let card = &fixture.card;
+    light(&card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let accepted = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            preview.sessions[0].items[0],
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::Accept),
+        )
+        .await
+        .unwrap();
+    let trash = fixture.trash();
+    fixture.run(&accepted, ImportMode::Copy, &trash).await;
+    let (_, calibration) = session_flat(&fixture).await;
+    assert!(
+        matches!(&calibration.flat, PinState::Pinned { origin: PinOrigin::Confirmed, .. }),
+        "the reviewed F1 is confirmed: {:?}",
+        calibration.flat
+    );
+}
+
+#[tokio::test]
+async fn a_pin_changed_after_review_survives_start() {
+    let fixture = Fixture::new().await;
+    let card = &fixture.card;
+    let trash = fixture.trash();
+    // F3, library flats three nights after the lights.
+    flat(&fixture.captures.join("flats/F3_001.fits"), "Ha", "2026-04-15T21:00:00");
+    index_captures(&fixture).await;
+    light(&card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let first = fixture.preview().await;
+    fixture.run(&first, ImportMode::Move, &trash).await;
+    let (session_id, calibration) = session_flat(&fixture).await;
+    let PinState::Suggested { target } = &calibration.flat else {
+        panic!("F3 is suggested: {:?}", calibration.flat)
+    };
+    let f3 = target.input;
+    fixture
+        .library
+        .catalog()
+        .decline_calibration(&[(session_id, calibration.generation)], InputKind::Flat)
+        .await
+        .unwrap();
+
+    // F2, same-night flats, offered as "Also use for" and ticked in review.
+    flat(&card.join("flat_Ha_001.fits"), "Ha", "2026-04-12T21:00:00");
+    let second = fixture.preview().await;
+    let set = &second.receiving[0];
+    assert_eq!(
+        set.also_use_for.iter().map(|receiver| receiver.session_id).collect::<Vec<_>>(),
+        [session_id]
+    );
+    let ticked = fixture
+        .library
+        .choose_import_repin(second.id, second.revision, set.items[0], session_id, true)
+        .await
+        .unwrap();
+
+    // Then the user pins F3 by hand before starting.
+    let (_, calibration) = session_flat(&fixture).await;
+    fixture
+        .library
+        .reassign_calibration(session_id, InputKind::Flat, f3, calibration.generation)
+        .await
+        .unwrap();
+    let done = fixture.run(&ticked, ImportMode::Copy, &trash).await;
+    assert_eq!(done.state, ImportState::Settled);
+    let (_, calibration) = session_flat(&fixture).await;
+    match &calibration.flat {
+        PinState::Pinned { target, .. } => {
+            assert_eq!(target.input.id(), f3.id(), "the later pin of F3 survives Start");
+        }
+        other => panic!("F3 stays pinned: {other:?}"),
+    }
 }
 
 #[tokio::test]
