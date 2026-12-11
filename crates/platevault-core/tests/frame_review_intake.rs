@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use persistence_library::SessionQuery;
-use platevault_core::frame_review::FrameReview;
+use platevault_core::frame_review::{FrameReview, SessionReviewList};
 use platevault_core::library::Library;
 use platevault_core::*;
 use scan_support::scan_to_end;
@@ -50,10 +50,11 @@ fn target() -> TargetCandidate {
 }
 
 struct World {
-    _temp: tempfile::TempDir,
+    temp: tempfile::TempDir,
     library: Arc<Library>,
     session: Uuid,
     project: Uuid,
+    location: Uuid,
 }
 fn expected_session(session: &Session) -> ExpectedSession {
     ExpectedSession {
@@ -123,7 +124,7 @@ impl World {
             })
             .await
             .unwrap();
-        Self { _temp: temp, library, session: session.id, project: project.id }
+        Self { temp, library, session: session.id, project: project.id, location: location.id }
     }
 
     fn catalog(&self) -> &persistence_library::Catalog {
@@ -378,4 +379,81 @@ async fn an_invalid_review_template_is_still_an_error() {
         .await
         .unwrap_err();
     assert!(matches!(refused, LibraryError::InvalidInput(_)), "{refused:?}");
+}
+
+async fn session_list(world: &World, filter: ReviewFilter) -> SessionReviewList {
+    world
+        .review()
+        .session_review_list(world.session, filter, &ReviewSort::default(), &NameTemplate::FileName)
+        .await
+        .unwrap()
+}
+
+/// LIB-FR-09, LIB-AC-14: a reviewed frame whose bytes change in place (size
+/// and mtime kept) is the only one the `ChangedContent` filter admits, with its
+/// historical decision kept; the reviewed bytes returning empty the filter.
+#[tokio::test]
+async fn the_changed_content_filter_selects_only_drifted_frames() {
+    let world =
+        World::build("NGC 7000", &[("Ha_001.fits", None), ("Ha_002.fits", None)], true).await;
+    let all = session_list(&world, ReviewFilter::All).await;
+    assert_eq!(all.frames.len(), 2, "{all:?}");
+    for frame in &all.frames {
+        world
+            .review()
+            .session_review_mark(
+                world.session,
+                &ReviewMark {
+                    asset: ExpectedAsset {
+                        asset_id: frame.asset.id,
+                        decision_revision: frame.asset.decision_revision,
+                        fingerprint: frame.asset.fingerprint.clone(),
+                    },
+                    quality: Quality::Usable,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let before = session_list(&world, ReviewFilter::ChangedContent).await;
+    assert!(before.frames.is_empty(), "{before:?}");
+    assert_eq!(before.counts.changed_content, 0);
+
+    let light = world.temp.path().join("Captures").join("Ha_001.fits");
+    let reviewed = std::fs::read(&light).unwrap();
+    let mut replaced = reviewed.clone();
+    *replaced.last_mut().unwrap() ^= 0xff;
+    rewrite_same_stat(&light, &replaced);
+    assert_eq!(scan_to_end(&world.library, world.location).await.state, ScanState::Completed);
+
+    let changed = session_list(&world, ReviewFilter::ChangedContent).await;
+    assert_eq!(changed.filter, ReviewFilter::ChangedContent);
+    assert_eq!(changed.frames.len(), 1, "{changed:?}");
+    let drifted = &changed.frames[0];
+    assert_eq!(drifted.display.name, "Ha_001.fits");
+    assert_eq!(drifted.quality, ApplicableQuality::ChangedContent { previous: Quality::Usable });
+    assert_eq!(drifted.label, QualityLabel::Unreviewed);
+    assert_eq!(
+        (changed.counts.all, changed.counts.picked, changed.counts.changed_content),
+        (2, 1, 1),
+        "{:?}",
+        changed.counts
+    );
+    let picked = session_list(&world, ReviewFilter::Picked).await;
+    assert_eq!(picked.frames.len(), 1);
+    assert_eq!(picked.frames[0].display.name, "Ha_002.fits");
+
+    rewrite_same_stat(&light, &reviewed);
+    assert_eq!(scan_to_end(&world.library, world.location).await.state, ScanState::Completed);
+    let restored = session_list(&world, ReviewFilter::ChangedContent).await;
+    assert!(restored.frames.is_empty(), "{restored:?}");
+    assert_eq!(restored.counts.changed_content, 0);
+    assert_eq!(restored.counts.picked, 2);
+}
+
+fn rewrite_same_stat(path: &std::path::Path, bytes: &[u8]) {
+    assert_eq!(std::fs::metadata(path).unwrap().len(), bytes.len() as u64);
+    let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+    std::fs::write(path, bytes).unwrap();
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(modified).unwrap();
 }

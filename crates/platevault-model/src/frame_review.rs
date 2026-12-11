@@ -1442,7 +1442,8 @@ pub struct ReviewMark {
     pub quality: Quality,
 }
 
-/// ⌥1–⌥4: All, Picked, Rejected or Unreviewed (D-W14).
+/// ⌥1–⌥4: All, Picked, Rejected or Unreviewed (D-W14), and `ChangedContent`:
+/// only the frames whose bytes drifted from their review (LIB-FR-09).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -1452,18 +1453,24 @@ pub enum ReviewFilter {
     Picked,
     Rejected,
     Unreviewed,
+    /// Frames whose applicable quality is `ChangedContent`; each keeps its
+    /// historical decision in `quality.previous` and its Unreviewed label.
+    ChangedContent,
 }
 
 impl ReviewFilter {
     #[must_use]
-    pub const fn admits(self, label: QualityLabel) -> bool {
-        matches!(
-            (self, label),
-            (Self::All, _)
-                | (Self::Picked, QualityLabel::Picked)
-                | (Self::Rejected, QualityLabel::Rejected)
-                | (Self::Unreviewed, QualityLabel::Unreviewed)
-        )
+    pub const fn admits(self, quality: &ApplicableQuality) -> bool {
+        match self {
+            Self::ChangedContent => matches!(quality, ApplicableQuality::ChangedContent { .. }),
+            _ => matches!(
+                (self, QualityLabel::of(quality)),
+                (Self::All, _)
+                    | (Self::Picked, QualityLabel::Picked)
+                    | (Self::Rejected, QualityLabel::Rejected)
+                    | (Self::Unreviewed, QualityLabel::Unreviewed)
+            ),
+        }
     }
 }
 
@@ -1567,15 +1574,21 @@ pub struct ReviewCounts {
     pub picked: u64,
     pub rejected: u64,
     pub unreviewed: u64,
+    /// Frames the `ChangedContent` filter admits; each also counts under its
+    /// label, Unreviewed.
+    pub changed_content: u64,
 }
 
 impl ReviewCounts {
-    pub const fn count(&mut self, label: QualityLabel) {
+    pub const fn count(&mut self, quality: &ApplicableQuality) {
         self.all += 1;
-        match label {
+        match QualityLabel::of(quality) {
             QualityLabel::Unreviewed => self.unreviewed += 1,
             QualityLabel::Picked => self.picked += 1,
             QualityLabel::Rejected => self.rejected += 1,
+        }
+        if matches!(quality, ApplicableQuality::ChangedContent { .. }) {
+            self.changed_content += 1;
         }
     }
 }
