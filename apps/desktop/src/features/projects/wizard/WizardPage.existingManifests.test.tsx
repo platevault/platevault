@@ -182,7 +182,7 @@ beforeEach(() => {
 
 function renderWizard() {
   const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   return render(
     <QueryClientProvider client={queryClient}>
@@ -264,6 +264,22 @@ describe('FR-006: existing manifests in the project folder', () => {
       expect(screen.getByTestId('wizard-create-btn')).toBeEnabled(),
     );
     expect(screen.queryByTestId('wizard-existing-manifests')).toBeNull();
+  });
+
+  it('checks the folder again each time Review is opened', async () => {
+    renderWizard();
+    await advanceToReview();
+    await waitFor(() =>
+      expect(screen.getByTestId('wizard-create-btn')).toBeEnabled(),
+    );
+
+    mockDetect.mockResolvedValue({ status: 'ok', data: FOUND });
+    fireEvent.click(screen.getByText('← Back'));
+    fireEvent.click(screen.getByText(/Next: review/i));
+
+    const prompt = await screen.findByTestId('wizard-existing-manifests');
+    expect(prompt).toHaveTextContent(FOUND[0]);
+    expect(screen.getByTestId('wizard-create-btn')).toBeDisabled();
   });
 
   it('holds Create while the folder check is still running', async () => {

@@ -266,11 +266,19 @@ export function WizardPage() {
     queryFn: async () =>
       unwrap(await commands.manifestDetectExisting({ path: reviewPath })),
     enabled: currentStep === 5,
+    // Every entry to Review reads the folder again: a cached answer may
+    // predate a manifest the user added since. The probe is a local IPC
+    // call, so it must not pause while the webview reports offline.
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: 'always',
+    networkMode: 'always',
   });
   const existingManifests = manifestProbe.data ?? [];
   const [manifestsKeptFor, setManifestsKeptFor] = useState<string | null>(null);
   const manifestsUnanswered =
     !manifestProbe.isSuccess ||
+    manifestProbe.isFetching ||
     (existingManifests.length > 0 && manifestsKeptFor !== reviewPath);
 
   const { data: allSessions } = useQuery({

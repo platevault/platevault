@@ -33,6 +33,9 @@ use audit::event_bus::Source;
 use audit::{AuditLogEntry, Outcome, Severity};
 use domain_core::ids::EntityId;
 use domain_core::lifecycle::data_asset::EntityType;
+use fs_pathsafe::export_dest::{
+    validate_export_destination, DestinationRejected, ExportWriteError,
+};
 use sqlx::SqlitePool;
 
 use contracts_core::manifests::{
@@ -287,9 +290,9 @@ pub const TOPIC_MANIFEST_EXPORT_COPY: &str = "manifest.export.copy";
 /// otherwise, including early refusals (FR-005).
 ///
 /// The copy keeps the manifest's file name and never overwrites a file that
-/// already exists at the destination (Constitution II). It is written to a
-/// temporary file first, so a failed write never leaves a partial copy under
-/// the final name.
+/// already exists at the destination (Constitution II); it goes through the
+/// shared no-replace export writer. When the audit entry cannot be written,
+/// the copy this call made is removed again, so no export exists unaudited.
 ///
 /// Returns the absolute path of the copy.
 ///
@@ -343,9 +346,18 @@ pub async fn export_copy(
     if let Err(e) = &result {
         entry = entry.with_reason_code(e.code.clone());
     }
-    bus.write_audit(entry, TOPIC_MANIFEST_EXPORT_COPY, Source::User, payload).await.map_err(
-        |e| manifest_op_error("internal", &format!("manifest export audit not recorded: {e}")),
-    )?;
+    if let Err(e) = bus.write_audit(entry, TOPIC_MANIFEST_EXPORT_COPY, Source::User, payload).await
+    {
+        if let Ok(dest) = &result {
+            // This call created the file a moment ago, so removing it removes
+            // only our own copy.
+            let _ = tokio::fs::remove_file(dest).await;
+        }
+        return Err(manifest_op_error(
+            "internal",
+            &format!("manifest export not done: audit entry not recorded: {e}"),
+        ));
+    }
     result
 }
 
@@ -374,12 +386,6 @@ async fn export_copy_inner(
         }
     })?;
     *project_id = Some(row.project_id.clone());
-    if !dest_dir.is_absolute() {
-        return Err(manifest_op_error(
-            "path.invalid",
-            &format!("export folder must be an absolute path: {}", dest_dir.display()),
-        ));
-    }
     let project = persistence_plans::repositories::projects::get_project(pool, &row.project_id)
         .await
         .map_err(|e| manifest_op_error("internal", &format!("DB error: {e}")))?;
@@ -389,26 +395,35 @@ async fn export_copy_inner(
         .file_name()
         .ok_or_else(|| manifest_op_error("manifest.export_failed", "manifest has no file name"))?;
     let dest = dest_dir.join(file_name);
-    let tmp = dest_dir.join(format!(".{}.partial-{}", file_name.to_string_lossy(), new_uuid()));
-    let failed = |path: &Path, e: std::io::Error| {
-        manifest_op_error("manifest.export_failed", &format!("{}: {e}", path.display()))
-    };
+    let validated = validate_export_destination(&dest).map_err(|rejected| {
+        let code = match rejected {
+            DestinationRejected::AlreadyExists => "manifest.export_exists",
+            DestinationRejected::NotAbsolute => "path.invalid",
+            _ => "manifest.export_failed",
+        };
+        manifest_op_error(code, &format!("{}: {}", rejected.message(), dest.display()))
+    })?;
 
-    let bytes = tokio::fs::read(&source).await.map_err(|e| failed(&source, e))?;
-    if let Err(e) = tokio::fs::write(&tmp, &bytes).await {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(failed(&dest, e));
-    }
-    // `hard_link` refuses an existing destination atomically: never overwrite.
-    let linked = tokio::fs::hard_link(&tmp, &dest).await;
-    let _ = tokio::fs::remove_file(&tmp).await;
-    match linked {
-        Ok(()) => Ok(dest.to_string_lossy().into_owned()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(manifest_op_error(
-            "manifest.export_exists",
-            &format!("{} already exists", dest.display()),
-        )),
-        Err(e) => Err(failed(&dest, e)),
+    let bytes = tokio::fs::read(&source).await.map_err(|e| {
+        manifest_op_error("manifest.export_failed", &format!("{}: {e}", source.display()))
+    })?;
+    let written = tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        validated.write_atomically(|file| file.write_all(&bytes)).map(|_| validated)
+    })
+    .await
+    .map_err(|e| manifest_op_error("internal", &format!("export task failed: {e}")))?;
+    match written {
+        Ok(validated) => Ok(validated.path().to_string_lossy().into_owned()),
+        Err(ExportWriteError::Rejected(DestinationRejected::AlreadyExists)) => {
+            Err(manifest_op_error(
+                "manifest.export_exists",
+                &format!("{} already exists", dest.display()),
+            ))
+        }
+        Err(e) => {
+            Err(manifest_op_error("manifest.export_failed", &format!("{}: {e}", dest.display())))
+        }
     }
 }
 
@@ -1319,7 +1334,7 @@ mod tests {
         let out = export_copy(&pool, &bus, &id, dest.path()).await.unwrap();
 
         let copied = std::path::PathBuf::from(&out);
-        assert_eq!(copied.parent(), Some(dest.path()));
+        assert_eq!(copied.parent(), Some(dest.path().canonicalize().unwrap().as_path()));
         assert!(copied.file_name().unwrap().to_string_lossy().starts_with("manifest-"));
         assert!(std::fs::read_to_string(&copied).unwrap().contains("proj-exp"));
         let events = export_events(&pool).await;
@@ -1395,6 +1410,27 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["auditOutcome"], "failed");
         assert_eq!(events[0]["projectId"], "proj-exp");
+    }
+
+    #[tokio::test]
+    async fn export_copy_removes_its_copy_when_the_audit_entry_fails() {
+        let pool = setup().await;
+        let bus = make_bus(&pool);
+        let root = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let id = written_manifest(&pool, &bus, root.path()).await;
+        sqlx::query(
+            "CREATE TRIGGER refuse_audit BEFORE INSERT ON audit_log_entry \
+             BEGIN SELECT RAISE(ABORT, 'audit store unavailable'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let err = export_copy(&pool, &bus, &id, dest.path()).await.unwrap_err();
+
+        assert_eq!(err.code, "internal");
+        assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 0);
     }
 
     // ── FR-006: onboarding detects existing manifests ─────────────────────────
