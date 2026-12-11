@@ -1037,7 +1037,8 @@ pub async fn candidates(
             resolved.insert(session, target);
             target
         };
-        if target != Some(parse_uuid(&row.try_get::<String, _>("subject_target")?)?) {
+        let subject_target = parse_uuid(&row.try_get::<String, _>("subject_target")?)?;
+        if target != Some(subject_target) {
             continue;
         }
         let ids: Vec<String> = from_json(&row.try_get::<String, _>("asset_ids")?)?;
@@ -1049,6 +1050,7 @@ pub async fn candidates(
             decision_revision: revision(row.try_get("decision_revision")?)?,
             date_basis: row.try_get("date_basis")?,
             subject_id: parse_uuid(&row.try_get::<String, _>("subject_id")?)?,
+            target_id: subject_target,
             rig_id: parse_uuid(&row.try_get::<String, _>("rig_id")?)?,
             asset_ids,
         });

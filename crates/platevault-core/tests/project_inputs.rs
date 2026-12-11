@@ -44,8 +44,11 @@ async fn add_to(
     sessions: &[Uuid],
 ) -> Result<ProjectDesired, LibraryError> {
     let revision = world.catalog().project_desired(project).await.unwrap().revision;
-    let adds: Vec<SessionToAdd> =
-        sessions.iter().map(|id| SessionToAdd { session_id: *id, expected: None }).collect();
+    let mut adds = Vec::new();
+    for id in sessions {
+        let target_id = world.library.catalog().session_current_target(*id).await.unwrap().unwrap();
+        adds.push(SessionToAdd { session_id: *id, expected: None, target_id });
+    }
     world.library.add_project_sessions(project, revision, &adds, None).await
 }
 
@@ -322,11 +325,31 @@ async fn a_stale_basis_or_revision_is_a_conflict() {
         grouping_revision: admission.intake.grouping_revision,
         calibration_generation: admission.calibration.generation - 1,
     };
-    let adds = [SessionToAdd { session_id: session.id, expected: Some(stale) }];
+    let adds = [SessionToAdd {
+        session_id: session.id,
+        expected: Some(stale),
+        target_id: world
+            .library
+            .catalog()
+            .session_current_target(session.id)
+            .await
+            .unwrap()
+            .unwrap(),
+    }];
     let error =
         world.library.add_project_sessions(world.project, before.revision, &adds, None).await;
     assert!(matches!(error, Err(LibraryError::Conflict { .. })), "{error:?}");
-    let adds = [SessionToAdd { session_id: session.id, expected: None }];
+    let adds = [SessionToAdd {
+        session_id: session.id,
+        expected: None,
+        target_id: world
+            .library
+            .catalog()
+            .session_current_target(session.id)
+            .await
+            .unwrap()
+            .unwrap(),
+    }];
     let error =
         world.library.add_project_sessions(world.project, before.revision - 1, &adds, None).await;
     assert!(matches!(error, Err(LibraryError::Conflict { .. })), "{error:?}");
@@ -431,6 +454,7 @@ fn to_place(
         optics,
         framing,
         expected: None,
+        target_id: Uuid::nil(),
     }
 }
 

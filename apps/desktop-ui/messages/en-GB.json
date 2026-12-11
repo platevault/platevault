@@ -801,6 +801,7 @@
   ],
   "home_column_needs": "Needs",
   "session_add_to_project": "Add to Project",
+  "session_target_changed": "This session's Target changed. Check the Target and add again.",
   "session_label": "Session",
   "session_adds_subject": "Adds subject {name}, with the Project's goals",
   "session_adds_rig": "Adds rig {name}",
@@ -1608,6 +1609,7 @@
   "target_no_open_project": "No open Project",
   "target_no_available_session": "No session is available: every copy is offline",
   "target_select_session": "Select a session",
+  "target_session_moved": "A picked session is no longer on this Target. Pick again.",
   "target_sessions_partial": "Added: {added}. Not added: {remaining}.",
   "target_add_sessions": [
     {

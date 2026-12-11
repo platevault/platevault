@@ -24,10 +24,11 @@ async fn applied() -> (World, Session, Session, ProjectDesired) {
     let ha = world.admissible(HA[0]).await;
     let oiii = world.admissible(OIII[0]).await;
     let revision = desired(&world).await.revision;
-    let adds: Vec<SessionToAdd> = [ha.id, oiii.id]
-        .iter()
-        .map(|id| SessionToAdd { session_id: *id, expected: None })
-        .collect();
+    let mut adds = Vec::new();
+    for id in [ha.id, oiii.id] {
+        let target_id = world.library.catalog().session_current_target(id).await.unwrap().unwrap();
+        adds.push(SessionToAdd { session_id: id, expected: None, target_id });
+    }
     world.library.add_project_sessions(world.project, revision, &adds, None).await.unwrap();
     world.apply().await;
     let applied = desired(&world).await;
@@ -107,7 +108,11 @@ async fn a_session_added_since_the_view_goes() {
         .unwrap();
     world.apply().await;
     let applied = desired(&world).await;
-    let adds = [SessionToAdd { session_id: oiii.id, expected: None }];
+    let adds = [SessionToAdd {
+        session_id: oiii.id,
+        expected: None,
+        target_id: world.library.catalog().session_current_target(oiii.id).await.unwrap().unwrap(),
+    }];
     world.library.add_project_sessions(world.project, applied.revision, &adds, None).await.unwrap();
     let change = find(&world, |change| {
         matches!(change, PendingChange::SessionAdded { session_id, .. } if *session_id == oiii.id)
@@ -225,7 +230,11 @@ async fn restored_a_and_added_to_b() -> (World, Uuid, Session, ProjectDesired) {
         .await
         .unwrap();
     let b = state.groups.iter().find(|held| held.id != a).unwrap().id;
-    let adds = [SessionToAdd { session_id: oiii.id, expected: None }];
+    let adds = [SessionToAdd {
+        session_id: oiii.id,
+        expected: None,
+        target_id: world.library.catalog().session_current_target(oiii.id).await.unwrap().unwrap(),
+    }];
     world
         .library
         .add_project_sessions(world.project, state.revision, &adds, Some(b))

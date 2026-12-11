@@ -667,6 +667,32 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
   )
 
   it(
+    "review-7 probe 2: blocks Add and sends nothing when a picked session's preview is on another Target",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }),
+        library_session: librarySession,
+        project_list: () => [OPEN],
+        // The coverage still lists s-ha on M 31; the session now resolves to NGC 7000.
+        project_preview_session_addition: (args: Record<string, unknown>) => ({ ...preview(args), targetId: "t-ngc7000", addsSubject: true }),
+        project_add_session: added(),
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(3))
+      await waitFor(() => expect(lib.sent("project_preview_session_addition")).not.toHaveLength(0))
+      const add = within(dialog).getByRole("button", { name: m.session_add_session() })
+      await waitFor(() => expect(add).toHaveAccessibleDescription(expect.stringContaining(m.target_session_moved())))
+      expect(add).toHaveAttribute("aria-disabled", "true")
+      await user.click(add)
+      expect(lib.sent("project_add_session")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "keeps saved sessions per project: A saved to P1, then P2 gets A, B and C and the toast says three",
     async () => {
       const user = userEvent.setup()
