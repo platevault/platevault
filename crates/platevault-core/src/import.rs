@@ -2159,7 +2159,7 @@ fn extractor_for(path: &Path) -> Option<&'static dyn MetadataExtractor> {
     }
 }
 
-fn read_header(path: &Path) -> Result<CaptureMetadata, String> {
+pub(crate) fn read_header(path: &Path) -> Result<CaptureMetadata, String> {
     let extractor = extractor_for(path).ok_or_else(|| "not a FITS or XISF frame".to_owned())?;
     match extractor.extract(path) {
         Ok(Some(raw)) => Ok(CaptureMetadata::from(&raw)),
@@ -2186,7 +2186,7 @@ fn occupant(path: &Path, size_bytes: u64, sha256: &str) -> Occupant {
     }
 }
 
-fn sha256_of(path: &Path) -> Option<String> {
+pub(crate) fn sha256_of(path: &Path) -> Option<String> {
     let mut file = fs::File::open(path).ok()?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; HASH_BUFFER];

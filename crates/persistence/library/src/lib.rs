@@ -248,7 +248,7 @@ use calibration::pinned_calibration_kinds;
 
 pub use calibration::{
     CalibrationInputDetail, CalibrationInputSummary, HeldLight, InputCopy, InputGroup, InputMember,
-    InputQuery, ProjectDarkBasis,
+    InputQuery, ProjectDarkBasis, StoredMaster,
 };
 #[cfg(all(test, unix))]
 extern crate self as persistence_library;

@@ -275,6 +275,13 @@ macro_rules! library_commands {
             crate::commands::session_calibration::calibration_hide_master,
             crate::commands::session_calibration::calibration_better_matches,
             crate::commands::session_calibration::calibration_restore_master,
+            // calibration process (J36 P-CAL3, PRJ-FR-17 §3)
+            crate::commands::calibration_process::calibration_processes,
+            crate::commands::calibration_process::calibration_open_work,
+            crate::commands::calibration_process::calibration_stack,
+            crate::commands::calibration_process::calibration_detect_now,
+            crate::commands::calibration_process::calibration_cancel_stack,
+            crate::commands::calibration_process::calibration_retry,
             // profiles
             crate::commands::profiles::prepare_profiles,
             crate::commands::profiles::prepare_profile_create,
@@ -512,6 +519,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    // J36 P-CAL3: resume calibration processes a stop left and watch each
+    // stacking output folder while the app runs.
+    tauri::async_runtime::spawn(crate::commands::calibration_process::watch(Arc::clone(&library)));
     // OUTPUT (RES-FR-01): follow every open Project's `Output/` and
     // `Processing/` while the app runs; its first pass finishes interrupted
     // Copy to Output. It spawns on the runtime, so it starts inside it; Rescan

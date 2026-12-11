@@ -14,6 +14,7 @@ mod contained_write;
 mod custody;
 pub use custody::{pinned_assets, pinned_calibration_kinds};
 mod inventory;
+mod process;
 mod sessions;
 
 use std::collections::BTreeSet;
@@ -35,6 +36,7 @@ use super::{
 };
 
 pub use adoption::recover_adoptions;
+pub use process::StoredMaster;
 pub use sessions::{
     calibration_arrived, calibration_queue, master_adopted, read_health, rig_recorded,
     session_ingested, session_needs, HeldLight, ProjectDarkBasis,
