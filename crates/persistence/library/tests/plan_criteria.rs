@@ -76,7 +76,7 @@ async fn a_fresh_catalog_reads_the_seed_at_revision_1() {
 const KNOWN_VERSIONS: [(i64, &str); 3] = [
     (30, include_str!("fixtures/catalog_v30.sql")),
     (31, include_str!("fixtures/catalog_v31.sql")),
-    (32, include_str!("fixtures/catalog_v32.sql")),
+    (33, include_str!("fixtures/catalog_v33.sql")),
 ];
 
 /// The site [`old_catalog`] saves.

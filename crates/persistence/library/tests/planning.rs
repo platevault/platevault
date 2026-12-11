@@ -650,7 +650,7 @@ async fn a_version_31_catalog_upgrades_and_carries_no_planned_mark_into_a_night(
             .unwrap();
     conn.close().await.unwrap();
     assert_eq!(version, persistence_library::SCHEMA_VERSION);
-    assert_eq!(version, 33);
+    assert_eq!(version, 34);
     assert!(marks.is_empty(), "the per-Target mark's table is dropped");
     assert_eq!(planned, [ngc.candidate.id.to_string()], "the old mark names no night");
 }

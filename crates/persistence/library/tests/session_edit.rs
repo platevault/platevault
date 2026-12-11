@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! A session's editable name and notes (LIB-FR-28, LIB-AC-38): the edit, its
-//! refusals, the version 32 upgrade, and the regroup that carries the text to
+//! refusals, the version 33 upgrade, and the regroup that carries the text to
 //! the successor holding the first frame.
 #![cfg(unix)]
 
@@ -302,14 +302,14 @@ async fn a_superseded_session_refuses_an_edit_and_names_its_successors() {
     drop(fx);
 }
 
-/// A version 32 catalog upgrades with every session's name and notes unset.
+/// A version 33 catalog upgrades with every session's name and notes unset.
 #[tokio::test]
-async fn a_version_32_catalog_upgrades_with_no_names_or_notes() {
+async fn a_version_33_catalog_upgrades_with_no_names_or_notes() {
     let fx = Fixture::new();
     let options =
         SqliteConnectOptions::new().filename(&fx.db).create_if_missing(true).foreign_keys(false);
     let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
-    sqlx::raw_sql(include_str!("fixtures/catalog_v32.sql")).execute(&mut conn).await.unwrap();
+    sqlx::raw_sql(include_str!("fixtures/catalog_v33.sql")).execute(&mut conn).await.unwrap();
     let before: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('sessions') WHERE name = 'notes'")
             .fetch_all(&mut conn)

@@ -26,12 +26,12 @@ pub const MAX_NAME_CHARS: usize = 200;
 /// Longest notes text, in characters.
 pub const MAX_NOTES_CHARS: usize = 10_000;
 
-/// Version 32 catalogs have no name or notes: both columns start unset, which
+/// Version 33 catalogs have no name or notes: both columns start unset, which
 /// reads as the derived label and no notes.
 ///
 /// # Errors
 /// `PersistenceFailure` when the catalog cannot be written.
-pub async fn upgrade_from_32(conn: &mut SqliteConnection) -> Result<()> {
+pub async fn upgrade_from_33(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::query(
         "ALTER TABLE sessions ADD COLUMN name TEXT CHECK (name IS NULL OR length(trim(name)) > 0)",
     )

@@ -136,15 +136,15 @@ const SCHEMA: &str = schema_modules![
 /// night: a version 31 catalog is upgraded to it
 /// (`planning::upgrade_from_31`), its marks not carried into any night's
 /// plan.
-/// Version 33 adds the editable session name and notes (`sessions.name`,
-/// `sessions.notes`, LIB-FR-28): a version 32 catalog is upgraded to it
-/// (`session_edit::upgrade_from_32`), every name and note unset. Every schema change takes the next version, and an older
+/// Version 34 adds the editable session name and notes (`sessions.name`,
+/// `sessions.notes`, LIB-FR-28): a version 33 catalog is upgraded to it
+/// (`session_edit::upgrade_from_33`), every name and note unset. Every schema change takes the next version, and an older
 /// catalog is upgraded one version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 33;
+pub const SCHEMA_VERSION: i64 = 34;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -2862,7 +2862,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
     match from {
         30 => plan_criteria::upgrade_from_30(conn).await?,
         31 => planning::upgrade_from_31(conn).await?,
-        32 => session_edit::upgrade_from_32(conn).await?,
+        33 => session_edit::upgrade_from_33(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"

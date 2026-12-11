@@ -1,6 +1,6 @@
 -- Copyright (C) 2024-2026 Sjors Robroek
 -- SPDX-License-Identifier: AGPL-3.0-only
--- A version 32 catalog, as main created it at 69c9b5552: the schema modules of
+-- A version 33 catalog, as #2215 (J19 S10) creates it on top of main 69c9b5552: the schema modules of
 -- crates/persistence/library/src/lib.rs at that commit, joined in SCHEMA order.
 -- Generated, never edited: tests/support upgrades from it.
 
@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS catalog_meta (
     value INTEGER NOT NULL
 ) STRICT;
 
-INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('schema_version', 32);
+INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('schema_version', 33);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('grouping_revision', 0);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('scan_sequence', 0);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('target_generation', 0);
@@ -297,6 +297,8 @@ CREATE TABLE IF NOT EXISTS associations (
     observation_basis TEXT NOT NULL,
     decision_revision INTEGER NOT NULL,
     updated_at TEXT NOT NULL,
+    -- JSON of the automatic record a user confirmation replaced; NULL otherwise.
+    recorded TEXT,
     PRIMARY KEY (session_id, kind),
     CHECK (kind = 'target' OR target_id IS NULL),
     CHECK (kind = 'equipment' OR equipment_id IS NULL)
