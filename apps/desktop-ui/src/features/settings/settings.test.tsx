@@ -2902,7 +2902,7 @@ describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
       const usable = m.status_usable()
       expect(within(row).getByText(new RegExp(`L .*${usable} · ${m.domain_quality_max_fwhm({ arcsec: "3" })}.*R .*${usable}$`))).toBeInTheDocument()
       const osc = (await screen.findByRole("rowheader", { name: "OSC broadband" })).closest("tr") as HTMLElement
-      const label = m.domain_template_osc_broadband_channel().replace(/[()]/g, "\\$&")
+      const label = m.domain_template_osc_broadband_channel().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
       expect(within(osc).getByText(new RegExp(`^${label} .*${usable}$`))).toBeInTheDocument()
     },
     TEST_MS,
