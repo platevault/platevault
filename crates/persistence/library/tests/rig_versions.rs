@@ -194,6 +194,10 @@ impl Rigs {
             alias: alias.map(str::to_owned),
             no_darks: false,
             no_bias: false,
+            color_kind: None,
+            pixel_size_um: None,
+            sensor_width_px: None,
+            sensor_height_px: None,
             revision: 0,
         };
         self.catalog.save_cameras(&[camera]).await.unwrap().remove(0)
@@ -529,6 +533,10 @@ async fn cameras_of_one_model_need_unique_aliases() {
         alias: alias.map(str::to_owned),
         no_darks: false,
         no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
         revision: 0,
     };
 
@@ -633,6 +641,10 @@ async fn a_second_camera_never_reinterprets_a_link() {
         alias: Some("2600 B".into()),
         no_darks: false,
         no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
         revision: 0,
     };
     let saved = fx.catalog.save_cameras(&[a_named, b.clone()]).await.unwrap();

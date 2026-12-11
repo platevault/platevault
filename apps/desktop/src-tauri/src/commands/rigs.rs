@@ -22,8 +22,8 @@ use persistence_library::Submission;
 use platevault_core::library::Library;
 use platevault_core::writer_match_values;
 use platevault_core::{
-    Band, Camera, FilterRecord, FilterRecordEdit, FilterRemoval, LibraryError, Reducer, Revision,
-    Rig, RigFilter, RigFilterValues, RigHiddenFilter, RigVersion, Telescope,
+    Band, Camera, ColorKind, FilterRecord, FilterRecordEdit, FilterRemoval, LibraryError, Reducer,
+    Revision, Rig, RigFilter, RigFilterValues, RigHiddenFilter, RigVersion, Telescope,
 };
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -74,6 +74,11 @@ pub struct CameraSaveInput {
     pub alias: Option<String>,
     pub no_darks: bool,
     pub no_bias: bool,
+    /// Mono or OSC; `null` while unknown.
+    pub color_kind: Option<ColorKind>,
+    pub pixel_size_um: Option<f64>,
+    pub sensor_width_px: Option<u32>,
+    pub sensor_height_px: Option<u32>,
 }
 
 /// Editable fields for one telescope create or update.
@@ -164,7 +169,7 @@ pub async fn library_list_cameras(library: State<'_, Arc<Library>>) -> Reply<Vec
     library.catalog().cameras().await.map_err(fail(None))
 }
 
-/// Create a camera or edit it at its expected revision, leaving every rig version and calibration link unchanged.
+/// Create a camera or edit it at its expected revision, leaving every rig version and calibration link unchanged. Its kind and sensor geometry are saved on the camera, mounted or not, and are what every rig whose latest version mounts it reads.
 ///
 /// # Errors
 /// `InvalidInput` for invalid camera fields, an alias/model collision or an edit without an id;
@@ -195,6 +200,10 @@ pub async fn library_save_camera(
         alias: input.alias,
         no_darks: input.no_darks,
         no_bias: input.no_bias,
+        color_kind: input.color_kind,
+        pixel_size_um: input.pixel_size_um,
+        sensor_width_px: input.sensor_width_px,
+        sensor_height_px: input.sensor_height_px,
         revision: expected_revision.unwrap_or_default(),
     };
     let mut saved =

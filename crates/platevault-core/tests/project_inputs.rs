@@ -1178,6 +1178,10 @@ async fn a_group_the_view_recorded_keeps_its_rig_and_camera_in_use() {
         alias: None,
         no_darks: false,
         no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
         revision: 0,
     };
     let camera = catalog.save_cameras(&[camera]).await.unwrap().remove(0);

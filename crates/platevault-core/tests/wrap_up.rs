@@ -1651,6 +1651,10 @@ async fn close_freezes_records_a_retired_view_named_so_their_delete_is_refused()
         alias: None,
         no_darks: false,
         no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
         revision: 0,
     };
     let camera = catalog.save_cameras(&[camera]).await.unwrap().remove(0);

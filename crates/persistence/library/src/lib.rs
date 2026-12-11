@@ -138,14 +138,17 @@ const SCHEMA: &str = schema_modules![
 /// plan. Version 33 replaces the `project_sessions_admit_ready` trigger: a
 /// Suggested Target counts as confirmed on qualified pointing alone, where
 /// version 32 also required an agreeing `OBJECT` alias (D-W124); a version 32
-/// catalog is upgraded to it (`project_inputs::upgrade_from_32`). Every schema
+/// catalog is upgraded to it (`project_inputs::upgrade_from_32`). Version 34
+/// stores a camera's Mono or OSC kind and sensor geometry on the camera, so a
+/// camera no rig mounts keeps them (J15 S2); a version 33 catalog is upgraded
+/// to it (`rigs::cameras::upgrade_from_33`). Every schema
 /// change takes the next version, and an older
 /// catalog is upgraded one version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 33;
+pub const SCHEMA_VERSION: i64 = 34;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -2861,6 +2864,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         30 => plan_criteria::upgrade_from_30(conn).await?,
         31 => planning::upgrade_from_31(conn).await?,
         32 => project_inputs::upgrade_from_32(conn).await?,
+        33 => rigs::cameras::upgrade_from_33(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
@@ -6376,8 +6380,21 @@ async fn upsert_equipment(
     Ok(())
 }
 
+/// A rig row with the camera its latest version mounts: the camera's kind and
+/// sensor geometry are the source, and the rig's own values stand only where
+/// the camera has none or no version mounts a camera (PLAN-EQ-FR-02/05).
+macro_rules! equipment_select {
+    () => {
+        "SELECT e.*, c.color_kind AS camera_color_kind, \
+         c.pixel_size_um AS camera_pixel_size_um, c.sensor_width_px AS camera_sensor_width_px, \
+         c.sensor_height_px AS camera_sensor_height_px FROM equipment e \
+         LEFT JOIN cameras c ON c.id = (SELECT v.camera_id FROM rig_versions v \
+         WHERE v.equipment_id = e.id ORDER BY v.valid_from DESC LIMIT 1)"
+    };
+}
+
 async fn load_equipment(conn: &mut SqliteConnection, id: Uuid) -> Result<Equipment> {
-    let row = sqlx::query("SELECT * FROM equipment WHERE id = ?1")
+    let row = sqlx::query(concat!(equipment_select!(), " WHERE e.id = ?1"))
         .bind(id.to_string())
         .fetch_optional(&mut *conn)
         .await?
@@ -6387,8 +6404,9 @@ async fn load_equipment(conn: &mut SqliteConnection, id: Uuid) -> Result<Equipme
 
 /// Every saved rig, by name and then id.
 async fn load_all_equipment(conn: &mut SqliteConnection) -> Result<Vec<Equipment>> {
-    let rows =
-        sqlx::query("SELECT * FROM equipment ORDER BY name, id").fetch_all(&mut *conn).await?;
+    let rows = sqlx::query(concat!(equipment_select!(), " ORDER BY e.name, e.id"))
+        .fetch_all(&mut *conn)
+        .await?;
     rows.iter().map(equipment_from_row).collect()
 }
 
@@ -6399,11 +6417,10 @@ fn equipment_from_row(row: &SqliteRow) -> Result<Equipment> {
         camera: row.try_get("camera")?,
         telescope: row.try_get("telescope")?,
         focal_length_mm: row.try_get("focal_length_mm")?,
-        pixel_size_um: row.try_get("pixel_size_um")?,
-        sensor_width_px: row.try_get("sensor_width_px")?,
-        sensor_height_px: row.try_get("sensor_height_px")?,
-        color_kind: row
-            .try_get::<Option<String>, _>("color_kind")?
+        pixel_size_um: camera_or_rig(row, "pixel_size_um")?,
+        sensor_width_px: camera_or_rig(row, "sensor_width_px")?,
+        sensor_height_px: camera_or_rig(row, "sensor_height_px")?,
+        color_kind: camera_or_rig::<String>(row, "color_kind")?
             .as_deref()
             .map(from_text)
             .transpose()?,
@@ -6411,6 +6428,19 @@ fn equipment_from_row(row: &SqliteRow) -> Result<Equipment> {
         state: from_text(&row.try_get::<String, _>("state")?)?,
         provenance: from_json(&row.try_get::<String, _>("provenance")?)?,
     })
+}
+
+/// A rig field from `equipment_select!`: the mounted camera's value, else
+/// the rig's own.
+fn camera_or_rig<'r, T>(row: &'r SqliteRow, column: &str) -> Result<Option<T>>
+where
+    T: sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite>,
+{
+    let camera: Option<T> = row.try_get(format!("camera_{column}").as_str())?;
+    match camera {
+        Some(value) => Ok(Some(value)),
+        None => Ok(row.try_get(column)?),
+    }
 }
 
 const fn kind_text(kind: AssociationKind) -> &'static str {

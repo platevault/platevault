@@ -1679,7 +1679,7 @@ export const commands = {
 	 */
 	libraryListCameras: () => typedError<Camera[], ErrorResponse>(__TAURI_INVOKE("library_list_cameras")),
 	/**
-	 *  Create a camera or edit it at its expected revision, leaving every rig version and calibration link unchanged.
+	 *  Create a camera or edit it at its expected revision, leaving every rig version and calibration link unchanged. Its kind and sensor geometry are saved on the camera, mounted or not, and are what every rig whose latest version mounts it reads.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for invalid camera fields, an alias/model collision or an edit without an id;
@@ -3812,7 +3812,11 @@ export type CalibrationSettings = {
 	oldMasterAfterDays: number,
 };
 
-/**  One physical camera body. */
+/**
+ *  One physical camera body. Its Mono or OSC kind and sensor geometry belong
+ *  to the camera, so a camera no rig mounts yet still has them (J15 S2,
+ *  PLAN-EQ-FR-02/05); `None` while unknown.
+ */
 export type Camera = {
 	id: string,
 	model: string,
@@ -3822,6 +3826,10 @@ export type Camera = {
 	noDarks: boolean,
 	/**  "Don't use bias": its sessions start settled as No bias. */
 	noBias: boolean,
+	colorKind?: ColorKind | null,
+	pixelSizeUm?: number | null,
+	sensorWidthPx?: number | null,
+	sensorHeightPx?: number | null,
 	revision: number,
 };
 
@@ -3832,6 +3840,11 @@ export type CameraSaveInput = {
 	alias: string | null,
 	noDarks: boolean,
 	noBias: boolean,
+	/**  Mono or OSC; `null` while unknown. */
+	colorKind: ColorKind | null,
+	pixelSizeUm: number | null,
+	sensorWidthPx: number | null,
+	sensorHeightPx: number | null,
 };
 
 /**  Any listed input, reusable or not. */

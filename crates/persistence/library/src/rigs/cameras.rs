@@ -209,11 +209,15 @@ async fn write_cameras(conn: &mut SqliteConnection, cameras: &[Camera]) -> Resul
     for camera in cameras {
         sqlx::query(
             "INSERT INTO cameras (id, model, model_key, alias, alias_key, no_darks, no_bias, \
-             revision, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+             color_kind, pixel_size_um, sensor_width_px, sensor_height_px, revision, \
+             updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
              ON CONFLICT (id) DO UPDATE SET model = excluded.model, \
              model_key = excluded.model_key, alias = excluded.alias, \
              alias_key = excluded.alias_key, no_darks = excluded.no_darks, \
-             no_bias = excluded.no_bias, revision = excluded.revision, \
+             no_bias = excluded.no_bias, color_kind = excluded.color_kind, \
+             pixel_size_um = excluded.pixel_size_um, \
+             sensor_width_px = excluded.sensor_width_px, \
+             sensor_height_px = excluded.sensor_height_px, revision = excluded.revision, \
              updated_at = excluded.updated_at",
         )
         .bind(camera.id.to_string())
@@ -223,6 +227,10 @@ async fn write_cameras(conn: &mut SqliteConnection, cameras: &[Camera]) -> Resul
         .bind(camera.alias_key())
         .bind(camera.no_darks)
         .bind(camera.no_bias)
+        .bind(camera.color_kind.as_ref().map(to_text).transpose()?)
+        .bind(camera.pixel_size_um)
+        .bind(camera.sensor_width_px)
+        .bind(camera.sensor_height_px)
         .bind(db_revision(camera.revision)?)
         .bind(&updated_at)
         .execute(&mut *conn)
@@ -238,6 +246,14 @@ fn camera_from_row(row: &SqliteRow) -> Result<Camera> {
         alias: row.try_get("alias")?,
         no_darks: row.try_get("no_darks")?,
         no_bias: row.try_get("no_bias")?,
+        color_kind: row
+            .try_get::<Option<String>, _>("color_kind")?
+            .as_deref()
+            .map(from_text)
+            .transpose()?,
+        pixel_size_um: row.try_get("pixel_size_um")?,
+        sensor_width_px: row.try_get("sensor_width_px")?,
+        sensor_height_px: row.try_get("sensor_height_px")?,
         revision: revision(row.try_get("revision")?)?,
     })
 }
@@ -355,5 +371,40 @@ pub async fn write_session_camera(
     .bind(now()?)
     .execute(&mut *conn)
     .await?;
+    Ok(())
+}
+
+/// Upgrade a version 33 catalog to version 34, in the schema transaction: add
+/// the cameras' Mono or OSC kind and sensor geometry. Each field takes the
+/// value every rig whose latest version mounts the camera agrees on; rigs
+/// that disagree, or none with a value, leave it unknown. No revision moves:
+/// the values are ones the user already gave.
+pub async fn upgrade_from_33(conn: &mut SqliteConnection) -> Result<()> {
+    for statement in [
+        "ALTER TABLE cameras ADD COLUMN color_kind TEXT \
+         CHECK (color_kind IN ('mono', 'osc'))",
+        "ALTER TABLE cameras ADD COLUMN pixel_size_um REAL \
+         CHECK (pixel_size_um IS NULL OR pixel_size_um > 0)",
+        "ALTER TABLE cameras ADD COLUMN sensor_width_px INTEGER \
+         CHECK (sensor_width_px IS NULL OR sensor_width_px > 0)",
+        "ALTER TABLE cameras ADD COLUMN sensor_height_px INTEGER \
+         CHECK (sensor_height_px IS NULL OR sensor_height_px > 0)",
+    ] {
+        sqlx::query(statement).execute(&mut *conn).await?;
+    }
+    for column in ["color_kind", "pixel_size_um", "sensor_width_px", "sensor_height_px"] {
+        // `column` is one of the fixed names above, never input.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE cameras SET {column} = ( \
+             SELECT CASE WHEN COUNT(DISTINCT e.{column}) = 1 THEN MAX(e.{column}) END \
+             FROM rig_versions v JOIN equipment e ON e.id = v.equipment_id \
+             WHERE v.camera_id = cameras.id AND e.{column} IS NOT NULL \
+             AND (typeof(e.{column}) = 'text' OR e.{column} > 0) \
+             AND v.valid_from = (SELECT MAX(w.valid_from) FROM rig_versions w \
+                                 WHERE w.equipment_id = v.equipment_id))"
+        )))
+        .execute(&mut *conn)
+        .await?;
+    }
     Ok(())
 }
