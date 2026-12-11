@@ -837,7 +837,6 @@ fn journal_refusal(item: &StorageItem) -> ArchiveRefused {
     }
 }
 
-/// `path` below `location`'s root.
 /// Why a review with no selectable session is empty, in
 /// [`ArchiveEmptyReason`]'s order.
 fn empty_reason(offers: &[ArchiveSessionOffer], destination_refused: bool) -> ArchiveEmptyReason {
@@ -859,6 +858,7 @@ fn empty_reason(offers: &[ArchiveSessionOffer], destination_refused: bool) -> Ar
     }
 }
 
+/// `path` below `location`'s root.
 fn absolute(
     locations: &BTreeMap<Uuid, Location>,
     location: Uuid,
