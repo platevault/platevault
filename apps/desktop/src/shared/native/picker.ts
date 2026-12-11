@@ -77,6 +77,7 @@ export function calibrationFileFilters(): FileFilter[] {
     { name: 'FITS', extensions: ['fit', 'fits', 'fts'] },
     { name: 'XISF', extensions: ['xisf'] },
     { name: 'TIFF', extensions: ['tif', 'tiff'] },
+    // The server knows this row by `['*']`, not by its translated name (D-004-1).
     { name: m.picker_filter_all_files(), extensions: ['*'] },
   ];
 }

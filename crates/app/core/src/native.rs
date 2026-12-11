@@ -19,8 +19,8 @@ use std::path::Path;
 use audit::bus::EventBus;
 use audit::event_bus::{NativeRevealFailed, Source, TOPIC_NATIVE_REVEAL_FAILED};
 use contracts_core::native::{
-    error_codes, DirectoryPickRequest, DirectoryPickResponse, FilePickRequest, FilePickResponse,
-    RevealRequest, RevealResponse, RevealSelection,
+    error_codes, DirectoryPickRequest, DirectoryPickResponse, EntityKind, FilePickRequest,
+    FilePickResponse, RevealRequest, RevealResponse, RevealSelection,
 };
 use contracts_core::{error_code::ErrorCode, ContractError, ErrorSeverity};
 
@@ -29,7 +29,8 @@ use contracts_core::{error_code::ErrorCode, ContractError, ErrorSeverity};
 /// Validate a directory-pick request.
 ///
 /// The actual dialog is opened by the Tauri command layer (which owns the
-/// window handle). This use case validates inputs and maps errors.
+/// window handle). This use case validates inputs and maps errors. The shell
+/// logs a refusal through [`log_picker_failure`] (FR-006).
 ///
 /// # Errors
 ///
@@ -41,6 +42,32 @@ pub fn validate_directory_pick(_req: &DirectoryPickRequest) -> Result<(), Contra
     // contract schema enforces. The default_path is silently ignored when
     // it does not exist (per contract spec).
     Ok(())
+}
+
+/// Log a failed picker operation with its request id, entity kind and
+/// contract error code (FR-006). Pick requests carry no entity kind, so
+/// `None` is logged as `"none"`. Cancellation is not a failure (FR-008).
+pub fn log_picker_failure(
+    operation: &str,
+    request_id: &str,
+    entity_kind: Option<EntityKind>,
+    error: &ContractError,
+) {
+    let kind = entity_kind
+        .and_then(|k| serde_json::to_value(k).ok())
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_else(|| "none".to_owned());
+    let code = serde_json::to_value(error.code)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default();
+    tracing::warn!(
+        operation,
+        request_id,
+        entity_kind = kind.as_str(),
+        error_code = code.as_str(),
+        "picker operation failed"
+    );
 }
 
 /// Build a cancelled response for directory pick.
@@ -59,8 +86,12 @@ pub fn directory_pick_selected(path: String) -> DirectoryPickResponse {
 
 /// Validate a file-pick request, including filter rules.
 ///
-/// The wildcard `*` extension is ONLY valid in a filter named exactly
-/// `"All files"`; any other filter containing `*` returns `filters.invalid`.
+/// The wildcard `*` is ONLY valid as the whole extension list of the
+/// `All files` row, `["*"]` (D-004-1). The row is known by that shape, not
+/// by its name: the client translates the name (`Todos os arquivos` under
+/// pt-BR), so a name check refused every translated pick. A `*` mixed into a
+/// typed row, or a pattern such as `*.fits`, returns `filters.invalid`. A
+/// refusal is logged through [`log_picker_failure`] (FR-006).
 ///
 /// # Errors
 ///
@@ -68,14 +99,24 @@ pub fn directory_pick_selected(path: String) -> DirectoryPickResponse {
 /// wildcard rule (D-004-1).
 #[allow(clippy::result_large_err)] // ContractError size is acceptable at this boundary
 pub fn validate_file_pick(req: &FilePickRequest) -> Result<(), ContractError> {
+    let result = check_file_filters(req);
+    if let Err(error) = &result {
+        log_picker_failure("native.file.pick", &req.request_id, None, error);
+    }
+    result
+}
+
+#[allow(clippy::result_large_err)] // ContractError size is acceptable at this boundary
+fn check_file_filters(req: &FilePickRequest) -> Result<(), ContractError> {
     for filter in &req.filters {
         let has_wildcard = filter.extensions.iter().any(|ext| ext.contains('*'));
-        if has_wildcard && filter.name != "All files" {
+        let is_all_files_row = filter.extensions == ["*"];
+        if has_wildcard && !is_all_files_row {
             return Err(ContractError::new(
                 ErrorCode::FiltersInvalid,
                 format!(
-                    "Wildcard '*' extension is only valid in a filter named \"All files\", \
-                     but found in filter \"{}\"",
+                    "Wildcard '*' is only valid as the sole extension of the \
+                     All files row, but found in filter \"{}\"",
                     filter.name
                 ),
                 ErrorSeverity::Blocking,
@@ -253,14 +294,14 @@ pub fn reveal_success(selection: RevealSelection) -> RevealResponse {
 
 #[cfg(test)]
 mod tests {
-    use contracts_core::native::{EntityKind, FileFilter};
+    use contracts_core::native::FileFilter;
 
     use super::*;
 
     // ── validate_file_pick ──────────────────────────────────────────────────
 
     #[test]
-    fn rejects_wildcard_in_non_all_files_filter() {
+    fn a_wildcard_only_row_is_the_all_files_row_whatever_its_name() {
         let req = FilePickRequest {
             request_id: "req-001".to_owned(),
             filters: vec![FileFilter {
@@ -269,8 +310,7 @@ mod tests {
             }],
             default_path: None,
         };
-        let err = validate_file_pick(&req).unwrap_err();
-        assert_eq!(err.code, ErrorCode::FiltersInvalid);
+        assert!(validate_file_pick(&req).is_ok());
     }
 
     #[test]
@@ -314,6 +354,118 @@ mod tests {
         };
         let err = validate_file_pick(&req).unwrap_err();
         assert_eq!(err.code, ErrorCode::FiltersInvalid);
+    }
+
+    #[test]
+    fn wildcard_row_is_known_by_its_extensions_not_its_label() {
+        // The client names the row with m.picker_filter_all_files(); pt-BR
+        // renders it "Todos os arquivos" (apps/desktop/messages/pt-BR.json).
+        let req = FilePickRequest {
+            request_id: "req-pt-br".to_owned(),
+            filters: vec![
+                FileFilter {
+                    name: "Todos os suportados".to_owned(),
+                    extensions: ["xisf", "fits", "fit", "fts", "tif", "tiff"]
+                        .map(str::to_owned)
+                        .to_vec(),
+                },
+                FileFilter {
+                    name: "FITS".to_owned(),
+                    extensions: ["fit", "fits", "fts"].map(str::to_owned).to_vec(),
+                },
+                FileFilter { name: "XISF".to_owned(), extensions: vec!["xisf".to_owned()] },
+                FileFilter {
+                    name: "TIFF".to_owned(),
+                    extensions: ["tif", "tiff"].map(str::to_owned).to_vec(),
+                },
+                FileFilter {
+                    name: "Todos os arquivos".to_owned(),
+                    extensions: vec!["*".to_owned()],
+                },
+            ],
+            default_path: None,
+        };
+        assert!(validate_file_pick(&req).is_ok());
+    }
+
+    #[test]
+    fn rejects_a_wildcard_pattern_inside_a_typed_row() {
+        let req = FilePickRequest {
+            request_id: "req-005".to_owned(),
+            filters: vec![FileFilter {
+                name: "All files".to_owned(),
+                extensions: vec!["*.fits".to_owned()],
+            }],
+            default_path: None,
+        };
+        let err = validate_file_pick(&req).unwrap_err();
+        assert_eq!(err.code, ErrorCode::FiltersInvalid);
+    }
+
+    /// Every log line written while `f` runs, as plain text.
+    fn captured_logs(f: impl FnOnce()) -> String {
+        use std::sync::{Arc, Mutex};
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buf = Buf::default();
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let bytes = buf.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn a_refused_file_pick_logs_one_failure_record() {
+        let req = FilePickRequest {
+            request_id: "req-log-1".to_owned(),
+            filters: vec![FileFilter {
+                name: "Mixed".to_owned(),
+                extensions: vec!["fits".to_owned(), "*".to_owned()],
+            }],
+            default_path: None,
+        };
+        let logs = captured_logs(|| {
+            let _ = validate_file_pick(&req);
+        });
+        let records: Vec<&str> =
+            logs.lines().filter(|line| line.contains("picker operation failed")).collect();
+        assert_eq!(records.len(), 1, "{logs}");
+        let record = records[0];
+        assert!(record.contains("WARN"), "{record}");
+        assert!(record.contains("operation=\"native.file.pick\""), "{record}");
+        assert!(record.contains("request_id=\"req-log-1\""), "{record}");
+        assert!(record.contains("entity_kind=\"none\""), "{record}");
+        assert!(record.contains("error_code=\"filters.invalid\""), "{record}");
+    }
+
+    #[test]
+    fn an_accepted_file_pick_logs_no_failure() {
+        let req = FilePickRequest {
+            request_id: "req-log-2".to_owned(),
+            filters: vec![FileFilter {
+                name: "XISF".to_owned(),
+                extensions: vec!["xisf".to_owned()],
+            }],
+            default_path: None,
+        };
+        let logs = captured_logs(|| {
+            let _ = validate_file_pick(&req);
+        });
+        assert!(!logs.contains("picker operation failed"), "{logs}");
     }
 
     // ── reveal_path / reveal_path_with_audit ────────────────────────────────
