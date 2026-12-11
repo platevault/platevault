@@ -1,7 +1,7 @@
 ---
 id: J16
 title: Drive PlateVault end to end without a pointer
-version: 4
+version: 5
 status: draft
 last_reviewed: 2026-07-14
 actors: [astrophotographer]
@@ -55,104 +55,65 @@ operable, and observable using only the keyboard, from any page.
 ### S1 — Open the command palette from anywhere {#S1}
 - **Do:** Press Ctrl+K (Cmd+K on macOS) from any page; type to filter; press
   Enter on a highlighted entry; press Escape.
-- **Expect:** The palette now opens as a styled floating overlay (a
-  `.pv-palette*` CSS block ships it; it previously rendered as bare
-  document-flow markup). It shows Pages and Actions groups; after a short
-  pause (200ms debounce), typing a query that matches a target/session/
-  project adds a Results group — matching is now alias-aware and
-  client-side, reusing the Targets page's own tested matcher, rather than
-  the backend's exact-substring SQL match (a compact query like "M31" now
-  matches a spaced designation like "M 31"); the entity list is fetched
-  fresh each time the palette opens. Enter on the highlighted item
-  navigates to a page, jumps to the matched entity, or runs the action
-  (e.g. "Open in new window" — see S2); a click on a result does the same.
-  Escape closes the palette without navigating. Three of the eight Pages
-  entries (`/review`, `/plans`, `/audit`) are still dead routes that
-  silently redirect to the app root instead of navigating (Known gap G6,
-  not addressed by this fix).
-- **Expect (negative):** Pressing Ctrl/Cmd+K again while the palette is open
-  closes it rather than opening a second instance.
-- **Trace:** `apps/desktop/src/app/CommandPalette.tsx` (cmdk + base-ui
-  Dialog), `apps/desktop/src/styles/components/target-search.css`
-  (`.pv-palette*`). PR #884 fixes #581 (unstyled palette, broken alias
-  matching, dead keyboard nav/clicks — a focus-ownership race between the
-  input's `autoFocus` and the dialog's own focus management left cmdk's
-  already-correct keyboard/click handlers unreachable). Known gap G6 (dead
-  routes, issue #617) remains open.
+- **Expect:** The palette opens as a dialog. It lists pages, actions and
+  entities in per-feature groups; the navigation group is `Go to`. Filtering
+  matches each typed word against a result's label, its alias text and its
+  group. Enter on the highlighted result opens or runs it, the same as a
+  click. Escape closes the palette without navigating and returns focus to
+  its opener. The palette lists no unavailable destination.
+- **Expect (negative):** A compact query such as `M31` is not promised to
+  find a spaced designation such as `M 31`; FR-042 does not require it.
+  A second Ctrl/Cmd+K is not promised to close the palette; only Escape is.
+- **Trace:** `specs/063-clean-rebuild-contract/spec.md:202-203` (FR-042,
+  FR-042-AC-01); `apps/desktop-ui/src/app/shortcuts.tsx:156`;
+  `apps/desktop-ui/src/components/app/palette.tsx:39-44`;
+  `apps/desktop-ui/src/app/command-palette.tsx:8-11`.
 
-### S2 — Pop the current view into its own window {#S2}
-- **Do:** From the palette's Actions group, choose "Open in new window."
-- **Expect:** A new, independent OS window opens rendering the same route;
-  its lifetime and navigation are independent of the main window; the
-  intended close affordance is the OS window titlebar.
-- **Expect (negative):** Closing the new window never closes or navigates
-  the main window, and closing the main window never force-closes windows
-  opened this way.
-- **Trace:** `apps/desktop/src/lib/window.ts`.
+### S2 — Palette actions run in the one app window {#S2}
+- **Do:** Open the palette and read its Actions group.
+- **Expect:** The Actions group holds the same actions as the toolbar's More
+  menu, each with one label, shortcut and run. All app routes render in one
+  mounted window, so there is no pop-out action.
+- **Expect (negative):** The palette has no `Open in new window` action, and
+  nothing opens a second window.
+- **Trace:** `specs/063-clean-rebuild-contract/spec.md:202`;
+  `apps/desktop-ui/src/app/shell.tsx:227`;
+  `apps/desktop-ui/src/app/command-palette.tsx:8-11`.
 
 ### S3 — Traverse a list page by keyboard {#S3}
 - **Do:** Tab to a list page's table, move the focused row with ArrowUp and
-  ArrowDown, then press Home and End; press Enter or Space on a focused
+  ArrowDown, then press Home and End; press Space, then Enter, on a focused
   row; separately, Tab to a sortable column header and activate it.
-- **Expect:** Arrow keys move focus row-to-row without a pointer; Home
-  jumps focus directly to the first row and End to the last row of the
-  same scope as the currently focused row, without needing to arrow
-  through every row in between; Enter or Space on the focused row performs
-  exactly what a click on that row would (typically opening its detail
-  panel); the focused row and every Tab-reachable control show a visible
-  focus ring; sortable headers are keyboard-reachable and expose
-  `aria-sort` when active.
-- **Expect (negative):** Moving focus with the arrow keys alone does not
-  perform the row's action — only Enter/Space activates it, so keyboard
-  users can browse without triggering navigation by accident.
-- **Expect:** This traversal model is identical regardless of the adopting
-  page's current detail-panel placement — side dock or bottom dock, on
-  every page including Inbox, which shares the exact same adaptive dock as
-  every other list page (see J02/S2) — since row focus/traversal is owned
-  by the table, not by the detail panel (S4 covers what happens once a
-  detail is open).
-- **Trace:** `apps/desktop/src/ui/Table.tsx`; Known gaps G2, G7; spec-054/
-  FR-012, FR-013.
+- **Expect:** Arrow keys move focus row-to-row without a pointer; Home moves
+  focus to the first row and End to the last. Space selects the focused row
+  and keeps the list open. Enter opens the row (its row action or primary
+  action). The focused row and every Tab-reachable control show a visible
+  focus ring; sortable headers are keyboard-reachable and expose `aria-sort`
+  when active.
+- **Expect (negative):** Moving focus with the arrow keys alone neither
+  selects nor opens a row. Space does not open a row.
+- **Trace:** `apps/desktop-ui/src/components/app/data-table.tsx:768,807-813`.
 
-### S4 — Close a list page's detail panel by keyboard {#S4}
-- **Do:** With a row's detail panel open, use ArrowUp/ArrowDown to change the
-  selected row, then press Escape.
-- **Expect:** Moving the arrow-key selection while a detail panel is open
-  moves the open detail to follow the new selection (it re-targets rather
-  than closing). Pressing Escape closes the panel and returns focus to the
-  list — `ListPageLayout` registers a document-level Escape keydown handler
-  shared by every consumer, Inbox included (Sessions, Calibration, Targets,
-  Projects, Archive, Inbox; corrected from the earlier claim that only the
-  ✕ button worked, fixed by PR #906/#771 — see J04/S4, Δ4). This holds
-  identically whether the detail currently renders as a side dock or a
-  bottom dock (spec-054 adaptive placement, the same mechanism on every one
-  of these pages including Inbox) — placement never changes the keyboard
-  contract. In Inbox the detail is shown only for a selected item, so
-  Escape there clears the current selection through the same shared handler
-  (`onCloseDetail` → `clearSelection`), emptying the detail pane back to its
-  no-selection state while the item list remains — the same "dismiss the
-  open detail" contract, expressed as clearing the selection rather than
-  toggling the dock closed.
-- **Expect (negative):** Escape never mutates the selected record or
-  triggers any state transition — it only dismisses the panel (when
-  dismissal is available). An open nested dialog (e.g. a Base UI `Dialog`)
-  that stops propagation on its own Escape handling closes first — the
-  page-level listener only fires once no such dialog consumes the key
-  first, so Escape dismisses an open overlay and leaves the underlying
-  detail panel open, never both at once.
-- **Trace:** `apps/desktop/src/components/ListPageLayout.tsx`; PR #906
-  (fixes #771); spec-054/FR-012, FR-013.
+### S4 — Open a row's route by keyboard {#S4}
+- **Do:** On Sessions, focus a row and press Enter; then use ArrowDown and
+  Escape.
+- **Expect:** Enter navigates to that session's route
+  (`#/sessions/<id>`). No detail dock opens beside the list.
+- **Expect (negative):** ArrowDown and Escape on the opened route neither
+  re-target nor dismiss a dock, because none exists; the route stays active.
+- **Trace:** `apps/desktop-ui/src/features/library/sessions-page.tsx:161`.
 
 ### S5 — Layout choices persist across restart {#S5}
-- **Do:** Collapse the sidebar and expand the Activity log panel, then
-  restart the app.
-- **Expect:** Sidebar collapse/expand state is restored after restart;
-  while collapsed, each sidebar icon still exposes its full label via a
-  native tooltip on hover/focus.
-- **Expect (negative):** none scoped — see Known gap G4 for the log panel's
-  non-persistence, which is a real gap, not a trust violation.
-- **Trace:** `apps/desktop/src/app/Sidebar.tsx` (`usePreference`); Known gap
-  G4.
+- **Do:** Collapse the sidebar to the rail, then restart the app. Open
+  Activity from the source list.
+- **Expect:** The sidebar is still the rail after restart. In the rail each
+  link keeps its accessible name and shows its name in a custom tooltip.
+  Activity is a main destination: a page with an Activity history table.
+- **Expect (negative):** Rail links carry no native `title` tooltip, and
+  Activity is not an expandable log panel.
+- **Trace:** `apps/desktop-ui/src/components/app/nav-list.tsx:137-138`;
+  `apps/desktop-ui/src/app/navigation.ts:55`;
+  `specs/063-clean-rebuild-contract/spec.md:202`.
 
 ### S6 — Overlays trap focus and close on Escape {#S6}
 - **Do:** Open an overlay built on the shared Modal (the command palette,
@@ -175,18 +136,13 @@ operable, and observable using only the keyboard, from any page.
 
 ## Success criteria
 
-- SC1: Ctrl/Cmd+K opens the palette from every page; 5 of the 8 routes
-  listed in its Pages group resolve to an existing route today — the
-  remaining 3 (`/review`, `/plans`, `/audit`) are dead links tracked as
-  Known gap G6 (S1).
+- SC1: Ctrl/Cmd+K opens the palette from every page, and it lists no unavailable destination (S1).
 - SC2: 100% of rows on a list page are reachable via ArrowUp/ArrowDown (or
-  directly via Home/End for the first/last row) and activatable via
-  Enter/Space without a pointer (S3).
+  directly via Home/End for the first/last row), selectable with Space and
+  openable with Enter without a pointer (S3).
 - SC3: Sidebar collapse/expand state matches its pre-restart value 100% of
   the time after an app restart (S5).
-- SC4: "Open in new window" produces a window that survives independently
-  of the main window: closing either one leaves the other window and its
-  navigation state unaffected (S2).
+- SC4: The palette offers no pop-out action; every route stays in the one app window (S2).
 - SC5: Every Tab-reachable control exercised in S1–S3 and S6 shows a
   visible focus indicator (S3, S6), except the specific components named
   in Known gaps G2 and G7.
@@ -235,3 +191,10 @@ operable, and observable using only the keyboard, from any page.
   Home moves focus to the first row and End to the last row of the current
   scope, without arrowing through the rows in between.
   Evidence: PR #1175 (closes #1138) · by: journey-scribe (intent-gated)
+
+- **Δ5** 2026-12-11 · S1, S2, S3, S4, S5 · behavior-change
+  S1-S5 now follow the rebuild shell: a per-feature palette with no
+  second-chord close, no pop-out window, Space selects and Enter opens a row,
+  a row opens its route with no detail dock, and the rail shows a custom
+  tooltip with Activity as a page. SC1, SC2 and SC4 follow.
+  Evidence: specs/063-clean-rebuild-contract/spec.md:202-203 · bead astro_plan-vhrwf · by: w1-ui (intent-gated)
