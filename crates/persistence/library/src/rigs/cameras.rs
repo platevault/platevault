@@ -156,10 +156,12 @@ impl Catalog {
     /// The camera the user confirms for calibration sessions at import: the
     /// explicit match, replacing any link by model. Each session's decision
     /// revision advances; the fresh expectations come back in input order.
+    /// A session already confirmed on this camera is left as it is.
     ///
     /// # Errors
     /// `NotFound` for an unknown camera or session; `Conflict` (with
-    /// successors for a superseded session) for stale expectations.
+    /// successors for a superseded session) for stale expectations, and
+    /// with none for a session already confirmed on another camera.
     pub async fn confirm_session_camera(
         &self,
         expected: &[ExpectedSession],
@@ -171,6 +173,28 @@ impl Catalog {
             let link = CameraLink { camera_id, basis: CameraBasis::Confirmed };
             let mut confirmed = Vec::with_capacity(sessions.len());
             for session in sessions {
+                // A camera the user confirmed is never replaced: another
+                // answer is a conflict, the same one changes nothing.
+                match load_session_camera_link(conn, session.id).await? {
+                    Some(CameraLink { camera_id: held, basis: CameraBasis::Confirmed })
+                        if held == camera_id =>
+                    {
+                        confirmed.push(ExpectedSession {
+                            session_id: session.id,
+                            grouping_revision: session.grouping_revision,
+                            decision_revision: session.decision_revision,
+                        });
+                        continue;
+                    }
+                    Some(CameraLink { basis: CameraBasis::Confirmed, .. }) => {
+                        return Err(LibraryError::Conflict {
+                            id: session.id,
+                            current: session.decision_revision,
+                            successors: Vec::new(),
+                        });
+                    }
+                    _ => {}
+                }
                 write_session_camera(conn, session.id, link).await?;
                 let decision_revision = session.decision_revision + 1;
                 sqlx::query("UPDATE sessions SET decision_revision = ?1 WHERE id = ?2")

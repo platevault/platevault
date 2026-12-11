@@ -656,6 +656,15 @@ async fn a_second_camera_never_reinterprets_a_link() {
     assert_eq!(kind(&stale.unwrap_err()), "conflict");
     let unknown = fx.catalog.confirm_session_camera(&fresh, Uuid::new_v4()).await;
     assert_eq!(kind(&unknown.unwrap_err()), "not_found");
+    // A confirmed camera is never replaced; confirming it again is a no-op.
+    let other = fx.catalog.confirm_session_camera(&fresh, a.id).await;
+    assert_eq!(kind(&other.unwrap_err()), "conflict");
+    assert_eq!(fx.catalog.session_camera(late.id).await.unwrap(), Some(saved[1].clone()));
+    let again = fx.catalog.confirm_session_camera(&fresh, b.id).await.unwrap();
+    assert_eq!(
+        again[0].decision_revision, fresh[0].decision_revision,
+        "the same camera changes nothing"
+    );
 }
 
 /// A split dark session's successors keep the camera the user confirmed.

@@ -270,13 +270,20 @@ async fn camera_uses(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<String
             ") WHERE json_extract(grp, '$.optics.cameraId') = ?1), \
              (SELECT count(DISTINCT i.op_id) FROM import_items i \
               JOIN import_operations o ON o.id = i.op_id \
-              WHERE o.state <> 'settled' AND json_extract(i.detail, '$.cameraChoice') = ?1)",
+              WHERE json_extract(i.detail, '$.cameraChoice') = ?1 \
+              AND (o.state IN ('running', 'interrupted') OR (o.state = 'previewed' \
+                   AND NOT EXISTS (SELECT 1 FROM import_operations n \
+                       WHERE n.source_path = o.source_path AND n.id <> o.id \
+                       AND (julianday(n.created_at), n.id) > (julianday(o.created_at), o.id)))))",
         ))
         .bind(id.to_string())
         .fetch_one(&mut *conn)
         .await?;
-    // An import not yet settled indexes its frames on the camera chosen in
-    // review; deleting that camera would strand it after its files moved.
+    // A started import not yet settled indexes its frames on the camera
+    // chosen in review; deleting that camera would strand it after its files
+    // moved. A preview counts while it is the source's newest: a fresh
+    // preview of the same source supersedes it, and it stops holding the
+    // camera.
     Ok(uses(&[
         (versions, "rig version(s)"),
         (sessions, "session(s)"),
