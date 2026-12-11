@@ -174,6 +174,8 @@ export function Field({ label, description, error, invalid = false, required, id
 export interface FieldOption<V extends string = string> {
   value: V
   label: string
+  /** Decorative mark shown before the label (a flag); the label alone names the option. */
+  icon?: ReactNode
   disabled?: boolean
 }
 
@@ -344,6 +346,16 @@ export function SliderField({ value, onChange, min, max, step, format, valueText
   )
 }
 
+function OptionLabel({ option, fallback }: { option: FieldOption | undefined; fallback: string }) {
+  if (!option?.icon) return <>{option?.label ?? fallback}</>
+  return (
+    <span className="flex items-center gap-2">
+      {option.icon}
+      {option.label}
+    </span>
+  )
+}
+
 export interface SelectFieldProps<V extends string> extends FieldChrome {
   value: V
   options: readonly FieldOption<V>[]
@@ -358,12 +370,12 @@ export function SelectField<V extends string>({ value, options, onChange, disabl
       {(control) => (
         <Select items={options} value={value} onValueChange={(next) => next !== null && onChange(next as V)} disabled={disabled}>
           <SelectTrigger {...control} className="w-full">
-            <SelectValue />
+            <SelectValue>{(chosen: V) => <OptionLabel option={options.find((option) => option.value === chosen)} fallback={chosen} />}</SelectValue>
           </SelectTrigger>
           <SelectContent>
             {options.map((option) => (
               <SelectItem key={option.value} value={option.value} disabled={option.disabled}>
-                {option.label}
+                <OptionLabel option={option} fallback={option.value} />
               </SelectItem>
             ))}
           </SelectContent>

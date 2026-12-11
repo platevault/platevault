@@ -22,6 +22,7 @@ import { resetCloseRuns } from "./close-run"
 import { ProjectPage } from "./project-page"
 import { ProjectsPage } from "./projects-page"
 import { pathText } from "./words"
+import { openWrapUp } from "./wrap-up.test-utils"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
@@ -37,7 +38,7 @@ const INPUTS: ProjectInputs_Serialize = {
     revision: 4,
     lifecycle: "open",
     settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
-    groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, focalLengthMm: null, reducer: null }, framing: null, position: 0 }],
+    groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
     sessions: [{ sessionId: S1, groupId: G1, placement: "framing", targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z" }],
     captures: [],
   },
@@ -347,13 +348,11 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
   it("holds Archive without an archive destination, naming where to add one", async () => {
     const user = userEvent.setup()
     const { sent } = host({ project_wrap_up_status: () => status({ records: [recorded("clean_up"), recorded("trash")], current: "archive" }) })
-    renderAt(`/projects/${P}?stage=wrap-up`)
-    await user.click(await screen.findByRole("button", { name: m.wrapup_action() }))
-    await user.click(await screen.findByRole("menuitem", { name: `${m.wrapup_archive_title()}…` }))
-    const dialog = await screen.findByRole("dialog", { name: m.wrapup_archive_title() })
+    renderAt(`/projects/${P}`)
+    const dialog = await openWrapUp(user)
     await waitFor(() => expect(sent("library_list_locations").length).toBeGreaterThan(0))
-    const archive = within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
-    await waitFor(() => expect(archive).toHaveAccessibleDescription(`${m.actions_blocked({ action: m.wrapup_archive_title() })} · ${m.wrapup_no_archive_location()}`))
+    const archive = within(dialog).getByRole("button", { name: m.projects_wrap_up_archive_and_close() })
+    await waitFor(() => expect(archive).toHaveAccessibleDescription(`${m.actions_blocked({ action: m.projects_wrap_up_archive_and_close() })} · ${m.wrapup_no_archive_location()}`))
     expect(archive).toHaveAttribute("aria-disabled", "true")
     await user.click(archive)
     expect(sent("project_close")).toHaveLength(0)
@@ -373,7 +372,7 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
           return statusReads === 2 ? { state: "running", progress: archiveProgress } : { state: "stopped", progress: archiveProgress }
         },
       })
-      renderAt(`/projects/${P}?stage=wrap-up`)
+      renderAt(`/projects/${P}`)
       await waitFor(() => expect(sent("project_close_status")).toHaveLength(1))
       // Check halfway between polls: shouldAdvanceTime also moves the clock with real time,
       // so margins stay far wider than that drift.
@@ -408,7 +407,7 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
           return closeStatusReads === 1 ? { state: "running", progress: archiveProgress } : { state: "settled", report: { ...archiveProgress, settled: true } }
         },
       })
-      renderAt(`/projects/${P}?stage=wrap-up`)
+      renderAt(`/projects/${P}`)
 
       expect(await screen.findByText(m.wrapup_closing())).toBeInTheDocument()
       await act(() => vi.advanceTimersByTimeAsync(2000))
@@ -428,7 +427,7 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
       project_wrap_up_status: () => status({ lifecycle: "closing", blocker: { blocker: "not_open", lifecycle: "closing" }, records: [recorded("clean_up"), recorded("trash"), recorded("archive")], current: null }),
       project_close_status: () => ({ state: "running", progress: archiveProgress }),
     })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
 
     expect(await screen.findByText(m.wrapup_closing())).toBeInTheDocument()
     expect(await screen.findByText(m.operation_progress_count({ done: "1", total: "2", unit: m.op_unit_files() }))).toBeInTheDocument()
@@ -441,8 +440,11 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
       project_list: () => [summary("closing")],
       project_wrap_up_status: () => status({ lifecycle: "closing", blocker: { blocker: "not_open", lifecycle: "closing" }, records: [recorded("clean_up"), recorded("trash"), recorded("archive")], current: null }),
     })
-    renderAt(`/projects/${P}?stage=wrap-up`)
+    renderAt(`/projects/${P}`)
     expect(await screen.findByText(m.wrapup_closing_state())).toBeInTheDocument()
+    // The notice sits above the tabs; the Sessions tab settling remounts it, so click the Stop on screen now.
+    await screen.findByRole("tab", { name: new RegExp(m.project_tab_sessions()) })
+    await waitFor(() => expect(screen.queryByLabelText(m.common_loading())).toBeNull())
     await user.click(screen.getByRole("button", { name: m.wrapup_stop_archive() }))
     await waitFor(() => expect(sent("project_close_stop")).toHaveLength(1))
   })
@@ -599,17 +601,17 @@ describe("Subjects and rigs…", { timeout: TEST_MS }, () => {
     expect(sent("project_set_subjects")).toEqual([])
   })
 
-  it("keeps Save unavailable without a rig", async () => {
+  it("saves with no rig", async () => {
     const user = userEvent.setup()
-    const { sent } = host(answers())
+    const { sent } = host(answers({ project_set_rigs: () => ({ ...record, revision: 5, rigIds: [] }) }))
     const dialog = await openSubjects(user)
     await user.click(within(dialog).getByRole("checkbox", { name: "RedCat" }))
     await user.click(within(dialog).getByRole("checkbox", { name: "Esprit" }))
     const save = within(dialog).getByRole("button", { name: m.settings_save() })
-    expect(save).toHaveAttribute("aria-disabled", "true")
-    expect(save).toHaveAccessibleDescription(expect.stringContaining(m.project_rig_required()))
+    expect(save).not.toHaveAttribute("aria-disabled", "true")
     await user.click(save)
-    expect(sent("project_set_rigs")).toEqual([])
+    await waitFor(() => expect(sent("project_set_rigs")).toHaveLength(1))
+    expect(sent("project_set_rigs")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, rigIds: [] })
   })
 })
 
@@ -707,6 +709,50 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     await save(dialog, user)
     await waitFor(() => expect(sent("project_set_goals")).toHaveLength(1))
     expect(sent("project_set_goals")[0]!.args).toMatchObject({ goals: [{ channel: "Ha", goalSeconds: 43_200 }] })
+  })
+
+  it("reads unmet, met, unmet as a goal goes 10 h, 9 h, 10 h, and the Project stays open (J22 S12)", async () => {
+    const user = userEvent.setup()
+    const IN_PROJECT_SECONDS = 34_200
+    let goalSeconds = 36_000
+    const tally = { frames: 114, seconds: IN_PROJECT_SECONDS, unknownExposureFrames: 0, unknownImageTypeFrames: 0 }
+    const { sent } = host(
+      answers({
+        project_get: () => ({ ...record, goals: [{ ...record.goals[0]!, goalSeconds }] }),
+        project_set_goals: (fields) => {
+          goalSeconds = (fields.goals as { goalSeconds: number }[])[0]!.goalSeconds
+          return { ...record, revision: 5 }
+        },
+        project_progress: () => ({
+          projectId: P,
+          revision: 4,
+          warnings: [],
+          goals: [{ goal: { ...record.goals[0]!, goalSeconds }, inProject: tally, captured: tally, met: IN_PROJECT_SECONDS >= goalSeconds, qualityBars: [], unknownForBar: 0 }],
+        }),
+      }),
+    )
+    const status = () => within(screen.getByRole("table", { name: m.project_goals_of({ name: "Cygnus HOO" }) })).queryByText(m.status_done())
+    const setHours = async (hours: string) => {
+      const edit = await screen.findByRole("button", { name: `${m.project_goals_edit()}…` })
+      await waitFor(() => expect(edit).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(edit)
+      const dialog = await screen.findByRole("dialog", { name: m.project_goals_edit() })
+      const field = within(within(dialog).getByRole("region", { name: "NGC 7000" })).getByRole("spinbutton", { name: m.goal_hours() })
+      await user.clear(field)
+      await user.type(field, hours)
+      await save(dialog, user)
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: m.project_goals_edit() })).toBeNull())
+    }
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    await waitFor(() => expect(sent("project_progress").length).toBeGreaterThan(0))
+    expect(status()).toBeNull()
+    await setHours("9")
+    await waitFor(() => expect(status()).not.toBeNull())
+    await setHours("10")
+    await waitFor(() => expect(status()).toBeNull())
+    expect(sent("project_set_goals").map((c) => (c.args.goals as { goalSeconds: number }[])[0]!.goalSeconds)).toEqual([32_400, 36_000])
+    expect(sent("project_close")).toEqual([])
   })
 
   it("asks before a template replaces the goals, then shows what the library kept", async () => {
@@ -990,5 +1036,48 @@ describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
     await run([...many(3, included, 0), ...many(2, unusable, 10), ...many(4, user, 20)])
     expect(await screen.findByText("3 / 9")).toBeInTheDocument()
     expect(screen.getByText(m.project_unusable_excluded({ count: "2" }))).toBeInTheDocument()
+  })
+})
+
+describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: TEST_MS }, () => {
+  const suggestion = { sessionId: S1, subjectId: "s1", rigId: "rig-redcat", basis: {}, blockers: [] }
+  const withInputs = () => ({ project_inputs: () => ({ ...INPUTS, suggestions: [suggestion] }) })
+  const cases: [string, ProjectSummary, string][] = [
+    ["no subject", { ...summary(), subjects: [] }, m.project_subject_required()],
+    ["no rig", { ...summary(), rigCount: 0 }, m.project_rig_required()],
+  ]
+
+  it.each(cases)("disables Apply and both suggestion buttons with %s, and the hover names it", async (_name, header, reason) => {
+    host({ ...withInputs(), project_list: () => [header] })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    const apply = await screen.findByRole("button", { name: `${m.project_apply()}…` })
+    expect(apply).toHaveAttribute("aria-disabled", "true")
+    expect(apply).toHaveAccessibleDescription(expect.stringContaining(reason))
+    const addAll = await screen.findByRole("button", { name: m.project_add_suggested({ count: 1 }) })
+    expect(addAll).toHaveAttribute("aria-disabled", "true")
+    expect(addAll).toHaveAccessibleDescription(expect.stringContaining(reason))
+  })
+
+  it("shows the row Add reason only on hover or focus, not before", async () => {
+    host({ ...withInputs(), project_list: () => [{ ...summary(), subjects: [] }] })
+    renderAt(`/projects/${P}`)
+    const user = userEvent.setup()
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    // The suggestion table is the second with row menus; its row menu is the last one.
+    await user.click((await screen.findAllByRole("button", { name: m.actions_for({ name: "–" }) })).at(-1)!)
+    const add = await screen.findByRole("menuitem", { name: m.verb_add() })
+    expect(add).toHaveAccessibleDescription(m.project_subject_required())
+    expect(screen.queryByText(m.project_subject_required(), { selector: ":not(.sr-only)" })).toBeNull()
+    await user.hover(add)
+    expect((await screen.findAllByText(m.project_subject_required())).some((e) => !e.classList.contains("sr-only"))).toBe(true)
+  })
+
+  it("enables Apply and Add suggested with one subject and one rig", async () => {
+    host(withInputs())
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    await waitFor(() => expect(screen.getByRole("button", { name: `${m.project_apply()}…` })).not.toHaveAttribute("aria-disabled", "true"))
+    expect(await screen.findByRole("button", { name: m.project_add_suggested({ count: 1 }) })).not.toHaveAttribute("aria-disabled", "true")
   })
 })

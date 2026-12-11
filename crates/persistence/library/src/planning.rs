@@ -12,8 +12,8 @@
 use platevault_model::{
     validate_lead_minutes, BlockReason, DefaultSiteSaved, DeliveryState, HomeCriteria,
     LibraryError, ObservingSite, PlanCriteria, PlanningSettings, PlanningSites, ReminderDelivery,
-    ReminderInput, ReminderLeadTime, ReminderSubscription, Revision, SiteInput, SiteSaved,
-    SubscriptionState, TargetPlan, WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
+    ReminderInput, ReminderLeadTime, ReminderSubscription, Revision, SiteInput, SiteRemoved,
+    SiteSaved, SubscriptionState, TargetPlan, WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -233,6 +233,95 @@ impl Catalog {
         Ok(saved)
     }
 
+    /// Remove a site at its expected revision and the settings revision read
+    /// with it (J15 S5c/S5d, spec 044 FR-013). Removing the default site makes
+    /// the first remaining site by name the default (J15 journey: "removing
+    /// the default site makes the first remaining site by name the default"),
+    /// or leaves no default when none remains, and then moves subscriptions as
+    /// [`Self::set_default_site`] does. Removing another site keeps the
+    /// settings as they are.
+    ///
+    /// shortcut: a site a reminder subscription or delivery names is refused
+    /// rather than cascading, because deliveries are kept history; revisit
+    /// when the spec says what removal does to them.
+    ///
+    /// `expected_next_default` is the successor the caller confirmed when the
+    /// default is removed; adding or renaming another site can change it
+    /// without changing either revision, so a different successor refuses as
+    /// a settings conflict. It is ignored when another site is removed.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown site; `Conflict` for a stale site or settings
+    /// revision or a successor other than `expected_next_default`;
+    /// `InvalidInput` naming `site` when reminders name it. Nothing is written
+    /// on failure.
+    pub async fn remove_site(
+        &self,
+        id: Uuid,
+        expected: Revision,
+        expected_settings: Revision,
+        expected_next_default: Option<Uuid>,
+    ) -> Result<SiteRemoved> {
+        let removed = write_txn!(self, |conn| {
+            let site = load_site(conn, id).await?;
+            if site.revision != expected {
+                return Err(conflict(id, site.revision));
+            }
+            let settings = load_settings(conn).await?;
+            if settings.revision != expected_settings {
+                return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
+            }
+            let referenced: i64 = sqlx::query_scalar(
+                "SELECT (SELECT count(*) FROM reminder_subscriptions WHERE site_id = ?1) + \
+                 (SELECT count(*) FROM reminder_deliveries WHERE site_id = ?1)",
+            )
+            .bind(id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+            if referenced > 0 {
+                return Err(LibraryError::invalid_field(
+                    "site",
+                    format!("site {id} is named by {referenced} reminder records"),
+                ));
+            }
+            let at = now()?;
+            let was_default = settings.default_site_id == Some(id);
+            let (settings, needs_reconfirmation) = if was_default {
+                let next_default: Option<String> = sqlx::query_scalar(
+                    "SELECT id FROM observing_sites WHERE id != ?1 ORDER BY name, id LIMIT 1",
+                )
+                .bind(id.to_string())
+                .fetch_optional(&mut *conn)
+                .await?;
+                let next_default = next_default.as_deref().map(parse_uuid).transpose()?;
+                if next_default != expected_next_default {
+                    return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
+                }
+                let next = settings.revision + 1;
+                sqlx::query(
+                    "UPDATE planning_settings SET default_site_id = ?1, revision = ?2, \
+                     updated_at = ?3 WHERE id = 1",
+                )
+                .bind(next_default.map(|site| site.to_string()))
+                .bind(db_revision(next)?)
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+                let scope = next_default.map_or(Reconfirm::All, Reconfirm::OffSite);
+                let moved = reconfirm(conn, scope, &at).await?;
+                (PlanningSettings { default_site_id: next_default, revision: next }, moved)
+            } else {
+                (settings, Vec::new())
+            };
+            sqlx::query("DELETE FROM observing_sites WHERE id = ?1")
+                .bind(id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            SiteRemoved { site_id: id, settings, needs_reconfirmation }
+        });
+        Ok(removed)
+    }
+
     /// Home's criteria at their revision; none at revision 0 when never saved.
     ///
     /// # Errors
@@ -372,6 +461,20 @@ impl Catalog {
         let mut conn = self.reader().await?;
         load_target(&mut conn, target).await?;
         load_plan(&mut conn, target).await
+    }
+
+    /// Every Planned Target's id, in id order.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the marks cannot be read.
+    pub async fn planned_target_ids(&self) -> Result<Vec<Uuid>> {
+        let mut conn = self.reader().await?;
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT target_id FROM target_plans WHERE planned = 1 ORDER BY target_id",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        ids.iter().map(|id| parse_uuid(id)).collect()
     }
 
     /// Mark or unmark a saved Target as Planned at the expected mark revision.

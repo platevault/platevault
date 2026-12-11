@@ -20,14 +20,8 @@ export const ACTIVITY_PAGE = 200
 export const locationsQuery = () => libraryQuery("libraryListLocations")
 /** Every location's scans, newest first: Activity's list. */
 export const scansQuery = () => libraryQuery("libraryListOperations", null, 0, ACTIVITY_PAGE)
-/** How many of a location's scans one page of `scanHistoryQuery` reads. */
-export const SCAN_PAGE = 20
-/**
- * The most pages `scanHistoryQuery` reads for one location, so opening Settings costs a fixed number of reads
- * however long the history is. Past it the read says older results were not checked.
- * shortcut: replays history in the UI; replace with the backend's per-scope status (astro_plan-1v86f).
- */
-export const SCAN_HISTORY_PAGES = 5
+/** Every location's frame count and footprint (LIB-FR-21), one read for the table. */
+export const footprintsQuery = () => libraryQuery("libraryLocationFootprints")
 
 /** A path's components as the library splits them (`components` in the catalog): `/` on Unix, `/` and `\` on Windows; empty and `.` parts dropped. */
 export function pathParts(path: NativePathWire): string[] {
@@ -43,91 +37,27 @@ export function pathParts(path: NativePathWire): string[] {
   return parts
 }
 
-/** The location's root: a path with no components. */
-export function isRootPath(path: NativePathWire): boolean {
-  return pathParts(path).length === 0
-}
-
 /** A scope's identity: its encoding and native components. Display text is never identity (two names can display alike). */
 export function scopeKey(scope: NativePathWire): string {
   return `${scope.encoding}:${pathParts(scope).join("/")}`
 }
 
-/** True when `done` is `scope` itself, the location's root, or a folder above `scope`, compared by native components. */
-function covers(done: NativePathWire, scope: NativePathWire): boolean {
-  if (isRootPath(done)) return true
-  if (done.encoding !== scope.encoding) return false
-  const [above, below] = [pathParts(done), pathParts(scope)]
-  return above.length <= below.length && above.every((part, index) => part === below[index])
-}
-
-/** True for a scan that finished reading: only its complete scopes were read. A failed or cancelled scan read nothing for sure. */
-function finished(scan: ScanOperation): boolean {
-  return scan.state === "completed" || scan.state === "partial"
-}
-
-/** One location's scan history, folded: its newest scan and the folders no finished scan has read since they failed. */
+/** One location's newest scan and the folders no finished scan has read since they failed. */
 export interface ScanHistory {
   latest: ScanOperation | null
-  /** Unread folders, newest failure first; the root is left out, as Rescan scans it. */
+  /** Unread folders, newest failure first; the root is left out, as Rescan scans it (`library_unread_scopes`). */
   unread: NativePathWire[]
-  /** How many scans were read. */
-  checked: number
-  /** True when older scans were left unread, so an older failure may be missing from `unread`. */
-  truncated: boolean
 }
 
 /**
- * Folds scans given newest first. A folder is unread when a scan could not read it and no newer finished scan read
- * it or a folder above it, without error on the way. A finished scan that read the root with no failure covers everything older, so the fold is then done.
- */
-export function scanFold() {
-  /** Each finished scan's read scopes, with the scan's own failed scopes: those and everything below them were not read. */
-  const cleared: { scopes: NativePathWire[]; failed: NativePathWire[] }[] = []
-  const unread = new Map<string, NativePathWire>()
-  let done = false
-  const isRead = (scope: NativePathWire) =>
-    cleared.some((c) => c.scopes.some((s) => covers(s, scope)) && !c.failed.some((f) => covers(f, scope)))
-  return {
-    get done() {
-      return done
-    },
-    add(scan: ScanOperation) {
-      if (done || scan.state === "running") return
-      for (const scope of scan.incompleteScopes) {
-        const key = scopeKey(scope)
-        if (!unread.has(key) && !isRead(scope)) unread.set(key, scope)
-      }
-      if (!finished(scan)) return
-      cleared.push({ scopes: scan.completeScopes, failed: scan.incompleteScopes })
-      // Only a scan that read the root and failed nowhere covers everything older.
-      done = scan.incompleteScopes.length === 0 && scan.completeScopes.some(isRootPath)
-    },
-    unread: () => [...unread.values()].filter((scope) => !isRootPath(scope)),
-  }
-}
-
-/**
- * One location's scans, folded newest first (`scanFold`), in pages of `SCAN_PAGE`, until a finished whole-location
- * scan, the end of the history, or `SCAN_HISTORY_PAGES` pages. Only the fold is kept, never the records.
+ * One location's newest scan and its unread folders, both read from the library. Keyed under
+ * `libraryListOperations`, so a refresh of a location's scans reads its unread folders again too.
  */
 export const scanHistoryQuery = (locationId: string) => ({
-  queryKey: [...libraryKey("libraryListOperations", locationId), "folded"] as const,
+  queryKey: [...libraryKey("libraryListOperations", locationId), "unread"] as const,
   queryFn: async (): Promise<ScanHistory> => {
-    const fold = scanFold()
-    let latest: ScanOperation | null = null
-    let checked = 0
-    for (let pageIndex = 0; pageIndex < SCAN_HISTORY_PAGES; pageIndex++) {
-      const page = await data(library.libraryListOperations(locationId, pageIndex * SCAN_PAGE, SCAN_PAGE))
-      latest ??= page[0] ?? null
-      for (const scan of page) {
-        fold.add(scan)
-        checked += 1
-        if (fold.done) return { latest, unread: fold.unread(), checked, truncated: false }
-      }
-      if (page.length < SCAN_PAGE) return { latest, unread: fold.unread(), checked, truncated: false }
-    }
-    return { latest, unread: fold.unread(), checked, truncated: true }
+    const [page, unread] = await Promise.all([data(library.libraryListOperations(locationId, 0, 1)), data(library.libraryUnreadScopes(locationId))])
+    return { latest: page[0] ?? null, unread }
   },
 })
 export const rigsQuery = () => libraryQuery("libraryListRigFilters")
@@ -149,6 +79,15 @@ export function invalidateSettingsReads(client: QueryClient): Promise<void> {
 /** True for the library's stale-revision answer. */
 export function isConflict(result: ActionResult<unknown>): boolean {
   return !result.ok && result.failure.source === "library" && result.failure.error.code === "conflict"
+}
+
+/**
+ * True for a failed write that may have committed: its reply was lost (an
+ * IPC failure) or the library could not tell (`persistence_failure`). Any
+ * other refusal wrote nothing.
+ */
+export function mayHaveCommitted(result: ActionResult<unknown>): boolean {
+  return !result.ok && (result.failure.source === "ipc" || result.failure.error.code === "persistence_failure")
 }
 
 /**

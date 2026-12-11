@@ -694,7 +694,7 @@ mod tests {
                 panel: false,
                 rig_id: id(2000 + index as u128),
                 origin: GroupOrigin::Framing,
-                optics: OpticsSignature::new(None, Some(250.0), None).unwrap(),
+                optics: OpticsSignature::new(None, None, Some(250.0), None).unwrap(),
                 framing: None,
                 position: u32::try_from(index).unwrap(),
                 sessions: basis_sessions,

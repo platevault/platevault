@@ -114,6 +114,24 @@ pub struct RigFilterValues {
     pub values: Vec<RigFilterValue>,
 }
 
+/// FILTER values as the writer keeps them: trimmed, empty values dropped and
+/// a value whose comparison key repeats kept at its first spelling. The Edit
+/// filters dialog asks the library for this (`library_normalize_filter_values`)
+/// instead of applying its own Unicode tables, so its no-op test is the
+/// writer's on any webview.
+#[must_use]
+pub fn writer_match_values(values: &[String]) -> Vec<String> {
+    let mut keys = HashSet::new();
+    values
+        .iter()
+        .filter(|value| {
+            let key = filter_key(value);
+            !key.is_empty() && keys.insert(key)
+        })
+        .map(|value| value.trim().to_owned())
+        .collect()
+}
+
 /// Validate a filter list for saving and return it normalized: names and
 /// values trimmed, repeated values of one filter dropped, bands deduplicated in
 /// [`Band`] order.
@@ -167,4 +185,110 @@ pub fn normalize_rig_filters(filters: &[RigFilter]) -> Result<Vec<RigFilter>, Li
         });
     }
     Ok(normalized)
+}
+
+/// A FILTER value a rig's Not now set aside (PLAN-EQ-FR-04, PLAN-EQ-AC-04):
+/// Settings → Equipment lists it under Hidden instead of as a notice. It
+/// changes no filter list, session or observation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct RigHiddenFilter {
+    pub equipment_id: Uuid,
+    pub value: String,
+}
+
+/// The writer's text rules as the Edit filters dialog must apply them
+/// (`apps/desktop-ui/src/features/settings/rig-filter-text.ts`): every
+/// character `str::trim` strips, and the comparison key of a sample set of
+/// strings around case, composition and whitespace. The dialog's tests check
+/// its own trim and key against this file, so the two cannot drift apart.
+/// Run with `PLATEVAULT_WRITE_FIXTURES=1` to rewrite it after a rule change.
+#[cfg(test)]
+mod writer_text_rules {
+    use super::{filter_key, writer_match_values};
+
+    #[test]
+    fn the_dialog_s_values_are_kept_as_the_writer_keeps_them() {
+        let typed: Vec<String> =
+            ["He\u{301}", " Hé ", "", " ", "HÉ", "\u{16EBB}", "\u{16EA0}", "IR"]
+                .map(String::from)
+                .into();
+        assert_eq!(writer_match_values(&typed), ["He\u{301}", "\u{16EBB}", "IR"]);
+    }
+
+    const FIXTURE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../apps/desktop-ui/src/features/settings/__fixtures__/writer-text-rules.json"
+    );
+
+    fn samples() -> Vec<String> {
+        let ranges = [
+            0x20..0x250,
+            0x370..0x530,
+            0x1E00..0x2000,
+            0x2100..0x2190,
+            0xFB00..0xFB07,
+            0xFF21..0xFF5B,
+            0x1_0400..0x1_0450,
+        ];
+        let mut samples: Vec<String> =
+            ranges.into_iter().flatten().filter_map(char::from_u32).map(String::from).collect();
+        samples.extend((0x300..0x370).filter_map(char::from_u32).map(|mark| format!("e{mark}")));
+        samples.extend(
+            [
+                " H\u{e9} ",
+                "He\u{301}",
+                "A\u{30A}",
+                "\u{212B}",
+                "\u{212A}",
+                "\u{2126}",
+                "\u{39F}\u{394}\u{39F}\u{3A3}",
+                "\u{3A3}\u{391}",
+                "\u{1100}\u{1161}\u{11A8}",
+                "\u{FEFF}Ha",
+                "\u{85}Ha\u{85}",
+                "\u{3000}Ha\u{2028}",
+                "\u{200B}Ha\u{200B}",
+                "Ha\r\n3nm",
+                "\u{130}",
+                "\u{1E9E}",
+            ]
+            .map(str::to_owned),
+        );
+        samples
+    }
+
+    fn rules() -> String {
+        let whitespace: Vec<u32> = (0..=0x10_FFFF)
+            .filter_map(char::from_u32)
+            .filter(|c| c.to_string().trim().is_empty())
+            .map(u32::from)
+            .collect();
+        let keys: Vec<[String; 2]> = samples()
+            .into_iter()
+            .map(|sample| {
+                let key = filter_key(&sample);
+                [sample, key]
+            })
+            .collect();
+        let json = serde_json::json!({ "whitespace": whitespace, "keys": keys });
+        format!("{}\n", serde_json::to_string(&json).expect("rules serialize"))
+    }
+
+    #[test]
+    fn the_dialog_fixture_matches_the_writer() {
+        let rules = rules();
+        if std::env::var_os("PLATEVAULT_WRITE_FIXTURES").is_some() {
+            std::fs::write(FIXTURE, &rules).expect("fixture written");
+        }
+        let saved = std::fs::read_to_string(FIXTURE).unwrap_or_default();
+        // Compare values, not bytes: a Windows checkout may end the file with
+        // CRLF, and serde_json's key order depends on enabled features.
+        let parse = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok();
+        assert!(
+            parse(&saved).is_some() && parse(&saved) == parse(&rules),
+            "{FIXTURE} is stale; rerun with PLATEVAULT_WRITE_FIXTURES=1 and update the dialog"
+        );
+    }
 }

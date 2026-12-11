@@ -103,7 +103,7 @@ pub fn place(
             rig_id: rig,
             name: GroupName::new(&format!("Rig {}", groups.len() + 1)).unwrap(),
             origin: GroupOrigin::Framing,
-            optics: OpticsSignature::new(None, Some(250.0), None).unwrap(),
+            optics: OpticsSignature::new(None, None, Some(250.0), None).unwrap(),
             framing: None,
         });
         id

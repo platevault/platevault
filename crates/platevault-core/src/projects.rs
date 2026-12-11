@@ -75,8 +75,12 @@ pub struct ProjectInputs {
     pub panel_offers: Vec<crate::project_groups::PanelOffer>,
 }
 
-const UNKNOWN_OPTICS: OpticsSignature =
-    OpticsSignature { camera_id: None, focal_length_mm: None, reducer: None };
+const UNKNOWN_OPTICS: OpticsSignature = OpticsSignature {
+    camera_id: None,
+    telescope_id: None,
+    focal_length_mm: None,
+    reducer_id: None,
+};
 
 impl Library {
     /// The Project's Sessions step. Read-only.

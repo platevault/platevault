@@ -358,10 +358,54 @@ jobs:
       # no-Rust contract-declaration drift gate below. That last one runs on the
       # frontend and spec-contract lanes, so gating this install on `rust` alone
       # left it calling a `just` that was never installed.
-      - uses: taiki-e/install-action@v2
+      #
+      # On Windows, `just` and `nextest` are installed by the pwsh step below,
+      # and install-action is not used at all. The windows-2025-vs2026 image
+      # (windows-latest from 2026-12) ships no `unzip`, and install-action
+      # starts Bash for every tool (action.yml runs main.sh), which fails there
+      # with a misleading "bash startup failure" error.
+      # shortcut: pinned just and nextest versions, bump by hand; drop this
+      # step once taiki-e/install-action#2079 lands or the image regains unzip.
+      - name: Install just and nextest (Windows, no Bash)
         if: >-
+          runner.os == 'Windows' && (
           needs.changes.outputs.rust == 'true' || needs.changes.outputs.frontend == 'true' ||
-          needs.changes.outputs.spec_contracts == 'true'
+          needs.changes.outputs.spec_contracts == 'true')
+        shell: pwsh
+        env:
+          JUST_VERSION: 1.59.0
+          # From casey/just SHA256SUMS for 1.59.0; matches install-action's manifest.
+          JUST_SHA256: 9c5463e2d0974e31bee71346aa5cbf19167de1585a4abc1bae7b3b04604ea9c0
+          NEXTEST_VERSION: 0.9.152
+          # From the release's cargo-nextest-0.9.152-x86_64-pc-windows-msvc.sha256.
+          NEXTEST_SHA256: cc6bf4b6a7ac18e462cd6c9bae67e26921b888249c2988c6acabf3df387ed9d6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "just-$env:JUST_VERSION-x86_64-pc-windows-msvc.zip"
+          $zip = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest -Uri "https://github.com/casey/just/releases/download/$env:JUST_VERSION/$name" -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($hash -ne $env:JUST_SHA256) { throw "just checksum mismatch: got $hash, want $env:JUST_SHA256" }
+          $dir = Join-Path $env:RUNNER_TEMP 'just-bin'
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+          & (Join-Path $dir 'just.exe') --version
+
+          $name = "cargo-nextest-$env:NEXTEST_VERSION-x86_64-pc-windows-msvc.zip"
+          $zip = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest -Uri "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$env:NEXTEST_VERSION/$name" -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($hash -ne $env:NEXTEST_SHA256) { throw "nextest checksum mismatch: got $hash, want $env:NEXTEST_SHA256" }
+          $dir = Join-Path $env:RUNNER_TEMP 'nextest-bin'
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+          & (Join-Path $dir 'cargo-nextest.exe') nextest --version
+
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        if: >-
+          runner.os != 'Windows' && (
+          needs.changes.outputs.rust == 'true' || needs.changes.outputs.frontend == 'true' ||
+          needs.changes.outputs.spec_contracts == 'true')
         with:
           tool: just,nextest
 
@@ -627,6 +671,19 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x1024x24"
           cargo nextest run --profile ci -p desktop_shell --no-tests=fail
           -E 'binary(catalog_owner_process) | test(/refusal_tests::/)'
+
+      # The dev MCP bridge endpoint code exists only with `dev-tools`, and the
+      # desktop_shell pair (the binary the E2E harness launches) also needs
+      # `e2e` to run two copies at once. The steps above build neither, so the
+      # endpoint unit tests and the two-app process tests run here, under Xvfb.
+      - name: MCP bridge endpoint tests (Linux, Xvfb, e2e + dev-tools)
+        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
+        env:
+          PV_REQUIRE_DISPLAY: '1'
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x1024x24"
+          cargo nextest run --profile ci -p desktop_shell --features e2e,dev-tools --no-tests=fail
+          -E 'binary(mcp_bridge_endpoints) | test(/mcp_bridge_endpoint::/)'
 
       # nextest does not run doctests; keep them in a dedicated step. Doctest
       # output is OS-agnostic, so Linux-only avoids running it 3x.
@@ -979,6 +1036,12 @@ jobs:
       # port must be free, the server must stay alive and must serve this run's marker.
       - name: Install Playwright chromium (desktop-ui)
         run: pnpm --filter @platevault/desktop-ui exec playwright install --with-deps chromium
+      # J42 keyboard-only driver (apps/desktop-ui/e2e): the @astro-plan/desktop step above runs tests/e2e, not this directory. The list line shows all six cases in the log.
+      - name: J42 keyboard driver (desktop-ui)
+        working-directory: apps/desktop-ui
+        run: |
+          pnpm exec playwright test e2e/j42-keyboard.spec.ts --list
+          pnpm exec playwright test e2e/j42-keyboard.spec.ts
       - name: Rendered census budgets (desktop-ui, dev server)
         working-directory: apps/desktop-ui
         timeout-minutes: 15
@@ -1070,6 +1133,42 @@ jobs:
   # `just` — so it adds negligible wall-clock time to the post-merge queue.
   # It is NOT a branch-protection required check; it is a canary that surfaces
   # accumulated debt on main before it can block a contributor's PR.
+  # The release publishing scripts on each runner OS the release matrix uses,
+  # keyless: real Windows paths with spaces and CRLF checkouts, and macOS's
+  # runner. It also checks the shape of build-installers.yml and
+  # signed-build-check.yml (one publish job behind the whole matrix, no
+  # mapfile, no --clobber, a keyless candidate guard before the signing job),
+  # and scripts/macos-check-app-signature.sh with stubbed codesign. It
+  # reads no secret and writes no release.
+  release-scripts:
+    name: Release scripts (${{ matrix.os }})
+    needs: changes
+    if: >-
+      needs.changes.outputs.scripts == 'true'
+      || contains(needs.changes.outputs.all_files, '.github/workflows/build-installers.yml')
+      || contains(needs.changes.outputs.all_files, '.github/workflows/signed-build-check.yml')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Release publishing tests
+        run: node scripts/release/release-publish.test.mjs
+      - name: Updater signature verifier tests
+        run: node scripts/release/verify-updater-signatures.test.mjs
+      # Stubbed codesign and hdiutil; needs bash and openssl, so not Windows.
+      - name: macOS signature checker tests
+        if: runner.os != 'Windows'
+        run: node scripts/release/macos-check-app-signature.test.mjs
+
   dead-caller-main:
     name: Dead-caller ratchet (main)
     if: github.event_name == 'push'
@@ -1082,7 +1181,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just
       - name: Dead-caller ratchet

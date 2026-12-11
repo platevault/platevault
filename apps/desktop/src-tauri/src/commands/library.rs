@@ -86,7 +86,7 @@ pub enum TargetInput {
 }
 
 /// Explicit camera/optical-train fields. `id` is absent on create.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(specta::Type)]
 pub struct EquipmentInput {
@@ -362,18 +362,28 @@ pub async fn library_associate_target(
     library.catalog().associate_target(&expected, target_id).await.map_err(fail(Some(target_id)))
 }
 
-/// Durably save confirmed user equipment evidence.
+/// Durably save confirmed user equipment evidence, as one user submit:
+/// `submission_id` is minted once per submit and sent again on each retry, so
+/// a retry of a save that committed returns its recorded result and writes
+/// nothing (PLAN-EQ-FR-06).
 ///
 /// # Errors
-/// `InvalidInput` for invalid fields or an update without an id; `Conflict` for a
-/// stale revision.
+/// `InvalidInput` for invalid fields, an update without an id or a
+/// `submission_id` already used for another request; `Conflict` for a stale
+/// revision.
 #[tauri::command]
 #[specta::specta]
 pub async fn library_save_equipment(
     library: State<'_, Arc<Library>>,
     equipment: EquipmentInput,
     expected_revision: Option<Revision>,
+    submission_id: Uuid,
 ) -> Reply<Equipment> {
+    let submission = super::rigs::submission(
+        submission_id,
+        "library_save_equipment",
+        &(&equipment, expected_revision),
+    )?;
     let id = match (equipment.id, expected_revision) {
         (Some(id), _) => id,
         (None, None) => Uuid::new_v4(),
@@ -399,7 +409,11 @@ pub async fn library_save_equipment(
         state: AssociationState::Confirmed,
         provenance: Provenance::User,
     };
-    library.catalog().save_equipment(&record, expected_revision).await.map_err(fail(Some(id)))
+    library
+        .catalog()
+        .save_equipment_as(&record, expected_revision, Some(&submission))
+        .await
+        .map_err(fail(Some(id)))
 }
 
 /// Every saved rig, by name: the rig pickers' list (id, name and the
@@ -623,6 +637,50 @@ pub async fn library_list_operations(
     limit: u32,
 ) -> Reply<Vec<ScanOperation>> {
     library.catalog().list_operations(location_id, offset, limit).await.map_err(fail(location_id))
+}
+
+/// One location's catalogued frames: how many and the bytes they take.
+#[derive(Clone, Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LocationFootprint {
+    pub location_id: Uuid,
+    pub frame_count: u64,
+    pub footprint_bytes: u64,
+}
+
+/// Every registered location's frame count and footprint: its live frames not
+/// recorded Missing and the bytes they take (LIB-FR-21).
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be read.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_location_footprints(
+    library: State<'_, Arc<Library>>,
+) -> Reply<Vec<LocationFootprint>> {
+    let footprints = library.catalog().location_footprints().await.map_err(fail(None))?;
+    Ok(footprints
+        .into_iter()
+        .map(|f| LocationFootprint {
+            location_id: f.location_id,
+            frame_count: f.frame_count,
+            footprint_bytes: f.footprint_bytes,
+        })
+        .collect())
+}
+
+/// The folders of one location no finished scan has read since they failed,
+/// newest failure first, the root left out (LIB-FR-06).
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be read.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_unread_scopes(
+    library: State<'_, Arc<Library>>,
+    location_id: Uuid,
+) -> Reply<Vec<NativePath>> {
+    library.catalog().unread_scopes(location_id).await.map_err(fail(Some(location_id)))
 }
 
 /// Durable Activity in one common status vocabulary, newest first: scans, measurement

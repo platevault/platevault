@@ -35,7 +35,6 @@ export function SubjectsRigsDialog({ project, onClose }: { project: Project; onC
   const rigs = useQuery(equipmentQuery())
   const rigsFailure = rigs.error ? failureOf(rigs.error) : null
   const label = m.settings_save()
-  const missing = subjects.length === 0 ? m.project_subject_required() : rigIds.length === 0 ? m.project_rig_required() : null
   const closeOnConflict = (result: ActionResult<Project>) => {
     if (!result.ok && result.failure.source === "library" && result.failure.error.code === "conflict") {
       toast({ message: failureMessage(m, result.failure) })
@@ -47,7 +46,6 @@ export function SubjectsRigsDialog({ project, onClose }: { project: Project; onC
     id: "save-subjects-rigs",
     label,
     kind: "primary",
-    unavailable: missing ? { action: m.actions_blocked({ action: label }), reason: missing, blockers: [] } : undefined,
     run: async () => {
       let revision = saved.revision
       const subjectIds = subjects.map((s) => s.targetId)

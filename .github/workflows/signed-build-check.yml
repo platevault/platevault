@@ -1,0 +1,178 @@
+name: Signed build check
+
+# Builds the macOS app the way a release signs it, checks the signatures, and
+# writes the results to the run's job summary. It keeps no bundle: no release,
+# no tag, no updater manifest and no workflow artifact. The job
+# token is read-only (contents: read), it calls `tauri build`, not
+# tauri-action, and it creates no release, tag or updater manifest.
+#
+# It proves, without a release, that the signing secrets still work:
+#   - scripts/macos-import-signing-identity.sh imports MACOS_SELF_SIGNED_P12
+#     into a temporary keychain; the bundler signs the .app and .dmg with it;
+#   - scripts/macos-check-app-signature.sh fails the job unless both carry the
+#     certificate pinned in scripts/release/macos-signing-cert.sha256 and pass
+#     `codesign --verify --deep --strict`, and so does the .app inside each
+#     .dmg, attached read-only;
+#   - the bundler signs the updater .app.tar.gz with TAURI_SIGNING_PRIVATE_KEY,
+#     and scripts/release/verify-updater-signatures.mjs fails the job unless
+#     its .sig verifies against the public key in tauri.conf.json.
+#
+# It runs only on a repository_dispatch of type signed-build-check, never on
+# a pull request or a push. GitHub runs a repository_dispatch from the
+# default branch's copy of this file, so no branch or tag can pick an older
+# definition with a weaker guard (a workflow_dispatch would run whatever copy
+# the chosen ref holds). The candidate to build is data in the payload: main,
+# an rc/vX.Y.Z-rc.N tag, or a full commit SHA. Dispatch it with
+#
+#   gh api repos/platevault/platevault/dispatches \
+#     -f event_type=signed-build-check -f 'client_payload[candidate]=main'
+#
+# The build runs the checked-out scripts with both signing keys, so it builds
+# only reviewed code: the keyless `guard` job checks out main (trusted code,
+# not the candidate), resolves the candidate to a SHA with
+# scripts/release/check-dispatch-ref.mjs and refuses it unless that SHA is an
+# ancestor of main, before a step that loads a secret runs. The build checks
+# out exactly that SHA. Pull-request CI stays keyless.
+
+on:
+  repository_dispatch:
+    types: [signed-build-check]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: signed-build-check-${{ github.event.client_payload.candidate }}
+  cancel-in-progress: true
+
+jobs:
+  # Keyless: it reads no secret. It runs the guard from main, with main's
+  # history, so the commit under test cannot change its own check.
+  guard:
+    name: Refuse a commit that is not on main
+    # repository_dispatch always runs from the default branch; the check
+    # keeps a trigger added later from running this job from another ref.
+    if: github.event_name == 'repository_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      # The candidate reaches the script through env, never interpolated into
+      # the shell.
+      - name: Resolve the candidate to a commit of main
+        id: resolve
+        env:
+          CANDIDATE: ${{ github.event.client_payload.candidate }}
+        run: |
+          set -euo pipefail
+          sha="$(node scripts/release/check-dispatch-ref.mjs "${CANDIDATE}" --main HEAD)"
+          echo "sha=${sha}" >> "${GITHUB_OUTPUT}"
+
+  macos:
+    name: Signed macOS build (no publish)
+    needs: guard
+    # The signing steps run only on the dispatch from the default branch,
+    # whatever triggers are added above later.
+    if: github.event_name == 'repository_dispatch' && github.ref == 'refs/heads/main' && needs.guard.outputs.sha != ''
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.guard.outputs.sha }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@1.99.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "release-macos-latest"
+          save-if: false
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.17.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Import the self-signed macOS signing identity
+        env:
+          MACOS_SELF_SIGNED_P12: ${{ secrets.MACOS_SELF_SIGNED_P12 }}
+          MACOS_SELF_SIGNED_P12_PASSWORD: ${{ secrets.MACOS_SELF_SIGNED_P12_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+        run: bash scripts/macos-import-signing-identity.sh
+
+      # The import script writes nothing when the secrets are absent, which a
+      # release accepts as ad-hoc signing. This check exists to prove signing,
+      # so an ad-hoc build fails it.
+      - name: Require the imported identity
+        run: |
+          if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "::error::no signing identity was imported; set MACOS_SELF_SIGNED_P12 and MACOS_SELF_SIGNED_P12_PASSWORD"
+            exit 1
+          fi
+
+      - name: Build and sign the app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        # The same call form as build-installers.yml's candidate step.
+        run: pnpm --dir apps/desktop exec tauri build
+
+      - name: Check the macOS app and dmg signatures
+        id: codesign
+        shell: bash
+        env:
+          MACOS_REQUIRE_SIGNED: '1'
+        run: |
+          set -o pipefail
+          bash scripts/macos-check-app-signature.sh 2>&1 | tee "${RUNNER_TEMP}/codesign.log"
+
+      # Also writes a table of each payload's result to the job summary.
+      - name: Verify the updater signatures
+        if: always() && steps.codesign.conclusion != 'skipped'
+        shell: bash
+        run: node scripts/release/verify-updater-signatures.mjs --leg darwin "$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/release/bundle/macos"
+
+      # The signing identity, whether each certificate matched the pin, and the
+      # codesign result per bundle. The log holds names, authorities and public
+      # certificate fingerprints only.
+      - name: Summarise the signature checks
+        if: always() && steps.codesign.conclusion != 'skipped'
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.codesign.outcome }}
+          CANDIDATE: ${{ github.event.client_payload.candidate }}
+        run: |
+          {
+            echo "### macOS code signatures: ${OUTCOME}"
+            echo
+            echo "Candidate: \`${CANDIDATE}\` at \`$(git rev-parse HEAD)\`; identity: \`${APPLE_SIGNING_IDENTITY:-none imported}\`"
+            echo
+            echo '```'
+            grep -E '^(Checking the|Authority=|Identifier=|Signature|::error::|::warning::)|is signed by|valid on disk|satisfies its Designated' "${RUNNER_TEMP}/codesign.log" || echo 'no codesign output'
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      # An absent keychain (the import wrote nothing) is fine; a failed
+      # deletion is reported.
+      - name: Delete the macOS signing keychain
+        if: always()
+        shell: bash
+        run: |
+          keychain="${RUNNER_TEMP}/platevault-signing.keychain-db"
+          if [ -e "${keychain}" ] && ! security delete-keychain "${keychain}"; then
+            echo "::warning::could not delete the signing keychain ${keychain}"
+          fi

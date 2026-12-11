@@ -28,8 +28,8 @@ pub use per_type::{
 };
 pub use registry::{TokenDefinition, TokenRegistry, TokenTransform, V1_REGISTRY};
 pub use resolver::{
-    resolve, resolve_pattern_str, resolve_v1, MetadataBundle, ResolveError, ResolveResult,
-    ResolverConfig,
+    resolve, resolve_pattern_str, resolve_token_value, resolve_v1, MetadataBundle, ResolveError,
+    ResolveResult, ResolverConfig,
 };
 pub use validator::{validate, ValidateError, ValidateResult, ValidationWarning};
 

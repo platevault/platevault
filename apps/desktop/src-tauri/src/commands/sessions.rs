@@ -355,3 +355,6 @@ fn stub_session_m42_oiii() -> AcquisitionSession {
         ],
     }
 }
+
+/// Spec 062 US2 group queries (`panel_group.*`, `mosaic.*`).
+pub mod groups;

@@ -76,6 +76,34 @@ impl MetadataExtractor for XisfExtractor {
     }
 }
 
+/// The most leading bytes of a file [`XisfExtractor`] reads as its header:
+/// the 16-byte preamble and the largest XML header `xisf-header` accepts.
+pub const HEADER_PREFIX_MAX: usize = 16 + 8 * 1024 * 1024;
+
+impl XisfExtractor {
+    /// [`MetadataExtractor::extract`] over `bytes` already read from the start
+    /// of the file at `path`, so a caller that hashed those bytes reads the
+    /// header of exactly them. `path` names the file in errors only.
+    ///
+    /// # Errors
+    /// As [`MetadataExtractor::extract`]; a prefix shorter than the header
+    /// it declares is an I/O error.
+    pub fn extract_from_prefix(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+    ) -> Result<Option<RawFileMetadata>, MetadataExtractError> {
+        let header =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Header::parse(bytes)))
+                .map_err(|_| MetadataExtractError::Parse {
+                    path: path.display().to_string(),
+                    msg: "the XISF header parser panicked on malformed header bytes".to_owned(),
+                })?
+                .map_err(|e| map_err(&e, path))?;
+        Ok(Some(parse_header(&header)))
+    }
+}
+
 /// Map an `xisf_header::Error` onto this crate's error contract: signature,
 /// size, encoding, and I/O failures are `Io`; XML/attribute syntax errors are
 /// `Parse`.

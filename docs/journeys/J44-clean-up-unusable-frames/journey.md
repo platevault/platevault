@@ -31,7 +31,7 @@ The user moves library-Unusable frames belonging to Project `NGC 7000 HOO` to th
 ## Steps
 
 ### S1 — Open Project Wrap up and review Trash eligibility {#S1}
-- **Do:** In `NGC 7000 HOO`, open Wrap up. In Clean up, select removal of the Project's Symlinks View, review the file list, and proceed. Open Trash and read its rejected-frame offer and refusals.
+- **Do:** In `NGC 7000 HOO`, open Wrap up… from the Project menu, select removal of the Project's Symlinks View in Clean up, review the file list, and proceed. On Move to Trash, read its rejected-frame offer and refusals.
 - **Expect:** Trash offers exactly 10 of this Project's library-Unusable frames: the two 18 Sep frames, four 30 Sep frames other than F-dup, F-ab and F-res, and MX-1 and MX-2. It lists three refusals: F-prep because open Project `NGC 7000 Ha deep` still has it in its View; F-dup because one copy is on `Scratch`, which has no OS Trash; and C-x because `Cold-1 captures` is Offline. F-res is eligible: PlateVault records no Result lineage, and an Output file is not a custody reason.
 - **Expect (negative):** No Usable or Unreviewed frame is offered. The offer includes only Unusable frames in this Project's sessions, not every Unusable frame in the library. No capture moves before confirmation, and no link or copy from another Project's View is moved.
 - **Trace:** PRJ-FR-14, PRJ-FR-15 · STO-FR-14, STO-FR-15 · D-W93, D-W97
@@ -40,7 +40,7 @@ The user moves library-Unusable frames belonging to Project `NGC 7000 HOO` to th
 - **Do:** With Trash's review open, use the P5 helper to change F-drift in place. Confirm the selected rejected-frame move. Read progress, Activity and the summary, then restore F-drift's recorded bytes and mtime with the helper.
 - **Expect:** The review lists each selected frame's physical copies, identities and SHA-256. MX-1 lists both copies. Re-verification refuses F-drift because its bytes changed after review; the other nine frames move, comprising ten physical files because both MX-1 copies move. The summary names nine moved frames, one drift refusal and no permanent deletion. No View links are moved with these captures.
 - **Expect (negative):** Nothing outside registered Captures locations moves. Both copies of F-dup, F-prep and C-x remain at their original paths. No other file changes.
-- **Trace:** STO-FR-14, STO-FR-15 · STO-AC-18, STO-AC-19 · PRJ-FR-15 · D19, D-W43
+- **Trace:** STO-FR-14 (primary), STO-FR-15 · STO-AC-18, STO-AC-19 · PRJ-FR-15 · D19, D-W43
 
 ### S3 — Confirm the Trashed records are hidden {#S3}
 - **Do:** Read Sessions, Targets, the affected Project's totals and frame review for `4 Oct M 33`; rescan `Astro-T7/Captures` and `Backup/Captures`.

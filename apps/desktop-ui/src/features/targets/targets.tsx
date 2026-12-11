@@ -9,12 +9,19 @@
  *   the night's darkness window and Moon, once (PLAN-TGT-FR-07). Actions:
  *   Moon limits….
  * - Views: My targets (the default), Browse catalogues (`?mode=browse`) and
- *   Planned (`?view=planned`). The night's plan has no library read yet
- *   (astro-plan-wre19.14), so Planned shows that it isn't available.
- * - Toolbar: search over My targets, the library, the bundled catalogues and
- *   the online lookup (`?q=`); the facets Catalogues (Browse), Suitable filters and
- *   Favourite; Presets ▾; with a Project context (`?project=`, "Open in
- *   Planner") Clear Project; the rig selector (no rig, each saved rig from
+ *   Planned (`?view=planned`): every window of every Planned Target over
+ *   the page's night and the six after it, grouped by night
+ *   (`planning_review_plan_calendar_export`). Its header adds Export
+ *   calendar… (one `.ics` of all of them) and Enable notifications… (every
+ *   Planned Target's reminders at one lead time).
+ * - Filter bar (targets-filter-bar.tsx), above every view's list, the same
+ *   controls once in each view: the search narrows the rows by name and
+ *   catalogue ID (`?q=`; "Search online", `?lookup=1`, asks the library, the
+ *   bundled catalogues and the online lookup instead); the facets
+ *   Catalogues, Suitable filters and Favourite; Presets ▾; the planning
+ *   criteria, which only filter; Clear Project (with a Project context); the
+ *   match count; Clear filters while a filter is active.
+ * - Toolbar: the rig selector (no rig, each saved rig from
  *   `library_list_equipment`, or this Project's rigs) picks the rigs Fit,
  *   the Filters strip and the presets plan for (PLAN-TGT-FR-11).
  * - Rows: the library sorts (unknown values last, catalogue order); a header
@@ -29,15 +36,15 @@
  * Without Home's criteria the rows still list: the planning values read
  * unknown with that reason, and the page's notice sends the user to Home.
  */
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { CalendarClock, Check, Crosshair, MoonStar, Search, Star, Telescope } from "lucide-react"
+import { BellRing, CalendarArrowDown, CalendarClock, Check, Crosshair, MoonStar, Search, Star, Telescope } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
-import { library, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
+import { library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCriteria, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
-import { EmptyState, type PageNotice } from "@/components/app/feedback"
+import { ActionError, EmptyState, type PageNotice } from "@/components/app/feedback"
 import type { FacetPatch } from "@/components/app/filter-bar"
 import { NightPicker, SitePicker } from "@/components/app/pickers"
 import { failureMessage } from "@/components/app/run-result"
@@ -46,11 +53,14 @@ import { MoonLimitsDialog } from "@/components/domain/moon-limits"
 import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
 import { AltitudeSpark, DarkLine, MoonLine, type Darkness } from "@/components/domain/sky-lines"
 import { ListPage } from "@/components/templates/list-page"
+import { DetailPage } from "@/components/templates/detail-page"
 import { formatCount, formatDegrees, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { suitableFacet } from "./good-tonight"
 import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown } from "./parts"
-import { equipmentQuery, libraryQueryWhen, presetsQuery, sitesQuery, targetsWrite } from "./queries"
+import { PlannedCalendar, plannedNights } from "./planned-calendar"
+import { ExportPlanCalendarDialog, PlanRemindersDialog, usePlanNotificationsNotice } from "./planned-tools"
+import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite } from "./queries"
 import { useResultAction } from "./search"
 import { darknessTonight, moonTonight, sparkNight, sparkOf } from "./sky-tonight"
 import {
@@ -74,6 +84,8 @@ import {
   targetsQuery,
   viewSearch,
 } from "./targets-model"
+import { initialCriteria, sameCriteria } from "./targets-filter"
+import { TargetsFilterBar, useCriteriaFilter } from "./targets-filter-bar"
 import { activePreset, parsePresetId, presetItems, RenamePresetDialog, usePresetWrites } from "./targets-presets"
 
 /** Searches start at two characters, as the library's search does. */
@@ -101,17 +113,31 @@ export function TargetsPage() {
   // The URL's site wins; without one the shared planning site applies (J20 S7).
   const state = { ...readState(search), siteId: search.site ?? shared }
   const query = (search.q ?? "").trim()
-  const searching = query.length >= MIN_QUERY
+  // The bar's search narrows the list; "Search catalogues and online" (`?lookup=1`) asks the library instead.
+  const searching = query.length >= MIN_QUERY && String(search.lookup ?? "") === "1"
 
   const sites = useQuery(sitesQuery())
-  const listed = state.view !== "planned" && !searching
-  const page = useQuery(libraryQueryWhen("planningTargetRows", listed ? [targetsQuery(state)] : null))
+  const planned = state.view === "planned"
+  // The Planned view reads the page too, for its site, night and criteria.
+  // The bar's search, Catalogues and edited criteria filter in the library, before it pages (PLAN-TGT-FR-15).
+  const criteriaEdits = useCriteriaFilter()
+  // The criteria the bar last started from: edits equal to them filter nothing.
+  const startedFrom = useRef<PlanCriteria | null>(null)
+  const edited = criteriaEdits.whole && !sameCriteria(criteriaEdits.whole, startedFrom.current) ? criteriaEdits.whole : null
+  // The Planned view reads every match: its windows are intersected with these rows, so a paged list would drop matches past the cap. Only the library table is paged.
+  const listQuery: TargetsQuery_Deserialize = { ...targetsQuery(state), catalogues: state.catalogues, text: query || null, criteria: edited, ...(planned ? { limit: null } : {}) }
+  // The previous page stays while a filter change reads the next one.
+  const page = useQuery({ ...libraryQueryWhen("planningTargetRows", searching ? null : [listQuery]), placeholderData: keepPreviousData })
+  const pageBasis = page.data?.basis ?? null
+  const planQuery: PlanCalendarQuery_Deserialize | null =
+    planned && pageBasis ? { siteId: pageBasis.site.id, firstNight: pageBasis.night, nights: PLAN_NIGHTS, criteria: pageBasis.criteria, moonCurves: state.rigs } : null
+  const plan = useQuery(libraryQueryWhen("planningReviewPlanCalendarExport", planQuery ? [planQuery] : null))
   const presets = useQuery(presetsQuery(state.rigs))
   const equipment = useQuery(equipmentQuery())
   const results = useQuery(libraryQueryWhen("targetsSearch", searching ? [query] : null))
   // Tonight's date at the default site, for Today, only while another night is chosen.
   const tonight = useQuery(libraryQueryWhen("planningTonight", state.night ? [{ night: null }] : null))
-  const [dialog, setDialog] = useState<"moon" | "rename" | null>(null)
+  const [dialog, setDialog] = useState<"moon" | "rename" | "plan-export" | "plan-reminders" | null>(null)
   const settings = useQuery(libraryQueryWhen("workflowSettingsGet", dialog === "moon" ? [] : null))
 
   const setParams = (patch: SearchParams) => void navigate({ to: "/targets", search: cleaned({ ...search, ...patch }), replace: true })
@@ -127,7 +153,11 @@ export function TargetsPage() {
 
   const data: TargetsPage_Serialize | undefined = page.data
   const rows = data?.rows ?? []
-  // The library filters (Favourite, Suitable filters, the Project's subjects) and sorts before it pages (PLAN-TGT-FR-15).
+  const home = useQuery(libraryQueryWhen("planningHomeCriteria", data && !data.storedCriteria ? [] : null))
+  const initial = initialCriteria({ page: data ?? null, home: home.data?.criteria ?? null })
+  startedFrom.current = initial
+  const criteria = criteriaEdits.bind(initial)
+  const searchBox = useSearchBox(search.q ?? "", (q) => setParams({ q: q || undefined }))
   const shown: RowView[] = rows.map((row, position) => ({ row, position }))
   const projectId = state.projectId
   const projectName = projectId ? (rows.flatMap((r) => r.projects).find((p) => p.projectId === projectId)?.name ?? null) : null
@@ -147,11 +177,10 @@ export function TargetsPage() {
   }
 
   const facets: Facet[] = []
-  if (state.view === "browse")
-    facets.push({ id: "cat", label: m.targets_catalogues(), kind: "multi", value: state.catalogues, options: CATALOGUES.map((c) => ({ value: c, label: catalogueName(c) })) })
-  if (data && data.bands.length > 0) facets.push(suitableFacet(m, data.bands, state.suitableBands))
-  if (state.view !== "planned")
-    facets.push({
+  facets.push({ id: "cat", label: m.targets_catalogues(), kind: "multi", value: state.catalogues, options: CATALOGUES.map((c) => ({ value: c, label: catalogueName(c) })) })
+  // Suitable filters stays in the bar without graded bands; it then has nothing to pick.
+  facets.push(suitableFacet(m, data?.bands ?? [], state.suitableBands))
+  facets.push({
       id: "fav",
       label: m.targets_favourite(),
       kind: "single",
@@ -164,10 +193,17 @@ export function TargetsPage() {
   // Clear empties every facet in one patch, so the URL changes once with all of them.
   const onFacets = (patch: FacetPatch) => setParams(facetSearch(patch))
 
-  const toolbarActions: Action[] = []
-  if (state.preset || activeSaved) toolbarActions.push({ id: "clear-preset", label: m.targets_clear_preset(), run: () => setParams({ preset: undefined, saved: undefined }) })
+  const filterActive =
+    state.catalogues.length > 0 || state.suitableBands.length > 0 || state.favourite !== "" || state.preset !== null || activeSaved !== null || searchBox.value !== "" || criteria.changed
+  const clearFilters = () => {
+    criteria.reset()
+    searchBox.onChange("")
+    setParams({ q: undefined, lookup: undefined, cat: undefined, good: undefined, fav: undefined, preset: undefined, saved: undefined })
+  }
+
+  const barActions: Action[] = []
   // Clear Project leaves a single chosen rig; only "this Project's rigs" goes with the Project.
-  if (projectId) toolbarActions.push({ id: "clear-project", label: m.targets_clear_project(), run: () => setParams({ project: undefined, rig: state.rigs.kind === "project" ? undefined : search.rig }) })
+  if (projectId) barActions.push({ id: "clear-project", label: m.targets_clear_project(), run: () => setParams({ project: undefined, rig: state.rigs.kind === "project" ? undefined : search.rig }) })
 
   const views = {
     label: m.targets_view(),
@@ -205,6 +241,7 @@ export function TargetsPage() {
     </>
   )
 
+  const planNotice = usePlanNotificationsNotice(plan.data?.planned.map((t) => t.targetId) ?? [], planned)
   const notice = pageNotice(m, {
     result,
     presetFailure: writes.failure,
@@ -213,11 +250,37 @@ export function TargetsPage() {
     simbadSkipped: searching && (results.data?.simbad.state === "not_searched" || results.data?.simbad.state === "off"),
     onAddSite: () => void navigate({ to: "/settings/sites" }),
     onSetCriteria: () => void navigate({ to: "/" }),
-  })
+  }) ?? planNotice
 
   const actions: Action[] = [{ id: "moon-limits", label: m.tonight_moon_limits(), icon: MoonStar, opensDialog: true, run: () => setDialog("moon") }]
   if (activeSaved) actions.push({ id: "rename-preset", label: m.targets_rename_preset(), opensDialog: true, run: () => setDialog("rename") })
-  const searchBox = useSearchBox(search.q ?? "", (q) => setParams({ q: q || undefined }))
+  // The Planned view keeps the windows of the Targets the bar's filters keep.
+  const kept = new Set(rows.map((row) => row.target.id))
+  const planRows = planWindows(plan.data).filter((r) => !filterActive || kept.has(r.targetId))
+  if (planned) {
+    const why = (action: string, reason: string): Action["unavailable"] => ({ action: m.actions_blocked({ action }), reason, blockers: [] })
+    const waiting = plan.error ? readFailure(m, plan.error) : page.error ? readFailure(m, page.error) : m.common_loading()
+    const exportLabel = m.plan_export_calendar()
+    const notifyLabel = m.targets_enable_notifications()
+    actions.push(
+      {
+        id: "plan-export",
+        label: exportLabel,
+        icon: CalendarArrowDown,
+        opensDialog: true,
+        run: () => setDialog("plan-export"),
+        unavailable: !plan.data ? why(exportLabel, waiting) : planRows.length === 0 ? why(exportLabel, plan.data.planned.length === 0 ? m.targets_planned_empty() : m.plan_nothing_upcoming()) : undefined,
+      },
+      {
+        id: "plan-reminders",
+        label: notifyLabel,
+        icon: BellRing,
+        opensDialog: true,
+        run: () => setDialog("plan-reminders"),
+        unavailable: !plan.data ? why(notifyLabel, waiting) : plan.data.planned.length === 0 ? why(notifyLabel, m.targets_planned_empty()) : undefined,
+      },
+    )
+  }
   const presetMenu = presets.data
     ? {
         items: presetItems(m, presets.data),
@@ -237,7 +300,20 @@ export function TargetsPage() {
       }
     : undefined
 
-  const header = { title: m.nav_targets(), context, actions, views, notice }
+  const filterBar = (
+    <TargetsFilterBar
+      search={searchBox}
+      facets={facets}
+      onFacets={onFacets}
+      presets={presetMenu}
+      criteria={criteria}
+      actions={barActions}
+      active={filterActive}
+      matchCount={searching ? (results.data?.results.length ?? 0) : planned ? planRows.length : (data?.total ?? 0)}
+      onClear={clearFilters}
+    />
+  )
+  const header = { title: m.nav_targets(), context, actions, views: { ...views, lead: filterBar }, notice }
   const workflow = settings.data
   const dialogs = (
     <>
@@ -250,6 +326,16 @@ export function TargetsPage() {
         />
       ) : null}
       {activeSaved ? <RenamePresetDialog preset={activeSaved} open={dialog === "rename"} onOpenChange={(open) => setDialog(open ? "rename" : null)} /> : null}
+      {planQuery ? <ExportPlanCalendarDialog query={planQuery} open={dialog === "plan-export"} onOpenChange={(open) => setDialog(open ? "plan-export" : null)} /> : null}
+      {planQuery && plan.data ? (
+        <PlanRemindersDialog
+          targets={plan.data.planned}
+          criteria={planQuery.criteria}
+          open={dialog === "plan-reminders"}
+          onOpenChange={(open) => setDialog(open ? "plan-reminders" : null)}
+          onManageSites={() => void navigate({ to: "/settings/sites" })}
+        />
+      ) : null}
     </>
   )
 
@@ -270,7 +356,7 @@ export function TargetsPage() {
             rowActions: (r) => [{ id: r.inMyTargets ? "open" : "favourite-add", label: r.inMyTargets ? m.verb_open() : m.targets_favourite_add(), run: () => result.act(r) }],
             loading: results.isLoading,
             error: results.error ? { message: readFailure(m, results.error), onRetry: () => void results.refetch() } : undefined,
-            toolbar: { search: searchBox, matchCount: found.length },
+            toolbar: { matchCount: found.length },
             empty: <EmptyState icon={Search} title={m.targets_no_match({ query })} action={null} />,
             columnsId: "targets-search",
           }}
@@ -280,9 +366,34 @@ export function TargetsPage() {
     )
   }
 
+  if (planned) {
+    const planError = plan.error ?? page.error
+    const nights = plan.data ? plannedNights(plan.data) : null
+    const plannedBody = planError ? (
+      <ActionError message={readFailure(m, planError)} onRetry={() => void (plan.error ? plan.refetch() : page.refetch())} />
+    ) : !plan.data || !nights ? null : plan.data.planned.length === 0 || nights.length === 0 ? (
+      <EmptyState icon={CalendarClock} title={plan.data.planned.length > 0 ? m.plan_nothing_upcoming() : m.targets_planned_empty()} action={null} />
+    ) : (
+      <PlannedCalendar label={m.targets_planned_windows()} nights={nights} onOpenTarget={openTarget} />
+    )
+    return (
+      <>
+        <DetailPage
+          title={header.title}
+          status={header.context}
+          actions={header.actions}
+          views={header.views}
+          notice={header.notice}
+          sections={[{ id: "planned-calendar", title: m.targets_planned_windows(), content: plannedBody }]}
+        />
+        {dialogs}
+      </>
+    )
+  }
+
   const sort = state.sort ? { columnId: state.sort.column, direction: state.sort.descending ? ("desc" as const) : ("asc" as const) } : null
   // A built-in preset states its definition while it is on (PLAN-TGT-FR-09), worded from the catalogue by id.
-  const summary = data ? [listSummary(m, data, projectName), state.preset ? presetDefinition(m, state.preset) : null].filter(Boolean).join(" · ") : undefined
+  const summary = data ? [listSummary(m, data, projectName), state.preset ? presetDefinition(m, state.preset) : null].filter(Boolean).join(" · ") || undefined : undefined
   return (
     <>
       <ListPage
@@ -290,7 +401,7 @@ export function TargetsPage() {
         summary={summary}
         table={{
           label: m.nav_targets(),
-          rows: state.view === "planned" ? [] : shown,
+          rows: shown,
           columns,
           getRowId: (v) => v.row.target.id,
           onRowClick: (v) => activate(v.row),
@@ -304,9 +415,6 @@ export function TargetsPage() {
           loading: page.isLoading,
           error: page.error ? { message: readFailure(m, page.error), onRetry: () => void page.refetch() } : undefined,
           toolbar: {
-            search: searchBox,
-            facets: { items: facets, onChange: onFacets },
-            presets: state.view === "planned" ? undefined : presetMenu,
             select: {
               label: m.targets_rig(),
               value: state.rigs.kind === "rig" ? state.rigs.equipmentId : state.rigs.kind,
@@ -317,10 +425,9 @@ export function TargetsPage() {
               ],
               onChange: (value) => setParams({ rig: value === "none" ? undefined : value }),
             },
-            actions: toolbarActions,
-            matchCount: shown.length,
+            matchCount: data?.total ?? 0,
           },
-          empty: emptyState(m, { state, data, filtered: state.favourite !== "" || state.suitableBands.length > 0, setParams }),
+          empty: emptyState(m, { data, filtered: filterActive, lookup: query.length >= MIN_QUERY ? () => setParams({ lookup: "1" }) : null, setParams }),
           columnsId: "targets",
           stickyFirstColumn: true,
         }}
@@ -352,7 +459,7 @@ function useSearchBox(fromUrl: string, commit: (q: string) => void) {
     }, SEARCH_DELAY_MS)
     return () => window.clearTimeout(timer)
   }, [text])
-  return { label: m.targets_search_label(), placeholder: m.targets_search_placeholder(), value: text, onChange: setText }
+  return { label: m.targets_filter_search_label(), placeholder: m.targets_filter_search_placeholder(), value: text, onChange: setText }
 }
 
 /** A list row as the search-result action takes it: a saved Target from the library, else a bundled catalogue entry. */
@@ -360,9 +467,10 @@ function asResult(row: TargetRow_Serialize): TargetsSearchResult {
   return { target: row.target, source: row.saved ? "library" : "catalogue", favourite: row.favourite, inMyTargets: row.inMyTargets, matchedAlias: null }
 }
 
+/** The Project the list is for and, past one page, how many rows are on it; the bar holds the count. */
 function listSummary(m: Messages, data: TargetsPage_Serialize, projectName: string | null): string {
-  const count = data.total > data.rows.length ? m.targets_count_partial({ shown: formatCount(data.rows.length), total: formatCount(data.total) }) : m.plan_targets_count({ count: data.total })
-  return projectName ? `${m.targets_caption_project({ name: projectName })} · ${count}` : count
+  const partial = data.total > data.rows.length ? m.targets_count_partial({ shown: formatCount(data.rows.length), total: formatCount(data.total) }) : null
+  return [projectName ? m.targets_caption_project({ name: projectName }) : null, partial].filter(Boolean).join(" · ")
 }
 
 /** The page's one standing notice: a failed add (with Retry), a refused preset write, no planning site or criteria, or the online lookup left out. */
@@ -409,13 +517,15 @@ function pageNotice(
   return null
 }
 
-function emptyState(m: Messages, input: { state: TargetsState; data: TargetsPage_Serialize | undefined; filtered: boolean; setParams: (patch: SearchParams) => void }) {
-  const { state, data, setParams } = input
-  // astro-plan-wre19.14: the night's plan has no library read yet.
-  if (state.view === "planned") return <EmptyState icon={CalendarClock} title={m.home_unavailable({ what: m.targets_view_planned() })} action={null} />
+function emptyState(m: Messages, input: { data: TargetsPage_Serialize | undefined; filtered: boolean; lookup: (() => void) | null; setParams: (patch: SearchParams) => void }) {
+  const { data, setParams } = input
   if (data?.needsCatalogueOrPreset)
     return <EmptyState icon={Telescope} title={m.targets_choose_catalogue()} action={<ActionButton action={{ id: "browse-messier", label: m.targets_browse_messier(), run: () => setParams({ cat: "messier" }) }} />} />
-  if (input.filtered) return <EmptyState icon={Crosshair} title={m.targets_none_suitable()} action={<ActionButton action={{ id: "clear-filters", label: m.targets_clear_filter(), run: () => setParams({ fav: undefined, good: undefined }) }} />} />
+  // Clear filters lives in the bar only; with a search the empty list offers the online lookup.
+  if (input.filtered) {
+    const lookup = input.lookup
+    return <EmptyState icon={Crosshair} title={m.targets_none_suitable()} action={lookup ? <ActionButton action={{ id: "lookup", label: m.targets_filter_lookup(), run: lookup }} /> : null} />
+  }
   return (
     <EmptyState
       icon={Crosshair}
@@ -533,4 +643,17 @@ function resultColumns(m: Messages, pending: string | null): Column<TargetsSearc
       cell: (r) => (r.inMyTargets ? <Check role="img" aria-label={m.targets_in_my_targets()} className="size-3.5 text-success" /> : null),
     },
   ]
+}
+
+/** One planned window: a Planned Target's window as the plan review lists it. */
+interface PlanRow {
+  targetId: string
+  designation: string
+  window: ObservingWindow_Serialize
+}
+
+/** Every window of every Planned Target, in time order. */
+function planWindows(review: { snapshots: { targetId: string; designation: string; windows: ObservingWindow_Serialize[] }[] } | undefined): PlanRow[] {
+  const rows = (review?.snapshots ?? []).flatMap((s) => s.windows.map((window) => ({ targetId: s.targetId, designation: s.designation, window })))
+  return rows.sort((a, b) => a.window.startUtc.localeCompare(b.window.startUtc))
 }

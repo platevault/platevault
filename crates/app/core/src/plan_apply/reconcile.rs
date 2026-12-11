@@ -21,7 +21,7 @@
 //! `applying` state + `plan_apply_runs` row, and the outcome is the existing
 //! per-item `plan_items.item_state`. This pass only reads those and reconciles.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use camino::Utf8PathBuf;
 use domain_core::ids::{new_id, Timestamp};
@@ -86,21 +86,12 @@ pub async fn reconcile_crashed_plans(
 
     // Resolve each referenced root once. A root that no longer resolves leaves
     // its items' paths as None, which the classifier treats as ambiguous.
-    let mut root_map: HashMap<String, Utf8PathBuf> = HashMap::new();
-    for item in &items {
-        for rid in [item.from_root_id.as_ref(), item.to_root_id.as_ref()].into_iter().flatten() {
-            if !root_map.contains_key(rid) {
-                if let Some(path) = resolve_root_path(pool, rid).await {
-                    root_map.insert(rid.clone(), Utf8PathBuf::from(path));
-                }
-            }
-        }
-    }
+    let (root_map, skipped_plans) = resolve_roots(pool, &items).await;
 
     let mut report = ReconcileReport::default();
     let mut ambiguous: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
-    for item in &items {
+    for item in items.iter().filter(|i| !skipped_plans.contains(&i.plan_id)) {
         let shape = shape_for(&item.action);
         let source = resolve(&root_map, item.from_root_id.as_deref(), &item.from_relative_path);
         // Archive stores its destination in `archive_path` (root-relative when a
@@ -158,6 +149,62 @@ pub async fn reconcile_crashed_plans(
 /// path resolution (`root.join(relative)` then lexical normalization). Returns
 /// `None` when the root is unresolved or the relative path is empty — either
 /// makes the item ambiguous.
+/// Resolve every root the items reference, once each. Returns the root map
+/// and the plans to skip.
+///
+/// astro-plan-2k9bh: a lookup that fails with a database error is not a miss.
+/// Every plan with an item on that root is skipped: it stays paused and its
+/// items are left as they are, while every other plan reconciles as usual.
+async fn resolve_roots(
+    pool: &SqlitePool,
+    items: &[apply_repo::UnreconciledItem],
+) -> (HashMap<String, Utf8PathBuf>, HashSet<String>) {
+    let mut root_map: HashMap<String, Utf8PathBuf> = HashMap::new();
+    let mut failed_roots: HashSet<&str> = HashSet::new();
+    for item in items {
+        for rid in [item.from_root_id.as_deref(), item.to_root_id.as_deref()].into_iter().flatten()
+        {
+            if root_map.contains_key(rid) || failed_roots.contains(rid) {
+                continue;
+            }
+            match resolve_root_path(pool, rid).await {
+                Ok(Some(path)) => {
+                    root_map.insert(rid.to_owned(), Utf8PathBuf::from(path));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::error!(root_id = %rid, error = %e, "reconcile: root lookup failed");
+                    failed_roots.insert(rid);
+                }
+            }
+        }
+    }
+    let skipped_plans = plans_to_skip(items, &failed_roots);
+    (root_map, skipped_plans)
+}
+
+/// The plans with at least one item on a root whose lookup failed. Each is
+/// logged once.
+fn plans_to_skip(
+    items: &[apply_repo::UnreconciledItem],
+    failed_roots: &HashSet<&str>,
+) -> HashSet<String> {
+    let skipped_plans: HashSet<String> = items
+        .iter()
+        .filter(|i| {
+            [i.from_root_id.as_deref(), i.to_root_id.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|rid| failed_roots.contains(rid))
+        })
+        .map(|i| i.plan_id.clone())
+        .collect();
+    for plan_id in &skipped_plans {
+        tracing::error!(%plan_id, "reconcile: skipping plan, a root lookup failed; it stays paused");
+    }
+    skipped_plans
+}
+
 fn resolve(
     root_map: &HashMap<String, Utf8PathBuf>,
     root_id: Option<&str>,

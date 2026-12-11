@@ -527,7 +527,7 @@
       }
     }
   ],
-  "filter_bar_presets": "Presets",
+  "filter_bar_presets": "Predefinições",
   "filter_bar_presets_saved": "Salvos",
   "filter_bar_preset_save_ellipsis": "Salvar atual…",
   "filter_bar_preset_delete": "Excluir",
@@ -958,7 +958,22 @@
   "sessions_group": "Agrupar",
   "sessions_group_none": "Sem agrupamento",
   "sessions_group_night": "Por noite",
-  "sessions_group_night_count": [{"declarations": ["input count", "input night", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{night} · {count} sessão", "countPlural=*": "{night} · {count} sessões"}}],
+  "sessions_group_night_count": [
+    {
+      "declarations": [
+        "input count",
+        "input night",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{night} · {count} sessão",
+        "countPlural=*": "{night} · {count} sessões"
+      }
+    }
+  ],
   "session_started": "Início",
   "session_ended": "Fim",
   "session_frame_type": "Tipo de frame",
@@ -1689,6 +1704,7 @@
   "plan_unknown_target": "Alvo desconhecido",
   "tonight_no_coordinates": "Sem coordenadas catalogadas",
   "plan_site": "Local de planejamento",
+  "plan_calendar_band": "Banda",
   "tonight_best": "Melhor",
   "tonight_zero_hours": "0h",
   "plan_moon_away": "Lua a {separation}°",
@@ -1853,6 +1869,7 @@
     }
   ],
   "tonight_curve_default": "Padrão {value}",
+  "moon_limits_cell": "{band} · {field}",
   "tonight_curve_incomplete": "{band}: preencha os dois valores",
   "domain_grade_badge": "{band} {grade}",
   "domain_grade_good": "bom",
@@ -2826,6 +2843,8 @@
   "naming_preview_library": "Biblioteca · {from}",
   "equipment_pick_band": "Escolha uma banda",
   "equipment_add_filter": "Adicionar filtro",
+  "equipment_reload_filters": "Recarregar",
+  "equipment_filters_reload_first": "Recarregue os filtros primeiro",
   "equipment_matches_filter": "Corresponde a FILTER",
   "equipment_matches_instrume": "Corresponde a INSTRUME",
   "equipment_bands": "Bandas",
@@ -5401,10 +5420,12 @@
   "picker_place_hint": "Digite pelo menos 3 caracteres",
   "picker_place_searching": "Buscando",
   "picker_place_none": "Nenhum lugar encontrado",
+  "picker_place_submit": "Buscar",
   "picker_locate": "Usar minha localização",
   "picker_locate_denied": "Acesso à localização negado",
   "picker_locate_unavailable": "Localização indisponível",
   "picker_map_unavailable": "Mapa indisponível",
+  "picker_map_show": "Mostrar mapa",
   "picker_map_label": "Mapa do local",
   "picker_map_zoom_in": "Aproximar",
   "picker_map_zoom_out": "Afastar",
@@ -5777,6 +5798,7 @@
   "location_col_size": "Tamanho",
   "location_col_used": "Usado",
   "location_col_free": "Livre",
+  "location_col_footprint": "Ocupação",
   "location_free_of": "{free} de {capacity}",
   "location_offline_count": [
     {
@@ -5797,7 +5819,6 @@
     }
   ],
   "location_list_title": "Pastas registradas",
-  "location_default_archive": "Arquivo padrão",
   "duplicates_moving": [
     {
       "declarations": [
@@ -6240,7 +6261,7 @@
   "project_pin_unreadable": "O PlateVault não consegue ler o arquivo {kind} agora",
   "project_previous_changed": "Cópia alterada",
   "project_previous_move": "Mover para a View",
-  "project_previous_title": "View (previous)",
+  "project_previous_title": "Visualização (anterior)",
   "project_previous_unplaced": "Não colocado pelo PlateVault",
   "project_previous_unverified": "Cópia não verificada",
   "project_reason_fix_at_source": "corrija na origem ou remova a sessão",
@@ -6268,9 +6289,9 @@
   "project_suggestions": "Sugestões",
   "project_suggestions_of": "Sugestões para {name}",
   "project_tab_calibrate": "Calibrar",
-  "project_tab_output": "Output",
+  "project_tab_output": "Saída",
   "project_tab_sessions": "Sessões",
-  "project_tab_view": "View",
+  "project_tab_view": "Visualização",
   "project_view_location": "Local de processamento",
   "project_view_folder": "Pasta",
   "project_view_location_fixed": "Definido pelo primeiro Aplicar",
@@ -6690,6 +6711,7 @@
   ],
   "equipment_in_use": "Em uso",
   "equipment_no_cameras": "Sem câmeras",
+  "equipment_deleted_elsewhere": "{name} foi excluído em outro lugar. Suas alterações ficam nesta caixa de diálogo até você fechá-la.",
   "equipment_no_telescopes": "Sem telescópios",
   "equipment_no_reducers": "Sem redutores",
   "equipment_pixel_size_short": "Tamanho do pixel",
@@ -6730,6 +6752,8 @@
   "equipment_rotator_yes": "Sim",
   "equipment_rotator_no": "Não",
   "naming_folder_templates": "Modelos de pasta",
+  "naming_left_out_tokens": "Omitidos: {tokens}",
+  "naming_sample_no_folder": "Nenhuma pasta para esta amostra",
   "naming_no_changes": "Sem alterações",
   "naming_keyword_group": "Grupo",
   "store_label_naming_omit": "Tokens de nomeação omitidos",
@@ -7063,7 +7087,6 @@
   "calibration_choices_set_no_action": "Sem calibração",
   "calibration_choices_empty": "Nenhuma sessão para calibrar",
   "calibration_diagram_lights": "Lights",
-  "calibration_diagram_in_night": "Na pasta da noite",
   "calibration_diagram_mixed_darks": "Versões de darks misturadas",
   "calibration_diagram_mixed_bias": "Versões de bias misturadas",
   "calibration_diagram_offline": [
@@ -7433,8 +7456,6 @@
   "view_tree_of": "Nova View de {name}",
   "view_your_tool": "sua ferramenta",
   "view_edit_settings": "Editar as configurações da View",
-  "calibrate_layout_title": "Nomes das pastas",
-  "calibrate_mixed_parts": "Configurações mistas nos nomes das pastas",
   "apply_refused_no_symlinks": "{name} não aceita links simbólicos: escolha outro local de processamento",
   "project_pending_with_source": "{change} ({source})",
   "project_pending_added": "Adicionada",
@@ -7725,7 +7746,7 @@
   "home_stage_goals": "Metas",
   "home_stage_review": "Revisar",
   "home_stage_calibrate": "Calibrar",
-  "home_stage_apply": "Apply",
+  "home_stage_apply": "Aplicar",
   "home_stage_process": "Processar",
   "home_stage_position": "Etapa {n} de {total}: {stage}",
   "home_goals_none": "Nenhuma meta definida",
@@ -8089,6 +8110,29 @@
       }
     }
   ],
+  "apply_sheet_corrected": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{n} valores corrigidos",
+        "count=*, countPlural=one": "{n} valor corrigido",
+        "count=*, countPlural=*": "{n} valores corrigidos"
+      }
+    }
+  ],
+  "apply_sheet_corrected_none": "Nenhum valor corrigido",
+  "apply_sheet_delivery": "Entrega",
+  "apply_sheet_delivery_patched": "Cópias isoladas corrigidas",
+  "apply_field_binning_x": "Binning X",
+  "apply_field_binning_y": "Binning Y",
   "wrapup_recorded_at": "Registrado",
   "wrapup_archive_resumes": "O arquivamento parou antes de terminar: o PlateVault o retoma na próxima abertura",
   "wrapup_kept_in_place": [
@@ -8169,6 +8213,7 @@
   "output_source": "Arquivo a copiar",
   "calibrate_master_dated": "Master · {date} (revisão {revision})",
   "calibrate_master_revision": "Master (revisão {revision})",
+  "calibrate_dark_revision": "Revisão {revision}",
   "calibrate_declined": "Nenhum: recusado",
   "calibrate_source": "Origem",
   "calibrate_master": "Master",
@@ -8196,6 +8241,7 @@
   "project_use_unusable": "Usar quadros Inutilizáveis",
   "view_open_unavailable": "O PlateVault ainda não abre a View em um aplicativo",
   "wrapup_closing_state": "Encerrando: o arquivamento termina ou é retomado na próxima abertura do PlateVault",
+  "wrapup_close_title": "Encerrar",
   "project_edit_unavailable": "A edição disto ainda não está disponível",
   "project_reason_write_failed": "Não foi possível gravar lá: nada foi substituído",
   "project_record_failed": "Não foi possível ler os detalhes do Projeto",
@@ -8274,6 +8320,7 @@
   "settings_retire_files": "Arquivos no disco",
   "settings_symlinks_in": "Symlinks em {name}",
   "settings_developer_mode_check": "Verificar agora",
+  "settings_developer_mode_setting": "Configuração",
   "settings_template_required": "Digite um modelo",
   "settings_unit_arcmin": "′",
   "settings_unit_percent": "%",
@@ -8329,6 +8376,14 @@
   "wrapup_choose_sessions": "Escolha as sessões a arquivar",
   "wrapup_destination_refused": "{name} não pode receber o arquivamento: {reason}",
   "wrapup_destination_not_online": "não está conectado",
+  "wrapup_volume": "Volume",
+  "wrapup_volume_identity": "Identidade do volume",
+  "wrapup_identity_matches": "Confere",
+  "wrapup_identity_differs": "Outro volume",
+  "wrapup_free_needed": "{free} livres · {needed} necessários",
+  "wrapup_writable_unknown": "Desconhecido",
+  "wrapup_destination_other_volume": "há outro volume no caminho",
+  "wrapup_destination_not_writable": "não é gravável: {detail}",
   "wrapup_link_updates": "Referências da View a reapontar",
   "wrapup_link_current": "Alvo atual",
   "wrapup_link_proposed": "Alvo proposto",
@@ -8426,5 +8481,57 @@
   "project_apply_readd_view": "Adicione o View de novo na sua ferramenta",
   "import_move_trashes_sources": "Arquivos de origem para a Lixeira: {count}",
   "project_goals_unsaved_lost": "As edições não salvas serão perdidas",
-  "equipment_matches_example": "Ha, SII"
+  "equipment_matches_example": "Ha, SII",
+  "equipment_unknown_filter": [
+    {
+      "declarations": [
+        "input count",
+        "input value",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "FILTER desconhecido “{value}” · {n} sessão",
+        "countPlural=*": "FILTER desconhecido “{value}” · {n} sessões"
+      }
+    }
+  ],
+  "equipment_not_now": "Agora não",
+  "equipment_hidden": "Ocultos",
+  "equipment_show": "Mostrar",
+  "targets_planned_empty": "Nada planejado",
+  "targets_planned_windows": "Janelas planejadas",
+  "targets_export_plan_title": "Exportar o calendário do plano",
+  "targets_plan_notifications_title": "Avisar sobre as janelas de todos os Alvos planejados",
+  "targets_plan_notifications_targets": "Alvos",
+  "targets_plan_no_window": "Sem janela nestas noites",
+  "targets_plan_windows_count": [
+    {
+      "declarations": [
+        "input count",
+        "input targets",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} janela de {targets} Alvos",
+        "countPlural=*": "{count} janelas de {targets} Alvos"
+      }
+    }
+  ],
+  "targets_filter_criteria": "Critérios de planejamento",
+  "targets_filter_search_label": "Filtrar por nome ou ID de catálogo",
+  "targets_filter_search_placeholder": "Nome ou ID de catálogo",
+  "targets_filter_lookup": "Pesquisar online",
+  "projects_wrap_up_finish": "Concluir",
+  "projects_wrap_up_back": "Voltar",
+  "projects_wrap_up_close_without_archive": "Fechar sem arquivar",
+  "projects_wrap_up_archive_and_close": "Arquivar e fechar",
+  "projects_wrap_up_step_done": "Etapa {step}: concluída. Use Reabrir etapa para executá-la de novo.",
+  "projects_wrap_up_step_skipped": "Etapa {step}: pulada. Use Reabrir etapa para executá-la."
 }

@@ -542,7 +542,6 @@ async fn adding_rig_adds_its_sessions_as_candidates() {
     // Refusals write nothing.
     for (error, current) in [
         (catalog.set_project_rigs(project.id, 3, &[world.redcat.id]).await.unwrap_err(), 4),
-        (catalog.set_project_rigs(project.id, 4, &[]).await.unwrap_err(), 0),
         (
             catalog
                 .set_project_rigs(project.id, 4, &[world.esprit.id, world.esprit.id])
@@ -787,7 +786,7 @@ async fn panel_groups_take_their_own_goals() {
         rig_id: world.redcat.id,
         name: GroupName::new("RedCat 51 · 2").unwrap(),
         origin: GroupOrigin::User,
-        optics: OpticsSignature::new(None, Some(250.0), None).unwrap(),
+        optics: OpticsSignature::new(None, None, Some(250.0), None).unwrap(),
         framing: None,
     };
     let desired =
@@ -1126,4 +1125,21 @@ async fn project_references_name_the_copies_a_project_holds() {
     );
     assert_eq!(tree(&world.fx.root), world.before, "no file changed");
     world.catalog.close().await.unwrap();
+}
+
+/// J20 S9: a Project may hold no subject and no rig while it is edited.
+#[tokio::test]
+async fn an_empty_subject_or_rig_list_is_accepted_while_editing() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let project = catalog.create_project(&hoo(&world)).await.unwrap();
+    let project = catalog.set_project_subjects(project.id, project.revision, &[]).await.unwrap();
+    assert_eq!(project.subjects.len(), 0);
+    let project = catalog.set_project_rigs(project.id, project.revision, &[]).await.unwrap();
+    assert_eq!(project.rig_ids.len(), 0);
+    let project = catalog
+        .set_project_subjects(project.id, project.revision, &[subject(&world.ngc7000)])
+        .await
+        .unwrap();
+    assert_eq!(project.subjects.len(), 1, "a subject can be added back");
 }

@@ -10,6 +10,8 @@
  *   (`rig_filters_save`; rig-filters-dialog.tsx), the same way.
  * - Add camera… and Edit… save a camera over its revision
  *   (`library_save_camera`); a refusal keeps the dialog and the draft.
+ * - Each unknown FILTER value on a rig's confirmed sessions is a notice with
+ *   Add filter and Not now (equipment-unknown-filters.tsx).
  * - Delete removes a rig or a camera nothing refers to. The library refuses
  *   one a session, Project or master still uses; the refusal shows beside
  *   the row's menu and nothing changes.
@@ -17,7 +19,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Plus } from "lucide-react"
 import { useState } from "react"
-import { type Camera, type ColorKind, type EquipmentInput, library, type Rig } from "@/api/ipc"
+import { type Camera, type ColorKind, type Equipment, type EquipmentInput, library, type Rig } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { Column, MenuItem } from "@/components/app/contracts"
 import { NumberField, SelectField, SwitchField, TextField } from "@/components/app/fields"
@@ -25,8 +27,10 @@ import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/c
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import { formatList, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { Read } from "./parts"
+import { DeletedElsewhere, Read } from "./parts"
+import { UnknownFilters } from "./equipment-unknown-filters"
 import { RigFiltersDialog } from "./rig-filters-dialog"
+import { useHeldSave } from "./held-save"
 import { camerasQuery, rigsQuery, settingsWrite } from "./queries"
 
 
@@ -65,16 +69,22 @@ export function EquipmentPage() {
   const client = useQueryClient()
   const rigs = useQuery(rigsQuery())
   const cameras = useQuery(camerasQuery())
-  // Only the id: the dialog reads the rig from the current read, so a Save after `conflict` names the revision read again.
-  const [editing, setEditing] = useState<string | null>(null)
-  const [editingCamera, setEditingCamera] = useState<string | null>(null)
-  const editedCamera = editingCamera && editingCamera !== "new" ? cameras.data?.find((camera: Camera) => camera.id === editingCamera) : undefined
-  const editedRig = editing && editing !== "new" ? rigs.data?.find((r: Rig) => r.equipment.id === editing) : undefined
-  const [filtersOf, setFiltersOf] = useState<string | null>(null)
-  const filtersRig = filtersOf ? rigs.data?.find((r) => r.equipment.id === filtersOf) : undefined
+  // The record each dialog opened on. The dialog shows it as the page reads it now, and keeps it, with
+  // its edits, once a read no longer lists it (deleted elsewhere), so a refresh never closes the dialog.
+  const [editing, setEditing] = useState<Rig | "new" | null>(null)
+  const [editingCamera, setEditingCamera] = useState<Camera | "new" | null>(null)
+  const [filtersOf, setFiltersOf] = useState<Rig | null>(null)
+  const rigNow = (opened: Rig) => rigs.data?.find((r) => r.equipment.id === opened.equipment.id)
+  const cameraNow = (opened: Camera) => cameras.data?.find((camera) => camera.id === opened.id)
+  const editedCamera = editingCamera && editingCamera !== "new" ? (cameraNow(editingCamera) ?? editingCamera) : undefined
+  const cameraGone = editedCamera !== undefined && cameras.data !== undefined && cameraNow(editedCamera) === undefined
+  const editedRig = editing && editing !== "new" ? (rigNow(editing) ?? editing) : undefined
+  const rigGone = editedRig !== undefined && rigs.data !== undefined && rigNow(editedRig) === undefined
+  const filtersRig = filtersOf ? (rigNow(filtersOf) ?? filtersOf) : undefined
+  const filtersGone = filtersRig !== undefined && rigs.data !== undefined && rigNow(filtersRig) === undefined
   const rigActions = (rig: Rig): MenuItem[] => [
-    { id: "edit-rig", label: m.settings_edit(), opensDialog: true, run: () => setEditing(rig.equipment.id) },
-    { id: "edit-rig-filters", label: m.equipment_edit_filters(), opensDialog: true, run: () => setFiltersOf(rig.equipment.id) },
+    { id: "edit-rig", label: m.settings_edit(), opensDialog: true, run: () => setEditing(rig) },
+    { id: "edit-rig-filters", label: m.equipment_edit_filters(), opensDialog: true, run: () => setFiltersOf(rig) },
     { separator: true },
     {
       id: "delete-rig",
@@ -85,7 +95,7 @@ export function EquipmentPage() {
     },
   ]
   const cameraActions = (camera: Camera): MenuItem[] => [
-    { id: "edit-camera", label: m.settings_edit(), opensDialog: true, run: () => setEditingCamera(camera.id) },
+    { id: "edit-camera", label: m.settings_edit(), opensDialog: true, run: () => setEditingCamera(camera) },
     { separator: true },
     {
       id: "delete-camera",
@@ -106,6 +116,7 @@ export function EquipmentPage() {
           />
         )}
       </Read>
+      {rigs.data ? <UnknownFilters rigs={rigs.data} /> : null}
       <Read query={cameras} label={m.equipment_cameras()}>
         {(rows) => (
           <ListSection
@@ -115,14 +126,16 @@ export function EquipmentPage() {
           />
         )}
       </Read>
-      {editingCamera === "new" || editedCamera ? <CameraDialog camera={editedCamera ?? null} open onOpenChange={(open) => !open && setEditingCamera(null)} /> : null}
-      {editing === "new" || editedRig ? <RigDialog rig={editedRig ?? null} open onOpenChange={(open) => !open && setEditing(null)} /> : null}
-      {filtersRig ? <RigFiltersDialog rig={filtersRig} open onOpenChange={(open) => !open && setFiltersOf(null)} /> : null}
+      {editingCamera === "new" || editedCamera ? <CameraDialog camera={editedCamera ?? null} gone={cameraGone} open onOpenChange={(open) => !open && setEditingCamera(null)} /> : null}
+      {editing === "new" || editedRig ? <RigDialog rig={editedRig ?? null} gone={rigGone} open onOpenChange={(open) => !open && setEditing(null)} /> : null}
+      {filtersRig ? <RigFiltersDialog rig={filtersRig} gone={filtersGone} open onOpenChange={(open) => !open && setFiltersOf(null)} /> : null}
     </SettingsPage>
   )
 }
 
 interface RigDraft {
+  /** A new rig's id, chosen when the dialog opens and sent with every Save, so a retry of a save that committed but whose reply was lost never adds a second rig; null for an edit. */
+  createId: string | null
   name: string
   camera: string
   telescope: string
@@ -144,6 +157,7 @@ const RIG_PATHS: FieldPaths<keyof RigDraft> = {
 function draftOf(rig: Rig | null): RigDraft {
   const e = rig?.equipment
   return {
+    createId: rig ? null : crypto.randomUUID(),
     name: e?.name ?? "",
     camera: e?.camera ?? "",
     telescope: e?.telescope ?? "",
@@ -155,10 +169,10 @@ function draftOf(rig: Rig | null): RigDraft {
   }
 }
 
-function inputOf(rig: Rig | null, draft: RigDraft): EquipmentInput {
+function inputOf(id: string | null, draft: RigDraft): EquipmentInput {
   const text = (value: string) => value.trim() || null
   return {
-    id: rig?.equipment.id ?? null,
+    id,
     name: draft.name.trim(),
     camera: text(draft.camera),
     telescope: text(draft.telescope),
@@ -170,14 +184,31 @@ function inputOf(rig: Rig | null, draft: RigDraft): EquipmentInput {
   }
 }
 
+/** The record a dialog saves over: its id (a new record's chosen id) and its revision (null to create). */
+interface RecordAt {
+  id: string | null
+  revision: number | null
+}
+
+const RIG_FIELDS = ["name", "camera", "telescope", "focalLengthMm", "pixelSizeUm", "sensorWidthPx", "sensorHeightPx", "colorKind"] as const satisfies readonly (keyof RigDraft)[]
+const CAMERA_FIELDS = ["model", "alias", "noDarks", "noBias"] as const satisfies readonly (keyof CameraDraft)[]
+
+/** Equal as the library saves them: text trimmed. */
+function sameValue<D>(field: keyof D, a: D, b: D): boolean {
+  const x = a[field]
+  const y = b[field]
+  return typeof x === "string" && typeof y === "string" ? x.trim() === y.trim() : x === y
+}
+
 const positive = (value: number | null) => value === null || (Number.isFinite(value) && value > 0)
 const wholePositive = (value: number | null) => value === null || (Number.isInteger(value) && value > 0)
 
 /** Add rig… or Edit…: the rig's name, camera and optics; every measurement is optional and positive. */
-function RigDialog({ rig, open, onOpenChange }: { rig: Rig | null; open: boolean; onOpenChange: (open: boolean) => void }) {
+function RigDialog({ rig, gone, open, onOpenChange }: { rig: Rig | null; gone: boolean; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<RigDraft>(open, () => draftOf(rig))
+  const save = useHeldSave<RigDraft, RecordAt, Equipment>(() => ({ draft: values, at: { id: rig?.equipment.id ?? values.createId, revision: rig ? rig.equipment.decisionRevision : null } }))
   const label = m.settings_save()
   const errors = {
     name: values.name.trim() ? undefined : m.settings_name_required(),
@@ -201,9 +232,32 @@ function RigDialog({ rig, open, onOpenChange }: { rig: Rig | null; open: boolean
         label,
         kind: "primary",
         unavailable: blockedByErrors(m, label, errors),
-        run: () => refusing(settingsWrite(client, () => library.librarySaveEquipment(inputOf(rig, values), rig ? rig.equipment.decisionRevision : null)), RIG_PATHS),
+        run: () =>
+          refusing(
+            settingsWrite(client, () =>
+              save(values, {
+                command: "librarySaveEquipment",
+                fields: RIG_FIELDS,
+                same: sameValue,
+                send: (draft, at) => {
+                  const input = inputOf(at.id, draft)
+                  return (id) => library.librarySaveEquipment(input, at.revision, id)
+                },
+                read: async (at, reply) => {
+                  const id = reply?.id ?? at.id
+                  const read = await library.libraryListRigFilters()
+                  if (!read.ok) return read
+                  const saved = read.data.find((r) => r.equipment.id === id)
+                  return { ok: true, data: saved ? { draft: { ...draftOf(saved), createId: null }, at: { id: saved.equipment.id, revision: saved.equipment.decisionRevision } } : null }
+                },
+                set,
+              }),
+            ),
+            RIG_PATHS,
+          ),
       }}
     >
+      {gone && rig ? <DeletedElsewhere name={rig.equipment.name} /> : null}
       <TextField label={m.equipment_rig_name()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
       <TextField label={m.equipment_camera()} value={values.camera} onChange={(camera) => set({ camera })} />
       <SelectField<ColorChoice> label={m.equipment_camera_kind()} value={values.colorKind} options={kinds} onChange={(colorKind) => set({ colorKind })} />
@@ -217,6 +271,8 @@ function RigDialog({ rig, open, onOpenChange }: { rig: Rig | null; open: boolean
 }
 
 interface CameraDraft {
+  /** A new camera's id, chosen when the dialog opens and sent with every Save, as for a rig; null for an edit. */
+  createId: string | null
   model: string
   alias: string
   noDarks: boolean
@@ -226,6 +282,7 @@ const CAMERA_PATHS: FieldPaths<keyof CameraDraft> = { model: "model", alias: "al
 
 function cameraDraftOf(camera: Camera | null): CameraDraft {
   return {
+    createId: camera ? null : crypto.randomUUID(),
     model: camera?.model ?? "",
     alias: camera?.alias ?? "",
     noDarks: camera?.noDarks ?? false,
@@ -233,19 +290,33 @@ function cameraDraftOf(camera: Camera | null): CameraDraft {
   }
 }
 
-function CameraDialog({ camera, open, onOpenChange }: { camera: Camera | null; open: boolean; onOpenChange: (open: boolean) => void }) {
+function CameraDialog({ camera, gone, open, onOpenChange }: { camera: Camera | null; gone: boolean; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<CameraDraft>(open, () => cameraDraftOf(camera))
   const label = m.settings_save()
   const errors = { model: values.model.trim() ? undefined : m.settings_name_required() }
-  const save = () => settingsWrite(client, () => library.librarySaveCamera({
-    id: camera?.id ?? null,
-    model: values.model.trim(),
-    alias: values.alias.trim() || null,
-    noDarks: values.noDarks,
-    noBias: values.noBias,
-  }, camera?.revision ?? null))
+  const held = useHeldSave<CameraDraft, RecordAt, Camera>(() => ({ draft: values, at: { id: camera?.id ?? values.createId, revision: camera?.revision ?? null } }))
+  const save = () =>
+    settingsWrite(client, () =>
+      held(values, {
+        command: "librarySaveCamera",
+        fields: CAMERA_FIELDS,
+        same: sameValue,
+        send: (draft, at) => {
+          const input = { id: at.id, model: draft.model.trim(), alias: draft.alias.trim() || null, noDarks: draft.noDarks, noBias: draft.noBias }
+          return (id) => library.librarySaveCamera(input, at.revision, id)
+        },
+        read: async (at, reply) => {
+          const id = reply?.id ?? at.id
+          const read = await library.libraryListCameras()
+          if (!read.ok) return read
+          const saved = read.data.find((c) => c.id === id)
+          return { ok: true, data: saved ? { draft: { ...cameraDraftOf(saved), createId: null }, at: { id: saved.id, revision: saved.revision } } : null }
+        },
+        set,
+      }),
+    )
 
   return (
     <FormDialog
@@ -254,6 +325,7 @@ function CameraDialog({ camera, open, onOpenChange }: { camera: Camera | null; o
       title={camera ? m.settings_edit_title({ name: camera.alias ?? camera.model }) : m.equipment_add_camera()}
       confirm={{ id: "save-camera", label, kind: "primary", unavailable: blockedByErrors(m, label, errors), run: () => refusing(save(), CAMERA_PATHS) }}
     >
+      {gone && camera ? <DeletedElsewhere name={camera.alias ?? camera.model} /> : null}
       <TextField label={m.equipment_camera()} value={values.model} onChange={(model) => set({ model })} error={shown(errors, "model")} autoFocus />
       <TextField label={m.equipment_camera_alias()} value={values.alias} onChange={(alias) => set({ alias })} error={shown(errors, "alias")} />
       <SwitchField label={m.equipment_no_darks()} checked={values.noDarks} onChange={(noDarks) => set({ noDarks })} />

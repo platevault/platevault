@@ -1,8 +1,9 @@
 /**
- * Wrap up's one menu (owner 2026-12-10, D-W owner menu): exactly Clean up,
- * Move to Trash and Archive; each opens its own dialog with only its
- * settings; Archive preselects the Default destination; confirm calls the
- * library with the chosen settings; Escape and Cancel change nothing.
+ * Wrap up… (D-W180): one item in the Project menu opens one guided dialog,
+ * Clean up, Move to Trash and Finish, resuming at the step the library has
+ * not recorded. Each step shows only its settings, with one Proceed and Back;
+ * Finish preselects the Default destination for Archive and close; confirm
+ * calls the library with the chosen settings; Escape and Cancel change nothing.
  */
 import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
@@ -18,6 +19,7 @@ import { resetCloseRuns } from "./close-run"
 import { ProjectPage } from "./project-page"
 import { ProjectsPage } from "./projects-page"
 import { resetArchiveChoices } from "./wrap-up"
+import { openWrapUp } from "./wrap-up.test-utils"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
@@ -44,7 +46,7 @@ const dest = (id: string, name: string, isDefault: boolean, availability = "avai
 const file = (assetId: string, root: string) => ({ assetId, from: path(`/Astro-T7/Captures/${assetId}.fit`), to: path(`/${root}/${assetId}.fit`), sizeBytes: 5 })
 
 function review(destination: string, over: Partial<ArchiveReview> = {}): ArchiveReview {
-  return { projectId: P, destination, sessions: [{ sessionId: S1, files: [file("a1", destination)], keptBy: [], hold: null }], links: [], digest: "d", ...over }
+  return { projectId: P, destination, sessions: [{ sessionId: S1, files: [file("a1", destination)], keptBy: [], hold: null }], links: [], destinationCheck: { volume: { filesystem: "ext4", stableId: "uuid-t7", fileIdsStable: true, case: "sensitive", normalization: "sensitive" }, identityMatches: true, freeBytes: 2_000_000, writability: { state: "writable" } }, destinationRefusal: null, digest: "d", ...over }
 }
 
 type Answer = (args: Record<string, unknown>) => unknown
@@ -139,75 +141,119 @@ const trashReview: TrashReview = {
   protectedMasters: [],
 }
 
-const menuButton = () => screen.getByRole("button", { name: m.wrapup_action() })
-async function openItem(user: ReturnType<typeof userEvent.setup>, label: string) {
-  await user.click(await screen.findByRole("button", { name: m.wrapup_action() }))
-  await user.click(await screen.findByRole("menuitem", { name: `${label}…` }))
-  return screen.findByRole("dialog", { name: label })
+const menuButton = () => screen.getByRole("button", { name: m.project_noun() })
+/** Opens Wrap up…; it resumes at the first step the library has not recorded. */
+async function openItem(user: ReturnType<typeof userEvent.setup>) {
+  return openWrapUp(user)
 }
 
 describe("Wrap up menu", { timeout: TEST_MS }, () => {
-  it("offers exactly Clean up, Move to Trash and Archive in a keyboard menu, and no step strip", async () => {
+  it("is one Wrap up… item that opens the guided dialog at the current step, with Back", async () => {
+    const user = userEvent.setup()
+    atStep("trash")
+    const { sent } = host({ project_trash_review: () => trashReview })
+    renderAt(`/projects/${P}`)
+    await user.click(await screen.findByRole("button", { name: m.project_noun() }))
+    const menu = await screen.findByRole("menu")
+    expect(within(menu).getAllByRole("menuitem").filter((i) => i.getAttribute("aria-label")?.startsWith(m.wrapup_action()))).toHaveLength(1)
+    expect(within(menu).queryByRole("menuitem", { name: `${m.wrapup_clean_up()}…` })).toBeNull()
+    expect(within(menu).queryByRole("menuitem", { name: `${m.wrapup_close_title()}…` })).toBeNull()
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
+    const dialog = await openItem(user)
+    expect(await within(dialog).findByText(m.wrapup_files_to_trash({ count: "2" }))).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: m.projects_wrap_up_back() }))
+    await waitFor(() => expect(sent("project_reopen_wrap_up_step")).toHaveLength(1))
+    expect(sent("project_reopen_wrap_up_step")[0]!.args).toMatchObject({ projectId: P, step: "clean_up" })
+  })
+
+  it("keeps a menu opened while Sessions loads open, with the same item focused, once it loads", async () => {
     const user = userEvent.setup()
     atStep("clean_up")
-    host({})
-    renderAt(`/projects/${P}?stage=wrap-up`)
-    const trigger = await screen.findByRole("button", { name: m.wrapup_action() })
-    expect(screen.queryByRole("navigation", { name: m.wrapup_steps() })).toBeNull()
+    let release: (value: ProjectInputs_Serialize) => void = () => {}
+    const held = new Promise<ProjectInputs_Serialize>((resolve) => (release = resolve))
+    const { sent } = host({ project_inputs: () => held })
+    renderAt(`/projects/${P}`)
+    const trigger = await screen.findByRole("button", { name: m.project_noun() })
+    await waitFor(() => expect(sent("project_inputs").length).toBeGreaterThan(0))
     trigger.focus()
     await user.keyboard("{Enter}")
     const menu = await screen.findByRole("menu")
-    const items = within(menu).getAllByRole("menuitem")
-    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual([`${m.wrapup_clean_up()}…`, `${m.common_move_to_trash()}…`, `${m.wrapup_archive_title()}…`])
-    // Not yet their turn: reachable, but disabled with what comes first.
-    expect(items[1]).toHaveAttribute("aria-disabled", "true")
-    expect(items[1]).toHaveAccessibleDescription(m.wrapup_after({ step: m.wrapup_clean_up() }))
-    await user.keyboard("{Escape}")
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
-    expect(trigger).toHaveFocus()
+    await user.keyboard("{ArrowDown}")
+    const focused = document.activeElement
+    expect(focused).toHaveAttribute("role", "menuitem")
+    release(INPUTS)
+    await waitFor(() => expect(screen.queryByLabelText(m.common_loading())).toBeNull())
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(menu.isConnected).toBe(true)
+    expect(screen.getByRole("menu")).toBe(menu)
+    expect(document.activeElement).toBe(focused)
   })
 
-  it("opens Clean up with only which intermediates go, and confirms them", async () => {
+  it("shows a failed status read with Retry, and Retry reads it again", async () => {
+    const user = userEvent.setup()
+    atStep("clean_up")
+    let failing = true
+    const { sent } = host({
+      project_wrap_up_status: () => {
+        if (failing) throw { code: "persistence_failure", message: "status unreadable" }
+        return status
+      },
+    })
+    renderAt(`/projects/${P}`)
+    const alert = await screen.findByRole("alert")
+    const retry = within(alert).getByRole("button", { name: m.verb_retry() })
+    const reads = sent("project_wrap_up_status").length
+    failing = false
+    await user.click(retry)
+    await waitFor(() => expect(sent("project_wrap_up_status").length).toBe(reads + 1))
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
+    await user.click(menuButton())
+    const menu = await screen.findByRole("menu")
+    expect(within(menu).getByRole("menuitem", { name: `${m.wrapup_action()}…` })).not.toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("opens at Clean up with only which intermediates go, and confirms them", async () => {
     const user = userEvent.setup()
     atStep("clean_up")
     const { sent } = host({ project_clean_up_review: () => cleanUpReview, project_clean_up: () => ({ results: [] }) })
-    renderAt(`/projects/${P}?stage=wrap-up`)
-    const dialog = await openItem(user, m.wrapup_clean_up())
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
     expect(await within(dialog).findByText("/p/Cygnus HOO/View/a.fit")).toBeInTheDocument()
     expect(within(dialog).queryByRole("combobox")).toBeNull()
     expect(within(dialog).getByText(m.wrapup_entries_to_clean({ count: "1" }))).toBeInTheDocument()
-    await user.click(within(dialog).getByRole("button", { name: m.wrapup_clean_up() }))
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
     await waitFor(() => expect(sent("project_clean_up")).toHaveLength(1))
     expect(sent("project_clean_up")[0]!.args.request).toMatchObject({ projectId: P, desiredRevision: 4, generation: 1, selected: [cleanUpReview.entries[0]!.path] })
   })
 
-  it("opens Move to Trash with only what goes, and moves the ticked groups", async () => {
+  it("opens at Move to Trash with only what goes, and moves the ticked groups", async () => {
     const user = userEvent.setup()
     atStep("trash")
     const { sent } = host({ project_trash_review: () => trashReview, project_wrap_up_trash: () => ({ moved: [], refused: [] }) })
-    renderAt(`/projects/${P}?stage=wrap-up`)
-    const dialog = await openItem(user, m.common_move_to_trash())
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
     expect(await within(dialog).findByText(m.wrapup_files_to_trash({ count: "2" }))).toBeInTheDocument()
     expect(within(dialog).queryByRole("combobox")).toBeNull()
-    await user.click(within(dialog).getByRole("button", { name: m.common_move_to_trash() }))
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
     await waitFor(() => expect(sent("project_wrap_up_trash")).toHaveLength(1))
     expect(sent("project_wrap_up_trash")[0]!.args.request).toEqual({ projectId: P, digest: "t", ticked: ["rejected_frames"] })
   })
 
-  it("opens Archive with the Default destination preselected and the originals' fate, and archives there", async () => {
+  it("opens Finish with the Default destination preselected and the originals' fate, and archives there", async () => {
     const user = userEvent.setup()
     atStep("archive")
     const { sent } = host({
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", false), dest("loc-b", "Archive/Long-term", true)],
       project_wrap_up_archive_review: ({ destination }) => review(String(destination)),
     })
-    renderAt(`/projects/${P}?stage=wrap-up`)
-    const dialog = await openItem(user, m.wrapup_archive_title())
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
     expect(await within(dialog).findByRole("combobox", { name: m.wrapup_destination() })).toHaveTextContent(m.wrapup_destination_default({ name: "Archive/Long-term" }))
     expect(within(dialog).getByRole("combobox", { name: m.wrapup_originals() })).toHaveTextContent(m.common_move_to_trash())
     expect(within(dialog).getAllByRole("combobox")).toHaveLength(2)
     expect(await within(dialog).findByText(m.wrapup_files_to_archive({ count: "1" }))).toBeInTheDocument()
-    const confirm = within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
+    const confirm = within(dialog).getByRole("button", { name: m.projects_wrap_up_archive_and_close() })
     await waitFor(() => expect(confirm).not.toHaveAttribute("aria-disabled", "true"))
     await user.click(confirm)
     await waitFor(() => expect(sent("project_close")).toHaveLength(1))
@@ -221,12 +267,12 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
       archive_destinations: () => [dest("loc-b", "Archive/Long-term", true)],
       project_wrap_up_archive_review: ({ destination }) => review(String(destination)),
     })
-    renderAt(`/projects/${P}?stage=wrap-up`)
-    let dialog = await openItem(user, m.wrapup_archive_title())
+    renderAt(`/projects/${P}`)
+    let dialog = await openItem(user)
     await within(dialog).findByText(m.wrapup_files_to_archive({ count: "1" }))
     await user.keyboard("{Escape}")
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-    dialog = await openItem(user, m.wrapup_archive_title())
+    dialog = await openItem(user)
     await user.click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     await waitFor(() => expect(menuButton()).toHaveFocus())
@@ -238,11 +284,11 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     const user = userEvent.setup()
     atStep("archive")
     const { sent } = host({ archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true, "offline")], project_wrap_up_archive_review: () => review("loc-a") })
-    renderAt(`/projects/${P}?stage=wrap-up`)
-    const dialog = await openItem(user, m.wrapup_archive_title())
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
     const refusal = m.wrapup_destination_refused({ name: "Archive/NGC7000", reason: m.wrapup_destination_not_online() })
     expect(await within(dialog).findByText(refusal)).toBeInTheDocument()
-    const confirm = within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
+    const confirm = within(dialog).getByRole("button", { name: m.projects_wrap_up_archive_and_close() })
     await waitFor(() => expect(confirm).toHaveAttribute("aria-disabled", "true"))
     await user.click(confirm)
     expect(sent("project_close")).toHaveLength(0)
@@ -259,11 +305,11 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
     const two = (destination: string) =>
       review(destination, { sessions: [{ sessionId: S1, files: [file("a1", destination)], keptBy: [], hold: null }, { sessionId: OTHER, files: [file("b1", destination)], keptBy: [], hold: null }] })
     const { sent } = host({ archive_destinations: () => [dest("loc-b", "Archive/Long-term", true)], project_wrap_up_archive_review: ({ destination }) => two(String(destination)) })
-    renderAt(`/projects/${P}?stage=wrap-up`)
-    const dialog = await openItem(user, m.wrapup_archive_title())
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
     await waitFor(() => expect(within(dialog).getAllByRole("checkbox", { checked: true }).length).toBeGreaterThanOrEqual(2))
     const rows = () => within(dialog).getAllByRole("checkbox").filter((b) => b.getAttribute("aria-label") !== m.table_select_all({ count: 2 }))
-    const confirm = () => within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
+    const confirm = () => within(dialog).getByRole("button", { name: m.projects_wrap_up_archive_and_close() })
     expect(rows()).toHaveLength(2)
     await user.click(rows()[1]!)
     await waitFor(() => expect(rows()[1]).not.toBeChecked())
@@ -283,8 +329,8 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
     const user = userEvent.setup()
     atStep("archive")
     host({ archive_destinations: () => [dest("loc-b", "Archive/Long-term", true)], project_wrap_up_archive_review: ({ destination }) => review(String(destination)) })
-    renderAt(`/projects/${P}?stage=wrap-up`)
-    const dialog = await openItem(user, m.wrapup_archive_title())
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
     expect((await within(dialog).findAllByText("/Astro-T7/Captures/a1.fit")).length).toBeGreaterThan(0)
     expect(within(dialog).getByText("/loc-b/a1.fit")).toBeInTheDocument()
   })
@@ -300,8 +346,8 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
       ],
     }
     host({ project_trash_review: () => dupes })
-    renderAt(`/projects/${P}?stage=wrap-up`)
-    const dialog = await openItem(user, m.common_move_to_trash())
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
     expect((await within(dialog).findAllByText("/A/r1.fit")).length).toBeGreaterThan(0)
     expect(within(dialog).getAllByText("/A/dup.fit").length).toBeGreaterThan(0)
     expect(within(dialog).getByText(m.wrapup_keeps_copy({ name: "/A/keep.fit" }))).toBeInTheDocument()
@@ -310,13 +356,15 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
   it("keeps the files Clean up left in place, with why, after the dialog closes", async () => {
     const user = userEvent.setup()
     atStep("clean_up")
-    host({
+    const { sent } = host({
       project_clean_up_review: () => cleanUpReview,
       project_clean_up: () => ({ results: [{ path: path("/p/Cygnus HOO/View/a.fit"), outcome: { outcome: "kept", reason: naming } }] }),
     })
-    renderAt(`/projects/${P}?stage=wrap-up`)
-    const dialog = await openItem(user, m.wrapup_clean_up())
-    await user.click(await within(dialog).findByRole("button", { name: m.wrapup_clean_up() }))
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
+    await user.click(await within(dialog).findByRole("button", { name: m.stepflow_proceed() }))
+    await waitFor(() => expect(sent("project_clean_up")).toHaveLength(1))
+    await user.click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     expect(await screen.findByText("/p/Cygnus HOO/View/a.fit")).toBeInTheDocument()
     expect(screen.getByText(m.project_reason_write_failed())).toBeInTheDocument()
@@ -325,10 +373,12 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
   it("keeps the files Move to Trash refused, with why, after the dialog closes", async () => {
     const user = userEvent.setup()
     atStep("trash")
-    host({ project_trash_review: () => trashReview, project_wrap_up_trash: () => ({ moved: [path("/A/r1.fit")], refused: [{ path: path("/A/r2.fit"), reason: naming }] }) })
-    renderAt(`/projects/${P}?stage=wrap-up`)
-    const dialog = await openItem(user, m.common_move_to_trash())
-    await user.click(await within(dialog).findByRole("button", { name: m.common_move_to_trash() }))
+    const { sent } = host({ project_trash_review: () => trashReview, project_wrap_up_trash: () => ({ moved: [path("/A/r1.fit")], refused: [{ path: path("/A/r2.fit"), reason: naming }] }) })
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
+    await user.click(await within(dialog).findByRole("button", { name: m.stepflow_proceed() }))
+    await waitFor(() => expect(sent("project_wrap_up_trash")).toHaveLength(1))
+    await user.click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     expect(await screen.findByText("/A/r2.fit")).toBeInTheDocument()
     expect(screen.getByText(m.project_reason_write_failed())).toBeInTheDocument()

@@ -51,6 +51,7 @@ use crate::custody::trash::OsTrash;
 use crate::grouping::observing_night;
 use crate::inventory;
 use crate::library::{blocking, root_failure, InventoryProbe, Library};
+use crate::naming::{names_no_folder, Rendered};
 use crate::{
     AssociationKind, AssociationState, Availability, CalibrationRules, CaptureMetadata,
     CorrectionInput, EntryKind, EvidenceItem, ExpectedAsset, ExpectedSession, FileIdentity,
@@ -80,11 +81,15 @@ const HASH_BUFFER: usize = 1 << 20;
 pub struct ImportCheck {
     /// Minimum time between the consecutive checks a file must pass unchanged.
     pub settle_interval: Duration,
+    /// Test seam: called with the source folder after the first observation
+    /// of a file and before the settle wait, so a test can change the source
+    /// at a fixed point instead of racing a writer thread against the wait.
+    pub between_checks: Option<fn(&Path)>,
 }
 
 impl Default for ImportCheck {
     fn default() -> Self {
-        Self { settle_interval: DEFAULT_SETTLE_INTERVAL }
+        Self { settle_interval: DEFAULT_SETTLE_INTERVAL, between_checks: None }
     }
 }
 
@@ -791,6 +796,9 @@ impl Library {
             }
         }
         if !second.is_empty() {
+            if let Some(hook) = check.between_checks {
+                hook(root);
+            }
             tokio::time::sleep(check.settle_interval.saturating_sub(started.elapsed())).await;
         }
         for index in second {
@@ -1070,8 +1078,14 @@ impl Library {
             let block = ImportBlock::DestinationUnwritable { location_id: location.id, detail };
             return Ok(Some(Hold::Block(block)));
         }
-        let resolution = match self.resolve_naming(frame_type, &naming).await {
-            Ok(resolution) => resolution,
+        let resolution = match self.destination_naming(frame_type, &naming).await {
+            Ok(Rendered::Named(resolution)) => resolution,
+            // Held, keeping the left-out token names on the row (FR-07).
+            Ok(Rendered::Empty { omitted }) => {
+                let detail = names_no_folder(frame_type, &omitted);
+                item.omitted = omitted;
+                return Ok(Some(Hold::Block(ImportBlock::Naming { detail })));
+            }
             Err(LibraryError::InvalidInput(detail)) => {
                 return Ok(Some(Hold::Block(ImportBlock::Naming { detail })));
             }
@@ -1088,6 +1102,7 @@ impl Library {
         relative.push(name);
         item.destination_path = Some(NativePath::from_path(&relative));
         item.fallbacks = resolution.fallbacks;
+        item.omitted = resolution.omitted;
         let destination = location.path.to_path_buf()?.join(&relative);
         if let Some(seq) = context.claimed.get(&destination) {
             return Ok(Some(Hold::Block(ImportBlock::CollidesWithItem { seq: *seq })));
@@ -1729,6 +1744,7 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
             destination_location_id: None,
             destination_path: None,
             fallbacks: Vec::new(),
+            omitted: Vec::new(),
             rig: None,
             unknown_filter: None,
             phase: ImportItemPhase::Settling,
@@ -1808,6 +1824,7 @@ fn clear_route(item: &mut ImportItem) {
     item.destination_path = None;
     item.target_id = None;
     item.fallbacks = Vec::new();
+    item.omitted = Vec::new();
     item.rig = None;
     item.unknown_filter = None;
     item.duplicate = None;

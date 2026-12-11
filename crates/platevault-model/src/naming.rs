@@ -93,12 +93,18 @@ pub struct NamingFallback {
 }
 
 /// A template resolved against metadata: the forward-slash relative folder and
-/// every fallback used, in template order.
+/// every token left out for having no value, in template order.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct NamingResolution {
     pub template: String,
     pub relative_path: String,
+    /// Always empty since the 2026-12-10 ruling: a missing token is left out,
+    /// never written as its fallback. Kept for the Import and Review rows that
+    /// carry it.
     pub fallbacks: Vec<NamingFallback>,
+    /// Tokens that had no value, so they and one adjacent separator were
+    /// dropped (STO-IMP-FR-07).
+    pub omitted: Vec<String>,
 }

@@ -20,6 +20,7 @@ import { resetCloseRuns } from "./close-run"
 import { ProjectPage } from "./project-page"
 import { ProjectsPage } from "./projects-page"
 import { resetArchiveChoices } from "./wrap-up"
+import { openWrapUp } from "./wrap-up.test-utils"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const SADR = "33333333-3333-3333-3333-333333333333"
@@ -115,13 +116,11 @@ function renderAt(url: string) {
 }
 
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
-const URL_ = `/projects/${P}?stage=wrap-up`
+const URL_ = `/projects/${P}`
 /** Opens Clean up from the Wrap up menu. */
 async function openCleanUp() {
   const user = userEvent.setup()
-  await user.click(await screen.findByRole("button", { name: m.wrapup_action() }))
-  await user.click(await screen.findByRole("menuitem", { name: `${m.wrapup_clean_up()}…` }))
-  await screen.findByRole("dialog", { name: m.wrapup_clean_up() })
+  await openWrapUp(user)
 }
 const rowOf = (text: string) => screen.getByText(text).closest("tr")!
 

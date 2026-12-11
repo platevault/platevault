@@ -211,6 +211,10 @@ separation, and each band's required minimum separation.
 
 ### D5 — Settings persistence (FR-010)
 
+> **Historical (D-W175, 2026-12-10)**: the curves now live in the `moon` field of the library
+> planning criteria, with a per-band Project override; the `plannerMoonAvoidance` key below is
+> retired. Contract: [`plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v4).
+
 One structured spec-018 settings key `plannerMoonAvoidance`: JSON object
 mapping each of the seven bands to `{ distanceDeg, widthDays }`. Defaults:
 LRGB 120°/14d, Ha/SII 60°/7d, OIII 110°/10d. Validation: exactly the seven

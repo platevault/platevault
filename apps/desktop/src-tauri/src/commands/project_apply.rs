@@ -119,7 +119,8 @@ pub async fn library_check_symlinks(
 /// nothing but the hidden probes it removes.
 ///
 /// # Errors
-/// `NotFound` for an unknown Project; catalog errors.
+/// `NotFound` for an unknown Project; `InvalidInput` when it has no subject or
+/// no rig; catalog errors.
 #[tauri::command]
 #[specta::specta]
 pub async fn project_apply_preview(
@@ -141,7 +142,8 @@ pub async fn project_apply_preview(
 /// `SymlinksUnavailable` when Windows Developer Mode is off and
 /// `LinksUnsupported` when the processing location holds no links, for a
 /// Symlinks View;
-/// `InvalidInput` naming every other blocker; catalog errors.
+/// `InvalidInput` when the Project has no subject or no rig, and naming every
+/// other blocker; catalog errors.
 #[tauri::command]
 #[specta::specta]
 pub async fn project_apply(

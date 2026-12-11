@@ -1,7 +1,7 @@
 ---
 id: J28
 title: Archive Project sessions with verified transfer from Wrap up and Sessions
-version: 10
+version: 12
 status: draft
 last_reviewed: 2026-10-03
 actors: [primary-user]
@@ -12,9 +12,9 @@ trace: [063-clean-rebuild-contract, 064-library-inventory, 065-project-goals, 06
 
 ## Goal
 
-The user archives the sessions of Project `NGC 7000 HOO` from the Archive step of its Wrap up, and separately archives a session in no Project from Sessions. Done means:
+The user archives the sessions of Project `NGC 7000 HOO` from Finish in its Wrap up dialog, and separately archives a session in no Project from Sessions. Done means:
 - The user chooses `Archive/NGC7000` and reviews every source and destination path.
-- After **Close project…**, each session transfers only after its destination hash and affected View references verify. The Project reads Closing until the operation succeeds, then Archived.
+- After **Archive and close** is confirmed, each session transfers only after its destination hash and affected View references verify. The Project reads Closing until the operation succeeds, then Archived.
 - The symlinks of its View follow the transferred sessions.
 - 28 Sep stays on `Astro-T7` because another open Project holds it. Being another Project's suggestion does not keep 30 Sep.
 - An interrupted, failing or drifted item retains its source and recorded phase in Activity.
@@ -35,9 +35,9 @@ The user archives the sessions of Project `NGC 7000 HOO` from the Archive step o
 
 ## Steps
 
-### S1 — Start the archive from the Wrap up Archive step {#S1}
+### S1 — Start the archive from Wrap up… › Finish {#S1}
 
-- **Do:** In `NGC 7000 HOO`'s Wrap up, choose **Proceed** on the Trash step with nothing selected. In the Archive step, read the Destination, keep `Archive/NGC7000`, and expand each session row.
+- **Do:** Pick Wrap up… in `NGC 7000 HOO`'s Project menu. On Move to Trash, proceed with nothing selected. On Finish, keep Archive picked, read the Destination, keep `Archive/NGC7000`, and expand each session row.
 - **Expect:**
   - Trash reads Skipped, and Archive is current.
   - Destination lists `Archive/NGC7000`, preselected and marked Default, and `Archive/Long-term`.
@@ -47,39 +47,39 @@ The user archives the sessions of Project `NGC 7000 HOO` from the Archive step o
 
 ### S1a — Change the Default, then pick this Project's destination {#S1a}
 
-- **Do:** Without proceeding, open Settings › Locations, read the archive locations and choose **Make default** on `Archive/Long-term`. Return to the Archive step and read its Destination. Then choose `Archive/NGC7000` there, read Settings › Locations again, and return to the Archive step.
+- **Do:** Without proceeding, open Settings › Locations, read the archive locations and choose **Make default** on `Archive/Long-term`. Return to Finish's Archive and read its Destination. Then choose `Archive/NGC7000` there, read Settings › Locations again, and return to Finish's Archive.
 - **Expect:**
   - Settings › Locations lists both archive locations, each with its disk use, and exactly one carries the Default pill: first `Archive/NGC7000`, then `Archive/Long-term`.
-  - Because the Project had not picked a destination of its own, the Archive step's Destination then preselects `Archive/Long-term`, marked Default.
-  - After choosing `Archive/NGC7000` in the Archive step, Settings › Locations still marks `Archive/Long-term` Default. The Archive step lists the same sessions, files and to paths under `Archive/NGC7000` as at S1.
+  - Because the Project had not picked a destination of its own, Finish's Archive's Destination then preselects `Archive/Long-term`, marked Default.
+  - After choosing `Archive/NGC7000` in Finish's Archive, Settings › Locations still marks `Archive/Long-term` Default. The Archive dialog lists the same sessions, files and to paths under `Archive/NGC7000` as at S1.
 - **Expect (negative):** Make default and the Destination choice move no file and start no transfer. No to path sits under `Archive/Long-term`, and choosing the Project's destination does not change the Default.
 - **Trace:** HARNESS-V5-IA.md S9, S16 · HARNESS-V5-FEEDBACK-R1.md Domain and seed (P-ARC1), Round 5 (P-STO2) · STO-FR-06
 
 ### S2 — Meet an impostor destination {#S2}
 
-- **Do:** Unmount `Archive` and mount the second P2 volume under the same name, then return to the Archive step.
-- **Expect:** The step states that the volume at that path is a different volume than the intended destination. **Close project…** is disabled with a terse `Archive blocked` refusal that names it.
+- **Do:** Unmount `Archive` and mount the second P2 volume under the same name, then return to Finish's Archive.
+- **Expect:** The dialog states that the volume at that path is a different volume than the intended destination. **Archive and close** is disabled with a terse `Archive blocked` refusal that names it.
 - **Trace:** flow J · STO-FR-06 · STO-AC-10 · D06, D11, D-W77
 
 ### S3 — Check the real destination {#S3}
 
-- **Do:** Unmount the impostor, remount the original `Archive`, and return to the Archive step.
-- **Expect:** The step shows the intended volume identity matching, its free space, and that it is writable, and **Close project…** is available again.
+- **Do:** Unmount the impostor, remount the original `Archive`, and return to Finish's Archive.
+- **Expect:** The dialog shows the intended volume identity matching, its free space, and that it is writable, and **Archive and close** is available again.
 - **Trace:** flow J · STO-FR-06
 
 ### S4 — Read the reference updates {#S4}
 
-- **Do:** In the Archive step, open the affected View references for the Project's sessions.
+- **Do:** In Finish's Archive, open the affected View references for the Project's sessions.
 - **Expect:** The step lists each affected View symlink with its current target under `Astro-T7/Captures/` and its proposed target under `Archive/NGC7000`. When a session moves, its View symlinks are repointed. The symlinks to 28 Sep frames are not repointed because that session stays on `Astro-T7`. The step also lists the 20 symlinks in the View that Closed Project `NGC 7000 first light` kept (P7), with proposed targets under `Archive/NGC7000`.
 - **Expect (negative):** The step offers no reference-mode choice, and no entry changes kind: no symlink is replaced by a copy. The Closed Project's View is not a reason to keep 24 Sep in place.
 - **Trace:** flow J · STO-FR-06 · STO-AC-10, STO-AC-27 · D-W81, D-W111 · HARNESS-V5-FEEDBACK-R1.md §Input modes ("Archiving with links": a symlinked entry is repointed when its session moves) · G7
 
 ### S5 — Review and approve the transfer {#S5}
 
-- **Do:** In the Archive step, inspect each selected file's from and to paths and the reference updates. Choose **Close project…**, read its confirmation and confirm.
+- **Do:** In Finish's Archive, inspect each selected file's from and to paths and the reference updates. Press **Archive and close**.
 - **Expect:**
   - The confirmation lists the four archive moves and the outcomes of Clean up and Trash, both Skipped.
-  - The transfer runs as one archive operation, and the Project reads Closing. The status bar's running work names it with a mini progress bar, the Archive step shows its progress, and Activity lists it.
+  - The transfer runs as one archive operation, and the Project reads Closing. The status bar's running work names it with a mini progress bar, Finish's Archive shows its progress, and Activity lists it.
   - Each item passes the phases copied, durably written, destination hash verified against the source snapshot, references updated, and source retired. Expected and observed reclaimed bytes are reported separately.
 - **Expect (negative):** No 28 Sep file is copied or retired. The Project does not read Archived until every selected transfer item and affected reference has succeeded.
 - **Trace:** flow J · HARNESS-V5-IA.md S9, S17 · HARNESS-V5-FEEDBACK-R1.md Round 5 (P-SB3, P-STO2) · PRJ-FR-14 · PRJ-AC-31 · STO-FR-07, STO-FR-13 · D06, D19
@@ -139,16 +139,16 @@ The user archives the sessions of Project `NGC 7000 HOO` from the Archive step o
   - 28 Sep can't be selected for Archive: its row reads `Used by NGC 7000 Ha deep ▸`, because that open Project holds it (P1).
   - **Not in any Project** lists `4 Oct M 33`.
   - The Destination lists `Archive/Long-term`, preselected and marked Default since S1a, and `Archive/NGC7000`.
-  - The review is the same reviewed transfer as the Wrap up Archive step's. It lists `4 Oct M 33` with its 16 files, each destination path under `Archive/Long-term`, laid out by the saved naming templates with original basenames, with bytes and source identities. It shows the destination volume identity, its free space and that it is writable.
+  - The review is the same reviewed transfer as the Wrap up dialog's Archive. It lists `4 Oct M 33` with its 16 files, each destination path under `Archive/Long-term`, laid out by the saved naming templates with original basenames, with bytes and source identities. It shows the destination volume identity, its free space and that it is writable.
   - It names no affected Project and proposes no reference update, because the session is in no Project.
 - **Expect (negative):** Nothing transfers: the M 33 files are still at their source paths and match P6, and `Archive` gains no file. The review proposes no other session and no path under `Archive/NGC7000`. Settings › Locations still marks `Archive/Long-term` Default.
-- **Trace:** HARNESS-V5-FEEDBACK-R1.md §Round 6 ("Archive… from Sessions": sessions in no Project, same reviewed transfer as Wrap up) · HARNESS-V5-IA.md S12, S16 · P-ARC1 · STO-FR-06, STO-FR-13 · STO-AC-29 · LIB-FR-17 · D-W120
+- **Trace:** HARNESS-V5-FEEDBACK-R1.md §Round 6 ("Archive… from Sessions": sessions in no Project, same reviewed transfer as Wrap up) · HARNESS-V5-IA.md S12, S16 · P-ARC1 · STO-FR-06 (primary), STO-FR-13 · STO-AC-29 · LIB-FR-17 · D-W120
 
 ### S9c — Archive the session in no Project {#S9c}
 
 - **Do:** In Sessions, choose **Archive…** on `4 Oct M 33` again, keep `Archive/Long-term`, and approve **Archive**. Read the status bar while it runs, the transfer's Activity entry, and the session's row.
 - **Expect:** The transfer runs as one archive operation: the status bar's running work names it with a mini progress bar, and Activity lists it. Each of the 16 items passes copied, durably written, destination hash verified against the source snapshot, and source retired. `4 Oct M 33` then reads Archived at its `Archive/Long-term` path.
-- **Expect (negative):** No source is retired before its destination verifies, and every archived file matches P6. No file goes to `Archive/NGC7000`. No Project, goal or Wrap up step changes.
+- **Expect (negative):** No source is retired before its destination verifies, and every archived file matches P6. No file goes to `Archive/NGC7000`. No Project, goal or Wrap up item changes.
 - **Trace:** HARNESS-V5-FEEDBACK-R1.md §Round 6 ("Archive… from Sessions") · HARNESS-V5-IA.md S17 · STO-FR-06, STO-FR-07, STO-FR-13 · D06, D19, D-W120
 
 ### S10 — Unplug the archive later {#S10}
@@ -187,14 +187,14 @@ The user archives the sessions of Project `NGC 7000 HOO` from the Archive step o
 - **Do:** Plug `Archive` back in. In Settings › Locations, try to reselect the retired location. Then add `Archive/NGC7000` as a Captures location with **Add capture location** and index it.
 - **Expect:** Reselect is not offered for the retired location. The new location registers without an overlap conflict, and the 158 archived lights appear as its Unreviewed assets in new sessions beside the retired copies. 18, 26 and 30 Sep read Target NGC 7000 Associated from their pointing within its footprint, as in J19/S9, and each shows its OBJECT only as a label. 24 Sep, which has no pointing, reads an unresolved Target and is the only new session under **Needs a Target**. NGC 7000 captured integration rises by exactly 11h 30m.
 - **Expect (negative):** No retired copy is counted again. No session lists OBJECT as Target evidence, and 26 Sep's `Cygnus field` label is no conflict. No retired quality decision, Target or equipment confirmation, or correction transfers. The new sessions add nothing to usable integration, and 24 Sep counts toward no NGC 7000 total until its Target is confirmed again. No Project suggests the new sessions until their rig is confirmed again. The Archived Project still names the frames of its archived sessions unresolved and Retired. The archived files match P3.
-- **Trace:** flow A4 · HARNESS-V5-IA.md S16 · HARNESS-V5-FEEDBACK-R1.md Round 5 (Sessions: OBJECT is a label, P-STO2) · HIGH-LEVEL-DESIGN.md §10 glossary (OBJECT) · LIB-FR-02, LIB-FR-05, LIB-FR-15, PRJ-FR-09, PRJ-FR-25 · LIB-AC-16, STO-IMP-AC-05 · D01, D11
+- **Trace:** flow A4 · HARNESS-V5-IA.md S16 · HARNESS-V5-FEEDBACK-R1.md Round 5 (Sessions: OBJECT is a label, P-STO2) · HIGH-LEVEL-DESIGN.md §10 glossary (OBJECT) · LIB-FR-02 (primary), LIB-FR-05, LIB-FR-15, PRJ-FR-09, PRJ-FR-25 · LIB-AC-16, STO-IMP-AC-05 · D01, D11
 
 ### S14 — Review retiring a location with pinned calibration {#S14}
 
 - **Do:** In Sessions, open 28 Sep, use **Reassign…** on its darks and choose the raw dark set in `Astro-T7/Darks`. Then, in Settings › Locations, choose `Astro-T7/Darks` and choose **Retire location**. Read the review and try to confirm it.
 - **Expect:** 28 Sep's darks are pinned to the raw set. Open Project `NGC 7000 Ha deep` lists a pending calibration change labelled as a session reassignment, and the Archived `NGC 7000 HOO` takes none. Before confirmation, the retire review shows that retiring is blocked because 28 Sep pins files there. It lists 28 Sep and the two Projects holding it, `NGC 7000 HOO`, marked Archived, and `NGC 7000 Ha deep`, and counts 2 Projects. Confirmation is refused and names 28 Sep and both Projects.
 - **Expect (negative):** `Astro-T7/Darks` doesn't read Retired, and its darks read neither Retired nor Missing. The refusal keeps 28 Sep's darks pinned to the raw set and `NGC 7000 Ha deep`'s pending change, and no file changes.
-- **Trace:** flow A4 · LIB-FR-15, LIB-FR-23, LIB-FR-25 · LIB-AC-16 · CAL-FR-04 · VSEL-FR-12 · PRJ-FR-25 · D11, D-W106, D-W138
+- **Trace:** flow A4 · LIB-FR-15 (primary), LIB-FR-23, LIB-FR-25 · LIB-AC-16 · CAL-FR-04 · VSEL-FR-12 · PRJ-FR-25 · D11, D-W106, D-W138
 
 ## Success criteria
 
@@ -202,7 +202,7 @@ The user archives the sessions of Project `NGC 7000 HOO` from the Archive step o
 - SC2: After S6, 100% of unretired sources match P3.
 - SC3: The Project's sessions and goals are unchanged by archive transfer, and its View holds no entry for its library-Unusable frames (S1, S8, S10).
 - SC4: 0 View entries change kind and 0 reference-mode choices are offered. Each affected View symlink is repointed to its session's `Archive/NGC7000` path, and F-ref's source is retired only after its repoint verifies (S4, S8, S9, S9a).
-- SC5: The impostor volume disables Close project… (S2).
+- SC5: The impostor volume disables Archive (S2).
 - SC6: With `Archive` unplugged, Open in Siril on the Project's View is refused and 0 inputs are omitted (S10).
 - SC7: The drifted source is retired 0 times while it differs from its snapshot (S7a, S8); it retires only after re-verification (S9a).
 - SC8: Retiring changes 0 files and 0 copies read Missing (S12). After S13 captured integration rises by exactly 11h 30m, the 18, 26 and 30 Sep lights, so no capture is counted twice and no retired association transfers.
@@ -223,7 +223,7 @@ The user archives the sessions of Project `NGC 7000 HOO` from the Archive step o
 - G6: (dissolved 2026-10-12): answered by Round 6 "Archive… from Sessions"; S9b and S9c now assert that a session in no Project is archived from Sessions through the same reviewed transfer as Wrap up, to the Default `Archive/Long-term`, with nothing moved before approval. Archiving part of a Project from Sessions stays open as G9.
 - G7: (dissolved 2026-10-12): answered by §Input modes "Archiving with links" (Q-ARCHIVE-LINKS) and §Round 7 P-PREP3 (no hard links); S4, S8, S9 and SC4 assert that the symlinks of both `26 Sep symlink check` and `NGC7000-HOO-Siril` are repointed and that no reference-mode choice is offered.
 - G8: Out of scope for this journey: library-wide duplicate copies are J39's. Closed and Archived Projects have no Reopen or restore action (PRJ-FR-25, STO-FR-13), so J34 restores no archived session.
-- G9: (dissolved 2026-10-16): answered by the owner's D-W120 (LIB-FR-17, STO-FR-13): Sessions › Archive… follows the rule of Wrap up's Archive step. S9b asserts that 28 Sep, which an open Project holds, can't be selected, and S9b and S9c archive a session in no Project. A session that only Closed or Archived Projects hold, and one that is only a suggestion, are archived under the same rule (STO-AC-29); S4 and S9a cover the repoint of a Closed or Archived Project's kept View.
+- G9: (dissolved 2026-10-16): answered by the owner's D-W120 (LIB-FR-17, STO-FR-13): Sessions › Archive… follows the rule of Wrap up's Archive in Finish. S9b asserts that 28 Sep, which an open Project holds, can't be selected, and S9b and S9c archive a session in no Project. A session that only Closed or Archived Projects hold, and one that is only a suggestion, are archived under the same rule (STO-AC-29); S4 and S9a cover the repoint of a Closed or Archived Project's kept View.
 - G10: (dissolved 2026-10-12): answered by §Round 7 P-PREP3. The entries of `NGC7000-HOO-Siril` are symlinks, so with `Archive` unplugged or retired its run folder holds no readable input. STO-FR-08 and VSEL-FR-09 refuse Open on it as on `26 Sep symlink check`, and S10 and S12 assert both refusals.
 
 ## Delta log
@@ -258,3 +258,9 @@ The user archives the sessions of Project `NGC 7000 HOO` from the Archive step o
 - **Δ10** 2026-10-20 · +P8, +S14, +SC14 · behavior-change
   A Retire location review shows that pinned calibration blocks retiring, and it counts every Project holding a session that pins a file there.
   Evidence: D-W138 (owner's answer, 2026-10-20) in PR #1855, LIB-FR-15, LIB-AC-16 · by: Main (intent-gated)
+- **Δ11** 2026-12-10 · S1, S1a, S2, S3, S4, S5, S9b, S9c, SC5 · behavior-change
+  Archive opens from Wrap up ▾ in its own dialog, and its **Archive** button is the one confirm that closes the Project. **Close** is a separate item that moves no files.
+  Evidence: D-W174, PRJ-FR-14, PR #2069 review · by: w1-ui (intent-gated)
+- **Δ12** 2026-12-10 · S1, S2, S3, S4, S5 · behavior-change
+  Archive is Finish's choice in the one Wrap up dialog that Wrap up… in the Project menu opens, after Clean up and Move to Trash; its button reads **Archive and close**. Close without archive reads **Close project** and moves no files. The Wrap up ▾ dropdown is gone.
+  Evidence: D-W180 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)

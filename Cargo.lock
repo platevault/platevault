@@ -277,6 +277,7 @@ dependencies = [
  "persistence_targets",
  "persistence_topology",
  "project_structure",
+ "serde",
  "serde_json",
  "sessions",
  "sha2 0.10.9",
@@ -322,6 +323,7 @@ version = "0.1.0"
 dependencies = [
  "app_core_cache",
  "app_core_errors",
+ "async-trait",
  "audit",
  "contracts_core",
  "domain_core",
@@ -1573,7 +1575,9 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "tungstenite",
  "uuid",
+ "winreg 0.56.0",
  "workflow_artifacts",
  "workflow_profiles",
 ]
@@ -1744,6 +1748,9 @@ name = "e2e_tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
+ "http",
+ "reqwest",
  "serde",
  "serde_json",
  "simbad-resolver",
@@ -1752,6 +1759,7 @@ dependencies = [
  "thirtyfour",
  "tokio",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4731,6 +4739,7 @@ dependencies = [
  "audit",
  "audit_types",
  "domain_core",
+ "futures-util",
  "patterns",
  "persistence_core",
  "persistence_inbox",
@@ -4957,6 +4966,7 @@ dependencies = [
  "serde",
  "serde_json",
  "specta",
+ "specta-typescript",
  "sqlx",
  "thiserror 2.0.19",
  "time",

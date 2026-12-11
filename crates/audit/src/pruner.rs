@@ -84,81 +84,94 @@ pub fn spawn(pool: SqlitePool, retention_days: u32) -> tokio::task::JoinHandle<(
     })
 }
 
-/// Build an ISO-8601 UTC cutoff string for rows older than `retention_days`.
+/// Build the exclusive UTC cutoff for rows older than `retention_days`.
 ///
-/// Uses simple fixed arithmetic (no DST, no leap seconds) which is correct for
-/// comparing against RFC-3339 UTC `emitted_at` values.
+/// Whole-second retention, formatted as `YYYY-MM-DDTHH:MM:SS` with **no**
+/// `Z` suffix. `emitted_at` is compared as text and writers emit RFC 3339
+/// with or without a fraction (`...:00Z`, `...:00.9Z`). The bare string sorts
+/// below both, so `emitted_at < cutoff` never deletes a row stamped inside the
+/// cutoff second. Clamps to the Unix epoch.
 fn cutoff_iso(retention_days: u32) -> String {
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-    let retention_secs = u64::from(retention_days) * 24 * 60 * 60;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs();
-    let cutoff_secs = now.saturating_sub(retention_secs);
-
-    // Convert to a minimal RFC-3339 UTC string (YYYY-MM-DDTHH:MM:SSZ).
-    let secs_per_day: u64 = 86_400;
-    let secs_per_hour: u64 = 3_600;
-    let secs_per_min: u64 = 60;
-
-    // Days since Unix epoch.
-    let days = cutoff_secs / secs_per_day;
-    let rem = cutoff_secs % secs_per_day;
-    let hh = rem / secs_per_hour;
-    let mm = (rem % secs_per_hour) / secs_per_min;
-    let ss = rem % secs_per_min;
-
-    let (year, month, day) = days_to_ymd(days);
-    format!("{year:04}-{month:02}-{day:02}T{hh:02}:{mm:02}:{ss:02}Z")
+    cutoff_iso_at(time::OffsetDateTime::now_utc(), retention_days)
 }
 
-/// Convert days-since-Unix-epoch to (year, month, day).
-/// Gregorian calendar, no external deps.
-fn days_to_ymd(days: u64) -> (u32, u32, u32) {
-    // Algorithm from https://howardhinnant.github.io/date_algorithms.html
-    // The casts here are bounded by calendar invariants (days < ~10^6 for any
-    // reasonable date, month 1-12, day 1-31), so truncation and sign loss
-    // cannot occur in practice.
-    #[allow(clippy::cast_possible_wrap)] // days < 2^62 for any calendar date
-    let z = days.cast_signed() + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    #[allow(clippy::cast_possible_wrap)] // yoe < 400, well within i64
-    let y = yoe.cast_signed() + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    // y is a calendar year (1970..~2500 in practice), m is 1-12, d is 1-31.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    (y as u32, m as u32, d as u32)
+fn cutoff_iso_at(now: time::OffsetDateTime, retention_days: u32) -> String {
+    let cutoff = now
+        .checked_sub(time::Duration::days(i64::from(retention_days)))
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH)
+        .max(time::OffsetDateTime::UNIX_EPOCH);
+    cutoff
+        .format(time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]"))
+        .expect("fixed numeric format cannot fail")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{cutoff_iso, days_to_ymd, DEFAULT_RETENTION_DAYS};
+    use super::{cutoff_iso, cutoff_iso_at, DEFAULT_RETENTION_DAYS};
 
     #[test]
     fn cutoff_iso_format() {
         let iso = cutoff_iso(DEFAULT_RETENTION_DAYS);
-        // Must be exactly 20 chars: YYYY-MM-DDTHH:MM:SSZ
-        assert_eq!(iso.len(), 20, "unexpected format: {iso}");
-        assert!(iso.ends_with('Z'), "must end with Z: {iso}");
+        // Exactly YYYY-MM-DDTHH:MM:SS, no Z (exclusive bound, see cutoff_iso).
+        assert_eq!(iso.len(), 19, "unexpected format: {iso}");
+        assert!(!iso.ends_with('Z'), "must not end with Z: {iso}");
     }
 
     #[test]
-    fn days_to_ymd_unix_epoch() {
-        assert_eq!(days_to_ymd(0), (1970, 1, 1));
+    fn cutoff_iso_clamps_to_epoch() {
+        let now = time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(1);
+        assert_eq!(cutoff_iso_at(now, 90), "1970-01-01T00:00:00");
     }
 
     #[test]
-    fn days_to_ymd_known_date() {
-        // 2026-07-24: days since 1970-01-01.
-        // Computed: (2026-1970)*365 + leap_days + day_of_year
-        // Quick check via a known value.
-        let (y, m, d) = days_to_ymd(20658); // 2026-07-24
-        assert_eq!((y, m, d), (2026, 7, 24), "days_to_ymd(20658)");
+    fn cutoff_iso_known_date() {
+        let now = time::macros::datetime!(2026-07-24 12:00:00.9 UTC);
+        assert_eq!(cutoff_iso_at(now, 1), "2026-07-23T12:00:00");
+    }
+
+    /// Rows before, at and after the boundary, in both timestamp shapes,
+    /// through the real repository delete.
+    #[tokio::test]
+    async fn prune_boundary_keeps_same_second_rows() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "CREATE TABLE events (\
+             event_id INTEGER PRIMARY KEY AUTOINCREMENT,\
+             topic TEXT NOT NULL, source TEXT NOT NULL,\
+             emitted_at TEXT NOT NULL, payload TEXT NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let now = time::macros::datetime!(2026-07-24 12:00:00 UTC);
+        let cutoff = cutoff_iso_at(now, 1); // 2026-07-23T12:00:00
+        for (topic, at) in [
+            ("before", "2026-07-23T11:59:59Z"),
+            ("before.frac", "2026-07-23T11:59:59.9Z"),
+            ("at", "2026-07-23T12:00:00Z"),
+            ("at.frac", "2026-07-23T12:00:00.9Z"),
+            ("after", "2026-07-23T12:00:01Z"),
+        ] {
+            sqlx::query(
+                "INSERT INTO events (topic, source, emitted_at, payload) VALUES (?, 'system', ?, '{}')",
+            )
+            .bind(topic)
+            .bind(at)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let deleted =
+            persistence_lifecycle::repositories::events::prune_events_older_than(&pool, &cutoff)
+                .await
+                .unwrap();
+        assert_eq!(deleted, 2);
+        let kept: Vec<(String,)> = sqlx::query_as("SELECT topic FROM events ORDER BY event_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let kept: Vec<_> = kept.into_iter().map(|r| r.0).collect();
+        assert_eq!(kept, ["at", "at.frac", "after"]);
     }
 
     #[tokio::test]

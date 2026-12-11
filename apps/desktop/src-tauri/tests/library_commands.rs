@@ -140,9 +140,19 @@ impl Shell {
                 desktop_shell::commands::setup::library_setup_state,
                 desktop_shell::commands::setup::library_leave_setup,
                 desktop_shell::commands::rigs::library_save_camera,
+                desktop_shell::commands::rigs::library_list_telescopes,
+                desktop_shell::commands::rigs::library_save_telescope,
+                desktop_shell::commands::rigs::library_delete_telescope,
+                desktop_shell::commands::rigs::library_list_reducers,
+                desktop_shell::commands::rigs::library_save_reducer,
+                desktop_shell::commands::rigs::library_delete_reducer,
+                desktop_shell::commands::rigs::library_list_rig_versions,
+                desktop_shell::commands::rigs::library_add_rig_version,
                 desktop_shell::commands::targets_list::targets_get,
                 desktop_shell::commands::targets_list::targets_presets_list,
                 desktop_shell::commands::library::library_list_locations,
+                desktop_shell::commands::library::library_location_footprints,
+                desktop_shell::commands::library::library_unread_scopes,
             ])
             .build(mock_context(noop_assets()))
             .expect("build mock app");
@@ -961,6 +971,57 @@ fn setup_state_moves_forward_on_each_exit_and_survives_a_restart() {
     );
 }
 
+/// A rig version saved over library IPC selects its telescope and reducer
+/// records by id and reads back with both; neither record can then be
+/// deleted over IPC, and the refused deletes change no rig version.
+#[test]
+fn a_rig_version_selects_its_telescope_and_reducer_by_id_over_ipc() {
+    let shell = Shell::new();
+    let (_, _, rig) = shell.open_project_details();
+    let telescope = shell.call(
+        "library_save_telescope",
+        &json!({ "input": { "id": null, "name": "RedCat 51", "focalLengthMm": 250.0 }, "expectedRevision": null, "submissionId": Uuid::new_v4() }),
+    );
+    let reducer = shell.call(
+        "library_save_reducer",
+        &json!({ "input": { "id": null, "name": "0.8x", "factor": 0.8 }, "expectedRevision": null, "submissionId": Uuid::new_v4() }),
+    );
+    let version = json!({
+        "id": Uuid::new_v4(),
+        "rigId": rig,
+        "validFrom": "2026-10-01",
+        "optics": {
+            "cameraId": null,
+            "telescopeId": telescope["id"],
+            "focalLengthMm": null,
+            "reducerId": reducer["id"],
+        },
+        "rotator": "absent",
+    });
+    let added = shell.call("library_add_rig_version", &json!({ "version": version }));
+    assert_eq!(added, version);
+    let versions = json!({ "rigId": rig });
+    assert_eq!(shell.call("library_list_rig_versions", &versions), json!([version]));
+
+    let telescope_id: Uuid = serde_json::from_value(telescope["id"].clone()).unwrap();
+    let reducer_id: Uuid = serde_json::from_value(reducer["id"].clone()).unwrap();
+    shell.refuses(
+        "library_delete_telescope",
+        &json!({ "telescopeId": telescope_id, "expectedRevision": telescope["revision"] }),
+        LibraryErrorCode::InvalidInput,
+        telescope_id,
+    );
+    shell.refuses(
+        "library_delete_reducer",
+        &json!({ "reducerId": reducer_id, "expectedRevision": reducer["revision"] }),
+        LibraryErrorCode::InvalidInput,
+        reducer_id,
+    );
+    assert_eq!(shell.call("library_list_rig_versions", &versions), json!([version]));
+    assert_eq!(shell.call("library_list_telescopes", &json!({})), json!([telescope]));
+    assert_eq!(shell.call("library_list_reducers", &json!({})), json!([reducer]));
+}
+
 /// Camera IPC accepts one create, one revision-checked edit and refuses stale or invalid saves.
 #[test]
 fn library_save_camera_uses_camera_revisions_and_validation() {
@@ -976,6 +1037,7 @@ fn library_save_camera_uses_camera_revisions_and_validation() {
                 "noBias": false,
             },
             "expectedRevision": expected_revision,
+            "submissionId": Uuid::new_v4(),
         })
     };
 
@@ -1044,6 +1106,36 @@ fn library_save_camera_uses_camera_revisions_and_validation() {
     assert_eq!(refusal["field"], json!("alias"), "{refusal}");
     assert_eq!(refusal["identity"], json!(aliased_request), "{refusal}");
 }
+/// A standalone create sent with `id: null` mints its record id on each call,
+/// so only the submission id tells a retry from a new submit: the same
+/// submission sent again is one telescope and answers the recorded one, a
+/// fresh submit with equal fields is a second, and the id sent with another
+/// request is refused.
+#[test]
+fn a_repeated_create_over_ipc_is_one_record_and_a_fresh_one_is_two() {
+    let shell = Shell::new();
+    let submission = Uuid::new_v4();
+    let request = |submission: Uuid, name: &str| {
+        json!({
+            "input": { "id": null, "name": name, "focalLengthMm": 250.0 },
+            "expectedRevision": null,
+            "submissionId": submission,
+        })
+    };
+    let first = shell.call("library_save_telescope", &request(submission, "RedCat 51"));
+    let again = shell.call("library_save_telescope", &request(submission, "RedCat 51"));
+    assert_eq!(again, first, "the retry answers the recorded telescope");
+    let listed = shell.call("library_list_telescopes", &json!({}));
+    assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
+    shell.call("library_save_telescope", &request(Uuid::new_v4(), "RedCat 51"));
+    let listed = shell.call("library_list_telescopes", &json!({}));
+    assert_eq!(listed.as_array().map(Vec::len), Some(2), "a fresh submit is a second record");
+    let refused = shell
+        .invoke("library_save_telescope", &request(submission, "Esprit 100"))
+        .expect_err("a reused submission id is refused");
+    assert_eq!(refused["code"], json!("invalid_input"), "{refused}");
+}
+
 #[test]
 fn library_data_location_returns_the_native_catalog_directory() {
     let shell = Shell::new();
@@ -1116,6 +1208,20 @@ fn library_list_locations_carries_the_volume_free_space_until_offline() {
         (Value::Null, Value::Null, Value::Null),
         "offline is unknown, never zero"
     );
+}
+
+/// LIB-FR-21, LIB-FR-06: Settings › Locations reads each location's frame count
+/// and footprint and its unread folders from the library: a registered location
+/// no scan read lists zero frames and bytes and no unread folder.
+#[test]
+fn library_reads_each_location_footprint_and_unread_folders() {
+    let shell = Shell::new();
+    let root = shell.dir.path().join("Captures");
+    std::fs::create_dir_all(&root).expect("captures root");
+    let id = shell.destination(&root);
+    let listed = shell.call("library_location_footprints", &json!({}));
+    assert_eq!(listed, json!([{ "locationId": id, "frameCount": 0, "footprintBytes": 0 }]));
+    assert_eq!(shell.call("library_unread_scopes", &json!({ "locationId": id })), json!([]));
 }
 
 /// PRJ-FR-17 item 4: the low-space share is `storage.lowSpacePercent` of the

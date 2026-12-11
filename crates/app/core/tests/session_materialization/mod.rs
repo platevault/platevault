@@ -416,3 +416,92 @@ async fn a_failed_apply_leaves_the_database_writable() {
 
     sqlx::query("ROLLBACK").execute(&mut *conn).await.expect("release the test's own lock");
 }
+
+// ── 6. Groups the Inbox writer created are readable ───────────────────────
+
+/// The Inbox writer stores UUIDv4 session, group and revision IDs. The spec 062
+/// US2 reads must accept them (and the actor and target IDs it was given).
+#[tokio::test]
+async fn materialized_panel_group_is_readable_through_group_queries() {
+    use app_core_projects::group_queries::{
+        panel_group_list, panel_group_membership_list, panel_group_query,
+    };
+    use contracts_core::sessions::heterogeneity::relations::{
+        PanelGroupQueryRequest, PanelGroupRevisionPageRequest, PanelListRequest,
+    };
+    use contracts_core::sessions::heterogeneity::PageRequest;
+
+    let db = setup_db().await;
+    let pool = db.pool();
+    // Target and actor IDs stay `UUIDv7` in the 062 contract; only the session,
+    // group and revision IDs the writer mints are `UUIDv4`.
+    let v7 = || {
+        let mut b = *uuid::Uuid::new_v4().as_bytes();
+        b[6] = (b[6] & 0x0f) | 0x70;
+        uuid::Uuid::from_bytes(b).hyphenated().to_string()
+    };
+    let target = v7();
+    let actor = v7();
+    let (op_row_id, state_version) = seed_minimal_apply_context(pool, &target, 1, 2).await;
+    let progress =
+        app_core_inbox::session_materialization::progress::MaterializationProgress::new(1, 2);
+    app_core_inbox::session_materialization::apply::run_apply(
+        pool,
+        app_core_inbox::session_materialization::apply::ApplyParams {
+            operation_row_id: op_row_id,
+            operation_state_version: state_version,
+            approved_plan_digest: "test-digest",
+            actor_public_id: &actor,
+            canonical_target_public_id: Some(&target),
+            progress,
+        },
+    )
+    .await
+    .expect("apply");
+
+    let (stored_group,): (String,) =
+        sqlx::query_as("SELECT public_id FROM panel_group").fetch_one(pool).await.unwrap();
+    assert_eq!(
+        uuid::Uuid::parse_str(&stored_group).unwrap().get_version_num(),
+        4,
+        "the writer stores UUIDv4 group IDs"
+    );
+
+    let page = PageRequest::try_new(None, 10).unwrap();
+    let list = panel_group_list(
+        pool,
+        &PanelListRequest {
+            target_id: None,
+            session_id: None,
+            active_only: true,
+            page: page.clone(),
+        },
+    )
+    .await
+    .expect("list reads a materialized group");
+    assert_eq!(list.items.len(), 1);
+    let group = &list.items[0];
+    assert_eq!(group.panel_group_id.as_str(), stored_group);
+    assert_eq!(group.accepted_by.as_str(), actor);
+
+    let query = panel_group_query(
+        pool,
+        &PanelGroupQueryRequest { panel_group_id: group.panel_group_id.clone(), revision_id: None },
+    )
+    .await
+    .expect("query reads a materialized group");
+    assert_eq!(query.accepted_head.revision_id, group.revision_id);
+
+    let members = panel_group_membership_list(
+        pool,
+        &PanelGroupRevisionPageRequest {
+            panel_group_id: group.panel_group_id.clone(),
+            revision_id: group.revision_id.clone(),
+            page,
+        },
+    )
+    .await
+    .expect("membership reads a materialized group");
+    assert_eq!(members.items.len(), 1);
+    assert_eq!(members.items[0].session_id, group.representative_session_id);
+}

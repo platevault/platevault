@@ -20,14 +20,16 @@ use std::sync::Arc;
 
 use persistence_library::{HOME_CRITERIA_ID, REMINDER_LEAD_TIME_ID};
 use platevault_core::library::Library;
+use platevault_core::observing_plans::PreparedCalendar;
 use platevault_core::planning_calendar::{CalendarQuery, PlanningCalendar};
 use platevault_core::planning_project::{ProjectGaps, ProjectPlanning, ProjectPlanningQuery};
 use platevault_core::tonight::{Tonight, TonightQuery};
 use platevault_core::{
     CalendarExportOutcome, CalendarExportReview, DefaultSiteSaved, EnableReminders, ErrorResponse,
-    ExportSelection, HomeCriteria, LibraryError, PlanCriteria, PlanningSites, ReminderInput,
-    ReminderLeadTime, ReminderReview, ReminderStatus, ReminderSubscription, Revision, SiteInput,
-    SiteSaved, TargetPlan, WindowQuery, WindowSet,
+    ExportSelection, HomeCriteria, LibraryError, PlanCalendarQuery, PlanCalendarReview,
+    PlanCriteria, PlanningSites, ReminderInput, ReminderLeadTime, ReminderReview, ReminderStatus,
+    ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved, TargetPlan, WindowQuery,
+    WindowSet,
 };
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -79,6 +81,33 @@ pub async fn planning_set_default_site(
     expected_revision: Revision,
 ) -> Reply<DefaultSiteSaved> {
     library.set_default_site(site_id, expected_revision).await.map_err(fail(site_id))
+}
+
+/// Remove a site at its revision and the settings revision read with it.
+/// Removing the default makes the first remaining site by name the default;
+/// `expected_next_default_id` is the one the user confirmed.
+///
+/// # Errors
+/// `NotFound` for an unknown site; `Conflict` for a stale revision or a
+/// different next default; `InvalidInput` when a reminder names the site.
+#[tauri::command]
+#[specta::specta]
+pub async fn planning_remove_site(
+    library: State<'_, Arc<Library>>,
+    site_id: Uuid,
+    expected_revision: Revision,
+    expected_settings_revision: Revision,
+    expected_next_default_id: Option<Uuid>,
+) -> Reply<SiteRemoved> {
+    library
+        .remove_site(
+            site_id,
+            expected_revision,
+            expected_settings_revision,
+            expected_next_default_id,
+        )
+        .await
+        .map_err(fail(Some(site_id)))
 }
 
 /// Home's stored criteria at their revision, for the criteria dialogs: none
@@ -308,6 +337,17 @@ pub async fn planning_export_calendar(
         .prepare_calendar_export(&selection, &snapshot_digest)
         .await
         .map_err(fail(target))?;
+    save_calendar(&app, &library, prepared, target).await
+}
+
+/// Ask for the `.ics` file in the native save dialog and write the prepared
+/// calendar there; a canceled dialog writes nothing.
+async fn save_calendar(
+    app: &AppHandle,
+    library: &Library,
+    prepared: PreparedCalendar,
+    target: Option<Uuid>,
+) -> Reply<CalendarExportOutcome> {
     let dialog = app
         .dialog()
         .file()
@@ -329,6 +369,42 @@ pub async fn planning_export_calendar(
         )))
     })?;
     library.write_calendar_export(prepared, path).await.map_err(fail(target))
+}
+
+/// Review the Planned view's export: every window of every Planned Target at
+/// one site over one night range, for one `.ics`. Writes nothing.
+///
+/// # Errors
+/// `NotFound` for an unknown site; the errors of
+/// `planning_review_calendar_export` for each Planned Target.
+#[tauri::command]
+#[specta::specta]
+pub async fn planning_review_plan_calendar_export(
+    library: State<'_, Arc<Library>>,
+    query: PlanCalendarQuery,
+) -> Reply<PlanCalendarReview> {
+    library.review_plan_calendar_export(&query).await.map_err(fail(None))
+}
+
+/// Recompute the reviewed plan export, refuse a different digest before any
+/// dialog opens, then ask for the file in the native save dialog and write
+/// one calendar. A canceled dialog writes nothing.
+///
+/// # Errors
+/// `InvalidInput` naming `query` when no Planned Target has a window;
+/// `Conflict` naming a Target for a stale digest; the write failures of
+/// [`Library::write_calendar_export`], naming the path.
+#[tauri::command]
+#[specta::specta]
+pub async fn planning_export_plan_calendar(
+    app: AppHandle,
+    library: State<'_, Arc<Library>>,
+    query: PlanCalendarQuery,
+    snapshot_digest: String,
+) -> Reply<CalendarExportOutcome> {
+    let prepared =
+        library.prepare_plan_calendar_export(&query, &snapshot_digest).await.map_err(fail(None))?;
+    save_calendar(&app, &library, prepared, None).await
 }
 
 // ---------------------------------------------------------------------------

@@ -117,6 +117,38 @@ export function checkHomeCards(route, viewport, result) {
   return violations
 }
 
+/** Target detail's grid rows at two-column widths: the i-th section beside the i-th aside panel. */
+export const TARGET_ROWS = [
+  ["tonight", "identity"],
+  ["windows", "library"],
+  ["goals", "projects"],
+]
+
+// Target detail at two-column widths: each pair of TARGET_ROWS sits side by side with tops and
+// bottoms within 1 px, and no table's background runs past its rows. Required, like Home's rows.
+export function checkTargetRows(route, viewport, result) {
+  if (!route.startsWith("/targets/") || !HOME_TWO_COLUMNS.includes(viewport)) return []
+  const cards = result?.cards ?? []
+  const violations = []
+  for (const ids of TARGET_ROWS) {
+    const pair = ids.map((id) => cards.find((card) => card.id === id))
+    if (pair.some((card) => !card)) {
+      violations.push(`target: row ${ids.join(" | ")} is missing a panel`)
+      continue
+    }
+    const [left, right] = pair
+    if (right.left - left.left < 1) violations.push(`target: ${ids.join(" | ")} are not side by side`)
+    for (const edge of ["top", "bottom"]) {
+      const gap = Math.abs(left[edge] - right[edge])
+      if (gap > 1) violations.push(`target: row ${ids.join(" | ")} ${edge}s differ by ${gap}px`)
+    }
+  }
+  for (const card of cards) for (const gap of card.tableGaps ?? []) if (gap > 1) violations.push(`target: ${card.id} table background runs ${gap}px past its rows`)
+  for (const card of cards)
+    for (const { dx, dy } of card.emptyCenters ?? []) if (dx > 2 || dy > 2) violations.push(`target: ${card.id} empty state is ${dx}px off centre across and ${dy}px down`)
+  return violations
+}
+
 export function checkHost(misses) {
   return misses.map((command) => `host has no answer for ${command}; add one to scripts/census-host.ts`)
 }
@@ -242,6 +274,7 @@ async function measure(page, route, label, rules, variant) {
     ...checkBudget(result, rules, errors),
     ...checkHomeRow(route, label, result),
     ...checkHomeCards(route, label, result),
+    ...checkTargetRows(route, label, result),
   ]
   console.log(JSON.stringify({ viewport: label, route, variant: variant?.name, result, errors, misses, violations }))
   return { result, violations }

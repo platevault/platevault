@@ -1,7 +1,7 @@
 ---
 id: J39
 title: Clean up duplicate copies found through the Duplicates filter in Wrap up
-version: 5
+version: 7
 status: draft
 last_reviewed: 2026-10-12
 actors: [primary-user]
@@ -13,9 +13,9 @@ trace: [HARNESS-V5-FEEDBACK-R1.md#round-6, HARNESS-V5-FEEDBACK-R1.md#round-5, HA
 ## Goal
 
 The user frees space taken by byte-identical extra copies of library frames.
-The user finds byte-identical extra copies through Sessions' Duplicates filter and the Duplicates review. Only copies in registered locations are counted, so a connected capture card never appears. The review identifies duplicate copies but does not authorize their removal. In the open Project's Wrap up, the user reviews the Trash step's duplicate-copy offer, which names the kept copy, and moves eligible extras to the OS Trash. A copy put back from the OS Trash appears again after its location is rescanned. Done means:
+The user finds byte-identical extra copies through Sessions' Duplicates filter and the Duplicates review. Only copies in registered locations are counted, so a connected capture card never appears. The review identifies duplicate copies but does not authorize their removal. In the open Project's Wrap up, the user reviews the Move to Trash dialog's duplicate-copy offer, which names the kept copy, and moves eligible extras to the OS Trash. A copy put back from the OS Trash appears again after its location is rescanned. Done means:
 
-- After S1 Sessions' Duplicates filter lists the four affected sessions, which hold 6 extra copies (313 MB) in all, and each affected row carries its duplicates issue. Wrap up's Trash step names each frame's kept copy by the rule: the copy in the earliest-registered location, even where another copy's file is older.
+- After S1 Sessions' Duplicates filter lists the four affected sessions, which hold 6 extra copies (313 MB) in all, and each affected row carries its duplicates issue. the Move to Trash dialog names each frame's kept copy by the rule: the copy in the earliest-registered location, even where another copy's file is older.
 - The connected capture card `Card-3`, which holds byte-identical copies of 2 library frames, adds nothing to any scan result and is never listed.
 - Every copy that was moved is in the OS Trash with its original bytes. Every kept copy and every refused copy is unchanged, and nothing is permanently deleted.
 - Each frame retains its named kept copy. Moving duplicate copies does not change session frame counts or mark the frame record Trashed.
@@ -66,21 +66,21 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
 
 ### S3 — Review the Project's duplicate-copy offer {#S3}
 
-- **Do:** Open Project `NGC 7000 HOO` and its Wrap up. Proceed through Clean up with nothing selected, so the step is Skipped, then read the Trash step's duplicate-copy group.
+- **Do:** Open Project `NGC 7000 HOO` and pick Wrap up… in its Project menu. On Clean up, proceed with nothing selected, so it is Skipped, then read Move to Trash's duplicate-copy group.
 - **Expect:** The offer names each extra copy and the kept copy. The kept copies follow PRJ-FR-15: the registered Captures or Calibration copy is kept in preference to another location, and the earliest-registered such location is kept when there is more than one. For C-1 the kept copy is in `Cold-1 captures`, not `Spare captures`.
 - **Expect (negative):** The Duplicates review itself has no copy-removal action. No file moves while the Trash offer is being reviewed.
-- **Trace:** PRJ-FR-14, PRJ-FR-15; LIB-FR-22; STO-FR-16
+- **Trace:** PRJ-FR-14 (primary), PRJ-FR-15; LIB-FR-22; STO-FR-16
 
 ### S4 — Move one duplicate copy to the OS Trash {#S4}
 
-- **Do:** In Wrap up's Trash step, select only the `Spare/Captures/M33/2026-10-04/` copy of M-1. Review the kept `Astro-T7 captures` copy and confirm the move.
+- **Do:** In the Move to Trash dialog, select only the `Spare/Captures/M33/2026-10-04/` copy of M-1. Review the kept `Astro-T7 captures` copy and choose **Move to Trash**.
 - **Expect:** The confirmation names the extra copy and the kept copy. After confirming, the `Spare` copy of M-1 is in the OS Trash, while M-1 still has its kept copy and the `4 Oct M 33` session count is unchanged.
 - **Expect (negative):** The kept copy stays in place, the frame record is not marked Trashed, and no other duplicate copy moves.
 - **Trace:** PRJ-FR-15; STO-FR-16; LIB-FR-18
 
 ### S5 — Move the remaining eligible copies {#S5}
 
-- **Do:** In Wrap up's Trash step, select the remaining eligible duplicate copies. Review the confirmation and the refusal for `Scratch`, then confirm.
+- **Do:** In the Move to Trash dialog, select the remaining eligible duplicate copies. Review the refusal for `Scratch`, then choose **Move to Trash**.
 - **Expect:** The confirmation lists the `Spare` copy of M-2, the `Cold-1` and `Spare` copies of N-1, and the `Spare` copy of C-1. These four copies reach the OS Trash. The `Scratch` copy of S-1 is refused because that volume has no OS Trash. M-2, N-1 and C-1 each retain their named kept copy, including C-1 in `Cold-1 captures`.
 - **Expect (negative):** No kept copy moves. The refused `Scratch` copy stays unchanged, and nothing moves before confirmation.
 - **Trace:** PRJ-FR-15; STO-FR-16; STO-FR-04; STO-FR-05
@@ -97,11 +97,11 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
 - **Do:** In the OS Trash, put back the `Spare` copy of M-1. In Settings › Locations, rescan `Spare captures`. Then open Sessions' Duplicates filter.
 - **Expect:** The M-1 row shows the extra copy again, and its badge opens the Duplicates review. The M-1 kept copy remains `Astro-T7 captures`, and the S-1 duplicate is still listed.
 - **Expect (negative):** The put-back file matches its P5 manifest entry. M-1's session count and quality are unchanged, and no new session appears. `Card-3` remains unregistered and contributes no copy.
-- **Trace:** LIB-FR-22; LIB-FR-18; PRJ-FR-15; STO-FR-16
+- **Trace:** LIB-FR-22 (primary); LIB-FR-18; PRJ-FR-15; STO-FR-16
 
 ### S6a — Read the kept copy for a tie inside one location {#S6a}
 
-- **Do:** Outside PlateVault, copy only the M-1 and M-2 files from `Astro-T7/Captures/M33/2026-10-04/` to a new folder `Astro-T7/Captures/M33/2026-10-04 copy/` and set the two copies' file creation and modification times to 2026-09-01 00:00 local, so they are older than the originals. In Settings › Locations, rescan `Astro-T7 captures`. Reopen the Trash step of `NGC 7000 HOO`'s Wrap up from the step strip and read the duplicate-copy group for M-1 and M-2. Leave the step without confirming.
+- **Do:** Outside PlateVault, copy only the M-1 and M-2 files from `Astro-T7/Captures/M33/2026-10-04/` to a new folder `Astro-T7/Captures/M33/2026-10-04 copy/` and set the two copies' file creation and modification times to 2026-09-01 00:00 local, so they are older than the originals. In Settings › Locations, rescan `Astro-T7 captures`. Pick Wrap up… in `NGC 7000 HOO`'s Project menu and on Move to Trash read the duplicate-copy group for M-1 and M-2. Close the dialog with Cancel.
 - **Expect:** M-1 and M-2 each have two copies in `Astro-T7 captures`, the earliest-registered location, so they tie for the kept copy. For each, the original under `M33/2026-10-04/`, which PlateVault catalogued first, is preselected as the kept copy, and the `2026-10-04 copy/` file is offered as an extra copy, although its file is older. M-1's put-back `Spare` copy is offered as well.
 - **Expect (negative):** No file moves, because the user confirmed nothing. The older file times do not make a copy the kept copy.
 - **Trace:** PRJ-FR-15; STO-FR-16; STO-AC-28 · D-W74, D-W116
@@ -114,7 +114,7 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
   - Every other file on the five volumes matches P5, including the put-back M-1 copy, the `Scratch` copy of S-1 and both `Card-3` copies. The two files under `Astro-T7/Captures/M33/2026-10-04 copy/` that S6a made match the M-1 and M-2 originals.
   - Every session's frame count matches P5.
 - **Expect (negative):** No file was permanently deleted, renamed or rewritten, and no original (P2 "Original" column) left its location. No `Card-3` file is in the OS Trash.
-- **Trace:** specs/071-storage-custody/spec.md · D-W43, D-W74
+- **Trace:** STO-FR-03 · specs/071-storage-custody/spec.md · D-W43, D-W74
 
 ## Success criteria
 
@@ -132,9 +132,10 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
 - G1: Not validated. The Duplicates filter and review follow LIB-FR-22; Project duplicate-copy offers follow PRJ-FR-15 and STO-FR-16. No implementation has been validated against this journey.
 - G2: Unresolved implementation qualification: P1 to P4 and P7 need a seeded catalog with indexed copies on `Cold-1` and `Scratch` and an open Project holding the P2 sessions. No fixture builder exists. Blocks readiness.
 - G3: (dissolved 2026-10-12): answered by Round 6 "The duplicate scan covers registered library locations only"; S1, S2, S6 and S7 now assert that the connected capture card `Card-3` (P6), holding byte-identical copies of M-2 and S-1, is never counted, listed or trashed.
-- G4: (dissolved 2026-10-12): answered by Round 6 "The keeper is the copy in the earliest-registered location"; S2 now asserts it with a fixture where the oldest file (the `Spare` copy of N-1, P2) is in the last-registered location and is not the keeper. Since 2026-10-15 S3 reads the kept copy in Wrap up's Trash step instead, because the Duplicates review names no keeper (LIB-FR-22, PRJ-FR-15).
+- G4: (dissolved 2026-10-12): answered by Round 6 "The keeper is the copy in the earliest-registered location"; S2 now asserts it with a fixture where the oldest file (the `Spare` copy of N-1, P2) is in the last-registered location and is not the keeper. Since 2026-10-15 S3 reads the kept copy in the Move to Trash dialog instead, because the Duplicates review names no keeper (LIB-FR-22, PRJ-FR-15).
 - G5: Out of scope for this journey: a copy whose bytes change between the scan and the move (D-W74 rehashes each copy before it moves), a copy on an offline volume, and a duplicate scan canceled while it runs. Each needs fault injection or pacing. Blocks readiness until covered by a step or a journey.
 - G6: (dissolved 2026-10-15): S3 to S6a now review the duplicate-copy offer in `NGC 7000 HOO`'s own Wrap up (PRJ-FR-15, STO-FR-16), so J34 no longer has to cover it here. The Duplicates review names no keeper and offers no removal (LIB-FR-22).
+- G8: D-W174 records Move to Trash once it is confirmed, so S4 and S5 move their copies in two passes and S6a opens it again after it is recorded. Blocks readiness until they fold into one confirm and S6a reads the group before it.
 - G7: (dissolved 2026-10-16): answered by the owner's answer of 2026-10-15/16 (D-W116). When copies in the same earliest-registered location tie for the kept copy, the copy PlateVault catalogued first is preselected. Nothing is removed without review. S6a and SC8 now assert it with copies whose files are older than the originals.
 
 ## Delta log
@@ -152,3 +153,9 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
 - **Δ5** 2026-10-16 · +S6a, S7 · behavior-change
   A tie for the kept copy inside one location preselects the copy PlateVault catalogued first, never the oldest file; S6a reads it without moving anything.
   Evidence: D-W116 (owner's answers of 2026-10-15/16) in PR #1804, PRJ-FR-15, STO-FR-16, STO-AC-28 · by: SpecF4Answers (intent-gated)
+- **Δ6** 2026-12-10 · S3, S4, S5, S6a, +G8 · behavior-change
+  Move to Trash opens from Wrap up ▾ in its own dialog, and its **Move to Trash** button is the one confirm; there is no Trash step or step strip.
+  Evidence: D-W174, PRJ-FR-14, PR #2069 review · by: w1-ui (intent-gated)
+- **Δ7** 2026-12-10 · S3, S4, S5 · behavior-change
+  Move to Trash is the second step of the one Wrap up dialog that Wrap up… in the Project menu opens; its Proceed runs the move, and proceeding with nothing ticked records it Skipped. The Wrap up ▾ dropdown is gone.
+  Evidence: D-W180 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)

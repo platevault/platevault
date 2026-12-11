@@ -23,7 +23,7 @@ use contracts_core::audit::{
 };
 use contracts_core::ContractError;
 use persistence_lifecycle::repositories::audit::{
-    count_audit_entries, list_audit_entries, AuditLogFilter, AuditLogRow,
+    list_audit_entries, read_audit_page, AuditLogFilter, AuditLogRow,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -277,8 +277,9 @@ pub async fn audit_list(
     // Default limit clamp — same pattern as plans/read.rs:47.
     filter.limit = Some(filter.limit.unwrap_or(100).clamp(1, 500));
 
-    let rows = list_audit_entries(pool, &filter).await.map_err(db_err)?;
-    let total = count_audit_entries(pool, &filter).await.map_err(db_err)?;
+    // One read transaction: a write between the page query and the count
+    // cannot make `total` disagree with `entries`.
+    let (rows, total) = read_audit_page(pool, &filter).await.map_err(db_err)?;
 
     let entries = rows.into_iter().map(row_to_entry).collect();
     Ok(AuditListResponse { entries, total })

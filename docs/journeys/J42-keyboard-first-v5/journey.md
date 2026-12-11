@@ -1,7 +1,7 @@
 ---
 id: J42
 title: Work from launch to an open Project's View with the keyboard only
-version: 5
+version: 7
 status: draft
 last_reviewed: 2026-10-12
 actors: [primary-user]
@@ -16,12 +16,12 @@ The user works through PlateVault without a pointer. They launch it, find their
 way with the shortcuts list, go-to keys, the command palette and Back, act on
 rows through their menus and Enter, use search fields and sheets, and cancel
 running work from the status bar. Then they open a Project and use its steps to
-inspect Sessions, Calibrate, View, Output and Wrap up. Shortcuts stay out of the way
+inspect Sessions, Calibrate, View and Output, and open its Wrap up dialog. Shortcuts stay out of the way
 while the user types, and nothing destructive happens without a confirmation
 that has focus.
 Done means:
 
-- From launch through the Project's Wrap up step, every step is done with the keyboard. The pointer is never moved or clicked.
+- From launch through the Project's Wrap up dialog, every step is done with the keyboard. The pointer is never moved or clicked.
 - The open Project `NGC 7000 HOO` holds five Ready sessions with settled calibration and 214 lights in one group. Its View is not applied, and its Output folder is empty.
 - No keystroke typed into a field triggered a shortcut, and no keystroke trashed, moved or deleted anything.
 - After each dialog, menu or sheet closes, focus is back on the control that opened it.
@@ -42,7 +42,7 @@ Done means:
 ### S1 — Launch and read the shortcuts list {#S1}
 
 - **Do:** Launch PlateVault. Press **?**, read the list, then press **Esc**.
-- **Expect:** Home opens. **?** opens the Keyboard shortcuts dialog with "Shortcuts are off while you type in a field." and a Single-key shortcuts switch. Its list includes:
+- **Expect:** Home opens. **?** opens the Keyboard shortcuts dialog with a Single-key shortcuts switch. Its list includes:
   - ⌘K, ?, /, [, ⇧F10, ↑ ↓, Home and End, Page Up and Page Down, ↩ (Enter) and Esc.
   - Space, listed as "Select or clear the focused row", which works only while single-key shortcuts are on.
   - A G sequence for each source-list item: G H Home, G P Projects, G T Targets, G S Sessions, G C Calibration, G A Activity and G , Settings.
@@ -131,7 +131,7 @@ Done means:
 - **Do:** Press **⌘K**, type `NGC 7000 HOO`, and press Enter on its highlighted Project result.
 - **Expect:**
   - The palette lists `NGC 7000 HOO` under Projects. Enter opens its Project page.
-  - The Project page offers Sessions, Calibrate, View, Output and Wrap up. Its first step is Sessions.
+  - The Project page offers the tabs Sessions, Calibrate, View and Output, and the Project menu in its header. Its first tab is Sessions.
   - No step creates or names a processing run; frame Review remains in session intake.
 - **Expect (negative):** Typing in the palette's field triggers no shortcut.
 - **Trace:** PRJ-FR-07 · PRJ-FR-32 · FR-042, FR-042-AC-01, FR-042-AC-02 · D-W94 · astro-plan-ocyuc.5
@@ -141,7 +141,7 @@ Done means:
 - **Do:** Tab to the Project's **Sessions** step and press Enter.
 - **Expect:** Sessions lists the Project's five sessions in its group. The rows show session and frame counts, and the group belongs to rig RedCat.
 - **Expect (negative):** Opening the step adds no suggested session and changes no Project membership.
-- **Trace:** PRJ-FR-07 · PRJ-FR-09 · PRJ-FR-27 · VSEL-FR-02 · D-W94 to D-W96
+- **Trace:** PRJ-FR-07 (primary) · PRJ-FR-09 · PRJ-FR-27 · VSEL-FR-02 · D-W94 to D-W96
 
 ### S11 — Read the Calibrate step {#S11}
 
@@ -164,13 +164,15 @@ Done means:
 - **Expect (negative):** Opening Output accepts no file and changes no folder.
 - **Trace:** PRJ-FR-07 · RES-FR-01 · RES-FR-02 · D-W98
 
-### S14 — Read the Project's Wrap up steps {#S14}
+### S14 — Open the Project's Wrap up dialog {#S14}
 
-- **Do:** Tab to the Project's **Wrap up** step and press Enter. Read the step list without proceeding.
+- **Do:** Tab to the **Project** menu button in the Project header and press Enter. Move to **Wrap up…** with the arrow keys and press Enter. Read the dialog, then press Escape.
 - **Expect:**
-  - Wrap up lists Clean up, Trash and Archive in that order.
+  - The Project menu lists Edit…, Duplicate… and Wrap up…. Wrap up… opens a dialog titled "Wrap up", and focus moves into it.
+  - The dialog opens on Clean up, and its step indicator reads Clean up, Move to Trash and Finish, in that order. Because the View is not applied, Proceed is disabled and names the pending change.
+  - Escape closes the dialog and focus returns to the Project menu button.
   - The Project remains open. Its sessions, View and Output are unchanged.
-- **Expect (negative):** Reading Wrap up proceeds through no custody step and closes no Project.
+- **Expect (negative):** Reading the dialog runs no custody step, records no Wrap up step and closes no Project.
 - **Trace:** PRJ-FR-14 · PRJ-FR-15 · PRJ-FR-32 · D-W80 · D-W97
 
 ### S15 — Verify custody {#S15}
@@ -178,7 +180,7 @@ Done means:
 - **Do:** Outside PlateVault, recompute the J19/P5 manifest.
 - **Expect:** Every path, size and SHA-256 matches.
 - **Expect (negative):** No library or user file was written, moved or trashed by any step; only PlateVault's own settings store changed.
-- **Trace:** root SC-002 · LIB-AC-45 · D-W166 · J40 S12
+- **Trace:** STO-FR-03 · root SC-002 · LIB-AC-45 · D-W166 · J40 S12
 
 ## Success criteria
 
@@ -212,3 +214,9 @@ Done means:
 - **Δ5** 2026-10-28 · S1-S6, S8-S9, S15 · behavior-change
   Keyboard steps trace to their owning shortcuts, navigation and custody requirements. S1's key list is owned by FR-037 and FR-042; help focus return is not specified. S3 cites FR-042-AC-02 only for the text-field exclusion; slash search and Esc-clears-search have no owning requirement in this set. S6 cites STO-IMP-FR-01 for Import, while Escape/focus return is harness-only. S5's keyboard dismissal is owned by FR-025 and FR-031.
   Evidence: 063 FR-025, FR-031, FR-037, FR-042, FR-042-AC-01, FR-042-AC-02; 071 STO-IMP-FR-01 · D-W91, D-W121, D-W162, D-W164 · D-W166 via LIB-AC-45 (J40 S10-S12) · astro-plan-ocyuc.5 · by: SpecOwner2 (intent-gated). No owner among 063-072 defines the help focus return in S1, slash-search/Esc-clears-search behavior in S3, or sheet Escape/focus-return behavior in S6.
+- **Δ6** 2026-12-10 · S14 · behavior-change
+  Wrap up is one **Wrap up ▾** dropdown in the Project header, with no Wrap up stage, tab or step strip: it lists Close, Clean up, Move to Trash and Archive, each opening its own dialog with one confirm. Close closes the Project with no archive and leaves every file in place; an old Wrap up link opens the Project page.
+  Evidence: D-W174 (owner's rulings of 2026-12-10, astro_plan-ub0s1), 063 FR-024, PRJ-FR-14, STO-FR-13 · by: w1-ui (intent-gated)
+- **Δ7** 2026-12-10 · S9, S14 · behavior-change
+  The Wrap up ▾ dropdown is gone. S14 opens **Wrap up…** from the Project menu with the keyboard: one dialog on Clean up with the steps Clean up, Move to Trash and Finish, where Escape closes it and focus returns to the Project menu button.
+  Evidence: D-W180 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)

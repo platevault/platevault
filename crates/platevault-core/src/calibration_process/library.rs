@@ -931,12 +931,21 @@ impl Effects<'_> {
         }
         .await
         .map_err(StepFailure::Store)?;
-        let resolution = crate::naming::resolve_with(
+        let resolution = match crate::naming::resolve_with(
             frame_type,
             &overrides,
             &naming_metadata(&header, frame_type),
         )
-        .map_err(step(ProcessReason::ImportFailed))?;
+        .map_err(step(ProcessReason::ImportFailed))?
+        {
+            crate::naming::Rendered::Named(resolution) => resolution,
+            crate::naming::Rendered::Empty { omitted } => {
+                return Err(step(ProcessReason::ImportFailed)(LibraryError::InvalidInput(
+                    crate::naming::names_no_folder(frame_type, &omitted),
+                ))
+                .into());
+            }
+        };
         let mut target = root.path.clone();
         for segment in resolution.relative_path.split('/').filter(|part| !part.is_empty()) {
             target.push(segment);

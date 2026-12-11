@@ -115,7 +115,7 @@ async fn generate_and_apply_view(
     };
     let gen_resp = generate_source_view(db.pool(), &req).await.expect("generate_source_view");
 
-    plans_repo::set_approved(db.pool(), &gen_resp.plan_id, "2026-01-01T00:00:00Z", "tok-verify")
+    support::set_approved(db.pool(), &gen_resp.plan_id, "2026-01-01T00:00:00Z", "tok-verify")
         .await
         .expect("set_approved");
     app_core::plan_apply::apply_plan(db.pool(), bus, &gen_resp.plan_id, "tok-verify", None)

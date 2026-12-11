@@ -1,7 +1,7 @@
 ---
 id: J34
 title: Wrap up and close a Project after trashing rejected frames and Processing files
-version: 8
+version: 11
 status: draft
 last_reviewed: 2026-10-06
 actors: [primary-user]
@@ -13,10 +13,10 @@ trace: [063-clean-rebuild-contract, 064-library-inventory, 065-project-goals, 06
 ## Goal
 
 The user wraps up Project `NGC 7000 HOO` after its View changes have been applied, and closes it. Done means:
-- Wrap up opens only when no Project change is pending and offers Clean up → Trash → Archive in order.
+- **Wrap up…** in the Project menu opens one Wrap up dialog once no Project change is pending. Its steps Clean up, Move to Trash and Finish run in that order, one Proceed each.
 - The user skips Clean up, so the Project's Symlinks View stays in place.
 - Trash moves the rejected frames, the `Processing/` files and the duplicate copies to the OS Trash.
-- **Close project…**, Archive's Proceed, transfers 18, 24, 26 and 30 Sep to `Archive/NGC7000`. 28 Sep stays on `Astro-T7` because another open Project holds it.
+- Finish's **Archive and close** transfers 18, 24, 26 and 30 Sep to `Archive/NGC7000`. 28 Sep stays on `Astro-T7` because another open Project holds it.
 - Sources retire only after the destination and affected references verify, and the View's symlinks follow the archived sessions.
 - `Output/` is kept, and the Project reads Archived after the transfer succeeds.
 - The Archived Project is locked for good: no Reopen, no restore of archived sessions, and no library or calibration change reaches it except a renamed session's new name. **Duplicate…** is the way to continue it.
@@ -39,49 +39,47 @@ The user wraps up Project `NGC 7000 HOO` after its View changes have been applie
 
 ### S1 — Open Wrap up with no pending changes {#S1}
 
-- **Do:** On the Project page of `NGC 7000 HOO`, read its steps and pending count, then open Wrap up.
-- **Expect:** The page shows the steps Sessions, Calibrate, View, Output and Wrap up, and 0 changes pending. Wrap up opens at Clean up because no change is pending and no operation runs on the Project. It lists Clean up → Trash → Archive in order, and Trash and Archive stay read-only until the steps before them are Finished or Skipped. Archive's Proceed is **Close project…**.
-- **Expect (negative):** No file moves, and no Wrap up step records Finished or Skipped. The page has no stage rail, no run list and no Project Trash list.
+- **Do:** On the Project page of `NGC 7000 HOO`, read its tabs and pending count, then open the Project menu in the header and choose **Wrap up…**. Close the dialog with Escape.
+- **Expect:** The page shows the tabs Sessions, Calibrate, View and Output, and 0 changes pending. The Project menu holds Edit…, Duplicate… and Wrap up…. Wrap up… opens a dialog titled "Wrap up" at once, on Clean up, with a step indicator reading Clean up, Move to Trash and Finish, in that order. Clean up's Proceed is enabled because no change is pending and no operation runs on the Project; Move to Trash and Finish are not reachable until Clean up is recorded. Escape closes the dialog and focus returns to the Project menu button.
+- **Expect (negative):** No file moves, and no step records Finished or Skipped. There is no Wrap up tab, stage, Wrap up dropdown, run list or Project Trash list.
 - **Trace:** HARNESS-V5-IA.md S3, S9 · P-WRAP1 · PRJ-FR-07, PRJ-FR-14, PRJ-FR-32 · PRJ-AC-21 · D-W80, D-W97
 
 ### S2 — Inspect the Wrap up Trash step {#S2}
 
-- **Do:** Read the Trash step's three groups: rejected frames, `Processing/` files and duplicate copies.
-- **Expect:** Each group shows its offer with an item count and a size, and lists every item it refuses with the reason. Trash is the only step that offers moving capture frames, `Processing/` files or duplicate copies to the OS Trash.
-- **Expect (negative):** Reading the Trash step moves no file and changes no frame's library quality, and no Project's sessions or goals.
+- **Do:** After S3b, choose **Wrap up…** in the Project menu; the dialog opens on Move to Trash. Read its three groups: rejected frames, `Processing/` files and duplicate copies. Close the dialog with Cancel.
+- **Expect:** Each group shows its offer with an item count and a size, and lists every item it refuses with the reason. The Move to Trash step is the only place that offers moving capture frames, `Processing/` files or duplicate copies to the OS Trash.
+- **Expect (negative):** Reading the Move to Trash step moves no file, records no step and changes no frame's library quality, and no Project's sessions or goals.
 - **Trace:** HARNESS-V5-IA.md S3, S8 · PRJ-FR-14, PRJ-FR-15 · PRJ-AC-15 · STO-FR-14, STO-FR-16 · root FR-009, FR-022 · D-W43, D-W80
 
 ### S3 — Review Wrap up offers and order {#S3}
 
-- **Do:** Read the Wrap up step table, each step's counts and sizes, and the Project's row in Home's Open work.
+- **Do:** Choose **Wrap up…** in the Project menu and read the step indicator and Clean up's offer, then Cancel. Read the Project's row in Home's Open work.
 - **Expect:**
-  - Wrap up lists three steps in order, each with its state and its size: 1 Clean up, current; 2 Trash; 3 Archive.
+  - The dialog opens on Clean up, and its step indicator lists Clean up, Move to Trash and Finish, in that order. Clean up's Proceed is enabled. Move to Trash and Finish are not reachable until Clean up is recorded.
   - Clean up offers removing the Project's View. Because the View is in Symlinks mode, that row starts unticked, and it lists the links PlateVault placed with their count. It lists no `View (previous)/` entry.
-  - Trash reads "Move 8 rejected frames to Trash (size)", "Move 417 processing files to Trash (size)" and "Move 2 duplicate copies to Trash (size)". The 417 are the 416 P8 tool files and the adopted master's generated source. The 2 are the P11 copies of D-1 and D-2.
-  - Archive reads 4 sessions to move, and its Destination preselects `Archive/NGC7000`, marked Default.
   - Home's Open work lists the Project with its next step and 0 changes pending. Its next step never reads Wrap up.
-- **Expect (negative):** No file moves until the user proceeds and confirms a step. No Project Trash, Empty Trash or Empty Trash group exists.
+- **Expect (negative):** No file moves until the user confirms a dialog. No Project Trash, Empty Trash or Empty Trash group exists.
 - **Trace:** HARNESS-V5-IA.md S1, S2, S3, S9 · P-WRAP1, P-ARC1 · PRJ-FR-14, PRJ-FR-15, PRJ-FR-18, PRJ-FR-32 · PRJ-AC-15, PRJ-AC-28, PRJ-AC-30 · STO-FR-01, STO-FR-13, STO-FR-14, STO-FR-16 · STO-AC-01 · root FR-021, FR-022 · D-W26, D-W46, D-W70, D-W74, D-W80, D-W97
 
 ### S3a — Confirm there is no Project Trash {#S3a}
 
-- **Do:** Return to the Project page and look through its steps, menu and Wrap up for a Project Trash page or an Empty Trash action.
-- **Expect:** No Project Trash page, Trash list or Empty Trash action is offered. Wrap up's Trash step remains the only offer for rejected frames, `Processing/` files and duplicate copies.
-- **Expect (negative):** No file moves, and the OS Trash inventory gains no entry. No frame's library quality changes, and every Wrap up step keeps its state, size and counts.
+- **Do:** Return to the Project page and look through its tabs, menus and Wrap up dialog for a Project Trash page or an Empty Trash action.
+- **Expect:** No Project Trash page, Trash list or Empty Trash action is offered. Wrap up's Move to Trash step remains the only offer for rejected frames, `Processing/` files and duplicate copies.
+- **Expect (negative):** No file moves, and the OS Trash inventory gains no entry. No frame's library quality changes, and the Wrap up dialog records no step.
 - **Trace:** HARNESS-V5-IA.md S8 · PRJ-FR-15, PRJ-FR-32 · STO-FR-14, STO-FR-17 · root FR-009 · D-W94, D-W97
 
-### S3b — Skip Clean up, reopen it and skip again {#S3b}
+### S3b — Skip Clean up {#S3b}
 
-- **Do:** In Wrap up, choose **Proceed** on Clean up with nothing selected. Reopen Clean up from the step strip and choose **Proceed** with nothing selected again. Inspect the Project's View.
+- **Do:** Choose **Wrap up…** in the Project menu and, on Clean up, press **Proceed** with nothing ticked. Cancel, choose Wrap up… again and read the step indicator. Cancel, then inspect the Project's View.
 - **Expect:**
-  - Proceeding with nothing selected records Clean up as Skipped and makes Trash current. Reopened, Clean up shows the View row still unticked, and proceeding again records Skipped.
+  - Proceeding with nothing ticked records Clean up as Skipped and moves the dialog to Move to Trash. Opened again, the dialog resumes at Move to Trash, and the indicator shows Clean up as skipped.
   - The Project's View is unchanged: it still holds every symlink of P1.
-- **Expect (negative):** Neither Proceed moves or deletes a file or starts a Clean up operation.
+- **Expect (negative):** Proceed moves or deletes no file and starts no Clean up operation.
 - **Trace:** HARNESS-V5-IA.md S9 · P-WRAP1 · PRJ-FR-14 · STO-FR-01 · STO-AC-01 · D-W77, D-W80, D-W97 · G7
 
 ### S4 — Read the rejected-frames offer {#S4}
 
-- **Do:** In the Trash step, expand the rejected-frames row and read its files and the items it lists as not selectable.
+- **Do:** On the Wrap up dialog's Move to Trash step, expand the rejected-frames row and read its files and the items it lists as not selectable.
 - **Expect:**
   - The row lists the eight offered frames: the two P3 18 Sep frames, the four 30 Sep frames other than F-dup, and F-res and F-ab. F-res is offered because PlateVault records no Result lineage, and an `Output/` file is no custody reason. F-ab is offered because no other Project's View links it.
   - The size covers the bytes of all eight frames.
@@ -91,23 +89,24 @@ The user wraps up Project `NGC 7000 HOO` after its View changes have been applie
 - **Expect (negative):** The Unreviewed 30 Sep frame and every library-Usable frame are neither counted nor listed. Expanding the row moves no file and changes no View, and the row still reads 8 frames.
 - **Trace:** HARNESS-V5-IA.md S9 · HARNESS-V5-FEEDBACK-R1.md Copy rules, §Round 6 ("Reject is library-wide by default"), §Round 8 P-TRASH2 · PRJ-FR-14, PRJ-FR-15 · PRJ-AC-16 · STO-FR-14, STO-FR-15 · STO-AC-18 · root FR-021 · D-W42, D-W43, D-W57, D-W79, D-W93 · J44/S1
 
-### S5 — Read the Archive step {#S5}
+### S5 — Read the Archive dialog {#S5}
 
-- **Do:** Read the Archive step while Trash is still current: its Destination, its counts and the disclosure of its kept session. Expand the 30 Sep row.
+- **Do:** While the dialog is on Move to Trash, read its step indicator. After S9a, choose **Wrap up…**, which opens on Finish, pick **Archive** and read its Destination, its counts and the disclosure of its kept session. Expand the 30 Sep row, then Cancel.
 - **Expect:**
   - Destination lists the two P9 archive locations, with `Archive/NGC7000` preselected and marked Default.
-  - The step lists the Project's sessions 18, 24, 26, 28 and 30 Sep. 18, 24, 26 and 30 Sep are selected. 28 Sep is not selectable, and its status names open Project `NGC 7000 Ha deep`, which holds it.
-  - The expanded 30 Sep row lists each file with its from path under `Astro-T7/Captures` and its to path under `Archive/NGC7000`, laid out by the naming templates. The step also shows bytes, source identities, affected Projects and the View references to repoint: each View symlink to a selected session's frame is proposed to follow that frame to its `Archive/NGC7000` path.
+  - The dialog lists the Project's sessions 18, 24, 26, 28 and 30 Sep. 18, 24, 26 and 30 Sep are selected. 28 Sep is not selectable, and its status names open Project `NGC 7000 Ha deep`, which holds it.
+  - The expanded 30 Sep row lists each file with its from path under `Astro-T7/Captures` and its to path under `Archive/NGC7000`, laid out by the naming templates. The dialog also shows bytes, source identities, affected Projects and the View references to repoint: each View symlink to a selected session's frame is proposed to follow that frame to its `Archive/NGC7000` path.
   - 30 Sep is selected even though open Project `NGC 7000 SHO` suggests it.
-- **Expect (negative):** **Close project…** is not available while Trash is neither Finished nor Skipped. Nothing transfers, and no Project's sessions or totals change.
+- **Expect (negative):** Finish is not reachable while Move to Trash is neither Finished nor Skipped. Nothing transfers, Cancel records no step, and no Project's sessions or totals change.
 - **Trace:** HARNESS-V5-IA.md S9, S16 · P-ARC1 · PRJ-FR-14 · STO-FR-06, STO-FR-13 · STO-AC-17 · root FR-011 · D-W26, D-W46, D-W77, D-W80 · HARNESS-V5-FEEDBACK-R1.md §Input modes ("a symlinked entry is repointed when its session moves")
 
 ### S6 — Move the rejected frames to Trash {#S6}
 
-- **Do:** In the Trash step, leave only the rejected-frames row selected and choose **Proceed**. Before confirming, overwrite F-drift in place with the P7 helper. Confirm the move. Afterwards, restore F-drift's saved bytes and mtime with the helper.
+- **Do:** Choose **Wrap up…**; the dialog resumes at Move to Trash. Leave only the rejected-frames row ticked. Before proceeding, overwrite F-drift in place with the P7 helper. Press **Proceed**, then close the dialog with Cancel. Afterwards, restore F-drift's saved bytes and mtime with the helper.
 - **Expect:**
   - Progress shows per-frame outcomes. The summary names 7 frames moved, and F-drift refused with drift named and left in place.
   - The seven moved files are newly in the OS Trash, and the library marks them Trashed.
+  - Move to Trash is recorded, and the dialog moves to Finish.
 - **Expect (negative):**
   - Nothing is permanently deleted.
   - No View entry of `NGC 7000 HOO` or `NGC 7000 Ha deep` is moved or changed, and `NGC 7000 Ha deep`'s View still links F-prep.
@@ -134,25 +133,27 @@ The user wraps up Project `NGC 7000 HOO` after its View changes have been applie
 
 ### S9 — Move the Project's Processing files to Trash {#S9}
 
-- **Do:** Reopen the Trash step from the step strip. Select only the `Processing/` row, expand it and read its files. With the P7 helper, overwrite one listed `Processing/WBPP/` file in place. Then choose **Proceed** and confirm.
+- **Do:** Choose **Wrap up…**; the dialog resumes at Finish. Choose **Back** to reopen Move to Trash. Tick only the `Processing/` row, expand it and read its files. With the P7 helper, overwrite one listed `Processing/WBPP/` file in place. Then press **Proceed** and close the dialog with Cancel.
 - **Expect:**
+  - Back makes the library forget the Move to Trash record, and the indicator no longer shows it done.
   - The row lists the 416 files in `Processing/WBPP/` and the adopted master's generated source, listed as a verified duplicate that names the kept library copy in `Astro-T7/Calibration`.
   - It keeps the two Results in `Output/` and the adopted library master. No file outside `Processing/` is offered.
   - The summary names 416 items moved to the OS Trash under that one confirmation: 415 tool files and the generated source. The overwritten file is refused with drift named and left in place.
 - **Expect (negative):**
   - No Result in `Output/`, adopted library master or file outside the reviewed `Processing/` offer reaches the Trash. Each still matches P10.
+  - Back puts none of the seven frames S6 moved back, and they stay Trashed.
   - Nothing is permanently deleted.
 - **Trace:** HARNESS-V5-IA.md S9 · PRJ-FR-14, PRJ-FR-15 · PRJ-AC-28, PRJ-AC-31 · STO-FR-15, STO-FR-16 · STO-AC-21 · CAL-FR-06, CAL-FR-07 · RES-FR-01, RES-FR-06 · root FR-021 · D19, D-W43, D-W70, D-W98
 
 ### S9a — Move the duplicate copies to Trash {#S9a}
 
-- **Do:** Reopen the Trash step, select only the duplicate-copies row, expand it and read its copies. Choose **Proceed** and confirm. Then read the Trash step, the 24 and 30 Sep rows in Sessions and the copies listed for D-1, D-2 and F-dup.
+- **Do:** Choose **Wrap up…**, which resumes at Finish, and choose **Back** to reopen Move to Trash. Tick only the duplicate-copies row, expand it and read its copies. Press **Proceed**. Then read the step indicator, close the dialog with Cancel, and read the 24 and 30 Sep rows in Sessions and the copies listed for D-1, D-2 and F-dup.
 - **Expect:**
   - The row lists the `Backup/Captures` copies of D-1 and D-2. Each names its kept copy in `Astro-T7/Captures`, the Captures location registered first.
   - It lists the `Scratch/Captures` copy of F-dup as not selectable, because `Scratch` has no OS Trash.
   - After confirming, both `Backup` copies are newly in the OS Trash. D-1 and D-2 each list one copy, in `Astro-T7/Captures`, and F-dup still lists two.
   - Sessions shows the same 24 Sep and 30 Sep frame counts as at S7, and Target NGC 7000's Captured is unchanged.
-  - Trash reads Finished, and Archive is current.
+  - The indicator shows Move to Trash done, and the dialog is on Finish, which offers Archive and Close without archive.
 - **Expect (negative):** No kept copy, View entry, Trashed frame or F-dup copy moves. The Trashed filter still lists exactly the seven frames, and nothing is permanently deleted. The adopted master's generated source, which S9 moved, is not listed.
 - **Trace:** HARNESS-V5-IA.md S9 · PRJ-FR-14, PRJ-FR-15 · PRJ-AC-30 · STO-FR-15, STO-FR-16 · STO-AC-23 · root FR-021 · D19, D-W43, D-W74
 
@@ -165,38 +166,38 @@ The user wraps up Project `NGC 7000 HOO` after its View changes have been applie
 
 ### S11 — Close the Project through Archive {#S11}
 
-- **Do:** In the Archive step, review the selected sessions, their from and to paths and the reference changes. Choose **Close project…**, read its confirmation and confirm.
+- **Do:** Choose **Wrap up…**; the dialog resumes at Finish. Pick **Archive** and review the selected sessions, their from and to paths and the reference changes. Press **Archive and close**.
 - **Expect:**
-  - The confirmation lists the four archive moves and the outcomes of Clean up (Skipped) and Trash (Finished).
+  - Finish lists the four archive moves.
   - 18, 24, 26 and 30 Sep transfer to `Archive/NGC7000`. Every destination verifies before any source is retired, and the four sessions read Archived. The 30 Sep transfer includes the frame put back in S10.
   - Each View symlink to a transferred frame now points at that frame's `Archive/NGC7000` path, among them all 35 symlinks to the 26 Sep frames. The View's 28 Sep symlinks still point under `Astro-T7/Captures`.
   - 28 Sep stays at its path, and the sessions and totals of `NGC 7000 Ha deep` are unchanged.
-  - The Project reads Closing while the transfer runs and Archived after every selected item succeeds. Its Wrap up is then read-only.
+  - The Project reads Closing while the transfer runs and Archived after every selected item succeeds. Its Project menu then offers no Wrap up….
 - **Expect (negative):** Trashed frames are not transferred, and the Project's sessions do not change. No View symlink changes kind, and no reference-mode choice is offered. Close offers no Reopen.
 - **Trace:** HARNESS-V5-IA.md S9 · P-WRAP1, P-ARC1 · PRJ-FR-14 · PRJ-AC-31 · STO-FR-06, STO-FR-07, STO-FR-13 · STO-AC-17 · root FR-011 · D-W26, D-W46, D-W80, D-W97 · HARNESS-V5-FEEDBACK-R1.md §Input modes ("a symlinked entry is repointed when its session moves") · G3
 
 ### S11a — Inspect the Archived Project record {#S11a}
 
-- **Do:** After Close succeeds, inspect the Project header, menu, Wrap up tab, View, `Output/`, Home and the Projects list.
+- **Do:** After Close succeeds, inspect the Project header, menus, View, `Output/`, Home and the Projects list.
 - **Expect:**
   - The header reads Archived, `Output/` keeps its two Results, and the menu offers only Duplicate….
-  - The Wrap up tab is a read-only record of each step's outcome: Clean up Skipped, Trash Finished and Archive Finished. It offers no **Proceed**, and no step can be reopened.
+  - The Project menu offers no Wrap up…, so no step can run again.
   - Home's Open work does not list the Project, and the Projects list shows it Archived.
 - **Expect (negative):** Close moves no file in `Output/` and does not change the Project's sessions or goals. No Reopen is offered.
-- **Trace:** HARNESS-V5-IA.md S1, S2, S3, S9 · P-WRAP1 · PRJ-FR-14, PRJ-FR-25 · PRJ-AC-21, PRJ-AC-22, PRJ-AC-34 · RES-FR-06 · D-W80, D-W97
+- **Trace:** HARNESS-V5-IA.md S1, S2, S3, S9 · P-WRAP1 · PRJ-FR-14 (primary), PRJ-FR-25 · PRJ-AC-21, PRJ-AC-22, PRJ-AC-34 · RES-FR-06 · D-W80, D-W97
 
 ### S12 — Confirm the Archived Project is locked {#S12}
 
-- **Do:** On the Archived Project page, inspect its menu, Edit… control, Wrap up, goals, sessions and View. In Sessions, change the library quality of one 24 Sep frame, and on the 24 Sep session's calibration choose No darks. With the 26 Sep session's **Edit…**, rename it `26 Sep East`, set its notes to `Cedar field` and save. Return to the Project.
+- **Do:** On the Archived Project page, inspect its menu, Edit… control, header, goals, sessions and View. In Sessions, change the library quality of one 24 Sep frame, and on the 24 Sep session's calibration choose No darks. With the 26 Sep session's **Edit…**, rename it `26 Sep East`, set its notes to `Cedar field` and save. Return to the Project.
 - **Expect:**
   - Edit… is disabled with "Project closed · Duplicate ▸", and the menu offers no Reopen or restore action.
-  - The Project still reads Archived, and its Wrap up record is read-only. Its View and `Output/` remain available for inspection, and **Open in {app}** still opens the kept View.
+  - The Project still reads Archived, and its Project menu offers no Wrap up…. Its View and `Output/` remain available for inspection, and **Open in {app}** still opens the kept View.
   - Its sessions and goals show the figures frozen at Close, and its calibration for 24 Sep is the one recorded at Close.
   - Its sessions list the six frames still Trashed, marked "Trashed".
   - The Project page lists 18, 24, 26 and 30 Sep as Archived at their `Archive/NGC7000` paths, with no Restore action.
   - Its session list shows 26 Sep under its new name `26 Sep East`. In Sessions, the session's **Edit…** shows that name and the notes `Cedar field`.
   - **Expect (negative):** The quality change, the No darks choice and the rename add no pending change to the Archived Project and change none of its figures. No Reopen or restore action is available.
-- **Trace:** HARNESS-V5-IA.md S3, S9 · PRJ-FR-16, PRJ-FR-25 · PRJ-AC-27, PRJ-AC-34 · LIB-FR-28 · LIB-AC-30 · CAL-FR-05 · VSEL-FR-12 · STO-FR-13 · D-W69, D-W97, D-W106, D-W130
+- **Trace:** HARNESS-V5-IA.md S3, S9 · PRJ-FR-16 (primary), PRJ-FR-25 · PRJ-AC-27, PRJ-AC-34 · LIB-FR-28 · LIB-AC-30 · CAL-FR-05 · VSEL-FR-12 · STO-FR-13 · D-W69, D-W97, D-W106, D-W130
 
 ### S12a — Duplicate the Archived Project to continue {#S12a}
 
@@ -207,7 +208,7 @@ The user wraps up Project `NGC 7000 HOO` after its View changes have been applie
 
 ## Success criteria
 
-- SC1: Wrap up opens with no pending Project changes and lists Clean up → Trash → Archive in order; Archive's Proceed is Close project… (S1, S3, S11). No Project Trash page, Empty Trash action or Empty Trash group exists (S2, S3a).
+- SC1: Wrap up… in the Project menu opens one dialog whose steps run Clean up → Move to Trash → Finish in order once no Project change is pending, and Finish's Archive and close closes the Project (S1, S3, S11). No Project Trash page, Empty Trash action or Empty Trash group exists (S2, S3a).
 - SC2: The rejected-frames offer counts exactly 8 frames and lists exactly 2 refusals with reasons, F-prep's naming `NGC 7000 Ha deep`. It includes 0 Unreviewed or Usable frames (S4).
 - SC3: Exactly 7 frames reach the OS Trash. 0 refused or drifted frames and 0 View entries move, and 0 files are permanently deleted (S6).
 - SC4: The Trashed frames appear in 0 suggestions, Review steps, goals or totals of an open Project. They show only under the Trashed filter (7 frames) (S7, S8) and, marked "Trashed", in the Archived Project that held them (S12).
@@ -231,6 +232,7 @@ The user wraps up Project `NGC 7000 HOO` after its View changes have been applie
 - G7: Out of scope for this journey: approving Clean up's View removal is not exercised, because S3b skips it so that the View's symlinks remain for Archive to repoint. J27 covers View removal.
 - G8: (dissolved 2026-10-12): answered by Round 8 P-TRASH2. S4 refuses F-prep while the View of open Project `NGC 7000 Ha deep` links it. The Project's own View holds no link to its library-Unusable frames once their Library removals are applied (P3), so S6 moves no View entry.
 - G9: Rests on provisional F4 copy, pending the owner's confirmation in PR #1804: "Project closed · Duplicate ▸" (PRJ-FR-25, S11a), "Move N processing files to Trash (size)" (PRJ-FR-15, S4 to S6) and the Clean up offer with Copies ticked and Symlinks unticked (D-W97, S3b). If the owner changes them, those steps change.
+- G11: (dissolved 2026-12-10): D-W180 records Move to Trash once per pass, and Back reopens it, so S9 and S9a each run their group as a new pass after Back.
 - G10: D-W130 is observed only in part: no session in this journey has every frame Trashed, so no step shows that a Trashed session can't be edited (LIB-FR-18, LIB-FR-28; D-W130; owner's answer, 2026-10-20). Blocks readiness until a fixture does.
 
 ## Delta log
@@ -259,3 +261,12 @@ The user wraps up Project `NGC 7000 HOO` after its View changes have been applie
 - **Δ8** 2026-10-20 · S12, +SC13, +G10 · behavior-change
   Session Edit… renames a session that the Archived Project holds, and the Project shows the new name without taking a pending change.
   Evidence: D-W130 (owner's answer, 2026-10-20) in PR #1855, LIB-FR-28, PRJ-FR-25 · by: Main (intent-gated)
+- **Δ9** 2026-12-10 · S1, S3b, S9, S9a, S11, S11a, SC1, +G11 · behavior-change
+  Wrap up is one **Wrap up ▾** dropdown in the Project header, with no Wrap up stage, tab or step strip: it lists Close, Clean up, Move to Trash and Archive, each opening its own dialog with one confirm. Close closes the Project with no archive and leaves every file in place; an old Wrap up link opens the Project page.
+  Evidence: D-W174 (owner's rulings of 2026-12-10, astro_plan-ub0s1), 063 FR-024, PRJ-FR-14, STO-FR-13 · by: w1-ui (intent-gated)
+- **Δ10** 2026-12-10 · S2, S3, S3a, S4, S5, S6, S9, S9a, S11, S12 · behavior-change
+  No step reads a Wrap up step table or confirms twice: each dialog opens from Wrap up ▾ and its own button is the one confirm. S3 reads the four menu items; each offer is read in its own dialog when its turn comes.
+  Evidence: D-W174, PRJ-FR-14, PR #2069 review · by: w1-ui (intent-gated)
+- **Δ11** 2026-12-10 · S1, S2, S3, S3a, S3b, S4, S5, S6, S9, S9a, S11, S11a, S12, SC1, G11 · behavior-change
+  The Wrap up ▾ dropdown and its four items are gone: **Wrap up…** in the Project menu opens one dialog with the steps Clean up, Move to Trash and Finish, one Proceed each. S9 and S9a use Back to reopen Move to Trash for their groups, and Finish's Archive confirm reads **Archive and close**.
+  Evidence: D-W180 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)

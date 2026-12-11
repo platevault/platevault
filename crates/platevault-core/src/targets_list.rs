@@ -25,11 +25,11 @@ use crate::planning::{self, NightContext, TargetNight};
 use crate::targets::TargetQuery;
 use crate::{
     AngularSize, Band, BandState, BuiltinPreset, BuiltinPresetInfo, Catalogue, DarknessWindow,
-    FieldOfView, Fit, FitUnknownReason, HomeCriteria, ImgTimeZeroReason, LibraryError,
-    MoonAvoidanceCurve, MoonCriterion, MyTargetMarks, NightMoon, ObservingSite, ObservingWindow,
-    PlanCriteria, PlanningUnknownReason, PresetFilters, PresetRef, Recommendation, Revision,
-    RigFit, RigSelection, SavedPreset, SimbadSearch, TargetActivity, TargetDetail, TargetRecord,
-    TargetRow, TargetsBasis, TargetsColumn, TargetsPage, TargetsPresets, TargetsQuery, TargetsRig,
+    FieldOfView, Fit, FitUnknownReason, ImgTimeZeroReason, LibraryError, MoonAvoidanceCurve,
+    MoonCriterion, MyTargetMarks, NightMoon, ObservingSite, ObservingWindow, PlanCriteria,
+    PlanningUnknownReason, PresetFilters, PresetRef, Recommendation, Revision, RigFit,
+    RigSelection, SavedPreset, SimbadSearch, TargetActivity, TargetDetail, TargetRecord, TargetRow,
+    TargetsBasis, TargetsColumn, TargetsPage, TargetsPresets, TargetsQuery, TargetsRig,
     TargetsSearchAction, TargetsSearchResult, TargetsSearchResults, TargetsSearchSource,
     TargetsShow, TargetsSort, WindowUnavailableReason, FIT_MIN_COVERAGE,
 };
@@ -72,12 +72,13 @@ impl Library {
             RigSelection::None => error,
         })?;
         let (rigs, strip) = rigs;
+        let stored = self.planning_criteria(None).await?;
         let planning =
-            self.targets_planning(context.site_id).await.map_err(|error| {
-                match context.site_id {
-                    Some(site_id) => error.concerning(site_id),
-                    None => error,
-                }
+            self.targets_planning(context.site_id, stored).await.map_err(|error| match context
+                .site_id
+            {
+                Some(site_id) => error.concerning(site_id),
+                None => error,
             })?;
         let planning_unavailable = planning.as_ref().err().copied();
         let marks = self.catalog().my_target_marks().await?;
@@ -121,7 +122,9 @@ impl Library {
         query.validate()?;
         let (rigs, strip) = self.targets_rigs(query.rigs).await?;
         query.preset.map_or(Ok(()), |preset| offer(preset, &rigs, &strip))?;
-        let planning = self.targets_planning(query.site_id).await?;
+        let stored_criteria = self.planning_criteria(query.project_id).await?;
+        let planning =
+            self.targets_planning(query.site_id, query.criteria.or(stored_criteria)).await?;
         let planning_unavailable = planning.as_ref().err().copied();
         if query.show == TargetsShow::Browse
             && query.catalogues.is_empty()
@@ -135,13 +138,16 @@ impl Library {
                 needs_catalogue_or_preset: true,
                 total: 0,
                 rows: Vec::new(),
+                stored_criteria,
                 rigs,
                 bands: strip,
             });
         }
         let marks = self.catalog().my_target_marks().await?;
         let saved = self.saved_records().await?;
-        let records = self.shown_records(query, &marks, &saved);
+        let mut records = self.shown_records(query, &marks, &saved);
+        // The filter bar narrows the records before they are planned and paged.
+        records.retain(|record| bar_keeps(query, &record.candidate));
         let activity = self.catalog().target_activity().await?;
         let avoidance = self.catalog().workflow_settings().await?.0.moon_avoidance;
         let curves: Vec<(Band, MoonAvoidanceCurve)> =
@@ -169,18 +175,7 @@ impl Library {
                 listed(record, night, &marks, &activity, &rigs, saved)
             })
             .collect();
-        if let Some(favourite) = query.favourite {
-            rows.retain(|row| row.row.favourite == favourite);
-        }
-        if let Some(project_id) = query.project_id {
-            rows.retain(|row| row.row.projects.iter().any(|badge| badge.project_id == project_id));
-        }
-        if !query.suitable_bands.is_empty() {
-            rows.retain(|row| suits(&row.row, |band| query.suitable_bands.contains(&band)));
-        }
-        if let Some(preset) = query.preset {
-            rows.retain(|row| admits(preset, row));
-        }
+        rows.retain(|row| keeps_row(query, row));
         sort_rows(&mut rows, query.effective_sort());
         if query.sort.is_none() && !query.suitable_bands.is_empty() {
             // PLAN-TGT-FR-15: the longest clear time among the chosen bands,
@@ -213,6 +208,7 @@ impl Library {
             needs_catalogue_or_preset: false,
             total,
             rows: rows.into_iter().skip(offset).take(limit).map(|listed| listed.row).collect(),
+            stored_criteria,
             rigs,
             bands: strip,
         })
@@ -484,20 +480,30 @@ impl Library {
         record
     }
 
-    /// The planning site (the query's, else the default site) with Home's
-    /// stored criteria, or why the night's planning values are unknown, the
-    /// site first.
+    /// The planning site (the query's, else the default site) with the
+    /// criteria to plan under, or why the night's planning values are
+    /// unknown, the site first.
     async fn targets_planning(
         &self,
         site_id: Option<Uuid>,
+        criteria: Option<PlanCriteria>,
     ) -> Result<Result<(ObservingSite, PlanCriteria), PlanningUnknownReason>, LibraryError> {
-        Ok(match (self.planning_site(site_id).await?, self.home_criteria().await?) {
+        Ok(match (self.planning_site(site_id).await?, criteria) {
             (None, _) => Err(PlanningUnknownReason::NoSite),
-            (Some(_), HomeCriteria { criteria: None, .. }) => {
-                Err(PlanningUnknownReason::NoCriteria)
-            }
-            (Some(site), HomeCriteria { criteria: Some(criteria), .. }) => Ok((site, criteria)),
+            (Some(_), None) => Err(PlanningUnknownReason::NoCriteria),
+            (Some(site), Some(criteria)) => Ok((site, criteria)),
         })
+    }
+
+    /// The stored criteria a list plans under: Home's, for a Project's list
+    /// too. shortcut: a Project keeps no criteria of its own yet; read its
+    /// per-field overrides here once astro_plan-irgkn stores them
+    /// (astro_plan-rpc8e), and the Project page and the filter bar follow.
+    async fn planning_criteria(
+        &self,
+        _project_id: Option<Uuid>,
+    ) -> Result<Option<PlanCriteria>, LibraryError> {
+        Ok(self.home_criteria().await?.criteria)
     }
 
     /// The Show mode's records: My targets' saved records, else the chosen
@@ -533,6 +539,49 @@ impl Library {
             }
         }
     }
+}
+
+/// Whether the filter bar's search and, in My targets, its catalogues keep a
+/// record.
+fn bar_keeps(query: &TargetsQuery, candidate: &crate::TargetCandidate) -> bool {
+    let needle = query.text.as_deref().map(fold).unwrap_or_default();
+    let named = needle.is_empty() || names_match(candidate, &needle);
+    let catalogued = query.show != TargetsShow::MyTargets
+        || query.catalogues.is_empty()
+        || candidate.catalogues.iter().any(|c| query.catalogues.contains(&c.catalogue));
+    named && catalogued
+}
+
+/// Whether the row filters keep a planned row: Favourite, the Project, the
+/// Suitable filters, the preset and the filter bar's minimum time.
+fn keeps_row(query: &TargetsQuery, row: &Listed) -> bool {
+    query.favourite.is_none_or(|favourite| row.row.favourite == favourite)
+        && query.project_id.is_none_or(|project_id| {
+            row.row.projects.iter().any(|badge| badge.project_id == project_id)
+        })
+        && (query.suitable_bands.is_empty()
+            || suits(&row.row, |band| query.suitable_bands.contains(&band)))
+        && query.preset.is_none_or(|preset| admits(preset, row))
+        // The edited minimum time; a row whose planning values are unknown stays.
+        && query.criteria.as_ref().is_none_or(|criteria| {
+            row.row.img_time_minutes.is_none_or(|minutes| minutes >= criteria.min_duration_minutes)
+        })
+}
+
+/// Text folded for the filter bar's search: lower case, letters and digits
+/// only, so "m31" finds "M 31".
+fn fold(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Whether a folded needle is in the candidate's designation, common name,
+/// an alias or a catalogue designation.
+fn names_match(candidate: &crate::TargetCandidate, needle: &str) -> bool {
+    std::iter::once(candidate.designation.as_str())
+        .chain(candidate.common_name.as_deref())
+        .chain(candidate.aliases.iter().map(|alias| alias.text.as_str()))
+        .chain(candidate.catalogues.iter().map(|c| c.designation.as_str()))
+        .any(|name| fold(name).contains(needle))
 }
 
 fn saved_preset(preset: PresetRef, verb: &str) -> Result<Uuid, LibraryError> {

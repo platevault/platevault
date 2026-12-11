@@ -335,7 +335,7 @@ async fn closed_project_refuses_master_offer_catalog_operations() {
     };
     let offer = world
         .catalog
-        .offer_processing_master(project.id, &path, &sha256, &classification)
+        .offer_processing_master(project.id, &path, &sha256, &classification, None)
         .await
         .unwrap()
         .unwrap();
@@ -380,7 +380,7 @@ async fn moved_master_bytes_move_the_offer_path_and_keep_its_state() {
     let classification = dark_classification();
     let offer = world
         .catalog
-        .offer_processing_master(project.id, &first, &sha256, &classification)
+        .offer_processing_master(project.id, &first, &sha256, &classification, None)
         .await
         .unwrap()
         .unwrap();
@@ -388,7 +388,7 @@ async fn moved_master_bytes_move_the_offer_path_and_keep_its_state() {
     // Offered, moved.
     let again = world
         .catalog
-        .offer_processing_master(project.id, &second, &sha256, &classification)
+        .offer_processing_master(project.id, &second, &sha256, &classification, None)
         .await
         .unwrap();
     assert!(again.is_none(), "the digest was offered before: no second offer");
@@ -401,7 +401,7 @@ async fn moved_master_bytes_move_the_offer_path_and_keep_its_state() {
     world.catalog.dismiss_processing_master(offer.id, &sha256).await.unwrap();
     world
         .catalog
-        .offer_processing_master(project.id, &first, &sha256, &classification)
+        .offer_processing_master(project.id, &first, &sha256, &classification, None)
         .await
         .unwrap();
     let hidden = world.catalog.processing_master_offer(offer.id).await.unwrap();
@@ -427,14 +427,14 @@ async fn restore_refuses_an_offer_that_moved_since_it_was_read() {
     let classification = dark_classification();
     let offer = world
         .catalog
-        .offer_processing_master(project.id, &first, &sha256, &classification)
+        .offer_processing_master(project.id, &first, &sha256, &classification, None)
         .await
         .unwrap()
         .unwrap();
     world.catalog.dismiss_processing_master(offer.id, &sha256).await.unwrap();
     world
         .catalog
-        .offer_processing_master(project.id, &second, &sha256, &classification)
+        .offer_processing_master(project.id, &second, &sha256, &classification, None)
         .await
         .unwrap();
     let refused = world.catalog.restore_processing_master(offer.id, &sha256, &first).await;
@@ -460,13 +460,13 @@ async fn changed_bytes_at_a_new_path_are_a_new_offer() {
     let classification = dark_classification();
     let offer = world
         .catalog
-        .offer_processing_master(project.id, &first, &old, &classification)
+        .offer_processing_master(project.id, &first, &old, &classification, None)
         .await
         .unwrap()
         .unwrap();
     let fresh = world
         .catalog
-        .offer_processing_master(project.id, &second, &new, &classification)
+        .offer_processing_master(project.id, &second, &new, &classification, None)
         .await
         .unwrap()
         .expect("different bytes are a new offer");

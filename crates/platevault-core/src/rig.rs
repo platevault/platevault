@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use crate::library::Library;
 use crate::{
-    Band, ColorKind, Equipment, FieldOfView, LibraryError, Revision, Rig, RigFilter,
-    RigFilterValues, RigFilters,
+    Band, ColorKind, Equipment, FieldOfView, FilterRecordEdit, FilterRemoval, LibraryError,
+    Revision, Rig, RigFilter, RigFilterValues, RigFilters, RigHiddenFilter,
 };
 
 /// Bands a rig captures: R, G and B without a filter on an OSC camera, plus
@@ -92,6 +92,60 @@ impl Library {
         Ok(rig(equipment, filters))
     }
 
+    /// Save edits of the list's filter records with the list, in one
+    /// transaction: any refusal saves no record and no rig's list. Only the
+    /// filters `created` names may create a record.
+    ///
+    /// # Errors
+    /// As for [`persistence_library::Catalog::save_rig_filters_editing`].
+    pub async fn save_rig_filters_editing(
+        &self,
+        equipment_id: Uuid,
+        filters: &[RigFilter],
+        expected_revision: Revision,
+        edits: &[FilterRecordEdit],
+        created: &[Uuid],
+    ) -> Result<Rig, LibraryError> {
+        let filters = self
+            .catalog()
+            .save_rig_filters_editing(equipment_id, filters, expected_revision, edits, created)
+            .await?;
+        let equipment = self.catalog().equipment(equipment_id).await?;
+        Ok(rig(equipment, filters))
+    }
+
+    /// [`Self::save_rig_filters_editing`] as one user submit: a `submission`
+    /// that already committed returns the whole `Rig` it answered, recorded
+    /// in the same transaction, and writes nothing, even after the rig was
+    /// renamed or deleted since.
+    ///
+    /// # Errors
+    /// As for [`persistence_library::Catalog::save_rig_filters_editing_as`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_rig_filters_editing_as(
+        &self,
+        equipment_id: Uuid,
+        filters: &[RigFilter],
+        expected_revision: Revision,
+        edits: &[FilterRecordEdit],
+        removed: &[FilterRemoval],
+        created: &[Uuid],
+        submission: Option<&persistence_library::Submission>,
+    ) -> Result<Rig, LibraryError> {
+        self.catalog()
+            .save_rig_filters_replying_as(
+                equipment_id,
+                filters,
+                expected_revision,
+                edits,
+                removed,
+                created,
+                submission,
+                rig,
+            )
+            .await
+    }
+
     /// FILTER values on sessions confirmed to a rig that no filter on that rig
     /// matches, for one rig or every rig, each naming its sessions. A rig with
     /// no unknown value is left out; a session whose rig is not confirmed never
@@ -115,5 +169,28 @@ impl Library {
             }
         }
         Ok(unknown)
+    }
+
+    /// FILTER values a rig's Not now hid from Settings → Equipment, every rig.
+    /// A hidden value stays unknown on its sessions.
+    ///
+    /// # Errors
+    /// Persistence failures.
+    pub async fn rig_hidden_filters(&self) -> Result<Vec<RigHiddenFilter>, LibraryError> {
+        self.catalog().rig_hidden_filters().await
+    }
+
+    /// Not now (`hidden`) or Show for one FILTER value on a rig. Writes no
+    /// filter list, session or observation.
+    ///
+    /// # Errors
+    /// `InvalidInput` for an empty value; `NotFound` for an unknown rig.
+    pub async fn set_rig_filter_hidden(
+        &self,
+        equipment_id: Uuid,
+        value: &str,
+        hidden: bool,
+    ) -> Result<(), LibraryError> {
+        self.catalog().set_rig_filter_hidden(equipment_id, value, hidden).await
     }
 }
