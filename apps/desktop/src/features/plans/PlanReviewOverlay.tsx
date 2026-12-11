@@ -243,8 +243,15 @@ export function PlanReviewOverlay({
   // After a restart a paused plan has no run in this session: load its run id.
   const planState = plan?.state ?? null;
   useEffect(() => {
-    if (planId !== null && planState === 'paused') void loadPaused(planId);
-  }, [planId, planState, loadPaused]);
+    if (!open || planId === null || planState !== 'paused') return;
+    let stale = false;
+    loadPaused(planId, () => stale).catch((e: unknown) => {
+      if (!stale) setApplyError(errMessage(e));
+    });
+    return () => {
+      stale = true;
+    };
+  }, [open, planId, planState, loadPaused]);
 
   const invalidatePlan = useCallback(() => {
     if (planId !== null) {

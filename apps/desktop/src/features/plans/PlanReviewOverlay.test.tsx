@@ -518,6 +518,61 @@ describe('PlanReviewOverlay (spec 017 WP-E)', () => {
     );
   });
 
+  it('shows an error when the paused run cannot be loaded after a restart', async () => {
+    mockPlansGet.mockResolvedValue(ok(plan({ state: 'paused' })));
+    mockPlansApplyStatus.mockRejectedValue(new Error('status read exploded'));
+    renderOverlay();
+    expect(await screen.findByText(/status read exploded/)).toBeInTheDocument();
+    expect(screen.queryByTestId('plan-review-resume')).not.toBeInTheDocument();
+  });
+
+  it('drops a late status reply for a previous plan and resumes the current plan run', async () => {
+    const pausedStatus = (planId: string, runId: string) =>
+      ok({
+        planId,
+        runId,
+        planState: 'paused',
+        itemsTotal: 2,
+        itemsApplied: 1,
+        itemsFailed: 0,
+        itemsSkipped: 0,
+        itemsCancelled: 0,
+        itemsPending: 1,
+        pauseReason: 'item.stale',
+      });
+    mockPlansGet.mockImplementation(async (id: string) =>
+      ok(plan({ id, state: 'paused' })),
+    );
+    let resolveA: (v: unknown) => void = () => {};
+    let resolveB: (v: unknown) => void = () => {};
+    mockPlansApplyStatus.mockImplementation((id: string) =>
+      id === 'plan-A'
+        ? new Promise((r) => (resolveA = r))
+        : new Promise((r) => (resolveB = r)),
+    );
+    mockPlansResume.mockResolvedValue(
+      ok({
+        planId: 'plan-B',
+        runId: 'run-B',
+        resumedAt: '2026-07-09T00:00:00Z',
+      }),
+    );
+    const view = renderOverlay({ planId: 'plan-A' });
+    await waitFor(() =>
+      expect(mockPlansApplyStatus).toHaveBeenCalledWith('plan-A'),
+    );
+    view.rerender(<PlanReviewOverlay planId="plan-B" open onClose={vi.fn()} />);
+    await waitFor(() =>
+      expect(mockPlansApplyStatus).toHaveBeenCalledWith('plan-B'),
+    );
+    resolveA(pausedStatus('plan-A', 'run-A'));
+    resolveB(pausedStatus('plan-B', 'run-B'));
+    fireEvent.click(await screen.findByTestId('plan-review-resume'));
+    await waitFor(() =>
+      expect(mockPlansResume).toHaveBeenCalledWith('plan-B', 'run-B'),
+    );
+  });
+
   it('shows a paused badge and Resume affordance on a pause condition, and calls plan.resume (R-Pause-1, T048-T050)', async () => {
     mockProtectionCheck.mockResolvedValue(
       ok(protectionCheck({ hasProtectedItems: false, protectedItems: [] })),
