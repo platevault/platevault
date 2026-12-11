@@ -430,23 +430,41 @@ FR-010 and SC-002 to match (spec.md, both marked *Amended by D11*). Line
 references are to `origin/main` 6555b99b9.
 
 **Decision**: The full real-stack matrix does **not** run per change. A change
-runs Layer 1 on three OSes and a Layer-2 smoke on Linux. A release candidate
-runs the full Layer-2 matrix.
+runs Layer 1 on three OSes, required on Linux and Windows only, and a Layer-2
+smoke on Linux when its changes are E2E-relevant. A release candidate runs the
+full Layer-2 matrix. On 2026-12-11 a live read of branch protection on `main`
+(`gh api repos/platevault/platevault/branches/main/protection/required_status_checks`)
+showed that it requires the Linux and Windows integration contexts and
+"Real-UI smoke (L3) -- ubuntu-latest", and no macOS context. The repository
+rules list for `main` was empty.
 
-- **Layer 1 (integration) per change, all three OSes**: the `integration` job,
-  `.github/workflows/ci.yml:284-294`. Its matrix is
-  `[ubuntu-latest, windows-latest, macos-latest]` (`ci.yml:293`), and every OS
-  is required. Its idle twin `integration-idle` (`ci.yml:884-893`) publishes the
-  same contexts when no Rust or frontend file changed. FR-010's integration
-  half holds as written.
+- **Layer 1 (integration) per change, matrix on all three OSes, required on
+  two**: the `integration` job, `.github/workflows/ci.yml:284-294`. Its matrix
+  is `[ubuntu-latest, windows-latest, macos-latest]` (`ci.yml:293`). Only the
+  Linux and Windows contexts are required (`ci.yml:849-853` names those two).
+  The macOS leg runs but does not block merge. The comment at `e2e.yml:75`,
+  which says Layer 1 stays required on macOS, is out of date.
+  - The job runs when Rust, frontend, script or spec-contract files change
+    (`ci.yml:287-289`). Its idle twin `integration-idle` (`ci.yml:884-893`)
+    publishes the same contexts, without running tests, when no Rust, frontend
+    or spec-contract file changed (`ci.yml:887-889`).
+  - Matrix membership is not test selection. Rust tests run only when Rust
+    files changed, and only for the affected crates (`ci.yml:617-654`). The
+    full workspace suite is the fallback when the crate set is `ALL` or empty.
+    A scoped set can hold zero tests, and then nextest does not run.
+  - Frontend unit tests run only on Linux, and only for frontend changes
+    (`ci.yml:703-704`).
 - **Layer 2 (real UI) per change, Linux only, a smoke subset**:
   - Triggers: `pull_request` and `merge_group` (`e2e.yml:143`, `e2e.yml:164`).
-  - `smoke-ubuntu` (`e2e.yml:774-789`) runs only on those two events
-    (`e2e.yml:785-787`).
-  - It runs three journeys selected by exact name (`e2e.yml:845-860`): app boot
-    with every top-level route, one inbox flow and one targets flow.
-  - `e2e-smoke-gate-ubuntu` (`e2e.yml:985-992`) publishes the required context
-    "Real-UI smoke (L3) -- ubuntu-latest".
+  - `smoke-ubuntu` (`e2e.yml:774-789`) runs only on those two events and only
+    when the `changes` job finds E2E-relevant changes (`e2e.yml:785-787`).
+  - It runs three journeys (`e2e.yml:845-864`, selectors at `e2e.yml:864`):
+    app boot with every top-level route, one inbox flow and one targets flow.
+    The selectors are `test(name)` substring filters, not `test(=name)` exact
+    filters, though the comment at `e2e.yml:850-852` says exact.
+  - `e2e-smoke-gate-ubuntu` (`e2e.yml:985-1005`) publishes the required context
+    "Real-UI smoke (L3) -- ubuntu-latest". For a change with no E2E-relevant
+    files it passes without running the smoke (`e2e.yml:1001-1004`).
   - No Windows or macOS real-UI job runs on a change. `build-app-windows` needs
     the `full` or `window_runtime` suite (`e2e.yml:529-537`). `build-app-macos`
     needs the `macos` suite (`e2e.yml:645-648`).
@@ -471,12 +489,15 @@ runs the full Layer-2 matrix.
 
 | OS | Layer 1 (integration) | Layer 2 (real UI) | Merge-blocking |
 | --- | --- | --- | --- |
-| Linux | full suite | 3-journey smoke | both |
-| Windows | full suite | none | Layer 1 |
-| macOS | full suite | none | Layer 1 |
+| Linux | runs, tests change-scoped | 3-journey smoke, E2E-relevant changes only | both |
+| Windows | runs, Rust tests change-scoped | none | Layer 1 |
+| macOS | runs, Rust tests change-scoped | none | none |
+
+"Change-scoped" means the test selection above: affected Rust crates only, and
+frontend unit tests on Linux only.
 
 Per release candidate, Linux and Windows run the whole Layer-2 suite. macOS
-runs it without blocking.
+attempts it without blocking.
 
 **Rationale (cost)**:
 - The full matrix takes about 25 min per change. The smoke targets under
@@ -492,9 +513,14 @@ runs it without blocking.
 - Pushes to `main` stopped running journeys on the owner's decision of
   2026-10-27 (spec.md status block).
 
-**Consequence**: The release candidate catches a Windows-only or macOS-only
-real-UI regression, not the change that introduced it. Layer 1 still runs on
-all three OSes per change. astro-plan-sq6d7 owns wider real-UI coverage. It
+**Consequence**: The release candidate is the first run to catch a
+Windows-only real-UI regression, not the change that introduced it. On macOS a
+candidate attempts the real-UI journeys. As of 2026-12-11 it cannot catch a UI
+regression: the driver cannot start a session, and the shards do not block
+release (`e2e.yml:56-75`). No reader of the run can tell a failed connection
+from a product regression. Known gap: astro_plan-qhjzu, make the macOS e2e driver able to fail
+on UI regressions. Layer 1 runs on all three OSes per change but blocks merge
+only on Linux and Windows. astro-plan-sq6d7 owns wider real-UI coverage. It
 does not reopen this decision.
 
 **Alternatives considered**:
