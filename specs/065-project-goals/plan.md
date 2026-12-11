@@ -40,16 +40,17 @@ PRs #1782 to #1785 (backend waves) and #1851 (`6a758ece5`, the F4 Project model 
 
 Open beads already covering parts of this spec, now linked to the implement step:
 
-- astro-plan-z8seb, T009: final-frontend acceptance of the Projects surface and the J20/J22 Project steps. It waits on astro-plan-ocyuc. Its acceptance no longer asks for processing runs, a stage rail or a refused rig removal (PRJ-FR-10, 26, 32, 02), and it now carries `lane-w1` and `spec:065`; the old text is in a bead comment.
+- astro-plan-z8seb, T009: final-frontend acceptance of the Projects surface and the J20/J22 Project steps. It waits on astro-plan-ocyuc. Its acceptance no longer asks for processing runs, a stage rail or a refused rig removal (PRJ-FR-10, 26, 32, 02). It checks exposure mismatch as a warning on the Project, with no missing-calibration warning (PRJ-FR-11, spec.md:109). A suggestion with unsettled calibration reads "Choose its flats first" (PRJ-FR-09, spec.md:107). It now carries `lane-w1` and `spec:065`. The old text is in bead comments.
 - astro-plan-wre19.28: subject deadline or season window in the backend (PRJ-FR-23).
 - astro_plan-ilwo5, T2 cluster: progress warnings (PRJ-FR-11) and group-name prefill (PRJ-FR-27, PRJ-AC-44). Its acceptance was empty; it now names those three outcomes with their spec lines.
 
 Other open beads that touch these files or ids are cited in the table and sequenced against:
 
 - astro_plan-e0r0d: session picker (PRJ-FR-08)
-- astro_plan-93iri: the Target page's Add to Project (PRJ-FR-08). Its acceptance now follows PRJ-FR-08 (every picked session in one confirm), not "the subject alone", and it waits on B10 for the one-call write.
+- astro_plan-93iri: the Target page's Add to Project (PRJ-FR-08). Its title, description and acceptance follow PRJ-FR-08 (spec.md:106): every picked session in one confirm through one `project_add_sessions` call, not "the subject alone". It waits on B10 for the one-call write, and the implement step waits on it. It alone owns `features/targets/add-to-project.tsx` and its test.
 - astro_plan-j7swj (066 T066-04): the Closed or Archived held-frame Trashed mark (PRJ-FR-16)
-- astro_plan-um2x0 and astro_plan-lmjmf: Home's Pending work and Open work copy, and its 1280 px layout
+- astro_plan-um2x0: Home's Pending work and Open work copy.
+- astro_plan-lmjmf: sole owner of Home's 1280 px layout. Its defect is that Open work and the calendar span both columns. Its acceptance follows PRJ-FR-17 (spec.md:122). From 1280 px, Open work stays with the first column and the calendar with the second. Narrower, the sections stack in spec order.
 - astro_plan-tuuyi: Wrap up review
 - astro_plan-tc4qm: Home overflow links
 - astro_plan-efr8w: backend proof that a frozen Project lists its Trashed frame
@@ -69,7 +70,7 @@ Other open beads that touch these files or ids are cited in the table and sequen
 - **IPC:** `apps/desktop/src-tauri/src/commands/{projects,project_goals,project_progress,project_inputs,project_wrap_up,home}.rs`.
 - **Bindings:** `apps/desktop/src/bindings/library-index.ts`. The file is generated: regenerate it with `just library-bindings` and check it with `just check-generated`, never by hand.
 - **UI:** `apps/desktop-ui/src` (`features/projects`, `features/library/home-page.tsx`, `features/settings/goal-templates-page.tsx`, `components/domain`). `apps/desktop/src` is the legacy frontend, and this plan doesn't change it.
-- **Catalog:** a schema change raises `SCHEMA_VERSION` and adds an `upgrade_step` from the previous version. `open` upgrades a catalog from `UPGRADE_FROM` up one version at a time and refuses anything older (`crates/persistence/library/src/lib.rs:2814`). Other open work has claimed versions 33 and 34, so this plan assigns no numbers: each bead takes the next free version when it lands. Each schema bead tests that a catalog at the previous supported version upgrades and keeps its rows; only a version below `UPGRADE_FROM` is refused (`lib.rs:2814-2826`).
+- **Catalog:** a schema change raises `SCHEMA_VERSION` and adds an `upgrade_step` from the previous version. `open` upgrades a catalog in `[UPGRADE_FROM, SCHEMA_VERSION)` one version at a time. It refuses any version below `UPGRADE_FROM` or above `SCHEMA_VERSION` (`crates/persistence/library/src/lib.rs:2814-2826`). Other open work claims versions 33 and 34, so this plan assigns no numbers. Each bead takes the next free version when it lands. Each schema bead tests two cases. A catalog one version back upgrades and keeps its rows. `open` refuses a catalog at `SCHEMA_VERSION + 1` and leaves it unchanged, so an older app never opens a newer catalog.
 
 ## Design for the gaps
 
@@ -141,7 +142,7 @@ One new test file, `crates/platevault-core/tests/project_acceptance.rs`, drives 
 | B8 | none | `HomeDashboard` (≈5465) |
 | astro-plan-wre19.28 | subject deadline | `ProjectSubject` (≈8524), `GoalTemplate`, `HomeProject` (≈5525) |
 
-B2, B4, B7 and wre19.28 each take the next free schema version when they land. They run in the order B2, B4, B7, then wre19.28, so their schema edits never race. B8 follows wre19.28, because both change the Home backend. B10 runs after B1 and before B2, so every writer of `library-index.ts` in this plan is on one path. Each regenerates the file with `just library-bindings` and checks it with `just check-generated`.
+B2, B4, B7 and wre19.28 each take the next free schema version when they land. They run in the order B2, B4, B7, then wre19.28, so their schema edits never race. B8 follows wre19.28, because both change the Home backend. B10 runs after B1 and before B2, so every writer of `library-index.ts` in this plan is on one path. B10 also waits on astro_plan-40sjh (069 T06), which writes the same `crates/persistence/library/src/project_inputs.rs` and regenerates bindings, so those two writers are ordered too. Each regenerates the file with `just library-bindings` and checks it with `just check-generated`.
 
 ## Task beads
 
@@ -150,7 +151,7 @@ Each is labelled `spec:065` with spec id `065-project-goals`. The implement step
 | Key | Bead | Lane | Label | Title | Depends on |
 | --- | --- | --- | --- | --- | --- |
 | B1 | astro_plan-rzfsk | w2 | backend | subject and rig removal or re-point changes only suggestions | astro_plan-acb8n |
-| B10 | astro_plan-xv7s9 | w2 | backend | batch Add checks each session's decision revision | B1 |
+| B10 | astro_plan-xv7s9 | w2 | backend | batch Add checks each session's decision revision | B1, astro_plan-40sjh |
 | B2 | astro_plan-60tjw | w2 | backend | Project remembers its goal template | B1, B10, astro_plan-t4g72 |
 | B5 | astro_plan-jkoyh | w2 | backend | Closed or Archived Project reads frozen goals | none |
 | B3 | astro_plan-c0pzf | w2 | backend | below-bar time, weakest panel, channel ratio | B5, B2 |
@@ -170,7 +171,7 @@ Each is labelled `spec:065` with spec id `065-project-goals`. The implement step
 | U9 | astro_plan-zxnxo | w1 | desktop-ui | deadlines, template conditions, nights left, Tonight | B4, U10, astro-plan-wre19.28 |
 | U10 | astro_plan-rthyb | w1 | desktop-ui | capture site on the Sessions step | U6, B7 |
 
-astro_plan-93iri (the Target page's Add to Project) waits on B10. astro-plan-wre19.28 now waits on B4 and B7, for schema order, and a comment on it adds the upgrade step, progress nights left and Tonight ranking to its acceptance. Verification stays with `astro-plan-mol-bgw`. Final-UI acceptance stays with astro-plan-z8seb and the crosswalk beads (chx3d, rrk88, s31em, t4ws5).
+astro_plan-93iri (the Target page's Add to Project) waits on B10. The implement step `astro-plan-mol-247` waits on 93iri, so the step stays open while the Target dialog writes per session. astro-plan-wre19.28 now waits on B4 and B7, for schema order, and a comment on it adds the upgrade step, progress nights left and Tonight ranking to its acceptance. Verification stays with `astro-plan-mol-bgw`. Final-UI acceptance stays with astro-plan-z8seb and the crosswalk beads (chx3d, rrk88, s31em, t4ws5).
 
 ## Requirement status on main
 
