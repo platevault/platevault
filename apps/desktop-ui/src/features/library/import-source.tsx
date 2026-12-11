@@ -11,6 +11,9 @@
  * - Saved sources keep their row while their folder is absent: an unmounted
  *   card's source reads Offline, never vanishes (STO-IMP-AC-15).
  * - Choose folder… asks the OS for a folder; it can be saved as a source.
+ * - Add library folder registers an organized folder as a Captures location
+ *   and indexes it in place (STO-IMP-FR-01, LIB-FR-02): no Copy or Move, no
+ *   preview, and it is not the source of the import being set up.
  *
  * A source's path goes back to the library exactly as it came, bytes and
  * encoding included: the UI never rebuilds a path from its display text.
@@ -30,6 +33,7 @@ import { TextField } from "@/components/app/fields"
 import { Section } from "@/components/app/page"
 import { StatusBadge } from "@/components/app/status"
 import { formatDate } from "@/lib/format"
+import { failureMessage } from "@/components/app/run-result"
 import { readError } from "./parts"
 import { devicesQuery, sourcesQuery } from "./queries"
 import { deviceKind, deviceNote } from "./words"
@@ -119,6 +123,11 @@ export function SourceStep({ chosen, onChoose, editable }: { chosen: ChosenSourc
       <Section title={m.import_choose_folder_title()}>
         <ChooseFolder chosen={chosen} onChoose={onChoose} editable={editable} />
       </Section>
+      {editable ? (
+        <Section title={m.import_add_existing_library_folder()}>
+          <LibraryFolder />
+        </Section>
+      ) : null}
     </>
   )
 }
@@ -173,6 +182,78 @@ function ChooseFolder({ chosen, onChoose, editable }: { chosen: ChosenSource | n
           />
         </>
       ) : null}
+    </>
+  )
+}
+
+/** The last segment of a picked folder: the name it suggests. */
+function folderName(path: NativePathWire): string {
+  return path.display.split(/[\\/]/).filter(Boolean).at(-1) ?? path.display
+}
+
+function LibraryFolder() {
+  const m = useMessages()
+  const client = useQueryClient()
+  const [folder, setFolder] = useState<NativePathWire | null>(null)
+  const [name, setName] = useState("")
+  const [added, setAdded] = useState<string | null>(null)
+  const [scanFailure, setScanFailure] = useState<string | null>(null)
+  return (
+    <>
+      <ActionBar
+        actions={[
+          {
+            id: "choose-library-folder",
+            label: m.import_choose_library_folder(),
+            icon: FolderOpen,
+            opensDialog: true,
+            run: async () => {
+              const result = await library.libraryPickFolder()
+              if (result.ok && result.data) {
+                setFolder(result.data)
+                setName(folderName(result.data))
+                setAdded(null)
+                setScanFailure(null)
+              }
+              return result
+            },
+          },
+        ]}
+      />
+      {folder ? (
+        <>
+          <KeyValueList items={[{ label: m.import_chosen_folder(), value: folder.display }]} />
+          <TextField
+            label={m.location_display_name()}
+            value={name}
+            onChange={setName}
+            action={
+              <ActionButton
+                action={{
+                  id: "add-library-folder",
+                  label: m.import_add_and_index(),
+                  unavailable: name.trim() === "" ? { action: m.actions_blocked({ action: m.import_add_and_index() }), reason: m.import_name_needed(), blockers: [] } : undefined,
+                  run: async () => {
+                    const result = await library.libraryRegisterLocation(folder, name.trim(), "captures")
+                    if (result.ok) {
+                      // Registration does not index: start the scan on the new location, as Locations' Rescan does.
+                      const scan = await library.libraryStartScan(result.data.id)
+                      setScanFailure(scan.ok ? null : failureMessage(m, scan.failure))
+                      await client.invalidateQueries({ queryKey: ["library"] })
+                      setAdded(name.trim())
+                      setFolder(null)
+                      setName("")
+                    }
+                    return result
+                  },
+                }}
+              />
+            }
+          />
+        </>
+      ) : null}
+      {added ? <p role="status">{m.store_saved_added({ name: added })}</p> : null}
+      {scanFailure ? <p role="alert">{scanFailure}</p> : null}
     </>
   )
 }

@@ -36,6 +36,7 @@ import { StatusBadge } from "@/components/app/status"
 import { fileName, formatBytes, formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { importWrite } from "./queries"
+import { SplitLimitsFields, useSplitDraft } from "./import-split-limits"
 import { blockText, duplicateText, frameTypeText, itemType, leftOutText, phaseText } from "./words"
 
 const TYPES: NamingFrameType[] = ["light", "flat", "dark", "bias", "master_flat", "master_dark", "master_bias"]
@@ -151,6 +152,10 @@ function sessionName(m: Messages, s: ImportSession_Serialize): string {
 function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; editable: boolean; write: Write }) {
   const m = useMessages()
   const [selected, setSelected] = useState<string[]>([])
+  const split = useSplitDraft(op)
+  // A preview's sessions are not the import's: no session choice applies to them until the limits are applied.
+  const previewing = split.sessions !== null
+  const choosing = editable && !previewing
   const id = (s: ImportSession_Serialize) => String(s.items[0] ?? s.key)
   const targetText = (s: ImportSession_Serialize) => (s.target ? s.target.designation : m.import_type_unclassified())
   const columns: Column<ImportSession_Serialize>[] = [
@@ -160,7 +165,7 @@ function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; edit
     { id: "target", header: m.sessions_column_target(), sortValue: targetText, cell: (s) => (s.targetChosen || s.target ? targetText(s) : s.recommended ? m.import_target_recommended({ name: s.recommended.designation }) : targetText(s)) },
   ]
   const rowActions = (s: ImportSession_Serialize): MenuItem[] => {
-    if (!editable) return []
+    if (!choosing) return []
     const seq = s.items[0]
     if (seq === undefined) return []
     return [
@@ -170,29 +175,32 @@ function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; edit
     ]
   }
   return (
-    <DataTable
-      label={m.import_review_sessions()}
-      rows={op.sessions}
-      columns={columns}
-      getRowId={id}
-      rowLabel={(s) => sessionName(m, s)}
-      rowActions={rowActions}
-      scroll="none"
-      selection={editable ? { selected, onChange: setSelected, rowLabel: (s) => sessionName(m, s) } : undefined}
-      batchActions={(ids) => [
-        {
-          id: "merge",
-          label: m.import_merge_framings({ count: ids.length }),
-          unavailable: ids.length < 2 ? { action: m.actions_blocked({ action: m.import_merge_framings({ count: ids.length }) }), reason: m.import_merge_two(), blockers: [] } : undefined,
-          run: async () => {
-            const result = await write(() => library.importMergeSessions(op.id, op.revision, ids.map(Number)))
-            if (result.ok) setSelected([])
-            return result
+    <>
+      <SplitLimitsFields op={op} editable={editable} write={write} split={split} />
+      <DataTable
+        label={m.import_review_sessions()}
+        rows={split.sessions ?? op.sessions}
+        columns={columns}
+        getRowId={id}
+        rowLabel={(s) => sessionName(m, s)}
+        rowActions={rowActions}
+        scroll="none"
+        selection={choosing ? { selected, onChange: setSelected, rowLabel: (s) => sessionName(m, s) } : undefined}
+        batchActions={(ids) => [
+          {
+            id: "merge",
+            label: m.import_merge_framings({ count: ids.length }),
+            unavailable: ids.length < 2 ? { action: m.actions_blocked({ action: m.import_merge_framings({ count: ids.length }) }), reason: m.import_merge_two(), blockers: [] } : undefined,
+            run: async () => {
+              const result = await write(() => library.importMergeSessions(op.id, op.revision, ids.map(Number)))
+              if (result.ok) setSelected([])
+              return result
+            },
           },
-        },
-      ]}
-      empty={m.import_no_lights()}
-    />
+        ]}
+        empty={m.import_no_lights()}
+      />
+    </>
   )
 }
 
