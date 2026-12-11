@@ -144,7 +144,7 @@ The user opens the Project's Output step to find its Results, saves finished ima
 - **Do:** Restore the P5 source bytes. Review the SHA-256 and destination, and confirm **Add to calibration library**. When the refusal names the copy at the destination, choose its **Move to Trash**, review the copy's path and SHA-256, and confirm.
 - **Expect:** The first confirmation is refused: the refusal names the unregistered verified copy that S8c left at the master's destination as PlateVault's own and offers **Move to Trash** for it. The move's review names the copy's path and SHA-256. Once the copy is in the OS Trash, adoption retries: PlateVault rechecks the source against the reviewed digest, copies it, reads back and verifies the copy, and checks the source again before registering the master and its provenance at that destination. The generated file remains in `Processing/Siril/`.
 - **Expect (negative):** The copy is never overwritten, reused or registered, and it leaves the destination only through the reviewed move. The master is not registered if any digest check fails, and adoption pins the master on no session and changes no session's pinned calibration.
-- **Trace:** CAL-FR-06, CAL-FR-07, CAL-FR-08 · CAL-AC-05, CAL-AC-07, CAL-AC-08, CAL-AC-09 · STO-FR-04, STO-FR-12 · D05, D19, D-W98, D-W101, D-W119
+- **Trace:** CAL-FR-06 (primary), CAL-FR-07, CAL-FR-08 · CAL-AC-05, CAL-AC-07, CAL-AC-08, CAL-AC-09 · STO-FR-04, STO-FR-12 · D05, D19, D-W98, D-W101, D-W119
 
 ### S9a — Detect drift in the adopted master {#S9a}
 

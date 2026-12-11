@@ -43,7 +43,7 @@
 #   tauri-webdriver CLI, no e2e-feature app build, and no served frontend —
 #   skips them; this workflow opts back in with `--run-ignored all`.
 #   Every nextest invocation here spells `--no-tests=fail` explicitly:
-#   `taiki-e/install-action@nextest` installs the latest release, so nextest's
+#   `taiki-e/install-action with tool: nextest` installs the latest release, so nextest's
 #   own default is not pinned by this workflow. An empty selection means a
 #   filter, shard partition, or archive is broken, never that there is nothing
 #   to run.
@@ -495,7 +495,9 @@ jobs:
         with:
           shared-key: "rust-e2e-ubuntu-latest"
 
-      - uses: taiki-e/install-action@nextest
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: nextest
         if: steps.verify-app-cache.outputs.app_usable != 'true' || steps.verify-app-cache.outputs.archive_usable != 'true'
 
       # Debug builds load the frontend from the Tauri devUrl at runtime, but
@@ -613,7 +615,9 @@ jobs:
           shared-key: "rust-e2e-windows-latest"
           cache-on-failure: true
 
-      - uses: taiki-e/install-action@nextest
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: nextest
         if: steps.verify-app-cache.outputs.app_usable != 'true' || steps.verify-app-cache.outputs.archive_usable != 'true'
 
       - name: Stub frontend dist for tauri-build
@@ -724,7 +728,9 @@ jobs:
           shared-key: "rust-e2e-macos-latest"
           cache-on-failure: true
 
-      - uses: taiki-e/install-action@nextest
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: nextest
         if: steps.verify-app-cache.outputs.app_usable != 'true' || steps.verify-app-cache.outputs.archive_usable != 'true'
 
       - name: Stub frontend dist for tauri-build
@@ -790,9 +796,13 @@ jobs:
         timeout-minutes: 11
         run: bash scripts/install-tauri-linux-deps.sh libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev xvfb
 
-      - uses: taiki-e/install-action@nextest
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: nextest
 
-      - uses: taiki-e/install-action@cargo-binstall
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-binstall
 
       - name: Install tauri-webdriver CLI
         run: cargo binstall tauri-webdriver --locked --no-confirm
@@ -869,8 +879,12 @@ jobs:
       - name: Install Tauri Linux system deps
         timeout-minutes: 11
         run: bash scripts/install-tauri-linux-deps.sh libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev xvfb openbox xdotool
-      - uses: taiki-e/install-action@nextest
-      - uses: taiki-e/install-action@cargo-binstall
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: nextest
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-binstall
       - name: Install tauri-webdriver CLI
         run: cargo binstall tauri-webdriver@${{ env.TAURI_WEBDRIVER_VERSION }} --locked --no-confirm
       - uses: pnpm/action-setup@v6
@@ -914,8 +928,12 @@ jobs:
       APP_BIN: target/debug/desktop_shell.exe
     steps:
       - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@nextest
-      - uses: taiki-e/install-action@cargo-binstall
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: nextest
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-binstall
       - name: Install tauri-webdriver CLI
         run: cargo binstall tauri-webdriver@${{ env.TAURI_WEBDRIVER_VERSION }} --locked --no-confirm
       - uses: pnpm/action-setup@v6
@@ -1027,13 +1045,17 @@ jobs:
         timeout-minutes: 11
         run: bash scripts/install-tauri-linux-deps.sh libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev xvfb
 
-      - uses: taiki-e/install-action@nextest
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: nextest
 
       # cargo-binstall fetches a prebuilt tauri-webdriver binary when the
       # crate publishes one, falling back to `cargo install` (source build)
       # automatically otherwise — never slower than the plain `cargo install`
       # this replaces, often much faster.
-      - uses: taiki-e/install-action@cargo-binstall
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-binstall
 
       # Cache the installed tauri-webdriver binary keyed on the pinned version
       # (TAURI_WEBDRIVER_VERSION env var, defined at workflow level). Saves
@@ -1213,9 +1235,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: taiki-e/install-action@nextest
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: nextest
 
-      - uses: taiki-e/install-action@cargo-binstall
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-binstall
 
       # Cache the installed tauri-webdriver binary. Saves ~65s per shard on
       # cache hits; on miss binstall installs as normal.
@@ -1408,9 +1434,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: taiki-e/install-action@nextest
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: nextest
 
-      - uses: taiki-e/install-action@cargo-binstall
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-binstall
 
       # Cache the installed tauri-webdriver binary. Saves ~65s per shard on
       # cache hits; on miss binstall installs as normal.

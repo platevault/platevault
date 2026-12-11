@@ -32,9 +32,9 @@ export interface PageViews {
  * buttons; every other action, and every destructive one, goes to the
  * object menu ("More" without one). Null when there is nothing to show.
  */
-export function headerActions(actions: Action[] = [], menu?: ObjectMenu): ReactNode {
-  if (actions.length === 0 && (!menu || menu.items.length === 0)) return null
-  return <ActionBar actions={actions} overflow={menu?.items} menuLabel={menu?.label} />
+export function headerActions(actions: Action[] = [], menu?: ObjectMenu, menus: ObjectMenu[] = []): ReactNode {
+  if (actions.length === 0 && (!menu || menu.items.length === 0) && menus.length === 0) return null
+  return <ActionBar actions={actions} overflow={menu?.items} menuLabel={menu?.label} menus={menus} />
 }
 
 /** A panel or a section beside the page header offers standard actions: the header holds the view's one primary. */

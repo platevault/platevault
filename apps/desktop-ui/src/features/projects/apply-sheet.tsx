@@ -38,7 +38,7 @@ import type { Messages } from "@/lib/i18n"
 import { startApply } from "./apply-run"
 import { gateReducer, type Gate, openGate } from "./apply-gate"
 import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeText, pendingGroupName, sourceText } from "./apply-words"
-import { applyPreviewQuery, inputsQuery, type ProjectHeader, projectWrite } from "./queries"
+import { applyPreviewQuery, inputsQuery, missingInputs, type ProjectHeader, projectWrite } from "./queries"
 import { modeText, pathText } from "./words"
 
 /** The sheet's two reads differ in what Apply would do. */
@@ -110,7 +110,8 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   const [reviewed, setReviewed] = useState<ApplyPreview_Serialize | null>(null)
   const [ticked, setTicked] = useState<string[]>([])
   // The reviewed basis is the first read that finished after the sheet opened; a cached one never stands in for it.
-  if (!reviewed && preview.data && !preview.isFetching) setReviewed(preview.data)
+  // A failed read keeps the last good data, so only a successful read counts.
+  if (!reviewed && preview.status === "success" && !preview.isFetching) setReviewed(preview.data)
   const shown = reviewed
   const stale = reviewed !== null && preview.data !== undefined && !sameBasis(reviewed, preview.data)
   // Like the preview, the change list counts only when read after the sheet opened (or after Show latest).
@@ -119,11 +120,14 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   const label = m.project_apply()
   const blockers = useBlockers(header, shown)
   const blocked = (reason: string) => ({ action: m.actions_blocked({ action: label }), reason, blockers: [] })
+  const missing = missingInputs(m, header)
   const apply: Action = {
     id: "apply",
     label,
     kind: "primary",
-    unavailable: !reviewed
+    unavailable: missing
+      ? blocked(missing)
+      : !reviewed
       ? blocked(m.view_tree_loading())
       : stale
         ? blocked(m.view_sheet_stale())
@@ -146,10 +150,16 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
       })
     },
   }
+  // A read again becomes the reviewed basis only when it succeeded: a failed refetch still
+  // carries the last good data, which must not replace the reviewed plan or clear the selections.
+  const adopt = (next: { status: string; data?: ApplyPreview_Serialize }) => {
+    if (next.status !== "success" || !next.data) return
+    setReviewed(next.data)
+    setTicked([])
+  }
   const refresh = async () => {
     const [next] = await Promise.all([preview.refetch(), readChanges()])
-    if (next.data) setReviewed(next.data)
-    setTicked([])
+    adopt(next)
   }
   const error = preview.error ? failureOf(preview.error) : null
   return (
@@ -178,9 +188,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
           onChecked={async () => {
             // The next finished read becomes the reviewed basis: the check asked the platform now.
             // The reviewed read stays shown until then, so the check row (and its result) stays mounted.
-            const next = await preview.refetch()
-            if (next.data) setReviewed(next.data)
-            setTicked([])
+            adopt(await preview.refetch())
           }}
         />
       ) : null}
@@ -195,8 +203,10 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
  * settings starts the OS settings page; the check is Settings' own
  * Developer Mode row (`DeveloperModeCheck`), run on the Project's chosen
  * processing location and only on a click, its result kept for that folder
- * alone. Each finished check reads the preview again, so the Apply basis
- * follows it. Use copies for this Project switches the Project's input mode,
+ * alone. Each finished check, and each Check again of the setting, reads the
+ * preview again, so the Apply basis follows the preview and never the registry
+ * bit alone. The row is the one owner of Open Windows settings; the notice
+ * offers it only when no row is mounted. Use copies for this Project switches the Project's input mode,
  * a pending change for the next Apply, and never the Settings default. A
  * Siril Project gets no Use copies: its `Processing/Siril/` sets are
  * symlinks in either mode (PREP-FR-17).
@@ -225,8 +235,8 @@ function DeveloperModeNotice({ projectId, check: Check, onChecked }: { projectId
     setReadFor(checkedAt)
     void onChecked()
   }, [checkedAt, readFor, onChecked])
-  // The check row offers Open Windows settings itself once it reads Off; the notice doesn't offer it twice.
-  const openSettings: Action | null = last?.data === "developer_mode_off" ? null : { id: "open-windows-settings", label: m.settings_open_windows_settings(), run: () => library.libraryOpenDeveloperSettings() }
+  // Open Windows settings has one owner: the check row when it is mounted, else the notice.
+  const openSettings: Action | null = Check ? null : { id: "open-windows-settings", label: m.settings_open_windows_settings(), run: () => library.libraryOpenDeveloperSettings() }
   const rows = parent === null ? [] : [{ state: { location: { role: "results", path: parent, name: pathText(parent) } } as LocationState }]
   return (
     <Notice
@@ -240,7 +250,7 @@ function DeveloperModeNotice({ projectId, check: Check, onChecked }: { projectId
       }
     >
       {m.apply_refused_developer_mode()}
-      {Check ? <Check rows={rows} /> : null}
+      {Check ? <Check rows={rows} refusal={{ recheck: onChecked }} /> : null}
     </Notice>
   )
 }

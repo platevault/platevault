@@ -64,8 +64,8 @@ use crate::layout::{
 use crate::library::{blocking, Library};
 use crate::patched_copy::{self, HeaderPatch};
 use crate::{
-    ApplyBlocker, ApplyFailure, ApplyJournal, ApplyOutcome, ApplyPhase, ApplyPreview,
-    ApplyProgress, ApplyReport, ApplyRequest, ApplyStatus, ApplyStop, EntryEvidence,
+    require_subjects_and_rigs, ApplyBlocker, ApplyFailure, ApplyJournal, ApplyOutcome, ApplyPhase,
+    ApplyPreview, ApplyProgress, ApplyReport, ApplyRequest, ApplyStatus, ApplyStop, EntryEvidence,
     EntryPlacement, ErrorResponse, ExpectedTree, FileIdentity, ForeignFile, ForeignItem,
     ForeignItemFailure, ForeignItemState, InputKind, ItemReason, LibraryError, ManifestEntry,
     NativePath, PinHealth, PreviousItem, PreviousItemReview, Profile, ReasonCode, Revision,
@@ -293,9 +293,11 @@ impl Library {
     /// the hidden symlink and clone probes it removes.
     ///
     /// # Errors
-    /// `NotFound` for an unknown Project; catalog errors.
+    /// `NotFound` for an unknown Project; `InvalidInput` when it has no
+    /// subject or no rig (J20 S9), before any file is probed; catalog errors.
     pub async fn apply_preview(&self, project_id: Uuid) -> Result<ApplyPreview, LibraryError> {
         let inputs = self.catalog().apply_inputs(project_id).await?;
+        require_subjects_and_rigs(inputs.subjects, inputs.rigs)?;
         blocking(move || Ok(preview(&inputs, Os::SYSTEM))).await
     }
 
@@ -311,8 +313,9 @@ impl Library {
     /// `LinksUnsupported` when the processing location holds no links, for
     /// a Symlinks View;
     /// `CorrectionUndeliverable` naming a held frame whose recorded
-    /// correction no patched copy can carry; `InvalidInput` naming every
-    /// other blocker; `IdentityConflict` when
+    /// correction no patched copy can carry; `InvalidInput` when the Project
+    /// has no subject or no rig (J20 S9), and naming every other blocker;
+    /// `IdentityConflict` when
     /// both the install and restoring the old View failed (the next start
     /// recovers); catalog errors. A build that fails or is canceled reports
     /// that outcome instead.
@@ -412,7 +415,9 @@ impl Library {
     /// unsettled, by its journal and the folder identities it recorded.
     ///
     /// # Errors
-    /// Catalog errors; the first recovery that couldn't finish.
+    /// Catalog errors; the first recovery that couldn't finish, among them
+    /// `InvalidInput` for one only installing its build would settle while the
+    /// Project has no subject or no rig (J20 S9).
     pub async fn recover_applies(&self) -> Result<Vec<ApplyReport>, LibraryError> {
         let mut reports = Vec::new();
         for journal in self.catalog().unsettled_applies().await? {
@@ -521,6 +526,9 @@ impl Library {
         // An Open that verified the View starts its process first.
         let _open = crate::handoff::view_swap_guard(request.project_id).await;
         let inputs = self.catalog().apply_inputs(request.project_id).await?;
+        // Before the revision check: a sheet whose criteria were cleared
+        // since is refused for what it lacks, not as stale.
+        require_subjects_and_rigs(inputs.subjects, inputs.rigs)?;
         if inputs.desired_revision != request.desired_revision
             || inputs.basis_digest != request.basis_digest
         {
@@ -622,12 +630,17 @@ impl Library {
 
     /// Recover one unsettled Apply after a restart.
     async fn recover(&self, journal: ApplyJournal, os: Os) -> Result<ApplyReport, LibraryError> {
+        let inputs = Arc::new(self.catalog().apply_inputs(journal.project_id).await?);
+        // J20 S9: a Project with no subject or no rig may not have a View
+        // installed now; restoring the old one and settling stay possible.
+        let refused = require_subjects_and_rigs(inputs.subjects, inputs.rigs).err();
+        let may_install = refused.is_none();
         let root = journal.expected.root.to_path_buf()?;
         let expected = journal.expected.clone();
         let phase = journal.phase;
         let installed =
-            blocking(move || Ok(recover_folders(&root, &expected, phase, os.rename))).await?;
-        let inputs = Arc::new(self.catalog().apply_inputs(journal.project_id).await?);
+            blocking(move || Ok(recover_folders(&root, &expected, phase, os.rename, may_install)))
+                .await?;
         let project = journal.expected.root.to_path_buf()?;
         let mut run = Run {
             library: self,
@@ -656,6 +669,8 @@ impl Library {
                 run.end(ApplyStop::Interrupted).await
             }
             Recovered::Stuck(detail) => Err(LibraryError::IdentityConflict(detail)),
+            Recovered::Refused => Err(refused
+                .unwrap_or_else(|| LibraryError::InvalidInput("the Project can't Apply".into()))),
         }
     }
 }
@@ -786,6 +801,7 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
         foreign,
         changed_copies,
         leftovers: inputs.leftovers.clone(),
+        dark_keys: plan::dark_keys(&inputs.metadata),
         blockers: checked.blockers,
     }
 }
@@ -1295,17 +1311,24 @@ enum Recovered {
     NotInstalled,
     /// Neither could be proven; nothing was touched.
     Stuck(String),
+    /// Only installing the build would settle it, and the Project has no
+    /// subject or no rig (J20 S9); nothing was touched.
+    Refused,
 }
 
 /// Put the folders of an interrupted Apply back in a state its journal can
 /// settle: an Apply that recorded `NewInstalled`, or whose `View/` already is
 /// the verified build, finishes; one that moved the old View aside without
-/// installing the new one moves it back.
+/// installing the new one moves it back. Without `may_install`, the one
+/// forward step, renaming the build into `View/` once the journal recorded
+/// `NewInstalled`, is not taken and nothing moves: past that phase the old
+/// View can't come back, so the next start tries again.
 fn recover_folders(
     root: &Path,
     expected: &ExpectedTree,
     phase: ApplyPhase,
     rename: Rename,
+    may_install: bool,
 ) -> Recovered {
     let view = root.join(VIEW_FOLDER);
     let building = root.join(VIEW_BUILDING_FOLDER);
@@ -1323,6 +1346,9 @@ fn recover_folders(
     }
     if !before(phase, ApplyPhase::NewInstalled) {
         if fs::symlink_metadata(&view).is_err() && is(&building, expected.building.as_ref()) {
+            if !may_install {
+                return Recovered::Refused;
+            }
             return match rename(&building, &view) {
                 Ok(()) => Recovered::Installed,
                 Err(error) => {
@@ -2455,6 +2481,8 @@ mod tests {
             name: "NGC 7000".into(),
             lifecycle: ProjectLifecycle::Open,
             desired_revision: 1,
+            subjects: 1,
+            rigs: 1,
             parent: Some(NativePath::from_path(parent)),
             basis: ProjectBasis { mode, keywords: GroupKeywords::default(), groups: Vec::new() },
             basis_digest: String::new(),

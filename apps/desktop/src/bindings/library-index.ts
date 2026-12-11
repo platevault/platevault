@@ -261,6 +261,22 @@ export const commands = {
 	 */
 	libraryListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ScanOperation[], ErrorResponse>(__TAURI_INVOKE("library_list_operations", { locationId, offset, limit })),
 	/**
+	 *  Every registered location's frame count and footprint: its live frames not
+	 *  recorded Missing and the bytes they take (LIB-FR-21).
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	libraryLocationFootprints: () => typedError<LocationFootprint[], ErrorResponse>(__TAURI_INVOKE("library_location_footprints")),
+	/**
+	 *  The folders of one location no finished scan has read since they failed,
+	 *  newest failure first, the root left out (LIB-FR-06).
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	libraryUnreadScopes: (locationId: string) => typedError<NativePathWire[], ErrorResponse>(__TAURI_INVOKE("library_unread_scopes", { locationId })),
+	/**
 	 *  Durable Activity in one common status vocabulary, newest first: scans, measurement
 	 *  runs, Imports, transfers, refusals and failed saves, read in one snapshot. A
 	 *  location filter lists that location's scans only.
@@ -296,6 +312,16 @@ export const commands = {
 	 *  `SourceUnavailable` if the platform is not Windows or the opener refuses.
 	 */
 	libraryOpenDeveloperSettings: () => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_open_developer_settings")),
+	/**
+	 *  Whether Windows Developer Mode is on, read from the registry without
+	 *  touching any folder (J18 S7a: the check creates, links or moves no file).
+	 *  `None` when the host is not Windows or the setting can't be read. The
+	 *  folder probe `library_check_symlinks` stays a separate, explicit action.
+	 * 
+	 *  # Errors
+	 *  This read has no runtime failure; an unreadable setting is `None`.
+	 */
+	libraryDeveloperMode: () => typedError<boolean | null, ErrorResponse>(__TAURI_INVOKE("library_developer_mode")),
 	/**
 	 *  The "Needs a Target", "Not in any Project" and "Needs calibration" list
 	 *  lengths, which Home's top line reports. Read-only.
@@ -387,8 +413,8 @@ export const commands = {
 	 * 
 	 *  # Errors
 	 *  `Conflict` for a stale revision; `NotFound` for an unknown Project or
-	 *  equipment; `InvalidInput` for an empty or repeated list, or for removing a
-	 *  rig a group of the Project is on.
+	 *  equipment; `InvalidInput` for a repeated rig, or for removing a rig a group
+	 *  of the Project is on. An empty list is accepted while the Project is edited.
 	 */
 	projectSetRigs: (projectId: string, expectedRevision: number, rigIds: string[]) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_set_rigs", { projectId, expectedRevision, rigIds })),
 	/**
@@ -511,6 +537,17 @@ export const commands = {
 	 */
 	projectMoveSessions: (projectId: string, expectedRevision: number, sessions: string[], groupId: string) => typedError<ProjectDesired_Serialize, ErrorResponse>(__TAURI_INVOKE("project_move_sessions", { projectId, expectedRevision, sessions, groupId })),
 	/**
+	 *  Discard one of the Project's own pending changes back to the basis of
+	 *  its installed View, as `project_inputs` listed it at `expected_revision`.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision; `NotFound` for an unknown Project;
+	 *  `InvalidInput` for a Library or calibration change, a change no longer
+	 *  pending, or a restore the Project can't take (a name now taken, a group
+	 *  with sessions or goals, a session that can no longer join).
+	 */
+	projectDiscardChange: (projectId: string, expectedRevision: number, change: PendingChange_Deserialize) => typedError<ProjectDesired_Serialize, ErrorResponse>(__TAURI_INVOKE("project_discard_change", { projectId, expectedRevision, change })),
+	/**
 	 *  Create a group named `name` on `rig_id` and move `sessions` into it.
 	 * 
 	 *  # Errors
@@ -584,7 +621,8 @@ export const commands = {
 	 *  nothing but the hidden probes it removes.
 	 * 
 	 *  # Errors
-	 *  `NotFound` for an unknown Project; catalog errors.
+	 *  `NotFound` for an unknown Project; `InvalidInput` when it has no subject or
+	 *  no rig; catalog errors.
 	 */
 	projectApplyPreview: (projectId: string) => typedError<ApplyPreview_Serialize, ErrorResponse>(__TAURI_INVOKE("project_apply_preview", { projectId })),
 	/**
@@ -600,7 +638,8 @@ export const commands = {
 	 *  `SymlinksUnavailable` when Windows Developer Mode is off and
 	 *  `LinksUnsupported` when the processing location holds no links, for a
 	 *  Symlinks View;
-	 *  `InvalidInput` naming every other blocker; catalog errors.
+	 *  `InvalidInput` when the Project has no subject or no rig, and naming every
+	 *  other blocker; catalog errors.
 	 */
 	projectApply: (request: ApplyRequest) => typedError<ApplyStatus_Serialize, ErrorResponse>(__TAURI_INVOKE("project_apply", { request })),
 	/**
@@ -1539,6 +1578,22 @@ export const commands = {
 	 */
 	rigUnknownFilters: (equipmentId: string | null) => typedError<RigFilterValues[], ErrorResponse>(__TAURI_INVOKE("rig_unknown_filters", { equipmentId })),
 	/**
+	 *  FILTER values a rig's Not now hid from Settings → Equipment, every rig
+	 *  (PLAN-EQ-FR-04, PLAN-EQ-AC-04).
+	 * 
+	 *  # Errors
+	 *  Persistence failures.
+	 */
+	rigHiddenFilters: () => typedError<RigHiddenFilter[], ErrorResponse>(__TAURI_INVOKE("rig_hidden_filters")),
+	/**
+	 *  Not now (`hidden`) or Show for one unknown FILTER value on a rig. Writes no
+	 *  filter list, session or observation.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an empty value; `NotFound` for an unknown rig.
+	 */
+	rigFilterSetHidden: (equipmentId: string, value: string, hidden: boolean) => typedError<null, ErrorResponse>(__TAURI_INVOKE("rig_filter_set_hidden", { equipmentId, value, hidden })),
+	/**
 	 *  Every saved rig as [`rig_filters_get`] reads one, by name.
 	 * 
 	 *  # Errors
@@ -1707,6 +1762,26 @@ export const commands = {
 	 *  [`Library::write_calendar_export`], naming the path.
 	 */
 	planningExportCalendar: (selection: ExportSelection_Deserialize, snapshotDigest: string) => typedError<CalendarExportOutcome, ErrorResponse>(__TAURI_INVOKE("planning_export_calendar", { selection, snapshotDigest })),
+	/**
+	 *  Review the Planned view's export: every window of every Planned Target at
+	 *  one site over one night range, for one `.ics`. Writes nothing.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown site; the errors of
+	 *  `planning_review_calendar_export` for each Planned Target.
+	 */
+	planningReviewPlanCalendarExport: (query: PlanCalendarQuery_Deserialize) => typedError<PlanCalendarReview_Serialize, ErrorResponse>(__TAURI_INVOKE("planning_review_plan_calendar_export", { query })),
+	/**
+	 *  Recompute the reviewed plan export, refuse a different digest before any
+	 *  dialog opens, then ask for the file in the native save dialog and write
+	 *  one calendar. A canceled dialog writes nothing.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` naming `query` when no Planned Target has a window;
+	 *  `Conflict` naming a Target for a stale digest; the write failures of
+	 *  [`Library::write_calendar_export`], naming the path.
+	 */
+	planningExportPlanCalendar: (query: PlanCalendarQuery_Deserialize, snapshotDigest: string) => typedError<CalendarExportOutcome, ErrorResponse>(__TAURI_INVOKE("planning_export_plan_calendar", { query, snapshotDigest })),
 	/**
 	 *  Home's Tonight at the default site under Home's stored criteria: every
 	 *  unfinished goal of an open Project graded for tonight under its band's
@@ -2491,6 +2566,8 @@ export type ApplyPreview_Deserialize = {
 	changedCopies: NativePathWire[],
 	/**  What `View (previous)/` still holds, with its review. */
 	leftovers: PreviousItem_Deserialize[],
+	/**  Each light session's dark settings key: darks match within one key. */
+	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
 };
 
@@ -2521,6 +2598,8 @@ export type ApplyPreview_Serialize = {
 	changedCopies: NativePathWire[],
 	/**  What `View (previous)/` still holds, with its review. */
 	leftovers: PreviousItem_Serialize[],
+	/**  Each light session's dark settings key: darks match within one key. */
+	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
 };
 
@@ -2776,6 +2855,26 @@ export type ArchiveDestination = {
 	isDefault: boolean,
 };
 
+/**
+ *  The archive destination's volume, free space and writability, read
+ *  without writing (STO-FR-06).
+ */
+export type ArchiveDestinationCheck = {
+	/**  The volume the location was registered on. */
+	volume: VolumeIdentity,
+	/**
+	 *  Whether the root is still the registered folder on that volume;
+	 *  `None` when offline or it could not be observed.
+	 */
+	identityMatches: boolean | null,
+	/**
+	 *  Free bytes on the destination volume; `None` when unknown or the
+	 *  identity does not match.
+	 */
+	freeBytes: number | null,
+	writability: Writability,
+};
+
 /**  One file an archive moves: from its path to the templated one. */
 export type ArchiveFile = {
 	assetId: string,
@@ -2829,6 +2928,14 @@ export type ArchiveReview = {
 	destination: string,
 	sessions: ArchiveSessionOffer[],
 	links: KeptViewLink[],
+	/**  The destination as the review checked it (STO-FR-06). */
+	destinationCheck: ArchiveDestinationCheck,
+	/**
+	 *  The destination's own refusal (offline, unwritable, or another volume
+	 *  or folder at its path); while set nothing moves. Session holds never
+	 *  carry it.
+	 */
+	destinationRefusal: ItemReason | null,
 	/**  SHA-256 of the review; archiving refuses one that no longer matches. */
 	digest: string,
 };
@@ -3179,7 +3286,6 @@ export type CalendarExportReview_Serialize = {
 	suggestedFileName: string,
 } & CalendarSnapshot_Serialize;
 
-/**  The synced calendar file an export wrote. */
 export type CalendarFile = {
 	path: NativePathWire,
 	byteCount: number,
@@ -6073,6 +6179,13 @@ export type LocationFailure = {
 	recordedAt: string,
 };
 
+/**  One location's catalogued frames: how many and the bytes they take. */
+export type LocationFootprint = {
+	locationId: string,
+	frameCount: number,
+	footprintBytes: number,
+};
+
 /**
  *  Whether a location still takes part in the library. A Retired location left
  *  through a reviewed Retire location; it is never reselected, rescanned or
@@ -7061,6 +7174,87 @@ export type PinnedFile_Serialize = {
 	fingerprint: ObservationFingerprint_Serialize,
 };
 
+/**
+ *  The Planned view's export request (PLAN-FR-04): every Planned Target's
+ *  windows at one site over one night range, under explicit criteria.
+ */
+export type PlanCalendarQuery = PlanCalendarQuery_Serialize | PlanCalendarQuery_Deserialize;
+
+/**
+ *  The Planned view's export request (PLAN-FR-04): every Planned Target's
+ *  windows at one site over one night range, under explicit criteria.
+ */
+export type PlanCalendarQuery_Deserialize = {
+	siteId: string,
+	firstNight: string,
+	nights: number,
+	criteria: PlanCriteria,
+	/**  As [`WindowQuery::moon_curves`]. */
+	moonCurves?: RigSelection | null,
+};
+
+/**
+ *  The Planned view's export request (PLAN-FR-04): every Planned Target's
+ *  windows at one site over one night range, under explicit criteria.
+ */
+export type PlanCalendarQuery_Serialize = {
+	siteId: string,
+	firstNight: string,
+	nights: number,
+	criteria: PlanCriteria,
+	/**  As [`WindowQuery::moon_curves`]. */
+	moonCurves: RigSelection | null,
+};
+
+/**
+ *  A read-only review of the Planned view's export (PLAN-FR-04): one snapshot
+ *  per Planned Target with a window, all at one site and night range, written
+ *  as one `.ics`. Export repeats the request with its digest.
+ */
+export type PlanCalendarReview = PlanCalendarReview_Serialize | PlanCalendarReview_Deserialize;
+
+/**
+ *  A read-only review of the Planned view's export (PLAN-FR-04): one snapshot
+ *  per Planned Target with a window, all at one site and night range, written
+ *  as one `.ics`. Export repeats the request with its digest.
+ */
+export type PlanCalendarReview_Deserialize = {
+	/**  Every Planned Target, with a window in these nights or not, in id order. */
+	planned: PlannedTarget[],
+	/**  One per Planned Target with a window; each snapshot's windows in time order. */
+	snapshots: CalendarSnapshot_Deserialize[],
+	snapshotDigest: string,
+	suggestedFileName: string,
+	/**
+	 *  Each night of the range, in order, with its darkness at the query's
+	 *  site and darkness level: where the Planned view draws each window.
+	 */
+	nights: PlanNight_Deserialize[],
+	/**  Each window's separation from the Moon at its midpoint, by key. */
+	moonSeparations: WindowMoonSeparation[],
+};
+
+/**
+ *  A read-only review of the Planned view's export (PLAN-FR-04): one snapshot
+ *  per Planned Target with a window, all at one site and night range, written
+ *  as one `.ics`. Export repeats the request with its digest.
+ */
+export type PlanCalendarReview_Serialize = {
+	/**  Every Planned Target, with a window in these nights or not, in id order. */
+	planned: PlannedTarget[],
+	/**  One per Planned Target with a window; each snapshot's windows in time order. */
+	snapshots: CalendarSnapshot_Serialize[],
+	snapshotDigest: string,
+	suggestedFileName: string,
+	/**
+	 *  Each night of the range, in order, with its darkness at the query's
+	 *  site and darkness level: where the Planned view draws each window.
+	 */
+	nights: PlanNight_Serialize[],
+	/**  Each window's separation from the Moon at its midpoint, by key. */
+	moonSeparations: WindowMoonSeparation[],
+};
+
 /**  Explicit astronomical criteria; every field is required and none defaults. */
 export type PlanCriteria = {
 	/**  Geometric target altitude above a flat horizon, without refraction. */
@@ -7069,6 +7263,25 @@ export type PlanCriteria = {
 	moon: MoonCriterion,
 	/**  Shortest window kept after inward rounding to whole minutes. */
 	minDurationMinutes: number,
+};
+
+/**  One night of a [`PlanCalendarReview`]'s range. */
+export type PlanNight = PlanNight_Serialize | PlanNight_Deserialize;
+
+/**  One night of a [`PlanCalendarReview`]'s range. */
+export type PlanNight_Deserialize = {
+	/**  The site-local evening date. */
+	night: string,
+	/**  Absent on a night never dark at the criteria's level. */
+	darkness: DarknessWindow_Deserialize | null,
+};
+
+/**  One night of a [`PlanCalendarReview`]'s range. */
+export type PlanNight_Serialize = {
+	/**  The site-local evening date. */
+	night: string,
+	/**  Absent on a night never dark at the criteria's level. */
+	darkness: DarknessWindow_Serialize | null,
 };
 
 /**  The plane a value was measured on or a preview shows. */
@@ -7097,6 +7310,12 @@ export type PlaneSummary = {
 	 *  A display stretch never changes it (PIX-FR-03).
 	 */
 	histogram: number[],
+};
+
+/**  A Planned Target by id and designation. */
+export type PlannedTarget = {
+	targetId: string,
+	designation: string,
 };
 
 /**
@@ -8536,6 +8755,16 @@ export type RigFit = {
 	equipmentId: string,
 	rigName: string,
 	fit: Fit,
+};
+
+/**
+ *  A FILTER value a rig's Not now set aside (PLAN-EQ-FR-04, PLAN-EQ-AC-04):
+ *  Settings → Equipment lists it under Hidden instead of as a notice. It
+ *  changes no filter list, session or observation.
+ */
+export type RigHiddenFilter = {
+	equipmentId: string,
+	value: string,
 };
 
 /**
@@ -10334,6 +10563,12 @@ export type WindowBasis = {
 	timeZone: string,
 	criteria: PlanCriteria,
 	method: string,
+};
+
+/**  A planned window's separation from the Moon at the window's midpoint. */
+export type WindowMoonSeparation = {
+	key: string,
+	moonSeparationDeg: number | null,
 };
 
 /**

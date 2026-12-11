@@ -52,7 +52,7 @@ opens on Home, the control-panel dashboard. Done means:
 ### S1 — Read the setup page {#S1}
 
 - **Do:** Launch PlateVault, then read the setup page without adding anything.
-- **Expect:** Setup is one page at `/setup` with no step header. In order, it shows the language select, the locations and the Scan section. Its welcome is at most one short line. It lists nothing PlateVault does or never does. The language select shows no machine-translation status line, and the page names no part Index. Captures is marked Required. Calibration and Results are marked Optional, and each offers **Set up later**. **Continue** is unavailable and names Captures as the missing role: `Add a capture location to continue. Captures is the only required role.` Calibration is optional because compatible masters can be imported later; raw calibration indexed in a registered location is matched at ingestion (LIB-FR-01, LIB-FR-23).
+- **Expect:** Setup is one page at `/setup` with no step header. In order, it shows the language select, the locations and the Scan section. Its welcome is at most one short line. It lists nothing PlateVault does or never does. The language select shows no machine-translation status line, and the page names no part Index. Captures is marked Required. Calibration and Results are marked Optional. With no Captures location, the Captures table shows the unset badge `Add a light-frame folder`, and **Start scan** is disabled with a short hover note. Calibration is optional because compatible masters can be imported later; raw calibration indexed in a registered location is matched at ingestion (LIB-FR-01, LIB-FR-23).
 - **Expect (negative):** Setup asks for no processing application, Project, workspace root or account. Opening `/setup/locations` or `/setup/index` shows the same page at `/setup`.
 - **Trace:** flow A1 · LIB-FR-01, LIB-FR-31 · root FR-001, FR-015 · D18 · D-W172 · HARNESS-V5-IA.md §Screens (onboarding kept at its v4 path, `src/features/t1/setup/setup-pages.tsx`)
 
@@ -91,15 +91,22 @@ opens on Home, the control-panel dashboard. Done means:
   - unreadable items and completed scope.
 
   The Calibration row names the access failure and offers **Choose folder again** and **Retry**. Both Captures locations keep indexing.
-- **Expect (negative):** The denied folder is not reported as empty, and none of its files is labelled Missing. **Start scan** stays unavailable until the user sets Home's planning criteria.
+- **Expect (negative):** The denied folder is not reported as empty, and none of its files is labelled Missing. With Home's planning criteria missing or invalid, **Start scan** starts no scan and saves nothing: each missing or invalid field turns invalid (red outline, `aria-invalid`) and the first is focused.
 - **Trace:** flow A3, A4 · LIB-FR-03, LIB-FR-06, LIB-FR-07, LIB-FR-31 · LIB-AC-07, LIB-AC-47 · D-W170
+
+### S5a — Press Start scan and Open library with invalid criteria {#S5a}
+
+- **Do:** Before the valid S5 values are saved, clear Minimum altitude and Shortest window, then click **Start scan**. Click **Open library**. Restore the S5 values.
+- **Expect:** Both clicks leave setup open. Each invalid field turns invalid (red outline, `aria-invalid`) and the first is focused. No blocked-scan sentence appears.
+- **Expect (negative):** No scan starts, nothing is saved and setup is not left.
+- **Trace:** LIB-FR-31 · LIB-AC-47 · D-W170
 
 ### S6 — Browse while indexing runs {#S6}
 
 - **Do:** Before indexing finishes, click **Open library**. The orientation walk opens on its own after setup (J18/S1); skip or finish it (J18/S2, S3). Read Home, the source list and the status bar, then open Sessions.
 - **Expect:** Home opens, not the Targets list. It shows Pending ingestions, Pending work, Open work, Status, Tonight and the calendar, with no tabs and no header buttons. Open work reads **No Projects in progress.**, Home has no Getting started checklist (J18/S6), and Status lists the indexing operation with its progress. The source list offers Home, Projects, Targets, Sessions and Calibration, with Activity and Settings in its footer, and the toolbar offers Import. The status bar shows the indexing operation as running work with a mini progress bar. Its ⛔ errors counter reads 1 and opens a menu naming `Settings › Locations · 1`, which opens Settings › Locations filtered to the `Astro-T7 calibration` row, which names the access failure (FR-032, D-W144). In Sessions, the sessions read so far can be inspected. Totals name the locations they cover and read Provisional.
 - **Expect (negative):** Home shows no issues strip, summary line or alerts list, and no counter opens a list of issues. The source list has no Storage or Plan entry. No total implies that unscanned folders or data outside the registered locations are included. No screen asks for an account or a network connection.
-- **Trace:** flow A4 · LIB-FR-03, LIB-FR-10 · LIB-AC-07, LIB-AC-09 · PRJ-FR-17 · D-W89, D-W92 · HARNESS-V5-IA.md §Source list, §Screens S1, §Round 2b (Status bar) · HARNESS-V5-FEEDBACK-R1.md §Round 5 (P-SB3, Home has no issues strip, Navigation, P-STO2, P-PLAN2), §Round 6 "Onboarding: walk plus checklist" · J18/G4 (the page setup hands over to) · G5
+- **Trace:** flow A4 · LIB-FR-03 (primary), LIB-FR-10 · LIB-AC-07, LIB-AC-09 · PRJ-FR-17 · D-W89, D-W92 · HARNESS-V5-IA.md §Source list, §Screens S1, §Round 2b (Status bar) · HARNESS-V5-FEEDBACK-R1.md §Round 5 (P-SB3, Home has no issues strip, Navigation, P-STO2, P-PLAN2), §Round 6 "Onboarding: walk plus checklist" · J18/G4 (the page setup hands over to) · G5
 
 ### S6a — Read planning before any site exists {#S6a}
 
@@ -203,7 +210,7 @@ opens on Home, the control-panel dashboard. Done means:
 
 - **Do:** Outside PlateVault, recompute the manifest of the three folders and compare it with P5.
 - **Expect:** Every path, size, and SHA-256 matches.
-- **Trace:** root SC-002 · LIB-AC-02
+- **Trace:** STO-FR-03 · root SC-002 · LIB-AC-02
 
 ### S15 — Take Cold-1 offline {#S15}
 

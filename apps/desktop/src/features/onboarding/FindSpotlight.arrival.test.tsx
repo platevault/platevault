@@ -100,6 +100,7 @@ const unavailable = () => screen.queryByTestId('onb-spotlight-unavailable');
 
 beforeEach(() => {
   vi.useFakeTimers();
+  Element.prototype.scrollIntoView = vi.fn();
   pathname = '/sessions';
   mockFirstSessionId.mockResolvedValue('session-1');
 });

@@ -15,6 +15,7 @@
 
 pub mod classification;
 pub mod items;
+pub mod list_snapshot;
 pub mod metadata;
 pub mod plan_links;
 pub mod projections;
@@ -41,6 +42,7 @@ pub use items::{
     upsert_inbox_sub_item, upsert_inbox_sub_item_conn, InboxItemRow, InsertInboxItem,
     UpsertInboxSubItem,
 };
+pub use list_snapshot::{read_inbox_list_snapshot, InboxListSnapshot};
 pub use metadata::{
     delete_breakdown_for_item_conn, delete_breakdown_for_items, delete_file_metadata_for_item_conn,
     delete_file_metadata_for_items, get_file_metadata, list_breakdown,
@@ -54,11 +56,12 @@ pub use plan_links::{
     insert_plan_link_conn, InboxPlanLinkRow,
 };
 pub use projections::{
-    count_distinct_inbox_folders, format_exposure_label, grouping_keys_for_items, inbox_stats,
-    list_unacknowledged_across_roots, InboxItemGroupingKeys, InboxListRow, InboxStatsRow,
+    count_distinct_inbox_folders, format_exposure_label, grouping_keys_for_items,
+    grouping_keys_for_items_conn, inbox_stats, list_unacknowledged_across_roots,
+    list_unacknowledged_across_roots_conn, InboxItemGroupingKeys, InboxListRow, InboxStatsRow,
 };
 pub use source_groups::{
     delete_unconfirmed_folder_rows_conn, last_scanned_by_root, list_unclassified_source_groups,
-    update_source_group_child_count_conn, upsert_inbox_source_group, InboxSourceGroupListRow,
-    InboxSourceGroupRow, UpsertSourceGroup,
+    list_unclassified_source_groups_conn, update_source_group_child_count_conn,
+    upsert_inbox_source_group, InboxSourceGroupListRow, InboxSourceGroupRow, UpsertSourceGroup,
 };

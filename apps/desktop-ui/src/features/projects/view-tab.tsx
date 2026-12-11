@@ -302,7 +302,7 @@ function ViewSettingsDialog({ projectId, opened, onClose }: { projectId: string;
       />
       <SegmentedField<ViewMode> label={m.project_view_mode()} value={mode} options={[{ value: "symlinks", label: modeText(m, "symlinks") }, { value: "copies", label: modeText(m, "copies") }]} onChange={setMode} />
       <TextField
-        label={m.project_view_location()}
+        label={m.project_view_folder()}
         value={parent ? pathText(parent) : ""}
         placeholder={m.apply_refused_no_folder()}
         onChange={() => undefined}
@@ -328,23 +328,21 @@ interface PendingRow {
 }
 
 /**
- * How a pending change is taken back before Apply (J25 S4, D-W109). The
- * Project's own addition offers Discard, written as the inverse edit at the
- * read revision. A calibration change came from the session's calibration
- * and a rejection from the Library: neither offers Discard, and each offers
- * Remove session from Project, which drops the membership and leaves the
- * Library's marks and the calibration as they are. Other Library changes
- * offer none: they are resolved in the Library.
- * A group move offers no Discard: `project_move_sessions` stores every move
- * as the user's placement, so moving back would lose a framing or
- * "Framing unknown" placement (astro_plan-vph80).
- * shortcut: inverse edits for the addition only; other Project edits get Discard once the library discards any change from its basis.
+ * How a pending change is taken back before Apply (J25 S4, D-W109). Every
+ * Project's own change offers Discard: `project_discard_change` restores it
+ * from the View's basis at the read revision, a moved session with its
+ * group and placement. A calibration change came from the session's
+ * calibration and a rejection from the Library: neither offers Discard, and
+ * each offers Remove session from Project, which drops the membership and
+ * leaves the Library's marks and the calibration as they are. Other Library
+ * changes offer none: they are resolved in the Library.
  */
 function pendingUndo(m: Messages, client: QueryClient, projectName: string, desired: ProjectDesired_Serialize, change: PendingChange_Serialize): MenuItem[] {
   const { projectId, revision } = desired
+  if (changeSource(change) === "project") {
+    return [{ id: "discard", label: m.project_discard(), icon: Undo2, run: () => projectWrite(client, () => library.projectDiscardChange(projectId, revision, change)) }]
+  }
   switch (change.change) {
-    case "session_added":
-      return [{ id: "discard", label: m.project_discard(), icon: Undo2, run: () => projectWrite(client, () => library.projectRemoveSessions(projectId, revision, [change.sessionId])) }]
     case "calibration_changed":
     case "library_rejected":
       return [

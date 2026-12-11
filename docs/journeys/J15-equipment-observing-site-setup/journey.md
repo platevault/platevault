@@ -77,7 +77,7 @@ added and removed with the Default pill moving as stated, and Backyard and
 - **Do:** Outside PlateVault, copy `Filter-test/Incoming/Halpha-test` into `Filter-test/Captures`. In Settings › Locations, click **Rescan** on the `Filter-test/Captures` row. Open `Halpha-test` in Sessions, then open Settings → Equipment.
 - **Expect:** Sessions lists `Halpha-test` with 10 lights. Its rig evidence lists INSTRUME `ZWO ASI2600MM Pro`, TELESCOP `RedCat 51` and FOCALLEN `250 mm`, and associates the rig `RedCat` without confirming it. The camera alias `ZWO ASI2600MM Pro` identifies camera ASI2600MM. Although `Halpha-test` was captured before `RedCat`'s first rig version, it records that first version (PLAN-EQ-FR-07; owner's answer, 2026-10-19, astro-plan-rzbzu.1, D-W126). Settings → Equipment lists exactly the cameras ASI2600MM and ASI533MC, the telescopes RedCat 51 and Esprit 100, and the rigs `RedCat` and `Esprit`.
 - **Expect (negative):** Indexing detects no camera, telescope or rig: no entry reads Detected, and no rig named from the header values appears beside `RedCat`. Indexing changes none of `RedCat`'s fields and leaves its filter list empty. Every `Halpha-test` file still matches its P5 SHA-256.
-- **Trace:** LIB-FR-05, LIB-FR-23, LIB-FR-26 · PLAN-EQ-FR-07, PLAN-EQ-FR-08 · D11, D-W104, D-W105, D-W126 · owner's answer, 2026-10-19 (astro-plan-rzbzu.1) · HARNESS-V5-FEEDBACK-R1.md §Round 6 "Rigs: detection plus manual add" · G12
+- **Trace:** LIB-FR-05 (primary), LIB-FR-23, LIB-FR-26 · PLAN-EQ-FR-07, PLAN-EQ-FR-08 · D11, D-W104, D-W105, D-W126 · owner's answer, 2026-10-19 (astro-plan-rzbzu.1) · HARNESS-V5-FEEDBACK-R1.md §Round 6 "Rigs: detection plus manual add" · G12
 
 ### S4 — Add filters to `RedCat` {#S4}
 

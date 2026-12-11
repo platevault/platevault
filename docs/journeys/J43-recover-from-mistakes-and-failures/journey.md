@@ -53,7 +53,7 @@ Recoveries that other journeys own end to end are referenced, not repeated (G5).
 - **Do:** Click **Retry** in Home's Work box and wait until it finishes. Open Sessions.
 - **Expect:** The rescan resumes from its recorded progress and settles once, with one outcome in Activity. Sessions lists one new session, `6 Oct` (Ha, 10 frames, `RedCat`), in Needs a Target. It is not suggested to a Project until its Target, rig, frame review and calibration are settled. The Duplicates filter shows no duplicate badge for it.
 - **Expect (negative):** No session is listed twice and no frame is counted twice: every other session's frame count equals P4, and the 10 new frames appear once. No file is written or moved.
-- **Trace:** D09 · LIB-FR-20, LIB-FR-22 · PRJ-FR-09
+- **Trace:** D09 · LIB-FR-20 (primary), LIB-FR-22 · PRJ-FR-09
 
 ### S4 — Confirm the wrong Target {#S4}
 
@@ -88,7 +88,7 @@ Recoveries that other journeys own end to end are referenced, not repeated (G5).
 - **Do:** In the session's frame review, select F-a and F-b and press **X**. Use the offered **Undo** action.
 - **Expect:** X marks both frames Unusable immediately. Undo restores their previous Usable quality and removes the resulting pending changes from open Projects that hold the session.
 - **Expect (negative):** No review draft or revision is created, and no file moves or reaches the OS Trash.
-- **Trace:** root FR-029 · PIX-FR-13, PIX-FR-14, PIX-FR-18 · VSEL-FR-12
+- **Trace:** root FR-029 · PIX-FR-13 (primary), PIX-FR-14, PIX-FR-18 · VSEL-FR-12
 
 ### S9 — Undo a mistaken Unusable mark {#S9}
 
@@ -102,7 +102,7 @@ Recoveries that other journeys own end to end are referenced, not repeated (G5).
 - **Do:** Outside PlateVault, recompute the P4 manifest.
 - **Expect:** Every path, size and SHA-256 matches P4.
 - **Expect (negative):** No recovery in S1 to S9 deletes, moves, renames or rewrites an original capture. The failed Apply leaves the previous View unchanged until a successful retry.
-- **Trace:** README §Reviewable filesystem mutation
+- **Trace:** STO-FR-03 · README §Reviewable filesystem mutation
 
 ## Success criteria
 
@@ -121,7 +121,7 @@ Recoveries that other journeys own end to end are referenced, not repeated (G5).
 - G4: (dissolved 2026-10-12): answered by Round 6 "Quit asks"; S1 now asserts that quitting during the rescan opens a confirmation naming it, that canceling the prompt keeps the rescan running, and that confirming quits, after which S2 and S3 relaunch and Retry as before.
 - G5: Out of scope here, owned end to end elsewhere, with Apply failure and recovery covered in S6:
   - retrying interrupted imports and failed calibration processes (J31, J36);
-  - skipping a Wrap up step or reopening it before Close (J34);
+  - skipping a Wrap up item before Close (J34);
   - restoring a hidden calibration master offer (J36);
   - Put back from the OS Trash after a trash move (J27, J34, J39);
   - restarting during an unsaved session review (J22);

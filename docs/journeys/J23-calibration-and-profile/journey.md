@@ -47,28 +47,28 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 - **Do:** Open Project `NGC 7000 HOO` and select **Calibrate**.
 - **Expect:** Calibrate shows a read-only diagram of the calibration pinned on the Project's groups and nights. It includes the five sessions' dark, flat and bias assignments with the relevant version and date, or the explicit No choice.
 - **Expect (negative):** Calibrate has no assignment control, Matches table or Proceed gate. Opening it does not rematch or change a session.
-- **Trace:** CAL-FR-02, CAL-FR-09, LIB-FR-23 · D-W101, D-W105
+- **Trace:** CAL-FR-02 (primary), CAL-FR-09, LIB-FR-23 · D-W101, D-W105
 
 ### S2 — Inspect the calibration diagram {#S2}
 
 - **Do:** Expand the RedCat group's nights and inspect the calibration entries for 18, 24, 26, 28 and 30 Sep.
 - **Expect:** Each night shows the pinned calibration its lights receive. Different pinned versions appear on the nights that use them, and a night mixing versions with the same settings is marked as such.
 - **Expect (negative):** The diagram offers no action to assign or replace calibration and does not report unresolved calibration for a session already held by the Project.
-- **Trace:** CAL-FR-09, CAL-FR-22, CAL-FR-23 · PREP-FR-16 · D-W101, D-W104
+- **Trace:** CAL-FR-09 (primary), CAL-FR-22, CAL-FR-23 · PREP-FR-16 · D-W101, D-W104
 
 ### S3 — Read why a session has its calibration {#S3}
 
 - **Do:** Open the details for the 24 Sep OIII session and read **Why this match** for its dark and pinned flat.
 - **Expect:** Each pinned or suggested assignment shows compatible, incompatible and unknown criteria, along with the capture dates for the light and calibration. The session records the rig version it was captured with.
 - **Expect (negative):** An unknown optical-train value is shown as unknown; it is not inferred from a filename or another session.
-- **Trace:** CAL-FR-03, CAL-FR-21 · LIB-FR-26 · D-W102, D-W103, D-W104
+- **Trace:** CAL-FR-03 (primary), CAL-FR-21 · LIB-FR-26 · D-W102, D-W103, D-W104
 
 ### S4a — Review the calibration inputs {#S4a}
 
 - **Do:** In the session details, inspect the calibration kinds and the files pinned for the 18 Sep Ha session.
 - **Expect:** Session details distinguish pinned raw calibration from a pinned master version. When both raw flats and a matching master flat are present, the Project's View uses the master flat unless the session is switched to its raw flats. The 50 raw bias frames remain raw files and create no master record.
 - **Expect (negative):** The Project's Calibrate diagram does not offer a row menu for selecting a master or a raw set.
-- **Trace:** CAL-FR-04, CAL-FR-08, CAL-FR-09 · LIB-FR-23 · D-W101, D-W102
+- **Trace:** CAL-FR-04 (primary), CAL-FR-08, CAL-FR-09 · LIB-FR-23 · D-W101, D-W102
 
 ### S5 — Review a suggested flat {#S5}
 
@@ -128,7 +128,7 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
   - Hide is allowed. Its confirmation lists no session and names no Project, because the flat is pinned on none. After it, the 26 Sep flats row shows no hint.
   - The 27 Sep flat is OIII, so it never matches the Ha sessions of 18 and 28 Sep. This step reads the 26 Sep flats row. The darks rows keep what S7d showed.
 - **Expect (negative):** Restore and Hide change no pin. The 26 Sep session keeps `MasterFlat_2026-09-30.xisf` pinned, and every other session keeps its flat. No session enters Needs calibration, and no issue or counter changes. The 26 Sep reassignment is the only new pending change on Project `NGC 7000 HOO`. Hide and Restore move, rename or delete no file.
-- **Trace:** CAL-FR-04, CAL-FR-16, CAL-FR-19, CAL-FR-20, CAL-FR-25 · LIB-FR-23, LIB-FR-25, LIB-FR-29, LIB-AC-42 · D-W106, D-W165
+- **Trace:** CAL-FR-04 (primary), CAL-FR-16, CAL-FR-19, CAL-FR-20, CAL-FR-25 · LIB-FR-23, LIB-FR-25, LIB-FR-29, LIB-AC-42 · D-W106, D-W165
 
 ### S7f — Adopt a closer generated flat {#S7f}
 
@@ -138,7 +138,7 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
   - Output offers the generated master once, with **Add to calibration library** and **Hide**. The adoption review names the file's identity and SHA-256. After confirmation the master is registered, and the generated file stays in `Processing/Siril/`.
   - After adoption, the 26 Sep flats row shows **Better match available** beside **Reassign…**, as for a restored master. Adoption shows no **Better for: …** choice.
 - **Expect (negative):** Adoption pins the master on no session. The 26 Sep session keeps `MasterFlat_2026-09-30.xisf` pinned, and every other session keeps its flat. No session enters Needs calibration, and no issue or counter changes. Project `NGC 7000 HOO` gets no pending change beyond the S7e reassignment.
-- **Trace:** CAL-FR-06, CAL-FR-07, CAL-FR-20, CAL-FR-25 · LIB-FR-29 · D-W98, D-W119, D-W165
+- **Trace:** CAL-FR-06 (primary), CAL-FR-07, CAL-FR-20, CAL-FR-25 · LIB-FR-29 · D-W98, D-W119, D-W165
 
 ### S8 — Choose Siril in the Project's View {#S8}
 
@@ -159,14 +159,14 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 - **Do:** With the S9 generic application selected in View and the View in Copies mode, open the Apply sheet and read its Corrected values section.
 - **Expect:** The section reads "2 corrected values", the two that held sessions recorded at ingestion in J19/S10. It lists each with its session, field, header value and corrected value. 24 Sep's Target shows "–" recorded and `NGC 7000` corrected. 28 Sep's Equipment shows "–" recorded and `RedCat` corrected. The section names isolated patched copies in the Copies View because the generic application reads no corrected value through its configuration. The sheet also shows the pending calibration changes from S6 and S7e and the new View as a folder tree.
 - **Expect (negative):** The sheet offers no per-value choice: no accepting the source value and no excluding an input. Apply creates or changes no catalog correction; it only delivers the ones already recorded.
-- **Trace:** PREP-FR-03, PREP-FR-08, PREP-FR-16, PREP-FR-20, PREP-AC-06, PREP-AC-39 · VSEL-FR-14 · LIB-FR-12, LIB-FR-20 · D-W100, D-W122 · HARNESS-V5-FEEDBACK-R1.md Round 9 C15
+- **Trace:** PREP-FR-03 (primary), PREP-FR-08, PREP-FR-16, PREP-FR-20, PREP-AC-06, PREP-AC-39 · VSEL-FR-14 · LIB-FR-12, LIB-FR-20 · D-W100, D-W122 · HARNESS-V5-FEEDBACK-R1.md Round 9 C15
 
 ### S11 — Apply the corrected values {#S11}
 
 - **Do:** Apply the reviewed View changes.
 - **Expect:** Apply patches all 20 corrected 24 Sep FITS lights and all 56 corrected 28 Sep FITS lights in the new Copies View. PlateVault's FITS reader returns `object = "NGC 7000"` for every reopened 24 Sep copy, and all 20 original digests are unchanged. For every reopened 28 Sep copy, it returns `telescope = "RedCat 51"`, `instrument = "ZWO ASI2600MM Pro"`, and `FOCALLEN = 250` millimetres. A `FOCAL` or `FLENGTH` alias card present in a source frame is overwritten: `FOCAL` reads back as 250 millimetres and `FLENGTH` as 0.25 metres. A `HIERARCH TELESCOPE` or `HIERARCH INSTRUMENT` card present in a source frame is patched with the corrected telescope or camera. All 56 original digests are unchanged. J19/P2 lines 34 and 41 give the frame count and state that 28 Sep lacks `TELESCOP` and `FOCALLEN`; no `FOCAL`, `FLENGTH` or HIERARCH card is specified. J15/P2 and J15/S3 give RedCat's 250 mm focal length. Apply reports "2 corrected values written to patched copies". S11 verifies FITS copy metadata, not tool consumption.
 - **Expect (negative):** No original or link target is patched, and no alias card such as `FOCAL` or `FLENGTH` is added to a frame that lacks it. Apply reports only that the corrected values were written to patched copies.
-- **Trace:** PREP-FR-03, PREP-FR-06, PREP-FR-09, PREP-FR-20, PREP-AC-06, PREP-AC-39 · VSEL-FR-14 · LIB-FR-12, LIB-FR-20 · D-W100, D-W122, D-W123 · J19/P2, J15/S3 · HARNESS-V5-FEEDBACK-R1.md Round 9 C15
+- **Trace:** PREP-FR-03 (primary), PREP-FR-06, PREP-FR-09, PREP-FR-20, PREP-AC-06, PREP-AC-39 · VSEL-FR-14 · LIB-FR-12, LIB-FR-20 · D-W100, D-W122, D-W123 · J19/P2, J15/S3 · HARNESS-V5-FEEDBACK-R1.md Round 9 C15
 
 ## Success criteria
 

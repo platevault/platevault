@@ -102,8 +102,8 @@ pub async fn project_set_subjects(
 ///
 /// # Errors
 /// `Conflict` for a stale revision; `NotFound` for an unknown Project or
-/// equipment; `InvalidInput` for an empty or repeated list, or for removing a
-/// rig a group of the Project is on.
+/// equipment; `InvalidInput` for a repeated rig, or for removing a rig a group
+/// of the Project is on. An empty list is accepted while the Project is edited.
 #[tauri::command]
 #[specta::specta]
 pub async fn project_set_rigs(
