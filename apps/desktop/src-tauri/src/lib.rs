@@ -13,6 +13,8 @@ pub mod data_dir;
 pub mod frame_watcher;
 pub mod library_notifier;
 pub mod library_shell;
+#[cfg(feature = "dev-tools")]
+pub mod mcp_bridge_endpoint;
 pub mod native_shell_surfaces;
 pub mod resolve_cache;
 pub mod updater;
@@ -79,22 +81,30 @@ include!("bootstrap/specta.rs");
 /// which is where they are tested; this function only reads the environment and
 /// logs.
 #[cfg(feature = "dev-tools")]
-#[expect(
+#[allow(
     clippy::cognitive_complexity,
     reason = "three `tracing` macro expansions, not branching logic"
 )]
-fn build_mcp_bridge_plugin() -> Option<tauri::plugin::TauriPlugin<tauri::Wry>> {
+fn build_mcp_bridge_plugin() -> Result<Option<[tauri::plugin::TauriPlugin<tauri::Wry>; 2]>, String>
+{
     let enable = std::env::var("PV_MCP_BRIDGE_ENABLE").ok();
     let bind_var = std::env::var("PV_MCP_BRIDGE_BIND").ok();
-    let Some(bind) =
-        crate::bootstrap::mcp_bridge_bind_address(enable.as_deref(), bind_var.as_deref())
+    let publish_host = std::env::var(mcp_bridge_endpoint::PUBLISH_HOST_ENV).ok();
+    let port_var = std::env::var(mcp_bridge_endpoint::PORT_ENV).ok();
+    let Some(setup) = mcp_bridge_setup(
+        enable.as_deref(),
+        bind_var.as_deref(),
+        publish_host.as_deref(),
+        port_var.as_deref(),
+    )?
     else {
         tracing::info!(
             "MCP bridge not started: set PV_MCP_BRIDGE_ENABLE=1 to open the agent-driving port"
         );
-        return None;
+        return Ok(None);
     };
-    if bind == "127.0.0.1" {
+    let McpBridgeSetup { bind, addrs, port } = setup;
+    if bind.is_loopback() {
         tracing::info!(bind = %bind, "MCP bridge starting (PV_MCP_BRIDGE_ENABLE=1)");
     } else {
         tracing::warn!(
@@ -103,7 +113,80 @@ fn build_mcp_bridge_plugin() -> Option<tauri::plugin::TauriPlugin<tauri::Wry>> {
              reachable from that address"
         );
     }
-    Some(tauri_plugin_mcp_bridge::init_with_config(tauri_plugin_mcp_bridge::Config::new(bind)))
+    let mut config = tauri_plugin_mcp_bridge::Config::new(&bind.to_string());
+    config.base_port = port.base();
+    Ok(Some([
+        tauri_plugin_mcp_bridge::init_with_config(config),
+        mcp_bridge_endpoint::plugin(addrs, port),
+    ]))
+}
+
+/// What the dev MCP bridge starts with, from its environment values.
+#[cfg(feature = "dev-tools")]
+#[derive(Debug)]
+struct McpBridgeSetup {
+    /// The plugin's listen address, resolved once so the plugin, the port
+    /// check and the probe all use the same one.
+    bind: std::net::Ipv4Addr,
+    /// Where the port is proved and how a driver reaches it.
+    addrs: mcp_bridge_endpoint::Addresses,
+    /// The ports the plugin may serve.
+    port: mcp_bridge_endpoint::Port,
+}
+
+/// Decide the bridge's listen address, connect addresses and port. `bind` is
+/// an IPv4 address or `localhost`; no name is looked up (see [`resolve_bind`]). The
+/// plugin is handed that address (it binds `"{bind}:{port}"`, so only IPv4
+/// works), so an exact or `auto` port is checked there: a wildcard bind fails on a port any
+/// interface holds, which a loopback check would miss. The port is proved, and
+/// published, at the connect addresses: loopback for an unspecified bind, plus
+/// the configured publish host for a driver on another machine. `None` when
+/// the bridge is off.
+#[cfg(feature = "dev-tools")]
+fn mcp_bridge_setup(
+    enable: Option<&str>,
+    bind: Option<&str>,
+    publish_host: Option<&str>,
+    port: Option<&str>,
+) -> Result<Option<McpBridgeSetup>, String> {
+    let Some(bind) = crate::bootstrap::mcp_bridge_bind_address(enable, bind) else {
+        return Ok(None);
+    };
+    let listen = resolve_bind(bind.trim())?;
+    let addrs = mcp_bridge_endpoint::addresses(listen, publish_host)?;
+    let port = mcp_bridge_endpoint::requested_port(port, listen)?;
+    Ok(Some(McpBridgeSetup { bind: listen, addrs, port }))
+}
+
+/// The IPv4 address `bind` names: a numeric IPv4 address, or `localhost` for
+/// loopback. Any other name is refused: a lookup is a blocking call that runs
+/// before the start-up deadline exists, so nothing could cut it short.
+#[cfg(feature = "dev-tools")]
+fn resolve_bind(bind: &str) -> Result<std::net::Ipv4Addr, String> {
+    if bind.eq_ignore_ascii_case("localhost") {
+        return Ok(std::net::Ipv4Addr::LOCALHOST);
+    }
+    bind.parse().map_err(|_| {
+        format!(
+            "PV_MCP_BRIDGE_BIND={bind:?} is not an IPv4 address or localhost; the bridge \
+             looks up no host names, so give the address"
+        )
+    })
+}
+
+/// Register the dev MCP bridge when its environment enables it. Without a port
+/// this run can prove, a driver would reach another instance or nothing, so
+/// the process stops before any window exists.
+#[cfg(feature = "dev-tools")]
+fn with_mcp_bridge(tb: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    match build_mcp_bridge_plugin() {
+        Ok(Some([bridge, endpoint])) => tb.plugin(bridge).plugin(endpoint),
+        Ok(None) => tb,
+        Err(error) => {
+            tracing::error!(%error, "MCP bridge cannot start");
+            std::process::exit(1);
+        }
+    }
 }
 
 /// Release-only capture-phase `contextmenu` cancel; see `context_menu_guard.js`.
@@ -123,7 +206,7 @@ fn context_menu_guard() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 /// # Panics
 /// Panics if the Tauri runtime cannot be initialised.
 #[must_use]
-#[expect(
+#[allow(
     clippy::cognitive_complexity,
     reason = "sequential Tauri builder wiring: plugin, state, and command registration"
 )]
@@ -269,8 +352,8 @@ pub fn build_app() -> tauri::App {
     }
 
     #[cfg(feature = "dev-tools")]
-    if let Some(bridge) = build_mcp_bridge_plugin() {
-        tb = tb.plugin(bridge);
+    {
+        tb = with_mcp_bridge(tb);
     }
 
     // E2E gate: embed the WebDriver server only when built with --features e2e.
@@ -1026,6 +1109,63 @@ async fn boot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Desktop setup checks an exact port on the plugin's listen address.
+    #[cfg(feature = "dev-tools")]
+    mod mcp_bridge_endpoint {
+        use super::super::mcp_bridge_setup;
+        use crate::mcp_bridge_endpoint::Port;
+
+        /// A wildcard bind fails on a port another interface holds, so setup
+        /// rejects that port at startup instead of letting the plugin fall
+        /// back to the next one. Loopback stays the probe and hand-off host.
+        /// Linux only: there every 127.x address is local, so 127.0.0.2 is
+        /// an interface other than the one a loopback check would test.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn setup_checks_an_exact_port_where_the_plugin_listens() {
+            let held = std::net::TcpListener::bind((std::net::Ipv4Addr::new(127, 0, 0, 2), 0))
+                .expect("hold a port on 127.0.0.2");
+            let port = held.local_addr().expect("port").port().to_string();
+            let err = mcp_bridge_setup(Some("1"), Some("0.0.0.0"), None, Some(&port))
+                .expect_err("a wildcard bind cannot take a held port");
+            assert!(err.contains("already in use on 0.0.0.0"), "{err}");
+            drop(held);
+            let setup = mcp_bridge_setup(Some("1"), Some("0.0.0.0"), None, Some(&port))
+                .expect("a free port")
+                .expect("enabled");
+            assert_eq!(setup.bind, std::net::Ipv4Addr::UNSPECIFIED);
+            assert_eq!(setup.addrs.local, std::net::Ipv4Addr::LOCALHOST);
+            assert_eq!(setup.port, Port::Exact(port.parse().expect("u16")));
+        }
+
+        /// Setup looks up no bind name: `localhost` (any case) is loopback,
+        /// an IPv4 address is itself, and any other name is refused before a
+        /// resolver could be asked, even one that would resolve.
+        #[test]
+        fn setup_looks_up_no_bind_name() {
+            for bind in [" localhost ", "LocalHost", "127.0.0.1"] {
+                let setup = mcp_bridge_setup(Some("1"), Some(bind), None, Some("auto"))
+                    .expect("no lookup needed")
+                    .expect("enabled");
+                assert_eq!(setup.bind, std::net::Ipv4Addr::LOCALHOST, "{bind}");
+                assert_eq!(setup.addrs.local, std::net::Ipv4Addr::LOCALHOST);
+                assert!(matches!(setup.port, Port::Scan(_)));
+            }
+            // `localhost.` and `ip6-localhost` resolve on most hosts; they
+            // are refused all the same, so the answer is not a lookup's.
+            for bind in ["localhost.", "ip6-localhost", "no-such-host.invalid", "::1"] {
+                let err = mcp_bridge_setup(Some("1"), Some(bind), None, None)
+                    .expect_err("a name is refused");
+                assert!(err.contains("looks up no host names"), "{bind}: {err}");
+            }
+        }
+
+        #[test]
+        fn setup_is_off_unless_enabled() {
+            assert!(mcp_bridge_setup(None, None, None, None).expect("ok").is_none());
+        }
+    }
 
     fn window(label: &str) -> WindowConfig {
         WindowConfig { label: label.to_owned(), ..WindowConfig::default() }
