@@ -88,6 +88,12 @@ export function useMeasurement(sessionId: string) {
       }
       return result
     },
+    /** Moves frames of the running run to the front of its queue; the run's counters and results stay. */
+    async prioritize(assets: readonly string[]): Promise<ActionResult<MeasurementRun>> {
+      const result = await library.pixPrioritizeMeasurement(operationId ?? "", [...assets])
+      if (result.ok) client.setQueryData(libraryKey("pixMeasurementStatus", result.data.operationId), result.data)
+      return result
+    },
     async cancel(): Promise<ActionResult<MeasurementRun>> {
       const result = await library.pixCancelMeasurement(operationId ?? "")
       if (result.ok) client.setQueryData(libraryKey("pixMeasurementStatus", result.data.operationId), result.data)
