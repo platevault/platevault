@@ -259,23 +259,30 @@ async fn rig_uses(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<String>> 
 
 /// What refers to a camera, as "N kind" phrases; empty when nothing does.
 async fn camera_uses(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<String>> {
-    let (versions, sessions, masters, projects): (i64, i64, i64, i64) = sqlx::query_as(concat!(
-        "SELECT \
+    let (versions, sessions, masters, projects, imports): (i64, i64, i64, i64, i64) =
+        sqlx::query_as(concat!(
+            "SELECT \
              (SELECT count(*) FROM rig_versions WHERE camera_id = ?1), \
              (SELECT count(*) FROM session_cameras WHERE camera_id = ?1), \
              (SELECT count(*) FROM adopted_masters WHERE camera_id = ?1), \
              (SELECT count(DISTINCT project_id) FROM (",
-        project_groups_sql!(),
-        ") WHERE json_extract(grp, '$.optics.cameraId') = ?1)",
-    ))
-    .bind(id.to_string())
-    .fetch_one(&mut *conn)
-    .await?;
+            project_groups_sql!(),
+            ") WHERE json_extract(grp, '$.optics.cameraId') = ?1), \
+             (SELECT count(DISTINCT i.op_id) FROM import_items i \
+              JOIN import_operations o ON o.id = i.op_id \
+              WHERE o.state <> 'settled' AND json_extract(i.detail, '$.cameraChoice') = ?1)",
+        ))
+        .bind(id.to_string())
+        .fetch_one(&mut *conn)
+        .await?;
+    // An import not yet settled indexes its frames on the camera chosen in
+    // review; deleting that camera would strand it after its files moved.
     Ok(uses(&[
         (versions, "rig version(s)"),
         (sessions, "session(s)"),
         (masters, "calibration master(s)"),
         (projects, "Project(s)"),
+        (imports, "open import(s)"),
     ]))
 }
 

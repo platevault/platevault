@@ -43,6 +43,27 @@ impl Catalog {
         load_camera(&mut conn, id).await
     }
 
+    /// The camera each current session of `capture_key` was confirmed on,
+    /// `None` for a session with no confirmed camera: the sessions new
+    /// frames of that key join, and the answer they already hold.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn confirmed_cameras_of_key(&self, capture_key: &str) -> Result<Vec<Option<Uuid>>> {
+        let mut conn = self.reader().await?;
+        let rows: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT c.camera_id FROM sessions s \
+             LEFT JOIN session_cameras c ON c.session_id = s.id AND c.basis = 'confirmed' \
+             WHERE s.capture_key = ?1 AND s.superseded_by IS NULL \
+             AND EXISTS (SELECT 1 FROM assets a JOIN locations l ON l.id = a.location_id \
+                         WHERE a.session_id = s.id AND l.lifecycle = 'active')",
+        )
+        .bind(capture_key)
+        .fetch_all(&mut *conn)
+        .await?;
+        rows.iter().map(|id| id.as_deref().map(parse_uuid).transpose()).collect()
+    }
+
     /// [`Self::save_cameras_as`] with no submission.
     ///
     /// # Errors
