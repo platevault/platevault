@@ -118,7 +118,7 @@ impl Catalog {
     /// # Errors
     /// `PersistenceFailure` for an unreadable or corrupt catalog.
     pub async fn rehash_drifted_pins<P: SourceProbe>(&self, probe: P) -> Result<Vec<Uuid>> {
-        let work = {
+        let (work, revisions) = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
             let work = drifted_unhashed_work(&mut snapshot).await?;
@@ -136,6 +136,7 @@ impl Catalog {
             for asset in load_assets(conn, &ids).await? {
                 let Some((sha256, hashed)) = digests.get(&asset.id) else { continue };
                 if asset.fingerprint.content_sha256.is_some()
+                    || revisions.get(&asset.id) != Some(&asset.observation_revision)
                     || !fingerprint_matches(&asset.fingerprint, hashed)
                 {
                     continue;
@@ -950,14 +951,18 @@ async fn frames_to_hash(conn: &mut SqliteConnection, target: &PinTarget) -> Resu
 
 /// Every file a pin holds whose available copy carries no digest and whose
 /// observation no longer matches the pin's: only its bytes can tell a drift
-/// from a re-copy of the recorded bytes.
-async fn drifted_unhashed_work(conn: &mut SqliteConnection) -> Result<Vec<FrameWork>> {
+/// from a re-copy of the recorded bytes. With each, the observation revision
+/// it was read at, so a digest is never recorded on a newer observation.
+async fn drifted_unhashed_work(
+    conn: &mut SqliteConnection,
+) -> Result<(Vec<FrameWork>, HashMap<Uuid, Revision>)> {
     let sessions: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT session_id FROM session_calibration_kinds WHERE state = 'pinned'",
     )
     .fetch_all(&mut *conn)
     .await?;
     let mut work = Vec::new();
+    let mut revisions = HashMap::new();
     let mut seen = BTreeSet::new();
     for session_id in sessions {
         let calibration = read_calibration(conn, parse_uuid(&session_id)?).await?;
@@ -997,6 +1002,7 @@ async fn drifted_unhashed_work(conn: &mut SqliteConnection) -> Result<Vec<FrameW
                     continue;
                 }
                 let location = load_location(conn, asset.location_id).await?;
+                revisions.insert(asset.id, asset.observation_revision);
                 work.push(FrameWork {
                     asset_id: asset.id,
                     relative: asset.relative_path.relative_path()?,
@@ -1006,7 +1012,7 @@ async fn drifted_unhashed_work(conn: &mut SqliteConnection) -> Result<Vec<FrameW
             }
         }
     }
-    Ok(work)
+    Ok((work, revisions))
 }
 
 /// Hash each frame against its recorded observation, outside the writer. A

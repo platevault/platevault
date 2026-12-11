@@ -617,10 +617,14 @@ async fn a_pinned_flat_whose_recorded_bytes_return_as_a_new_file_is_intact() {
     reindex().await;
     assert_eq!(world.status().await.health.flat, PinHealth::Changed, "other bytes");
 
-    std::fs::remove_file(&path).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    std::fs::write(&path, &recorded).unwrap();
-    assert_ne!(std::fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    // A new file beside the old one, so it gets its own inode, then moved in
+    // with a later mtime.
+    let copy = path.with_extension("copy");
+    std::fs::write(&copy, &recorded).unwrap();
+    let later = modified + std::time::Duration::from_secs(60);
+    std::fs::File::options().write(true).open(&copy).unwrap().set_modified(later).unwrap();
+    std::fs::rename(&copy, &path).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), later);
     reindex().await;
     let restored = world.status().await;
     assert_eq!(restored.calibration.flat, pinned_flat, "the same flat stays pinned");
