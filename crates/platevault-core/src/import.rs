@@ -55,19 +55,18 @@ use crate::naming::{names_no_folder, Rendered};
 use crate::{
     AssociationKind, AssociationState, Availability, CalibrationRules, Camera, CameraChoiceState,
     CaptureMetadata, CorrectionInput, EntryKind, EvidenceItem, ExpectedAsset, ExpectedSession,
-    FieldPath, FileIdentity, FramingMargins, ImageTypeEvidence, ImportBlock, ImportCameraOption,
-    ImportCameraQuestion, ImportChoice, ImportDestination, ImportDraft, ImportDuplicate,
-    ImportItem, ImportItemPhase, ImportItemRecord, ImportListEntry, ImportListState, ImportMode,
-    ImportOperation, ImportRecord, ImportRig, ImportSession, ImportSessionTarget, ImportSourceSpec,
-    ImportState, ImportSummary, ImportTargetChoice, InputKind, IssueKind, ItemOutcome, ItemPhase,
-    ItemReason, KeptCopy, LibraryError, Location, LocationLifecycle, LocationRole, NamingFrameType,
-    NamingMetadata, NativePath, ObservationFingerprint, Provenance, ReasonCode, RigFilters,
-    SavedSource, SavedSourceView, ScanOperation, ScanState, SettleObservation, SplitLimits,
-    StorageItem, StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState,
-    StorageRef, TargetCandidate, TransferDestination, UnknownFilter, Writability,
-    FRAMING_LABEL_FIELD,
+    FieldPath, FileIdentity, FramingMargins, ImageTypeEvidence, ImportBlock, ImportChoice,
+    ImportDestination, ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord,
+    ImportListEntry, ImportListState, ImportMode, ImportOperation, ImportRecord, ImportRig,
+    ImportSession, ImportSessionTarget, ImportSourceSpec, ImportState, ImportSummary,
+    ImportTargetChoice, InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason, KeptCopy,
+    LibraryError, Location, LocationLifecycle, LocationRole, NamingFrameType, NamingMetadata,
+    NativePath, ObservationFingerprint, Provenance, ReasonCode, RigFilters, SavedSource,
+    SavedSourceView, ScanOperation, ScanState, SettleObservation, SplitLimits, StorageItem,
+    StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState, StorageRef,
+    TargetCandidate, TransferDestination, UnknownFilter, Writability, FRAMING_LABEL_FIELD,
 };
-use platevault_model::camera_choice_state;
+use platevault_model::{camera_choice_state, camera_question};
 
 /// How far apart the two settle checks of a source file are, at least.
 pub const DEFAULT_SETTLE_INTERVAL: Duration = Duration::from_secs(2);
@@ -349,7 +348,7 @@ impl Library {
                     .find(|record| record.item.seq == *seq)
                     .ok_or_else(|| LibraryError::InvalidInput(format!("no item {seq}")))?;
                 let offered = match camera_choice_state(record, &cameras) {
-                    CameraChoiceState::NotNeeded => false,
+                    CameraChoiceState::NotNeeded | CameraChoiceState::Resolved { .. } => false,
                     CameraChoiceState::Valid { candidates, .. }
                     | CameraChoiceState::NeedsAnswer { candidates } => {
                         candidates.contains(&camera_id)
@@ -471,26 +470,27 @@ impl Library {
     }
 
     /// Refuse Start unless each calibration session the Ready darks and bias
-    /// of a shared camera model join names one camera (LIB-FR-26, LIB-AC-28):
-    /// the answered files of a capture key, and the session of that key
-    /// already in the library, must all give the same answer. A file that
-    /// still needs an answer is refused by the catalog's Start, in its own
-    /// transaction, from the same [`camera_choice_state`].
+    /// join names one camera (LIB-FR-26, LIB-AC-28): the camera each file of
+    /// a capture key settles on (its answer, or the one camera of its model)
+    /// and the confirmed camera of that key's library session must agree. A
+    /// file of one matching camera is never asked, but it may not join a
+    /// session confirmed on another. A file that still needs an answer is
+    /// refused by the catalog's Start, in its own transaction, from the same
+    /// [`camera_choice_state`].
     async fn require_one_camera(&self, record: &ImportRecord) -> Result<(), LibraryError> {
         let cameras = self.catalog().cameras().await?;
-        let mut groups: BTreeMap<String, Vec<(&ImportItem, Uuid)>> = BTreeMap::new();
+        let mut groups: BTreeMap<String, Vec<(&ImportItem, Uuid, bool)>> = BTreeMap::new();
         for record in &record.items {
             let item = &record.item;
             if item.phase != ImportItemPhase::Ready || item.excluded {
                 continue;
             }
-            let CameraChoiceState::Valid { camera_id, .. } = camera_choice_state(record, &cameras)
-            else {
-                continue;
-            };
+            let state = camera_choice_state(record, &cameras);
+            let Some(camera_id) = state.camera_id() else { continue };
+            let answered = matches!(state, CameraChoiceState::Valid { .. });
             let Some(metadata) = &record.metadata else { continue };
             let key = grouping::capture_key(&recorded_metadata(item, metadata)).0;
-            groups.entry(key).or_default().push((item, camera_id));
+            groups.entry(key).or_default().push((item, camera_id, answered));
         }
         let named = |item: &ImportItem| item.relative_path.display();
         let refuse = |message: String| LibraryError::InvalidField {
@@ -500,11 +500,11 @@ impl Library {
         for (key, items) in groups {
             let existing = self.catalog().confirmed_cameras_of_key(&key).await?;
             let mut answers: BTreeSet<Uuid> = existing.iter().flatten().copied().collect();
-            answers.extend(items.iter().map(|(_, camera_id)| *camera_id));
+            answers.extend(items.iter().map(|(_, camera_id, _)| *camera_id));
             if answers.len() > 1 {
                 let files: Vec<String> = items
                     .iter()
-                    .map(|(item, camera_id)| {
+                    .map(|(item, camera_id, _)| {
                         let camera = cameras.iter().find(|camera| camera.id == *camera_id);
                         let camera = camera.map_or_else(
                             || "no camera".to_owned(),
@@ -523,8 +523,16 @@ impl Library {
                     files.join(", ")
                 )));
             }
-            if existing.iter().any(Option::is_none) {
-                let files: Vec<String> = items.iter().map(|(item, _)| named(item)).collect();
+            // Only a user's answer needs the session confirmed first; a file of
+            // one matching camera joins by model, as before.
+            if existing.iter().any(Option::is_none)
+                && items.iter().any(|(_, _, answered)| *answered)
+            {
+                let files: Vec<String> = items
+                    .iter()
+                    .filter(|(_, _, answered)| *answered)
+                    .map(|(item, _, _)| named(item))
+                    .collect();
                 return Err(refuse(format!(
                     "{} join a library session with no confirmed camera; confirm its camera \
                      first",
@@ -1130,7 +1138,7 @@ impl Library {
             record.item.rig = rig;
             record.item.unknown_filter = unknown;
         }
-        record.item.camera = camera_question(record, &context.cameras);
+        record.item.camera = camera_question(record, &context.cameras, false);
         Ok(Some(frame_type))
     }
 
@@ -1725,15 +1733,20 @@ impl Library {
         })
         .await?;
         let cameras = self.catalog().cameras().await?;
+        let previewed = record.state == ImportState::Previewed;
         let items: Vec<ImportItem> = record
             .items
             .into_iter()
             .map(|record| {
-                // The question is judged against the cameras now, as Start
-                // judges it: an edited or deleted camera asks again.
+                // In a preview the question is judged against the cameras
+                // now, as Start judges it: an edited or deleted camera asks
+                // again. Once started, it shows the camera Start recorded.
+                if !previewed {
+                    return record.item;
+                }
                 let camera = (record.item.phase == ImportItemPhase::Ready
                     || record.item.camera.is_some())
-                .then(|| camera_question(&record, &cameras))
+                .then(|| camera_question(&record, &cameras, false))
                 .flatten();
                 ImportItem { camera, ..record.item }
             })
@@ -1884,28 +1897,6 @@ fn same_observation(left: &ObservationFingerprint, right: &ObservationFingerprin
     left.identity == right.identity
         && left.size_bytes == right.size_bytes
         && left.modified_ns == right.modified_ns
-}
-
-/// The "which camera?" question import review shows for `record`, from
-/// [`camera_choice_state`] against the current `cameras` (LIB-AC-28): the
-/// model's cameras, with the answer while it is still one of them. A frame
-/// that needs an answer is asked even with no matching camera left.
-fn camera_question(record: &ImportItemRecord, cameras: &[Camera]) -> Option<ImportCameraQuestion> {
-    let (candidates, chosen) = match camera_choice_state(record, cameras) {
-        CameraChoiceState::NotNeeded => return None,
-        CameraChoiceState::Valid { camera_id, candidates } => (candidates, Some(camera_id)),
-        CameraChoiceState::NeedsAnswer { candidates } => (candidates, None),
-    };
-    let model = trimmed(record.metadata.as_ref().and_then(|m| m.camera.as_deref()))?;
-    let choices = candidates
-        .iter()
-        .filter_map(|id| cameras.iter().find(|camera| camera.id == *id))
-        .map(|camera| ImportCameraOption {
-            camera_id: camera.id,
-            name: camera.alias.clone().unwrap_or_else(|| camera.model.clone()),
-        })
-        .collect();
-    Some(ImportCameraQuestion { model, choices, chosen })
 }
 
 fn trimmed(value: Option<&str>) -> Option<String> {

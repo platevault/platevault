@@ -1943,6 +1943,62 @@ async fn an_answer_whose_camera_model_was_edited_away_asks_again_and_start_refus
     assert!(raw_set_cameras(library).await.is_empty(), "nothing links to B");
 }
 
+/// Round 7 (1): Start records the camera it checked. Choose A, edit A's
+/// model, Recheck (the saved question loses its answer), restore A's model:
+/// with no second Recheck the view shows A chosen, and Copy confirms the raw
+/// set on A, never on the answerless question Recheck saved.
+#[tokio::test]
+async fn start_records_the_camera_it_checked_not_an_earlier_recheck() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, _) = two_cameras(library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    let edited = Camera { model: "ZWO ASI294MM Pro".into(), ..a.clone() };
+    let edited = library.catalog().save_cameras(&[edited]).await.unwrap();
+    let rechecked = library.recheck_import(chosen.id, chosen.revision, CHECK).await.unwrap();
+    assert_eq!(item(&rechecked, "darks/dark_1.fits").camera.as_ref().unwrap().chosen, None);
+    let restored = Camera { model: a.model.clone(), ..edited[0].clone() };
+    library.catalog().save_cameras(&[restored]).await.unwrap();
+
+    let shown = library.import_operation(rechecked.id).await.unwrap();
+    assert_eq!(item(&shown, "darks/dark_1.fits").camera.as_ref().unwrap().chosen, Some(a.id));
+    fixture.run(&shown, ImportMode::Copy, &fixture.trash()).await;
+    assert_eq!(raw_set_cameras(library).await, [a.id], "the raw set is on the camera Start saw");
+}
+
+/// Round 7 (2): a dark of one matching camera is never asked, but it may not
+/// join a session confirmed on another camera. Import a dark on A, edit A's
+/// model so only B matches, then a dark of the same capture key: Start
+/// refuses it rather than filing B's frame under A.
+#[tokio::test]
+async fn a_dark_of_one_matching_camera_never_joins_a_session_confirmed_on_another() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, _) = two_cameras(library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let first = fixture.preview().await;
+    let one = seqs(&first, &["darks/dark_1.fits"]);
+    let first = library.choose_import_camera(first.id, first.revision, &one, a.id).await.unwrap();
+    fixture.run(&first, ImportMode::Copy, &fixture.trash()).await;
+    assert_eq!(raw_set_cameras(library).await, [a.id]);
+    let edited = Camera { model: "ZWO ASI294MM Pro".into(), ..a.clone() };
+    library.catalog().save_cameras(&[edited]).await.unwrap();
+
+    let source = dark(&fixture.card.join("darks/dark_2.fits"), "2026-10-14T12:10:00");
+    let later = fixture.preview().await;
+    assert_eq!(item(&later, "darks/dark_2.fits").camera, None, "one matching camera: not asked");
+    refused_camera(
+        &library.start_import(later.id, later.revision, ImportMode::Copy).await,
+        "dark_2.fits",
+    );
+    assert!(source.exists(), "the source stays");
+    assert_eq!(raw_set_cameras(library).await, [a.id], "the earlier link stays");
+}
+
 /// Round 6 (2): with every camera of the model deleted, Recheck still asks
 /// the answered dark, with no choice left, and Start refuses it.
 #[tokio::test]
