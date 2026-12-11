@@ -1161,6 +1161,15 @@ async fn retiring_an_offline_location_keeps_projects_and_counts_its_folder_once_
     };
     assert_eq!(totals(&catalog.target_coverage(m31).await.unwrap()), (600.0, 600.0, 0.0));
     let held = catalog.project_desired(project.id).await.unwrap().sessions;
+    let held_states =
+        |inputs: platevault_core::projects::ProjectInputs| -> BTreeSet<HeldFrameState> {
+            assert_eq!(inputs.held_frames.len(), assets.len(), "{inputs:?}");
+            inputs.held_frames.iter().map(|frame| frame.state).collect()
+        };
+    assert_eq!(
+        held_states(library.project_inputs(project.id).await.unwrap()),
+        [HeldFrameState::Resolved].into()
+    );
 
     // Cold-1 goes offline: its last-observed contributions still count.
     let unplugged = temp.path().join("Cold-1 unplugged");
@@ -1187,6 +1196,12 @@ async fn retiring_an_offline_location_keeps_projects_and_counts_its_folder_once_
     let retired =
         library.retire_location(review.id, location.id, review.expected_revision).await.unwrap();
     assert_eq!(retired.lifecycle, LocationLifecycle::Retired);
+
+    // J28 S13: each held copy now reads unresolved through the typed read.
+    assert_eq!(
+        held_states(library.project_inputs(project.id).await.unwrap()),
+        [HeldFrameState::Unresolved].into()
+    );
 
     // Its copies leave totals and Project progress; the Project keeps holding
     // the session, never changed silently.
