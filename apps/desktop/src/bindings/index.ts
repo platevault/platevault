@@ -4246,11 +4246,32 @@ export type FieldError = {
 };
 
 /**  A file-type filter row for the OS file picker. */
-export type FileFilter = {
+export type FileFilter = FileFilter_Serialize | FileFilter_Deserialize;
+
+/**  A file-type filter row for the OS file picker. */
+export type FileFilter_Deserialize = {
 	/**  Display name for the filter (e.g. "FITS files"). */
 	name: string,
 	/**  Extensions without leading dot (e.g. `["fits", "fit"]`). */
 	extensions: string[],
+	/**
+	 *  Marks the All files row, the only row whose extensions may be `["*"]`
+	 *  (D-004-1). A flag, not the name: the client translates the name.
+	 */
+	allFiles?: boolean,
+};
+
+/**  A file-type filter row for the OS file picker. */
+export type FileFilter_Serialize = {
+	/**  Display name for the filter (e.g. "FITS files"). */
+	name: string,
+	/**  Extensions without leading dot (e.g. `["fits", "fit"]`). */
+	extensions: string[],
+	/**
+	 *  Marks the All files row, the only row whose extensions may be `["*"]`
+	 *  (D-004-1). A flag, not the name: the client translates the name.
+	 */
+	allFiles?: boolean,
 };
 
 /**  Request payload for `native.file.pick`. */
@@ -4260,7 +4281,7 @@ export type FilePickRequest = FilePickRequest_Serialize | FilePickRequest_Deseri
 export type FilePickRequest_Deserialize = {
 	requestId: string,
 	/**  Ordered list of file-type filters. The first filter is the default. */
-	filters: FileFilter[],
+	filters: FileFilter_Deserialize[],
 	defaultPath: string | null,
 };
 
@@ -4268,7 +4289,7 @@ export type FilePickRequest_Deserialize = {
 export type FilePickRequest_Serialize = {
 	requestId: string,
 	/**  Ordered list of file-type filters. The first filter is the default. */
-	filters: FileFilter[],
+	filters: FileFilter_Serialize[],
 	defaultPath?: string | null,
 };
 

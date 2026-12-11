@@ -86,12 +86,13 @@ pub fn directory_pick_selected(path: String) -> DirectoryPickResponse {
 
 /// Validate a file-pick request, including filter rules.
 ///
-/// The wildcard `*` is ONLY valid as the whole extension list of the
-/// `All files` row, `["*"]` (D-004-1). The row is known by that shape, not
-/// by its name: the client translates the name (`Todos os arquivos` under
-/// pt-BR), so a name check refused every translated pick. A `*` mixed into a
-/// typed row, or a pattern such as `*.fits`, returns `filters.invalid`. A
-/// refusal is logged through [`log_picker_failure`] (FR-006).
+/// The wildcard `*` is ONLY valid as the whole extension list, `["*"]`, of
+/// the row marked `all_files` (D-004-1, FR-012). The row is known by that
+/// flag, not by its name: the client translates the name (`Todos os arquivos`
+/// under pt-BR), so a name check refused every translated pick. A `["*"]` row
+/// without the flag, a `*` mixed into a typed row, or a pattern such as
+/// `*.fits` returns `filters.invalid`. A refusal is logged through
+/// [`log_picker_failure`] (FR-006).
 ///
 /// # Errors
 ///
@@ -110,13 +111,13 @@ pub fn validate_file_pick(req: &FilePickRequest) -> Result<(), ContractError> {
 fn check_file_filters(req: &FilePickRequest) -> Result<(), ContractError> {
     for filter in &req.filters {
         let has_wildcard = filter.extensions.iter().any(|ext| ext.contains('*'));
-        let is_all_files_row = filter.extensions == ["*"];
+        let is_all_files_row = filter.all_files && filter.extensions == ["*"];
         if has_wildcard && !is_all_files_row {
             return Err(ContractError::new(
                 ErrorCode::FiltersInvalid,
                 format!(
                     "Wildcard '*' is only valid as the sole extension of the \
-                     All files row, but found in filter \"{}\"",
+                     row marked All files, but found in filter \"{}\"",
                     filter.name
                 ),
                 ErrorSeverity::Blocking,
@@ -301,16 +302,35 @@ mod tests {
     // ── validate_file_pick ──────────────────────────────────────────────────
 
     #[test]
-    fn a_wildcard_only_row_is_the_all_files_row_whatever_its_name() {
+    fn a_wildcard_only_row_without_the_all_files_mark_is_refused() {
+        // FR-012 and contracts/native.file.pick.json: this request returns
+        // filters.invalid.
         let req = FilePickRequest {
             request_id: "req-001".to_owned(),
             filters: vec![FileFilter {
-                name: "Images".to_owned(),
+                name: "FITS".to_owned(),
                 extensions: vec!["*".to_owned()],
+                all_files: false,
             }],
             default_path: None,
         };
-        assert!(validate_file_pick(&req).is_ok());
+        let err = validate_file_pick(&req).unwrap_err();
+        assert_eq!(err.code, ErrorCode::FiltersInvalid);
+    }
+
+    #[test]
+    fn a_row_named_all_files_without_the_mark_is_refused() {
+        let req = FilePickRequest {
+            request_id: "req-001b".to_owned(),
+            filters: vec![FileFilter {
+                name: "All files".to_owned(),
+                extensions: vec!["*".to_owned()],
+                all_files: false,
+            }],
+            default_path: None,
+        };
+        let err = validate_file_pick(&req).unwrap_err();
+        assert_eq!(err.code, ErrorCode::FiltersInvalid);
     }
 
     #[test]
@@ -320,6 +340,7 @@ mod tests {
             filters: vec![FileFilter {
                 name: "All files".to_owned(),
                 extensions: vec!["*".to_owned()],
+                all_files: true,
             }],
             default_path: None,
         };
@@ -334,8 +355,13 @@ mod tests {
                 FileFilter {
                     name: "FITS files".to_owned(),
                     extensions: vec!["fits".to_owned(), "fit".to_owned()],
+                    all_files: false,
                 },
-                FileFilter { name: "XISF files".to_owned(), extensions: vec!["xisf".to_owned()] },
+                FileFilter {
+                    name: "XISF files".to_owned(),
+                    extensions: vec!["xisf".to_owned()],
+                    all_files: false,
+                },
             ],
             default_path: None,
         };
@@ -349,6 +375,7 @@ mod tests {
             filters: vec![FileFilter {
                 name: "Mixed".to_owned(),
                 extensions: vec!["fits".to_owned(), "*".to_owned()],
+                all_files: false,
             }],
             default_path: None,
         };
@@ -357,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn wildcard_row_is_known_by_its_extensions_not_its_label() {
+    fn the_all_files_row_is_known_by_its_mark_not_its_label() {
         // The client names the row with m.picker_filter_all_files(); pt-BR
         // renders it "Todos os arquivos" (apps/desktop/messages/pt-BR.json).
         let req = FilePickRequest {
@@ -368,19 +395,27 @@ mod tests {
                     extensions: ["xisf", "fits", "fit", "fts", "tif", "tiff"]
                         .map(str::to_owned)
                         .to_vec(),
+                    all_files: false,
                 },
                 FileFilter {
                     name: "FITS".to_owned(),
                     extensions: ["fit", "fits", "fts"].map(str::to_owned).to_vec(),
+                    all_files: false,
                 },
-                FileFilter { name: "XISF".to_owned(), extensions: vec!["xisf".to_owned()] },
+                FileFilter {
+                    name: "XISF".to_owned(),
+                    extensions: vec!["xisf".to_owned()],
+                    all_files: false,
+                },
                 FileFilter {
                     name: "TIFF".to_owned(),
                     extensions: ["tif", "tiff"].map(str::to_owned).to_vec(),
+                    all_files: false,
                 },
                 FileFilter {
                     name: "Todos os arquivos".to_owned(),
                     extensions: vec!["*".to_owned()],
+                    all_files: true,
                 },
             ],
             default_path: None,
@@ -395,6 +430,7 @@ mod tests {
             filters: vec![FileFilter {
                 name: "All files".to_owned(),
                 extensions: vec!["*.fits".to_owned()],
+                all_files: true,
             }],
             default_path: None,
         };
@@ -435,6 +471,7 @@ mod tests {
             filters: vec![FileFilter {
                 name: "Mixed".to_owned(),
                 extensions: vec!["fits".to_owned(), "*".to_owned()],
+                all_files: false,
             }],
             default_path: None,
         };
@@ -459,6 +496,7 @@ mod tests {
             filters: vec![FileFilter {
                 name: "XISF".to_owned(),
                 extensions: vec!["xisf".to_owned()],
+                all_files: false,
             }],
             default_path: None,
         };
