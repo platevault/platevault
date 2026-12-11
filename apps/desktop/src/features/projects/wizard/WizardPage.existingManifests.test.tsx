@@ -282,6 +282,28 @@ describe('FR-006: existing manifests in the project folder', () => {
     expect(screen.getByTestId('wizard-create-btn')).toBeDisabled();
   });
 
+  it('does not take a check still pending from an earlier visit as the answer', async () => {
+    let finishFirst: (v: unknown) => void = () => {};
+    mockDetect.mockReturnValueOnce(
+      new Promise((r) => {
+        finishFirst = r;
+      }),
+    );
+    mockDetect.mockReturnValue(new Promise(() => {}));
+    renderWizard();
+    await advanceToReview();
+    await waitFor(() => expect(mockDetect).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByText('← Back'));
+    fireEvent.click(screen.getByText(/Next: review/i));
+    await waitFor(() => expect(mockDetect).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      finishFirst({ status: 'ok', data: [] });
+    });
+
+    expect(screen.getByTestId('wizard-create-btn')).toBeDisabled();
+  });
+
   it('holds Create while the folder check is still running', async () => {
     mockDetect.mockReturnValue(new Promise(() => {}));
     renderWizard();

@@ -261,8 +261,18 @@ export function WizardPage() {
   // Create also waits while the probe runs, and after it fails until a retry
   // succeeds, so an unchecked folder never counts as an empty one.
   const reviewPath = deriveProjectPath(wizardData.name.name.trim());
+  const [reviewVisit, setReviewVisit] = useState(0);
+  const [visitStep, setVisitStep] = useState(currentStep);
+  if (visitStep !== currentStep) {
+    // Counted during render, so the query below only ever sees this visit's
+    // key and runs once per visit.
+    setVisitStep(currentStep);
+    if (currentStep === 5) setReviewVisit((v) => v + 1);
+  }
   const manifestProbe = useQuery({
-    queryKey: ['manifests', 'detectExisting', reviewPath],
+    // Keyed per Review visit, so a request still pending from an earlier
+    // visit is never taken as this visit's answer.
+    queryKey: ['manifests', 'detectExisting', reviewPath, reviewVisit],
     queryFn: async () =>
       unwrap(await commands.manifestDetectExisting({ path: reviewPath })),
     enabled: currentStep === 5,
