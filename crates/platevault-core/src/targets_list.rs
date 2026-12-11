@@ -28,13 +28,12 @@ use crate::targets::TargetQuery;
 use crate::{
     AngularSize, Band, BandSeparation, BandState, BuiltinPreset, BuiltinPresetInfo, Catalogue,
     DarknessWindow, FieldOfView, Fit, FitUnknownReason, ImgTimeZeroReason, LibraryError,
-    MoonAvoidance,
-    MoonAvoidanceCurve, MoonCriterion, MyTargetMarks, NightMoon, ObservingSite, ObservingWindow,
-    PlanCriteria, PlanningUnknownReason, PresetFilters, PresetRef, Recommendation, Revision,
-    RigFit, RigSelection, SavedPreset, SimbadSearch, TargetActivity, TargetDetail, TargetRecord,
-    TargetRow, TargetsBasis, TargetsColumn, TargetsPage, TargetsPresets, TargetsQuery, TargetsRig,
-    TargetsSearchAction, TargetsSearchResult, TargetsSearchResults, TargetsSearchSource,
-    TargetsShow, TargetsSort, WindowUnavailableReason, FIT_MIN_COVERAGE,
+    MoonAvoidance, MoonAvoidanceCurve, MoonCriterion, MyTargetMarks, NightMoon, ObservingSite,
+    ObservingWindow, PlanCriteria, PlanningUnknownReason, PresetFilters, PresetRef, Recommendation,
+    Revision, RigFit, RigSelection, SavedPreset, SimbadSearch, TargetActivity, TargetDetail,
+    TargetRecord, TargetRow, TargetsBasis, TargetsColumn, TargetsPage, TargetsPresets,
+    TargetsQuery, TargetsRig, TargetsSearchAction, TargetsSearchResult, TargetsSearchResults,
+    TargetsSearchSource, TargetsShow, TargetsSort, WindowUnavailableReason, FIT_MIN_COVERAGE,
 };
 
 /// The search source naming the provider that answered an online lookup.
