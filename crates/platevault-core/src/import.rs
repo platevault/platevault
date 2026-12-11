@@ -577,15 +577,65 @@ impl Library {
                 )));
             }
         };
-        let roots = self.roots(&record).await?;
-        if !roots.online(&record).await? {
+        match self.drive_import(id, mode, &record, &trash).await {
+            Ok(view) => Ok(view),
+            Err(error) => {
+                self.fail_import(id, &error).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// An error after Start never leaves the import Running: each approved
+    /// item without an outcome ends with the typed reason `Interrupted`,
+    /// Failed when nothing was queued for it, else Uncertain, and the import
+    /// settles. Best effort: when the catalog cannot record it, the error the
+    /// run returns already says why.
+    async fn fail_import(&self, id: Uuid, error: &LibraryError) {
+        let Ok(record) = self.catalog().import_record(id).await else { return };
+        if record.state != ImportState::Running {
+            return;
+        }
+        let open: Vec<ImportItemRecord> = record
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(item.item.phase, ImportItemPhase::Pending | ImportItemPhase::Landed)
+            })
+            .map(|item| {
+                let mut next = item.clone();
+                let queued = item.storage.is_some() || item.item.phase == ImportItemPhase::Landed;
+                next.item.phase =
+                    if queued { ImportItemPhase::Uncertain } else { ImportItemPhase::Failed };
+                next.item.reason = Some(ItemReason::new(
+                    ReasonCode::Interrupted,
+                    format!("the import stopped on an error: {error}"),
+                ));
+                next
+            })
+            .collect();
+        if !open.is_empty() && self.catalog().record_import_progress(id, &open).await.is_err() {
+            return;
+        }
+        let _ = self.catalog().set_import_state(id, ImportState::Settled).await;
+    }
+
+    async fn drive_import(
+        self: &Arc<Self>,
+        id: Uuid,
+        mode: ImportMode,
+        record: &ImportRecord,
+        trash: &Arc<dyn OsTrash>,
+    ) -> Result<ImportOperation, LibraryError> {
+        let roots = self.roots(record).await?;
+        if !roots.online(record).await? {
             return self.interrupt(id).await;
         }
         if record.state == ImportState::Interrupted {
             self.catalog().set_import_state(id, ImportState::Running).await?;
         }
         loop {
-            match self.advance_import(id, mode, &roots, &trash).await? {
+            match self.advance_import(id, mode, &roots, trash).await? {
                 Advance::Continue => {}
                 Advance::Offline => return self.interrupt(id).await,
                 Advance::Done => break,
@@ -641,22 +691,27 @@ impl Library {
             self.queue_retirements(id, &retirements, roots).await?;
         } else {
             // Claim each calibration item's raw set for the camera Start
-            // saved before any file moves; a refused item is Failed, and the
-            // next step queues the rest.
+            // saved before any file moves, and check a held claim again
+            // right before queueing; a refused item is Failed and only the
+            // rest are queued.
             let claims: Vec<(u32, String)> = transfers
                 .iter()
-                .filter(|item| item.storage.is_none() && item.claimed_key.is_none())
+                .filter(|item| item.storage.is_none())
                 .filter(|item| item.item.camera.as_ref().and_then(|q| q.chosen).is_some())
-                .filter_map(|item| {
-                    let metadata = item.metadata.as_ref()?;
-                    let key = grouping::capture_key(&recorded_metadata(&item.item, metadata)).0;
-                    Some((item.item.seq, key))
-                })
+                .filter_map(|item| Some((item.item.seq, claim_key(item)?)))
                 .collect();
-            if !claims.is_empty() {
-                self.catalog().claim_raw_sets(id, &claims).await?;
-                return Ok(Advance::Continue);
-            }
+            let claimed;
+            let transfers = if claims.is_empty() {
+                transfers
+            } else {
+                claimed = self.catalog().claim_raw_sets(id, &claims).await?;
+                let left: Vec<&ImportItemRecord> =
+                    claimed.items.iter().filter(phase(ImportItemPhase::Pending)).collect();
+                if left.is_empty() {
+                    return Ok(Advance::Continue);
+                }
+                left
+            };
             let kind = match mode {
                 ImportMode::Copy => StorageOperationKind::Copy,
                 ImportMode::Move => StorageOperationKind::Move,
@@ -1522,7 +1577,7 @@ impl Library {
         self.record_decisions(&decisions, &margins).await?;
         let landed: BTreeSet<Uuid> = decisions.iter().map(|decision| decision.asset_id).collect();
         self.file_under_targets(&filed, &landed).await?;
-        self.confirm_cameras(&indexed, &decisions).await?;
+        self.confirm_cameras(&mut indexed, &decisions, &landed).await?;
         if !indexed.is_empty() {
             self.catalog().record_import_progress(id, &indexed).await?;
         }
@@ -1586,12 +1641,17 @@ impl Library {
     /// Confirm the camera the user chose in review on each calibration
     /// session its frames now form (LIB-FR-26). A session whose frames were
     /// given different cameras is left as it is: no one answer is the user's.
-    /// `indexed` and `decisions` are the indexed frames and their assets, in
-    /// step.
+    /// A session only this import's frames form takes the saved camera over a
+    /// link made by model. A session confirmed on another camera keeps it,
+    /// and this import's frames in it end Failed with `CameraMismatch`: they
+    /// are in the library, but the camera was not applied. `indexed` and
+    /// `decisions` are the indexed frames and their assets, in step; `landed`
+    /// holds every asset this round indexed.
     async fn confirm_cameras(
         &self,
-        indexed: &[ImportItemRecord],
+        indexed: &mut [ImportItemRecord],
         decisions: &[ReviewDecision],
+        landed: &BTreeSet<Uuid>,
     ) -> Result<(), LibraryError> {
         let mut taken_with: HashMap<Uuid, BTreeSet<Uuid>> = HashMap::new();
         for (record, decision) in indexed.iter().zip(decisions) {
@@ -1609,15 +1669,41 @@ impl Library {
                     .insert(*camera_id);
             }
         }
-        let mut by_camera: BTreeMap<Uuid, Vec<ExpectedSession>> = BTreeMap::new();
-        for (expected, cameras) in holding.into_values() {
+        for (session_id, (expected, cameras)) in holding {
             let mut cameras = cameras.into_iter();
-            if let (Some(camera_id), None) = (cameras.next(), cameras.next()) {
-                by_camera.entry(camera_id).or_default().push(expected);
+            let (Some(camera_id), None) = (cameras.next(), cameras.next()) else { continue };
+            let detail = self.catalog().session(session_id).await?;
+            let members: BTreeSet<Uuid> = detail.assets.iter().map(|asset| asset.id).collect();
+            // shortcut: "only this import's frames" means frames this round
+            // indexed; a set grown over an interrupted import's earlier
+            // rounds keeps its model link and is confirmed as any other.
+            let confirmed = if members.is_subset(landed) {
+                self.catalog().confirm_imported_camera(&[expected], camera_id).await
+            } else {
+                self.catalog().confirm_session_camera(&[expected], camera_id).await
+            };
+            match confirmed {
+                Ok(_) => {}
+                Err(LibraryError::Conflict { successors, .. }) if successors.is_empty() => {
+                    let held = self.catalog().session_camera(session_id).await?;
+                    let held = held.map_or_else(|| "another camera".into(), |c| c.id.to_string());
+                    for (record, decision) in indexed.iter_mut().zip(decisions) {
+                        if !members.contains(&decision.asset_id) {
+                            continue;
+                        }
+                        record.item.phase = ImportItemPhase::Failed;
+                        record.item.reason = Some(ItemReason::new(
+                            ReasonCode::CameraMismatch,
+                            format!(
+                                "{} is in the library, but its raw set is confirmed on camera \
+                                 {held}, not {camera_id} as Start saved",
+                                record.item.relative_path.display()
+                            ),
+                        ));
+                    }
+                }
+                Err(error) => return Err(error),
             }
-        }
-        for (camera_id, sessions) in by_camera {
-            self.catalog().confirm_session_camera(&sessions, camera_id).await?;
         }
         Ok(())
     }
@@ -2167,6 +2253,14 @@ fn recorded_type(item: &ImportItem) -> Option<NamingFrameType> {
 /// `metadata` with what review records on the frame applied, as the
 /// frame reads once indexed: its [recorded type](recorded_type) and its
 /// framing label. Start derives a frame's capture key from it.
+/// The capture key a calibration item's raw set is claimed under before
+/// its transfer, as indexing derives it; `None` without recorded metadata.
+#[must_use]
+pub fn claim_key(item: &ImportItemRecord) -> Option<String> {
+    let metadata = item.metadata.as_ref()?;
+    Some(grouping::capture_key(&recorded_metadata(&item.item, metadata)).0)
+}
+
 fn recorded_metadata(item: &ImportItem, metadata: &CaptureMetadata) -> CaptureMetadata {
     let mut metadata = metadata.clone();
     if let Some(frame_type) = recorded_type(item) {
