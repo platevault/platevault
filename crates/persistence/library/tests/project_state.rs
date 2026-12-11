@@ -27,11 +27,11 @@ mod support;
 
 use persistence_library::{Catalog, ClosedProject};
 use platevault_model::{
-    Classification, DuplicateRequest, InputKind, MasterBasis, MasterEvidence, MasterOfferState,
-    MeasurementMethod, NativePath, ProjectLifecycle, Quality, SettledPin, WrapUpBlocker,
-    WrapUpOutcome, WrapUpStep,
+    Availability, Classification, DuplicateRequest, HeldFrameState, InputKind, MasterBasis,
+    MasterEvidence, MasterOfferState, MeasurementMethod, NativePath, ProjectLifecycle, Quality,
+    SettledPin, WrapUpBlocker, WrapUpOutcome, WrapUpStep,
 };
-use project_state_support::{ha_frames, world, World};
+use project_state_support::{ha_frames, world, World, HA};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
 use std::collections::BTreeSet;
@@ -529,6 +529,59 @@ async fn held_frames_and_desired_read_one_snapshot() {
     assert_eq!(held_copies(&held), desired_copies(&desired));
     assert!(held.is_empty(), "{held:?}");
     world.catalog.close().await.unwrap();
+}
+
+/// LIB-FR-18, LIB-AC-19 (astro_plan-efr8w): a frame trashed while a Closed or an
+/// Archived Project held it is still listed by that Project, marked Trashed
+/// (`Unresolved`); the Project's captures and a sibling live frame are untouched.
+#[tokio::test]
+async fn a_frozen_project_still_lists_its_trashed_frame_marked_trashed() {
+    for lifecycle in [ProjectLifecycle::Closed, ProjectLifecycle::Archived] {
+        let world = world().await;
+        let catalog = &world.catalog;
+        let (project, _) = held(&world).await;
+        if lifecycle == ProjectLifecycle::Closed {
+            close(catalog, project).await;
+        } else {
+            let mut conn = raw(&world).await;
+            for sql in [
+                "INSERT INTO project_wrap_up_steps (project_id, step, outcome, recorded_at) \
+                 VALUES (?1, 'clean_up', 'skipped', '2026-12-11T00:00:00Z'), \
+                 (?1, 'trash', 'skipped', '2026-12-11T00:00:00Z'), \
+                 (?1, 'archive', 'finished', '2026-12-11T00:00:00Z')",
+                "INSERT INTO project_snapshots (project_id, applied_generation, snapshot, taken_at) \
+                 VALUES (?1, NULL, json_object('projectId', ?1), \
+                 '2026-12-11T00:00:00Z')",
+                "UPDATE projects SET lifecycle = 'closing', closed_at = '2026-12-11T00:00:00Z' WHERE id = ?1",
+                "UPDATE projects SET lifecycle = 'archived' WHERE id = ?1",
+            ] {
+                sqlx::query(sql).bind(project.to_string()).execute(&mut conn).await.unwrap();
+            }
+        }
+        let status = catalog.wrap_up_status(project).await.unwrap();
+        assert_eq!(status.lifecycle, lifecycle);
+
+        let located = catalog.location_assets(world.location.id).await.unwrap();
+        let gone = support::by_name(&located, HA[0]);
+        let kept = support::by_name(&located, HA[1]);
+        let name = HA[0];
+        let source = world.fx.root.join(name);
+        let sha256 = support::sha_of(&source);
+        let bin = world.fx.temp.path().join("Trash");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::rename(&source, bin.join(name)).unwrap();
+        let frame = persistence_library::TrashedFrame { asset_id: gone.id, sha256 };
+        catalog.record_trashed(Uuid::new_v4(), &[frame]).await.unwrap();
+
+        let (desired, held) = catalog.project_desired_and_held_frames(project).await.unwrap();
+        assert_eq!(held_copies(&held), desired_copies(&desired), "{lifecycle:?}: still listed");
+        let state = |id| held.iter().find(|frame| frame.asset_id == id).map(|frame| frame.state);
+        assert_eq!(state(gone.id), Some(HeldFrameState::Unresolved), "{lifecycle:?}: Trashed");
+        assert_eq!(state(kept.id), Some(HeldFrameState::Resolved), "{lifecycle:?}: sibling live");
+        let marker = catalog.asset(gone.id).await.unwrap().availability;
+        assert_eq!(marker, Availability::Trashed, "{lifecycle:?}");
+        world.catalog.close().await.unwrap();
+    }
 }
 
 /// astro_plan-d3t9w: a stored availability no state names is a corrupt record,
