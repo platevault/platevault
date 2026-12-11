@@ -61,6 +61,8 @@ struct StoredDetail {
     evidence: Option<EntryEvidence>,
     metadata: Option<CaptureMetadata>,
     written: Option<FileIdentity>,
+    #[serde(default)]
+    indexed_asset: Option<Uuid>,
 }
 
 impl Catalog {
@@ -268,7 +270,8 @@ impl Catalog {
     ///
     /// # Errors
     /// `Conflict` for a stale `expected` revision; `InvalidInput` once started
-    /// or when no item is Ready.
+    /// or when no item is Ready; `InvalidField` on `cameraChoice`, naming the
+    /// files, when a camera chosen for a Ready item no longer exists.
     pub async fn start_import(
         &self,
         id: Uuid,
@@ -283,6 +286,7 @@ impl Catalog {
             if state != ImportState::Previewed {
                 return Err(LibraryError::InvalidInput("this import has already started".into()));
             }
+            require_chosen_cameras(conn, id).await?;
             let approved = sqlx::query(
                 "UPDATE import_items SET phase = 'pending' WHERE op_id = ?1 AND phase = 'ready'",
             )
@@ -593,6 +597,34 @@ async fn operation_head(conn: &mut SqliteConnection, id: Uuid) -> Result<(Import
     Ok((from_text(&row.try_get::<String, _>("state")?)?, revision(row.try_get("revision")?)?))
 }
 
+/// Refuse Start, in its own transaction, when a camera chosen in review for
+/// a Ready item was deleted since (LIB-FR-26): a preview holds no camera, so
+/// this is where the answer is checked, before anything moves. Rechecking
+/// the preview asks those files again.
+async fn require_chosen_cameras(conn: &mut SqliteConnection, id: Uuid) -> Result<()> {
+    let gone: Vec<String> = sqlx::query_scalar(
+        "SELECT json_extract(i.detail, '$.relativePath.display') FROM import_items i \
+         WHERE i.op_id = ?1 AND i.phase = 'ready' \
+         AND json_extract(i.detail, '$.camera.chosen') IS NOT NULL \
+         AND NOT EXISTS (SELECT 1 FROM cameras c \
+                         WHERE c.id = json_extract(i.detail, '$.camera.chosen')) \
+         ORDER BY i.seq",
+    )
+    .bind(id.to_string())
+    .fetch_all(&mut *conn)
+    .await?;
+    if gone.is_empty() {
+        return Ok(());
+    }
+    Err(LibraryError::InvalidField {
+        field: platevault_model::FieldPath::new("cameraChoice"),
+        message: format!(
+            "the camera chosen for {} no longer exists; recheck the preview and choose again",
+            gone.join(", ")
+        ),
+    })
+}
+
 fn detail_of(record: &ImportItemRecord) -> StoredDetail {
     let item = &record.item;
     StoredDetail {
@@ -618,6 +650,7 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         evidence: record.evidence.clone(),
         metadata: record.metadata.clone(),
         written: record.written.clone(),
+        indexed_asset: record.indexed_asset,
     }
 }
 
@@ -828,6 +861,7 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
         metadata: detail.metadata,
         storage,
         written: detail.written,
+        indexed_asset: detail.indexed_asset,
     })
 }
 

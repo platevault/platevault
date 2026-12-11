@@ -322,6 +322,11 @@ pub struct ImportItemRecord {
     pub storage: Option<StorageRef>,
     /// Identity of the copy the transfer wrote, once it landed.
     pub written: Option<FileIdentity>,
+    /// The catalog asset indexing found the landed copy as. Adoption keys
+    /// the camera chosen in review by it: a verified remap keeps the asset,
+    /// while another scanned copy of the bytes is another asset.
+    #[serde(default)]
+    pub indexed_asset: Option<Uuid>,
 }
 
 /// The location chosen for a role that has several.

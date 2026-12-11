@@ -1795,21 +1795,77 @@ async fn recheck_clears_the_camera_of_a_replaced_file_only() {
     assert_eq!(kept.chosen, Some(a.id), "the unchanged file keeps its answer");
 }
 
-/// B4: a camera an open import chose for its darks is not deleted, so the
+/// B4: a camera a started import chose for its darks is not deleted, so the
 /// import never strands after its files moved.
 #[tokio::test]
-async fn a_camera_an_open_import_chose_is_not_deleted() {
+async fn a_camera_a_started_import_chose_is_not_deleted() {
     let fixture = Fixture::new().await;
     let library = &fixture.library;
     let (a, b) = two_cameras(library).await;
     dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
     let preview = fixture.preview().await;
     let one = seqs(&preview, &["darks/dark_1.fits"]);
-    library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    library.start_import(chosen.id, chosen.revision, ImportMode::Copy).await.unwrap();
 
     let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
     assert!(error.to_string().contains("1 open import(s)"), "{error}");
     assert!(library.catalog().camera(a.id).await.is_ok());
+    library.catalog().delete_camera(b.id, b.revision).await.unwrap();
+}
+
+/// Round 4 (B): a preview holds no camera. A camera deleted after it was
+/// chosen refuses Start, naming the file, with nothing moved, and the file
+/// asks again.
+#[tokio::test]
+async fn a_camera_deleted_after_its_choice_refuses_start_and_moves_nothing() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, b) = two_cameras(library).await;
+    let source = dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    library.catalog().delete_camera(a.id, a.revision).await.unwrap();
+
+    let start = library.start_import(chosen.id, chosen.revision, ImportMode::Move).await;
+    refused_camera(&start, "dark_1.fits");
+    let shown = library.import_operation(chosen.id).await.unwrap();
+    assert_eq!(shown.state, ImportState::Previewed, "never started");
+    assert!(source.exists(), "the source stays");
+    let calibration = fixture.calibration_id.unwrap();
+    assert_eq!(library.catalog().location_assets(calibration).await.unwrap().len(), 0);
+    let asked = item(&shown, "darks/dark_1.fits").camera.clone().expect("asked again");
+    assert_eq!(asked.chosen, None);
+    assert!(asked.choices.iter().all(|option| option.camera_id == b.id), "{asked:?}");
+}
+
+/// Round 4 (B): neither an abandoned preview nor an excluded file of a
+/// started import holds the camera chosen for it.
+#[tokio::test]
+async fn abandoned_and_excluded_choices_never_block_deleting_a_camera() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, b) = two_cameras(library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    dark(&fixture.card.join("other/dark_2.fits"), "2026-10-15T12:00:00");
+    let abandoned = fixture.preview().await;
+    let one = seqs(&abandoned, &["darks/dark_1.fits"]);
+    library.choose_import_camera(abandoned.id, abandoned.revision, &one, b.id).await.unwrap();
+
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    let excluded =
+        library.set_import_excluded(chosen.id, chosen.revision, one[0], true).await.unwrap();
+    let started =
+        library.start_import(excluded.id, excluded.revision, ImportMode::Copy).await.unwrap();
+    assert_eq!(started.state, ImportState::Running);
+
+    library.catalog().delete_camera(a.id, a.revision).await.unwrap();
     library.catalog().delete_camera(b.id, b.revision).await.unwrap();
 }
 
@@ -1972,22 +2028,6 @@ async fn recheck_keeps_the_question_of_an_answered_unchanged_file() {
     assert_eq!(raw_set_cameras(library).await, [a.id]);
 }
 
-/// Round 3 (5): a preview a fresh preview of the same source replaced no
-/// longer holds the camera it chose; the fresh one would.
-#[tokio::test]
-async fn a_superseded_preview_does_not_hold_a_camera() {
-    let fixture = Fixture::new().await;
-    let library = &fixture.library;
-    let (a, _) = two_cameras(library).await;
-    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
-    let preview = fixture.preview().await;
-    let one = seqs(&preview, &["darks/dark_1.fits"]);
-    library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
-    fixture.preview().await;
-
-    library.catalog().delete_camera(a.id, a.revision).await.unwrap();
-}
-
 /// Round 3 (3): adoption reads the answer of the file under review only;
 /// a copy of an imported master's bytes at another path borrows none.
 #[tokio::test]
@@ -2055,6 +2095,88 @@ async fn a_copy_of_an_imported_master_is_not_adopted_on_its_camera() {
 
     if let Err(error) = library.catalog().delete_camera(a.id, a.revision).await {
         assert!(!error.to_string().contains("calibration master"), "{error}");
+    }
+}
+
+/// Round 4 (A): adoption keys the answer by the source asset, which a
+/// verified remap keeps: the master adopted after the remap names A, and B
+/// holds nothing.
+#[tokio::test]
+async fn a_remapped_master_is_adopted_on_its_camera() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, b) = two_cameras(library).await;
+    frame(
+        &fixture.card.join("masters/master_dark_300s.fits"),
+        &[
+            ("IMAGETYP", "'Master Dark'"),
+            ("NCOMBINE", "20"),
+            ("EXPTIME", "300"),
+            ("DATE-OBS", "'2026-10-14T12:00:00'"),
+            ("INSTRUME", CAMERA),
+        ],
+    );
+    let preview = fixture.preview().await;
+    let master = seqs(&preview, &["masters/master_dark_300s.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &master, a.id).await.unwrap();
+    fixture.run(&chosen, ImportMode::Copy, &fixture.trash()).await;
+
+    let calibration = fixture.calibration_id.unwrap();
+    let moved = fixture.temp.path().join("calibration-moved");
+    copy_tree(&fixture.calibration, &moved);
+    let location = library.catalog().location(calibration).await.unwrap();
+    let remap = library
+        .review_remap(calibration, location.decision_revision, NativePath::from_path(&moved))
+        .await
+        .unwrap();
+    assert!(remap.blocked.is_empty(), "{remap:#?}");
+    library.apply_remap(remap.id, remap.expected_revision).await.unwrap();
+
+    let asset = library
+        .catalog()
+        .location_assets(calibration)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|asset| asset.relative_path.display().ends_with("master_dark_300s.fits"))
+        .expect("the master keeps its asset");
+    fs::create_dir_all(moved.join("adopted")).unwrap();
+    let review = library
+        .calibration_review_adoption(
+            &AdoptionSource::Asset {
+                asset_id: asset.id,
+                expected: ExpectedAsset {
+                    asset_id: asset.id,
+                    decision_revision: asset.decision_revision,
+                    fingerprint: asset.fingerprint.clone(),
+                },
+            },
+            &AdoptionDestination {
+                location_id: calibration,
+                relative_path: rel("adopted/master_dark_300s.fits"),
+            },
+        )
+        .await
+        .unwrap();
+    let adopted = library.calibration_adopt(review.id, review.revision).await.unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+
+    let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
+    assert!(error.to_string().contains("1 calibration master(s)"), "{error}");
+    library.catalog().delete_camera(b.id, b.revision).await.unwrap();
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
     }
 }
 
