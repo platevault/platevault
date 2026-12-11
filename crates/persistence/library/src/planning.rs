@@ -238,7 +238,7 @@ impl Catalog {
     }
 
     /// Home's criteria: the library planning criteria at their revision
-    /// (contract `plan-criteria-ipc.md` v3), as the flat [`PlanCriteria`]
+    /// (contract `plan-criteria-ipc.md` v4.1), as the flat [`PlanCriteria`]
     /// Home still computes under. Home's flat Moon criterion is not stored:
     /// the library's per-band Moon curves replace it, so it reads
     /// [`MoonCriterion::None`].

@@ -946,7 +946,7 @@ async fn the_page_carries_the_darkness_window_of_its_night_and_site() {
 }
 
 /// PLAN-TGT-FR-01: the Targets list reads Home's criteria, the library
-/// criteria seeded on creation (contract `plan-criteria-ipc.md` v3). Without
+/// criteria seeded on creation (contract `plan-criteria-ipc.md` v4.1). Without
 /// a site, My targets still lists with planning unavailable naming the site;
 /// with one, the seed computes and a saved change is what the page reads.
 #[tokio::test]

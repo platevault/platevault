@@ -1,11 +1,11 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The plan criteria wire shapes of contract v3
+//! The plan criteria wire shapes of contract v4.1
 //! (`specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md`, Types).
 //!
 //! The model types keep their compute shape; these mirror them field for
-//! field so the generated TS is v3's and every save is decoded here, at the
+//! field so the generated TS is v4.1's and every save is decoded here, at the
 //! IPC boundary, rather than by Tauri before the handler runs:
 //!
 //! - specta renders an `f64` as `number | null` (serde writes NaN as `null`).
@@ -16,6 +16,9 @@
 //!   `InvalidInput` naming that field and nothing is stored.
 //! - An override's `moon` map is required; each band in it is optional but
 //!   never `null`, and a band left out inherits.
+//! - Every object-shaped input (the record, its `moon` map, each band's
+//!   curve) must be a JSON object. A derived struct would also decode an
+//!   array, and an empty one would clear an override's bands.
 
 use std::marker::PhantomData;
 
@@ -25,6 +28,7 @@ use platevault_core::{
     PlanCriteriaValues, ProjectPlanCriteria, Revision,
 };
 use serde::de::DeserializeOwned;
+use serde::de::Visitor;
 use serde::{Deserialize, Deserializer, Serialize};
 use specta::datatype::DataType;
 use uuid::Uuid;
@@ -61,9 +65,11 @@ impl<D: DeserializeOwned, T> Raw<D, T> {
     /// `moon.OIII`); a missing key names its own path (`moon.OIII.widthDays`,
     /// `moon`); a failure of the whole value names `argument`.
     pub fn decode(self, argument: &str) -> Result<D, LibraryError> {
-        serde_path_to_error::deserialize(self.0).map_err(|error| {
-            let path = error.path().to_string();
-            let detail = error.into_inner().to_string();
+        let mut track = serde_path_to_error::Track::new();
+        let decoded = object(serde_path_to_error::Deserializer::new(self.0, &mut track));
+        decoded.map_err(|error| {
+            let path = track.path().to_string();
+            let detail = error.to_string();
             let parent = (path != ".").then_some(path);
             let field = match (missing_key(&detail), parent) {
                 (Some(key), Some(parent)) => format!("{parent}.{key}"),
@@ -80,6 +86,30 @@ impl<D: DeserializeOwned, T> Raw<D, T> {
 /// path of the map the key is missing from, not of the key itself.
 fn missing_key(detail: &str) -> Option<&str> {
     detail.strip_prefix("missing field `")?.split('`').next()
+}
+
+/// `T` decoded only from a JSON object. A derived struct also accepts an
+/// array, positionally; this refuses it, and every other non-object, as
+/// `invalid type`.
+fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<T, D::Error> {
+    T::deserialize(ObjectOnly(deserializer))
+}
+
+/// A deserializer that reads every request as a map.
+struct ObjectOnly<D>(D);
+
+impl<'de, D: Deserializer<'de>> Deserializer<'de> for ObjectOnly<D> {
+    type Error = D::Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
+        self.0.deserialize_map(visitor)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
 }
 
 /// A reply written as `D` and typed for TS as `T`.
@@ -133,12 +163,19 @@ impl From<Curve> for MoonAvoidanceCurve {
 #[serde(rename = "PlanMoonAvoidance", deny_unknown_fields)]
 #[allow(non_snake_case)]
 pub struct Moon {
+    #[serde(deserialize_with = "object")]
     L: Curve,
+    #[serde(deserialize_with = "object")]
     R: Curve,
+    #[serde(deserialize_with = "object")]
     G: Curve,
+    #[serde(deserialize_with = "object")]
     B: Curve,
+    #[serde(deserialize_with = "object")]
     Ha: Curve,
+    #[serde(deserialize_with = "object")]
     SII: Curve,
+    #[serde(deserialize_with = "object")]
     OIII: Curve,
 }
 
@@ -173,9 +210,9 @@ impl From<Moon> for MoonAvoidance {
     }
 }
 
-/// A band present in an override map: its curve, never `null`.
+/// A band present in an override map: its curve object, never `null`.
 fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Curve>, D::Error> {
-    Curve::deserialize(deserializer).map(Some)
+    object(deserializer).map(Some)
 }
 
 /// The bands a Project overrides; a band left out inherits the library's.
@@ -238,6 +275,7 @@ pub struct Values {
     min_altitude_deg: f64,
     darkness: Darkness,
     /// The input Moon rule of every band.
+    #[serde(deserialize_with = "object")]
     moon: Moon,
     /// Shortest window kept after inward rounding, 1 to 1440.
     min_duration_minutes: u32,
@@ -272,6 +310,7 @@ pub struct Override {
     min_altitude_deg: Option<f64>,
     darkness: Option<Darkness>,
     /// Only the bands the Project overrides; `{}` overrides none.
+    #[serde(deserialize_with = "object")]
     moon: MoonOverride,
     min_duration_minutes: Option<u32>,
 }
@@ -360,7 +399,7 @@ impl From<ProjectPlanCriteria> for ProjectCriteria {
     }
 }
 
-/// The TS declarations of v3, one per wire shape above. Only their types are
+/// The TS declarations of v4.1, one per wire shape above. Only their types are
 /// used: the shapes above decode and write the JSON. They are kept apart
 /// because a type with decode-only serde rules (unknown fields refused, a
 /// band present but never `null`) would be exported twice under one name.
@@ -549,5 +588,32 @@ mod tests {
             field(&raw::<Override>(serde_json::json!(3)).decode("override").unwrap_err()),
             "override"
         );
+    }
+
+    #[test]
+    fn an_array_is_refused_wherever_an_object_belongs() {
+        let nulls = serde_json::json!({ "minAltitudeDeg": null, "darkness": null, "minDurationMinutes": null });
+        let with_moon = |moon: serde_json::Value| {
+            let mut sent = nulls.clone();
+            sent["moon"] = moon;
+            sent
+        };
+        let refused = |sent| field(&raw::<Override>(sent).decode("override").unwrap_err());
+        assert_eq!(refused(with_moon(serde_json::json!([]))), "moon");
+        assert_eq!(refused(with_moon(serde_json::json!({ "OIII": [32.0, 5.0] }))), "moon.OIII");
+        assert_eq!(refused(serde_json::json!([null, null, {}, null])), "override");
+        assert!(raw::<Override>(with_moon(serde_json::json!({}))).decode("override").is_ok());
+
+        let seed = serde_json::to_value(PlanCriteriaValues::SEED).unwrap();
+        let refused = |sent| field(&raw::<Values>(sent).decode("criteria").unwrap_err());
+        let mut values = seed.clone();
+        values["moon"] =
+            serde_json::json!(seed["moon"].as_object().unwrap().values().collect::<Vec<_>>());
+        assert_eq!(refused(values), "moon");
+        let mut values = seed.clone();
+        values["moon"]["OIII"] = serde_json::json!([32.0, 5.0]);
+        assert_eq!(refused(values), "moon.OIII");
+        let array: Vec<_> = seed.as_object().unwrap().values().cloned().collect();
+        assert_eq!(refused(serde_json::Value::Array(array)), "criteria");
     }
 }

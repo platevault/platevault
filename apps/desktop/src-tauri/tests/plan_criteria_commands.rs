@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! IPC tests for the plan criteria commands (D-W175, contract
-//! `plan-criteria-ipc.md` v3): the library default and a Project's override,
+//! `plan-criteria-ipc.md` v4.1): the library default and a Project's override,
 //! run through Tauri's mock runtime with the JSON the webview sends.
 
 mod support;
@@ -376,6 +376,67 @@ fn an_unknown_band_or_field_leaves_the_stored_override_and_revision() {
     );
     assert_eq!(refused["field"], json!("moon.OIII.widthDays"), "{refused}");
     assert_eq!(shell.call("planning_library_criteria", &json!({})), library);
+}
+
+/// A derived struct decodes an array positionally, so `moon: []` would read
+/// as `moon: {}` and clear the stored bands. Every object-shaped input must
+/// be an object: the record, its Moon map and each band's curve.
+#[test]
+fn an_array_where_an_object_belongs_leaves_the_stored_values_and_revision() {
+    let shell = Shell::new();
+    let project = shell.open_project();
+    let set = json!({
+        "minAltitudeDeg": null, "darkness": null,
+        "moon": { "OIII": { "distanceDeg": 120.0, "widthDays": 10.0 } },
+        "minDurationMinutes": null,
+    });
+    let stored = shell.call(
+        "project_save_plan_criteria",
+        &json!({ "projectId": project, "override": set, "expectedRevision": 0 }),
+    );
+
+    let cases = [
+        (
+            json!({ "minAltitudeDeg": null, "darkness": null, "moon": [], "minDurationMinutes": null }),
+            "moon",
+        ),
+        (
+            json!({ "minAltitudeDeg": null, "darkness": null, "moon": { "OIII": [32.0, 5.0] }, "minDurationMinutes": null }),
+            "moon.OIII",
+        ),
+        (json!([null, null, {}, null]), "override"),
+    ];
+    for (sent, field) in cases {
+        let refused = shell.refusal(
+            "project_save_plan_criteria",
+            &json!({ "projectId": project, "override": sent, "expectedRevision": 1 }),
+            LibraryErrorCode::InvalidInput,
+            project,
+        );
+        assert_eq!(refused["field"], json!(field), "{sent}: {refused}");
+        let read = shell.call("project_plan_criteria", &json!({ "projectId": project }));
+        assert_eq!(read, stored, "{sent}: the OIII override and revision 1 stay");
+    }
+
+    let library = shell.call("planning_library_criteria", &json!({}));
+    let seed = library["criteria"].clone();
+    let mut moon_list = seed.clone();
+    moon_list["moon"] =
+        json!(seed["moon"].as_object().expect("a map").values().collect::<Vec<_>>());
+    let mut curve_list = seed.clone();
+    curve_list["moon"]["OIII"] = json!([32.0, 5.0]);
+    let record_list = json!(seed.as_object().expect("a record").values().collect::<Vec<_>>());
+    for (sent, field) in [(moon_list, "moon"), (curve_list, "moon.OIII"), (record_list, "criteria")]
+    {
+        let refused = shell.refusal(
+            "planning_save_library_criteria",
+            &json!({ "criteria": sent, "expectedRevision": library["revision"] }),
+            LibraryErrorCode::InvalidInput,
+            library_id(),
+        );
+        assert_eq!(refused["field"], json!(field), "{sent}: {refused}");
+        assert_eq!(shell.call("planning_library_criteria", &json!({})), library);
+    }
 }
 
 /// A stale override save names the stored revision, and `moon: {}` still

@@ -123,7 +123,7 @@ const SCHEMA: &str = schema_modules![
 /// `observing_sites.obstruction_floor_deg`, and retires `home_criteria`; the
 /// library row is seeded on creation. A version 29 catalog is upgraded to it
 /// (`plan_criteria::upgrade_from_29`), the one exception to D-W115, by the
-/// owner's ruling of 2026-12-10 (contract `plan-criteria-ipc.md` v3,
+/// owner's ruling of 2026-12-10 (contract `plan-criteria-ipc.md` v4.1,
 /// Migration). Every schema change takes the next version, and an older
 /// catalog is upgraded one version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.

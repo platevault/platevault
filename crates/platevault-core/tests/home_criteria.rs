@@ -28,7 +28,7 @@ fn criteria() -> PlanCriteria {
 }
 
 /// A new catalog reads the library criteria's seed at revision 1: Home
-/// needs no criteria set first (contract `plan-criteria-ipc.md` v3).
+/// needs no criteria set first (contract `plan-criteria-ipc.md` v4.1).
 #[tokio::test]
 async fn a_new_catalog_reads_the_library_seed_at_revision_one() {
     let temp = tempfile::tempdir().unwrap();

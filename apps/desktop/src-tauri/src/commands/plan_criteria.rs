@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Library default and Project override planning criteria IPC (D-W175,
-//! `specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md` v3,
+//! `specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md` v4.1,
 //! Commands, New).
 //!
 //! Registered only by the rebuilt shell ([`crate::library_shell`]). Every save
 //! names the expected revision, validates every field before anything is
 //! stored, and returns the committed record. A library Conflict names
 //! [`LIBRARY_CRITERIA_ID`]; a Project override Conflict names the Project.
-//! Arguments and replies take their v3 wire shape from [`wire`].
+//! Arguments and replies take their v4.1 wire shape from [`wire`].
 
 mod wire;
 

@@ -465,7 +465,7 @@ fn override_row(row: &SqliteRow) -> Result<(PlanCriteriaOverride, Revision)> {
 }
 
 /// A stored Project Moon override: a band left out inherits, but a band set
-/// to null or a key that names no band is not a valid record (contract v3
+/// to null or a key that names no band is not a valid record (contract v4.1
 /// tells absent from null), so it is refused rather than read as
 /// inheritance.
 fn stored_override_moon(text: &str) -> Result<MoonAvoidanceOverride> {
