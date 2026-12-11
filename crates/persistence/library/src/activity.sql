@@ -20,3 +20,19 @@ CREATE TABLE IF NOT EXISTS activity_records (
     recorded_at TEXT NOT NULL,
     CHECK ((retry_command IS NULL) = (retry_payload IS NULL))
 ) STRICT;
+
+-- Committed settings edits for Activity (astro_plan-bsgbt, J10 S3, FR-130):
+-- the settings a save changed, the value it replaced and the one it
+-- committed, each as JSON text. A save that left the value as it was is not
+-- an edit and has no row. Additive like `activity_records`.
+CREATE TABLE IF NOT EXISTS settings_edits (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    action TEXT NOT NULL CHECK (trim(action) <> ''),
+    subject_id TEXT,
+    subject_label TEXT NOT NULL,
+    before_value TEXT NOT NULL,
+    after_value TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    CHECK (before_value <> after_value)
+) STRICT;

@@ -11,10 +11,11 @@ use std::sync::Arc;
 use persistence_library::LOOKUP_PROVIDER_ID;
 use platevault_core::library::Library;
 use platevault_core::{LookupSettings, LookupSettingsRecord, Revision};
+use serde_json::json;
 use tauri::State;
 
 use super::library::{fail, Reply};
-use super::settings_activity::record_settings;
+use super::settings_activity::{record_settings, ActivityEvents, Settings};
 
 /// The lookup settings at their revision; online off with CDS Sesame at
 /// revision 0 while none are saved.
@@ -36,12 +37,19 @@ pub async fn lookup_provider_get(library: State<'_, Arc<Library>>) -> Reply<Look
 #[specta::specta]
 pub async fn lookup_provider_save(
     library: State<'_, Arc<Library>>,
+    events: State<'_, ActivityEvents>,
     settings: LookupSettings,
     expected_revision: Revision,
 ) -> Reply<LookupSettingsRecord> {
+    let before = library.lookup_settings().await.ok().map(|saved| json!(saved.settings));
     let result = library.save_lookup_settings(expected_revision, &settings).await;
-    let args = serde_json::json!({ "settings": settings, "expectedRevision": expected_revision });
-    let id = Some(LOOKUP_PROVIDER_ID);
-    record_settings(&library, "lookup_provider_save", id, "Target lookup", args, &result).await;
+    let attempt = Settings {
+        action: "lookup_provider_save",
+        subject_id: Some(LOOKUP_PROVIDER_ID),
+        label: "Target lookup",
+        retry_args: Some(json!({ "settings": settings, "expectedRevision": expected_revision })),
+    };
+    record_settings(&library, &events, attempt, before, &result, |saved| json!(saved.settings))
+        .await;
     result.map_err(fail(Some(LOOKUP_PROVIDER_ID)))
 }

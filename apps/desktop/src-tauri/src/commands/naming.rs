@@ -16,7 +16,7 @@ use platevault_core::{NamingFrameType, NamingMetadata, NamingResolution, NamingT
 use tauri::State;
 
 use super::library::{fail, Reply};
-use super::settings_activity::record_settings;
+use super::settings_activity::{record_settings, ActivityEvents, Settings};
 
 /// Every frame type's effective template beside its default.
 ///
@@ -37,12 +37,20 @@ pub async fn naming_get(library: State<'_, Arc<Library>>) -> Reply<Vec<NamingTem
 #[specta::specta]
 pub async fn naming_save(
     library: State<'_, Arc<Library>>,
+    events: State<'_, ActivityEvents>,
     frame_type: NamingFrameType,
     template: String,
 ) -> Reply<NamingTemplate> {
+    let before = library.naming_templates().await.ok().and_then(|all| {
+        all.into_iter()
+            .find(|saved| saved.frame_type == frame_type)
+            .map(|saved| template_value(&saved))
+    });
     let result = library.save_naming_template(frame_type, &template).await;
-    let args = serde_json::json!({ "frameType": frame_type, "template": template });
-    record_settings(&library, "naming_save", None, "Naming", args, &result).await;
+    // No retry: the template is text the user typed, which Activity does not keep.
+    let settings =
+        Settings { action: "naming_save", subject_id: None, label: "Naming", retry_args: None };
+    record_settings(&library, &events, settings, before, &result, template_value).await;
     result.map_err(fail(None))
 }
 
@@ -54,11 +62,27 @@ pub async fn naming_save(
 #[specta::specta]
 pub async fn naming_restore_defaults(
     library: State<'_, Arc<Library>>,
+    events: State<'_, ActivityEvents>,
 ) -> Reply<Vec<NamingTemplate>> {
+    let before = library.naming_templates().await.ok().map(|all| templates_value(&all));
     let result = library.restore_naming_defaults().await;
-    let args = serde_json::json!({});
-    record_settings(&library, "naming_restore_defaults", None, "Naming", args, &result).await;
+    let settings = Settings {
+        action: "naming_restore_defaults",
+        subject_id: None,
+        label: "Naming",
+        retry_args: Some(serde_json::json!({})),
+    };
+    record_settings(&library, &events, settings, before, &result, |all| templates_value(all)).await;
     result.map_err(fail(None))
+}
+
+/// A frame type's effective template, as a settings edit names it.
+fn template_value(saved: &NamingTemplate) -> serde_json::Value {
+    serde_json::json!({ "frameType": saved.frame_type, "template": saved.template })
+}
+
+fn templates_value(all: &[NamingTemplate]) -> serde_json::Value {
+    all.iter().map(template_value).collect()
 }
 
 /// Live preview of an unsaved template against `sample`, or the frame type's

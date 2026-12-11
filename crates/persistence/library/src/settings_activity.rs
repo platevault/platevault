@@ -1,22 +1,30 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Refused and failed settings saves, recorded for Activity (astro_plan-bsgbt,
-//! J12 S5). A settings command hands its save's result here: an error becomes
-//! one `activity_records` row naming the settings, the error as its reason and
-//! the command that repeats it; a save that committed records nothing.
+//! Settings saves and other refusals recorded for Activity (astro_plan-bsgbt,
+//! J10 S3, J12 S5, FR-130).
 //!
-//! shortcut: a committed edit is not recorded, because `activity_records`
-//! only admits refusals and failed saves; recording edits needs a new kind
-//! (a schema change), tracked on the bead.
+//! In the library catalog Activity's durable history is `activity_records`
+//! (refusals, failed saves) and `settings_edits` (committed edits), read by
+//! [`Catalog::activity_operations`]; the catalog has no `audit_log_entry`
+//! table, which belongs to the legacy shell. Each outcome is one row in one of
+//! them, never two.
+//!
+//! A refusal's reason is its error's stable code (`invalid_input`,
+//! `conflict`, ...), which the desktop catalogues word as
+//! `err_library_<code>`: the English diagnostic can echo what the user typed
+//! (an unknown naming token, a refused path), so it is never stored.
 
 use platevault_model::{
-    ActivityOperation, ActivityRecordInput, ActivityRecordKind, ActivityRetry, ActivitySubject,
-    LibraryError,
+    ActivityChange, ActivityOperation, ActivityRecordInput, ActivityRecordKind, ActivityRetry,
+    ActivitySubject, LibraryError, LibraryErrorCode,
 };
+use serde_json::Value;
+use sqlx::sqlite::SqliteConnection;
+use sqlx::Connection;
 use uuid::Uuid;
 
-use super::{Catalog, Result};
+use super::{now, Catalog, Result};
 
 /// The subject kind every settings record carries.
 pub const SETTINGS_SUBJECT: &str = "settings";
@@ -30,37 +38,104 @@ pub struct SettingsAttempt {
     pub subject_id: Option<Uuid>,
     /// Display text only, such as the pane's name.
     pub label: String,
+    /// How to repeat a refused save; `None` when its arguments hold text the
+    /// user typed, which Activity does not keep.
     pub retry: Option<ActivityRetry>,
 }
 
+/// What a settings save did.
+#[derive(Debug)]
+pub enum SettingsOutcome<'a> {
+    /// The save committed: the settings' value before and after it.
+    Committed { before: Value, after: Value },
+    /// The save returned this error.
+    Refused(&'a LibraryError),
+}
+
 impl Catalog {
-    /// Record `result` of a settings save when it is an error: a save that
-    /// did not commit is a failed save, any other error a refusal. Returns the
-    /// Activity row, or `None` for a save that committed.
+    /// Record a settings save's outcome: a committed save that changed the
+    /// value is one settings edit, a committed save that left it as it was
+    /// records nothing, and an error is one refusal or failed save.
+    ///
+    /// # Errors
+    /// As [`Catalog::record_activity`]; `PersistenceFailure` when the edit
+    /// cannot be written.
+    pub async fn record_settings_outcome(
+        &self,
+        attempt: &SettingsAttempt,
+        outcome: SettingsOutcome<'_>,
+    ) -> Result<Option<ActivityOperation>> {
+        let subject = ActivitySubject {
+            kind: SETTINGS_SUBJECT.into(),
+            id: attempt.subject_id,
+            label: attempt.label.clone(),
+        };
+        match outcome {
+            SettingsOutcome::Refused(error) => self
+                .record_refusal(&attempt.action, subject, attempt.retry.clone(), error)
+                .await
+                .map(Some),
+            SettingsOutcome::Committed { before, after } if before == after => Ok(None),
+            SettingsOutcome::Committed { before, after } => {
+                let change =
+                    ActivityChange { before: before.to_string(), after: after.to_string() };
+                self.record_settings_edit(&attempt.action, subject, change).await.map(Some)
+            }
+        }
+    }
+
+    /// Record `error` of `action` on `subject` for Activity: a save that did
+    /// not commit is a failed save, any other error a refusal. The reason is
+    /// the error's code, never its text.
     ///
     /// # Errors
     /// As [`Catalog::record_activity`].
-    pub async fn record_settings_outcome<T>(
+    pub async fn record_refusal(
         &self,
-        attempt: &SettingsAttempt,
-        result: &std::result::Result<T, LibraryError>,
-    ) -> Result<Option<ActivityOperation>> {
-        let Err(error) = result else { return Ok(None) };
-        let kind = match error {
-            LibraryError::PersistenceFailure(_) => ActivityRecordKind::FailedSave,
-            _ => ActivityRecordKind::Refusal,
+        action: &str,
+        subject: ActivitySubject,
+        retry: Option<ActivityRetry>,
+        error: &LibraryError,
+    ) -> Result<ActivityOperation> {
+        let code = error.code();
+        let kind = if code == LibraryErrorCode::PersistenceFailure {
+            ActivityRecordKind::FailedSave
+        } else {
+            ActivityRecordKind::Refusal
         };
         let input = ActivityRecordInput {
             kind,
-            operation: attempt.action.clone(),
-            subject: ActivitySubject {
-                kind: SETTINGS_SUBJECT.into(),
-                id: attempt.subject_id,
-                label: attempt.label.clone(),
-            },
-            reason: error.to_string(),
-            retry: attempt.retry.clone(),
+            operation: action.into(),
+            subject,
+            reason: code.as_str().into(),
+            retry,
         };
-        self.record_activity(&input).await.map(Some)
+        self.record_activity(&input).await
+    }
+
+    async fn record_settings_edit(
+        &self,
+        action: &str,
+        subject: ActivitySubject,
+        change: ActivityChange,
+    ) -> Result<ActivityOperation> {
+        let id = Uuid::new_v4();
+        let recorded_at = now()?;
+        write_txn!(self, |conn| {
+            sqlx::query(
+                "INSERT INTO settings_edits (id, action, subject_id, subject_label, \
+                 before_value, after_value, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )
+            .bind(id.to_string())
+            .bind(action)
+            .bind(subject.id.map(|id| id.to_string()))
+            .bind(&subject.label)
+            .bind(&change.before)
+            .bind(&change.after)
+            .bind(&recorded_at)
+            .execute(&mut *conn)
+            .await?;
+        });
+        Ok(ActivityOperation::from_settings_edit(id, action.into(), subject, change, recorded_at))
     }
 }

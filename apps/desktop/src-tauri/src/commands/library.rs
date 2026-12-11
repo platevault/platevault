@@ -726,7 +726,10 @@ pub async fn activity_running_operations(
 #[specta::specta]
 pub async fn activity_record(
     library: State<'_, Arc<Library>>,
+    events: State<'_, super::settings_activity::ActivityEvents>,
     input: ActivityRecordInput,
 ) -> Reply<ActivityOperation> {
-    library.catalog().record_activity(&input).await.map_err(fail(input.subject.id))
+    let row = library.catalog().record_activity(&input).await.map_err(fail(input.subject.id))?;
+    events.announce(&row);
+    Ok(row)
 }
