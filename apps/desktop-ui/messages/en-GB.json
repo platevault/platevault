@@ -7768,6 +7768,7 @@
   "targets_no_window_moon": "The Moon rules it out",
   "targets_no_window_short": "Shorter than the shortest window",
   "targets_no_window_no_overlap": "Darkness and altitude never overlap",
+  "targets_no_window_below_minimum": "Visible, but never above the minimum altitude",
   "targets_still_needed": "Still needed",
   "targets_no_open_goals": "No open Project has a goal for this Target",
   "targets_permission_granted": "Allowed",

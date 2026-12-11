@@ -8316,6 +8316,7 @@
   "targets_no_window_moon": "A Lua impede",
   "targets_no_window_short": "Mais curta que a janela mínima",
   "targets_no_window_no_overlap": "Escuridão e altitude nunca coincidem",
+  "targets_no_window_below_minimum": "Visível, mas nunca acima da altitude mínima",
   "targets_still_needed": "Ainda falta",
   "targets_no_open_goals": "Nenhum Projeto aberto tem meta para este Alvo",
   "targets_permission_granted": "Permitidas",
