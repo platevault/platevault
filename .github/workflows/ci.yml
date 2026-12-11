@@ -195,73 +195,14 @@ jobs:
               - 'AGENTS.md'
       - id: decide
         shell: bash
+        env:
+          ALL_FILES: ${{ steps.filter.outputs.all_files }}
         run: |
           set -euo pipefail
-          shared="${{ steps.filter.outputs.force_full_shared }}"
-          rust=false
-          frontend=false
-          if [ "$shared" = "true" ] || [ "${{ steps.filter.outputs.force_full_rust }}" = "true" ] || [ "${{ steps.filter.outputs.rust }}" = "true" ]; then
-            rust=true
-          fi
-          # `frontend_full` activates the frontend lane as well as widening it.
-          # The two were independent, which was incoherent: an i18n catalogue
-          # change (`apps/desktop/messages/**`, JSON — matched by frontend_full
-          # but by no other frontend pattern) set frontend_full=true while
-          # leaving the lane off, so the flag asked for every frontend spec while
-          # no frontend step ran at all. It also activated no lane, which made
-          # such a PR unmergeable for the same reason described below.
-          if [ "$shared" = "true" ] || [ "${{ steps.filter.outputs.force_full_frontend }}" = "true" ] || [ "${{ steps.filter.outputs.frontend }}" = "true" ] || [ "${{ steps.filter.outputs.frontend_full }}" = "true" ]; then
-            frontend=true
-          fi
-          # Fail closed on paths no filter recognises. The filter list is an
-          # allowlist of things we know how to classify; a path matching none of
-          # them is not evidence that nothing can break, it is evidence that we
-          # do not know. `apps/desktop/scripts/*.mjs` (the token generator) and
-          # `.design-sync/**` both land here today.
-          #
-          # Without this, such a change activates no lane, so `integration` is
-          # skipped and its required contexts are never published — the PR is
-          # unmergeable. Treating the unknown as "run everything" makes it both
-          # mergeable and actually tested, instead of green because nothing ran.
-          # Every meaningful filter counts as "recognised", including the
-          # force_full_* ones. Omitting them would drag a Cargo.lock bump — which
-          # matches force_full_rust but not `rust` — into the catch-all and run
-          # the frontend suite too, exactly the lane separation the filter
-          # comments above argue for.
-          if [ "${{ steps.filter.outputs.all }}" = "true" ] \
-            && [ "${{ steps.filter.outputs.rust }}" != "true" ] \
-            && [ "${{ steps.filter.outputs.frontend }}" != "true" ] \
-            && [ "${{ steps.filter.outputs.frontend_full }}" != "true" ] \
-            && [ "${{ steps.filter.outputs.force_full_shared }}" != "true" ] \
-            && [ "${{ steps.filter.outputs.force_full_rust }}" != "true" ] \
-            && [ "${{ steps.filter.outputs.force_full_frontend }}" != "true" ] \
-            && [ "${{ steps.filter.outputs.scripts }}" != "true" ] \
-            && [ "${{ steps.filter.outputs.docs }}" != "true" ]; then
-            echo "::notice::No path filter matched this change; running both lanes rather than assuming it is inert."
-            rust=true
-            frontend=true
-          fi
-          # frontend_full: run every vitest spec rather than the `related`
-          # subset. Any shared driver or lockfile change, or a frontend input
-          # invisible to the module graph, disables scoping.
-          frontend_full=false
-          if [ "$shared" = "true" ] \
-            || [ "${{ steps.filter.outputs.force_full_frontend }}" = "true" ] \
-            || [ "${{ steps.filter.outputs.frontend_full }}" = "true" ]; then
-            frontend_full=true
-          fi
-          # docs_only: at least one doc changed and nothing drives Rust/frontend.
-          docs_only=false
-          if [ "$rust" = "false" ] && [ "$frontend" = "false" ] && [ "${{ steps.filter.outputs.docs }}" = "true" ]; then
-            docs_only=true
-          fi
-          {
-            echo "rust=$rust"
-            echo "frontend=$frontend"
-            echo "frontend_full=$frontend_full"
-            echo "docs_only=$docs_only"
-          } >> "$GITHUB_OUTPUT"
-          echo "changes: rust=$rust frontend=$frontend frontend_full=$frontend_full docs_only=$docs_only scripts=${{ steps.filter.outputs.scripts }}"
+          # Every changed file is classified on its own in the script, so a doc
+          # cannot mask an unrecognised build input. Unit tests:
+          # scripts/ci/test-decide-lanes.sh
+          bash scripts/ci/decide-lanes.sh "$ALL_FILES" | tee -a "$GITHUB_OUTPUT"
 
       # This job is the only one with no gate, which is what the guard needs: a
       # PR that reintroduces an ignore rule for `.github/` may touch nothing
