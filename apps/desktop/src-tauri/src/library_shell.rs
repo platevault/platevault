@@ -810,6 +810,8 @@ pub mod splash {
         let Some(library) = handle.get_webview_window(LIBRARY_WINDOW) else {
             return;
         };
+        #[cfg(test)]
+        tests::record(handle, |seen| seen.shown = true);
         for result in [library.show(), library.set_focus()] {
             if let Err(error) = result {
                 tracing::error!(%error, "the library window could not be shown");
@@ -820,6 +822,8 @@ pub mod splash {
     /// `destroy`, not `close`: a close request asks to quit the app.
     fn close_splash<R: Runtime>(handle: &AppHandle<R>) {
         if let Some(splash) = handle.get_webview_window(SPLASH_WINDOW) {
+            #[cfg(test)]
+            tests::record(handle, |seen| seen.closed = true);
             if let Err(error) = splash.destroy() {
                 tracing::error!(%error, "the splash window could not be closed");
             }
@@ -838,10 +842,29 @@ pub mod splash {
         use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
         use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
+        /// The window actions the hand-over took. The mock runtime's `show`
+        /// and `destroy` change nothing a test can read, so the shell notes
+        /// each call here.
+        #[derive(Default)]
+        pub(super) struct Seen {
+            pub shown: bool,
+            pub closed: bool,
+        }
+
+        pub(super) fn record<R: tauri::Runtime>(
+            handle: &tauri::AppHandle<R>,
+            note: impl FnOnce(&mut Seen),
+        ) {
+            if let Some(seen) = handle.try_state::<std::sync::Mutex<Seen>>() {
+                note(&mut seen.lock().expect("seen lock"));
+            }
+        }
+
         /// A mock app with the visible splash and the hidden library window.
         fn app_with_windows() -> tauri::App<MockRuntime> {
             let app = mock_builder().build(mock_context(noop_assets())).expect("mock app");
             install(&app);
+            app.manage(std::sync::Mutex::new(Seen::default()));
             for (label, visible) in [(SPLASH_WINDOW, true), (LIBRARY_WINDOW, false)] {
                 WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html".into()))
                     .visible(visible)
@@ -863,14 +886,13 @@ pub mod splash {
             done()
         }
 
-        /// The hand-over ran: the splash is marked dismissed, which is what
-        /// shows the library and closes the splash. The mock runtime's
-        /// `show` and `destroy` change nothing a test can read, so the
-        /// windows themselves are not observable here.
+        /// The hand-over ran: the library window was shown and the splash
+        /// closed. Skipping `show_library` or `close_splash` fails this.
         fn handed_over(app: &tauri::App<MockRuntime>) -> bool {
             eventually(|| {
-                app.state::<super::Splash>().with(|progress| progress.dismissed)
-                    && app.get_webview_window(LIBRARY_WINDOW).is_some()
+                let seen = app.state::<std::sync::Mutex<Seen>>();
+                let seen = seen.lock().expect("seen lock");
+                seen.shown && seen.closed
             })
         }
 
