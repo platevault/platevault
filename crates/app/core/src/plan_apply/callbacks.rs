@@ -108,10 +108,19 @@ pub(super) struct PlanApplyCallbacks {
     pub(super) op_emitter: Option<OpEventEmitter>,
     /// Buffered items awaiting the next flush transaction.
     buffer: Mutex<FlushBuffer>,
+    /// Set once any flush fails twice, auto-flush included. Sticky: the run
+    /// can no longer trust the plan's saved counters (GF-15).
+    diverged: std::sync::atomic::AtomicBool,
     /// Test-only DB faults for the flush transaction.
     #[cfg(test)]
     pub(super) faults: FlushFaults,
 }
+
+/// Both attempts of a flush failed during this run, so the saved plan
+/// counters miss items the executor finished. The run must not finalize.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a flush failed twice; the plan's saved state diverges from the executor's")]
+pub(super) struct PersistDiverged;
 
 /// Why one flush attempt did not commit; the transaction was dropped.
 #[derive(Debug, thiserror::Error)]
@@ -135,6 +144,8 @@ pub(super) struct FlushFaults {
     pub(super) commits: std::sync::atomic::AtomicU32,
     /// `plan_item.rollback` audit inserts to fail.
     pub(super) rollback_audit_inserts: std::sync::atomic::AtomicU32,
+    /// `plan_item.persist_divergence` marker inserts to fail.
+    pub(super) divergence_inserts: std::sync::atomic::AtomicU32,
 }
 
 #[cfg(test)]
@@ -160,6 +171,7 @@ impl PlanApplyCallbacks {
             run_id,
             op_emitter,
             buffer: Mutex::new(FlushBuffer::new()),
+            diverged: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             faults: FlushFaults::default(),
         }
@@ -178,6 +190,15 @@ impl PlanApplyCallbacks {
             return Err(sqlx::Error::Protocol("injected audit insert failure".into()).into());
         }
         audit_writes::insert_audit_entry_conn(tx, entry).await
+    }
+
+    /// One divergence marker row, outside any flush transaction.
+    async fn insert_divergence(&self, entry: &AuditLogEntry) -> persistence_core::DbResult<()> {
+        #[cfg(test)]
+        if FlushFaults::take(&self.faults.divergence_inserts) {
+            return Err(sqlx::Error::Protocol("injected divergence insert failure".into()).into());
+        }
+        audit_writes::insert_audit_entry(&self.pool, entry).await
     }
 
     /// Commit the flush transaction.
@@ -207,31 +228,36 @@ impl PlanApplyCallbacks {
     /// Drain all buffered items into a single DB transaction.
     ///
     /// Called at mandatory flush points (before returning any `ApplyOutcome`,
-    /// before `pause_run` / `complete_run` / batch-cancel). Swallows DB errors
-    /// with a warning — the run still completes, matching the existing per-item
-    /// best-effort error handling for plan_apply_events / audit rows.
-    pub(super) async fn flush(&self) {
+    /// before `pause_run` / `complete_run` / batch-cancel).
+    ///
+    /// # Errors
+    ///
+    /// [`PersistDiverged`] when this flush or any earlier one in the run
+    /// (auto-flush included) failed twice. The caller must not finalize the
+    /// plan from its saved counters.
+    pub(super) async fn flush(&self) -> Result<(), PersistDiverged> {
         let items = {
             let mut buf = self.buffer.lock().expect("flush buffer poisoned");
-            if buf.items.is_empty() {
-                return;
-            }
             let drained =
                 std::mem::replace(&mut buf.items, Vec::with_capacity(FLUSH_ITEM_COUNT + 1));
             buf.last_flush = Instant::now();
             drained
         };
 
-        self.flush_items(items).await;
+        self.flush_items(items).await?;
+        if self.diverged.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PersistDiverged);
+        }
+        Ok(())
     }
 
     #[expect(
         clippy::cognitive_complexity,
         reason = "one flush with a single retry, then the batched live-progress emit"
     )]
-    async fn flush_items(&self, items: Vec<BufferedItem>) {
+    async fn flush_items(&self, items: Vec<BufferedItem>) -> Result<(), PersistDiverged> {
         if items.is_empty() {
-            return;
+            return Ok(());
         }
 
         // GF-15: terminal-state persist is TIER-1 durability, so a failed
@@ -241,8 +267,9 @@ impl PlanApplyCallbacks {
             tracing::error!(error = %e, item_count = items.len(), "group-commit flush failed; retrying once");
             if let Err(retry_err) = self.write_flush_tx(&items).await {
                 tracing::error!(error = %retry_err, item_count = items.len(), "group-commit flush: retry also failed; recording divergence");
+                self.diverged.store(true, std::sync::atomic::Ordering::SeqCst);
                 self.record_divergence(&items).await;
-                return;
+                return Err(PersistDiverged);
             }
         }
 
@@ -301,6 +328,7 @@ impl PlanApplyCallbacks {
                 }),
             );
         }
+        Ok(())
     }
 
     /// One flush attempt: plan_items + plans counter + plan_apply_events +
@@ -434,10 +462,7 @@ impl PlanApplyCallbacks {
                 "itemId": item.item_id,
                 "intendedState": item.new_state,
             }));
-            if let Err(e) =
-                persistence_core::repositories::audit_writes::insert_audit_entry(&self.pool, &entry)
-                    .await
-            {
+            if let Err(e) = self.insert_divergence(&entry).await {
                 tracing::error!(
                     item_id = %item.item_id,
                     error = %e,
@@ -571,7 +596,9 @@ impl ExecutorCallbacks for PlanApplyCallbacks {
             };
 
             if should_flush {
-                self.flush().await;
+                // A divergence is kept on `self.diverged`; the run's final
+                // flush returns it to the caller.
+                let _ = self.flush().await;
             }
         })
     }

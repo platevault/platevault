@@ -209,7 +209,7 @@ async fn plan_apply_callbacks_persist_every_producible_failure_code() {
     }
 
     // Mandatory flush: drains the buffer into the DB in one tx.
-    callbacks.flush().await;
+    callbacks.flush().await.expect("the flush commits");
 
     // Verify every failure code was persisted.
     for (index, code) in PRODUCIBLE_CODES.into_iter().enumerate() {
@@ -2311,7 +2311,7 @@ async fn group_commit_produces_correct_row_count_and_counters() {
 
     // Final mandatory flush (mirrors what spawn_executor_run does before
     // complete_run).
-    callbacks.flush().await;
+    callbacks.flush().await.expect("the flush commits");
 
     // Verify plan_apply_events has exactly N item rows.
     let event_count: i64 = sqlx::query_scalar(
@@ -2970,7 +2970,7 @@ async fn a_late_skip_then_a_success_flush_records_the_item_succeeded() {
     assert_eq!(callbacks.buffered_len(), 1, "the success is still buffered");
     // The late Skip still finds the row `pending` and persists `skipped`.
     skip_plan_item(db.pool(), plan_id, item_id).await.expect("the late skip is accepted");
-    callbacks.flush().await;
+    callbacks.flush().await.expect("the flush commits");
     active_runs().remove(plan_id);
 
     assert_eq!(item_state_and_reason(&db, item_id).await.0, "succeeded");
@@ -3713,7 +3713,7 @@ async fn commit_retry_writes_the_item_failure_then_its_rollback() {
     let callbacks = buffered_failed_rollback(&db, bus, plan_id).await;
     callbacks.faults.commits.store(1, std::sync::atomic::Ordering::SeqCst);
 
-    callbacks.flush().await;
+    callbacks.flush().await.expect("the flush commits");
 
     assert_eq!(
         audit_triggers_in_order(&db, plan_id).await,
@@ -3730,7 +3730,7 @@ async fn a_failed_rollback_audit_insert_aborts_and_the_retry_writes_both_rows() 
     let callbacks = buffered_failed_rollback(&db, bus, plan_id).await;
     callbacks.faults.rollback_audit_inserts.store(1, std::sync::atomic::Ordering::SeqCst);
 
-    callbacks.flush().await;
+    callbacks.flush().await.expect("the flush commits");
 
     assert_eq!(
         audit_triggers_in_order(&db, plan_id).await,
@@ -3747,7 +3747,7 @@ async fn a_rollback_audit_insert_that_fails_twice_commits_nothing_and_records_di
     let callbacks = buffered_failed_rollback(&db, bus, plan_id).await;
     callbacks.faults.rollback_audit_inserts.store(2, std::sync::atomic::Ordering::SeqCst);
 
-    callbacks.flush().await;
+    assert!(callbacks.flush().await.is_err(), "a double failure reports divergence");
 
     assert_eq!(
         audit_triggers_in_order(&db, plan_id).await,
@@ -3755,4 +3755,145 @@ async fn a_rollback_audit_insert_that_fails_twice_commits_nothing_and_records_di
         "no partial trail commits; the item is marked for review"
     );
     assert_ne!(item_state(&db, plan_id).await, "failed", "the item state must not commit");
+}
+
+// ── GF-15: a flush that fails twice never finalizes the plan ─────────────────
+
+/// A two-item applying `prepared_view_generation` plan: item 0 succeeded and
+/// is flushed; item 1's failed rollback is buffered. Returns the callbacks.
+async fn one_saved_success_then_failed_rollback(
+    db: &Database,
+    bus: EventBus,
+    plan_id: &str,
+    project_id: &str,
+) -> PlanApplyCallbacks {
+    let run_id = format!("run-{plan_id}");
+    insert_ready_project(db, project_id).await;
+    insert_approved_plan_with_items(db, plan_id, 2).await;
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, &run_id, "test-token", 2, 2)
+        .await
+        .unwrap();
+    let callbacks =
+        PlanApplyCallbacks::new(db.pool().clone(), bus, plan_id.to_owned(), run_id, None);
+    callbacks.hold_auto_flush();
+    callbacks
+        .on_item_progress(ItemProgressEvent {
+            item_id: format!("{plan_id}-item-0"),
+            prior_state: "applying".to_owned(),
+            new_state: "succeeded".to_owned(),
+            at: Timestamp::now_iso(),
+            failure: None,
+            rollback_attempted: false,
+            rollback_outcome: RollbackOutcome::NotApplicable,
+            rollback_message: None,
+            audit_reason: None,
+        })
+        .await;
+    callbacks.flush().await.expect("the first flush commits");
+    callbacks
+        .on_item_progress(ItemProgressEvent {
+            item_id: format!("{plan_id}-item-1"),
+            prior_state: "applying".to_owned(),
+            new_state: "failed".to_owned(),
+            at: Timestamp::now_iso(),
+            failure: Some(PlanItemFailure::with_code(
+                FailureCode::CopySucceededDeleteFailedRollbackFailed,
+                "source delete failed; rollback delete failed",
+            )),
+            rollback_attempted: true,
+            rollback_outcome: RollbackOutcome::Failed,
+            rollback_message: Some("rollback delete failed".to_owned()),
+            audit_reason: None,
+        })
+        .await;
+    callbacks.faults.rollback_audit_inserts.store(2, std::sync::atomic::Ordering::SeqCst);
+    callbacks
+}
+
+async fn assert_left_for_recovery(db: &Database, plan_id: &str, project_id: &str) {
+    use persistence_plans::repositories::projects as projects_repo;
+
+    let plan = repo::get_plan(db.pool(), plan_id, false).await.unwrap();
+    assert_eq!(plan.state, "applying", "a diverged run must not publish a terminal state");
+    assert!(
+        apply_repo::list_applying_plan_ids(db.pool()).await.unwrap().contains(&plan_id.to_owned()),
+        "boot recovery must find the plan"
+    );
+    let project = projects_repo::get_project(db.pool(), project_id).await.unwrap();
+    assert_eq!(project.lifecycle, "ready", "clean-run finalizers must not run");
+}
+
+#[tokio::test]
+async fn a_double_flush_failure_leaves_the_plan_applying_for_recovery() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-gf15-diverged";
+    let project_id = Uuid::new_v4().to_string();
+    let callbacks = one_saved_success_then_failed_rollback(&db, bus, plan_id, &project_id).await;
+
+    apply::finish_run(
+        &callbacks,
+        ApplyOutcome::Completed(TerminalCounts {
+            succeeded: 1,
+            failed: 1,
+            skipped: 0,
+            cancelled: 0,
+        }),
+        &RetryQueue::new(),
+        "prepared_view_generation",
+        Some(&project_id),
+        unshared_claim(plan_id),
+    )
+    .await;
+
+    assert_left_for_recovery(&db, plan_id, &project_id).await;
+    assert!(
+        audit_triggers_in_order(&db, plan_id)
+            .await
+            .contains(&"plan_item.persist_divergence".to_owned()),
+        "the divergence marker is saved"
+    );
+}
+
+#[tokio::test]
+async fn a_lost_divergence_marker_still_leaves_the_plan_applying() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-gf15-marker-lost";
+    let project_id = Uuid::new_v4().to_string();
+    let callbacks = one_saved_success_then_failed_rollback(&db, bus, plan_id, &project_id).await;
+    callbacks.faults.divergence_inserts.store(1, std::sync::atomic::Ordering::SeqCst);
+
+    apply::finish_run(
+        &callbacks,
+        ApplyOutcome::Completed(TerminalCounts {
+            succeeded: 1,
+            failed: 1,
+            skipped: 0,
+            cancelled: 0,
+        }),
+        &RetryQueue::new(),
+        "prepared_view_generation",
+        Some(&project_id),
+        unshared_claim(plan_id),
+    )
+    .await;
+
+    assert_left_for_recovery(&db, plan_id, &project_id).await;
+    assert!(
+        !audit_triggers_in_order(&db, plan_id)
+            .await
+            .contains(&"plan_item.persist_divergence".to_owned()),
+        "the injected marker failure took effect"
+    );
+}
+
+#[tokio::test]
+async fn a_divergence_in_an_auto_flush_is_returned_by_the_final_flush() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-gf15-sticky";
+    let project_id = Uuid::new_v4().to_string();
+    let callbacks = one_saved_success_then_failed_rollback(&db, bus, plan_id, &project_id).await;
+
+    assert!(callbacks.flush().await.is_err(), "the failing flush reports divergence");
+    assert_eq!(callbacks.buffered_len(), 0);
+    assert!(callbacks.flush().await.is_err(), "a later, empty flush still reports it");
 }
