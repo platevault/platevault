@@ -152,13 +152,17 @@ export const commands = {
 	 */
 	libraryAssociateTarget: (expected: ExpectedSession[], targetId: string) => typedError<Association_Serialize[], ErrorResponse>(__TAURI_INVOKE("library_associate_target", { expected, targetId })),
 	/**
-	 *  Durably save confirmed user equipment evidence.
+	 *  Durably save confirmed user equipment evidence, as one user submit:
+	 *  `submission_id` is minted once per submit and sent again on each retry, so
+	 *  a retry of a save that committed returns its recorded result and writes
+	 *  nothing (PLAN-EQ-FR-06).
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for invalid fields or an update without an id; `Conflict` for a
-	 *  stale revision.
+	 *  `InvalidInput` for invalid fields, an update without an id or a
+	 *  `submission_id` already used for another request; `Conflict` for a stale
+	 *  revision.
 	 */
-	librarySaveEquipment: (equipment: EquipmentInput, expectedRevision: number | null) => typedError<Equipment, ErrorResponse>(__TAURI_INVOKE("library_save_equipment", { equipment, expectedRevision })),
+	librarySaveEquipment: (equipment: EquipmentInput, expectedRevision: number | null, submissionId: string) => typedError<Equipment, ErrorResponse>(__TAURI_INVOKE("library_save_equipment", { equipment, expectedRevision, submissionId })),
 	/**
 	 *  Every saved rig, by name: the rig pickers' list (id, name and the
 	 *  revision a later save or delete expects).
@@ -1571,14 +1575,24 @@ export const commands = {
 	 */
 	rigFiltersGet: (equipmentId: string) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_get", { equipmentId })),
 	/**
-	 *  Replace a rig's filter list whole; only that rig's settings change.
+	 *  Replace a rig's filter list whole. Each filter selects the filter record
+	 *  of its id, which keeps its saved fields; only a filter sent without an id
+	 *  creates a record, under its `createId` (a retry whose record exists
+	 *  selects it), from the fields given. `edits` change listed filters'
+	 *  records in the same transaction, so a refused save changes no record and
+	 *  no rig's list. `removed` names each listed filter the user took off, at
+	 *  the record revision read: a record edited since is a conflict, and the
+	 *  list keeps it.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for an invalid list, `Conflict` for a stale revision,
-	 *  `NotFound` for unknown equipment and a retryable `PersistenceFailure` when
-	 *  the save did not commit; the previous list then stays in effect.
+	 *  `InvalidInput` for an invalid list, a new filter without a `createId` or
+	 *  an edit that leaves any rig's list invalid, `Conflict` for a stale list or record revision or for a filter
+	 *  record deleted since it was read (edited or selected by id; current
+	 *  revision 0), `NotFound` for unknown equipment and a retryable
+	 *  `PersistenceFailure` when the save did not commit; the previous list then
+	 *  stays in effect.
 	 */
-	rigFiltersSave: (equipmentId: string, filters: RigFilterInput[], expectedRevision: number) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_save", { equipmentId, filters, expectedRevision })),
+	rigFiltersSave: (equipmentId: string, filters: RigFilterInput[], expectedRevision: number, edits: RigFilterEditInput[], removed: RigFilterRemovalInput[], submissionId: string) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_save", { equipmentId, filters, expectedRevision, edits, removed, submissionId })),
 	/**
 	 *  FILTER values on sessions confirmed to a rig that none of its filters
 	 *  match, for one rig or, without `equipment_id`, every rig.
@@ -1625,7 +1639,7 @@ export const commands = {
 	 *  `Conflict` for a stale revision or a new id already in use;
 	 *  `NotFound` for an edit of an unknown camera.
 	 */
-	librarySaveCamera: (input: CameraSaveInput, expectedRevision: number | null) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision })),
+	librarySaveCamera: (input: CameraSaveInput, expectedRevision: number | null, submissionId: string) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision, submissionId })),
 	/**
 	 *  Delete a camera nothing refers to; nothing cascades.
 	 * 
@@ -1635,6 +1649,110 @@ export const commands = {
 	 *  `Conflict` for a stale revision; `NotFound` for an unknown camera.
 	 */
 	libraryDeleteCamera: (cameraId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_delete_camera", { cameraId, expectedRevision })),
+	/**
+	 *  A rig's versions, oldest first: each names its telescope and reducer
+	 *  records by id.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown rig.
+	 */
+	libraryListRigVersions: (rigId: string) => typedError<RigVersion_Serialize[], ErrorResponse>(__TAURI_INVOKE("library_list_rig_versions", { rigId })),
+	/**
+	 *  Add an immutable dated version of a rig, which selects its camera,
+	 *  telescope and reducer records by id; retrying a saved version returns it
+	 *  unchanged. While a version names a telescope or reducer, neither can be
+	 *  deleted.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for invalid optics, a date the rig already has a version
+	 *  from, or a reused id; `NotFound` for an unknown rig, camera, telescope or
+	 *  reducer.
+	 */
+	libraryAddRigVersion: (version: RigVersion_Deserialize) => typedError<RigVersion_Serialize, ErrorResponse>(__TAURI_INVOKE("library_add_rig_version", { version })),
+	/**
+	 *  Every telescope record, by name.
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListTelescopes: () => typedError<Telescope[], ErrorResponse>(__TAURI_INVOKE("library_list_telescopes")),
+	/**
+	 *  Create a telescope or edit it at its expected revision; no rig or rig
+	 *  version changes.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a blank name, a focal length that is not positive or
+	 *  an edit without an id; `Conflict` for a stale revision or a new id already
+	 *  in use; `NotFound` for an edit of an unknown telescope.
+	 */
+	librarySaveTelescope: (input: TelescopeSaveInput, expectedRevision: number | null, submissionId: string) => typedError<Telescope, ErrorResponse>(__TAURI_INVOKE("library_save_telescope", { input, expectedRevision, submissionId })),
+	/**
+	 *  Delete a telescope nothing refers to; nothing cascades.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` while a rig version or a Project group names it, and then
+	 *  nothing changes; `Conflict` for a stale revision; `NotFound` for an
+	 *  unknown telescope.
+	 */
+	libraryDeleteTelescope: (telescopeId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_delete_telescope", { telescopeId, expectedRevision })),
+	/**
+	 *  Every reducer record, by name.
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListReducers: () => typedError<Reducer[], ErrorResponse>(__TAURI_INVOKE("library_list_reducers")),
+	/**
+	 *  Create a reducer or edit it at its expected revision; no rig or rig
+	 *  version changes.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a blank name, a factor that is not positive or an edit
+	 *  without an id; `Conflict` for a stale revision or a new id already in use;
+	 *  `NotFound` for an edit of an unknown reducer.
+	 */
+	librarySaveReducer: (input: ReducerSaveInput, expectedRevision: number | null, submissionId: string) => typedError<Reducer, ErrorResponse>(__TAURI_INVOKE("library_save_reducer", { input, expectedRevision, submissionId })),
+	/**
+	 *  Delete a reducer nothing refers to; nothing cascades.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` while a rig version or a Project group names it, and then
+	 *  nothing changes; `Conflict` for a stale revision; `NotFound` for an
+	 *  unknown reducer.
+	 */
+	libraryDeleteReducer: (reducerId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_delete_reducer", { reducerId, expectedRevision })),
+	/**
+	 *  Every filter record, by name; rigs select them in their filter lists.
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListFilters: () => typedError<FilterRecord[], ErrorResponse>(__TAURI_INVOKE("library_list_filters")),
+	/**
+	 *  Each list of FILTER values as the library saves it: trimmed, empty values
+	 *  dropped, a repeated comparison key kept at its first spelling. Edit
+	 *  filters compares a typed list with the saved one through this, so the
+	 *  webview's own Unicode tables never decide whether a list changed.
+	 */
+	libraryNormalizeFilterValues: (values: string[][]) => __TAURI_INVOKE<string[][]>("library_normalize_filter_values", { values }),
+	/**
+	 *  Create a filter record or edit it at its expected revision; every rig
+	 *  selecting it shows the edit, and no rig list's revision changes.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a blank name or FILTER value, no band or an edit
+	 *  without an id; `Conflict` for a stale revision or a new id already in use;
+	 *  `NotFound` for an edit of an unknown filter.
+	 */
+	librarySaveFilter: (input: FilterRecordSaveInput, expectedRevision: number | null, submissionId: string) => typedError<FilterRecord, ErrorResponse>(__TAURI_INVOKE("library_save_filter", { input, expectedRevision, submissionId })),
+	/**
+	 *  Delete a filter record no rig selects; nothing cascades.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` while a rig's filter list selects it, and then nothing
+	 *  changes; `Conflict` for a stale revision; `NotFound` for an unknown filter.
+	 */
+	libraryDeleteFilter: (filterId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_delete_filter", { filterId, expectedRevision })),
 	/**
 	 *  Every saved site with its revision, the default site or null, and the
 	 *  settings revision.
@@ -4504,6 +4622,26 @@ export type FileIdentity = {
 };
 
 /**
+ *  A filter: its name, the FITS FILTER values it matches and the bands it
+ *  passes. A rig's list shows it as a [`RigFilter`].
+ */
+export type FilterRecord = {
+	id: string,
+	name: string,
+	matchValues: string[],
+	bands: Band[],
+	revision: number,
+};
+
+/**  Editable fields for one filter record create or update. */
+export type FilterRecordSaveInput = {
+	id: string | null,
+	name: string,
+	matchValues: string[],
+	bands: Band[],
+};
+
+/**
  *  A Target's fit in one rig's field (PLAN-TGT-FR-11). `coverage` is the
  *  Target's major axis as a share of the field's shorter side.
  */
@@ -6835,13 +6973,16 @@ export type ObservingWindow_Serialize = {
 export type OperationStatus = "running" | "paused" | "succeeded" | "partial" | "failed" | "canceled" | "interrupted";
 
 /**
- *  What makes two rig versions one optical setup: camera, focal length and
- *  reducer. Focal length is canonical decimal text, compared exactly.
+ *  What makes two rig versions one optical setup: camera, telescope, focal
+ *  length and reducer (PRJ-FR-31, D-W155). The telescope and reducer are
+ *  records named by id; focal length is the telescope's as the version was
+ *  saved, canonical decimal text compared exactly.
  */
 export type OpticsSignature = {
 	cameraId: string | null,
+	telescopeId: string | null,
 	focalLengthMm: string | null,
-	reducer: string | null,
+	reducerId: string | null,
 };
 
 /**  One corner of a [`PanelOutline`], in ICRS degrees. */
@@ -8204,6 +8345,24 @@ export type RecoveryAction =
 "retry";
 
 /**
+ *  A reducer or flattener: its name and the factor it scales a telescope's
+ *  focal length by (D-W155).
+ */
+export type Reducer = {
+	id: string,
+	name: string,
+	factor: number,
+	revision: number,
+};
+
+/**  Editable fields for one reducer create or update. */
+export type ReducerSaveInput = {
+	id: string | null,
+	name: string,
+	factor: number,
+};
+
+/**
  *  One View entry placing a library copy: the copy and the entry's path
  *  relative to the Project's `View/` folder.
  */
@@ -8746,12 +8905,28 @@ export type RigFilter = {
 	bands: Band[],
 };
 
-/**  One filter on a saved list. `id` is absent for a filter new to the list. */
+/**  An edit of a listed filter's record, saved with the list: the fields the user changed (`null` keeps the saved one), at the record revision read. */
+export type RigFilterEditInput = {
+	id: string,
+	revision: number,
+	name: string | null,
+	matchValues: string[] | null,
+	bands: Band[] | null,
+};
+
+/**  One filter on a saved list. `id` is absent for a filter new to the list, which carries `createId`: the id its record takes, chosen when the user added it and sent again on every retry, so a retry of a save that committed selects that record instead of creating a second one. */
 export type RigFilterInput = {
 	id: string | null,
+	createId: string | null,
 	name: string,
 	matchValues: string[],
 	bands: Band[],
+};
+
+/**  A listed filter the user took off the list, at the record revision read. */
+export type RigFilterRemovalInput = {
+	id: string,
+	revision: number,
 };
 
 /**  One FILTER value observed on live frames of sessions confirmed to a rig. */
@@ -8796,6 +8971,35 @@ export type RigHiddenFilter = {
  *  from Settings > Equipment, or "this Project's rigs" in a Project's context.
  */
 export type RigSelection = { kind: "none" } | { kind: "rig"; equipmentId: string } | { kind: "project"; projectId: string };
+
+/**  One immutable dated version of a rig. */
+export type RigVersion = RigVersion_Serialize | RigVersion_Deserialize;
+
+/**  One immutable dated version of a rig. */
+export type RigVersion_Deserialize = {
+	id: string,
+	/**  The rig: a saved equipment record. */
+	rigId: string,
+	validFrom: string,
+	optics: OpticsSignature,
+	rotator: RotatorPresence,
+};
+
+/**  One immutable dated version of a rig. */
+export type RigVersion_Serialize = {
+	id: string,
+	/**  The rig: a saved equipment record. */
+	rigId: string,
+	validFrom: string,
+	optics: OpticsSignature,
+	rotator: RotatorPresence,
+};
+
+/**
+ *  Whether a rig version has a rotator. Without one, a missing rotation
+ *  angle is no blocker; with one, or not knowing, it reads unknown.
+ */
+export type RotatorPresence = "present" | "absent" | "unknown";
 
 /**  A row's match state. */
 export type RowMatch = "matched_path" | "matched_name" | "ambiguous" | "unmatched" | "unparsed" | "resolved";
@@ -9374,9 +9578,9 @@ export type SiteBasis = {
  */
 export type SiteInput = {
 	name: string,
-	latitudeDeg: number | null,
+	latitudeDeg: number,
 	/**  East-positive. */
-	longitudeDeg: number | null,
+	longitudeDeg: number,
 	elevationM?: number | null,
 	timeZone: string,
 };
@@ -10128,6 +10332,21 @@ export type TargetsShow = "my_targets" | "browse";
 export type TargetsSort = {
 	column: TargetsColumn,
 	descending?: boolean,
+};
+
+/**  A telescope: its name and focal length, `None` while unknown. */
+export type Telescope = {
+	id: string,
+	name: string,
+	focalLengthMm: number | null,
+	revision: number,
+};
+
+/**  Editable fields for one telescope create or update. */
+export type TelescopeSaveInput = {
+	id: string | null,
+	name: string,
+	focalLengthMm: number | null,
 };
 
 /**

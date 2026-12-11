@@ -42,6 +42,7 @@ use sqlx::{Connection, Row};
 use uuid::Uuid;
 
 use super::projects::{candidates, commit_revision, next_project_revision, require_project};
+use super::rigs::require_optics_records;
 use super::workflow_settings::read_workflow_settings;
 use super::{
     admission, from_json, from_text, load_assets, load_session_row, now, parse_uuid, revision,
@@ -651,6 +652,7 @@ pub async fn insert_group(
     if let Some(framing) = &group.framing {
         framing.validate()?;
     }
+    require_optics_records(conn, &group.optics).await?;
     require_free_name(conn, project, &group.name, None).await?;
     sqlx::query(
         "INSERT INTO project_groups (id, project_id, rig_id, name, name_key, panel, origin, \
@@ -1616,6 +1618,7 @@ async fn restore_group(
     if let Some(framing) = &group.framing {
         framing.validate()?;
     }
+    require_optics_records(conn, &group.optics).await?;
     sqlx::query(
         "INSERT INTO project_groups (id, project_id, rig_id, name, name_key, panel, origin, \
          optics, framing, position, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \

@@ -60,8 +60,11 @@ time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct SiteInput {
     pub name: String,
+    // Required: rendered `number`, not specta's `number | null` for `f64`.
+    #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
     pub latitude_deg: f64,
     /// East-positive.
+    #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
     pub longitude_deg: f64,
     #[serde(default)]
     pub elevation_m: Option<f64>,

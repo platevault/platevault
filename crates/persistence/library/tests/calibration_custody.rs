@@ -700,7 +700,7 @@ async fn project_holders_for_lifecycles(
                     rig_id: rig,
                     name: platevault_model::GroupName::new(&format!("Rig {lifecycle}")).unwrap(),
                     origin: platevault_model::GroupOrigin::User,
-                    optics: platevault_model::OpticsSignature::new(None, Some(250.0), None)
+                    optics: platevault_model::OpticsSignature::new(None, None, Some(250.0), None)
                         .unwrap(),
                     framing: None,
                 },

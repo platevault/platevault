@@ -110,7 +110,7 @@ fn settled_calibration(session: Uuid) -> SessionCalibration {
 }
 
 fn optics() -> OpticsSignature {
-    OpticsSignature::new(Some(id(70)), Some(250.0), None).unwrap()
+    OpticsSignature::new(Some(id(70)), None, Some(250.0), None).unwrap()
 }
 
 fn group(n: u128, name: &str) -> ProjectGroup {
@@ -835,14 +835,13 @@ fn a_new_rig_version_starts_a_new_group_only_when_the_optics_change() {
         rotator: RotatorPresence::Absent,
     };
     let first = version(1, optics());
-    let remount = version(2, OpticsSignature::new(Some(id(70)), Some(250.0), None).unwrap());
+    let remount = version(2, OpticsSignature::new(Some(id(70)), None, Some(250.0), None).unwrap());
     let reducer =
-        version(3, OpticsSignature::new(Some(id(70)), Some(250.0), Some(" 0.8x ")).unwrap());
+        version(3, OpticsSignature::new(Some(id(70)), None, Some(250.0), Some(id(80))).unwrap());
     assert!(!remount.starts_new_group(&first), "a remount keeps the optics");
     assert!(reducer.starts_new_group(&first));
-    assert_eq!(reducer.optics.reducer.as_deref(), Some("0.8x"));
-    assert!(OpticsSignature::new(None, Some(-1.0), None).is_err());
-    assert!(OpticsSignature::new(None, None, Some("  ")).is_err());
+    assert_eq!(reducer.optics.reducer_id, Some(id(80)));
+    assert!(OpticsSignature::new(None, None, Some(-1.0), None).is_err());
     round_trip(&reducer);
 }
 

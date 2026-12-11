@@ -13,16 +13,17 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { readFileSync } from "node:fs"
-import type { GoalTemplate, LocationState } from "@/api/ipc"
+import type { GoalTemplate, LocationState, Rig, RigFilter } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale, setSingleKeyShortcuts } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
 import { formatBytes, formatCount, formatList } from "@/lib/format"
 import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
-import { CRITERIA, WORKFLOW, catalog, location, nativePath, scan, settingsHost } from "./__fixtures__/settings-host"
+import { CRITERIA, WORKFLOW, catalog, location, nativePath, refusal, scan, settingsHost } from "./__fixtures__/settings-host"
 import { argsText, parseArgs } from "./applications-page"
 import { roleTitle } from "./locations"
+import { formatName, formatValues } from "./rig-filter-text"
 import { endWalk, openWalk, resetWalkEndedForTests, walkIsOpen, walkStops } from "./walk"
 
 const TEST_MS = 30_000
@@ -267,10 +268,12 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
         {
           equipmentId: "rig-1",
           filters: [
-            { id: "f-ha", name: "Ha", matchValues: ["Ha"], bands: ["Ha"] },
-            { id: null, name: "OIII 3nm", matchValues: ["OIII", "O3"], bands: ["OIII"] },
+            { id: "f-ha", createId: null, name: "Ha", matchValues: ["Ha"], bands: ["Ha"] },
+            { id: null, createId: expect.any(String), name: "OIII 3nm", matchValues: ["OIII", "O3"], bands: ["OIII"] },
           ],
           expectedRevision: 2,
+          edits: [],
+          removed: [],
         },
       ])
 
@@ -279,6 +282,656 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       renderAt("/settings/equipment")
       const row = (await screen.findByRole("rowheader", { name: "RedCat 51" })).closest("tr") as HTMLElement
       expect(await within(row).findByText(formatList(["Ha", "OIII 3nm"]))).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  /** Add one filter named `name` with FILTER values `values` (none when empty) and the OIII band. */
+  async function addFilter(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement, name: string, values: string) {
+    await user.click(within(dialog).getByRole("button", { name: m.equipment_add_filter() }))
+    const added = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "2" }) })
+    await user.type(within(added).getByRole("textbox", { name: m.equipment_name() }), name)
+    if (values) await user.type(within(added).getByRole("textbox", { name: m.equipment_matches_filter() }), values)
+    await user.click(within(added).getByRole("checkbox", { name: "OIII" }))
+    return added
+  }
+
+  const retryOrSave = () => new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`)
+
+  it.each([
+    ["with FILTER values", "OIII, O3"],
+    ["without FILTER values", ""],
+  ])(
+    "a Retry of a list save that committed but whose reply failed adds the new filter once (%s)",
+    async (_, values) => {
+      const host = serve()
+      // The first list save commits, then its reply is lost.
+      let lost = false
+      mockIPC((command, args) => {
+        const answer = host.handler(command, args)
+        if (command === "rig_filters_save" && !lost) {
+          lost = true
+          throw refusal("persistence_failure")
+        }
+        return answer
+      })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      await addFilter(user, dialog, "OIII 3nm", values)
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha", "OIII 3nm"])
+      // Retry until the dialog closes: the first Retry meets the list's new revision.
+      for (let n = 0; n < 3 && screen.queryByRole("dialog") !== null; n++) {
+        await user.click(within(dialog).getByRole("button", { name: retryOrSave() }))
+        await waitFor(() => expect(host.sent("rig_filters_save").length).toBe(n + 2))
+      }
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      const sent = host.sent("rig_filters_save") as { filters: { id: string | null; createId: string | null }[] }[]
+      const createId = sent[0]?.filters[1]?.createId
+      expect(createId).toEqual(expect.any(String))
+      // Every send names the one record the first save created.
+      expect(sent.map((args) => args.filters[1]?.id ?? args.filters[1]?.createId)).toEqual(sent.map(() => createId))
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha", "OIII 3nm"])
+      expect(host.state.rigs[0]?.filters.filters[1]?.id).toBe(createId)
+    },
+    TEST_MS,
+  )
+
+  /** The first `rig_filters_save` commits and its reply is lost; `between` runs as another writer before the user's Retry. */
+  /** The dialog's rows read as the rig on the host: names, FILTER values and bands, in order. */
+  function expectDraftIsRig(dialog: HTMLElement, host: ReturnType<typeof serve>) {
+    const checked = (el: HTMLElement) => (el.getAttribute("aria-checked") ?? String((el as HTMLInputElement).checked)) === "true"
+    const rows = within(dialog).queryAllByRole("group").filter((group) => within(group).queryByRole("textbox", { name: m.equipment_name() }) !== null)
+    const shown = rows.map((row) => [
+      (within(row).getByRole("textbox", { name: m.equipment_name() }) as HTMLInputElement).value,
+      (within(row).getByRole("textbox", { name: m.equipment_matches_filter() }) as HTMLInputElement).value,
+      ["L", "R", "G", "B", "Ha", "SII", "OIII"].filter((band) => checked(within(row).getByRole("checkbox", { name: band }))),
+    ])
+    expect(shown).toEqual((host.state.rigs[0]?.filters.filters ?? []).map((f) => [formatName(f.name), formatValues(f.matchValues), f.bands]))
+  }
+
+  async function lostReplyThen(between: (host: ReturnType<typeof serve>) => void) {
+    const host = serve()
+    let lost = false
+    mockIPC((command, args) => {
+      const answer = host.handler(command, args)
+      if (command === "rig_filters_save" && !lost) {
+        lost = true
+        between(host)
+        throw refusal("persistence_failure")
+      }
+      return answer
+    })
+    const { user } = renderAt("/settings/equipment")
+    const dialog = await openRigFilters(user)
+    await addFilter(user, dialog, "OIII 3nm", "OIII")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+    return { host, user, dialog }
+  }
+
+  it(
+    "a Retry after a lost reply keeps a rename another writer saved meanwhile",
+    async () => {
+      const { host, user, dialog } = await lostReplyThen((host) => {
+        const created = host.state.rigs[0]?.filters.filters.find((f) => f.name === "OIII 3nm")
+        if (!created) throw new Error("the first save committed")
+        host.handler("library_save_filter", { input: { ...created, name: "Saved elsewhere" }, expectedRevision: 1, submissionId: crypto.randomUUID() })
+      })
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha", "Saved elsewhere"])
+      const ids = host.submissionIds("rig_filters_save")
+      expect(ids).toHaveLength(2)
+      expect(ids[1]).toBe(ids[0])
+      expect(host.sent("rig_filters_save")[1]).toEqual(host.sent("rig_filters_save")[0])
+    },
+    TEST_MS,
+  )
+
+  it.each([
+    ["kept as a record", false],
+    ["then deleted", true],
+  ])(
+    "a Retry after a lost reply does not select again a filter another save deselected (%s)",
+    async (_, deleted) => {
+      const { host, user, dialog } = await lostReplyThen((host) => {
+        const rig = host.state.rigs[0]
+        const created = rig?.filters.filters.find((f) => f.name === "OIII 3nm")
+        if (!rig || !created) throw new Error("the first save committed")
+        const ha = rig.filters.filters.filter((f) => f.id !== created.id).map((f) => ({ ...f, createId: null }))
+        host.handler("rig_filters_save", { equipmentId: rig.equipment.id, filters: ha, expectedRevision: rig.filters.revision, edits: [], submissionId: crypto.randomUUID() })
+        if (deleted) host.handler("library_delete_filter", { filterId: created.id, expectedRevision: 1 })
+      })
+      const after = host.state.rigs[0]?.filters
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.filters).toEqual(after)
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Retry after a lost reply keeps only the edits made since, over the saved state",
+    async () => {
+      const { host, user, dialog } = await lostReplyThen((host) => {
+        const created = host.state.rigs[0]?.filters.filters.find((f) => f.name === "OIII 3nm")
+        if (!created) throw new Error("the first save committed")
+        host.handler("library_save_filter", { input: { ...created, name: "Saved elsewhere" }, expectedRevision: 1, submissionId: crypto.randomUUID() })
+      })
+      // After the failed reply the user changes the Ha filter's bands.
+      const ha = within(dialog).getAllByRole("group")[0] as HTMLElement
+      await user.click(within(ha).getByRole("checkbox", { name: "R" }))
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      const filters = host.state.rigs[0]?.filters.filters
+      expect(filters?.map((f) => [f.name, f.bands])).toEqual([["Ha", ["R", "Ha"]], ["Saved elsewhere", ["OIII"]]])
+      const sent = host.sent("rig_filters_save")
+      expect(sent).toHaveLength(3)
+      expect(host.submissionIds("rig_filters_save")[2]).not.toBe(host.submissionIds("rig_filters_save")[0])
+      // The new save edits only the Ha record's bands and selects the renamed record by id.
+      expect(sent[2]?.edits).toEqual([expect.objectContaining({ id: "f-ha", name: null, matchValues: null, bands: ["R", "Ha"] })])
+    },
+    TEST_MS,
+  )
+
+  /** The first save by `command` commits and its reply is lost; `between` runs as another writer before the user's Retry. */
+  function loseFirstReply(command: string, between: (host: ReturnType<typeof serve>) => void) {
+    const host = serve()
+    let lost = false
+    mockIPC((name, args) => {
+      const answer = host.handler(name, args)
+      if (name === command && !lost) {
+        lost = true
+        between(host)
+        throw refusal("persistence_failure")
+      }
+      return answer
+    })
+    return host
+  }
+
+  it(
+    "a Retry of a camera edit after a lost reply resends the held save and keeps a rename saved elsewhere, even after the page reads again",
+    async () => {
+      const host = loseFirstReply("library_save_camera", (host) => {
+        const camera = host.state.cameras.find((c) => c.id === "cam-1")
+        if (!camera) throw new Error("the first save committed")
+        host.handler("library_save_camera", { input: { ...camera, model: "Theirs" }, expectedRevision: camera.revision, submissionId: crypto.randomUUID() })
+      })
+      const { user, client } = renderAt("/settings/equipment")
+      const row = await screen.findByRole("rowheader", { name: "ASI2600MM" })
+      await user.click(within(row.closest("tr") as HTMLElement).getByRole("button", { name: new RegExp("ASI2600MM") }))
+      await user.click(await screen.findByRole("menuitem", { name: named(m.settings_edit()) }))
+      const dialog = await screen.findByRole("dialog")
+      const model = within(dialog).getByRole("textbox", { name: m.equipment_camera() })
+      await user.clear(model)
+      await user.type(model, "Mine")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      // The page reads the renamed camera at its new revision before the Retry.
+      await act(() => client.invalidateQueries())
+      await waitFor(() => expect(host.sent("library_list_cameras").length).toBeGreaterThan(1))
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.cameras.find((c) => c.id === "cam-1")?.model).toBe("Theirs")
+      const sent = host.sent("library_save_camera").filter((args) => (args.input as { model: string }).model === "Mine")
+      expect(sent).toHaveLength(2)
+      expect(sent[1]).toEqual(sent[0])
+      const ids = host.submissionIds("library_save_camera")
+      expect(ids[2]).toBe(ids[0])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Retry of a rig edit after a lost reply resends the held save and keeps a rename saved elsewhere, even after the page reads again",
+    async () => {
+      const host = loseFirstReply("library_save_equipment", (host) => {
+        const rig = host.state.rigs[0]
+        if (!rig) throw new Error("the first save committed")
+        host.handler("library_save_equipment", { equipment: { ...rig.equipment, name: "Theirs" }, expectedRevision: rig.equipment.decisionRevision, submissionId: crypto.randomUUID() })
+      })
+      const { user, client } = renderAt("/settings/equipment")
+      const row = (await screen.findByRole("rowheader", { name: "RedCat 51" })).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: new RegExp("RedCat 51") }))
+      await user.click(await screen.findByRole("menuitem", { name: named(m.settings_edit()) }))
+      const dialog = await screen.findByRole("dialog")
+      const name = within(dialog).getByRole("textbox", { name: m.equipment_rig_name() })
+      await user.clear(name)
+      await user.type(name, "Mine")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      await act(() => client.invalidateQueries())
+      await waitFor(() => expect(host.sent("library_list_rig_filters").length).toBeGreaterThan(1))
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.equipment.name).toBe("Theirs")
+      const sent = host.sent("library_save_equipment").filter((args) => (args.equipment as { name: string }).name === "Mine")
+      expect(sent).toHaveLength(2)
+      expect(sent[1]).toEqual(sent[0])
+      const ids = host.submissionIds("library_save_equipment")
+      expect(ids[2]).toBe(ids[0])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a failed read after a settled Retry locks the dialog until Reload, which shows the rig as saved",
+    async () => {
+      const { host, user, dialog } = await lostReplyThen(() => {})
+      const ha = within(dialog).getAllByRole("group")[0] as HTMLElement
+      await user.click(within(ha).getByRole("checkbox", { name: "R" }))
+      // The replay settles, then the rig cannot be read.
+      const reads = host.sent("library_list_rig_filters").length
+      mockIPC((command, args) => {
+        if (command === "library_list_rig_filters" && host.sent("library_list_rig_filters").length === reads) {
+          host.handler(command, args)
+          throw refusal("persistence_failure")
+        }
+        return host.handler(command, args)
+      })
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(screen.getByRole("dialog")).toBe(dialog)
+      // Nothing can be edited, removed, added or saved until Reload.
+      expect(within(ha).getByRole("checkbox", { name: "R" })).toHaveAttribute("aria-disabled", "true")
+      expect(within(ha).getByRole("textbox", { name: m.equipment_name() })).toBeDisabled()
+      expect(within(dialog).getByRole("button", { name: m.equipment_remove_filter({ n: "1" }) })).toBeDisabled()
+      expect(within(dialog).queryByRole("button", { name: m.equipment_add_filter() })).not.toBeInTheDocument()
+      expect(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) })).toHaveAttribute("aria-disabled", "true")
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      expect(host.sent("rig_filters_save")).toHaveLength(2)
+      // Reload rebuilds the draft from the rig as saved: the R typed after the lost reply is not on it.
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_reload_filters() }))
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: m.equipment_add_filter() })).toBeInTheDocument())
+      expect(screen.getByRole("dialog")).toBe(dialog)
+      expectDraftIsRig(dialog, host)
+      expect(within(within(dialog).getAllByRole("group")[0] as HTMLElement).getByRole("checkbox", { name: "R" })).not.toBeChecked()
+      expect(host.sent("rig_filters_save")).toHaveLength(2)
+      expect(host.state.rigs[0]?.filters.filters.map((f) => [f.name, f.bands])).toEqual([["Ha", ["Ha"]], ["OIII 3nm", ["OIII"]]])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Retry after a lost reply reports a conflict when the filter was renamed elsewhere and also here",
+    async () => {
+      const { host, user, dialog } = await lostReplyThen((host) => {
+        const created = host.state.rigs[0]?.filters.filters.find((f) => f.name === "OIII 3nm")
+        if (!created) throw new Error("the first save committed")
+        host.handler("library_save_filter", { input: { ...created, name: "Saved elsewhere" }, expectedRevision: 1, submissionId: crypto.randomUUID() })
+      })
+      const added = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "2" }) })
+      const name = within(added).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(name)
+      await user.type(name, "Typed here")
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(screen.getByRole("dialog")).toBeInTheDocument()
+      expect(within(dialog).getByDisplayValue("Typed here")).toBeInTheDocument()
+      expect(host.sent("rig_filters_save")).toHaveLength(2)
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha", "Saved elsewhere"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Retry after a lost reply reports a conflict for an edit of a filter another save deselected, and keeps it off the rig",
+    async () => {
+      const { host, user, dialog } = await lostReplyThen((host) => {
+        const rig = host.state.rigs[0]
+        const created = rig?.filters.filters.find((f) => f.name === "OIII 3nm")
+        if (!rig || !created) throw new Error("the first save committed")
+        const ha = rig.filters.filters.filter((f) => f.id !== created.id).map((f) => ({ ...f, createId: null }))
+        host.handler("rig_filters_save", { equipmentId: rig.equipment.id, filters: ha, expectedRevision: rig.filters.revision, edits: [], submissionId: crypto.randomUUID() })
+      })
+      const after = host.state.rigs[0]?.filters
+      const added = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "2" }) })
+      const name = within(added).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(name)
+      await user.type(name, "Typed here")
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(screen.getByRole("dialog")).toBeInTheDocument()
+      expect(within(dialog).getByDisplayValue("Typed here")).toBeInTheDocument()
+      expect(host.state.rigs[0]?.filters).toEqual(after)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Retry after a lost reply reports a conflict when the user removed a filter another writer renamed, and writes no list",
+    async () => {
+      const { host, user, dialog } = await lostReplyThen((host) => {
+        const created = host.state.rigs[0]?.filters.filters.find((f) => f.name === "OIII 3nm")
+        if (!created) throw new Error("the first save committed")
+        host.handler("library_save_filter", { input: { ...created, name: "Saved elsewhere" }, expectedRevision: 1, submissionId: crypto.randomUUID() })
+      })
+      // After the failed reply the user removes the filter the other writer renamed.
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_remove_filter({ n: "2" }) }))
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      // Both writers' saved state stays: the rename, and the filter on the rig. The retry resent the lost save only.
+      expect(host.sent("rig_filters_save")).toHaveLength(2)
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha", "Saved elsewhere"])
+      expect(within(dialog).queryByDisplayValue("Saved elsewhere")).not.toBeInTheDocument()
+      // Saving again, over the rename as read, takes the filter off.
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "reports a conflict before any list write when the user removed a filter another writer renamed",
+    async () => {
+      const host = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_remove_filter({ n: "1" }) }))
+      const ha = host.state.rigs[0]?.filters.filters[0]
+      if (!ha) throw new Error("the rig lists Ha")
+      host.handler("library_save_filter", { input: { ...ha, name: "H-alpha" }, expectedRevision: 1, submissionId: crypto.randomUUID() })
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(host.sent("rig_filters_save")).toEqual([])
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["H-alpha"])
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.filters.filters).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "reports a conflict and keeps the filter on the rig when another writer renames it after the dialog read, before the write",
+    async () => {
+      const host = serve()
+      let renamed = false
+      mockIPC((command, args) => {
+        // The rename lands after every read the dialog made, just before the host write.
+        if (command === "rig_filters_save" && !renamed) {
+          renamed = true
+          const ha = host.state.rigs[0]?.filters.filters[0]
+          if (!ha) throw new Error("the rig lists Ha")
+          host.handler("library_save_filter", { input: { ...ha, name: "H-alpha" }, expectedRevision: 1, submissionId: crypto.randomUUID() })
+        }
+        return host.handler(command, args)
+      })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_remove_filter({ n: "1" }) }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(screen.getByRole("dialog")).toBe(dialog)
+      // The removal went with the record revision the dialog read; the rig keeps the renamed filter.
+      expect(host.sent("rig_filters_save")[0]?.removed).toEqual([{ id: "f-ha", revision: 1 }])
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["H-alpha"])
+      // The local removal stays; an explicit Save over the rename as read takes the filter off.
+      expect(within(dialog).queryByDisplayValue("H-alpha")).not.toBeInTheDocument()
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save")[1]?.removed).toEqual([{ id: "f-ha", revision: 2 }])
+      expect(host.state.rigs[0]?.filters.filters).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a saved list whose reread failed locks Remove until Reload, and a Remove after Reload goes over the rename read",
+    async () => {
+      const host = serve()
+      let failRead = false
+      let saved = false
+      mockIPC((command, args) => {
+        const answer = host.handler(command, args)
+        if (command === "rig_filters_save" && !saved) {
+          saved = true
+          // The save commits and answers; another writer renames the new filter, and the follow-up read fails.
+          const created = host.state.rigs[0]?.filters.filters.find((f) => f.name === "OIII 3nm")
+          if (!created) throw new Error("the save committed")
+          host.handler("library_save_filter", { input: { ...created, name: "Saved elsewhere" }, expectedRevision: 1, submissionId: crypto.randomUUID() })
+          failRead = true
+          return answer
+        }
+        if (command === "library_list_rig_filters" && failRead) {
+          failRead = false
+          throw refusal("persistence_failure")
+        }
+        return answer
+      })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      await addFilter(user, dialog, "OIII 3nm", "OIII")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(host.sent("rig_filters_save")).toHaveLength(1)
+      // Remove does nothing until Reload.
+      const removeSecond = within(dialog).getByRole("button", { name: m.equipment_remove_filter({ n: "2" }) })
+      expect(removeSecond).toBeDisabled()
+      await user.click(removeSecond)
+      expect(within(dialog).getByDisplayValue("OIII 3nm")).toBeInTheDocument()
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_reload_filters() }))
+      expect(await within(dialog).findByDisplayValue("Saved elsewhere")).toBeInTheDocument()
+      expectDraftIsRig(dialog, host)
+      // The user removes the renamed filter as read, and saves.
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_remove_filter({ n: "2" }) }))
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      const created = host.sent("rig_filters_save")[0]?.filters as { createId: string | null }[] | undefined
+      expect(host.sent("rig_filters_save")).toHaveLength(2)
+      expect(host.sent("rig_filters_save")[1]?.removed).toEqual([{ id: created?.[1]?.createId, revision: 2 }])
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a kept edit a saved list put back on the rig, after its reread failed, can be removed only after Reload, which shows it as saved",
+    async () => {
+      const host = serve()
+      let saves = 0
+      let failRead = false
+      mockIPC((command, args) => {
+        if (command === "library_list_rig_filters" && failRead) {
+          failRead = false
+          throw refusal("persistence_failure")
+        }
+        const answer = host.handler(command, args)
+        // The first save to commit (the Retry that puts the kept edit back) answers; its follow-up read fails.
+        if (command === "rig_filters_save" && ++saves === 1) failRead = true
+        return answer
+      })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      const name = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(name)
+      await user.type(name, "H-alpha")
+      // Elsewhere: Ha is taken off this rig. Save conflicts and keeps the edit, off the rig.
+      const rig = host.state.rigs[0]
+      if (!rig) throw new Error("fixture rig")
+      host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [], expectedRevision: rig.filters.revision, edits: [], submissionId: crypto.randomUUID() })
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) })).toBeEnabled())
+      expect(name).toHaveValue("H-alpha")
+      // Retry saves H-alpha back on the rig; the reread fails, and the dialog locks.
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["H-alpha"])
+      expect(within(dialog).getByRole("button", { name: m.equipment_remove_filter({ n: "1" }) })).toBeDisabled()
+      // Reload shows the rig as saved; Remove and Save then take the filter off at the revision read.
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_reload_filters() }))
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: m.equipment_remove_filter({ n: "1" }) })).toBeEnabled())
+      expectDraftIsRig(dialog, host)
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_remove_filter({ n: "1" }) }))
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      const sent = host.sent("rig_filters_save")
+      // The other writer's save, the conflict, the Retry, then the Save after Reload.
+      expect(sent).toHaveLength(4)
+      expect(sent[3]?.removed).toEqual([{ id: "f-ha", revision: 2 }])
+      expect(sent[3]?.filters).toEqual([])
+      expect(sent[3]?.edits).toEqual([])
+      expect(host.state.rigs[0]?.filters.filters).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  /** Rename Ha, take it off the rig elsewhere, Save (conflict, edit kept), then undo the rename. */
+  async function keptEditUndone(user: ReturnType<typeof userEvent.setup>, host: ReturnType<typeof serve>) {
+    const dialog = await openRigFilters(user)
+    const name = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+    await user.clear(name)
+    await user.type(name, "H-alpha")
+    const rig = host.state.rigs[0]
+    if (!rig) throw new Error("fixture rig")
+    host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [], expectedRevision: rig.filters.revision, edits: [], submissionId: crypto.randomUUID() })
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) })).toBeEnabled())
+    await user.clear(name)
+    await user.type(name, "Ha")
+    return { dialog, name }
+  }
+
+  it(
+    "a Retry of a saved empty list whose reread failed locks the kept row until Reload: no silent close, no lost edit",
+    async () => {
+      const host = serve()
+      let saves = 0
+      let failRead = false
+      mockIPC((command, args) => {
+        if (command === "library_list_rig_filters" && failRead) {
+          failRead = false
+          throw refusal("persistence_failure")
+        }
+        const answer = host.handler(command, args)
+        // The first save to commit (the empty list after the undo; the conflict throws) answers; its follow-up read fails.
+        if (command === "rig_filters_save" && ++saves === 1) failRead = true
+        return answer
+      })
+      const { user } = renderAt("/settings/equipment")
+      const { dialog, name } = await keptEditUndone(user, host)
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(host.state.rigs[0]?.filters.filters).toEqual([])
+      // The kept row cannot take a new edit, and Save does nothing: the dialog stays.
+      expect(name).toBeDisabled()
+      await user.type(name, "Renamed after save")
+      expect(name).toHaveValue("Ha")
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      expect(screen.getByRole("dialog")).toBe(dialog)
+      // The other writer's save, the conflict and the empty list: nothing since.
+      expect(host.sent("rig_filters_save")).toHaveLength(3)
+      // Reload shows the rig as saved: no filters.
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_reload_filters() }))
+      expect(await within(dialog).findByText(m.tonight_no_filters())).toBeInTheDocument()
+      expectDraftIsRig(dialog, host)
+      expect(screen.getByRole("dialog")).toBe(dialog)
+      expect(host.state.rigs[0]?.filters.filters).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "an edit of a kept row after a lost reply that left it out is kept through the Retry, and the next Save saves it",
+    async () => {
+      const host = serve()
+      let saves = 0
+      mockIPC((command, args) => {
+        const answer = host.handler(command, args)
+        // The first save to commit (the empty list after the undo; the conflict throws) loses its reply.
+        if (command === "rig_filters_save" && ++saves === 1) throw refusal("persistence_failure")
+        return answer
+      })
+      const { user } = renderAt("/settings/equipment")
+      const { dialog, name } = await keptEditUndone(user, host)
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(host.state.rigs[0]?.filters.filters).toEqual([])
+      // After the lost reply the user types into the kept row the save left out.
+      await user.clear(name)
+      await user.type(name, "Renamed after save")
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(screen.getByRole("dialog")).toBe(dialog)
+      expect(within(dialog).getByDisplayValue("Renamed after save")).toBeInTheDocument()
+      expect(host.state.rigs[0]?.filters.filters).toEqual([])
+      // The next explicit Save puts the renamed filter back on the rig.
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) })).toBeEnabled())
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.filters.filters.map((f) => [f.id, f.name])).toEqual([["f-ha", "Renamed after save"]])
+    },
+    TEST_MS,
+  )
+
+  it.each(["camera", "rig", "filters"] as const)(
+    "an open %s dialog keeps its record and edits when a refresh no longer lists the record, and says it was deleted elsewhere",
+    async (kind) => {
+      const host = serve()
+      const { user, client } = renderAt("/settings/equipment")
+      const name = kind === "camera" ? "ASI2600MM" : "RedCat 51"
+      let dialog: HTMLElement
+      if (kind === "filters") dialog = await openRigFilters(user)
+      else {
+        const row = (await screen.findByRole("rowheader", { name })).closest("tr") as HTMLElement
+        await user.click(within(row).getByRole("button", { name: new RegExp(name) }))
+        await user.click(await screen.findByRole("menuitem", { name: named(m.settings_edit()) }))
+        dialog = await screen.findByRole("dialog")
+      }
+      const field =
+        kind === "camera"
+          ? within(dialog).getByRole("textbox", { name: m.equipment_camera_alias() })
+          : kind === "rig"
+            ? within(dialog).getByRole("textbox", { name: m.equipment_telescope() })
+            : within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(field)
+      await user.type(field, "Typed here")
+      // Deleted elsewhere, then the page reads again.
+      if (kind === "camera") host.handler("library_delete_camera", { cameraId: "cam-1", expectedRevision: 3 })
+      else host.handler("library_delete_equipment", { equipmentId: "rig-1", expectedRevision: 4 })
+      await act(async () => {
+        await client.invalidateQueries()
+      })
+      await waitFor(() => expect(screen.queryByRole("rowheader", { name })).not.toBeInTheDocument())
+      expect(within(dialog).getByText(m.equipment_deleted_elsewhere({ name }))).toBeInTheDocument()
+      expect(screen.getByRole("dialog")).toBe(dialog)
+      expect(field).toHaveValue("Typed here")
+      // Save never recreates it: the library refuses, and the dialog keeps the edits.
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(host.sent(kind === "camera" ? "library_save_camera" : kind === "rig" ? "library_save_equipment" : "rig_filters_save")).toHaveLength(1))
+      expect(screen.getByRole("dialog")).toBe(dialog)
+      expect(field).toHaveValue("Typed here")
+      if (kind === "camera") expect(host.state.cameras).toEqual([])
+      else expect(host.state.rigs).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a list save refused before it writes keeps the unsaved filter, and Retry adds it once",
+    async () => {
+      const host = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      const added = await addFilter(user, dialog, "OIII 3nm", "OIII")
+      host.fail("rig_filters_save", "persistence_failure")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha"])
+      expect(within(added).getByRole("textbox", { name: m.equipment_name() })).toHaveValue("OIII 3nm")
+      expect(within(added).getByRole("textbox", { name: m.equipment_matches_filter() })).toHaveValue("OIII")
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      const sent = host.sent("rig_filters_save") as { filters: { createId: string | null }[] }[]
+      expect(sent.map((args) => args.filters[1]?.createId)).toEqual([sent[0]?.filters[1]?.createId, sent[0]?.filters[1]?.createId])
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha", "OIII 3nm"])
     },
     TEST_MS,
   )
@@ -301,7 +954,590 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       expect(name).toHaveValue("H-alpha")
       await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
       await waitFor(() => expect(host.sent("rig_filters_save").map((args) => args.expectedRevision)).toEqual([2, 5]))
+      // The rename goes with each list save as the record's edit, only the changed field, saved once.
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([
+        [{ id: "f-ha", revision: 1, name: "H-alpha", matchValues: null, bands: null }],
+        [{ id: "f-ha", revision: 1, name: "H-alpha", matchValues: null, bands: null }],
+      ])
+      expect(host.sent("library_save_filter")).toEqual([])
       expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["H-alpha"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "never overwrites a filter record edited elsewhere since the dialog opened",
+    async () => {
+      const host = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      // Another rig's dialog renames the shared filter after this one opened.
+      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha 3nm", matchValues: ["Ha"], bands: ["Ha"] }, expectedRevision: 1 })
+      const name = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(name)
+      await user.type(name, "H-alpha")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      // Revision 0 because the name no longer reads as opened: the library refuses it.
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([[{ id: "f-ha", revision: 0, name: "H-alpha", matchValues: null, bands: null }]])
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha 3nm"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "never sends a filter the user left untouched, even after the rig is read again",
+    async () => {
+      const host = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      // Elsewhere: the shared filter is renamed and the list saved, so this Save is refused and the rig read again.
+      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha 3nm", matchValues: ["Ha"], bands: ["Ha"] }, expectedRevision: 1 })
+      const [rig] = host.state.rigs
+      if (rig) host.state.rigs = [{ ...rig, filters: { ...rig.filters, revision: 5 } }]
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_add_filter() }))
+      const added = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "2" }) })
+      await user.type(within(added).getByRole("textbox", { name: m.equipment_name() }), "OIII")
+      await user.type(within(added).getByRole("textbox", { name: m.equipment_matches_filter() }), "OIII")
+      await user.click(within(added).getByRole("checkbox", { name: "OIII" }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      // The parent rig now reads Ha 3nm; the dialog's untouched draft still says Ha.
+      await waitFor(() => expect(host.sent("library_list_rig_filters").length).toBeGreaterThan(1))
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([[], []])
+      expect(host.sent("library_save_filter")).toHaveLength(1)
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha 3nm", "OIII"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Retry after a conflict keeps a shared field the user left untouched as edited elsewhere",
+    async () => {
+      const host = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      // Elsewhere: the shared filter is renamed and the list saved, so this Save is refused.
+      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha 3nm", matchValues: ["Ha"], bands: ["Ha"] }, expectedRevision: 1 })
+      const [rig] = host.state.rigs
+      if (rig) host.state.rigs = [{ ...rig, filters: { ...rig.filters, revision: 5 } }]
+      const first = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })
+      await user.click(within(first).getByRole("checkbox", { name: "R" }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      // The untouched name now reads as saved elsewhere.
+      expect(await within(first).findByDisplayValue("Ha 3nm")).toBeInTheDocument()
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([
+        [{ id: "f-ha", revision: 2, name: null, matchValues: null, bands: ["R", "Ha"] }],
+        [{ id: "f-ha", revision: 2, name: null, matchValues: null, bands: ["R", "Ha"] }],
+      ])
+      expect(host.state.rigs[0]?.filters.filters).toEqual([{ id: "f-ha", name: "Ha 3nm", matchValues: ["Ha"], bands: ["R", "Ha"] }])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "never drops a filter another save added after the dialog opened, even once the page has read it",
+    async () => {
+      const host = serve()
+      const { user, client } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      // Elsewhere: OIII is added to this rig's list, and the page reads the rig again before Save.
+      host.handler("rig_filters_save", {
+        equipmentId: "rig-1",
+        filters: [
+          { id: "f-ha", name: "Ha", matchValues: ["Ha"], bands: ["Ha"] },
+          { id: null, createId: "f-oiii", name: "OIII", matchValues: ["OIII"], bands: ["OIII"] },
+        ],
+        expectedRevision: 2,
+        edits: [],
+      })
+      await act(() => client.invalidateQueries())
+      await waitFor(() => expect(host.sent("library_list_rig_filters").length).toBeGreaterThan(1))
+      const name = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(name)
+      await user.type(name, "H-alpha")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      // The filter added elsewhere joins the draft; the rename stays.
+      expect(await within(dialog).findByRole("group", { name: m.equipment_filter_numbered({ n: "2" }) })).toBeInTheDocument()
+      expect(name).toHaveValue("H-alpha")
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").map((args) => args.expectedRevision)).toEqual([2, 2, 3])
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["H-alpha", "OIII"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Retry after a conflict sends no edit the user undid and keeps the shared field as saved elsewhere",
+    async () => {
+      const host = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      const first = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })
+      const name = within(first).getByRole("textbox", { name: m.equipment_name() })
+      // Typed, then undone: the name reads as opened again.
+      await user.type(name, "x")
+      await user.type(name, "{Backspace}")
+      expect(name).toHaveValue("Ha")
+      // Elsewhere: the shared filter is renamed and the list saved, so this Save is refused.
+      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha 3nm", matchValues: ["Ha"], bands: ["Ha"] }, expectedRevision: 1 })
+      const [rig] = host.state.rigs
+      if (rig) host.state.rigs = [{ ...rig, filters: { ...rig.filters, revision: 5 } }]
+      await user.click(within(first).getByRole("checkbox", { name: "R" }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      // The undone name is refreshed from the record as saved elsewhere.
+      expect(await within(first).findByDisplayValue("Ha 3nm")).toBeInTheDocument()
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([
+        [{ id: "f-ha", revision: 2, name: null, matchValues: null, bands: ["R", "Ha"] }],
+        [{ id: "f-ha", revision: 2, name: null, matchValues: null, bands: ["R", "Ha"] }],
+      ])
+      expect(host.state.rigs[0]?.filters.filters).toEqual([{ id: "f-ha", name: "Ha 3nm", matchValues: ["Ha"], bands: ["R", "Ha"] }])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Retry after a conflict keeps the list order another save put a filter in",
+    async () => {
+      const host = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      // Elsewhere: OIII is saved BEFORE Ha in this rig's list.
+      host.handler("rig_filters_save", {
+        equipmentId: "rig-1",
+        filters: [
+          { id: null, createId: "f-oiii", name: "OIII", matchValues: ["OIII"], bands: ["OIII"] },
+          { id: "f-ha", name: "Ha", matchValues: ["Ha"], bands: ["Ha"] },
+        ],
+        expectedRevision: 2,
+        edits: [],
+      })
+      const name = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(name)
+      await user.type(name, "H-alpha")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(await within(dialog).findByRole("group", { name: m.equipment_filter_numbered({ n: "2" }) })).toBeInTheDocument()
+      expect(name).toHaveValue("H-alpha")
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["OIII", "H-alpha"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "never overwrites FILTER values saved elsewhere as one value that joins the old two",
+    async () => {
+      const host = serve()
+      const [rig] = host.state.rigs
+      if (!rig) throw new Error("fixture rig")
+      host.state.rigs = [{ ...rig, filters: { ...rig.filters, filters: [{ id: "f-ha", name: "Ha", matchValues: ["Ha", "H-alpha"], bands: ["Ha"] }] } }]
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      // Elsewhere: the two values become one value holding a newline, a distinct saved value.
+      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha", matchValues: ["Ha\nH-alpha"], bands: ["Ha"] }, expectedRevision: 1 })
+      const values = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_matches_filter() })
+      await user.clear(values)
+      await user.type(values, "local")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([[{ id: "f-ha", revision: 0, name: null, matchValues: ["local"], bands: null }]])
+      expect(host.state.rigs[0]?.filters.filters[0]?.matchValues).toEqual(["Ha\nH-alpha"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Retry after a conflict saves an edit of a filter renamed elsewhere and removed from this rig but kept by another",
+    async () => {
+      const host = serve()
+      const [rig] = host.state.rigs
+      if (!rig) throw new Error("fixture rig")
+      const other: Rig = { ...rig, equipment: { ...rig.equipment, id: "rig-2", name: "Askar 107" }, filters: { ...rig.filters, equipmentId: "rig-2", revision: 1 } }
+      host.state.rigs = [rig, other]
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      const name = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(name)
+      await user.type(name, "H-alpha")
+      // Elsewhere: the shared filter is renamed, then taken off this rig; the other rig still selects it.
+      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha 3nm", matchValues: ["Ha"], bands: ["Ha"] }, expectedRevision: 1 })
+      host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [], expectedRevision: 2, edits: [] })
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      await waitFor(() => expect(host.sent("library_list_rig_filters").length).toBeGreaterThan(1))
+      expect(name).toHaveValue("H-alpha")
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      // The Retry compares against the record as read after the conflict, revision 2, so it commits.
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([
+        [],
+        [{ id: "f-ha", revision: 0, name: "H-alpha", matchValues: null, bands: null }],
+        [{ id: "f-ha", revision: 2, name: "H-alpha", matchValues: null, bands: null }],
+      ])
+      expect(host.state.rigs.map((r) => r.filters.filters.map((f) => f.name))).toEqual([["H-alpha"], ["H-alpha"]])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "appending a FILTER value keeps a saved value that holds a line break",
+    async () => {
+      const host = serve()
+      const [rig] = host.state.rigs
+      if (!rig) throw new Error("fixture rig")
+      host.state.rigs = [{ ...rig, filters: { ...rig.filters, filters: [{ id: "f-ha", name: "Ha", matchValues: ["Ha\nH-alpha", "H\rb"], bands: ["Ha"] }] } }]
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      const values = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_matches_filter() })
+      expect(values).toHaveValue("Ha\\nH-alpha, H\\rb")
+      await user.type(values, ", new")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([[{ id: "f-ha", revision: 1, name: null, matchValues: ["Ha\nH-alpha", "H\rb", "new"], bands: null }]])
+      expect(host.state.rigs[0]?.filters.filters[0]?.matchValues).toEqual(["Ha\nH-alpha", "H\rb", "new"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "appending a FILTER value keeps a saved value's edge characters and trims typed ones as the writer does",
+    async () => {
+      const host = serve()
+      const [rig] = host.state.rigs
+      if (!rig) throw new Error("fixture rig")
+      // U+FEFF is not whitespace to the writer (Rust's trim) but is to JavaScript's trim.
+      host.state.rigs = [{ ...rig, filters: { ...rig.filters, filters: [{ id: "f-ha", name: "Ha", matchValues: ["\uFEFFHa", "Ha\nH-alpha", "H\rb", "a,b", "c\\d"], bands: ["Ha"] }] } }]
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      const values = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_matches_filter() })
+      expect(values).toHaveValue("\uFEFFHa, Ha\\nH-alpha, H\\rb, a\\,b, c\\\\d")
+      // U+0085 is whitespace to the writer but not to JavaScript's trim.
+      await user.type(values, ", new, \u0085x\u0085")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      const saved = ["\uFEFFHa", "Ha\nH-alpha", "H\rb", "a,b", "c\\d", "new", "x"]
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([[{ id: "f-ha", revision: 1, name: null, matchValues: saved, bands: null }]])
+      expect(host.state.rigs[0]?.filters.filters[0]?.matchValues).toEqual(saved)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a renamed filter keeps a leading U+FEFF, as the writer does",
+    async () => {
+      const host = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      const name = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(name)
+      await user.type(name, "\uFEFFH-alpha\u0085")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([[{ id: "f-ha", revision: 1, name: "\uFEFFH-alpha", matchValues: null, bands: null }]])
+    },
+    TEST_MS,
+  )
+
+  /** Two rigs share f-ha, saved as `saved`; the dialog of rig-1 is open. */
+  async function sharedFilter(saved: Partial<RigFilter>, fold: ReadonlyMap<string, string> = new Map()) {
+    const host = serve(undefined, fold)
+    const [rig] = host.state.rigs
+    if (!rig) throw new Error("fixture rig")
+    const ha: RigFilter = { id: "f-ha", name: "Ha", matchValues: ["Ha"], bands: ["Ha"], ...saved }
+    const other: Rig = { ...rig, equipment: { ...rig.equipment, id: "rig-2", name: "Askar 107" }, filters: { equipmentId: "rig-2", revision: 1, filters: [ha] } }
+    host.state.rigs = [{ ...rig, filters: { ...rig.filters, filters: [ha] } }, other]
+    const { user } = renderAt("/settings/equipment")
+    const dialog = await openRigFilters(user)
+    const group = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) }))
+    const save = () => user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+    const record = () => host.handler("library_list_filters", {}) as RigFilter[]
+    return { host, user, dialog, group, save, record }
+  }
+
+  it(
+    "a repeated spelling appended to a shared filter changes nothing, and Retry keeps a value added elsewhere",
+    async () => {
+      const { host, user, dialog, group, save, record } = await sharedFilter({ matchValues: ["Hé"] })
+      await user.type(group.getByRole("textbox", { name: m.equipment_matches_filter() }), ", He\u0301")
+      // Elsewhere: IR added to the record, and this rig's list saved again, so this Save conflicts.
+      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha", matchValues: ["Hé", "IR"], bands: ["Ha"] }, expectedRevision: 1 })
+      host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [{ id: "f-ha", name: "Ha", matchValues: ["Hé", "IR"], bands: ["Ha"] }], expectedRevision: 2, edits: [] })
+      await save()
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      await waitFor(() => expect(group.getByRole("textbox", { name: m.equipment_matches_filter() })).toHaveValue("Hé, IR"))
+      await save()
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").at(-1)?.edits).toEqual([])
+      expect(record().find((f) => f.id === "f-ha")?.matchValues).toEqual(["Hé", "IR"])
+      expect(host.state.rigs.map((r) => r.filters.filters.map((f) => f.matchValues))).toEqual([[["Hé", "IR"]], [["Hé", "IR"]]])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a repeated spelling appended to a filter another save took off this rig does not keep it on the list",
+    async () => {
+      const { host, user, dialog, group, save } = await sharedFilter({ matchValues: ["Hé"] })
+      await user.type(group.getByRole("textbox", { name: m.equipment_matches_filter() }), ", He\u0301")
+      host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [], expectedRevision: 2, edits: [] })
+      await save()
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      await waitFor(() => expect(within(dialog).queryByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).not.toBeInTheDocument())
+      await save()
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs.map((r) => r.filters.filters.map((f) => f.id))).toEqual([[], ["f-ha"]])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a spelling only the writer's newer Unicode tables fold changes nothing, and Retry keeps a value added elsewhere",
+    async () => {
+      // The writer folds U+E000 into U+E001; this webview's tables keep them
+      // apart, as a Unicode 16 webview keeps U+16EA0 and U+16EBB apart.
+      const { host, user, dialog, group, save, record } = await sharedFilter({ matchValues: ["\uE001"] }, new Map([["\uE000", "\uE001"]]))
+      await user.type(group.getByRole("textbox", { name: m.equipment_matches_filter() }), ", \uE000")
+      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha", matchValues: ["\uE001", "IR"], bands: ["Ha"] }, expectedRevision: 1 })
+      host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [{ id: "f-ha", name: "Ha", matchValues: ["\uE001", "IR"], bands: ["Ha"] }], expectedRevision: 2, edits: [] })
+      await save()
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      await waitFor(() => expect(group.getByRole("textbox", { name: m.equipment_matches_filter() })).toHaveValue("\uE001, IR"))
+      await save()
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").at(-1)?.edits).toEqual([])
+      expect(record().find((f) => f.id === "f-ha")?.matchValues).toEqual(["\uE001", "IR"])
+      expect(host.state.rigs.map((r) => r.filters.filters.map((f) => f.matchValues))).toEqual([[["\uE001", "IR"]], [["\uE001", "IR"]]])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a typed or pasted backslash before an undefined escape is saved as typed, in a name and a FILTER value",
+    async () => {
+      const { host, user, group, record } = await sharedFilter({})
+      await user.type(group.getByRole("textbox", { name: m.equipment_name() }), "\\X")
+      const values = group.getByRole("textbox", { name: m.equipment_matches_filter() })
+      await user.click(values)
+      ;(values as HTMLInputElement).setSelectionRange(2, 2)
+      await user.paste(", O\\III\\")
+      await user.click(screen.getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([[{ id: "f-ha", revision: 1, name: "Ha\\X", matchValues: ["Ha", "O\\III\\"], bands: null }]])
+      expect(record().find((f) => f.id === "f-ha")).toMatchObject({ name: "Ha\\X", matchValues: ["Ha", "O\\III\\"] })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "appending to a saved name keeps its line breaks, shown escaped in the one-line field",
+    async () => {
+      const { host, user, group, record } = await sharedFilter({ name: "Ha\r\n3nm\\" })
+      const name = group.getByRole("textbox", { name: m.equipment_name() })
+      expect(name).toHaveValue("Ha\\r\\n3nm\\\\")
+      await user.type(name, " X")
+      await user.click(screen.getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").map((args) => args.edits)).toEqual([[{ id: "f-ha", revision: 1, name: "Ha\r\n3nm\\ X", matchValues: null, bands: null }]])
+      expect(record().find((f) => f.id === "f-ha")?.name).toBe("Ha\r\n3nm\\ X")
+      expect(host.state.rigs.map((r) => r.filters.filters[0]?.name)).toEqual(["Ha\r\n3nm\\ X", "Ha\r\n3nm\\ X"])
+    },
+    TEST_MS,
+  )
+
+  /** Two rigs share f-ha; this rig's rename of it is refused because another save renamed it to `Ha 3nm` and took it off this rig. */
+  async function renamedAndRemovedElsewhere() {
+    const host = serve()
+    const [rig] = host.state.rigs
+    if (!rig) throw new Error("fixture rig")
+    const other: Rig = { ...rig, equipment: { ...rig.equipment, id: "rig-2", name: "Askar 107" }, filters: { ...rig.filters, equipmentId: "rig-2", revision: 1 } }
+    host.state.rigs = [rig, other]
+    const { user } = renderAt("/settings/equipment")
+    const dialog = await openRigFilters(user)
+    const name = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+    await user.clear(name)
+    await user.type(name, "H-alpha")
+    host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha 3nm", matchValues: ["Ha"], bands: ["Ha"] }, expectedRevision: 1 })
+    host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [], expectedRevision: 2, edits: [] })
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+    await waitFor(() => expect(host.sent("library_list_filters").length).toBeGreaterThan(1))
+    expect(name).toHaveValue("H-alpha")
+    /** Elsewhere: the other rig drops it and the record is deleted, as the library deletes one: explicitly, after its last rig. */
+    const deleteElsewhere = () => {
+      host.handler("rig_filters_save", { equipmentId: "rig-2", filters: [], expectedRevision: 1, edits: [] })
+      host.handler("library_delete_filter", { filterId: "f-ha", expectedRevision: 2 })
+    }
+    const save = () => user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+    return { host, user, dialog, name, deleteElsewhere, save }
+  }
+
+  it(
+    "a Retry of an edit of a filter deleted after the conflict refresh reads again and saves it as a new filter",
+    async () => {
+      const { host, dialog, name, deleteElsewhere, save } = await renamedAndRemovedElsewhere()
+      deleteElsewhere()
+      await save()
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      await waitFor(() => expect(host.sent("library_list_filters").length).toBeGreaterThan(3))
+      expect(name).toHaveValue("H-alpha")
+      await save()
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").at(-1)).toEqual({
+        equipmentId: "rig-1",
+        filters: [{ id: null, createId: expect.any(String), name: "H-alpha", matchValues: ["Ha"], bands: ["Ha"] }],
+        expectedRevision: 3,
+        edits: [],
+        removed: [],
+      })
+      expect(host.state.rigs.map((r) => r.filters.filters.map((f) => f.name))).toEqual([["H-alpha"], []])
+      expect(host.state.rigs[0]?.filters.filters[0]?.id).not.toBe("f-ha")
+    },
+    TEST_MS,
+  )
+
+  it.each([
+    ["kept by the other rig", false],
+    ["then deleted", true],
+  ])(
+    "undoing the edit that kept a filter another save took off this rig does not select it again (%s)",
+    async (_, deleted) => {
+      const { host, user, name, deleteElsewhere, save } = await renamedAndRemovedElsewhere()
+      await user.clear(name)
+      await user.type(name, "Ha 3nm")
+      if (deleted) deleteElsewhere()
+      await save()
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").at(-1)).toEqual({ equipmentId: "rig-1", filters: [], expectedRevision: 3, edits: [], removed: [] })
+      expect(host.state.rigs.map((r) => r.filters.filters.map((f) => f.id))).toEqual([[], deleted ? [] : ["f-ha"]])
+      expect(host.handler("library_list_filters", {})).toEqual(deleted ? [] : [{ id: "f-ha", name: "Ha 3nm", matchValues: ["Ha"], bands: ["Ha"], revision: 2 }])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "undoing an edit after a second refresh found its filter deleted does not add it as new",
+    async () => {
+      const { host, user, dialog, name, deleteElsewhere, save } = await renamedAndRemovedElsewhere()
+      deleteElsewhere()
+      await save()
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      await waitFor(() => expect(host.sent("library_list_filters").length).toBeGreaterThan(3))
+      expect(name).toHaveValue("H-alpha")
+      await user.clear(name)
+      await user.type(name, "Ha 3nm")
+      await save()
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").at(-1)).toEqual({ equipmentId: "rig-1", filters: [], expectedRevision: 3, edits: [], removed: [] })
+      expect(host.state.rigs.map((r) => r.filters.filters.map((f) => f.id))).toEqual([[], []])
+      expect(host.handler("library_list_filters", {})).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Retry after a conflict saves an edit of a filter deleted elsewhere as a new filter",
+    async () => {
+      const host = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      const name = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(name)
+      await user.type(name, "H-alpha")
+      // Elsewhere: the filter is taken off its only rig, then its record is deleted.
+      host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [], expectedRevision: 2, edits: [] })
+      host.handler("library_delete_filter", { filterId: "f-ha", expectedRevision: 1 })
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      await waitFor(() => expect(host.sent("library_list_rig_filters").length).toBeGreaterThan(1))
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save").at(-1)).toEqual({
+        equipmentId: "rig-1",
+        filters: [{ id: null, createId: expect.any(String), name: "H-alpha", matchValues: ["Ha"], bands: ["Ha"] }],
+        expectedRevision: 3,
+        edits: [],
+        removed: [],
+      })
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["H-alpha"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "saving untouched filters sends no record edit and keeps a FILTER value with a comma on every rig",
+    async () => {
+      const host = serve()
+      const [rig] = host.state.rigs
+      if (!rig) throw new Error("fixture rig")
+      const comma = { id: "f-ha", name: "Ha", matchValues: ["H,a", "H\\a"], bands: ["Ha"] as Rig["bands"] }
+      const mine: Rig = { ...rig, filters: { ...rig.filters, filters: [comma] } }
+      const other: Rig = { ...structuredClone(mine), equipment: { ...rig.equipment, id: "rig-2", name: "Esprit 100" } }
+      host.state.rigs = [mine, { ...other, filters: { ...other.filters, equipmentId: "rig-2" } }]
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      const first = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })
+      expect(within(first).getByRole("textbox", { name: m.equipment_matches_filter() })).toHaveValue("H\\,a, H\\\\a")
+      // A new filter's values split on unescaped commas only.
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_add_filter() }))
+      const added = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "2" }) })
+      await user.type(within(added).getByRole("textbox", { name: m.equipment_name() }), "OIII")
+      await user.type(within(added).getByRole("textbox", { name: m.equipment_matches_filter() }), "O\\,3, OIII")
+      await user.click(within(added).getByRole("checkbox", { name: "OIII" }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.sent("rig_filters_save")).toEqual([
+        {
+          equipmentId: "rig-1",
+          filters: [{ ...comma, createId: null }, { id: null, createId: expect.any(String), name: "OIII", matchValues: ["O,3", "OIII"], bands: ["OIII"] }],
+          expectedRevision: 2,
+          edits: [],
+          removed: [],
+        },
+      ])
+      expect(host.state.rigs.map((r) => r.filters.filters[0])).toEqual([comma, comma])
+      expect(host.handler("library_list_filters", {})).toContainEqual({ ...comma, revision: 1 })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a refused save changes no shared filter and no rig (PLAN-EQ-FR-06)",
+    async () => {
+      const host = serve()
+      const [rig] = host.state.rigs
+      if (!rig) throw new Error("fixture rig")
+      const other: Rig = { ...structuredClone(rig), equipment: { ...rig.equipment, id: "rig-2", name: "Esprit 100" } }
+      host.state.rigs = [rig, { ...other, filters: { ...other.filters, equipmentId: "rig-2" } }]
+      const before = structuredClone(host.state.rigs)
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      const name = within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
+      await user.clear(name)
+      await user.type(name, "Ha 3nm")
+      // A new filter matching the FILTER value Ha already matches: the library refuses the list.
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_add_filter() }))
+      const added = within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "2" }) })
+      await user.type(within(added).getByRole("textbox", { name: m.equipment_name() }), "Ha too")
+      await user.type(within(added).getByRole("textbox", { name: m.equipment_matches_filter() }), "ha")
+      await user.click(within(added).getByRole("checkbox", { name: "Ha" }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_invalid_input())).toBeInTheDocument()
+      expect(host.sent("rig_filters_save")).toHaveLength(1)
+      expect(host.sent("library_save_filter")).toEqual([])
+      expect(host.state.rigs).toEqual(before)
+      expect(host.handler("library_list_filters", {})).toEqual([{ id: "f-ha", name: "Ha", matchValues: ["Ha"], bands: ["Ha"], revision: 1 }])
     },
     TEST_MS,
   )
@@ -581,8 +1817,57 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       await user.type(within(add).getByRole("textbox", { name: m.equipment_camera() }), "ASI533MC")
       await user.click(within(add).getByRole("button", { name: m.settings_save() }))
       await waitFor(() => expect(host.sent("library_save_camera")).toHaveLength(2))
-      expect(host.sent("library_save_camera")[1]).toMatchObject({ input: { id: null, model: "ASI533MC" }, expectedRevision: null })
+      expect(host.sent("library_save_camera")[1]).toMatchObject({ input: { id: expect.any(String), model: "ASI533MC" }, expectedRevision: null })
       expect(await screen.findByRole("rowheader", { name: "ASI533MC" })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Retry of an Add rig or Add camera save that committed but whose reply failed adds it once",
+    async () => {
+      const host = serve()
+      const lost = new Set<string>()
+      mockIPC((command, args) => {
+        const answer = host.handler(command, args)
+        if ((command === "library_save_equipment" || command === "library_save_camera") && !lost.has(command)) {
+          lost.add(command)
+          throw refusal("persistence_failure")
+        }
+        return answer
+      })
+      const { user } = renderAt("/settings/equipment")
+      await user.click(await screen.findByRole("button", { name: named(m.settings_add_rig()) }))
+      const rig = await screen.findByRole("dialog")
+      await user.type(within(rig).getByRole("textbox", { name: m.equipment_rig_name() }), "Esprit 100")
+      await user.click(within(rig).getByRole("button", { name: m.settings_save() }))
+      expect(await within(rig).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      await user.click(within(rig).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(host.sent("library_save_equipment")).toHaveLength(2))
+      const rigIds = host.sent("library_save_equipment").map((args) => (args.equipment as { id: string | null }).id)
+      expect(rigIds[0]).toEqual(expect.any(String))
+      expect(rigIds[1]).toBe(rigIds[0])
+      expect(host.state.rigs.filter((r) => r.equipment.name === "Esprit 100")).toHaveLength(1)
+      await user.keyboard("{Escape}")
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+
+      await user.click(screen.getByRole("button", { name: named(m.equipment_add_camera()) }))
+      const camera = await screen.findByRole("dialog")
+      await user.type(within(camera).getByRole("textbox", { name: m.equipment_camera() }), "ASI533MC")
+      await user.click(within(camera).getByRole("button", { name: m.settings_save() }))
+      expect(await within(camera).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      await user.click(within(camera).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(host.sent("library_save_camera")).toHaveLength(2))
+      const cameraIds = host.sent("library_save_camera").map((args) => (args.input as { id: string | null }).id)
+      expect(cameraIds[0]).toEqual(expect.any(String))
+      expect(cameraIds[1]).toBe(cameraIds[0])
+      expect(host.state.cameras.filter((c) => c.model === "ASI533MC")).toHaveLength(1)
+      // Each Retry sends the submission id of the save it retries.
+      for (const command of ["library_save_equipment", "library_save_camera"]) {
+        const ids = host.submissionIds(command)
+        expect(ids[0]).toEqual(expect.any(String))
+        expect(ids[1]).toBe(ids[0])
+      }
     },
     TEST_MS,
   )

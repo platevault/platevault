@@ -19,6 +19,7 @@ use time::Date;
 use uuid::Uuid;
 
 use super::cameras::{load_camera, load_session_camera_link, write_session_camera};
+use super::records::{load_reducer, load_telescope};
 use crate::calibration::{confirmed_equipment, night_of};
 use crate::{
     from_json, from_text, load_equipment, load_session_row, now, parse_uuid, to_json, to_text,
@@ -46,13 +47,20 @@ impl Catalog {
     ///
     /// # Errors
     /// `InvalidInput` for invalid optics, a date the rig already has a
-    /// version from, or a reused id; `NotFound` for an unknown rig or camera.
+    /// version from, or a reused id; `NotFound` for an unknown rig, camera,
+    /// telescope or reducer.
     pub async fn add_rig_version(&self, version: &RigVersion) -> Result<RigVersion> {
         version.validate()?;
         let added = write_txn!(self, |conn| {
             let rig = load_equipment(conn, version.rig_id).await?;
             if let Some(camera_id) = version.optics.camera_id {
                 load_camera(conn, camera_id).await?;
+            }
+            if let Some(telescope_id) = version.optics.telescope_id {
+                load_telescope(conn, telescope_id).await?;
+            }
+            if let Some(reducer_id) = version.optics.reducer_id {
+                load_reducer(conn, reducer_id).await?;
             }
             let versions = load_rig_versions(conn, version.rig_id).await?;
             if let Some(saved) = load_rig_version(conn, version.id).await? {
@@ -143,13 +151,15 @@ async fn load_rig_version(conn: &mut SqliteConnection, id: Uuid) -> Result<Optio
 
 async fn insert_rig_version(conn: &mut SqliteConnection, version: &RigVersion) -> Result<()> {
     sqlx::query(
-        "INSERT INTO rig_versions (id, equipment_id, valid_from, camera_id, optics, rotator, \
-         created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO rig_versions (id, equipment_id, valid_from, camera_id, telescope_id, \
+         reducer_id, optics, rotator, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )
     .bind(version.id.to_string())
     .bind(version.rig_id.to_string())
     .bind(date_text(version.valid_from)?)
     .bind(version.optics.camera_id.map(|id| id.to_string()))
+    .bind(version.optics.telescope_id.map(|id| id.to_string()))
+    .bind(version.optics.reducer_id.map(|id| id.to_string()))
     .bind(to_json(&version.optics)?)
     .bind(to_text(&version.rotator)?)
     .bind(now()?)
