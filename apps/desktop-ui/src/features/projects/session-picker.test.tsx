@@ -68,6 +68,7 @@ function inputs(): ProjectInputs_Serialize {
     suggestions: SESSIONS.filter((f) => !withdrawn.includes(f.id)).map(suggestion),
     panels: [],
     panelOffers: [],
+    heldFrames: [],
   }
 }
 
