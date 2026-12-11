@@ -202,7 +202,7 @@ fn invalid(frame_type: NamingFrameType, problem: impl std::fmt::Display) -> Libr
 /// Structural checks on the template alone: non-empty, within the length cap,
 /// registered tokens only, every literal segment renderable with all tokens at
 /// their fallbacks (which refuses `.`/`..` and reserved names), and naming at
-/// least one folder then: `/` or `//` never can, while `{filter}` can for a
+/// least one folder then: `/`, `//`, `-` or `_` never can, while `{filter}` can for a
 /// frame that has a filter.
 fn check_template(frame_type: NamingFrameType, template: &str) -> Result<(), LibraryError> {
     if template.trim().is_empty() {
@@ -218,7 +218,12 @@ fn check_template(frame_type: NamingFrameType, template: &str) -> Result<(), Lib
     validate_pattern_str(template).map_err(|error| invalid(frame_type, error))?;
     let structural = resolve_pattern_str(template, &MetadataBundle::new())
         .map_err(|error| invalid(frame_type, error))?;
-    if structural.relative_path.split('/').all(|segment| segment.trim().is_empty()) {
+    // A folder made only of separators (`-`, `_`, spaces) names nothing.
+    if structural
+        .relative_path
+        .split('/')
+        .all(|segment| segment.chars().all(|c| is_separator(c) || c.is_whitespace()))
+    {
         return Err(invalid(frame_type, "template names no folder"));
     }
     Ok(())

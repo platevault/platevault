@@ -224,8 +224,25 @@ async fn preview_and_destination_resolve_the_same_name() {
     assert_eq!(preview, destination);
 }
 
-/// Templates with no token that name no folder even at every fallback.
-const NO_FOLDER_TEMPLATES: [&str; 7] = ["/", "//", "///", " / ", "", "   ", "\t"];
+/// Templates with no token that name no folder even at every fallback, or
+/// whose only folders are separators (`-`, `_`, spaces).
+const NO_FOLDER_TEMPLATES: [&str; 13] =
+    ["/", "//", "///", " / ", "", "   ", "\t", "-", "_", " - / _ ", "-/_", "--", "_ -"];
+
+#[test]
+fn punctuation_inside_a_name_stays_valid() {
+    for template in ["-dark-", "_x_", "a - b/_c", "{filter}-"] {
+        Library::preview_naming(NamingFrameType::Dark, template, Some(metadata()))
+            .unwrap_or_else(|error| panic!("{template:?} must preview: {error:?}"));
+    }
+}
+
+#[tokio::test]
+async fn punctuation_inside_a_name_saves() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(temp.path()).await;
+    library.save_naming_template(NamingFrameType::Dark, "-dark-").await.unwrap();
+}
 
 #[test]
 fn a_template_that_never_names_a_folder_fails_preview() {
