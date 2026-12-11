@@ -6,8 +6,8 @@ A project's **Sessions** step holds the sessions it uses and the sessions it sug
 
 1. Open the project. It opens on the **Sessions** step.
 2. Scroll to **Suggestions**.
-3. To add every session marked **Ready**, click **Add 1 session** (the count matches the Ready rows).
-4. To add one session, click **⋯** at the end of its row and choose **Add**.
+3. To add every session marked **Ready**, click **Add** *n* **sessions**, such as **Add 2 sessions**.
+4. To add one session, open its row's actions menu and choose **Add**.
 
 Each added session moves to the **Sessions** list, in the group for its rig and framing.
 
@@ -16,7 +16,7 @@ Each added session moves to the **Sessions** list, in the group for its rig and 
 ## Leave out frames
 
 1. On the **Sessions** step, find the session in the **Sessions** list. **Frames** shows the frames in use out of all frames, for example **5 / 6**.
-2. Click **⋯** at the end of its row.
+2. Open its row's actions menu.
 3. Choose one:
    - **Leave out frames**: leaves all the session's frames out of this project.
    - **Use Unusable frames**: uses the frames the Library marks Unusable.
@@ -24,7 +24,7 @@ Each added session moves to the **Sessions** list, in the group for its rig and 
 
 ## Remove a session
 
-1. On the **Sessions** step, click **⋯** at the end of the session's row.
+1. On the **Sessions** step, open the session's row actions menu.
 2. Choose **Remove from Project…**.
 3. Click **Remove**.
 
@@ -36,11 +36,12 @@ To remove more than one session:
 
 ## Check pending changes
 
-Every change waits until you apply it. The number on the **View** tab counts these changes.
+After the first Apply, a change waits until you apply it again. The number on the **View** tab counts these changes. Before the first Apply, **Pending changes** lists none.
 
 1. Click **View**.
-2. Read **Pending changes**. Each row names one change and where it came from.
-3. To undo a change, click **⋯** at the end of its row and choose **Discard**.
+2. Read **Pending changes**. Each row names one change, and **From** reads **Project**, **Library** or **Calibration**.
+3. To undo a **Project** change, open its row's actions menu and choose **Discard**.
+4. For a **Calibration** row, or a **Library** row that rejects frames, the menu offers **Remove from Project…**. It removes the session from the project and leaves the change in the Library.
 
 ## Apply the changes
 

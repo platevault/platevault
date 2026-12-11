@@ -11,11 +11,9 @@ A project collects the sessions of its subjects and rigs, and tracks them agains
 5. Select the target in the list.
 6. Repeat for each subject. To remove a subject, open its actions menu.
 7. Under **Rigs**, tick each rig whose sessions the project must suggest.
-8. Optionally, set goals. See [Set a project's goals](#set-a-projects-goals).
+8. Optionally, under **Goals**, select **Add goal** and pick a channel, or **From template** and a template. Creating the project copies these goals to each subject.
 9. Optionally, type **Notes**.
 10. Select **Create Project**. The new project opens.
-
-**Create Project** stays unavailable until the project has a name, a subject and a rig.
 
 ![New Project with a subject, a rig and goals from the HOO template](images/10-projects-new.png)
 
@@ -36,19 +34,19 @@ A project collects the sessions of its subjects and rigs, and tracks them agains
 5. Under **Counts**, select **Time** or **Frames**.
 6. Type the **Hours** or **Frames**.
 7. To count only sharp frames, type a value in **FWHM ≤ ″**.
-8. To remove a goal, select **×** beside it.
+8. To remove a goal, select its remove button, such as **Remove OIII goal**.
 9. Select **Save**.
 
 ## Copy goals from a goal template
 
 1. In **New Project** or **Edit goals**, select **Add goal**.
 2. Select **From template**.
-3. Select a template, such as **HOO**.
-4. In **Edit goals**, confirm with **Apply template**. The template replaces the goals it shares with that subject.
+3. Select a template, such as **HOO**. In **New Project**, it replaces the goals in the sheet.
+4. In **Edit goals**, if the subject or panel already has goals, confirm with **Apply template**. The template replaces the goals it shares with that subject. If it has no goals, the template applies at once.
 5. If you need other values, change them.
 6. Select **Create Project** or **Save**.
 
-Your own templates show as *name* **(yours)**. To add or change templates, go to **Settings** › **Goal templates** and select **New template…**.
+Your own templates show as *name* **(yours)**. To add a template, go to **Settings** › **Goal templates** and select **New template…**. To change one of yours, open its row's actions menu there and select **Edit…**.
 
 ## See a project's groups
 
@@ -101,7 +99,7 @@ PlateVault puts sessions with the same rig and framing in one group. A rig gets 
 
 ## Remove a group
 
-1. In **Groups**, open the group's actions menu.
+1. In **Groups**, open the actions menu of a group that holds no sessions or goals.
 2. Select **Remove group…**.
 3. Confirm with **Remove group**.
 

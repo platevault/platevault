@@ -1,6 +1,6 @@
 # Match calibration masters
 
-PlateVault gives each light session its darks, flats and bias when you import it. These tasks show what each session got. They also set how close a match must be.
+When you import a light session, PlateVault looks for darks, flats and bias that match it. These tasks show each session's calibration status. They also set how close a match must be.
 
 ## Find sessions that need calibration
 
@@ -11,24 +11,24 @@ PlateVault gives each light session its darks, flats and bias when you import it
 
 A session is in this list when a dark, flat or bias is still open, or when a pinned file changed or went missing.
 
-## See which masters a session uses
+## Check a session's calibration status
 
 1. Select **Sessions** in the source list.
 2. Select the session.
 3. Read **Calibration**. It lists **Dark**, **Flat** and **Bias** in their own rows.
-4. Each row reads one state, such as **Dark pinned**, **Bias waiting** or **No Bias**.
+4. Each row reads one state, such as **Dark pinned**, **Flat suggested**, **Bias waiting** or **No Bias**.
 5. When a pinned file changed or went missing, the row adds **Dark file changed** or **Dark file missing**.
-6. If the page shows **Calibration matching still has to run for this session.**, matching has not run yet.
+6. If the page shows **Calibration matching still has to run for this session.**, the session waits for another matching run.
 
 ## See which masters a project uses
 
 1. Select **Projects** in the source list.
 2. Select the project.
 3. Select **Calibrate**.
-4. Read **Light sets**. Beside each night's lights, it shows **Flat**, **Dark** and **Bias** in their own columns.
+4. Read **Light sets**. It lists each session with lights in the next View. Beside each night's lights, it shows **Flat**, **Dark** and **Bias** in their own columns.
 5. Each column shows its state, such as **Pinned automatically** or **Waiting**.
-6. Below it, a pinned master reads as **Master** with its date and revision, such as **Master · 10 Oct 2026 (revision 2)**.
-7. Under the master, read how far it lies from the lights, such as **Same night** or **2 days apart**.
+6. Below a pinned or suggested state, read the source. A master reads as **Master** with its date and revision, such as **Master · 10 Oct 2026 (revision 2)**, or as **Master (revision 2)** without a date. A raw set reads as its session's name.
+7. Under the source, read how far it lies from the lights, such as **Same night**, **2 days apart** or **Date unknown**.
 8. Read **Calibration check**. Each row names a **Kind**, its **Source**, the **Master version** and the **Files in View**.
 9. If **Sessions to fix before Apply** shows, select a row to open that session.
 10. If **Calibration check** shows **Mixed dark versions**, point at it to see each dark version and the sessions that use it.
