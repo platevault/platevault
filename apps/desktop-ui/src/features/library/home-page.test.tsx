@@ -7,7 +7,7 @@
 import { QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, cleanup, render, screen, within } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { HomeDashboard_Serialize } from "@/api/ipc"
@@ -15,6 +15,7 @@ import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
 import { LOCALES, m } from "@/lib/i18n"
 import { HomePage } from "./home-page"
+import { SessionsPage } from "./sessions-page"
 
 const loose = (search: Record<string, unknown>) => search as Record<string, string>
 
@@ -22,7 +23,8 @@ function renderHome() {
   const root = createRootRoute()
   const tree = root.addChildren([
     createRoute({ getParentRoute: () => root, path: "/", component: HomePage, validateSearch: loose }),
-    createRoute({ getParentRoute: () => root, path: "/sessions", component: () => <h1>sessions page</h1>, validateSearch: loose }),
+    createRoute({ getParentRoute: () => root, path: "/sessions", component: SessionsPage, validateSearch: loose }),
+    createRoute({ getParentRoute: () => root, path: "/activity", component: () => <h1>activity page</h1>, validateSearch: loose }),
   ])
   const router = createRouter({ routeTree: tree, history: createMemoryHistory({ initialEntries: ["/"] }) })
   render(
@@ -63,10 +65,10 @@ const location = (n: number) => ({
 })
 const scan = (n: number) => ({ kind: "scan", operationId: `op-${n}` })
 
-function host(answer: (command: string) => unknown) {
-  mockIPC((command) => {
+function host(answer: (command: string, payload?: unknown) => unknown) {
+  mockIPC((command, payload) => {
     if (command.startsWith("plugin:event|")) return command === "plugin:event|listen" ? 1 : null
-    const given = answer(command)
+    const given = answer(command, payload)
     if (given !== undefined) return given
     if (command === "planning_home_criteria") return { criteria: null, revision: 0 }
     if (command === "library_new_captures") return { locations: [] }
@@ -100,8 +102,7 @@ describe("Home overflow (J18 S6)", () => {
     host((command) => (command === "home_dashboard" ? dashboard({ topLine: { needsTarget: 7, notInAnyProject: 0, needsCalibration: 0 }, newSessions: { needsTarget, notInProject: [], unreviewed: [], readyToAdd: [] } }) : undefined))
     const { router, user } = renderHome()
     await user.click(await screen.findByRole("button", { name: m.home_all({ count: "7" }) }))
-    await screen.findByText("sessions page")
-    expect(router.state.location.pathname).toBe("/sessions")
+    await waitFor(() => expect(router.state.location.pathname).toBe("/sessions"))
   })
 
   it.each(LOCALES)("keeps Status to five rows and links each list that is cut, in %s", async (locale) => {
@@ -138,5 +139,43 @@ describe("Home unread pending work (J18 S7)", () => {
     host((command) => (command === "home_dashboard" ? dashboard() : undefined))
     renderHome()
     expect(await screen.findByText(m.home_import_to_start())).toBeInTheDocument()
+  })
+})
+
+describe("Home links open the list Home counted (review of 840110f7)", () => {
+  it("opens Pending work as exactly its sessions, mixed kinds, not an unrelated one", async () => {
+    const needsTarget = ["a", "b", "c", "d", "e", "f"].map((id) => ({ session: summary(id), actions: [] }))
+    const notInProject = [{ session: summary("g"), actions: [] }]
+    host((command) => {
+      if (command === "home_dashboard") return dashboard({ topLine: { needsTarget: 6, notInAnyProject: 1, needsCalibration: 0 }, newSessions: { needsTarget, notInProject, unreviewed: [], readyToAdd: [] } })
+      if (command === "library_list_sessions") return [...["a", "b", "c", "d", "e", "f", "g"].map(summary), summary("unrelated")]
+      return undefined
+    })
+    const { router, user } = renderHome()
+    await user.click(await screen.findByRole("button", { name: m.home_all({ count: "7" }) }))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/sessions"))
+    expect(router.state.location.search).toMatchObject({ pending: "1" })
+    const table = await screen.findByRole("table", { name: m.sessions_table_label({ filter: m.sessions_filter_all() }) })
+    await waitFor(() => expect(within(table).getAllByRole("row").filter((r) => within(r).queryAllByRole("columnheader").length === 0)).toHaveLength(7))
+  })
+
+  it("sends All jobs to the running list, not to history", async () => {
+    host((command) => (command === "home_dashboard" ? dashboard({ runningWork: [1, 2, 3, 4, 5, 6].map(scan) }) : undefined))
+    const { router, user } = renderHome()
+    await user.click(await screen.findByRole("button", { name: m.home_all_jobs({ count: "6" }) }))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/activity"))
+    expect(router.state.location.search).toMatchObject({ running: "1" })
+  })
+
+  it("keeps a readable row and shows the calibration list's own error with Retry", async () => {
+    host((command) => {
+      if (command === "home_dashboard") return dashboard({ topLine: { needsTarget: 1, notInAnyProject: 0, needsCalibration: 2 }, newSessions: { needsTarget: [{ session: summary("a"), actions: [] }], notInProject: [], unreviewed: [], readyToAdd: [] } })
+      if (command === "library_list_sessions") throw new Error("read refused")
+      return undefined
+    })
+    renderHome()
+    const pending = (await screen.findByRole("heading", { name: m.home_pending_work() })).closest("section") as HTMLElement
+    expect(await within(pending).findByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+    expect(within(pending).getByText(m.home_pending_group({ group: m.sessions_filter_needs_target(), count: "1" }))).toBeInTheDocument()
   })
 })

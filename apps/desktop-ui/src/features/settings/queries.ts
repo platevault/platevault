@@ -18,6 +18,8 @@ import { libraryKey, libraryQuery } from "@/api/query"
 export const ACTIVITY_PAGE = 200
 
 export const locationsQuery = () => libraryQuery("libraryListLocations")
+/** Home's dashboard: Activity's running-jobs view (`?running=1`) lists its `runningWork`. */
+export const dashboardQuery = () => libraryQuery("homeDashboard", {})
 /** Every location's scans, newest first: Activity's list. */
 export const scansQuery = () => libraryQuery("libraryListOperations", null, 0, ACTIVITY_PAGE)
 /** Every location's frame count and footprint (LIB-FR-21), one read for the table. */

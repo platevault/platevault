@@ -22,14 +22,11 @@ import {
   type ExpectedSession,
   type HomeDashboard_Serialize,
   type HomeProject,
-  type HomeSession,
   type LocationState,
   library,
-  type ReadyToAdd,
   type RunningWork,
   type SessionAction,
   type SessionSummary,
-  type UnreviewedSession,
 } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -49,7 +46,9 @@ import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
 import { IngestionsTable, ROWS, useIngestions } from "./ingestions"
 import { HomeCalendar, TonightGoals } from "./home-planning"
+import { jobId, workTitle } from "@/components/domain/running-work"
 import { readError, Unavailable } from "./parts"
+import { PENDING_KINDS, type PendingKind, pendingWithCalibration, pendingWork, type WorkRow } from "./pending-work"
 import { dashboardQuery, homeWrite, locationsQuery, sessionsQuery } from "./queries"
 import { sessionLabel, useSessionSummaries } from "@/components/domain/session-label"
 import type { Messages } from "@/lib/i18n"
@@ -99,7 +98,7 @@ export function HomePage() {
       title: m.home_pending_work(),
       count: data ? work.length + data.topLine.needsCalibration : undefined,
       flush: data !== null,
-      actions: data ? allAction(m, follow, "home-pending", work.length + data.topLine.needsCalibration, { to: "/sessions" }) : [],
+      actions: data ? allAction(m, follow, "home-pending", work.length + data.topLine.needsCalibration, { to: "/sessions", search: { pending: "1" } }) : [],
       content: dashboardBody((d) => <PendingTable dashboard={d} rows={pendingRows} calibration={calibration} follow={follow} />),
     },
     {
@@ -119,7 +118,7 @@ export function HomePage() {
       flush: true,
       actions: [
         ...(activeLocations.length > shownLocations ? [{ id: "home-status-locations-all", label: m.home_all_locations({ count: formatCount(activeLocations.length) }), run: () => follow({ to: "/settings/locations" }) }] : []),
-        ...(jobs.length > shownJobs ? [{ id: "home-status-jobs-all", label: m.home_all_jobs({ count: formatCount(jobs.length) }), run: () => follow({ to: "/activity" }) }] : []),
+        ...(jobs.length > shownJobs ? [{ id: "home-status-jobs-all", label: m.home_all_jobs({ count: formatCount(jobs.length) }), run: () => follow({ to: "/activity", search: { running: "1" } }) }] : []),
       ],
       content: (
         <>
@@ -162,28 +161,6 @@ export function HomePage() {
 
 // Pending work -----------------------------------------------------------------
 
-type PendingKind = "needs-target" | "unreviewed" | "needs-calibration" | "not-in-project" | "ready-to-add"
-
-/** The kinds of pending work, in the order Home lists them. */
-const PENDING_KINDS: PendingKind[] = ["needs-target", "unreviewed", "needs-calibration", "not-in-project", "ready-to-add"]
-
-type WorkRow =
-  | { kind: "needs-target" | "not-in-project"; sessionId: string; summary: SessionSummary; actions: SessionAction[] }
-  | { kind: "unreviewed"; sessionId: string; item: UnreviewedSession; actions: SessionAction[] }
-  | { kind: "ready-to-add"; sessionId: string; item: ReadyToAdd; actions: SessionAction[] }
-  | { kind: "needs-calibration"; sessionId: string; summary: SessionSummary; actions: SessionAction[] }
-
-/** The dashboard's new sessions, in Home's order. Needs calibration rows come from the Library's own list. */
-function pendingWork(d: HomeDashboard_Serialize): WorkRow[] {
-  const session = (kind: "needs-target" | "not-in-project") => (h: HomeSession): WorkRow => ({ kind, sessionId: h.session.session.id, summary: h.session, actions: h.actions })
-  return [
-    ...d.newSessions.needsTarget.map(session("needs-target")),
-    ...d.newSessions.unreviewed.map((item): WorkRow => ({ kind: "unreviewed", sessionId: item.sessionId, item, actions: item.actions })),
-    ...d.newSessions.notInProject.map(session("not-in-project")),
-    ...d.newSessions.readyToAdd.map((item): WorkRow => ({ kind: "ready-to-add", sessionId: item.suggestion.sessionId, item, actions: item.actions })),
-  ]
-}
-
 function pendingGroup(m: Messages, kind: PendingKind): string {
   const group: Record<PendingKind, () => string> = {
     "needs-target": m.sessions_filter_needs_target,
@@ -197,12 +174,6 @@ function pendingGroup(m: Messages, kind: PendingKind): string {
 
 const workKey = (w: WorkRow) => `${w.kind}:${w.sessionId}${w.kind === "ready-to-add" || w.kind === "unreviewed" ? `:${w.item.projectId}` : ""}`
 const expectedOf = (summary: SessionSummary): ExpectedSession => ({ sessionId: summary.session.id, groupingRevision: summary.session.groupingRevision, decisionRevision: summary.session.decisionRevision })
-
-/** Dashboard rows plus the Library's needs-calibration sessions, in Home's order. */
-function pendingWithCalibration(dashboardRows: WorkRow[], calibrationSessions: SessionSummary[]): WorkRow[] {
-  const calibrationRows = calibrationSessions.map((summary): WorkRow => ({ kind: "needs-calibration", sessionId: summary.session.id, summary, actions: [] }))
-  return [...dashboardRows, ...calibrationRows].sort((a, b) => PENDING_KINDS.indexOf(a.kind) - PENDING_KINDS.indexOf(b.kind))
-}
 
 function PendingTable({ dashboard, rows: all, calibration, follow }: { dashboard: HomeDashboard_Serialize; rows: WorkRow[]; calibration: { isPending: boolean; error: unknown; refetch: () => unknown }; follow: Follow }) {
   const m = useMessages()
@@ -276,6 +247,7 @@ function PendingTable({ dashboard, rows: all, calibration, follow }: { dashboard
   const calibrationUnread = dashboard.topLine.needsCalibration > 0 && all.every((w) => w.kind !== "needs-calibration")
   const firstRun = dashboard.topLine.needsTarget + dashboard.topLine.notInAnyProject + dashboard.topLine.needsCalibration === 0 && all.length === 0
   const unreadEmpty = calibrationUnread && all.length === 0
+  const calibrationError = calibration.error ? { message: readError(m, calibration.error), onRetry: () => void calibration.refetch() } : undefined
   return (
     <>
       <BoxTable
@@ -289,9 +261,11 @@ function PendingTable({ dashboard, rows: all, calibration, follow }: { dashboard
         rowActions={(w): MenuItem[] => [...actions(w).slice(1), { id: "open", label: m.project_open_session(), run: () => follow(sessionLink(w.sessionId)) }]}
         onRowClick={(w) => follow(sessionLink(w.sessionId))}
         loading={unreadEmpty && calibration.isPending}
-        error={unreadEmpty && calibration.error ? { message: readError(m, calibration.error), onRetry: () => void calibration.refetch() } : undefined}
+        error={unreadEmpty && calibrationError ? calibrationError : undefined}
         empty={firstRun ? <EmptyState icon={Import} title={m.home_import_to_start()} action={<ActionButton action={{ id: "import", label: m.import_open(), opensDialog: true, run: () => follow({ to: "/import" }) }} />} /> : m.home_nothing_to_sort()}
       />
+      {/* Readable rows from the other lists stay; this list's own failure shows beside them. */}
+      {calibrationError && calibrationUnread && !unreadEmpty ? <ActionError message={calibrationError.message} onRetry={calibrationError.onRetry} /> : null}
       {adding ? <AddToProjectDialog session={adding.session} sessionName={adding.name} open onOpenChange={(open) => !open && setAdding(null)} /> : null}
     </>
   )
@@ -375,21 +349,6 @@ function LocationsTable({ locations: active, limit, loading, error, follow }: { 
   )
 }
 
-function workTitle(m: Messages, w: RunningWork): string {
-  switch (w.kind) {
-    case "scan":
-      return m.home_job_scan()
-    case "measurement":
-      return m.home_job_measurement()
-    case "import":
-      return m.import_open()
-    case "project":
-      return m.home_job_project({ name: w.projectName })
-    case "storage":
-      return w.action === "trash" ? m.common_move_to_trash() : w.action === "move" ? m.import_move() : m.import_copy()
-  }
-}
-
 function workLink(w: RunningWork): StepLink {
   switch (w.kind) {
     case "project":
@@ -397,14 +356,13 @@ function workLink(w: RunningWork): StepLink {
     case "import":
       return { to: "/import", search: { step: "run", import: w.importId } }
     default:
-      return { to: "/activity" }
+      return { to: "/activity", search: { running: "1" } }
   }
 }
 
 /** Background jobs other than imports, which show in Pending ingestions (PRJ-FR-17 section 4). */
 function JobsTable({ jobs, limit, follow }: { jobs: RunningWork[]; limit: number; follow: Follow }) {
   const m = useMessages()
-  const id = (w: RunningWork) => (w.kind === "project" ? w.operation.id : w.kind === "import" ? w.importId : w.operationId)
   const columns: Column<RunningWork>[] = [
     { id: "job", header: m.home_column_job(), rowHeader: true, truncate: true, sortValue: (w) => workTitle(m, w), cell: (w) => workTitle(m, w) },
     { id: "status", header: m.home_column_status(), static: true, cell: () => <StatusBadge kind="operation" value="running" /> },
@@ -414,7 +372,7 @@ function JobsTable({ jobs, limit, follow }: { jobs: RunningWork[]; limit: number
       label={m.home_jobs()}
       rows={jobs.slice(0, limit)}
       columns={columns}
-      getRowId={id}
+      getRowId={jobId}
       rowLabel={(w) => workTitle(m, w)}
       rowActions={(w) => [{ id: "open", label: m.verb_open(), run: () => follow(workLink(w)) }]}
       onRowClick={(w) => follow(workLink(w))}

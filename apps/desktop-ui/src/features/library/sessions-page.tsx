@@ -29,7 +29,8 @@ import { formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
-import { filterCountsQuery, issuesQuery, SESSION_PAGE, type SessionFilter, sessionsQuery } from "./queries"
+import { pendingSessionIds } from "./pending-work"
+import { dashboardQuery, filterCountsQuery, issuesQuery, SESSION_PAGE, type SessionFilter, sessionsQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 
 /** The Status facet's values, as `?filter=` carries them. */
@@ -70,7 +71,7 @@ function emptyTitle(m: Messages, filter: FilterParam): string {
   }
 }
 
-type Search = { filter?: string; issues?: string; q?: string; group?: string }
+type Search = { filter?: string; issues?: string; q?: string; group?: string; pending?: string }
 
 export function SessionsPage() {
   const m = useMessages()
@@ -88,13 +89,18 @@ export function SessionsPage() {
   const byNight = search.group === "night"
   const sessions = useQuery(sessionsQuery(filter === "all" ? null : FILTERS[filter]))
   const counts = useQuery(filterCountsQuery())
+  // `?pending=1`: exactly the sessions Home's Pending work counts (same function).
+  const pending = String(search.pending) === "1"
+  const dashboard = useQuery({ ...dashboardQuery(), enabled: pending })
+  const calibration = useQuery({ ...sessionsQuery("needs_calibration"), enabled: pending && (dashboard.data?.topLine.needsCalibration ?? 0) > 0 })
+  const pendingIds = pending && dashboard.data && (dashboard.data.topLine.needsCalibration === 0 || calibration.data) ? pendingSessionIds(dashboard.data, calibration.data ?? []) : null
   const issues = useQuery({ ...issuesQuery(), enabled: withIssues })
   const setParams = (patch: Partial<Search>) =>
     void navigate({ to: "/sessions", search: (prev: Search) => Object.fromEntries(Object.entries({ ...prev, ...patch }).filter(([, v]) => v !== undefined && v !== "")), replace: true })
 
   const withIssue = new Set((issues.data?.issues ?? []).flatMap((issue) => (issue.owner.kind === "session" ? [issue.owner.id] : [])))
   const needle = query.trim().toLowerCase()
-  const rows = (sessions.data ?? []).filter((s) => (!withIssues || withIssue.has(s.session.id)) && (needle === "" || sessionLabel(m, s.session).toLowerCase().includes(needle) || s.session.key.toLowerCase().includes(needle)))
+  const rows = (sessions.data ?? []).filter((s) => (!pending || pendingIds?.has(s.session.id)) && (!withIssues || withIssue.has(s.session.id)) && (needle === "" || sessionLabel(m, s.session).toLowerCase().includes(needle) || s.session.key.toLowerCase().includes(needle)))
   const count = (f: FilterParam): number | undefined => {
     const c = counts.data
     if (!c) return undefined
@@ -126,7 +132,7 @@ export function SessionsPage() {
     },
     { id: "provisional", header: m.status_provisional(), hideable: true, defaultHidden: true, sortValue: (s) => (s.provisional ? 1 : 0), cell: (s) => (s.provisional ? m.status_provisional() : "") },
   ]
-  const filtered = needle !== "" || filter !== "all" || withIssues
+  const filtered = needle !== "" || filter !== "all" || withIssues || pending
   const emptyText = needle ? m.sessions_no_match_query({ query: query.trim() }) : withIssues ? m.issues_none() : emptyTitle(m, filter)
   const emptyAction = filtered ? null : <ActionButton action={{ id: "import", label: m.import_open(), opensDialog: true, run: () => follow({ to: "/import" }) }} />
   const listed = sessions.data?.length ?? 0
