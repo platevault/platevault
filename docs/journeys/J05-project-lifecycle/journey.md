@@ -83,18 +83,23 @@ safe-by-construction or was explicitly reviewed.
   Sessions tab.
 - **Expect:** The Project is a page with the tabs Sessions, Calibrate, View
   and Output. It has no adaptive detail dock, side panel or bottom dock. Each
-  goal shows two labelled numbers, "in project" and "captured", computed from
-  the Project's own sessions, in hours and minutes for a time goal and as a
-  count for a frame goal. "in project" never exceeds "captured".
-- **Expect (negative):** A missing value is distinguishable from a real zero.
-  No part of the page is unreachable or clipped at the 1280×640 minimum.
+  goal shows two labelled numbers, "in project" and "captured", in hours and
+  minutes for a time goal and as a count for a frame goal. "in project" counts
+  the sessions the Project holds. "captured" counts those plus the matching
+  suggestions, so with two suggested frames and none held the counts are 0 and
+  2. "in project" never exceeds "captured".
+- **Expect (negative):** For a time goal an absent value reads as zero
+  (`sessions-tab.tsx:443` renders missing seconds as 0); the page does not
+  separate missing from zero. No part of the page is unreachable or clipped at the 1280×640 minimum.
 - **Trace:** `specs/063-clean-rebuild-contract/spec.md:165` (FR-022 Project
   page steps; FR-023 "in project" and "captured");
   `specs/065-project-goals/spec.md` PRJ-FR-04 (the two numbers);
   `apps/desktop-ui/src/features/projects/project-page.tsx:130-151`
   (`TabBody`, no dock), `:209-214` (tabs);
   `apps/desktop-ui/src/features/projects/sessions-tab.tsx:437-455` (goal
-  line, `in-project` and `captured` columns).
+  line, `in-project` and `captured` columns);
+  `crates/persistence/library/tests/project_progress.rs:470-480` (captured
+  includes suggestions).
 
 ### S4 — Track manifests and notes {#S4}
 - **Do:** Trigger any lifecycle-relevant change (creation, a source change,
@@ -156,8 +161,9 @@ safe-by-construction or was explicitly reviewed.
   the missing field (S1).
 - SC3: The last-remaining-source removal is always intercepted by a
   confirmation; every other removal is immediate (S2).
-- SC4: A goal's "in project" and "captured" numbers always come from the
-  Project's own sessions, and "in project" never exceeds "captured" (S3).
+- SC4: A goal's "in project" and "captured" numbers always follow the
+  rule in S3 ("in project" counts held sessions, "captured" adds matching
+  suggestions), and "in project" never exceeds "captured" (S3).
 - SC5: The manifest list length only grows; it never shrinks or replaces an
   existing entry (S4).
 - SC6: A tool launch whose working directory falls outside all registered
@@ -225,7 +231,8 @@ safe-by-construction or was explicitly reviewed.
   S1: New Project takes a name, subjects and rigs (goals, notes optional) and
   opens the new Project; folders are not created at creation. S3: the Project
   is a tabbed page with no adaptive dock, and goals show "in project" and
-  "captured". The older wizard, folder-outcome toast, duplicate-name-on-submit
+  "captured" ("captured" includes matching suggestions; for a time goal an
+  absent value reads as zero). The older wizard, folder-outcome toast, duplicate-name-on-submit
   error and dock text are gone from S1 and S3. S4: notes are saved from Edit… with Save; no
   autosave or byte counter. See G4.
   Evidence: specs 063 FR-022/FR-023, 065 PRJ-FR-01/05 (astro_plan-qegxd); new-project-dialog.tsx:57,

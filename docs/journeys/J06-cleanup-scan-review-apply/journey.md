@@ -50,21 +50,28 @@ ever touched without an acknowledged, reviewed step.
 ### S1 — Clean up a Project's View in Wrap up {#S1}
 - **Do:** From the Project menu, choose Wrap up…, and open the Clean up step.
 - **Expect:** The step lists the Project's View entries (Copies ticked by
-  default, Symlinks and files PlateVault did not place unticked) with kind,
-  other-Project references, retained-original evidence and size. Choosing
-  Clean up moves the ticked entries to the OS Trash and reports what was moved
-  and what was kept with a reason; proceeding with nothing ticked records the
-  step Skipped. `Output/` is never listed and never touched; Closing the
+  default, except a Copy that other Projects reference; Symlinks and files
+  PlateVault did not place unticked) with kind, other-Project references,
+  retained-original evidence and size. Choosing Clean up moves ticked Copies
+  and other files to the OS Trash. A ticked PlateVault symlink whose link is
+  verified is unlinked and its target is untouched; a link that has changed
+  stays in place. The step reports what was moved and what was kept with a
+  reason. An offer with no entries records the step Finished; clearing every
+  tick on a nonempty offer records it Skipped. `Output/` is never listed and never touched; Closing the
   Project keeps it.
-- **Expect (negative):** The Output tab only lists and copies files; it offers
-  no cleanup. Nothing moves until Clean up is confirmed, and a Closed or
+- **Expect (negative):** The Output tab offers no cleanup. It lists files,
+  copies them to Output, rescans, and opens the Kind/Channel editor on a file
+  row. Nothing moves until Clean up is confirmed, and a Closed or
   Archived Project offers no Wrap up.
 - **Trace:** `specs/070-results-reuse/spec.md:74` (RES-FR-06 Closing keeps
   `Output/`); `specs/063-clean-rebuild-contract/spec.md:165,167` (FR-022,
   FR-024 Wrap up steps); `specs/071-storage-custody/spec.md:103` (STO-FR-04);
   `apps/desktop-ui/src/features/projects/wrap-up.tsx:243-296` (View entries,
   preselection, Clean up or Skip); `apps/desktop-ui/src/features/projects/output-tab.tsx:111-131`
-  (Output tab: Copy to Output and Rescan only).
+  (Output tab: Copy to Output and Rescan), `:121,129` (file row opens the
+  Kind/Channel editor); `crates/platevault-core/src/wrap_up/clean_up.rs:360-409`
+  (symlink unlink, changed link kept); `wrap-up.tsx:304` (referenced Copies
+  start unticked).
 
 ### S2 — Choose a destination and generate the plan {#S2}
 - **Do:** Pick a destructive destination — Archive folder (default) or
@@ -162,17 +169,23 @@ ever touched without an acknowledged, reviewed step.
   the Trash step of a Project's Wrap up or from the library's Unusable
   clean-up. Each offer lists refused frames with their reason, never deletes
   permanently, and refuses a frame that another open Project's View links or
-  copies, and a calibration frame pinned on a session.
+  copies. The library's Unusable clean-up also refuses a calibration frame
+  pinned on a session (063 FR-021); Wrap up's Trash step does not.
 - **Expect (negative):** No path removes raw files from a session page, and
-  nothing is permanently deleted. Unsupported Trash refuses the item and
-  offers Keep files or Reveal location.
+  nothing is permanently deleted. Where the OS Trash is unsupported the item is
+  refused with no permanent-delete fallback. Required (071 STO-FR-05): the
+  refusal offers Keep files and Reveal location. Wrap up today shows only the
+  path and reason in its refusal table (`wrap-up.tsx:172-183`, `:360-389`),
+  not those buttons.
 - **Trace:** `specs/071-storage-custody/spec.md:102-104` (STO-FR-03 originals
   protected; STO-FR-04 Copies to the OS Trash, only a placed symlink is
   deleted; STO-FR-05 no permanent-delete fallback);
   `specs/063-clean-rebuild-contract/spec.md:164` (FR-021);
   `apps/desktop-ui/src/features/library/session-page.tsx:95-103` (session
   actions: Review frames, Correct metadata, Add to Project; no cleanup);
-  `apps/desktop-ui/src/features/projects/wrap-up.tsx:338-349` (Move to Trash).
+  `apps/desktop-ui/src/features/projects/wrap-up.tsx:338-349` (Move to Trash);
+  `crates/platevault-core/src/wrap_up/trash.rs:459-469` (pinned-calibration refusal,
+  library Unusable clean-up).
 
 ### S6 — Select frames and generate a session cleanup plan {#S6}
 - **Do:** Adjust the frame selection if needed, choose Archive or System
@@ -299,6 +312,9 @@ ever touched without an acknowledged, reviewed step.
   the Output tab no longer cleans `Output/`. S5: a session has no raw
   sub-frame cleanup; rejected originals reach the OS Trash only through Wrap
   up's Trash step or the library's Unusable clean-up. Destructive cleanup is
-  not restored. S2-S4, S6 and SC1-SC8 still describe the older plan flow (G12).
+  not restored. Clean up unlinks a verified PlateVault symlink and keeps a
+  changed one; an empty offer records Finished. S5's pinned-calibration
+  refusal is library-only, and the Keep files / Reveal location buttons are
+  required but not yet in Wrap up. S2-S4, S6 and SC1-SC8 still describe the older plan flow (G12).
   Evidence: specs 070 RES-FR-06, 071 STO-FR-03/04/05, 063 FR-021/FR-022;
   wrap-up.tsx:243-296, session-page.tsx:95-103 · by: agent (intent-gated)
