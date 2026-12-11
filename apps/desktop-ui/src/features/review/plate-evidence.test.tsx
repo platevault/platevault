@@ -32,7 +32,7 @@ const plane = (over: Partial<PlanePreview["statistics"]> = {}, masks: Partial<Ma
   index: 0,
   basis: { kind: "mono" },
   masks: { ...noMasks, ...masks },
-  statistics: { valid: 1000, min: 0, max: 4000, median: 1500, mad: 200, histogram: [1, 4, 9, 4], ...over },
+  statistics: { valid: 1000, min: 0, max: 4000, median: 1500, mad: 200, histogram: [100, 400, 350, 150], ...over },
 })
 
 type Tile = { level: number; x: number; y: number }
@@ -161,7 +161,8 @@ describe("plane basis on the plate (PIX-FR-03)", () => {
 describe("planeHistogram", () => {
   it("reads the plane's linear statistics", () => {
     const data = planeHistogram(plane(), { width: FRAME_WIDTH, height: FRAME_HEIGHT })
-    expect(data).toMatchObject({ bins: [1, 4, 9, 4], rangeMax: 4000, median: 1500, mad: 200, samples: 1000, total: FRAME_WIDTH * FRAME_HEIGHT })
+    expect(data).toMatchObject({ bins: [100, 400, 350, 150], rangeMax: 4000, median: 1500, mad: 200, samples: 1000, total: FRAME_WIDTH * FRAME_HEIGHT })
+    expect(data!.bins.reduce((sum, n) => sum + n, 0)).toBe(data!.samples)
   })
   it("is null without valid samples", () => {
     expect(planeHistogram(plane({ valid: 0, histogram: [] }), { width: 4, height: 4 })).toBeNull()
