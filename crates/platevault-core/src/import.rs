@@ -480,11 +480,8 @@ impl Library {
                 continue;
             }
             let Some(metadata) = &record.metadata else { continue };
-            let mut metadata = metadata.clone();
-            if let Some(frame_type) = item.user_type {
-                metadata.image_type = Some(image_type_text(frame_type).to_owned());
-            }
-            groups.entry(grouping::capture_key(&metadata).0).or_default().push(item);
+            let key = grouping::capture_key(&recorded_metadata(item, metadata)).0;
+            groups.entry(key).or_default().push(item);
         }
         if groups.is_empty() {
             return Ok(());
@@ -1507,10 +1504,7 @@ impl Library {
             }
             decisions.push(ReviewDecision {
                 asset_id,
-                frame_type: record
-                    .item
-                    .user_type
-                    .filter(|typed| Some(*typed) != record.item.classification),
+                frame_type: recorded_type(&record.item),
                 framing_label: record.item.framing_label.clone(),
             });
             if let Some(target_id) = record.item.target_id {
@@ -1905,7 +1899,10 @@ fn same_observation(left: &ObservationFingerprint, right: &ObservationFingerprin
 
 /// The "which camera?" question of a dark or bias whose header model names
 /// several of the rigs' cameras (LIB-AC-28), keeping the user's answer while
-/// it is still one of them. Flats and lights match without it.
+/// it is still one of them. An answer stays asked, and kept, when only the
+/// chosen camera of the model is left: the question is the model's
+/// cameras, never hidden under a saved answer. Flats and lights match
+/// without it.
 fn camera_question(
     item: &ImportItem,
     frame_type: NamingFrameType,
@@ -1920,8 +1917,12 @@ fn camera_question(
             | NamingFrameType::MasterBias
     );
     let model = trimmed(metadata.camera.as_deref()).filter(|_| asked)?;
-    let CameraResolution::Choose { camera_ids } = Camera::resolve_model(cameras, &model) else {
-        return None;
+    let camera_ids = match Camera::resolve_model(cameras, &model) {
+        CameraResolution::Choose { camera_ids } => camera_ids,
+        CameraResolution::Model { camera_id } if item.camera_choice == Some(camera_id) => {
+            vec![camera_id]
+        }
+        _ => return None,
     };
     let choices: Vec<ImportCameraOption> = camera_ids
         .iter()
@@ -2170,6 +2171,27 @@ pub(crate) fn classify(
 }
 
 /// The IMAGETYP text a user-set frame type is recorded as.
+/// The frame type review records on a frame: the user's type where it
+/// differs from the header's classification. Indexing writes it as the
+/// frame's IMAGETYP correction; Start keys sessions by it the same way.
+fn recorded_type(item: &ImportItem) -> Option<NamingFrameType> {
+    item.user_type.filter(|typed| Some(*typed) != item.classification)
+}
+
+/// `metadata` with what review records on the frame applied, as the
+/// frame reads once indexed: its [recorded type](recorded_type) and its
+/// framing label. Start derives a frame's capture key from it.
+fn recorded_metadata(item: &ImportItem, metadata: &CaptureMetadata) -> CaptureMetadata {
+    let mut metadata = metadata.clone();
+    if let Some(frame_type) = recorded_type(item) {
+        metadata.image_type = Some(image_type_text(frame_type).to_owned());
+    }
+    if let Some(label) = &item.framing_label {
+        metadata.framing_label = Some(label.clone());
+    }
+    metadata
+}
+
 const fn image_type_text(frame_type: NamingFrameType) -> &'static str {
     match frame_type {
         NamingFrameType::Light => "Light",

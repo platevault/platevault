@@ -8,14 +8,15 @@
 //! turns a Running operation Interrupted, and a retry of the same review resumes
 //! only from an installed copy that still holds the recorded identity and digest.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use platevault_model::{
     AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionPhase, AdoptionReview,
     AdoptionSource, AdoptionState, Availability, CalibrationRules, CandidateRef, Classification,
-    CreatedFile, LibraryError, LibraryErrorCode, Location, LocationRole, MasterProvenance,
-    NativePath, ObservationFingerprint, ReviewState, ReviewedSource, Revision,
+    CreatedFile, FileIdentity, LibraryError, LibraryErrorCode, Location, LocationRole,
+    MasterProvenance, NativePath, ObservationFingerprint, ReviewState, ReviewedSource, Revision,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -768,7 +769,7 @@ async fn register(
     master: &AdoptedMaster,
 ) -> Result<AdoptionOperation> {
     require_open(&load_review(conn, review.id).await?, expected)?;
-    let camera_id = import_camera_choice(conn, &review.source.sha256).await?;
+    let camera_id = import_camera_choice(conn, &review.source).await?;
     sqlx::query(
         "INSERT INTO adopted_masters (id, revision, kind, location_id, path_key, fingerprint, \
          content_sha256, classification, observed, review_id, source_asset_id, provenance, \
@@ -816,24 +817,42 @@ async fn register(
     load_operation(conn, id).await
 }
 
-/// The camera import review chose for the master file with these bytes, the
+/// The camera import review chose for the master file under review, the
 /// same answer its raw frames' sessions are confirmed on (LIB-FR-26,
-/// LIB-AC-28): the indexed import items holding `sha256` that answered, when
-/// they all name one camera that still exists. `None` leaves the master
-/// matching by its header model.
-async fn import_camera_choice(conn: &mut SqliteConnection, sha256: &str) -> Result<Option<Uuid>> {
-    let chosen: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT json_extract(i.detail, '$.camera.chosen') FROM import_items i \
-         WHERE i.sha256 = ?1 AND json_extract(i.detail, '$.indexed') = 1 \
+/// LIB-AC-28): the indexed import items that wrote this very file, at its
+/// location and path with its identity, when they name one camera that
+/// still exists. The SHA-256 must agree too, as evidence, never as the
+/// identity: another file with these bytes borrows no answer. `None`
+/// leaves the master matching by its header model.
+async fn import_camera_choice(
+    conn: &mut SqliteConnection,
+    source: &ReviewedSource,
+) -> Result<Option<Uuid>> {
+    let rows: Vec<(Option<String>, String)> = sqlx::query_as(
+        "SELECT json_extract(i.detail, '$.written'), json_extract(i.detail, '$.camera.chosen') \
+         FROM import_items i \
+         WHERE i.destination_location_id = ?1 AND i.destination_path = ?2 AND i.sha256 = ?3 \
+         AND json_extract(i.detail, '$.indexed') = 1 \
          AND json_extract(i.detail, '$.camera.chosen') IS NOT NULL \
          AND EXISTS (SELECT 1 FROM cameras c \
                      WHERE c.id = json_extract(i.detail, '$.camera.chosen'))",
     )
-    .bind(sha256)
+    .bind(source.location_id.to_string())
+    .bind(path_key(&source.relative_path))
+    .bind(&source.sha256)
     .fetch_all(&mut *conn)
     .await?;
-    match chosen.as_slice() {
-        [one] => Ok(Some(parse_uuid(one)?)),
+    let mut chosen = BTreeSet::new();
+    for (written, camera) in rows {
+        let Some(written) = written else { continue };
+        let written: FileIdentity = from_json(&written)?;
+        if source.fingerprint.identity.is_recorded(&written) {
+            chosen.insert(camera);
+        }
+    }
+    let mut chosen = chosen.into_iter();
+    match (chosen.next(), chosen.next()) {
+        (Some(one), None) => Ok(Some(parse_uuid(&one)?)),
         _ => Ok(None),
     }
 }
