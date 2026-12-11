@@ -614,6 +614,8 @@ async fn a_pinned_flat_whose_recorded_bytes_return_as_a_new_file_is_intact() {
     let other: Vec<u8> = recorded.iter().rev().copied().collect();
     assert_ne!(other, recorded, "same length, other bytes");
     std::fs::write(&path, &other).unwrap();
+    let edited = modified + std::time::Duration::from_secs(30);
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(edited).unwrap();
     reindex().await;
     assert_eq!(world.status().await.health.flat, PinHealth::Changed, "other bytes");
 
