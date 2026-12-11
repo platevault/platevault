@@ -1147,6 +1147,62 @@ async fn archive_refuses_a_session_another_open_project_holds() {
         .all(|item| item.destination.as_ref().is_some_and(|destination| destination.root == root)));
 }
 
+/// LIB-FR-18, LIB-AC-19 (astro_plan-efr8w): a frame trashed while a Closed or an
+/// Archived Project held it is still listed by that Project's own member row,
+/// marked Trashed; its sibling held frame is untouched. Both lifecycles close
+/// through `close_project`.
+#[tokio::test]
+async fn a_frozen_project_lists_its_trashed_frame_marked_trashed() {
+    for archive in [false, true] {
+        let world = world(ViewMode::Symlinks).await;
+        world.apply().await;
+        let trash = bin(&world);
+        skip_to_archive(&world, &trash).await;
+        let request = if archive {
+            let (location, _) = archive_location(&world).await;
+            let review =
+                world.library.wrap_up_archive_review(world.project, location.id).await.unwrap();
+            close_all(&world, &location, &review).await
+        } else {
+            CloseRequest {
+                project_id: world.project,
+                desired_revision: revision(&world).await,
+                archive: None,
+            }
+        };
+        let report = world.library.close_project(&request, trash.dyn_trash(), &Unattended).await;
+        let lifecycle = report.unwrap().lifecycle;
+        let expected = if archive { ProjectLifecycle::Archived } else { ProjectLifecycle::Closed };
+        assert_eq!(lifecycle, expected);
+
+        let catalog = world.catalog();
+        let (desired, before) =
+            catalog.project_desired_and_held_frames(world.project).await.unwrap();
+        let live: Vec<_> =
+            before.iter().filter(|frame| frame.state == HeldFrameState::Resolved).collect();
+        let [gone, kept, ..] = live.as_slice() else {
+            panic!("archive={archive}: needs two live held frames: {before:#?}");
+        };
+        let sha256 = catalog
+            .asset(gone.asset_id)
+            .await
+            .unwrap()
+            .fingerprint
+            .content_sha256
+            .expect("a hashed frame");
+        let frame = persistence_library::TrashedFrame { asset_id: gone.asset_id, sha256 };
+        catalog.record_trashed(Uuid::new_v4(), &[frame]).await.unwrap();
+
+        let (after_desired, after) =
+            catalog.project_desired_and_held_frames(world.project).await.unwrap();
+        assert_eq!(after_desired.captures, desired.captures, "archive={archive}: captures");
+        let state = |id: Uuid| after.iter().find(|frame| frame.asset_id == id).map(|f| f.state);
+        assert_eq!(state(gone.asset_id), Some(HeldFrameState::Trashed), "archive={archive}");
+        assert_eq!(state(kept.asset_id), Some(HeldFrameState::Resolved), "archive={archive}");
+        assert_eq!(after.len(), before.len(), "archive={archive}: still listed");
+    }
+}
+
 /// Put a new, empty folder at `root`'s path, the old one moved beside it:
 /// what a remount or a replaced folder leaves at a registered path.
 fn replace_folder(root: &Path) {
