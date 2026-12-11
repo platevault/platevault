@@ -272,7 +272,7 @@ fn paths(outputs: &[OutputObservation]) -> Vec<String> {
 }
 
 fn refused(error: &LibraryError, needle: &str) {
-    assert!(matches!(error, LibraryError::InvalidInput(_)), "{error}");
+    assert_eq!(error.code(), LibraryErrorCode::InvalidInput, "{error}");
     assert!(error.to_string().contains(needle), "{error} should name {needle}");
 }
 
@@ -300,6 +300,16 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, (String, SystemTime)> {
 // ── The watcher ──────────────────────────────────────────────────────────────
 /// Reading the recorded listing does not consult disk, preserves catalog order,
 /// and remains available after Close even when the Output folder is missing.
+/// The picker's start folder is the Project's own `Processing/`, resolved from its record.
+#[tokio::test]
+async fn the_library_resolves_the_projects_processing_folder() {
+    let world = World::new().await;
+    let found = world.library.project_processing_folder(world.project).await.unwrap();
+    assert_eq!(found, Some(world.processing()));
+    let unknown = world.library.project_processing_folder(Uuid::new_v4()).await.unwrap_err();
+    assert!(matches!(unknown, LibraryError::NotFound(_)), "{unknown:?}");
+}
+
 #[tokio::test]
 async fn project_output_list_reads_catalog_without_filesystem_access() {
     let world = World::new().await;
