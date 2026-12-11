@@ -43,17 +43,18 @@ impl Catalog {
         load_camera(&mut conn, id).await
     }
 
-    /// The camera each current session of `capture_key` was confirmed on,
-    /// `None` for a session with no confirmed camera: the sessions new
-    /// frames of that key join, and the answer they already hold.
+    /// The camera each current session of `capture_key` is linked to, by
+    /// model or by the user's confirmation, `None` for a session with no
+    /// camera link: the sessions new frames of that key join, and the camera
+    /// they already hold. An import never changes that camera.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog.
-    pub async fn confirmed_cameras_of_key(&self, capture_key: &str) -> Result<Vec<Option<Uuid>>> {
+    pub async fn linked_cameras_of_key(&self, capture_key: &str) -> Result<Vec<Option<Uuid>>> {
         let mut conn = self.reader().await?;
         let rows: Vec<Option<String>> = sqlx::query_scalar(
             "SELECT c.camera_id FROM sessions s \
-             LEFT JOIN session_cameras c ON c.session_id = s.id AND c.basis = 'confirmed' \
+             LEFT JOIN session_cameras c ON c.session_id = s.id \
              WHERE s.capture_key = ?1 AND s.superseded_by IS NULL \
              AND EXISTS (SELECT 1 FROM assets a JOIN locations l ON l.id = a.location_id \
                          WHERE a.session_id = s.id AND l.lifecycle = 'active')",
@@ -154,14 +155,17 @@ impl Catalog {
     }
 
     /// The camera the user confirms for calibration sessions at import: the
-    /// explicit match, replacing any link by model. Each session's decision
-    /// revision advances; the fresh expectations come back in input order.
-    /// A session already confirmed on this camera is left as it is.
+    /// explicit match. A session linked by model to this camera becomes
+    /// confirmed on it; a session already confirmed on it is left as it is.
+    /// A session linked to another camera, by model or by confirmation, is
+    /// never changed: an import does not re-link. Each written session's
+    /// decision revision advances; the fresh expectations come back in
+    /// input order.
     ///
     /// # Errors
     /// `NotFound` for an unknown camera or session; `Conflict` (with
     /// successors for a superseded session) for stale expectations, and
-    /// with none for a session already confirmed on another camera.
+    /// with none for a session linked to another camera.
     pub async fn confirm_session_camera(
         &self,
         expected: &[ExpectedSession],
@@ -173,8 +177,8 @@ impl Catalog {
             let link = CameraLink { camera_id, basis: CameraBasis::Confirmed };
             let mut confirmed = Vec::with_capacity(sessions.len());
             for session in sessions {
-                // A camera the user confirmed is never replaced: another
-                // answer is a conflict, the same one changes nothing.
+                // An existing link is never moved to another camera, however
+                // it was made; the same confirmed camera changes nothing.
                 match load_session_camera_link(conn, session.id).await? {
                     Some(CameraLink { camera_id: held, basis: CameraBasis::Confirmed })
                         if held == camera_id =>
@@ -186,7 +190,7 @@ impl Catalog {
                         });
                         continue;
                     }
-                    Some(CameraLink { basis: CameraBasis::Confirmed, .. }) => {
+                    Some(CameraLink { camera_id: held, .. }) if held != camera_id => {
                         return Err(LibraryError::Conflict {
                             id: session.id,
                             current: session.decision_revision,

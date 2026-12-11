@@ -1999,6 +1999,55 @@ async fn a_dark_of_one_matching_camera_never_joins_a_session_confirmed_on_anothe
     assert_eq!(raw_set_cameras(library).await, [a.id], "the earlier link stays");
 }
 
+/// The current dark raw sets and the camera each is linked to.
+async fn raw_set_sessions(library: &Library) -> Vec<(Uuid, Option<Uuid>)> {
+    let mut sessions = Vec::new();
+    for input in library.calibration_inputs(&InputQuery::default()).await.unwrap() {
+        if let Some(InputRef::RawSet { session_id, .. }) = input.input.input() {
+            let camera = library.catalog().session_camera(session_id).await.unwrap();
+            sessions.push((session_id, camera.map(|camera| camera.id)));
+        }
+    }
+    sessions
+}
+
+/// Round 8: an import never changes an existing raw set's camera, however
+/// it was linked. Scan a dark while only camera A matches (linked by model),
+/// edit A's model and add B with the original model, then Copy a dark of
+/// the same capture key: it is not asked, Start refuses naming both
+/// cameras, the source stays and the raw set still reads A.
+#[tokio::test]
+async fn a_copy_never_moves_a_raw_set_linked_by_model_to_another_camera() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let model = "ZWO ASI2600MM Pro";
+    let a = library.catalog().save_cameras(&[camera(model, Some("2600 A"))]).await.unwrap();
+    let a = a[0].clone();
+    dark(&fixture.calibration.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let calibration = fixture.calibration_id.unwrap();
+    assert_eq!(scan_support::scan_to_end(library, calibration).await.state, ScanState::Completed);
+    let before = raw_set_sessions(library).await;
+    assert_eq!(before.len(), 1);
+    let (session_id, camera_id) = before[0];
+    assert_eq!(camera_id, Some(a.id), "the scanned dark is linked to A by model");
+
+    let edited = Camera { model: "ZWO ASI294MM Pro".into(), ..a.clone() };
+    library.catalog().save_cameras(&[edited, camera(model, Some("2600 B"))]).await.unwrap();
+    let held = library.catalog().session_camera(session_id).await.unwrap().map(|c| c.id);
+    assert_eq!(held, Some(a.id), "a camera edit reassigns nothing");
+
+    let source = dark(&fixture.card.join("darks/dark_2.fits"), "2026-10-14T12:10:00");
+    let later = fixture.preview().await;
+    assert_eq!(item(&later, "darks/dark_2.fits").camera, None, "one matching camera: not asked");
+    let start = library.start_import(later.id, later.revision, ImportMode::Copy).await;
+    refused_camera(&start, "dark_2.fits");
+    let Err(LibraryError::InvalidField { message, .. }) = &start else { unreachable!() };
+    assert!(message.contains("2600 A") && message.contains("2600 B"), "{message}");
+    assert!(source.exists(), "the source stays");
+    let held = library.catalog().session_camera(session_id).await.unwrap().map(|c| c.id);
+    assert_eq!(held, Some(a.id), "the raw set still reads A");
+}
+
 /// Round 6 (2): with every camera of the model deleted, Recheck still asks
 /// the answered dark, with no choice left, and Start refuses it.
 #[tokio::test]
