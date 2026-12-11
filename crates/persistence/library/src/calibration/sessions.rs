@@ -39,6 +39,7 @@ use time::Date;
 use uuid::Uuid;
 
 use super::inventory::{self, Listed};
+use super::versions::{record_of, record_versions};
 use super::{light_capture, load_master, night_of};
 use crate::admission::read_calibration;
 use crate::project_output::require_open;
@@ -548,10 +549,11 @@ impl Catalog {
         Ok(found)
     }
 
-    /// Hide an adopted master (CAL-FR-16): refused while a Project uses it;
-    /// otherwise every session pinned to it, or offered it as a suggestion,
-    /// needs calibration again and is matched again, without it. The file and
-    /// its adoption stay. Returns those sessions.
+    /// Hide an adopted master with all its versions (CAL-FR-16): refused
+    /// while a Project uses any of them; otherwise every session pinned to
+    /// one, or offered one as a suggestion, needs calibration again and is
+    /// matched again, without it. The files and their adoption stay. Returns
+    /// those sessions.
     ///
     /// # Errors
     /// `NotFound` for an unknown master; `InvalidInput` for a hidden master
@@ -564,21 +566,39 @@ impl Catalog {
                     "master {master_id} is already hidden"
                 )));
             }
-            let input = InputRef::Master { master_id, revision: master.revision };
-            let released = release_input(conn, &input).await?;
-            sqlx::query("UPDATE adopted_masters SET hidden_at = ?2 WHERE id = ?1")
-                .bind(master_id.to_string())
-                .bind(now()?)
-                .execute(&mut *conn)
-                .await?;
-            released
+            let record = record_of(conn, master_id).await?;
+            let versions = record_versions(conn, record).await?;
+            let mut projects = BTreeSet::new();
+            for version in &versions {
+                let input = InputRef::Master { master_id: version.id, revision: version.revision };
+                let used = input_use(conn, &input).await?;
+                projects.extend(used.projects.into_iter().map(|project| project.name));
+            }
+            if !projects.is_empty() {
+                return Err(LibraryError::InvalidInput(format!(
+                    "master {master_id} is used by the Project(s) {}",
+                    projects.into_iter().collect::<Vec<_>>().join(", ")
+                )));
+            }
+            let at = now()?;
+            let mut released = BTreeSet::new();
+            for version in versions {
+                let input = InputRef::Master { master_id: version.id, revision: version.revision };
+                released.extend(release_input(conn, &input).await?);
+                sqlx::query("UPDATE adopted_masters SET hidden_at = ?2 WHERE id = ?1")
+                    .bind(version.id.to_string())
+                    .bind(&at)
+                    .execute(&mut *conn)
+                    .await?;
+            }
+            released.into_iter().collect::<Vec<_>>()
         });
         Ok(released)
     }
 
-    /// Restore a hidden master (CAL-FR-16): sessions still waiting for a
-    /// calibration are matched again. Pins and No choices are never touched,
-    /// so a restored master replaces no pin.
+    /// Restore a hidden master with all its versions (CAL-FR-16): sessions
+    /// still waiting for a calibration are matched again. Pins and No choices
+    /// are never touched, so a restored master replaces no pin.
     ///
     /// # Errors
     /// `NotFound` for an unknown master; `InvalidInput` for one not hidden.
@@ -590,10 +610,14 @@ impl Catalog {
                     "master {master_id} is not hidden"
                 )));
             }
-            sqlx::query("UPDATE adopted_masters SET hidden_at = NULL WHERE id = ?1")
-                .bind(master_id.to_string())
-                .execute(&mut *conn)
-                .await?;
+            let record = record_of(conn, master_id).await?;
+            sqlx::query(
+                "UPDATE adopted_masters SET hidden_at = NULL WHERE id = ?1 OR id IN \
+                 (SELECT version_id FROM adopted_master_versions WHERE master_id = ?1)",
+            )
+            .bind(record.to_string())
+            .execute(&mut *conn)
+            .await?;
             calibration_arrived(conn).await?;
         });
         Ok(())

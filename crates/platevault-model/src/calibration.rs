@@ -772,6 +772,75 @@ pub struct AdoptedMaster {
     /// matched, suggested or assigned until restored.
     #[serde(default)]
     pub hidden: bool,
+    /// The library master this file is a dated version of (CAL-FR-14), or
+    /// `None` for the master record itself. Hide and Restore act on a record
+    /// with all its versions; each version is matched and pinned on its own.
+    #[serde(default)]
+    pub version_of: Option<Uuid>,
+}
+
+/// Why `candidate` cannot be added as a dated version of the library master
+/// `record` (CAL-FR-14): the record holds one kind, camera and the settings
+/// matching checks for that kind, so a version must share them. A value
+/// matching needs that is unknown on either side is never a match. `None`
+/// when it can.
+#[must_use]
+pub fn master_version_mismatch(
+    record: &AdoptedMaster,
+    candidate: &AdoptedMaster,
+) -> Option<&'static str> {
+    fn known<T: PartialEq>(a: Option<&T>, b: Option<&T>) -> bool {
+        matches!((a, b), (Some(a), Some(b)) if a == b)
+    }
+    fn differ<T: PartialEq>(a: Option<&T>, b: Option<&T>) -> bool {
+        matches!((a, b), (Some(a), Some(b)) if a != b)
+    }
+    let (r, c) = (&record.observed, &candidate.observed);
+    if record.kind != candidate.kind {
+        return Some("kind");
+    }
+    if !known(r.camera.as_ref(), c.camera.as_ref())
+        || differ(r.camera_id.as_ref(), c.camera_id.as_ref())
+    {
+        return Some("camera");
+    }
+    if !known(r.binning_x.as_ref(), c.binning_x.as_ref())
+        || !known(r.binning_y.as_ref(), c.binning_y.as_ref())
+    {
+        return Some("binning");
+    }
+    if !known(r.width.as_ref(), c.width.as_ref()) || !known(r.height.as_ref(), c.height.as_ref()) {
+        return Some("sensor size");
+    }
+    if record.kind == InputKind::Flat {
+        // Flats match on channel and optical train (CAL-FR-21), not on
+        // gain, offset or temperature.
+        if !known(r.filter.as_ref(), c.filter.as_ref()) {
+            return Some("filter");
+        }
+        if r.telescope != c.telescope || r.focal_length_mm != c.focal_length_mm {
+            return Some("optical train");
+        }
+        return None;
+    }
+    if r.gain != c.gain {
+        return Some("gain");
+    }
+    if r.offset != c.offset {
+        return Some("offset");
+    }
+    if r.readout_mode != c.readout_mode {
+        return Some("readout mode");
+    }
+    if r.set_temperature_c != c.set_temperature_c {
+        return Some("temperature");
+    }
+    if record.kind == InputKind::Dark
+        && !known(r.exposure_seconds.as_ref(), c.exposure_seconds.as_ref())
+    {
+        return Some("exposure");
+    }
+    None
 }
 
 // ── Custody (STO seam) ───────────────────────────────────────────────────────

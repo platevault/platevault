@@ -1324,6 +1324,23 @@ export const commands = {
 	 */
 	calibrationRestoreMaster: (masterId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("calibration_restore_master", { masterId })),
 	/**
+	 *  Add an adopted master as a dated version of a library master (CAL-FR-14,
+	 *  CAL-AC-16). No pin moves. Returns the record's versions in capture order.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master; `InvalidInput` naming why the file
+	 *  cannot be a version (kind, camera or settings differ, a duplicate, a
+	 *  hidden master, or one that already has or is a version).
+	 */
+	calibrationAddMasterVersion: (masterId: string, versionId: string) => typedError<AdoptedMaster_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_add_master_version", { masterId, versionId })),
+	/**
+	 *  The dated versions of a library master, in capture order (CAL-FR-14).
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master.
+	 */
+	calibrationMasterVersions: (masterId: string) => typedError<AdoptedMaster_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_master_versions", { masterId })),
+	/**
 	 *  Every raw set's calibration process; one without a process gets one
 	 *  awaiting Stack.
 	 * 
@@ -2473,6 +2490,12 @@ export type AdoptedMaster_Deserialize = {
 	 *  matched, suggested or assigned until restored.
 	 */
 	hidden?: boolean,
+	/**
+	 *  The library master this file is a dated version of (CAL-FR-14), or
+	 *  `None` for the master record itself. Hide and Restore act on a record
+	 *  with all its versions; each version is matched and pinned on its own.
+	 */
+	versionOf?: string | null,
 };
 
 /**
@@ -2496,6 +2519,12 @@ export type AdoptedMaster_Serialize = {
 	 *  matched, suggested or assigned until restored.
 	 */
 	hidden: boolean,
+	/**
+	 *  The library master this file is a dated version of (CAL-FR-14), or
+	 *  `None` for the master record itself. Hide and Restore act on a record
+	 *  with all its versions; each version is matched and pinned on its own.
+	 */
+	versionOf: string | null,
 };
 
 /**  A new file below a registered Calibration location. */
