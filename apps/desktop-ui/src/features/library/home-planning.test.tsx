@@ -139,6 +139,9 @@ const PLANNED_ROWS = [
   { target: { id: "t-m31", designation: "M 31" } },
 ]
 
+/** How the name read answers: all names, all but the first, or a refusal. */
+let rowsRead: "all" | "partial" | "fail" = "all"
+
 /** Home's other reads: no location, no capture, no issue. */
 function quietHome(command: string): unknown {
   if (command === "library_list_locations") return []
@@ -157,7 +160,10 @@ function renderHome(t: Tonight_Serialize, cal: PlanningCalendar_Serialize | (() 
     if (command === "plugin:event|unlisten") return null
     if (command === "home_dashboard") return dashboard(t)
     if (command === "planning_home_criteria") return { criteria: t.criteria, revision: t.criteria ? 1 : 0 }
-    if (command === "planning_target_rows") return { rows: PLANNED_ROWS }
+    if (command === "planning_target_rows") {
+      if (rowsRead === "fail") throw PERSISTENCE
+      return { rows: rowsRead === "partial" ? PLANNED_ROWS.slice(1) : PLANNED_ROWS }
+    }
     if (command === "planning_calendar") {
       asked.push((args as { query: unknown }).query)
       return typeof cal === "function" ? cal() : cal
@@ -194,6 +200,7 @@ afterAll(() => {
   globalThis.ResizeObserver = original
 })
 afterEach(() => {
+  rowsRead = "all"
   cleanup()
   clearMocks()
   act(() => setLocale("en-GB"))
@@ -231,6 +238,25 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     // The card names the night's Targets in schedule order, and no unavailable notice stands over the calendar.
     expect(screen.getByText(formatList(PLANNED_ROWS.map((r) => r.target.designation)))).toBeInTheDocument()
     expect(within(cal).queryByText(m.home_planned_unavailable())).toBeNull()
+  })
+
+  it("lists every planned Target: one the name read lacks shows its id, in plan order", async () => {
+    rowsRead = "partial"
+    const { user } = renderHome(tonight())
+    const cal = await region(m.home_calendar())
+    await within(cal).findByRole("grid", { name: m.home_calendar_label({ site: "Backyard" }) })
+    await user.hover(night(TONIGHT))
+    expect(await screen.findByText(formatList(["t-ngc7000", "M 31"]), {}, { timeout: 2000 })).toBeInTheDocument()
+  })
+
+  it("shows a read error with Retry, not an unknown list, when the name read fails", async () => {
+    rowsRead = "fail"
+    const { user } = renderHome(tonight())
+    const cal = await region(m.home_calendar())
+    await within(cal).findByRole("grid", { name: m.home_calendar_label({ site: "Backyard" }) })
+    await user.hover(night(TONIGHT))
+    expect(await screen.findByRole("button", { name: m.verb_retry() }, { timeout: 2000 })).toBeInTheDocument()
+    expect(screen.queryByText(m.calendar_plan_unknown())).toBeNull()
   })
 
   it("offers Retry when the calendar can't be read, and draws the nights once it can", async () => {

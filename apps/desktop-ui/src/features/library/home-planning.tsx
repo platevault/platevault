@@ -235,8 +235,10 @@ export function HomeCalendar({ tonight, reason }: { tonight: string | null; reas
   // A night's plan in schedule order; its names wait on their read.
   const plannedNames = (ids: string[]) => {
     if (ids.length === 0) return "–"
+    if (plannedRows.error) return <ActionError message={readError(m, plannedRows.error)} onRetry={() => void plannedRows.refetch()} />
     if (!plannedRows.data) return <UnknownValue label={m.calendar_plan_unknown()} />
-    return formatList(ids.flatMap((id) => designations.get(id) ?? []))
+    // Every planned Target is listed: one the read doesn't name shows its id.
+    return formatList(ids.map((id) => designations.get(id) ?? id))
   }
   const nights = data.nights.map((n: CalendarNight_Serialize): CalendarNight => {
     const moon = moonTonight(n.moon)
