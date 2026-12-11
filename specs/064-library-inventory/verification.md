@@ -1,6 +1,6 @@
 # Library inventory: backend verification
 
-**Not ready to close.** Backend results: 45 verified, 29 partial and 3 missing. The [specification](spec.md) skips LIB-AC-44. Sixteen priority-2 bugs came from this review. Each one blocks `astro-plan-mol-tih` and carries `Spec: 064-library-inventory`.
+**Not ready to close.** Backend results: 44 verified, 30 partial and 3 missing. The [specification](spec.md) skips LIB-AC-44. Sixteen priority-2 bugs came from this review. Each one blocks `astro-plan-mol-tih` and carries `Spec: 064-library-inventory`.
 
 Reviewed main at `45ef61943a5b9582287effa5426d3a8bb371806c` for `astro-plan-mol-tih`. The Library rebuild began in `f87cbe791`. The current Project model supersedes its early Project assumptions. Setup follows D-W172 and D-W175, not the superseded criteria form. Checkmarks cover backend behavior only. **UI: w1 (astro-plan-4zm11)** owns every rendered control, route, label and interaction. This report makes no UI verdict.
 
@@ -43,7 +43,7 @@ Evidence paths are relative to the reviewed commit. C = `crates/platevault-core/
 - [ ] **LIB-FR-20: partial** ([spec:109](spec.md#L109)). `C/frame_review_intake.rs:138,206` gates Finish and permits reopen. `C/apply_held_ready.rs:155` tests open Project propagation. The session list cannot request the next Needs review row. `astro_plan-yrz6j`. Corrections table: UI: w1 (astro-plan-4zm11).
 - [x] **LIB-FR-21: verified** ([spec:110](spec.md#L110)). `C/preferences.rs:30,68,300` checks per-user persistence, reset and dark/light pairing. `P/location_inventory.rs:29` tests footprints. `IPC/commands/appearance.rs:100` injects stored preferences. Layout, OS theme changes and first paint: UI: w1 (astro-plan-4zm11).
 - [ ] **LIB-FR-22: partial** ([spec:111](spec.md#L111)). `C/library_cleanup.rs:95,122,873` covers read-only duplicate review, same-location copies and confirmed trash. Session summaries lack the required listing and byte total. `astro_plan-g7m9f`. Row badges: UI: w1 (astro-plan-4zm11).
-- [x] **LIB-FR-23: verified** ([spec:112](spec.md#L112)). `C/session_calibration.rs:330,381,507,547` exercises post-ingest matching, stable pins, generation checks and drift. `C/session_matching.rs:165-351` checks the per-kind ranking.
+- [ ] **LIB-FR-23: partial** ([spec:112](spec.md#L112)). `C/session_calibration.rs:330,381,507,547` exercises post-ingest matching, stable pins, generation checks and drift. `C/session_matching.rs:165-351` checks the per-kind ranking. As in LIB-AC-33, no test shows the session leave Needs calibration once the recorded bytes return (`astro_plan-cvobn`).
 - [ ] **LIB-FR-24: partial** ([spec:113](spec.md#L113)). `C/import.rs:1357,1374` checks review framing and merge. Matching runs after filing. ImportSession has no per-kind calibration decision. `astro_plan-1jxbj`.
 - [ ] **LIB-FR-25: partial** ([spec:114](spec.md#L114)). `C/session_calibration.rs:381,614` checks waiting-only matching and reassignment. Import cannot preview recipients or opt No sessions into the incoming set. `astro_plan-wcxhw`.
 - [ ] **LIB-FR-26: partial** ([spec:115](spec.md#L115)). `P/rig_versions.rs:461,652,687` covers version inheritance and catalog camera links. `C/session_calibration.rs:465,484` covers defaults. Import cannot supply the ambiguous model’s camera. `astro_plan-n9xrh`.
