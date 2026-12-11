@@ -1,5 +1,7 @@
 # Feature Specification: Design v4 — Unified Detail Layout & Shell
 
+> **Status: Superseded** by spec 054 (detail panel), spec 043 (theming and layout) and spec 063 (rebuild shell) (2026-12-11). See specs/054-adaptive-detail-dock/spec.md and specs/063-clean-rebuild-contract/spec.md.
+
 **Feature Branch**: `design-v4-implementation`
 
 **Created**: 2026-06-10
