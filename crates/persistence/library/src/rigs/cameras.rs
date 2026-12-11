@@ -388,72 +388,145 @@ pub async fn load_session_camera_link(
     .transpose()
 }
 
-/// The camera a raw set reads, derived when read (LIB-FR-26): a link the
-/// user confirmed; else the one camera every member's import chose in
-/// review ([`load_import_camera`]); else a link made by model; else `None`,
-/// a set that needs an answer. An import never writes a set's link, so a
-/// frame one import transferred never labels frames it did not: a member
-/// with no import answer, or members that disagree, leave no import camera.
-/// The import's answer outranks a link by model, a guess from the header
-/// that a camera edit after Start can point elsewhere.
+/// The camera a raw set reads, derived when read (LIB-FR-26).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SetCamera {
+    /// A link the user confirmed, the one camera every member's import chose
+    /// for its verified bytes, or a link made by model.
+    Linked(CameraLink),
+    /// Members hold import answers that do not settle one camera: a member
+    /// without one, members that disagree, a member whose bytes changed
+    /// since the import, a member still waiting to be indexed, or a chosen
+    /// camera that no longer exists. Only a confirmed link overrides it; it
+    /// never falls back to a link by model or the header.
+    NeedsAnswer,
+    /// No link and no import answer: the header model decides.
+    Unlinked,
+}
+
+impl SetCamera {
+    /// The link, `None` for a set that needs an answer or has none.
+    #[must_use]
+    pub const fn link(self) -> Option<CameraLink> {
+        match self {
+            Self::Linked(link) => Some(link),
+            Self::NeedsAnswer | Self::Unlinked => None,
+        }
+    }
+}
+
+/// The camera a raw set reads ([`SetCamera`]): a link the user confirmed;
+/// else what its members' imports chose in review ([`load_import_camera`]);
+/// else a link made by model. An import never writes a set's link, so a
+/// frame one import transferred never labels frames it did not. The
+/// import's answer outranks a link by model, a guess from the header that a
+/// camera edit after Start can point elsewhere, and so does a set its
+/// imports leave unsettled.
+pub async fn load_set_camera(conn: &mut SqliteConnection, session_id: Uuid) -> Result<SetCamera> {
+    let stored = load_session_camera_link(conn, session_id).await?;
+    if let Some(link @ CameraLink { basis: CameraBasis::Confirmed, .. }) = stored {
+        return Ok(SetCamera::Linked(link));
+    }
+    match load_import_camera(conn, session_id).await? {
+        ImportCamera::Chosen(camera_id) => {
+            Ok(SetCamera::Linked(CameraLink { camera_id, basis: CameraBasis::Confirmed }))
+        }
+        ImportCamera::Unsettled => Ok(SetCamera::NeedsAnswer),
+        ImportCamera::None => Ok(stored.map_or(SetCamera::Unlinked, SetCamera::Linked)),
+    }
+}
+
+/// [`load_set_camera`] as a link: `None` for a set that needs an answer or
+/// has no link.
 pub async fn load_effective_camera_link(
     conn: &mut SqliteConnection,
     session_id: Uuid,
 ) -> Result<Option<CameraLink>> {
-    let stored = load_session_camera_link(conn, session_id).await?;
-    if let Some(link @ CameraLink { basis: CameraBasis::Confirmed, .. }) = stored {
-        return Ok(Some(link));
-    }
-    if let Some(camera_id) = load_import_camera(conn, session_id).await? {
-        return Ok(Some(CameraLink { camera_id, basis: CameraBasis::Confirmed }));
-    }
-    Ok(stored)
+    Ok(load_set_camera(conn, session_id).await?.link())
 }
 
-/// The one camera the import items of every member asset of a session
-/// chose, by the asset each indexed: `None` when a member has no indexed
-/// import item with a camera, members disagree, or that camera no longer
-/// exists. Every member counts, trashed or not, so a frame hidden for a
-/// while still holds its answer back.
+/// What the import items of a session's members chose.
+enum ImportCamera {
+    /// No member has an import answer, indexed or waiting to be.
+    None,
+    /// Every member's indexed import item chose this camera for the bytes
+    /// the member still holds, and it exists.
+    Chosen(Uuid),
+    /// Some member has an answer, but they do not settle one camera.
+    Unsettled,
+}
+
+/// What the import items of every member asset of a session chose, by the
+/// asset each indexed. An answer holds only while the member's verified
+/// digest is the one the import approved: replaced bytes drop it, and the
+/// set then needs an answer. A member still waiting to be indexed by a
+/// started import, at the landed destination, holds the set unsettled, so
+/// no matcher reads it before the answer is recorded. Every member counts,
+/// trashed or not, so a frame hidden for a while still holds its answer
+/// back.
 // shortcut: scans import item JSON per read; index `indexedAsset` if import
 // history grows large.
-pub async fn load_import_camera(
+async fn load_import_camera(
     conn: &mut SqliteConnection,
     session_id: Uuid,
-) -> Result<Option<Uuid>> {
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT m.asset_id, json_extract(i.detail, '$.camera.chosen') FROM session_members m \
-         LEFT JOIN import_items i ON json_extract(i.detail, '$.indexedAsset') = m.asset_id \
-         AND json_extract(i.detail, '$.indexed') = 1 \
-         AND json_extract(i.detail, '$.camera.chosen') IS NOT NULL \
-         WHERE m.session_id = ?1",
+) -> Result<ImportCamera> {
+    let rows: Vec<(i64, Option<String>, i64)> = sqlx::query_as(
+        "SELECT \
+           (SELECT count(*) FROM import_items i \
+            WHERE json_extract(i.detail, '$.indexedAsset') = m.asset_id \
+            AND json_extract(i.detail, '$.indexed') = 1 \
+            AND json_extract(i.detail, '$.camera.chosen') IS NOT NULL), \
+           (SELECT group_concat(DISTINCT json_extract(i.detail, '$.camera.chosen')) \
+            FROM import_items i \
+            WHERE json_extract(i.detail, '$.indexedAsset') = m.asset_id \
+            AND json_extract(i.detail, '$.indexed') = 1 \
+            AND json_extract(i.detail, '$.camera.chosen') IS NOT NULL \
+            AND i.sha256 = a.content_sha256), \
+           (SELECT count(*) FROM import_items i JOIN import_operations o ON o.id = i.op_id \
+            WHERE o.state IN ('running', 'interrupted') \
+            AND json_extract(i.detail, '$.landed') = 1 \
+            AND json_extract(i.detail, '$.indexed') = 0 \
+            AND json_extract(i.detail, '$.camera.chosen') IS NOT NULL \
+            AND i.destination_location_id = a.location_id \
+            AND i.destination_path = a.path_key) \
+         FROM session_members m JOIN assets a ON a.id = m.asset_id WHERE m.session_id = ?1",
     )
     .bind(session_id.to_string())
     .fetch_all(&mut *conn)
     .await?;
-    if rows.is_empty() || rows.iter().any(|(_, chosen)| chosen.is_none()) {
-        return Ok(None);
+    if rows.iter().any(|(_, _, waiting)| *waiting > 0) {
+        return Ok(ImportCamera::Unsettled);
     }
-    let chosen: BTreeSet<&str> = rows.iter().filter_map(|(_, chosen)| chosen.as_deref()).collect();
-    let [one] = chosen.into_iter().collect::<Vec<_>>()[..] else { return Ok(None) };
+    if rows.iter().all(|(answered, _, _)| *answered == 0) {
+        return Ok(ImportCamera::None);
+    }
+    let mut chosen = BTreeSet::new();
+    for (_, verified, _) in &rows {
+        let Some(verified) = verified else { return Ok(ImportCamera::Unsettled) };
+        chosen.extend(verified.split(','));
+    }
+    let [one] = chosen.into_iter().collect::<Vec<_>>()[..] else {
+        return Ok(ImportCamera::Unsettled);
+    };
     let camera_id = parse_uuid(one)?;
     let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM cameras WHERE id = ?1")
         .bind(camera_id.to_string())
         .fetch_optional(&mut *conn)
         .await?;
-    Ok(exists.map(|_| camera_id))
+    Ok(exists.map_or(ImportCamera::Unsettled, |_| ImportCamera::Chosen(camera_id)))
 }
 
 /// The camera a session was taken with: the camera its raw set reads
-/// ([`load_effective_camera_link`]), else the camera of the rig version it
-/// recorded.
+/// ([`load_set_camera`]), else the camera of the rig version it recorded.
+/// A set that needs an answer names none.
 pub async fn load_session_camera(
     conn: &mut SqliteConnection,
     session_id: Uuid,
 ) -> Result<Option<Camera>> {
-    let camera_id = match load_effective_camera_link(conn, session_id).await? {
-        Some(link) => Some(link.camera_id),
-        None => load_session_rig_version(conn, session_id)
+    let camera_id = match load_set_camera(conn, session_id).await? {
+        SetCamera::Linked(link) => Some(link.camera_id),
+        SetCamera::NeedsAnswer => None,
+        SetCamera::Unlinked => load_session_rig_version(conn, session_id)
             .await?
             .and_then(|version| version.optics.camera_id),
     };

@@ -1563,9 +1563,16 @@ impl Library {
             let Some((asset_id, _)) =
                 found.filter(|(_, identity)| same_identity(identity, written))
             else {
-                skipped.push(destination_changed(record, path));
+                skipped.push(destination_changed(record, path, "no frame with the identity"));
                 continue;
             };
+            // A camera answer binds to the bytes review approved: hash the
+            // indexed frame first, so changed bytes never read the answer.
+            let chosen = record.item.camera.as_ref().and_then(|question| question.chosen);
+            if chosen.is_some() && !self.holds_approved_bytes(asset_id, &record.item).await? {
+                skipped.push(destination_changed(record, path, "no frame with the bytes approved"));
+                continue;
+            }
             decisions.push(ReviewDecision {
                 asset_id,
                 frame_type: recorded_type(&record.item),
@@ -1638,6 +1645,22 @@ impl Library {
             self.catalog().associate_target(&sessions, target.id).await?;
         }
         Ok(())
+    }
+
+    /// Whether the indexed frame `asset_id` holds the bytes review approved
+    /// for `item` (its SHA-256), hashing it now and binding the digest to its
+    /// observation. Bytes that changed while hashing count as different.
+    async fn holds_approved_bytes(
+        &self,
+        asset_id: Uuid,
+        item: &ImportItem,
+    ) -> Result<bool, LibraryError> {
+        let Some(approved) = item.sha256.as_deref() else { return Ok(false) };
+        match self.catalog().verify_digest(asset_id, InventoryProbe::default()).await {
+            Ok(evidence) => Ok(evidence.sha256 == approved),
+            Err(error) if changed_bytes(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// Record the indexed and the skipped landed items, then fail an indexed
@@ -2307,19 +2330,32 @@ pub(crate) fn classify(
 /// A landed copy indexing found missing or replaced at its destination,
 /// which was scanned just now: it keeps its transfer facts and falls short
 /// as Uncertain with `DestinationChanged`, never a clean Settled.
-fn destination_changed(record: &ImportItemRecord, path: &NativePath) -> ImportItemRecord {
+fn destination_changed(
+    record: &ImportItemRecord,
+    path: &NativePath,
+    missing: &str,
+) -> ImportItemRecord {
     let mut next = record.clone();
     let phase = next.item.phase;
     next.item.phase = ImportItemPhase::Uncertain;
     next.item.reason = Some(ItemReason::new(
         ReasonCode::DestinationChanged,
         format!(
-            "the copy landed ({phase:?}), but the library has no frame with the identity \
-             written at {}: it is missing or was replaced",
+            "the copy landed ({phase:?}), but the library has {missing} written at {}: it is \
+             missing or was replaced",
             path.display()
         ),
     ));
     next
+}
+
+/// Whether `error` says a file's bytes differ from its observation.
+fn changed_bytes(error: &LibraryError) -> bool {
+    match error {
+        LibraryError::IdentityConflict(_) | LibraryError::Conflict { .. } => true,
+        LibraryError::Context { error, .. } => changed_bytes(error),
+        _ => false,
+    }
 }
 
 /// The frame type review records on a frame: the user's type where it

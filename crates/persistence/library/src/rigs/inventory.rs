@@ -259,7 +259,7 @@ async fn rig_uses(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<String>> 
 
 /// What refers to a camera, as "N kind" phrases; empty when nothing does.
 async fn camera_uses(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<String>> {
-    let (versions, sessions, masters, projects, imports): (i64, i64, i64, i64, i64) =
+    let (versions, sessions, masters, projects, imports, imported): (i64, i64, i64, i64, i64, i64) =
         sqlx::query_as(concat!(
             "SELECT \
              (SELECT count(*) FROM rig_versions WHERE camera_id = ?1), \
@@ -274,7 +274,12 @@ async fn camera_uses(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<String
               AND i.phase NOT IN ('ready', 'unclassified', 'settling', 'duplicate', \
                                   'blocked', 'excluded') \
               AND json_extract(i.detail, '$.indexed') = 0 \
-              AND json_extract(i.detail, '$.camera.chosen') = ?1)",
+              AND json_extract(i.detail, '$.camera.chosen') = ?1), \
+             (SELECT count(*) FROM import_items i \
+              JOIN assets a ON a.id = json_extract(i.detail, '$.indexedAsset') \
+              WHERE json_extract(i.detail, '$.indexed') = 1 \
+              AND json_extract(i.detail, '$.camera.chosen') = ?1 \
+              AND a.content_sha256 = i.sha256)",
         ))
         .bind(id.to_string())
         .fetch_one(&mut *conn)
@@ -282,12 +287,16 @@ async fn camera_uses(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<String
     // A started import still has to index its approved frames on the camera
     // chosen in review; deleting it would strand them after their files
     // moved. A preview holds no camera: Start checks its answers instead.
+    // An indexed frame still holding the bytes it was imported as reads the
+    // camera chosen for it; deleting that camera would leave its raw set, or
+    // the master adopted from it, to another camera of its model.
     Ok(uses(&[
         (versions, "rig version(s)"),
         (sessions, "session(s)"),
         (masters, "calibration master(s)"),
         (projects, "Project(s)"),
         (imports, "open import(s)"),
+        (imported, "imported frame(s)"),
     ]))
 }
 

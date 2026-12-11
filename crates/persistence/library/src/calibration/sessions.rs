@@ -43,7 +43,7 @@ use super::{light_capture, load_master, night_of};
 use crate::admission::read_calibration;
 use crate::project_output::require_open;
 use crate::rigs::cameras::{
-    link_session_camera_by_model, load_cameras, load_effective_camera_link, load_session_camera,
+    link_session_camera_by_model, load_cameras, load_session_camera, load_set_camera, SetCamera,
 };
 use crate::rigs::versions::{load_rig_versions, load_session_rig_version};
 use crate::workflow_settings::read_workflow_settings;
@@ -1051,6 +1051,16 @@ pub(super) fn header_date(text: Option<&str>) -> Option<Date> {
     Date::parse(text?.get(..10)?, DATE).ok()
 }
 
+/// The camera a raw set side names: a set its imports leave unsettled
+/// waits for an answer, never falling back to a link by model or the header
+/// (LIB-FR-26); otherwise [`match_camera`].
+fn set_camera(cameras: &[Camera], set: SetCamera, model: Option<&str>) -> MatchCamera {
+    match set {
+        SetCamera::NeedsAnswer => MatchCamera::Ambiguous,
+        SetCamera::Linked(_) | SetCamera::Unlinked => match_camera(cameras, set.link(), model),
+    }
+}
+
 /// The camera one side names: a confirmed link, a model link while its model
 /// still names one camera, else the one camera of the header model.
 fn match_camera(cameras: &[Camera], link: Option<CameraLink>, model: Option<&str>) -> MatchCamera {
@@ -1186,7 +1196,7 @@ async fn recorded_raw_set(
         && ids.len() == files.len()
         && assets.iter().all(|asset| asset.availability == Availability::Available);
     let model = assets.iter().find_map(|asset| asset.effective.camera.clone());
-    let link = load_effective_camera_link(conn, session_id).await?;
+    let set = load_set_camera(conn, session_id).await?;
     let first = files
         .iter()
         .find_map(|file| file.asset_id)
@@ -1210,7 +1220,7 @@ async fn recorded_raw_set(
         kind: current.kind,
         capture,
         captured: target.captured,
-        camera: match_camera(cameras, link, model.as_deref()),
+        camera: set_camera(cameras, set, model.as_deref()),
         rig_version_id: current.rig_version_id,
         rotator_deg: assets.iter().map(|asset| asset.effective.mechanical_rotation_deg).collect(),
         files: files.clone(),
@@ -1240,7 +1250,7 @@ async fn raw_set_side(
         .collect();
     let assets = load_assets(conn, &chosen).await?;
     let model = assets.iter().find_map(|asset| asset.effective.camera.clone());
-    let link = load_effective_camera_link(conn, session_id).await?;
+    let set = load_set_camera(conn, session_id).await?;
     let files = assets
         .iter()
         .map(|asset| {
@@ -1260,7 +1270,7 @@ async fn raw_set_side(
         .collect();
     Ok(InputSide {
         captured: key_night(&row.session.key),
-        camera: match_camera(cameras, link, model.as_deref()),
+        camera: set_camera(cameras, set, model.as_deref()),
         rig_version_id: load_session_rig_version(conn, session_id).await?.map(|version| version.id),
         rotator_deg: assets.iter().map(|asset| asset.effective.mechanical_rotation_deg).collect(),
         files,
