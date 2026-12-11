@@ -75,7 +75,7 @@ function PlanningUnavailable({ reason, follow, onSetCriteria }: { reason: HomePl
     return <EmptyState icon={MapPin} title={m.home_no_site_yet()} action={action} />
   }
   const action = onSetCriteria ? <ActionButton action={{ id: "set-criteria", label: m.home_set_criteria(), run: onSetCriteria }} /> : undefined
-  return <EmptyState icon={SlidersHorizontal} title={m.home_no_criteria_yet()} action={action} />
+  return <EmptyState icon={SlidersHorizontal} title={m.home_criteria_unreadable()} action={action} />
 }
 
 // Goals ------------------------------------------------------------------------
