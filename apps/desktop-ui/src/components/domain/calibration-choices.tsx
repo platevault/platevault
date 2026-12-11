@@ -125,6 +125,11 @@ export function evidenceRef(kind: PinKind, evidence: MatchEvidence): MessageRef 
   return joinRefs([apartRef(kind, evidence.apart), ...(open.length > 0 ? [summaryRef(open)] : [])], " · ")
 }
 
+/** A capture as recorded: a calendar date reads as that day, never shifted by the time zone; an instant reads with its time. */
+function capturedText(captured: string): string {
+  return /^\d{4}-\d{2}-\d{2}$/.test(captured) ? formatNight(captured, true) : formatDateTime(captured)
+}
+
 function CriterionResult({ result }: { result: MatchCriterion["result"] }) {
   if (result === "warning") return <StatusBadge kind="check" value="warning" />
   return <StatusBadge kind="match" value={result} />
@@ -140,8 +145,8 @@ function EvidenceDetail({ row, evidence, label }: { row: CalibrationChoiceRow; e
     { id: "result", header: m.evidence_column_result(), cell: (c) => <CriterionResult result={c.result} />, sortValue: (c) => c.result },
   ]
   const facts = [
-    { label: m.calibration_choices_captured(), value: evidence.capturedAt === null ? <UnknownValue /> : formatDateTime(evidence.capturedAt) },
-    ...(evidence.lightsNight === undefined ? [] : [{ label: m.calibration_choices_lights_night(), value: evidence.lightsNight === null ? <UnknownValue /> : formatNight(evidence.lightsNight) }]),
+    { label: m.calibration_choices_captured(), value: evidence.capturedAt === null ? <UnknownValue /> : capturedText(evidence.capturedAt) },
+    ...(evidence.lightsNight === undefined ? [] : [{ label: m.calibration_choices_lights_night(), value: evidence.lightsNight === null ? <UnknownValue /> : formatNight(evidence.lightsNight, true) }]),
     { label: m.calibration_choices_apart(), value: say(m, apartRef(row.kind, evidence.apart)) },
     // An unknown difference is the Rotation check's own row; the fact names only a difference the host knows.
     ...(row.kind === "flat" && evidence.rotationDeltaDeg !== null ? [{ label: m.calibration_choices_rotation_delta(), value: formatDegrees(evidence.rotationDeltaDeg) }] : []),

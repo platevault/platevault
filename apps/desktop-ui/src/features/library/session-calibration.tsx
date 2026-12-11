@@ -27,7 +27,8 @@ export function sessionCalibrationRows(session: LibrarySession_Serialize, admiss
     const source = sourceOf(pin.target.input)
     const evidence = { ...evidenceOf(pin.target, night), lightsNight: night }
     const choice: CalibrationChoice = pin.state === "pinned" ? { state: "pinned", source, evidence, by: pin.origin === "automatic" ? "matching" : "user" } : { state: "suggested", source, evidence }
-    return { ...base, choice, source: sourceName(pin.target, rawName), sourceLink: calibrationSourceLink(source) }
+    // A master has no page yet: it reads as plain text; a raw set links to its calibration session.
+    return { ...base, choice, source: sourceName(pin.target, rawName), sourceLink: source.type === "raw" ? calibrationSourceLink(source) : null }
   })
 }
 

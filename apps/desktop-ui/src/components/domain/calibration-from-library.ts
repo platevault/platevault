@@ -8,7 +8,7 @@
  * as waiting, never as pinned.
  */
 import type { ApplyPreview_Serialize, CriterionId, InputKind, InputRef, PinHealth as StoredHealth, PinState_Serialize, ProjectCapture_Serialize, ProjectInputs_Serialize, SessionAdmission_Serialize, ViewPlanEntry } from "@/api/ipc"
-import { formatDate } from "@/lib/format"
+import { formatDate, formatNight } from "@/lib/format"
 import { type MessageRef, msg, verbatim } from "@/lib/i18n"
 import { calibrationSourceLink } from "./calibration-choices"
 import type { DiagramCalibration, DiagramGroup, DiagramNight } from "./calibration-diagram"
@@ -30,7 +30,7 @@ const CRITERION: Record<CriterionId, MatchCriterionName> = {
   optical_train: "optical-train",
   rig_version: "rig-version",
   rotation: "rotation",
-  readout_mode: "camera",
+  readout_mode: "readout-mode",
 }
 
 export interface DiagramWords {
@@ -86,7 +86,9 @@ export function evidenceOf(target: NonNullable<PinState_Serialize["target"]>, ni
 export function sourceName(target: NonNullable<PinState_Serialize["target"]>, rawSession: (sessionId: string) => MessageRef): MessageRef {
   const { input, captured } = target
   if (input.form !== "master") return rawSession(input.sessionId)
-  return captured ? msg("calibrate_master_dated", { date: formatDate(captured), revision: input.revision }) : msg("calibrate_master_revision", { revision: input.revision })
+  // The library records a calendar date: worded as that day, never moved by the time zone.
+  const date = captured && (/^\d{4}-\d{2}-\d{2}$/.test(captured) ? formatNight(captured, true) : formatDate(captured))
+  return date ? msg("calibrate_master_dated", { date, revision: input.revision }) : msg("calibrate_master_revision", { revision: input.revision })
 }
 
 function cell(kind: PinKind, admission: SessionAdmission_Serialize | undefined, unreadable: boolean, night: string | null, mixed: boolean, words: DiagramWords): DiagramCalibration {

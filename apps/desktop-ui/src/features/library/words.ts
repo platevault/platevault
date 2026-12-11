@@ -12,7 +12,6 @@ import type {
   ReasonCode,
   LayoutMarker,
   NamingFrameType,
-  PinState_Serialize,
   RemovableDevice,
   SessionAdmission_Serialize,
   SessionReadiness,
@@ -140,22 +139,6 @@ export function blockText(m: Messages, block: ImportBlock, locationName: (id: st
       return m.import_block_source_missing()
     case "duplicate_unproven":
       return m.import_block_duplicate_unproven()
-  }
-}
-
-// Calibration ----------------------------------------------------------------
-
-/** One kind's pin as a short state: pinned, suggested, waiting or No. */
-export function pinText(m: Messages, kind: string, pin: PinState_Serialize): string {
-  switch (pin.state) {
-    case "pinned":
-      return m.calibration_summary_pinned({ kind })
-    case "suggested":
-      return m.calibration_summary_suggested({ kind })
-    case "unresolved":
-      return m.calibration_summary_waiting({ kind })
-    case "declined":
-      return m.calibration_summary_declined({ kind })
   }
 }
 

@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { LibrarySession_Serialize, PinState_Serialize, SessionAdmission_Serialize } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
-import { formatDate, formatDateTime, formatNight } from "@/lib/format"
+import { formatNight } from "@/lib/format"
 import { m, say } from "@/lib/i18n"
 import { KIND_NAME, NO_KIND_NAME } from "@/components/domain/calibration-model"
 import { SessionPage } from "./session-page"
@@ -45,18 +45,19 @@ const DARK: PinState_Serialize = {
   origin: "automatic",
   target: {
     input: { form: "master", masterId: "master-dark", revision: 3 },
-    captured: "2026-09-02T21:00:00Z",
+    captured: "2026-09-02",
     files: [{ assetId: null, sha256: "ab".repeat(32), fingerprint: {} as never }],
     evaluation: evaluation([
       ["gain", "compatible", "100", "100"],
       ["set_temperature", "unknown", "-10", null],
+      ["readout_mode", "incompatible", "High gain", "Low noise"],
     ]),
   },
 } as PinState_Serialize
 
 const FLAT: PinState_Serialize = {
   state: "suggested",
-  target: { input: { form: "raw_set", sessionId: RAW_FLATS, groupingRevision: 2 }, captured: "2026-09-12T20:00:00Z", files: [], evaluation: evaluation([["rotation", "unknown", null, "91.2"]]) },
+  target: { input: { form: "raw_set", sessionId: RAW_FLATS, groupingRevision: 2 }, captured: "2026-09-12", files: [], evaluation: evaluation([["rotation", "unknown", null, "91.2"]]) },
 } as PinState_Serialize
 
 function admission(): SessionAdmission_Serialize {
@@ -112,11 +113,14 @@ describe("Session › Calibration evidence (CAL-FR-03, CAL-FR-08)", () => {
     renderSession()
     const table = await screen.findByRole("table", { name: m.nav_calibration() })
     const dark = rowOf(table, say(m, KIND_NAME.dark))
-    expect(within(dark).getByRole("link", { name: m.calibrate_master_dated({ date: formatDate("2026-09-02T21:00:00Z"), revision: 3 }) })).toBeInTheDocument()
-    // The pin stays and reads as changed: nothing switched to another file.
-    expect(within(dark).queryByText(m.calibration_choice_pinned_auto())).toBeNull()
+    // A master version by its capture day and revision; it has no page yet, so it is plain text.
+    expect(within(dark).getByText(m.calibrate_master_dated({ date: formatNight("2026-09-02", true), revision: 3 }))).toBeInTheDocument()
+    expect(within(dark).queryByRole("link")).toBeNull()
+    // The pin stays on its master and reads as changed: nothing switched to another file.
+    expect(within(dark).getByText(m.status_drifted())).toBeInTheDocument()
     const flat = rowOf(table, say(m, KIND_NAME.flat))
-    expect(await within(flat).findByRole("link", { name: m.domain_calibration_source_raw({ name: `${formatNight("2026-09-12")} · Ha` }) })).toBeInTheDocument()
+    const raw = await within(flat).findByRole("link", { name: m.domain_calibration_source_raw({ name: `${formatNight("2026-09-12")} · Ha` }) })
+    expect(raw).toHaveAttribute("href", expect.stringContaining(`/sessions/${RAW_FLATS}`))
     expect(within(flat).getByText(m.calibration_choice_suggested())).toBeInTheDocument()
     const bias = rowOf(table, say(m, KIND_NAME.bias))
     expect(within(bias).getByText(m.calibration_choice_none_camera({ choice: say(m, NO_KIND_NAME.bias) }))).toBeInTheDocument()
@@ -128,22 +132,29 @@ describe("Session › Calibration evidence (CAL-FR-03, CAL-FR-08)", () => {
     const name = say(m, KIND_NAME.dark)
     await user.click(within(rowOf(table, name)).getByRole("button", { name: m.table_row_details({ name }) }))
     const evidence = await screen.findByRole("table", { name: m.calibration_choices_evidence_of({ name }) })
-    expect(screen.getByText(formatDateTime("2026-09-02T21:00:00Z"))).toBeInTheDocument()
-    expect(screen.getByText(formatNight("2026-09-12"))).toBeInTheDocument()
+    // Both sides' dates, as calendar days, and how far apart they are.
+    expect(screen.getByText(formatNight("2026-09-02", true))).toBeInTheDocument()
+    expect(screen.getByText(formatNight("2026-09-12", true))).toBeInTheDocument()
     expect(screen.getByText(m.calibration_days_apart({ count: 10 }))).toBeInTheDocument()
-    const temperature = rowOf(evidence, m.domain_criterion_temperature())
-    expect(within(temperature).getByText("-10")).toBeInTheDocument()
-    expect(within(evidence).getAllByRole("row")).toHaveLength(3)
+    // Every check, lights against calibration, with its own result.
+    const cells = (name: string) => within(rowOf(evidence, name)).getAllByRole("cell").map((c) => c.textContent)
+    expect(cells(m.domain_criterion_gain())).toEqual(["100", "100", m.status_compatible()])
+    expect(cells(m.domain_criterion_temperature())).toEqual(["-10", "–", m.status_unknown()])
+    expect(cells(m.settings_matching_check_readout())).toEqual(["High gain", "Low noise", m.status_incompatible()])
   })
 
   it("is read only: no Confirm, Choose or No, and no calibration write", async () => {
     const { calls, user } = renderSession()
     const table = await screen.findByRole("table", { name: m.nav_calibration() })
     expect(within(table).queryByRole("button", { name: m.verb_confirm() })).toBeNull()
+    const dark = say(m, KIND_NAME.dark)
+    await user.click(within(rowOf(table, dark)).getByRole("button", { name: m.table_row_details({ name: dark }) }))
+    await screen.findByRole("table", { name: m.calibration_choices_evidence_of({ name: dark }) })
     const flat = rowOf(table, say(m, KIND_NAME.flat))
     flat.focus()
     await user.keyboard("{Shift>}{F10}{/Shift}")
     expect(screen.queryByRole("menu")).toBeNull()
-    expect(calls.filter((c) => c.startsWith("calibration_"))).toEqual([])
+    // Only the two reads, however often they run.
+    expect(new Set(calls)).toEqual(new Set(["library_session", "pix_session_intake"]))
   })
 })
