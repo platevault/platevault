@@ -1421,8 +1421,66 @@ async fn a_detected_master_that_is_not_adopted_is_never_pinned_or_suggested() {
     assert_eq!(row.form, InputForm::Candidate, "detected, not adopted");
     world.ingest(false, &lights()).await;
     world.confirm_rig().await;
+    // The Project's own unadopted Processing offer (CAL-FR-06): a generated
+    // Ha master flat of the same night, left offered.
+    let target = world
+        .catalog()
+        .save_target(
+            &TargetCandidate {
+                id: Uuid::new_v4(),
+                designation: "NGC 7000".into(),
+                aliases: Vec::new(),
+                common_name: None,
+                object_type: "nebula".into(),
+                coordinates: None,
+                provenance: Provenance::User,
+                provider_id: None,
+                angular_size: None,
+                catalogues: Vec::new(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let project = world
+        .catalog()
+        .create_project(&ProjectInput {
+            name: "NGC 7000".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: target.candidate.id, name: None }],
+            rig_ids: vec![world.rig.id],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let classification = Classification {
+        kind: InputKind::Flat,
+        master: Some(MasterEvidence {
+            basis: MasterBasis::HeaderStackCount,
+            stack_count: Some(30),
+            detector: "test".into(),
+        }),
+    };
+    let offer = world
+        .catalog()
+        .offer_processing_master(
+            project.id,
+            &NativePath::from_path(Path::new("WBPP/master/masterFlat_Ha.xisf")),
+            &"cd".repeat(32),
+            &classification,
+            Some("2026-10-01"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(offer.state, MasterOfferState::Offered);
     world.library.match_pending_calibration().await.unwrap();
     assert_eq!(world.status().await.calibration.flat, PinState::Unresolved, "never offered");
+    assert_eq!(
+        world.catalog().processing_master_offers(project.id).await.unwrap(),
+        [offer],
+        "the offer is still unadopted"
+    );
 
     let mut both = master;
     both.extend(frames(&FLATS, "FLAT", Some("Ha"), 2.0, "2026-10-01"));
