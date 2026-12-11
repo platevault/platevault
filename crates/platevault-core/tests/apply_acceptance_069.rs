@@ -66,21 +66,33 @@ async fn two_sessions_filter_corrections_patch_only_copies() {
     world.hold(SEP28).await;
     let originals = [world.light(SEP24), world.light(SEP28)];
     let before: Vec<String> = originals.iter().map(|path| digest(path)).collect();
+    let sep24 = world.session_of(&world.captures, SEP24).await.id;
+    let sep28 = world.session_of(&world.captures, SEP28).await.id;
+    assert_ne!(sep24, sep28, "two sessions");
 
     let sheet = world.preview().await;
     assert_eq!(sheet.blockers, [], "{sheet:#?}");
-    let mut listed: Vec<(&str, Option<&str>, Option<&str>)> = sheet
+    let mut listed: Vec<(Option<Uuid>, &str, Option<&str>, Option<&str>)> = sheet
         .corrected
         .iter()
-        .map(|value| (value.field.as_str(), value.header.as_deref(), value.corrected.as_deref()))
+        .map(|value| {
+            (
+                value.session_id,
+                value.field.as_str(),
+                value.header.as_deref(),
+                value.corrected.as_deref(),
+            )
+        })
         .collect();
-    listed.sort_unstable_by_key(|row| row.1);
+    listed.sort_unstable_by_key(|row| row.2);
     assert_eq!(
         listed,
-        [("filter", Some("Ha"), Some("Sii")), ("filter", Some("OIII"), Some("Hb"))],
-        "{sheet:#?}"
+        [
+            (Some(sep24), "filter", Some("Ha"), Some("Sii")),
+            (Some(sep28), "filter", Some("OIII"), Some("Hb"))
+        ],
+        "each change is bound to its own session: {sheet:#?}"
     );
-    assert_ne!(sheet.corrected[0].session_id, sheet.corrected[1].session_id, "two sessions");
 
     let report = world.apply().await;
     assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
@@ -108,8 +120,15 @@ async fn two_sessions_filter_corrections_patch_only_copies() {
         }
     }
     assert_eq!(patched.len(), 2, "only the corrected frames are copies: {tree:#?}");
-    assert!(patched.iter().any(|copy| header_has(copy, "FILTER='Sii'")), "{patched:#?}");
-    assert!(patched.iter().any(|copy| header_has(copy, "FILTER='Hb'")), "{patched:#?}");
+    for (light, filter, other) in [(SEP24, "Sii", "Hb"), (SEP28, "Hb", "Sii")] {
+        let name = Path::new(light).file_name().unwrap().to_string_lossy().into_owned();
+        let copy = patched
+            .iter()
+            .find(|copy| copy.file_name().unwrap().to_string_lossy() == name)
+            .unwrap_or_else(|| panic!("{name} is not a copy: {patched:#?}"));
+        assert!(header_has(copy, &format!("FILTER='{filter}'")), "{name} carries {filter}");
+        assert!(!header_has(copy, &format!("FILTER='{other}'")), "{name} never carries {other}");
+    }
     for (original, digested) in originals.iter().zip(&before) {
         assert_eq!(&digest(original), digested, "the original keeps its bytes");
         assert!(!header_has(original, "FILTER='Sii'") && !header_has(original, "FILTER='Hb'"));
