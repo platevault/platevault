@@ -36,6 +36,7 @@ import {
   type ArchiveFile,
   type ArchiveSessionOffer,
   type CleanUpEntry,
+  type NativePathWire,
   type ItemReason,
   type CleanUpReport,
   failureOf,
@@ -63,7 +64,7 @@ import { useFinishChoice, WrapUpFlowDialog, wrapUpFlowStep } from "./wrap-up-flo
 import { formatBytes, formatCount } from "@/lib/format"
 import { operationText } from "./apply-words"
 import type { Messages } from "@/lib/i18n"
-import { closeStatusQuery, invalidateProjectReads, isLocked, type ProjectHeader, projectWrite, wrapUpStatusQuery } from "./queries"
+import { applyPreviewQuery, closeStatusQuery, invalidateProjectReads, isLocked, type ProjectHeader, projectWrite, wrapUpStatusQuery } from "./queries"
 import { pathText, reasonText } from "./words"
 
 /** Why no menu item can run now, with where it is resolved; null while Wrap up opens. */
@@ -242,14 +243,14 @@ const entryPlace = (e: CleanUpEntry) => (e.kind.kind === "leftover" ? "previous"
 
 const isLink = (e: CleanUpEntry) => e.kind.kind === "placed" && e.kind.placement.kind === "symlink"
 
-/** A placed copy with no original on record: Clean up would refuse it, so it is never offered (J27 S7). A leftover the user adds needs none. */
-const refused = (e: CleanUpEntry) => e.kind.kind === "placed" && !isLink(e) && e.retainedOriginal.evidence === "missing"
+/** A placed copy or link with no original on record: Clean up would keep it, so it is never offered (J27 S7). A leftover the user adds needs none. */
+const refused = (e: CleanUpEntry) => e.kind.kind === "placed" && e.retainedOriginal.evidence === "missing"
 
 /** A reviewed entry as the review lists it: the original it relies on, or that it has none. */
 function reviewRow(m: Messages, entry: CleanUpEntry, action: FileRow["action"]): FileRow {
   const original = entry.retainedOriginal
   const status = refused(entry)
-    ? { label: reasonText(m, "kept_copy_unproven") }
+    ? { label: isLink(entry) ? m.wrapup_cleanup_link_unproven() : reasonText(m, "kept_copy_unproven") }
     : action === "keep"
       ? undefined
       : { label: original.evidence === "missing" ? m.wrapup_cleanup_original_missing() : m.wrapup_cleanup_original_path({ path: pathText(original.path) }) }
@@ -267,13 +268,25 @@ function cleanUpReview(m: Messages, entries: CleanUpEntry[], selected: string[])
   ]
 }
 
+/** The Project-relative folder (`View` or `View (previous)`) a kept entry sits in, under the Project folder, in its encoding. */
+function keptFolder(project: NativePathWire, entry: NativePathWire): NativePathWire {
+  // The first segment is `View` or `View (previous)` (ASCII), appended to the Project folder's own units.
+  const top = entry.display.split(/[\\/]/)[0] ?? ""
+  const units = (text: string) => (project.encoding === "windows-utf16" ? Array.from(text, (c) => c.charCodeAt(0)) : [...new TextEncoder().encode(text)])
+  const sep = project.encoding === "windows-utf16" ? "\\" : "/"
+  const base = project.display.endsWith(sep) ? project.payload : [...project.payload, ...units(sep)]
+  return { ...project, payload: [...base, ...units(top)], display: `${project.display.replace(/[\\/]+$/, "")}${sep}${top}` }
+}
+
 /** Each processed entry once Clean up ran: its path and what happened to it, kept ones with why (STO-FR-05, J27 S8). */
 function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; projectId: string }) {
   const m = useMessages()
+  // A volume without a Trash keeps its files: Reveal location opens the folder that holds them (STO-FR-05).
+  const noTrash = report?.results.find((r) => r.outcome.outcome === "kept" && r.outcome.reason.code === "trash_unsupported")
+  const folder = useQuery({ ...applyPreviewQuery(projectId), enabled: noTrash !== undefined }).data?.projectFolder ?? null
   if (!report || report.results.length === 0) return null
-  // A volume without a Trash keeps its files: Reveal View opens them where they stay (STO-FR-05).
-  const noTrash = report.results.some((r) => r.outcome.outcome === "kept" && r.outcome.reason.code === "trash_unsupported")
-  const reveal: Action = { id: "reveal-view", label: m.view_reveal(), run: () => library.projectViewReveal(projectId) }
+  const kept = noTrash && folder ? keptFolder(folder, noTrash.path) : null
+  const reveal: Action | null = kept ? { id: "reveal-kept", label: m.ds_reveal_location(), run: () => library.libraryReveal(kept) } : null
   const rows = report.results.map((r) => ({
     path: pathText(r.path),
     outcome: r.outcome.outcome === "deleted" ? m.wrapup_cleanup_outcome_deleted() : r.outcome.outcome === "trashed" ? m.wrapup_cleanup_outcome_trashed() : reasonText(m, r.outcome.reason.code),
@@ -284,7 +297,7 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
   ]
   const title = cleanUpSummary(m, report)
   return (
-    <Notice tone={report.results.some((r) => r.outcome.outcome === "kept") ? "warning" : "info"} title={title} actions={noTrash ? <ActionButton action={reveal} /> : undefined}>
+    <Notice tone={report.results.some((r) => r.outcome.outcome === "kept") ? "warning" : "info"} title={title} actions={reveal ? <ActionButton action={reveal} /> : undefined}>
       <BoxTable label={title} rows={rows} columns={columns} getRowId={(r) => r.path} />
     </Notice>
   )
@@ -595,10 +608,10 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
   // Until a session's name reads, or where two share one, its id names its row and its files.
   const sessionName = (id: string) => {
     const label = labelOf(m, sessions, id)
-    return sessions.has(id) && (review?.sessions ?? []).filter((s) => labelOf(m, sessions, s.sessionId) === label).length === 1 ? label : `${label} · ${id.slice(0, 8)}`
+    return sessions.has(id) && (review?.sessions ?? []).filter((s) => labelOf(m, sessions, s.sessionId) === label).length === 1 ? label : `${label} · ${id}`
   }
   const columns: Column<ArchiveSessionOffer>[] = [
-    { id: "session", header: m.project_col_session(), cell: (s) => labelOf(m, sessions, s.sessionId), sortValue: (s) => labelOf(m, sessions, s.sessionId), rowHeader: true, truncate: true },
+    { id: "session", header: m.project_col_session(), cell: (s) => sessionName(s.sessionId), sortValue: (s) => sessionName(s.sessionId), rowHeader: true, truncate: true },
     { id: "files", header: m.wrapup_col_detail(), cell: (s) => m.wrapup_items({ count: s.files.length }), sortValue: (s) => s.files.length, align: "right" },
     { id: "size", header: m.dialog_col_size(), cell: (s) => formatBytes(s.files.reduce((t, f) => t + f.sizeBytes, 0)), sortValue: (s) => s.files.reduce((t, f) => t + f.sizeBytes, 0), align: "right" },
   ]

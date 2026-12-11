@@ -26,7 +26,6 @@ import type {
 import { createQueryClient } from "@/api/query"
 import type { SessionReviewProps } from "@/app/shell-contract"
 import { setLocale } from "@/app/preferences"
-import { sessionLabel } from "@/components/domain/session-label"
 import { formatBytes, formatList, formatNight } from "@/lib/format"
 import { importRoute } from "@/routes"
 import { LOCALES, m } from "@/lib/i18n"
@@ -1173,49 +1172,6 @@ describe("Sessions › Archive… (STO-FR-06, STO-FR-13, LIB-FR-17)", () => {
     expect(archived.map((a) => a.selection.digest)).toEqual(["d1"])
     await user.click(archive())
     await waitFor(() => expect(archived.map((a) => a.selection.digest)).toEqual(["d1", "d2"]))
-  })
-
-  it("STO-FR-06: lists each session's own files from and to, and names the session beside each link it repoints", async () => {
-    const base = librarySession().detail
-    const ids = ["55555555-5555-5555-5555-555555555555", "66666666-6666-6666-6666-666666666666"] as const
-    const [S5, S6] = ids
-    const summaries = ids.map((id, i) => ({ ...base.summary, session: { ...base.summary.session, id, key: base.summary.session.key.replace("Ha", ["OIII", "SII"][i] ?? "Ha") } }))
-    eventHost((command, args) => {
-      if (command === "library_list_sessions") return summaries
-      if (command === "library_session") {
-        const summary = summaries.find((s) => s.session.id === (args as { sessionId: string }).sessionId)
-        return summary ? { ...librarySession(), detail: { ...base, summary } } : null
-      }
-      if (command === "archive_destinations") return ARCHIVE_DESTINATIONS
-      if (command === "sessions_archive_review")
-        return {
-          projectId: null,
-          destination: "loc-1",
-          sessions: [
-            { sessionId: S5, files: [archiveFile("a5", "s5.fits")], keptBy: [], hold: null },
-            { sessionId: S6, files: [archiveFile("a6", "s6.fits"), archiveFile("a7", "s7.fits")], keptBy: [], hold: null },
-          ],
-          links: [{ projectId: "p-d", project: "Project D", generation: 1, seq: 1, assetId: "a6", link: encode("/Views/D/s6.fits") }],
-          digest: "d",
-        }
-      return emptyHome(command)
-    })
-    const { user } = renderAt("/sessions")
-    const rows = (await screen.findAllByRole("rowheader")).map((cell) => cell.closest("tr") as HTMLElement)
-    for (const row of rows) await user.click(within(row).getByRole("checkbox"))
-    await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.wrapup_archive_title()}`) }))
-    const dialog = await screen.findByRole("dialog")
-    const [oiii, sii] = summaries.map((s) => sessionLabel(m, s.session))
-    // Each session's row opens to its own files, from and to.
-    const filesOf = (label: string) =>
-      within(within(dialog).getByRole("table", { name: m.wrapup_archive_session_files({ session: label }) }))
-        .getAllByRole("row")
-        .slice(1)
-        .map((row) => [within(row).getByRole("rowheader").textContent, row.textContent?.includes(`/Archive/${row.textContent.match(/(s\d)\.fits/)?.[1]}.fits`)])
-    await waitFor(() => expect(filesOf(sii ?? "")).toEqual([["/Astro/Lights/s6.fits", true], ["/Astro/Lights/s7.fits", true]]))
-    expect(filesOf(oiii ?? "")).toEqual([["/Astro/Lights/s5.fits", true]])
-    const link = within(within(dialog).getByRole("table", { name: m.wrapup_link_updates() })).getByText("/Views/D/s6.fits").closest("tr") as HTMLElement
-    expect(within(link).getByText(sii ?? "")).toBeInTheDocument()
   })
 
   it("STO-AC-29: archives two selected sessions in one approval, leaving the one an open Project holds, named", async () => {

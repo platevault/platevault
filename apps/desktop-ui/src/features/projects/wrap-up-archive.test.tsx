@@ -193,8 +193,9 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     expect(within(row).getByText(oiii)).toBeInTheDocument()
   })
 
-  it("names two sessions that share a label apart, by id, so each row opens its own files", async () => {
-    const S2 = "33333333-3333-3333-3333-333333333333"
+  it("names two sessions that share a label apart by their whole id, in the row and its files", async () => {
+    // The two ids share their first eight characters.
+    const S2 = `${S1.slice(0, 8)}-9999-9999-9999-999999999999`
     const twin = { key: "night=2026-10-01|filter=Ha|exposure_s=300", framing: null } as unknown as Session
     host({
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
@@ -210,9 +211,14 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     renderAt(`/projects/${P}`)
     const dialog = await openArchive()
     const label = sessionLabel(m, twin)
-    const filesOf = (id: string) => within(within(dialog).getByRole("table", { name: m.wrapup_archive_session_files({ session: `${label} · ${id.slice(0, 8)}` }) })).getAllByRole("rowheader").map((c) => c.textContent)
+    const named = (id: string) => `${label} · ${id}`
+    const filesOf = (id: string) => within(within(dialog).getByRole("table", { name: m.wrapup_archive_session_files({ session: named(id) }) })).getAllByRole("rowheader").map((c) => c.textContent)
     await waitFor(() => expect(filesOf(S1)).toEqual(["/Astro-T7/Captures/a1.fit"]))
     expect(filesOf(S2)).toEqual(["/Astro-T7/Captures/b1.fit"])
+    // The visible Session column says the same.
+    const sessions = within(dialog).getByRole("table", { name: m.wrapup_choose_sessions() })
+    expect(within(sessions).getByRole("rowheader", { name: named(S1) })).toBeInTheDocument()
+    expect(within(sessions).getByRole("rowheader", { name: named(S2) })).toBeInTheDocument()
   })
 
   it("doesn't blame a healthy destination for one session's naming error, and archives the other session", async () => {

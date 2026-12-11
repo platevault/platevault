@@ -157,10 +157,10 @@ export function ArchiveSessionsDialog({
   // Until a session's name reads, or where two share one, its id names its row and its files.
   const sessionName = (id: string) => {
     const label = labelOf(m, names, id)
-    return names.has(id) && (settledPlan?.sessions ?? []).filter((s) => labelOf(m, names, s.sessionId) === label).length === 1 ? label : `${label} · ${id.slice(0, 8)}`
+    return names.has(id) && ids.filter((other) => labelOf(m, names, other) === label).length === 1 ? label : `${label} · ${id}`
   }
   const sessionColumns: Column<ArchiveSessionOffer>[] = [
-    { id: "session", header: m.project_col_session(), cell: (s) => labelOf(m, names, s.sessionId), sortValue: (s) => labelOf(m, names, s.sessionId), rowHeader: true, truncate: true },
+    { id: "session", header: m.project_col_session(), cell: (s) => sessionName(s.sessionId), sortValue: (s) => sessionName(s.sessionId), rowHeader: true, truncate: true },
     { id: "files", header: m.wrapup_col_detail(), cell: (s) => m.wrapup_items({ count: s.files.length }), sortValue: (s) => s.files.length, align: "right" },
     { id: "size", header: m.dialog_col_size(), cell: (s) => formatBytes(s.files.reduce((t, f) => t + f.sizeBytes, 0)), sortValue: (s) => s.files.reduce((t, f) => t + f.sizeBytes, 0), align: "right" },
     { id: "status", header: m.dialog_col_status(), cell: (s) => offerStatus(m, s), sortValue: (s) => offerStatus(m, s), truncate: true },

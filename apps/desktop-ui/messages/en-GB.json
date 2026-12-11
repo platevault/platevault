@@ -5889,6 +5889,7 @@
   "wrapup_cleanup_summary": "{links} links · {copies} copies · {size}",
   "wrapup_cleanup_copy": "Copy",
   "wrapup_cleanup_link": "Link",
+  "wrapup_cleanup_link_unproven": "Original not on record; the link stays",
   "wrapup_cleanup_previous": "In View (previous)",
   "wrapup_cleanup_view_title": "Clean up the View",
   "wrapup_col_detail": "Detail",

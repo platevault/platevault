@@ -6305,6 +6305,7 @@
   "wrapup_cleanup_summary": "{links} links · {copies} cópias · {size}",
   "wrapup_cleanup_copy": "Cópia",
   "wrapup_cleanup_link": "Link",
+  "wrapup_cleanup_link_unproven": "Original sem registro; o link fica",
   "wrapup_cleanup_previous": "Em View (previous)",
   "wrapup_cleanup_view_title": "Limpar a View",
   "wrapup_col_detail": "Detalhe",
