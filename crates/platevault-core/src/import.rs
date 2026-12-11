@@ -48,14 +48,14 @@ use uuid::Uuid;
 use crate::calibration::Rules;
 use crate::custody::same_identity;
 use crate::custody::trash::OsTrash;
-use crate::grouping::observing_night;
+use crate::grouping::{self, observing_night};
 use crate::inventory;
 use crate::library::{blocking, root_failure, InventoryProbe, Library};
 use crate::naming::{names_no_folder, Rendered};
 use crate::{
     AssociationKind, AssociationState, Availability, CalibrationRules, Camera, CameraResolution,
     CaptureMetadata, CorrectionInput, EntryKind, EvidenceItem, ExpectedAsset, ExpectedSession,
-    FileIdentity, FramingMargins, ImageTypeEvidence, ImportBlock, ImportCameraOption,
+    FieldPath, FileIdentity, FramingMargins, ImageTypeEvidence, ImportBlock, ImportCameraOption,
     ImportCameraQuestion, ImportChoice, ImportDestination, ImportDraft, ImportDuplicate,
     ImportItem, ImportItemPhase, ImportItemRecord, ImportListEntry, ImportListState, ImportMode,
     ImportOperation, ImportRecord, ImportRig, ImportSession, ImportSessionTarget, ImportSourceSpec,
@@ -457,8 +457,110 @@ impl Library {
         expected_revision: u64,
         mode: ImportMode,
     ) -> Result<ImportOperation, LibraryError> {
+        let shown = self.catalog().import_record(id).await?;
+        if shown.revision == expected_revision {
+            self.require_one_camera(&shown).await?;
+        }
         let record = self.catalog().start_import(id, expected_revision, mode).await?;
         self.import_view(record).await
+    }
+
+    /// Refuse Start unless each calibration session the Ready darks and bias
+    /// of a shared camera model join names one camera (LIB-FR-26, LIB-AC-28):
+    /// the files of a capture key, and the session of that key already in the
+    /// library, must all give the same answer or none. A disagreement or a
+    /// partial answer would otherwise drop the answers or label the
+    /// unanswered frames; the refusal names the files. A chosen camera
+    /// deleted since review refuses too, before anything moves.
+    async fn require_one_camera(&self, record: &ImportRecord) -> Result<(), LibraryError> {
+        let mut groups: BTreeMap<String, Vec<&ImportItem>> = BTreeMap::new();
+        for record in &record.items {
+            let item = &record.item;
+            if item.phase != ImportItemPhase::Ready || item.excluded || item.camera.is_none() {
+                continue;
+            }
+            let Some(metadata) = &record.metadata else { continue };
+            let mut metadata = metadata.clone();
+            if let Some(frame_type) = item.user_type {
+                metadata.image_type = Some(image_type_text(frame_type).to_owned());
+            }
+            groups.entry(grouping::capture_key(&metadata).0).or_default().push(item);
+        }
+        if groups.is_empty() {
+            return Ok(());
+        }
+        let cameras = self.catalog().cameras().await?;
+        let chosen = |item: &ImportItem| item.camera.as_ref().and_then(|question| question.chosen);
+        let named = |item: &ImportItem| item.relative_path.display();
+        let refuse = |message: String| LibraryError::InvalidField {
+            field: FieldPath::new("cameraChoice"),
+            message,
+        };
+        for (key, items) in groups {
+            let existing = self.catalog().confirmed_cameras_of_key(&key).await?;
+            let mut answers: BTreeSet<Uuid> = existing.iter().flatten().copied().collect();
+            answers.extend(items.iter().filter_map(|item| chosen(item)));
+            if answers.is_empty() {
+                continue;
+            }
+            if answers.len() > 1 {
+                let files: Vec<String> = items
+                    .iter()
+                    .map(|item| {
+                        let camera = chosen(item)
+                            .and_then(|id| cameras.iter().find(|camera| camera.id == id))
+                            .map_or_else(
+                                || "no camera".to_owned(),
+                                |camera| {
+                                    camera.alias.clone().unwrap_or_else(|| camera.model.clone())
+                                },
+                            );
+                        format!("{} ({camera})", named(item))
+                    })
+                    .collect();
+                let library = if existing.iter().flatten().next().is_some() {
+                    "; the session they join is confirmed on another camera"
+                } else {
+                    ""
+                };
+                return Err(refuse(format!(
+                    "frames of one calibration session were given different cameras: {}{library}",
+                    files.join(", ")
+                )));
+            }
+            let unanswered: Vec<String> = items
+                .iter()
+                .filter(|item| chosen(item).is_none())
+                .map(|item| named(item))
+                .collect();
+            if !unanswered.is_empty() {
+                let hint = if existing.iter().flatten().next().is_some() {
+                    "; they join a session already confirmed on a camera, so choose it"
+                } else {
+                    ""
+                };
+                return Err(refuse(format!(
+                    "choose the camera for every frame of the session, or for none: {}{hint}",
+                    unanswered.join(", ")
+                )));
+            }
+            if existing.iter().any(Option::is_none) {
+                let files: Vec<String> = items.iter().map(|item| named(item)).collect();
+                return Err(refuse(format!(
+                    "{} join a library session with no confirmed camera; confirm its camera \
+                     first",
+                    files.join(", ")
+                )));
+            }
+            if let Some(gone) = answers.iter().find(|id| !cameras.iter().any(|c| c.id == **id)) {
+                let files: Vec<String> = items.iter().map(|item| named(item)).collect();
+                return Err(refuse(format!(
+                    "camera {gone} chosen for {} no longer exists",
+                    files.join(", ")
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Execute or resume a started import until every approved item has an
@@ -1889,6 +1991,9 @@ fn forget_evidence(record: &mut ImportItemRecord) {
     record.item.image_type = None;
     record.item.classification = None;
     record.item.block = None;
+    // The camera answer was given for the reviewed file; a changed or
+    // replaced file at this path is asked again.
+    record.item.camera_choice = None;
 }
 
 fn intake_failure(record: &mut ImportItemRecord, error: &LibraryError) {

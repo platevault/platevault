@@ -1674,6 +1674,205 @@ async fn darks_of_a_model_one_camera_has_are_not_asked() {
     assert_eq!(item(&preview, "darks/dark_1.fits").camera, None);
 }
 
+/// Two cameras of the fixture's model, "2600 A" and "2600 B".
+async fn two_cameras(library: &Library) -> (Camera, Camera) {
+    let model = "ZWO ASI2600MM Pro";
+    let saved = library
+        .catalog()
+        .save_cameras(&[camera(model, Some("2600 A")), camera(model, Some("2600 B"))])
+        .await
+        .unwrap();
+    let named = |alias: &str| saved.iter().find(|c| c.alias.as_deref() == Some(alias)).cloned();
+    (named("2600 A").unwrap(), named("2600 B").unwrap())
+}
+
+fn seqs(operation: &ImportOperation, relatives: &[&str]) -> Vec<u32> {
+    relatives.iter().map(|relative| item(operation, relative).seq).collect()
+}
+
+fn refused_camera(result: &Result<ImportOperation, LibraryError>, file: &str) {
+    match result {
+        Err(LibraryError::InvalidField { field, message }) => {
+            assert_eq!(field.as_str(), "cameraChoice", "{message}");
+            assert!(message.contains(file), "names {file}: {message}");
+        }
+        other => panic!("Start must refuse naming {file}: {other:?}"),
+    }
+}
+
+/// The cameras the current dark raw sets are confirmed on.
+async fn raw_set_cameras(library: &Library) -> Vec<Uuid> {
+    let mut cameras = Vec::new();
+    for input in library.calibration_inputs(&InputQuery::default()).await.unwrap() {
+        if let Some(InputRef::RawSet { session_id, .. }) = input.input.input() {
+            if let Some(camera) = library.catalog().session_camera(session_id).await.unwrap() {
+                cameras.push(camera.id);
+            }
+        }
+    }
+    cameras
+}
+
+/// B2: darks of one session given different cameras, or only some of them
+/// answered, refuse Start naming the files; nothing is approved.
+#[tokio::test]
+async fn darks_of_one_session_with_disagreeing_or_partial_cameras_refuse_start() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, b) = two_cameras(library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    dark(&fixture.card.join("darks/dark_2.fits"), "2026-10-14T12:10:00");
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let two = seqs(&preview, &["darks/dark_2.fits"]);
+
+    let partial =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    let start = library.start_import(partial.id, partial.revision, ImportMode::Copy).await;
+    refused_camera(&start, "dark_2.fits");
+
+    let split =
+        library.choose_import_camera(partial.id, partial.revision, &two, b.id).await.unwrap();
+    let start = library.start_import(split.id, split.revision, ImportMode::Copy).await;
+    refused_camera(&start, "dark_1.fits");
+    refused_camera(&start, "dark_2.fits");
+    let unchanged = library.import_operation(split.id).await.unwrap();
+    assert_eq!(unchanged.state, ImportState::Previewed, "nothing started");
+
+    let agreed = library.choose_import_camera(split.id, split.revision, &two, a.id).await.unwrap();
+    fixture.run(&agreed, ImportMode::Copy, &fixture.trash()).await;
+    assert_eq!(raw_set_cameras(library).await, [a.id]);
+}
+
+/// B2: a later import into a raw set confirmed on a camera keeps that link:
+/// another camera, or no answer, refuses Start; the same camera imports.
+#[tokio::test]
+async fn a_later_import_into_a_confirmed_raw_set_never_relabels_it() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, b) = two_cameras(library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let first = fixture.preview().await;
+    let one = seqs(&first, &["darks/dark_1.fits"]);
+    let first = library.choose_import_camera(first.id, first.revision, &one, a.id).await.unwrap();
+    fixture.run(&first, ImportMode::Copy, &fixture.trash()).await;
+    assert_eq!(raw_set_cameras(library).await, [a.id]);
+
+    dark(&fixture.card.join("darks/dark_2.fits"), "2026-10-14T12:10:00");
+    let later = fixture.preview().await;
+    let two = seqs(&later, &["darks/dark_2.fits"]);
+    let unanswered = library.start_import(later.id, later.revision, ImportMode::Copy).await;
+    refused_camera(&unanswered, "dark_2.fits");
+    let other = library.choose_import_camera(later.id, later.revision, &two, b.id).await.unwrap();
+    let start = library.start_import(other.id, other.revision, ImportMode::Copy).await;
+    refused_camera(&start, "dark_2.fits");
+    assert_eq!(raw_set_cameras(library).await, [a.id], "the earlier link stays");
+
+    let same = library.choose_import_camera(other.id, other.revision, &two, a.id).await.unwrap();
+    fixture.run(&same, ImportMode::Copy, &fixture.trash()).await;
+    assert_eq!(raw_set_cameras(library).await, [a.id]);
+}
+
+/// B3: a dark replaced at the same path after review is asked again; the
+/// unchanged one keeps its answer across the recheck.
+#[tokio::test]
+async fn recheck_clears_the_camera_of_a_replaced_file_only() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, _) = two_cameras(library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    dark(&fixture.card.join("darks/dark_2.fits"), "2026-10-14T12:10:00");
+    let preview = fixture.preview().await;
+    let both = seqs(&preview, &["darks/dark_1.fits", "darks/dark_2.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &both, a.id).await.unwrap();
+
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:20:00");
+    let rechecked = library.recheck_import(chosen.id, chosen.revision, CHECK).await.unwrap();
+    let replaced = item(&rechecked, "darks/dark_1.fits").camera.clone().expect("asked again");
+    assert_eq!(replaced.chosen, None, "the replacement file has no answer yet");
+    let kept = item(&rechecked, "darks/dark_2.fits").camera.clone().unwrap();
+    assert_eq!(kept.chosen, Some(a.id), "the unchanged file keeps its answer");
+}
+
+/// B4: a camera an open import chose for its darks is not deleted, so the
+/// import never strands after its files moved.
+#[tokio::test]
+async fn a_camera_an_open_import_chose_is_not_deleted() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, b) = two_cameras(library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+
+    let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
+    assert!(error.to_string().contains("1 open import(s)"), "{error}");
+    assert!(library.catalog().camera(a.id).await.is_ok());
+    library.catalog().delete_camera(b.id, b.revision).await.unwrap();
+}
+
+/// B1 (LIB-AC-28): a master dark imported as camera A is adopted linked to
+/// A, the answer its raw frames' sessions get, not left to its shared model.
+#[tokio::test]
+async fn a_master_imported_as_one_camera_is_adopted_on_that_camera() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, b) = two_cameras(library).await;
+    frame(
+        &fixture.card.join("masters/master_dark_300s.fits"),
+        &[
+            ("IMAGETYP", "'Master Dark'"),
+            ("NCOMBINE", "20"),
+            ("EXPTIME", "300"),
+            ("DATE-OBS", "'2026-10-14T12:00:00'"),
+            ("INSTRUME", CAMERA),
+        ],
+    );
+    let preview = fixture.preview().await;
+    let master = seqs(&preview, &["masters/master_dark_300s.fits"]);
+    assert!(item(&preview, "masters/master_dark_300s.fits").camera.is_some(), "asks");
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &master, a.id).await.unwrap();
+    fixture.run(&chosen, ImportMode::Copy, &fixture.trash()).await;
+
+    let calibration = fixture.calibration_id.unwrap();
+    let asset = library
+        .catalog()
+        .location_assets(calibration)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|asset| asset.relative_path.display().ends_with("master_dark_300s.fits"))
+        .expect("the master is indexed");
+    fs::create_dir_all(fixture.calibration.join("adopted")).unwrap();
+    let review = library
+        .calibration_review_adoption(
+            &AdoptionSource::Asset {
+                asset_id: asset.id,
+                expected: ExpectedAsset {
+                    asset_id: asset.id,
+                    decision_revision: asset.decision_revision,
+                    fingerprint: asset.fingerprint.clone(),
+                },
+            },
+            &AdoptionDestination {
+                location_id: calibration,
+                relative_path: rel("adopted/master_dark_300s.fits"),
+            },
+        )
+        .await
+        .unwrap();
+    let adopted = library.calibration_adopt(review.id, review.revision).await.unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:#?}");
+
+    // The adopted master names A: A is in use by it, B by nothing.
+    let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
+    assert!(error.to_string().contains("1 calibration master(s)"), "{error}");
+    library.catalog().delete_camera(b.id, b.revision).await.unwrap();
+}
+
 // ── Import review: the centre and rotation limits (CF2, owner 2026-10-20) ────
 
 /// Lights 0′, 3′ and 7′ from the first framing, and one at the first
