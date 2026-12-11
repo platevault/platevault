@@ -353,7 +353,9 @@ pub async fn export_copy(
         // could act on an entry another process put there since. The error
         // names it so the user can delete it.
         let left = match &result {
-            Ok(dest) => format!("; the unaudited copy remains at {dest}"),
+            Ok(dest) => format!(
+                "; the unaudited copy was written to {dest}: check that file before deleting it"
+            ),
             Err(_) => String::new(),
         };
         return Err(manifest_op_error("internal", &format!("audit entry not recorded: {e}{left}")));
@@ -1434,7 +1436,13 @@ mod tests {
             std::fs::read_dir(dest.path()).unwrap().map(|e| e.unwrap().path()).collect();
         assert_eq!(left.len(), 1);
         assert!(err.message.contains(&*left[0].file_name().unwrap().to_string_lossy()));
-        assert!(err.message.contains("unaudited copy remains"));
+        assert!(err.message.contains("unaudited copy was written to"));
+        let source = std::fs::read_dir(root.path().join("notes"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.file_name() == left[0].file_name())
+            .unwrap();
+        assert_eq!(std::fs::read(&left[0]).unwrap(), std::fs::read(source).unwrap());
     }
 
     // ── FR-006: onboarding detects existing manifests ─────────────────────────
