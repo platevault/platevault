@@ -11,9 +11,10 @@
 
 use platevault_model::{
     validate_lead_minutes, BlockReason, DefaultSiteSaved, DeliveryState, HomeCriteria,
-    LibraryError, MoonAvoidance, ObservingSite, PlanCriteria, PlanRecord, PlanningSettings,
-    PlanningSites, ReminderDelivery, ReminderInput, ReminderLeadTime, ReminderSubscription,
-    Revision, SiteInput, SiteSaved, SubscriptionState, WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
+    LibraryError, MoonAvoidance, MoonCriterion, ObservingSite, PlanCriteria, PlanCriteriaValues,
+    PlanRecord, PlanningSettings, PlanningSites, ReminderDelivery, ReminderInput, ReminderLeadTime,
+    ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved, SubscriptionState,
+    WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
 };
 use std::collections::BTreeMap;
 
@@ -26,8 +27,8 @@ use time::{Date, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 use super::{
-    conflict, db_revision, from_json, load_target, next_revision, now, parse_uuid, revision,
-    to_json, Catalog, Result, MAX_PAGE,
+    conflict, db_revision, from_json, load_target, next_revision, now, parse_uuid, plan_criteria,
+    revision, to_json, Catalog, Result, MAX_PAGE,
 };
 use crate::workflow_settings::read_workflow_settings;
 
@@ -97,7 +98,7 @@ pub enum DeliveryOutcome {
 }
 
 const SITE_SQL: &str = "SELECT id, name, latitude_deg, longitude_deg, elevation_m, time_zone, \
-                        revision, created_at, updated_at FROM observing_sites";
+                        obstruction_floor_deg, revision, created_at, updated_at FROM observing_sites";
 const SUBSCRIPTION_SQL: &str = "SELECT s.target_id, s.site_id, o.name AS site_name, \
      s.site_revision, s.settings_revision, s.criteria, s.lead_minutes, s.state, s.block_reason, \
      s.revision, s.activated_at, s.updated_at \
@@ -123,6 +124,7 @@ impl Catalog {
     /// `InvalidInput` for invalid fields or a trimmed name another site holds;
     /// `NotFound` for an unknown site; `Conflict` with the current revision for
     /// a stale or missing expected revision. Nothing is written on failure.
+    /// A floor left out keeps the stored one; a new site without one gets 0.
     pub async fn save_site(
         &self,
         id: Option<Uuid>,
@@ -163,11 +165,12 @@ impl Catalog {
             let at = now()?;
             sqlx::query(
                 "INSERT INTO observing_sites (id, name, latitude_deg, longitude_deg, elevation_m, \
-                 time_zone, revision, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8) \
+                 time_zone, obstruction_floor_deg, revision, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, 0), ?8, ?9, ?9) \
                  ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
                  latitude_deg = excluded.latitude_deg, longitude_deg = excluded.longitude_deg, \
                  elevation_m = excluded.elevation_m, time_zone = excluded.time_zone, \
+                 obstruction_floor_deg = COALESCE(?7, observing_sites.obstruction_floor_deg), \
                  revision = excluded.revision, updated_at = excluded.updated_at",
             )
             .bind(id.to_string())
@@ -176,6 +179,7 @@ impl Catalog {
             .bind(input.longitude_deg)
             .bind(input.elevation_m)
             .bind(&input.time_zone)
+            .bind(input.obstruction_floor_deg)
             .bind(db_revision(next)?)
             .bind(&at)
             .execute(&mut *conn)
@@ -294,58 +298,157 @@ impl Catalog {
         Ok(saved)
     }
 
-    /// Home's criteria at their revision; none at revision 0 when never saved.
+    /// Remove a site at its expected revision and the settings revision read
+    /// with it (J15 S5c/S5d, spec 044 FR-013). Removing the default site makes
+    /// the first remaining site by name the default (J15 journey: "removing
+    /// the default site makes the first remaining site by name the default"),
+    /// or leaves no default when none remains, and then moves subscriptions as
+    /// [`Self::set_default_site`] does. Removing another site keeps the
+    /// settings as they are.
+    ///
+    /// shortcut: a site a reminder subscription or delivery names is refused
+    /// rather than cascading, because deliveries are kept history; revisit
+    /// when the spec says what removal does to them.
+    ///
+    /// `expected_next_default` is the successor the caller confirmed when the
+    /// default is removed; adding or renaming another site can change it
+    /// without changing either revision, so a different successor refuses as
+    /// a settings conflict. It is ignored when another site is removed.
     ///
     /// # Errors
-    /// `PersistenceFailure` for an unreadable catalog or recorded criteria
-    /// that are not valid.
+    /// `NotFound` for an unknown site; `Conflict` for a stale site or settings
+    /// revision or a successor other than `expected_next_default`;
+    /// `InvalidInput` naming `site` when reminders name it. Nothing is written
+    /// on failure.
+    pub async fn remove_site(
+        &self,
+        id: Uuid,
+        expected: Revision,
+        expected_settings: Revision,
+        expected_next_default: Option<Uuid>,
+    ) -> Result<SiteRemoved> {
+        let removed = write_txn!(self, |conn| {
+            let site = load_site(conn, id).await?;
+            if site.revision != expected {
+                return Err(conflict(id, site.revision));
+            }
+            let settings = load_settings(conn).await?;
+            if settings.revision != expected_settings {
+                return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
+            }
+            let referenced: i64 = sqlx::query_scalar(
+                "SELECT (SELECT count(*) FROM reminder_subscriptions WHERE site_id = ?1) + \
+                 (SELECT count(*) FROM reminder_deliveries WHERE site_id = ?1)",
+            )
+            .bind(id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+            if referenced > 0 {
+                return Err(LibraryError::invalid_field(
+                    "site",
+                    format!("site {id} is named by {referenced} reminder records"),
+                ));
+            }
+            let at = now()?;
+            let was_default = settings.default_site_id == Some(id);
+            let (settings, needs_reconfirmation) = if was_default {
+                let next_default: Option<String> = sqlx::query_scalar(
+                    "SELECT id FROM observing_sites WHERE id != ?1 ORDER BY name, id LIMIT 1",
+                )
+                .bind(id.to_string())
+                .fetch_optional(&mut *conn)
+                .await?;
+                let next_default = next_default.as_deref().map(parse_uuid).transpose()?;
+                if next_default != expected_next_default {
+                    return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
+                }
+                let next = settings.revision + 1;
+                sqlx::query(
+                    "UPDATE planning_settings SET default_site_id = ?1, revision = ?2, \
+                     updated_at = ?3 WHERE id = 1",
+                )
+                .bind(next_default.map(|site| site.to_string()))
+                .bind(db_revision(next)?)
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+                let scope = next_default.map_or(Reconfirm::All, Reconfirm::OffSite);
+                let moved = reconfirm(conn, scope, &at).await?;
+                (PlanningSettings { default_site_id: next_default, revision: next }, moved)
+            } else {
+                (settings, Vec::new())
+            };
+            sqlx::query("DELETE FROM observing_sites WHERE id = ?1")
+                .bind(id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            SiteRemoved { site_id: id, settings, needs_reconfirmation }
+        });
+        Ok(removed)
+    }
+
+    /// Home's criteria: the library planning criteria at their revision
+    /// (contract `plan-criteria-ipc.md` v3), as the flat [`PlanCriteria`]
+    /// Home still computes under. Home's flat Moon criterion is not stored:
+    /// the library's per-band Moon curves replace it, so it reads
+    /// [`MoonCriterion::None`].
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog or a recorded library
+    /// row that is missing or not valid.
     pub async fn home_criteria(&self) -> Result<HomeCriteria> {
         let mut conn = self.reader().await?;
         load_home_criteria(&mut conn).await
     }
 
     /// Home's criteria for the criteria dialog, which repairs them: as
-    /// [`Self::home_criteria`], but recorded criteria that are not valid
-    /// criteria read as none at the row's own revision, so a save at that
-    /// revision replaces them and a competing save still conflicts.
+    /// [`Self::home_criteria`], but a recorded library row that is not valid
+    /// reads as none at the row's own revision, so a save at that revision
+    /// replaces it and a competing save still conflicts.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog or a row whose
     /// revision is not valid.
     pub async fn editable_home_criteria(&self) -> Result<HomeCriteria> {
         let mut conn = self.reader().await?;
-        let row = sqlx::query("SELECT criteria, revision FROM home_criteria WHERE id = 1")
-            .fetch_optional(&mut *conn)
-            .await?;
-        let Some(row) = row else {
-            return Ok(HomeCriteria { criteria: None, revision: 0 });
-        };
-        let revision = revision(row.try_get("revision")?)?;
-        let stored: String = row.try_get("criteria")?;
-        let criteria =
-            from_json::<PlanCriteria>(&stored).ok().filter(|criteria| criteria.validate().is_ok());
-        Ok(HomeCriteria { criteria, revision })
+        Ok(match plan_criteria::library_row(&mut conn).await? {
+            plan_criteria::LibraryRow::Missing => HomeCriteria { criteria: None, revision: 0 },
+            plan_criteria::LibraryRow::Invalid { revision, .. } => {
+                HomeCriteria { criteria: None, revision }
+            }
+            plan_criteria::LibraryRow::Valid(library) => HomeCriteria {
+                criteria: Some(home_view(&library.criteria)),
+                revision: library.revision,
+            },
+        })
     }
 
-    /// Whether Home's recorded criteria are present but not valid criteria,
-    /// so Home can offer the criteria dialog instead of failing as a whole.
+    /// Whether the recorded library criteria Home reads are present but not
+    /// valid, so Home can offer the criteria dialog instead of failing as a
+    /// whole.
     ///
     /// # Errors
-    /// `PersistenceFailure` for an unreadable catalog.
+    /// `PersistenceFailure` for an unreadable catalog or a row whose
+    /// revision is not valid.
     pub async fn home_criteria_corrupt(&self) -> Result<bool> {
         let mut conn = self.reader().await?;
-        let row = sqlx::query("SELECT criteria FROM home_criteria WHERE id = 1")
-            .fetch_optional(&mut *conn)
-            .await?;
-        let Some(row) = row else { return Ok(false) };
-        let stored: String = row.try_get("criteria")?;
-        Ok(from_json::<PlanCriteria>(&stored).map_or(true, |criteria| criteria.validate().is_err()))
+        Ok(matches!(
+            plan_criteria::library_row(&mut conn).await?,
+            plan_criteria::LibraryRow::Invalid { .. }
+        ))
     }
 
-    /// Save Home's criteria over revision `expected` (0 when never saved).
+    /// Save Home's criteria into the library criteria over revision
+    /// `expected`: the altitude, darkness and minimum duration replace the
+    /// library's, and its Moon curves are kept: a recorded band whose curve
+    /// is not valid takes the seed's, and every valid band keeps its own.
+    /// The library stores no flat Moon rule, so Home's must be
+    /// [`MoonCriterion::None`]; the reply reads back what was stored.
     ///
     /// # Errors
-    /// `InvalidInput` naming an invalid criterion; `Conflict` naming
+    /// `InvalidInput` naming an invalid criterion, or `moon` for a flat Moon
+    /// rule other than none; `PersistenceFailure` for an unreadable catalog;
+    /// `Conflict` naming
     /// [`HOME_CRITERIA_ID`] at the current revision when `expected` is stale.
     /// Nothing is written on failure.
     pub async fn save_home_criteria(
@@ -354,26 +457,29 @@ impl Catalog {
         criteria: &PlanCriteria,
     ) -> Result<HomeCriteria> {
         criteria.validate()?;
+        if criteria.moon != MoonCriterion::None {
+            return Err(LibraryError::invalid_field(
+                "moon",
+                "moon: Home cannot save a flat Moon rule; the library's per-band Moon curves \
+                 replace it",
+            ));
+        }
         let saved = write_txn!(self, |conn| {
             // The revision alone: a corrupt recorded row must not stop the
             // save that replaces it (the criteria dialog is its repair).
-            let current = home_criteria_revision(conn).await?;
+            let current = plan_criteria::library_revision(conn).await?;
             if current != expected {
                 return Err(conflict(HOME_CRITERIA_ID, current));
             }
-            let next = current + 1;
-            sqlx::query(
-                "INSERT INTO home_criteria (id, criteria, revision, updated_at) \
-                 VALUES (1, ?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET \
-                 criteria = excluded.criteria, revision = excluded.revision, \
-                 updated_at = excluded.updated_at",
-            )
-            .bind(to_json(criteria)?)
-            .bind(db_revision(next)?)
-            .bind(now()?)
-            .execute(&mut *conn)
-            .await?;
-            HomeCriteria { criteria: Some(*criteria), revision: next }
+            let moon = plan_criteria::repaired_library_moon(conn).await?;
+            let values = PlanCriteriaValues {
+                min_altitude_deg: criteria.min_altitude_deg,
+                darkness: criteria.darkness,
+                moon,
+                min_duration_minutes: criteria.min_duration_minutes,
+            };
+            let stored = plan_criteria::write_library(conn, &values, current + 1).await?;
+            HomeCriteria { criteria: Some(home_view(&stored.criteria)), revision: stored.revision }
         });
         Ok(saved)
     }
@@ -918,27 +1024,33 @@ async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettings> 
     })
 }
 
-/// The recorded revision of Home's criteria without parsing them; 0 when
-/// never saved.
-async fn home_criteria_revision(conn: &mut SqliteConnection) -> Result<Revision> {
-    let row = sqlx::query("SELECT revision FROM home_criteria WHERE id = 1")
-        .fetch_optional(&mut *conn)
-        .await?;
-    row.map_or(Ok(0), |row| revision(row.try_get("revision")?))
+/// Upgrade a version 31 catalog to version 32, in the schema transaction:
+/// retire the per-Target `target_plans` mark. It names no night, so it is not
+/// carried into any night's plan (D-W151); `planning.sql` then creates
+/// `night_plans` and `night_plan_targets` empty.
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be written.
+pub async fn upgrade_from_31(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query("DROP TABLE IF EXISTS target_plans").execute(&mut *conn).await?;
+    Ok(())
 }
 
+/// Home's criteria as [`Catalog::home_criteria`] reads them, on `conn`, so a
+/// caller can read them in its own snapshot.
 pub async fn load_home_criteria(conn: &mut SqliteConnection) -> Result<HomeCriteria> {
-    let row = sqlx::query("SELECT criteria, revision FROM home_criteria WHERE id = 1")
-        .fetch_optional(&mut *conn)
-        .await?;
-    let Some(row) = row else {
-        return Ok(HomeCriteria { criteria: None, revision: 0 });
-    };
-    let criteria: PlanCriteria = from_json(&row.try_get::<String, _>("criteria")?)?;
-    criteria.validate().map_err(|error| {
-        LibraryError::PersistenceFailure(format!("recorded Home criteria: {error}"))
-    })?;
-    Ok(HomeCriteria { criteria: Some(criteria), revision: revision(row.try_get("revision")?)? })
+    let library = plan_criteria::read_library(conn).await?;
+    Ok(HomeCriteria { criteria: Some(home_view(&library.criteria)), revision: library.revision })
+}
+
+/// The library criteria as Home's flat [`PlanCriteria`]: no flat Moon rule.
+fn home_view(values: &PlanCriteriaValues) -> PlanCriteria {
+    PlanCriteria {
+        min_altitude_deg: values.min_altitude_deg,
+        darkness: values.darkness,
+        moon: MoonCriterion::None,
+        min_duration_minutes: values.min_duration_minutes,
+    }
 }
 
 async fn load_lead_time(conn: &mut SqliteConnection) -> Result<ReminderLeadTime> {
@@ -1086,6 +1198,7 @@ fn site_row(row: &SqliteRow) -> Result<ObservingSite> {
         longitude_deg: row.try_get("longitude_deg")?,
         elevation_m: row.try_get("elevation_m")?,
         time_zone: row.try_get("time_zone")?,
+        obstruction_floor_deg: row.try_get("obstruction_floor_deg")?,
         revision: revision(row.try_get("revision")?)?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
@@ -1195,6 +1308,7 @@ mod tests {
             longitude_deg: 5.12,
             elevation_m: Some(5.0),
             time_zone: "Europe/Amsterdam".into(),
+            obstruction_floor_deg: None,
         }
     }
 
@@ -1332,7 +1446,6 @@ mod tests {
         let a = catalog.save_site(None, None, &site_input("A".into())).await.unwrap().site;
         let b = catalog.save_site(None, None, &site_input("B".into())).await.unwrap().site;
         catalog.set_default_site(Some(a.id), 0).await.unwrap();
-        catalog.save_home_criteria(0, &test_criteria()).await.unwrap();
         let target = catalog.save_target(&candidate(), None).await.unwrap().candidate.id;
 
         let mut conn = catalog.reader().await.unwrap();
@@ -1358,20 +1471,12 @@ mod tests {
         catalog.close().await.unwrap();
     }
 
-    fn test_criteria() -> PlanCriteria {
-        PlanCriteria {
-            min_altitude_deg: 30.0,
-            darkness: Darkness::Astronomical,
-            moon: MoonCriterion::None,
-            min_duration_minutes: 60,
-        }
-    }
-
-    /// Without a default site or criteria the calendar reads neither the
-    /// workflow settings nor the plans: an unreadable settings row cannot
-    /// hide which of the two is missing.
+    /// Without a default site the calendar reads neither the workflow
+    /// settings nor the plans: an unreadable settings row cannot hide that
+    /// the site is missing. The library criteria are seeded at creation, so
+    /// a default site is all the plan reads wait for.
     #[tokio::test]
-    async fn the_calendar_skips_the_plan_reads_without_a_site_or_criteria() {
+    async fn the_calendar_skips_the_plan_reads_without_a_site() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("catalog.sqlite");
         let catalog = Catalog::open(&path).await.unwrap();
@@ -1391,9 +1496,6 @@ mod tests {
         assert!(read.site.is_none() && read.planning.is_none());
         let site = catalog.save_site(None, None, &site_input("A".into())).await.unwrap().site;
         catalog.set_default_site(Some(site.id), 0).await.unwrap();
-        let read = calendar_inputs_in(&mut conn, night, night, || async {}).await.unwrap();
-        assert!(read.criteria.criteria.is_none() && read.planning.is_none());
-        catalog.save_home_criteria(0, &test_criteria()).await.unwrap();
         let error = calendar_inputs_in(&mut conn, night, night, || async {}).await.unwrap_err();
         assert_eq!(error.code().as_str(), "persistence_failure", "{error}");
         drop(conn);

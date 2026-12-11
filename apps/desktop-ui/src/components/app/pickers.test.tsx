@@ -1,15 +1,20 @@
-import { render, screen } from "@testing-library/react"
+import { cleanup, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { useEffect, useState } from "react"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { m } from "@/lib/i18n"
 import { NightPicker, type SiteLocation, SiteLocationField, SitePicker } from "./pickers"
 
 // Tiles that fail to load (an outage, a blocked provider) are hard to produce in jsdom, and Leaflet needs a
 // layout engine: the map stands in as one that reports itself unavailable as soon as it mounts.
+// Each mount stands for the map's tile requests.
+const map = vi.hoisted(() => ({ mounts: 0 }))
 vi.mock("@/components/domain/site-map", () => ({
   SiteMap: function UnavailableMap({ onUnavailable }: { onUnavailable: () => void }) {
-    useEffect(() => onUnavailable(), [onUnavailable])
+    useEffect(() => {
+      map.mounts += 1
+      onUnavailable()
+    }, [onUnavailable])
     return null
   },
 }))
@@ -57,10 +62,52 @@ describe("SiteLocationField", () => {
   it("keeps the fields as the record when the map fails to load", async () => {
     const onChange = vi.fn()
     render(<Site online onChange={onChange} />)
+    await userEvent.setup().click(screen.getByRole("button", { name: m.picker_map_show() }))
     expect(await screen.findByText(m.picker_map_unavailable())).toBeInTheDocument()
     expect(screen.getByRole("button", { name: m.verb_retry() })).toBeEnabled()
     await expectFieldsKeepTheRecord(onChange)
   })
+})
+
+describe("SiteLocationField network requests", () => {
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it("requests no tile and no place until the user asks, on opening and reopening a saved site", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch")
+    map.mounts = 0
+    for (let open = 0; open < 2; open += 1) {
+      const view = render(<Site online onChange={vi.fn()} />)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(screen.getByRole("button", { name: m.picker_map_show() })).toBeInTheDocument()
+      expect({ mounts: map.mounts, fetches: fetch.mock.calls.length }).toEqual({ mounts: 0, fetches: 0 })
+      view.unmount()
+    }
+    render(<Site online onChange={vi.fn()} />)
+    await userEvent.setup().click(screen.getByRole("button", { name: m.picker_map_show() }))
+    await waitFor(() => expect(map.mounts).toBe(1))
+  })
+
+  it(
+    "searches only the settled query, on Enter, never while typing",
+    async () => {
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(() => Promise.resolve(new Response("[]", { status: 200 })))
+      render(<Site online onChange={vi.fn()} />)
+      const user = userEvent.setup()
+      const search = screen.getByRole("combobox", { name: m.picker_place_search() })
+      await user.type(search, "Kie")
+      await new Promise((resolve) => setTimeout(resolve, 1200))
+      await user.type(search, "l")
+      await new Promise((resolve) => setTimeout(resolve, 1200))
+      expect(fetch).not.toHaveBeenCalled()
+      await user.keyboard("{Enter}")
+      await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1), { timeout: 3000 })
+      expect(new URL(String(fetch.mock.calls[0]?.[0])).searchParams.get("q")).toBe("Kiel")
+    },
+    10_000,
+  )
 })
 
 describe("SitePicker", () => {

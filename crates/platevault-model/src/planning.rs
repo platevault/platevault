@@ -60,12 +60,20 @@ time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct SiteInput {
     pub name: String,
+    // Required: rendered `number`, not specta's `number | null` for `f64`.
+    #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
     pub latitude_deg: f64,
     /// East-positive.
+    #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
     pub longitude_deg: f64,
     #[serde(default)]
     pub elevation_m: Option<f64>,
     pub time_zone: String,
+    /// Degrees above the horizon a Target must clear to count as visible or
+    /// rising (contract `plan-criteria-ipc.md` v3). Absent keeps the stored
+    /// floor on an edit and saves 0 for a new site.
+    #[serde(default)]
+    pub obstruction_floor_deg: Option<f64>,
 }
 
 impl SiteInput {
@@ -107,6 +115,15 @@ impl SiteInput {
                 "timeZone: a site needs an IANA time-zone name",
             ));
         }
+        if let Some(floor) = self
+            .obstruction_floor_deg
+            .filter(|floor| !floor.is_finite() || !(0.0..90.0).contains(floor))
+        {
+            return Err(LibraryError::invalid_field(
+                "obstructionFloorDeg",
+                format!("obstructionFloorDeg {floor} is not a finite altitude in [0, 90)"),
+            ));
+        }
         Ok(())
     }
 }
@@ -122,6 +139,9 @@ pub struct ObservingSite {
     pub longitude_deg: f64,
     pub elevation_m: Option<f64>,
     pub time_zone: String,
+    /// The site's obstruction floor in degrees, as stored; 0 for a site
+    /// saved before the floor existed.
+    pub obstruction_floor_deg: f64,
     pub revision: Revision,
     pub created_at: String,
     pub updated_at: String,
@@ -138,6 +158,7 @@ impl ObservingSite {
             latitude_deg: self.latitude_deg,
             longitude_deg: self.longitude_deg,
             elevation_m: self.elevation_m,
+            obstruction_floor_deg: self.obstruction_floor_deg,
         }
     }
 }
@@ -153,6 +174,8 @@ pub struct SiteBasis {
     pub latitude_deg: f64,
     pub longitude_deg: f64,
     pub elevation_m: Option<f64>,
+    /// The obstruction floor the basis was computed under.
+    pub obstruction_floor_deg: f64,
 }
 
 /// The one stored planning setting: the default site, or explicitly none. A
@@ -222,6 +245,18 @@ pub struct SiteSaved {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct DefaultSiteSaved {
+    pub settings: PlanningSettings,
+    pub needs_reconfirmation: Vec<Uuid>,
+}
+
+/// A committed site removal: the planning settings after it (the default moves
+/// to the first remaining site by name when the default was removed) and the
+/// Targets whose subscriptions it moved to `needs_reconfirmation`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct SiteRemoved {
+    pub site_id: Uuid,
     pub settings: PlanningSettings,
     pub needs_reconfirmation: Vec<Uuid>,
 }

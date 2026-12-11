@@ -33,7 +33,7 @@ const PLANNING_TABLES: [&str; 8] = [
     "night_plan_targets",
     "night_plans",
     "reminder_lead_time",
-    "home_criteria",
+    "library_plan_criteria",
     "planning_settings",
     "observing_sites",
 ];
@@ -45,6 +45,7 @@ fn backyard_input() -> SiteInput {
         longitude_deg: 5.12,
         elevation_m: Some(5.0),
         time_zone: "Europe/Amsterdam".into(),
+        obstruction_floor_deg: None,
     }
 }
 
@@ -55,6 +56,7 @@ fn athens_input() -> SiteInput {
         longitude_deg: 23.73,
         elevation_m: Some(100.0),
         time_zone: "Europe/Athens".into(),
+        obstruction_floor_deg: None,
     }
 }
 
@@ -391,6 +393,84 @@ async fn subscriptions_need_the_current_default_site_and_revisions_or_store_noth
     );
 }
 
+/// J15 S5c/S5d: removing the default site makes the first remaining site by
+/// name the default; removing another site moves no default; removing the last
+/// one leaves none. A stale revision or a site a reminder names stores nothing.
+#[tokio::test]
+async fn removing_the_default_site_makes_the_first_remaining_by_name_default() {
+    let Planning { fx, catalog, ngc, backyard, athens, .. } = planning().await;
+    let alpha = catalog
+        .save_site(None, None, &SiteInput { name: "Alpha".into(), ..backyard_input() })
+        .await
+        .unwrap()
+        .site;
+    catalog.set_default_site(Some(backyard.id), 0).await.unwrap();
+
+    let before = dump(&fx.db, &PLANNING_TABLES).await;
+    conflict_at(
+        &catalog.remove_site(backyard.id, 2, 1, Some(alpha.id)).await.unwrap_err(),
+        backyard.id,
+        1,
+    );
+    conflict_at(
+        &catalog.remove_site(backyard.id, 1, 0, Some(alpha.id)).await.unwrap_err(),
+        PLANNING_SETTINGS_ID,
+        1,
+    );
+    assert_eq!(
+        kind(&catalog.remove_site(Uuid::new_v4(), 1, 1, None).await.unwrap_err()),
+        "not_found"
+    );
+    catalog.put_reminder_subscription(&write(&ngc, &backyard, 1)).await.unwrap();
+    let named = dump(&fx.db, &PLANNING_TABLES).await;
+    assert_eq!(
+        kind(&catalog.remove_site(backyard.id, 1, 1, Some(alpha.id)).await.unwrap_err()),
+        "invalid_input"
+    );
+    assert_eq!(dump(&fx.db, &PLANNING_TABLES).await, named);
+    let mut conn = raw(&fx.db).await;
+    sqlx::query("DELETE FROM reminder_subscriptions").execute(&mut conn).await.unwrap();
+    conn.close().await.unwrap();
+    assert_eq!(dump(&fx.db, &PLANNING_TABLES).await, before);
+
+    // A successor other than the confirmed one refuses: renaming Athens to sort
+    // first changes it without touching Backyard or the settings.
+    let renamed = catalog
+        .save_site(
+            Some(athens.id),
+            Some(1),
+            &SiteInput { name: "Aardvark".into(), ..athens_input() },
+        )
+        .await
+        .unwrap()
+        .site;
+    let stale = dump(&fx.db, &PLANNING_TABLES).await;
+    conflict_at(
+        &catalog.remove_site(backyard.id, 1, 1, Some(alpha.id)).await.unwrap_err(),
+        PLANNING_SETTINGS_ID,
+        1,
+    );
+    assert_eq!(dump(&fx.db, &PLANNING_TABLES).await, stale);
+    let athens = catalog
+        .save_site(Some(athens.id), Some(renamed.revision), &athens_input())
+        .await
+        .unwrap()
+        .site;
+
+    // Alpha sorts first by name, although Athens was saved before it.
+    let removed = catalog.remove_site(backyard.id, 1, 1, Some(alpha.id)).await.unwrap();
+    assert_eq!(
+        (removed.site_id, removed.settings.default_site_id, removed.settings.revision),
+        (backyard.id, Some(alpha.id), 2)
+    );
+    let other = catalog.remove_site(athens.id, athens.revision, 2, None).await.unwrap();
+    assert_eq!((other.settings.default_site_id, other.settings.revision), (Some(alpha.id), 2));
+    let last = catalog.remove_site(alpha.id, 1, 2, None).await.unwrap();
+    assert_eq!((last.settings.default_site_id, last.settings.revision), (None, 3));
+    let sites = catalog.list_sites().await.unwrap();
+    assert_eq!((sites.sites.len(), sites.default_site_id), (0, None));
+}
+
 /// PLAN-FR-06: a reminder's lead time, and the default one a new reminder
 /// starts from, is longer than 30 minutes and at most 7 days, in the write's
 /// validation and in each table's CHECK, which a write around the
@@ -515,17 +595,76 @@ async fn reopen_restores_every_planning_record_unchanged() {
     assert_eq!(dump(&fx.db, &PLANNING_TABLES).await, rows);
 }
 
+/// A version 31 catalog, created from that version's own DDL with a saved
+/// Target and its per-Target Planned mark, opens at the current version: the
+/// mark's table is gone and no night's plan holds the Target, the Target is
+/// kept, and Add to plan then writes a night's plan from revision 0.
+#[tokio::test]
+async fn a_version_31_catalog_upgrades_and_carries_no_planned_mark_into_a_night() {
+    let fx = Fixture::new();
+    let target_id = Uuid::from_u128(0x31);
+    let options =
+        SqliteConnectOptions::new().filename(&fx.db).create_if_missing(true).foreign_keys(false);
+    let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::raw_sql(include_str!("fixtures/catalog_v31.sql")).execute(&mut conn).await.unwrap();
+    let recorded: i64 =
+        sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(recorded, 31, "the fixture records its own version");
+    sqlx::query(
+        "INSERT INTO target_plans (target_id, planned, revision, updated_at) \
+         VALUES (?1, 1, 1, '2026-10-20T20:00:00Z')",
+    )
+    .bind(target_id.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let tonight = date!(2026 - 10 - 21);
+    assert_eq!(catalog.night_plan(tonight).await.unwrap().revision, 0);
+    let ngc = catalog.save_target(&target("NGC 7000", "ngc 7000"), None).await.unwrap();
+    let plan = catalog.set_night_planned(ngc.candidate.id, tonight, true, 0).await.unwrap();
+    assert_eq!((plan.targets, plan.revision), (vec![ngc.candidate.id], 1));
+    catalog.close().await.unwrap();
+
+    let mut conn = raw(&fx.db).await;
+    let version: i64 =
+        sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    let marks: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'target_plans'",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    let planned: Vec<String> =
+        sqlx::query_scalar("SELECT target_id FROM night_plan_targets ORDER BY target_id")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    conn.close().await.unwrap();
+    assert_eq!(version, persistence_library::SCHEMA_VERSION);
+    assert_eq!(version, 32);
+    assert!(marks.is_empty(), "the per-Target mark's table is dropped");
+    assert_eq!(planned, [ngc.candidate.id.to_string()], "the old mark names no night");
+}
+
 #[tokio::test]
 async fn a_catalog_recorded_at_an_older_schema_version_is_refused_before_any_ddl() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let ngc = catalog.save_target(&target("NGC 7000", "ngc 7000"), None).await.unwrap();
     catalog.close().await.unwrap();
-    // The previous version's shape: every library and Project table, no
-    // planning table of this version, and version 29's per-Target Planned
-    // mark (`target_plans`), which names no night.
-    let older = persistence_library::SCHEMA_VERSION - 1;
-    assert_eq!(older, 29);
+    // An older version's shape, before the oldest version a catalog is
+    // upgraded from: every library and Project table, no planning table, and
+    // the per-Target Planned mark (`target_plans`), which names no night.
+    let older = persistence_library::UPGRADE_FROM - 1;
     let mark = ngc.candidate.id.to_string();
     let mut conn = raw(&fx.db).await;
     let drops = PLANNING_TABLES.map(|table| format!("DROP TABLE {table};")).join(" ");
@@ -549,7 +688,7 @@ async fn a_catalog_recorded_at_an_older_schema_version_is_refused_before_any_ddl
     let mut conn = raw(&fx.db).await;
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN \
-         ('observing_sites', 'planning_settings', 'home_criteria', 'reminder_lead_time', \
+         ('observing_sites', 'planning_settings', 'library_plan_criteria', 'reminder_lead_time', \
           'night_plans', 'night_plan_targets', 'reminder_subscriptions', 'reminder_deliveries')",
     )
     .fetch_all(&mut conn)
@@ -567,23 +706,22 @@ async fn a_catalog_recorded_at_an_older_schema_version_is_refused_before_any_ddl
     assert_eq!(marks, [(mark, 1, 1)]);
 }
 
-/// Home's recorded criteria that are not valid criteria, or not criteria at
-/// all, fail the read as a `PersistenceFailure` naming them; a save over
-/// them still checks its revision.
+/// Recorded library criteria Home reads that are not valid criteria fail the
+/// read as a `PersistenceFailure`; a save over them still checks its
+/// revision.
 #[tokio::test]
 async fn corrupt_home_criteria_fail_the_read() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();
-    catalog.save_home_criteria(0, &criteria()).await.unwrap();
-    let stale = catalog.save_home_criteria(0, &criteria()).await.unwrap_err();
-    conflict_at(&stale, HOME_CRITERIA_ID, 1);
+    // Home stores no flat Moon rule.
+    let home = PlanCriteria { moon: MoonCriterion::None, ..criteria() };
+    catalog.save_home_criteria(1, &home).await.unwrap();
+    let stale = catalog.save_home_criteria(1, &home).await.unwrap_err();
+    conflict_at(&stale, HOME_CRITERIA_ID, 2);
     catalog.close().await.unwrap();
-    for stored in [
-        r#"{"minAltitudeDeg":30.0,"darkness":"astronomical","moon":{"kind":"none"},"minDurationMinutes":0}"#,
-        "not json",
-    ] {
+    for stored in [r#""not a curve set""#, "[]"] {
         let mut conn = raw(&fx.db).await;
-        sqlx::query("UPDATE home_criteria SET criteria = ?1 WHERE id = 1")
+        sqlx::query("UPDATE library_plan_criteria SET moon = ?1 WHERE id = 1")
             .bind(stored)
             .execute(&mut conn)
             .await
@@ -593,7 +731,7 @@ async fn corrupt_home_criteria_fail_the_read() {
         let error = catalog.home_criteria().await.unwrap_err();
         assert!(matches!(error, LibraryError::PersistenceFailure(_)), "{stored}: {error:?}");
         let repair = catalog.editable_home_criteria().await.unwrap();
-        assert_eq!(repair, HomeCriteria { criteria: None, revision: 1 }, "{stored}");
+        assert_eq!(repair, HomeCriteria { criteria: None, revision: 2 }, "{stored}");
         catalog.close().await.unwrap();
     }
 }

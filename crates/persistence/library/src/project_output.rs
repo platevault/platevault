@@ -21,7 +21,7 @@ use platevault_model::{
     Classification, EntryEvidence, GroupName, LibraryError, MasterOfferState, NativePath,
     ObservationFingerprint, OutputKind, OutputObservation, OutputOrigin, OutputState,
     ProcessingMasterOffer, ProjectLifecycle, ProjectOperationKind, StorageItemDraft,
-    StorageOperationKind, TransferDestination,
+    StorageOperationKind, TransferDestination, WorkflowSettings,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use super::project_operations::{reserve_operation, settle_operation};
 use super::storage::insert_operation;
+use super::workflow_settings::read_workflow_settings;
 use super::{from_json, from_text, now, parse_uuid, path_key, to_json, to_text, Catalog, Result};
 
 fn invalid(message: impl Into<String>) -> LibraryError {
@@ -139,33 +140,30 @@ impl Catalog {
     pub async fn output_basis(&self, project_id: Uuid) -> Result<OutputBasis> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        let lifecycle = lifecycle(&mut snapshot, project_id).await?;
-        let (name, parent): (String, Option<String>) =
-            sqlx::query_as("SELECT name, processing_parent FROM projects WHERE id = ?1")
-                .bind(project_id.to_string())
-                .fetch_one(&mut *snapshot)
-                .await?;
-        let parent = parent.map(|parent| from_json(&parent)).transpose()?;
-        let (copies, copying) = copies(&mut snapshot, project_id).await?;
-        let rows = sqlx::query(
-            "SELECT id, name FROM project_groups WHERE project_id = ?1 AND panel = 1 \
-             ORDER BY position, id",
-        )
-        .bind(project_id.to_string())
-        .fetch_all(&mut *snapshot)
-        .await?;
-        let panels = rows
-            .iter()
-            .map(|row| {
-                Ok(OutputPanel {
-                    group_id: parse_uuid(&row.try_get::<String, _>("id")?)?,
-                    name: GroupName::new(&row.try_get::<String, _>("name")?)?,
-                })
-            })
-            .collect::<Result<_>>()?;
-        let recorded = recorded(&mut snapshot, project_id).await?;
+        let basis = read_output_basis(&mut snapshot, project_id).await?;
         snapshot.commit().await?;
-        Ok(OutputBasis { project_id, lifecycle, name, parent, copies, copying, panels, recorded })
+        Ok(basis)
+    }
+
+    /// The Output basis, every offer of the Project's `Processing/` and the
+    /// workflow settings, read from one snapshot: a location change, a pass
+    /// and a Settings save that commit meanwhile are seen whole or not at
+    /// all. Read-only.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown Project; `PersistenceFailure` for a corrupt
+    /// record.
+    pub async fn processing_master_basis(
+        &self,
+        project_id: Uuid,
+    ) -> Result<(OutputBasis, Vec<ProcessingMasterOffer>, WorkflowSettings)> {
+        let mut conn = self.reader().await?;
+        let mut snapshot = conn.begin().await?;
+        let basis = read_output_basis(&mut snapshot, project_id).await?;
+        let offers = read_offers(&mut snapshot, project_id).await?;
+        let (settings, _) = read_workflow_settings(&mut snapshot).await?;
+        snapshot.commit().await?;
+        Ok((basis, offers, settings))
     }
 
     /// The Project's Output step as last recorded, by path. Reads only the catalog;
@@ -363,17 +361,7 @@ impl Catalog {
     /// `PersistenceFailure` for a corrupt record.
     pub async fn unfinished_output_copies(&self) -> Result<Vec<OutputCopy>> {
         let mut conn = self.reader().await?;
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT c.operation_id FROM output_copies c \
-             JOIN project_operations o ON o.id = c.operation_id ORDER BY o.reserved_at, o.id",
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut copies = Vec::with_capacity(ids.len());
-        for id in ids {
-            copies.push(load_copy(&mut conn, parse_uuid(&id)?).await?);
-        }
-        Ok(copies)
+        read_unfinished_copies(&mut conn, || async {}).await
     }
 
     /// Hand a generated master found at `path` in the Project's `Processing/`
@@ -392,6 +380,7 @@ impl Catalog {
         path: &NativePath,
         sha256: &str,
         classification: &Classification,
+        captured_on: Option<&str>,
     ) -> Result<Option<ProcessingMasterOffer>> {
         let offer = ProcessingMasterOffer {
             id: Uuid::new_v4(),
@@ -402,6 +391,7 @@ impl Catalog {
             state: MasterOfferState::Offered,
             offered_at: now()?,
             decided_at: None,
+            captured_on: captured_on.map(str::to_owned),
         };
         offer.validate()?;
         let inserted = write_txn!(self, |conn| {
@@ -423,7 +413,7 @@ impl Catalog {
             .rows_affected()
                 == 1;
             if !inserted {
-                follow_offer_path(conn, project_id, path, sha256).await?;
+                follow_offer_path(conn, project_id, path, sha256, captured_on).await?;
             }
             inserted
         });
@@ -442,25 +432,70 @@ impl Catalog {
     ) -> Result<Vec<ProcessingMasterOffer>> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        lifecycle(&mut snapshot, project_id).await?;
-        let offers: Vec<String> = sqlx::query_scalar(
-            "SELECT offer FROM processing_master_offers WHERE project_id = ?1 \
-             ORDER BY offered_at, id",
-        )
-        .bind(project_id.to_string())
-        .fetch_all(&mut *snapshot)
-        .await?;
+        let offers = read_offers(&mut snapshot, project_id).await?;
         snapshot.commit().await?;
-        offers.iter().map(|offer| from_json(offer)).collect()
+        Ok(offers)
     }
 }
 
-/// The digest was offered before: point a not-yet-adopted offer at `path`.
+/// [`Catalog::processing_master_offers`] inside the caller's snapshot.
+async fn read_offers(
+    snapshot: &mut SqliteConnection,
+    project_id: Uuid,
+) -> Result<Vec<ProcessingMasterOffer>> {
+    lifecycle(&mut *snapshot, project_id).await?;
+    let offers: Vec<String> = sqlx::query_scalar(
+        "SELECT offer FROM processing_master_offers WHERE project_id = ?1 \
+         ORDER BY offered_at, id",
+    )
+    .bind(project_id.to_string())
+    .fetch_all(&mut *snapshot)
+    .await?;
+    offers.iter().map(|offer| from_json(offer)).collect()
+}
+
+/// [`Catalog::output_basis`] inside the caller's snapshot.
+async fn read_output_basis(
+    snapshot: &mut SqliteConnection,
+    project_id: Uuid,
+) -> Result<OutputBasis> {
+    let lifecycle = lifecycle(&mut *snapshot, project_id).await?;
+    let (name, parent): (String, Option<String>) =
+        sqlx::query_as("SELECT name, processing_parent FROM projects WHERE id = ?1")
+            .bind(project_id.to_string())
+            .fetch_one(&mut *snapshot)
+            .await?;
+    let parent = parent.map(|parent| from_json(&parent)).transpose()?;
+    let (copies, copying) = copies(&mut *snapshot, project_id).await?;
+    let rows = sqlx::query(
+        "SELECT id, name FROM project_groups WHERE project_id = ?1 AND panel = 1 \
+         ORDER BY position, id",
+    )
+    .bind(project_id.to_string())
+    .fetch_all(&mut *snapshot)
+    .await?;
+    let panels = rows
+        .iter()
+        .map(|row| {
+            Ok(OutputPanel {
+                group_id: parse_uuid(&row.try_get::<String, _>("id")?)?,
+                name: GroupName::new(&row.try_get::<String, _>("name")?)?,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let recorded = recorded(&mut *snapshot, project_id).await?;
+    Ok(OutputBasis { project_id, lifecycle, name, parent, copies, copying, panels, recorded })
+}
+
+/// The digest was offered before: point a not-yet-adopted offer at `path`,
+/// and give an offer recorded before dates were kept the capture date read
+/// from these bytes.
 async fn follow_offer_path(
     conn: &mut SqliteConnection,
     project_id: Uuid,
     path: &NativePath,
     sha256: &str,
+    captured_on: Option<&str>,
 ) -> Result<()> {
     let row: Option<(String, Vec<u8>, String)> = sqlx::query_as(
         "SELECT offer, path_key, state FROM processing_master_offers \
@@ -471,11 +506,15 @@ async fn follow_offer_path(
     .fetch_optional(&mut *conn)
     .await?;
     let Some((json, key, state)) = row else { return Ok(()) };
-    if state == "adopted" || key == path_key(path) {
+    let mut offer: ProcessingMasterOffer = from_json(&json)?;
+    let dates = offer.captured_on.is_none() && captured_on.is_some();
+    if state == "adopted" || (key == path_key(path) && !dates) {
         return Ok(());
     }
-    let mut offer: ProcessingMasterOffer = from_json(&json)?;
     offer.path = path.clone();
+    if dates {
+        offer.captured_on = captured_on.map(str::to_owned);
+    }
     offer.validate()?;
     sqlx::query(
         "UPDATE processing_master_offers SET path_key = ?3, offer = ?4 \
@@ -547,6 +586,33 @@ async fn load(
     .fetch_optional(&mut *conn)
     .await?;
     row.map(|row| from_json(&row)).transpose()
+}
+
+// The unfinished copies, ids and rows read in one read transaction, so a
+// settle between the reads cannot leave an id without its row. `between`
+// runs after the ids are read; production passes a no-op.
+async fn read_unfinished_copies<F, Fut>(
+    conn: &mut SqliteConnection,
+    between: F,
+) -> Result<Vec<OutputCopy>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut snapshot = conn.begin().await?;
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT c.operation_id FROM output_copies c \
+         JOIN project_operations o ON o.id = c.operation_id ORDER BY o.reserved_at, o.id",
+    )
+    .fetch_all(&mut *snapshot)
+    .await?;
+    between().await;
+    let mut copies = Vec::with_capacity(ids.len());
+    for id in ids {
+        copies.push(load_copy(&mut snapshot, parse_uuid(&id)?).await?);
+    }
+    snapshot.rollback().await?;
+    Ok(copies)
 }
 
 async fn load_copy(conn: &mut SqliteConnection, operation_id: Uuid) -> Result<OutputCopy> {
@@ -710,4 +776,76 @@ async fn update(
     .execute(&mut *conn)
     .await?;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use platevault_model::{
+        EntryEvidence, EntryKind, FileIdentity, NativePath, ObservationFingerprint,
+        OutputObservation, OutputOrigin, OutputState, TransferDestination,
+    };
+
+    use super::*;
+    use crate::project_view::project_state_support;
+    use crate::test_support as support;
+
+    // An unfinished Copy to Output whose operation a second connection then
+    // drops (the copy settles) between the id read and the row read: the
+    // snapshot reader still lists it whole, one that reads twice errors.
+    #[tokio::test]
+    async fn unfinished_copies_read_ids_and_rows_from_one_snapshot() {
+        let world = project_state_support::world().await;
+        let project = world.project("Copy", Vec::new()).await;
+        let dir = world.fx.temp.path();
+        let source = dir.join("a.fits");
+        std::fs::write(&source, b"frame").unwrap();
+        let sha = "0".repeat(64);
+        let evidence = EntryEvidence {
+            path: NativePath::from_path(&source),
+            root: None,
+            kind: EntryKind::File,
+            fingerprint: ObservationFingerprint {
+                identity: FileIdentity { volume: support::volume(), file_id: Some("1".into()) },
+                size_bytes: 5,
+                modified_ns: 1,
+                content_sha256: None,
+            },
+            sha256: Some(sha.clone()),
+        };
+        let planned = OutputObservation {
+            path: NativePath::from_path(std::path::Path::new("stack.fits")),
+            kind: None,
+            channel: None,
+            panel_group_id: None,
+            state: OutputState::Settled,
+            size_bytes: 5,
+            fingerprint: None,
+            sha256: Some(sha),
+            origin: OutputOrigin::Copied,
+        };
+        let destination = TransferDestination {
+            root: NativePath::from_path(dir),
+            relative: NativePath::from_path(std::path::Path::new("out/stack.fits")),
+        };
+        let copy = world
+            .catalog
+            .begin_output_copy(project.id, &evidence, &destination, &planned)
+            .await
+            .unwrap();
+        let mut conn = world.catalog.reader().await.unwrap();
+        let read = read_unfinished_copies(&mut conn, || async {
+            let mut writer = world.catalog.writer().await.unwrap();
+            sqlx::query("DELETE FROM output_copies WHERE operation_id = ?1")
+                .bind(copy.operation_id.to_string())
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            drop(writer);
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(read.len(), 1, "{read:?}");
+        assert_eq!(world.catalog.unfinished_output_copies().await.unwrap().len(), 0);
+    }
 }

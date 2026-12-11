@@ -209,6 +209,19 @@ describe("Review list heights (PIX-FR-10, PIX-AC-15)", () => {
   })
 })
 
+describe("Review frame names (STO-IMP-FR-07)", () => {
+  it("names the tokens a frame's name left out beside it in the table", async () => {
+    await renderReview({
+      prepare: (h) => {
+        h.frames[1]!.display = { ...h.frames[1]!.display, name: "M42/light", omitted: ["filter"] }
+      },
+    })
+    const table = await screen.findByRole("table")
+    await waitFor(() => expect(within(table).getByRole("row", { name: /M42\/light/ })).toHaveTextContent(`M42/light · ${m.naming_left_out_tokens({ tokens: "filter" })}`))
+    expect(within(table).getByRole("row", { name: new RegExp(nameOf(1).replace(".", "\\.")) })).not.toHaveTextContent("·")
+  })
+})
+
 describe("Review filters (D-W14)", () => {
   it("filters to All, Picked, Rejected and Unreviewed with ⌥1 to ⌥4, and the filter reads its choice", async () => {
     await renderReview({ marked: 2 })

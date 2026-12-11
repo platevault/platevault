@@ -11,41 +11,439 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 
-use super::boot::InstanceEnv;
+use super::boot::{check_status_path, BridgeRun, InstanceEnv};
 
 // ---------------------------------------------------------------------------
 // Private helpers
 // ---------------------------------------------------------------------------
 
-/// Kill and reap the `tauri-webdriver` CLI child process (best-effort).
+/// A launch attempt's driver process. On Windows it also owns the job
+/// object the driver was put in while still suspended ([`spawn_logged`]),
+/// so the job holds the driver and every process it starts, however their
+/// parents exit. The job kills its members when its handle closes.
+pub(super) struct Driver {
+    pub(super) child: Child,
+    #[cfg(windows)]
+    job: job::Job,
+}
+
+/// Kill and reap the `tauri-webdriver` CLI child process and every process
+/// it started, all within `limit`. Returns whether the whole tree is known
+/// to be gone: the tree kill was proven and the driver reaped. The kill
+/// command and the reap are polled, never waited on, so nothing here
+/// outlives `limit`.
 ///
 /// `std::process::Child` does NOT kill on drop — letting it fall out of scope
 /// leaves the CLI alive and its port occupied (the CI TRY-2 leak).
-pub(super) fn kill_driver_proc(child: &mut Child) {
+///
+/// The driver's app is the wrapper's child, so killing the driver's own
+/// process alone would leave it running. On Unix the driver leads its own
+/// process group ([`spawn_logged`]), and the whole group is killed: driver,
+/// wrapper and app. On Windows the driver's job object is terminated.
+///
+/// Gone means positive proof, after the driver is reaped: on Unix
+/// `kill(-pgid, 0)` failing with ESRCH, on Windows the job reporting no
+/// active process. A failed or timed-out command, EPERM, a failed job query,
+/// or any other answer is a cleanup failure.
+pub(super) fn kill_driver_proc(driver: &mut Driver, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    signal_tree(driver, until);
+    let child = &mut driver.child;
     let _ = child.kill();
-    let _ = child.wait();
+    let reaped = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break true,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            _ => break false,
+        }
+    };
+    // The reaped driver's orphans are reaped by init (or leave the job)
+    // shortly after: poll for the proof until the limit.
+    reaped
+        && loop {
+            match driver_probe(driver, until) {
+                Probe::Empty => break true,
+                Probe::Alive if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                _ => break false,
+            }
+        }
+}
+
+/// What a query of the driver's tree proved.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Probe {
+    /// Positively empty.
+    Empty,
+    /// A process of it still exists (a zombie included).
+    Alive,
+    /// Nothing proven: the query failed, timed out or was refused.
+    Unknown,
+}
+
+/// Run `cmd` to completion by `until`, capturing its stdout and stderr: its
+/// success and output, or `None` when it could not run or did not finish in
+/// time (it is then killed, not waited on).
+fn run_capturing(mut cmd: Command, until: Instant) -> Option<(bool, String, String)> {
+    use std::io::Read as _;
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_string(&mut text);
+            }
+            text
+        })
+    };
+    let out = read(child.stdout.take().map(|p| Box::new(p) as _));
+    let err = read(child.stderr.take().map(|p| Box::new(p) as _));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                return None;
+            }
+        }
+    };
+    Some((status.success(), out.join().ok()?, err.join().ok()?))
+}
+
+/// Read `kill -0 -- -<pgid>`'s outcome (run under `LC_ALL=C`): success means
+/// a member exists; only a failure that names ESRCH ("No such process")
+/// proves the group empty.
+pub(super) fn classify_group_signal(outcome: Option<(bool, String, String)>) -> Probe {
+    match outcome {
+        Some((true, _, _)) => Probe::Alive,
+        Some((false, _, stderr)) if stderr.contains("No such process") => Probe::Empty,
+        _ => Probe::Unknown,
+    }
+}
+
+/// Run `cmd` to completion by `until`: its success, or `None` when it could
+/// not run or did not finish in time (it is then killed, not waited on).
+fn run_until(mut cmd: Command, until: Instant) -> Option<bool> {
+    let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status.success()),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                return None;
+            }
+        }
+    }
+}
+
+/// `kill(1)` run under `LC_ALL=C`, so its error names the errno in English.
+/// shortcut: `kill(1)` because the workspace forbids the `unsafe` a
+/// `killpg` call needs; replace it if a safe process-group API appears.
+#[cfg(unix)]
+fn kill_command(sig: &str, group: &str) -> Command {
+    let mut cmd = Command::new("kill");
+    cmd.env("LC_ALL", "C").args([sig, "--", group]);
+    cmd
+}
+
+/// Send SIGKILL to the driver's whole process group by `until`. Its outcome
+/// proves nothing; [`tree_probe`] does.
+#[cfg(unix)]
+fn signal_tree(driver: &mut Driver, until: Instant) {
+    let _ = run_until(kill_command("-KILL", &format!("-{}", driver.child.id())), until);
+}
+
+/// Whether the driver's process group is empty.
+#[cfg(unix)]
+fn driver_probe(driver: &Driver, until: Instant) -> Probe {
+    tree_probe(driver.child.id(), until)
+}
+
+/// Whether process group `pgid` is empty, by `kill(-pgid, 0)`.
+#[cfg(unix)]
+pub(super) fn tree_probe(pgid: u32, until: Instant) -> Probe {
+    classify_group_signal(run_capturing(kill_command("-0", &format!("-{pgid}")), until))
+}
+
+/// Terminate the driver's job: the driver and every process it started.
+/// Its outcome proves nothing; [`driver_probe`] does.
+#[cfg(windows)]
+fn signal_tree(driver: &mut Driver, _until: Instant) {
+    driver.job.terminate();
+}
+
+/// Whether the driver's job has no active process. A failed query proves
+/// nothing.
+#[cfg(windows)]
+fn driver_probe(driver: &Driver, _until: Instant) -> Probe {
+    match driver.job.active_processes() {
+        Ok(0) => Probe::Empty,
+        Ok(_) => Probe::Alive,
+        Err(_) => Probe::Unknown,
+    }
+}
+
+/// The Win32 job object a driver runs in.
+#[cfg(windows)]
+mod job {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::process::Child;
+
+    use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+        TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+
+    /// A kill-on-close job object. Closing its handle (on drop) kills every
+    /// process still in it.
+    pub(super) struct Job(OwnedHandle);
+
+    /// The size of a Win32 struct, as the `u32` its API takes.
+    #[allow(clippy::cast_possible_truncation)] // a few dozen bytes
+    const fn size_u32<T>() -> u32 {
+        size_of::<T>() as u32
+    }
+
+    fn check(ok: windows_sys::core::BOOL) -> io::Result<()> {
+        if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    impl Job {
+        /// Put `child`, spawned with `CREATE_SUSPENDED`, in a new
+        /// kill-on-close job, then resume it: nothing it starts can run
+        /// outside the job.
+        pub(super) fn holding(child: &Child) -> io::Result<Self> {
+            // SAFETY: null attributes and name are allowed; the returned
+            // handle is checked and then owned.
+            let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: `raw` is a fresh, valid handle nothing else owns.
+            let job = Self(unsafe { OwnedHandle::from_raw_handle(raw) });
+            // SAFETY: an all-zero limit struct is valid.
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: the pointer and size describe `limits`.
+            check(unsafe {
+                SetInformationJobObject(
+                    job.handle(),
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&limits).cast(),
+                    size_u32::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(),
+                )
+            })?;
+            // SAFETY: both handles are valid for this call.
+            check(unsafe { AssignProcessToJobObject(job.handle(), child.as_raw_handle()) })?;
+            resume(child.id())?;
+            Ok(job)
+        }
+
+        fn handle(&self) -> HANDLE {
+            self.0.as_raw_handle()
+        }
+
+        /// Kill every process in the job.
+        pub(super) fn terminate(&self) {
+            // SAFETY: the handle is valid; failure is read by the probe.
+            unsafe { TerminateJobObject(self.handle(), 1) };
+        }
+
+        /// How many processes in the job still run.
+        pub(super) fn active_processes(&self) -> io::Result<u32> {
+            // SAFETY: an all-zero accounting struct is valid.
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: the pointer and size describe `info`.
+            check(unsafe {
+                QueryInformationJobObject(
+                    self.handle(),
+                    JobObjectBasicAccountingInformation,
+                    std::ptr::from_mut(&mut info).cast(),
+                    size_u32::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>(),
+                    std::ptr::null_mut(),
+                )
+            })?;
+            Ok(info.ActiveProcesses)
+        }
+    }
+
+    /// Resume the threads of suspended process `pid`: its one initial
+    /// thread. std gives no handle to it, so it is found by snapshot.
+    fn resume(pid: u32) -> io::Result<()> {
+        // SAFETY: a thread snapshot takes no process id; checked below.
+        let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if raw == INVALID_HANDLE_VALUE || raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `raw` is a fresh, valid handle nothing else owns.
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut entry = THREADENTRY32 { dwSize: size_u32::<THREADENTRY32>(), ..Default::default() };
+        let mut resumed = 0;
+        // SAFETY: `entry` is a valid THREADENTRY32 with its size set.
+        let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &raw mut entry) } != 0;
+        while more {
+            if entry.th32OwnerProcessID == pid {
+                // SAFETY: the returned handle is checked and then owned.
+                let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+                if thread.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                // SAFETY: `thread` is a fresh, valid handle nothing else owns.
+                let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+                // SAFETY: the handle has THREAD_SUSPEND_RESUME access.
+                if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+                    return Err(io::Error::last_os_error());
+                }
+                resumed += 1;
+            }
+            // SAFETY: as for `Thread32First`.
+            more = unsafe { Thread32Next(snapshot.as_raw_handle(), &raw mut entry) } != 0;
+        }
+        if resumed == 0 {
+            return Err(io::Error::other(format!("no thread of process {pid} to resume")));
+        }
+        Ok(())
+    }
+}
+
+/// The total time one cleanup request may take, connect to last byte, and,
+/// separately, the total time the tree kill, reap and proof may take. Longer
+/// on Windows, where a terminated WebView2 tree can take seconds to exit.
+pub const CLEANUP_LIMIT: Duration =
+    if cfg!(windows) { Duration::from_secs(10) } else { Duration::from_secs(2) };
+
+/// End a launch attempt's driver: ask it to kill its app over the network
+/// only when `verified` (this attempt spawned it, saw it serving on
+/// `proxy_port` from its own process tree, and never lost a reply from it)
+/// and it still runs, then kill its whole process tree. A driver that
+/// exited, or one never seen serving, may have left its port to another
+/// listener, which must never be sent a DELETE: another `tauri-webdriver`
+/// kills its own app on any session DELETE. Returns whether the tree is
+/// known to be gone ([`kill_driver_proc`]).
+///
+/// Call it only from the attempt's `Drop` (`app.rs`, `Attempt`).
+pub(super) fn end_driver(driver: &mut Driver, proxy_port: u16, verified: bool) -> bool {
+    if verified && matches!(driver.child.try_wait(), Ok(None)) {
+        blocking_session_delete(proxy_port, CLEANUP_LIMIT);
+    }
+    kill_driver_proc(driver, CLEANUP_LIMIT)
+}
+
+/// Whether a listener on loopback `port` belongs to `child`'s tree: the
+/// driver, a descendant of it, or a process of its process group (the
+/// driver leads its own, [`spawn_logged`]). `Some(false)`: there is a
+/// listener on `port` and none of it is the tree's. `None`: no listener, or
+/// this OS gives no way to tell.
+///
+/// Linux only, from `/proc`: the listening sockets' inodes in
+/// `/proc/net/tcp{,6}` against the file descriptors of the tree's
+/// processes. A descendant orphaned by a dead parent, outside the group,
+/// reads as foreign.
+#[cfg(target_os = "linux")]
+pub(super) fn group_owns_listener(child: &Child, port: u16) -> Option<bool> {
+    let mut inodes = std::collections::HashSet::new();
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let Ok(text) = std::fs::read_to_string(table) else { continue };
+        for line in text.lines().skip(1) {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let (Some(local), Some(state), Some(inode)) =
+                (fields.get(1), fields.get(3), fields.get(9))
+            else {
+                continue;
+            };
+            let listening = *state == "0A";
+            let on_port = local
+                .rsplit_once(':')
+                .and_then(|(_, p)| u16::from_str_radix(p, 16).ok())
+                .is_some_and(|p| p == port);
+            if listening && on_port && *inode != "0" {
+                inodes.insert(format!("socket:[{inode}]"));
+            }
+        }
+    }
+    if inodes.is_empty() {
+        return None;
+    }
+    let root = child.id();
+    // `pid (comm) state ppid pgrp ...`; `comm` may hold spaces.
+    let mut procs: Vec<(u32, u32, u32)> = Vec::new();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else { continue };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+        let mut rest = stat.rsplit_once(')').map(|(_, r)| r.split_whitespace().skip(1));
+        let mut next = || rest.as_mut()?.next()?.parse().ok();
+        if let (Some(ppid), Some(pgrp)) = (next(), next()) {
+            procs.push((pid, ppid, pgrp));
+        }
+    }
+    let mut tree: std::collections::HashSet<u32> =
+        procs.iter().filter(|p| p.0 == root || p.2 == root).map(|p| p.0).collect();
+    loop {
+        let before = tree.len();
+        for p in &procs {
+            if tree.contains(&p.1) {
+                tree.insert(p.0);
+            }
+        }
+        if tree.len() == before {
+            break;
+        }
+    }
+    for pid in tree {
+        let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else { continue };
+        for fd in fds.flatten() {
+            if std::fs::read_link(fd.path())
+                .is_ok_and(|target| inodes.contains(&*target.to_string_lossy()))
+            {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
+}
+
+/// Elsewhere there is no check: a live driver on a freshly picked port is
+/// taken as the owner (the accepted gap, documented on the PR).
+#[cfg(not(target_os = "linux"))]
+pub(super) fn group_owns_listener(_child: &Child, _port: u16) -> Option<bool> {
+    None
 }
 
 /// Synchronously send `DELETE /session/e2e-cleanup` to the `tauri-webdriver`
-/// CLI (on `proxy_port`) over a raw std TCP socket (best-effort, short
-/// timeouts, no async and no extra HTTP-client dependency — this must be
-/// callable from `Drop`).
+/// CLI (on `proxy_port`) over a raw std TCP socket (best-effort, no async and
+/// no extra HTTP-client dependency — this must be callable from `Drop`).
+/// The whole exchange, connect to the last byte read, ends within `limit`.
+/// Call it only through [`end_driver`].
 ///
 /// The CLI kills the app process it launched after ANY `/session/{id}` DELETE
-/// round trip (it does not validate the id) — this is the only handle we have
-/// on the app's lifetime, since the CLI spawned it, not the harness.
-pub(super) fn blocking_session_delete(proxy_port: u16) {
+/// round trip (it does not validate the id).
+fn blocking_session_delete(proxy_port: u16, limit: Duration) {
+    let until = Instant::now() + limit;
+    let left = || until.saturating_duration_since(Instant::now());
     let attempt = || -> std::io::Result<()> {
-        let addr = format!("127.0.0.1:{proxy_port}");
-        let timeout = Duration::from_secs(5);
-        let mut stream = std::net::TcpStream::connect_timeout(&addr.parse().unwrap(), timeout)?;
-        stream.set_read_timeout(Some(timeout))?;
-        stream.set_write_timeout(Some(timeout))?;
         use std::io::{Read, Write};
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], proxy_port));
+        let mut stream = std::net::TcpStream::connect_timeout(&addr, left())?;
+        stream.set_write_timeout(Some(left().max(Duration::from_millis(1))))?;
         stream.write_all(
             format!(
                 "DELETE /session/e2e-cleanup HTTP/1.1\r\n\
@@ -57,9 +455,18 @@ pub(super) fn blocking_session_delete(proxy_port: u16) {
         )?;
         // Wait for the response (the CLI kills the app only AFTER the
         // forwarded round trip completes); the body content is irrelevant.
-        let mut buf = Vec::new();
-        let _ = stream.read_to_end(&mut buf);
-        Ok(())
+        // Each read gets only what is left of the limit.
+        let mut buf = [0u8; 1024];
+        loop {
+            let remaining = left();
+            if remaining.is_zero() {
+                return Ok(());
+            }
+            stream.set_read_timeout(Some(remaining))?;
+            if stream.read(&mut buf)? == 0 {
+                return Ok(());
+            }
+        }
     };
     let _ = attempt();
 }
@@ -75,20 +482,21 @@ pub(super) fn preflight() -> Result<()> {
     Ok(())
 }
 
-/// Verify `tauri-webdriver` is reachable on `$PATH` by attempting to spawn it.
-/// A spawn failure with `NotFound` means the CLI is missing; any other
-/// outcome (including a non-zero exit from an unrecognised flag) means the
-/// binary exists.
+/// Verify `tauri-webdriver` is on `$PATH` by looking for the file, without
+/// running it: a probe that runs the CLI could hang before any launch
+/// deadline exists.
 fn check_tauri_webdriver_cli() -> Result<()> {
-    match Command::new("tauri-webdriver").arg("--help").output() {
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(anyhow!(
-            "the `tauri-webdriver` CLI is not on $PATH.\n\
-             Install it with: cargo install tauri-webdriver --locked\n\
-             (mirrors the \"Install tauri-webdriver CLI\" step in .github/workflows/e2e.yml)"
-        )),
-        Err(e) => Err(e).context("failed to probe for the tauri-webdriver CLI on $PATH"),
+    let name = format!("tauri-webdriver{}", std::env::consts::EXE_SUFFIX);
+    let found = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(&name).is_file()));
+    if found {
+        return Ok(());
     }
+    Err(anyhow!(
+        "the `tauri-webdriver` CLI is not on $PATH.\n\
+         Install it with: cargo install tauri-webdriver --locked\n\
+         (mirrors the \"Install tauri-webdriver CLI\" step in .github/workflows/e2e.yml)"
+    ))
 }
 
 /// Verify the `desktop_shell` binary this harness will launch actually
@@ -229,10 +637,117 @@ pub(super) fn drain_into<R: std::io::Read + Send + 'static>(
 /// launched) actually did — see [`ProcLog`]'s docs.
 pub(super) fn spawn_tauri_webdriver(
     env: &InstanceEnv,
+    bridge: &BridgeRun,
     proxy_port: u16,
     native_port: u16,
-) -> Result<(Child, ProcLog)> {
-    let mut cmd = Command::new("tauri-webdriver");
+) -> Result<(Driver, ProcLog)> {
+    spawn_logged(webdriver_command(env, bridge, proxy_port, native_port))
+}
+
+/// [`spawn_tauri_webdriver`] with `launcher` in place of `tauri-webdriver`.
+pub(super) fn spawn_launcher(
+    launcher: &std::ffi::OsStr,
+    env: &InstanceEnv,
+    bridge: &BridgeRun,
+    proxy_port: u16,
+    native_port: u16,
+) -> Result<(Driver, ProcLog)> {
+    spawn_logged(launcher_command(launcher, env, bridge, proxy_port, native_port))
+}
+
+/// A launch whose app exited while `tauri-webdriver` kept running: the app
+/// refused to start (a WebView2 profile already in use, a fatal start-up
+/// error). The launcher returns it at once, with no port retry, because
+/// fresh ports cannot change the app's own refusal.
+#[derive(Debug)]
+pub struct AppExited {
+    /// The launch attempt that saw the exit.
+    pub attempt: u32,
+    /// The session error `tauri-webdriver` answered with.
+    pub session_error: String,
+    /// The launcher's and the app's captured output, the app's refusal included.
+    pub log: String,
+}
+
+impl std::fmt::Display for AppExited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the app exited while tauri-webdriver kept running (attempt {}, not retried): {}\n{}",
+            self.attempt, self.session_error, self.log
+        )
+    }
+}
+
+impl std::error::Error for AppExited {}
+
+/// A launch whose app wrapper could not spawn (or wait on) the app: a setup
+/// error, such as an app path that is not executable. No app ran, so this is
+/// never [`AppExited`]; the launcher returns it at once, with no port retry.
+#[derive(Debug)]
+pub struct AppSpawnFailed {
+    /// The launch attempt that saw it.
+    pub attempt: u32,
+    /// The wrapper's own account of the failure.
+    pub error: String,
+    /// The launcher's captured output.
+    pub log: String,
+}
+
+impl std::fmt::Display for AppSpawnFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "test setup error: the app wrapper could not run the app (attempt {}, not \
+             retried): {}\n{}",
+            self.attempt, self.error, self.log
+        )
+    }
+}
+
+impl std::error::Error for AppSpawnFailed {}
+
+/// The launcher stand-in binary (`src/bin/e2e_launcher_standin.rs`): from
+/// nextest's runtime variable, which points at the binary where an extracted
+/// archive put it, else Cargo's build-time path (`cargo test`, where the
+/// build tree is still there).
+pub fn standin_path() -> std::ffi::OsString {
+    std::env::var_os("NEXTEST_BIN_EXE_e2e_launcher_standin")
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_e2e_launcher_standin").into())
+}
+
+/// The app wrapper binary (`src/bin/e2e_app_wrapper.rs`), the program every
+/// launch hands the driver as its app, found as [`standin_path`] finds the
+/// stand-in. On Windows both variables name `e2e_app_wrapper.exe`, suffix
+/// included, so the path is used as given.
+pub fn wrapper_path() -> PathBuf {
+    std::env::var_os("NEXTEST_BIN_EXE_e2e_app_wrapper")
+        .filter(|path| !path.is_empty())
+        .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_e2e_app_wrapper")), PathBuf::from)
+}
+
+/// The `tauri-webdriver` launcher for one spawn: this instance's isolated
+/// environment plus this spawn's own bridge token and hand-off path.
+pub(super) fn webdriver_command(
+    env: &InstanceEnv,
+    bridge: &BridgeRun,
+    proxy_port: u16,
+    native_port: u16,
+) -> Command {
+    launcher_command("tauri-webdriver".as_ref(), env, bridge, proxy_port, native_port)
+}
+
+/// [`webdriver_command`] with another program in place of `tauri-webdriver`
+/// (a test stand-in), and everything else the same.
+pub(super) fn launcher_command(
+    program: &std::ffi::OsStr,
+    env: &InstanceEnv,
+    bridge: &BridgeRun,
+    proxy_port: u16,
+    native_port: u16,
+) -> Command {
+    let mut cmd = Command::new(program);
     cmd.arg("--port")
         .arg(proxy_port.to_string())
         .arg("--native-port")
@@ -267,15 +782,40 @@ pub(super) fn spawn_tauri_webdriver(
         .env("PV_E2E_OS_TRASH_FAKE", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for (key, value) in &env.vars {
+    for (key, value) in env.vars.iter().cloned().chain(bridge.vars()) {
         cmd.env(key, value);
     }
+    cmd
+}
+
+/// Spawn [`webdriver_command`]'s launcher, draining its output into a
+/// [`ProcLog`].
+fn spawn_logged(mut cmd: Command) -> Result<(Driver, ProcLog)> {
+    // Its own process group, so [`kill_driver_proc`] reaches its grandchildren.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    // Suspended until it is in its job, so nothing it starts escapes it.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        &mut cmd,
+        windows_sys::Win32::System::Threading::CREATE_SUSPENDED,
+    );
     let mut child = cmd.spawn().map_err(|e| {
         anyhow!(
             "failed to spawn tauri-webdriver: {e} \
              (install with `cargo install tauri-webdriver --locked`)"
         )
     })?;
+    #[cfg(windows)]
+    let job = match job::Job::holding(&child) {
+        Ok(job) => job,
+        Err(e) => {
+            // Still suspended: nothing it would start has run.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(anyhow!("failed to put tauri-webdriver in a job object: {e}"));
+        }
+    };
 
     let stdout_buf = Arc::new(Mutex::new(VecDeque::new()));
     let stderr_buf = Arc::new(Mutex::new(VecDeque::new()));
@@ -286,7 +826,12 @@ pub(super) fn spawn_tauri_webdriver(
         drain_into(stderr, stderr_buf.clone());
     }
 
-    Ok((child, ProcLog { stdout: stdout_buf, stderr: stderr_buf }))
+    let driver = Driver {
+        child,
+        #[cfg(windows)]
+        job,
+    };
+    Ok((driver, ProcLog { stdout: stdout_buf, stderr: stderr_buf }))
 }
 
 /// Reset the application database so each test starts from a clean state.
@@ -363,6 +908,85 @@ pub(super) fn reset_webview_storage(vars: &[(&'static str, String)]) {
     }
 }
 
+/// The directories that hold an instance's webview storage, in a fixed
+/// order, so two instances' lists pair up: what a preserving restart copies
+/// into its new profile.
+pub(super) fn webview_storage_dirs(vars: &[(&'static str, String)]) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if cfg!(target_os = "windows") {
+        dirs.extend(lookup(vars, "WEBVIEW2_USER_DATA_FOLDER").map(PathBuf::from));
+    } else if cfg!(target_os = "macos") {
+        dirs.extend(lookup(vars, "HOME").map(|home| PathBuf::from(home).join("Library/WebKit")));
+    } else {
+        // WebKitGTK keeps website data under `XDG_DATA_HOME`; the app data
+        // dir's `localstorage`/`storage` are where `reset_webview_storage`
+        // looks.
+        dirs.extend(lookup(vars, "XDG_DATA_HOME").map(PathBuf::from));
+        if let Some(dir) = app_data_dir(vars) {
+            dirs.push(dir.join("localstorage"));
+            dirs.push(dir.join("storage"));
+        }
+    }
+    dirs
+}
+
+/// Copy `from`'s webview storage into `to`'s, for a restart that preserves
+/// it on a brand-new profile. A directory `from` never created is skipped.
+pub(super) fn copy_webview_storage(
+    from: &[(&'static str, String)],
+    to: &[(&'static str, String)],
+) -> Result<()> {
+    let (sources, targets) = (webview_storage_dirs(from), webview_storage_dirs(to));
+    anyhow::ensure!(sources.len() == targets.len(), "webview storage layouts differ");
+    for (source, target) in sources.iter().zip(&targets) {
+        if source.exists() {
+            copy_tree(source, target).with_context(|| {
+                format!(
+                    "failed to copy webview storage {} -> {}",
+                    source.display(),
+                    target.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Copy `from`'s window-state file into `to`'s, when it has one.
+pub(super) fn copy_window_state(
+    from: &[(&'static str, String)],
+    to: &[(&'static str, String)],
+) -> Result<()> {
+    let (Some(source), Some(target)) = (window_state_path(from), window_state_path(to)) else {
+        anyhow::bail!("no isolated window-state path");
+    };
+    if source.exists() {
+        if let Some(dir) = target.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::copy(&source, &target).with_context(|| {
+            format!("failed to copy window state {} -> {}", source.display(), target.display())
+        })?;
+    }
+    Ok(())
+}
+
+/// Copy the directory tree `from` to `to`, files and directories only.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 /// Reset `tauri-plugin-window-state`'s persisted geometry (spec 051 US4)
 /// before each journey launch, for the same reason `reset_database()` and
 /// `reset_webview_storage()` exist: sequential journeys in the same CI job
@@ -431,6 +1055,23 @@ pub(super) fn window_state_path(vars: &[(&'static str, String)]) -> Option<PathB
 }
 
 /// Look up `key` in an [`InstanceEnv::vars`]-shaped override list.
+/// Whether the app can open a window here. Linux needs `DISPLAY` or
+/// `WAYLAND_DISPLAY` (CI's E2E job runs under Xvfb); other OSes always have a
+/// desktop. Without one this says so and returns `false`, unless
+/// `PV_REQUIRE_DISPLAY` is set, which turns the skip into a failure.
+pub fn has_display() -> bool {
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if set("DISPLAY") || set("WAYLAND_DISPLAY") {
+        return true;
+    }
+    assert!(!set("PV_REQUIRE_DISPLAY"), "PV_REQUIRE_DISPLAY is set but there is no display");
+    eprintln!("skipped: the app needs a display (run under xvfb-run)");
+    false
+}
+
 pub(super) fn lookup<'a>(vars: &'a [(&'static str, String)], key: &str) -> Option<&'a str> {
     vars.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_str())
 }
@@ -633,5 +1274,199 @@ mod window_state_tests {
 
         assert!(!path.exists(), "reset must delete the instance state file");
         assert!(data_dir.is_dir(), "reset must not delete the instance directory");
+    }
+}
+
+#[cfg(test)]
+mod launcher_tests {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::path::Path;
+    use std::process::Stdio;
+
+    use super::{
+        check_status_path, launcher_command, standin_path, webdriver_command, BridgeRun,
+        InstanceEnv,
+    };
+
+    /// A status path the wrapper cannot write fails the launch setup, before
+    /// any driver starts; a writable one is left empty for the wrapper.
+    #[test]
+    fn an_unwritable_status_path_is_a_setup_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = dir.path().join("app-status");
+        check_status_path(&ok).unwrap();
+        assert!(!ok.exists(), "the check left a status behind");
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, "").unwrap();
+        let err = check_status_path(&file.join("app-status")).unwrap_err();
+        assert!(format!("{err:#}").contains("test setup error"), "{err:#}");
+        std::fs::write(&ok, "exit 0").unwrap();
+        assert!(check_status_path(&ok).is_err(), "a stale status passed");
+    }
+
+    fn env_of(cmd: &std::process::Command, key: &str) -> Option<String> {
+        cmd.get_envs()
+            .find(|(name, _)| *name == key)
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned())
+    }
+
+    /// The journey launcher hands every spawn its instance's isolated
+    /// environment and that spawn's own bridge token and hand-off path; a
+    /// retry gets a new token and a new path.
+    #[test]
+    fn the_launcher_passes_each_spawn_its_own_bridge_identity() {
+        let env = InstanceEnv::isolated().unwrap();
+        let data = env._root.path().join("appdata").display().to_string();
+        let first = BridgeRun::new(&env, Path::new("app")).unwrap();
+        let retry = BridgeRun::new(&env, Path::new("app")).unwrap();
+        assert_ne!(first.token, retry.token, "a retry gets a new token");
+        assert_ne!(first.handoff, retry.handoff, "a retry gets a new hand-off path");
+        for bridge in [&first, &retry] {
+            let cmd = webdriver_command(&env, bridge, 4444, 4445);
+            assert_eq!(env_of(&cmd, "PV_MCP_BRIDGE_TOKEN"), Some(bridge.token.clone()));
+            assert_eq!(
+                env_of(&cmd, "PV_MCP_BRIDGE_HANDOFF"),
+                Some(bridge.handoff.display().to_string())
+            );
+            assert_eq!(env_of(&cmd, "PV_DATA_DIR"), Some(data.clone()));
+        }
+    }
+
+    /// One spawned stand-in: its stdin and the lines it prints.
+    struct Spawned {
+        child: std::process::Child,
+        lines: std::io::Lines<BufReader<std::process::ChildStdout>>,
+    }
+
+    impl Spawned {
+        fn line(&mut self) -> String {
+            self.lines.next().expect("stand-in output").expect("utf-8 line")
+        }
+
+        fn report(mut self) -> std::collections::HashMap<String, String> {
+            writeln!(self.child.stdin.as_mut().expect("stdin")).expect("resume the stand-in");
+            let report = self
+                .lines
+                .by_ref()
+                .map_while(Result::ok)
+                .filter_map(|line| line.split_once('=').map(|(k, v)| (k.into(), v.into())))
+                .collect();
+            assert!(self.child.wait().expect("wait").success(), "stand-in failed");
+            report
+        }
+    }
+
+    /// Two journeys, each in its own process with its own instance, are
+    /// spawned through the production launcher. A stand-in for the app (the
+    /// real one needs `tauri-webdriver` and a display) writes a different
+    /// value under the same storage key in the browser profile the launcher's
+    /// environment gives it, and both read back once both have written. Each
+    /// reads its own value from its own profile: storage is not shared.
+    #[test]
+    fn two_journeys_spawned_by_the_launcher_keep_their_storage_apart() {
+        let standin = standin_path();
+        let standin = standin.as_os_str();
+        let envs = [InstanceEnv::isolated().unwrap(), InstanceEnv::isolated().unwrap()];
+        let bridges: Vec<BridgeRun> =
+            envs.iter().map(|env| BridgeRun::new(env, Path::new("app")).unwrap()).collect();
+        // Distinct ports per journey, as the launcher gets them in a real run.
+        let ports: [(u16, u16); 2] = [(4444, 4445), (4446, 4447)];
+        let mut spawned: Vec<Spawned> = envs
+            .iter()
+            .zip(&bridges)
+            .zip(ports)
+            .zip(["first", "second"])
+            .map(|(((env, bridge), (proxy, native)), value)| {
+                let mut cmd = launcher_command(standin, env, bridge, proxy, native);
+                cmd.env("PV_STANDIN_STORAGE", format!("alm-preferences={value}"))
+                    .stdin(Stdio::piped())
+                    .stderr(Stdio::inherit());
+                let mut child = cmd.spawn().expect("spawn the stand-in");
+                let lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+                Spawned { child, lines }
+            })
+            .collect();
+        for one in &mut spawned {
+            assert_eq!(one.line(), "written");
+        }
+        let reports: Vec<_> = spawned.into_iter().map(Spawned::report).collect();
+        for (((report, value), (env, bridge)), (proxy, native)) in
+            reports.iter().zip(["first", "second"]).zip(envs.iter().zip(&bridges)).zip(ports)
+        {
+            assert_eq!(report["read"], value, "a journey read another's storage: {report:?}");
+            assert!(
+                std::path::Path::new(&report["profile"]).starts_with(env._root.path()),
+                "the profile is outside its instance root: {report:?}"
+            );
+            assert_eq!(report["token"], bridge.token);
+            assert_eq!(report["handoff"], bridge.handoff.display().to_string());
+            assert_eq!(report["args"], format!("--port {proxy} --native-port {native}"));
+            assert!(!report["cwd"].is_empty());
+        }
+        assert_ne!(reports[0]["profile"], reports[1]["profile"], "one profile per journey");
+    }
+}
+
+#[cfg(test)]
+mod tree_proof_tests {
+    use std::time::{Duration, Instant};
+
+    use super::{classify_group_signal, Probe};
+
+    fn failed(stderr: &str) -> Option<(bool, String, String)> {
+        Some((false, String::new(), stderr.to_owned()))
+    }
+
+    /// Only a kill that fails with ESRCH proves a group empty: a failure for
+    /// any other reason, or no answer, proves nothing.
+    #[test]
+    fn only_esrch_proves_a_group_empty() {
+        assert_eq!(classify_group_signal(failed("kill: (-42) - No such process")), Probe::Empty);
+        assert_eq!(
+            classify_group_signal(failed("kill: (-42) - Operation not permitted")),
+            Probe::Unknown
+        );
+        assert_eq!(classify_group_signal(failed("")), Probe::Unknown);
+        assert_eq!(classify_group_signal(None), Probe::Unknown);
+        assert_eq!(classify_group_signal(Some((true, String::new(), String::new()))), Probe::Alive);
+    }
+
+    /// Driver -> middle -> leaf, and the middle exits first: the job still
+    /// holds the leaf, so the tree is not empty until the job is killed.
+    #[cfg(windows)]
+    #[test]
+    fn a_job_holds_a_leaf_whose_parent_exited() {
+        use std::os::windows::process::CommandExt as _;
+        use std::process::{Command, Stdio};
+
+        use super::{driver_probe, kill_driver_proc, spawn_logged};
+        let until = || Instant::now() + Duration::from_secs(2);
+        let mut cmd = Command::new("cmd");
+        cmd.raw_arg("/c cmd /c start \"\" /b ping -n 60 127.0.0.1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let (mut driver, _log) = spawn_logged(cmd).expect("spawn the driver");
+        driver.child.wait().expect("reap the driver");
+        assert_eq!(driver_probe(&driver, until()), Probe::Alive);
+        assert!(kill_driver_proc(&mut driver, Duration::from_secs(10)));
+        assert_eq!(driver_probe(&driver, until()), Probe::Empty);
+    }
+
+    /// The real probe proves a reaped child's group empty.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reaped_group_is_proven_empty() {
+        use super::tree_probe;
+        let until = || Instant::now() + Duration::from_secs(2);
+        let mut child = {
+            let mut cmd = std::process::Command::new("true");
+            std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+            cmd.spawn().expect("spawn true")
+        };
+        let pgid = child.id();
+        child.wait().expect("reap true");
+        assert_eq!(tree_probe(pgid, until()), Probe::Empty);
     }
 }

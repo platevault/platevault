@@ -12,7 +12,7 @@
  *   over the list's revision (`rig_filters_save`).
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { type Band, library, type Rig, type RigFilterInput, type RigHiddenFilter } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -23,7 +23,7 @@ import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/for
 import { Section } from "@/components/app/page"
 import { formatCount, formatList } from "@/lib/format"
 import { readError } from "./parts"
-import { settingsWrite } from "./queries"
+import { mayHaveCommitted, settingsWrite } from "./queries"
 
 /** Every band, in `Band` order. */
 const BANDS: readonly Band[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
@@ -131,7 +131,30 @@ function AddUnknownFilterDialog({ rig, value, open, onOpenChange }: { rig: Rig; 
   const { values, set, refusing } = useDialogForm<{ bands: Band[] }>(open, () => ({ bands: guessBands(value) }))
   const label = m.settings_save()
   const errors = { bands: values.bands.length > 0 ? undefined : m.equipment_pick_band() }
-  const filters: RigFilterInput[] = [...rig.filters.filters.map((f) => ({ id: f.id, name: f.name, matchValues: f.matchValues, bands: f.bands })), { id: null, name: value, matchValues: [value], bands: values.bands }]
+  // While a save's outcome is unknown (its reply was lost), the request is
+  // held as sent: its filter list, list revision and submission id
+  // (PLAN-EQ-FR-06). Retry sends it again unchanged, never rebuilt over a
+  // refreshed rig list, so a save that committed is answered with its
+  // recorded result and the filter is not appended twice. The bands are
+  // locked until the outcome is known.
+  const createId = useRef(crypto.randomUUID())
+  const held = useRef<{ filters: RigFilterInput[]; revision: number; submissionId: string } | null>(null)
+  const [unknownOutcome, setUnknownOutcome] = useState(false)
+  const save = async () => {
+    const sending = held.current ?? {
+      filters: [
+        ...rig.filters.filters.map((f) => ({ id: f.id, createId: null, name: f.name, matchValues: f.matchValues, bands: f.bands })),
+        { id: null, createId: createId.current, name: value, matchValues: [value], bands: values.bands },
+      ],
+      revision: rig.filters.revision,
+      submissionId: crypto.randomUUID(),
+    }
+    const result = await library.rigFiltersSave(rig.equipment.id, sending.filters, sending.revision, [], [], sending.submissionId)
+    const unknown = mayHaveCommitted(result)
+    held.current = unknown ? sending : null
+    setUnknownOutcome(unknown)
+    return result
+  }
   return (
     <FormDialog
       open={open}
@@ -142,11 +165,11 @@ function AddUnknownFilterDialog({ rig, value, open, onOpenChange }: { rig: Rig; 
         label,
         kind: "primary",
         unavailable: blockedByErrors(m, label, errors),
-        run: () => refusing(settingsWrite(client, () => library.rigFiltersSave(rig.equipment.id, filters, rig.filters.revision)), {}),
+        run: () => refusing(settingsWrite(client, save), {}),
       }}
     >
       <TextField label={m.equipment_name()} value={value} onChange={() => undefined} readOnly />
-      <ChoiceListField<Band> label={m.equipment_bands()} value={values.bands} options={BANDS.map((band) => ({ value: band, label: band }))} onChange={(bands) => set({ bands })} error={errors.bands} />
+      <ChoiceListField<Band> label={m.equipment_bands()} value={values.bands} options={BANDS.map((band) => ({ value: band, label: band }))} disabled={unknownOutcome} onChange={(bands) => set({ bands })} error={errors.bands} />
     </FormDialog>
   )
 }

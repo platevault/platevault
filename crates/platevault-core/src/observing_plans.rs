@@ -23,8 +23,8 @@ use crate::{
     HomeCriteria, LibraryError, NativePath, NightMoonLimit, NightSky, ObservingSite,
     ObservingWindow, PermissionState, PlanCalendarQuery, PlanCalendarReview, PlanCriteria,
     PlanNight, PlannedTarget, PlanningSites, ReminderInput, ReminderLeadTime, ReminderReview,
-    ReminderStatus, ReminderSubscription, Revision, SiteInput, SiteSaved, SubscriptionState,
-    UnavailableReason, WindowMoonSeparation, WindowQuery, WindowSet,
+    ReminderStatus, ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved,
+    SubscriptionState, UnavailableReason, WindowMoonSeparation, WindowQuery, WindowSet,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -153,6 +153,26 @@ impl Library {
         let saved = self.catalog().set_default_site(site, expected).await?;
         self.sync_reminders().await;
         Ok(saved)
+    }
+
+    /// Remove a site; removing the default makes the first remaining site by
+    /// name the default.
+    ///
+    /// # Errors
+    /// See [`Catalog::remove_site`].
+    pub async fn remove_site(
+        &self,
+        id: Uuid,
+        expected: Revision,
+        expected_settings: Revision,
+        expected_next_default: Option<Uuid>,
+    ) -> Result<SiteRemoved, LibraryError> {
+        let removed = self
+            .catalog()
+            .remove_site(id, expected, expected_settings, expected_next_default)
+            .await?;
+        self.sync_reminders().await;
+        Ok(removed)
     }
 
     /// Home's stored criteria (PLAN-FR-11/12); none at revision 0 until the

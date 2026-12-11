@@ -1,6 +1,6 @@
 /**
  * The Settings area's shared parts: a read that failed, a read still
- * loading, and a section whose library contract does not exist yet (named,
+ * loading, a dialog's record deleted elsewhere, and a section whose library contract does not exist yet (named,
  * never faked).
  */
 import type { UseQueryResult } from "@tanstack/react-query"
@@ -23,6 +23,12 @@ export function Read<T>({ query, label, children }: { query: UseQueryResult<T>; 
   if (query.data !== undefined) return <>{children(query.data)}</>
   if (query.isError) return <ActionError message={readError(m, query.error)} onRetry={() => void query.refetch()} />
   return <TableSkeleton rows={3} columns={3} label={label} />
+}
+
+/** Inside a dialog whose record a read no longer lists (deleted elsewhere): the record and its edits stay until the dialog closes. */
+export function DeletedElsewhere({ name }: { name: string }) {
+  const m = useMessages()
+  return <Notice tone="warning" title={m.equipment_deleted_elsewhere({ name })} />
 }
 
 /** A section the library cannot back yet: what is missing, said plainly; nothing on it pretends to work. */

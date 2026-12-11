@@ -152,13 +152,17 @@ export const commands = {
 	 */
 	libraryAssociateTarget: (expected: ExpectedSession[], targetId: string) => typedError<Association_Serialize[], ErrorResponse>(__TAURI_INVOKE("library_associate_target", { expected, targetId })),
 	/**
-	 *  Durably save confirmed user equipment evidence.
+	 *  Durably save confirmed user equipment evidence, as one user submit:
+	 *  `submission_id` is minted once per submit and sent again on each retry, so
+	 *  a retry of a save that committed returns its recorded result and writes
+	 *  nothing (PLAN-EQ-FR-06).
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for invalid fields or an update without an id; `Conflict` for a
-	 *  stale revision.
+	 *  `InvalidInput` for invalid fields, an update without an id or a
+	 *  `submission_id` already used for another request; `Conflict` for a stale
+	 *  revision.
 	 */
-	librarySaveEquipment: (equipment: EquipmentInput, expectedRevision: number | null) => typedError<Equipment, ErrorResponse>(__TAURI_INVOKE("library_save_equipment", { equipment, expectedRevision })),
+	librarySaveEquipment: (equipment: EquipmentInput, expectedRevision: number | null, submissionId: string) => typedError<Equipment, ErrorResponse>(__TAURI_INVOKE("library_save_equipment", { equipment, expectedRevision, submissionId })),
 	/**
 	 *  Every saved rig, by name: the rig pickers' list (id, name and the
 	 *  revision a later save or delete expects).
@@ -718,6 +722,17 @@ export const commands = {
 	 *  Channel or a blank Other kind; catalog errors.
 	 */
 	projectOutputSetDetails: (projectId: string, path: NativePathWire, kind: OutputKind | null, channel: string | null) => typedError<OutputObservation_Serialize, ErrorResponse>(__TAURI_INVOKE("project_output_set_details", { projectId, path, kind, channel })),
+	/**
+	 *  List the generated calibration masters the Project's `Processing/` offered
+	 *  (J26 S8-S9c, RES-FR-11, CAL-FR-06, CAL-FR-15): hidden offers included and
+	 *  marked hidden, each dark or bias with its age from the capture DATE-OBS and
+	 *  whether it is old; a flat is exempt. Reads the catalog and the masters'
+	 *  headers; nothing is written.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; catalog errors.
+	 */
+	projectProcessingMastersList: (projectId: string) => typedError<ProcessingMasterListing[], ErrorResponse>(__TAURI_INVOKE("project_processing_masters_list", { projectId })),
 	/**
 	 *  Hide, on a generated calibration master offer in the Output step
 	 *  (RES-FR-11, CAL-FR-06): decline the offer of the bytes with
@@ -1301,6 +1316,52 @@ export const commands = {
 	 */
 	calibrationRestoreMaster: (masterId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("calibration_restore_master", { masterId })),
 	/**
+	 *  Every raw set's calibration process; one without a process gets one
+	 *  awaiting Stack.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` for an unreadable catalog.
+	 */
+	calibrationProcesses: () => typedError<CalibrationProcess[], ErrorResponse>(__TAURI_INVOKE("calibration_processes")),
+	/**
+	 *  Home's Open work: every running, waiting or failed process with its
+	 *  progress and the Projects using its session.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` for an unreadable catalog.
+	 */
+	calibrationOpenWork: () => typedError<OpenCalibrationProcess[], ErrorResponse>(__TAURI_INVOKE("calibration_open_work")),
+	/**
+	 *  Stack: hand the raws to the profile's application with `output_folder`
+	 *  and watch it.
+	 * 
+	 *  # Errors
+	 *  `NotFound`, `InvalidInput` while stacking or once registered, or
+	 *  `SourceUnavailable` when the application does not start.
+	 */
+	calibrationStack: (processId: string, profileId: string, outputFolder: NativePathWire) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_stack", { processId, profileId, outputFolder })),
+	/**
+	 *  Detect now: look for the master once; nothing there fails Detect.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` when the process is not stacking.
+	 */
+	calibrationDetectNow: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_detect_now", { processId })),
+	/**
+	 *  Cancel a running stack; nothing moves.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` when the process is not stacking.
+	 */
+	calibrationCancelStack: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_cancel_stack", { processId })),
+	/**
+	 *  Retry the failed step; the raws are never handed over again.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` when no step failed.
+	 */
+	calibrationRetry: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_retry", { processId })),
+	/**
 	 *  Every handoff profile by name.
 	 * 
 	 *  # Errors
@@ -1389,7 +1450,8 @@ export const commands = {
 	namingRestoreDefaults: () => typedError<NamingTemplate[], ErrorResponse>(__TAURI_INVOKE("naming_restore_defaults")),
 	/**
 	 *  Live preview of an unsaved template against `sample`, or the frame type's
-	 *  built-in sample, naming every fallback token used. Stores nothing.
+	 *  built-in sample, naming every token left out for having no value. Stores
+	 *  nothing.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput`, as for [`naming_save`].
@@ -1560,14 +1622,24 @@ export const commands = {
 	 */
 	rigFiltersGet: (equipmentId: string) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_get", { equipmentId })),
 	/**
-	 *  Replace a rig's filter list whole; only that rig's settings change.
+	 *  Replace a rig's filter list whole. Each filter selects the filter record
+	 *  of its id, which keeps its saved fields; only a filter sent without an id
+	 *  creates a record, under its `createId` (a retry whose record exists
+	 *  selects it), from the fields given. `edits` change listed filters'
+	 *  records in the same transaction, so a refused save changes no record and
+	 *  no rig's list. `removed` names each listed filter the user took off, at
+	 *  the record revision read: a record edited since is a conflict, and the
+	 *  list keeps it.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for an invalid list, `Conflict` for a stale revision,
-	 *  `NotFound` for unknown equipment and a retryable `PersistenceFailure` when
-	 *  the save did not commit; the previous list then stays in effect.
+	 *  `InvalidInput` for an invalid list, a new filter without a `createId` or
+	 *  an edit that leaves any rig's list invalid, `Conflict` for a stale list or record revision or for a filter
+	 *  record deleted since it was read (edited or selected by id; current
+	 *  revision 0), `NotFound` for unknown equipment and a retryable
+	 *  `PersistenceFailure` when the save did not commit; the previous list then
+	 *  stays in effect.
 	 */
-	rigFiltersSave: (equipmentId: string, filters: RigFilterInput[], expectedRevision: number) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_save", { equipmentId, filters, expectedRevision })),
+	rigFiltersSave: (equipmentId: string, filters: RigFilterInput[], expectedRevision: number, edits: RigFilterEditInput[], removed: RigFilterRemovalInput[], submissionId: string) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_save", { equipmentId, filters, expectedRevision, edits, removed, submissionId })),
 	/**
 	 *  FILTER values on sessions confirmed to a rig that none of its filters
 	 *  match, for one rig or, without `equipment_id`, every rig.
@@ -1614,7 +1686,7 @@ export const commands = {
 	 *  `Conflict` for a stale revision or a new id already in use;
 	 *  `NotFound` for an edit of an unknown camera.
 	 */
-	librarySaveCamera: (input: CameraSaveInput, expectedRevision: number | null) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision })),
+	librarySaveCamera: (input: CameraSaveInput, expectedRevision: number | null, submissionId: string) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision, submissionId })),
 	/**
 	 *  Delete a camera nothing refers to; nothing cascades.
 	 * 
@@ -1624,6 +1696,110 @@ export const commands = {
 	 *  `Conflict` for a stale revision; `NotFound` for an unknown camera.
 	 */
 	libraryDeleteCamera: (cameraId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_delete_camera", { cameraId, expectedRevision })),
+	/**
+	 *  A rig's versions, oldest first: each names its telescope and reducer
+	 *  records by id.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown rig.
+	 */
+	libraryListRigVersions: (rigId: string) => typedError<RigVersion_Serialize[], ErrorResponse>(__TAURI_INVOKE("library_list_rig_versions", { rigId })),
+	/**
+	 *  Add an immutable dated version of a rig, which selects its camera,
+	 *  telescope and reducer records by id; retrying a saved version returns it
+	 *  unchanged. While a version names a telescope or reducer, neither can be
+	 *  deleted.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for invalid optics, a date the rig already has a version
+	 *  from, or a reused id; `NotFound` for an unknown rig, camera, telescope or
+	 *  reducer.
+	 */
+	libraryAddRigVersion: (version: RigVersion_Deserialize) => typedError<RigVersion_Serialize, ErrorResponse>(__TAURI_INVOKE("library_add_rig_version", { version })),
+	/**
+	 *  Every telescope record, by name.
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListTelescopes: () => typedError<Telescope[], ErrorResponse>(__TAURI_INVOKE("library_list_telescopes")),
+	/**
+	 *  Create a telescope or edit it at its expected revision; no rig or rig
+	 *  version changes.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a blank name, a focal length that is not positive or
+	 *  an edit without an id; `Conflict` for a stale revision or a new id already
+	 *  in use; `NotFound` for an edit of an unknown telescope.
+	 */
+	librarySaveTelescope: (input: TelescopeSaveInput, expectedRevision: number | null, submissionId: string) => typedError<Telescope, ErrorResponse>(__TAURI_INVOKE("library_save_telescope", { input, expectedRevision, submissionId })),
+	/**
+	 *  Delete a telescope nothing refers to; nothing cascades.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` while a rig version or a Project group names it, and then
+	 *  nothing changes; `Conflict` for a stale revision; `NotFound` for an
+	 *  unknown telescope.
+	 */
+	libraryDeleteTelescope: (telescopeId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_delete_telescope", { telescopeId, expectedRevision })),
+	/**
+	 *  Every reducer record, by name.
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListReducers: () => typedError<Reducer[], ErrorResponse>(__TAURI_INVOKE("library_list_reducers")),
+	/**
+	 *  Create a reducer or edit it at its expected revision; no rig or rig
+	 *  version changes.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a blank name, a factor that is not positive or an edit
+	 *  without an id; `Conflict` for a stale revision or a new id already in use;
+	 *  `NotFound` for an edit of an unknown reducer.
+	 */
+	librarySaveReducer: (input: ReducerSaveInput, expectedRevision: number | null, submissionId: string) => typedError<Reducer, ErrorResponse>(__TAURI_INVOKE("library_save_reducer", { input, expectedRevision, submissionId })),
+	/**
+	 *  Delete a reducer nothing refers to; nothing cascades.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` while a rig version or a Project group names it, and then
+	 *  nothing changes; `Conflict` for a stale revision; `NotFound` for an
+	 *  unknown reducer.
+	 */
+	libraryDeleteReducer: (reducerId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_delete_reducer", { reducerId, expectedRevision })),
+	/**
+	 *  Every filter record, by name; rigs select them in their filter lists.
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListFilters: () => typedError<FilterRecord[], ErrorResponse>(__TAURI_INVOKE("library_list_filters")),
+	/**
+	 *  Each list of FILTER values as the library saves it: trimmed, empty values
+	 *  dropped, a repeated comparison key kept at its first spelling. Edit
+	 *  filters compares a typed list with the saved one through this, so the
+	 *  webview's own Unicode tables never decide whether a list changed.
+	 */
+	libraryNormalizeFilterValues: (values: string[][]) => __TAURI_INVOKE<string[][]>("library_normalize_filter_values", { values }),
+	/**
+	 *  Create a filter record or edit it at its expected revision; every rig
+	 *  selecting it shows the edit, and no rig list's revision changes.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a blank name or FILTER value, no band or an edit
+	 *  without an id; `Conflict` for a stale revision or a new id already in use;
+	 *  `NotFound` for an edit of an unknown filter.
+	 */
+	librarySaveFilter: (input: FilterRecordSaveInput, expectedRevision: number | null, submissionId: string) => typedError<FilterRecord, ErrorResponse>(__TAURI_INVOKE("library_save_filter", { input, expectedRevision, submissionId })),
+	/**
+	 *  Delete a filter record no rig selects; nothing cascades.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` while a rig's filter list selects it, and then nothing
+	 *  changes; `Conflict` for a stale revision; `NotFound` for an unknown filter.
+	 */
+	libraryDeleteFilter: (filterId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_delete_filter", { filterId, expectedRevision })),
 	/**
 	 *  Every saved site with its revision, the default site or null, and the
 	 *  settings revision.
@@ -1649,6 +1825,16 @@ export const commands = {
 	 *  `Conflict` for a stale settings revision; `NotFound` for an unknown site.
 	 */
 	planningSetDefaultSite: (siteId: string | null, expectedRevision: number) => typedError<DefaultSiteSaved, ErrorResponse>(__TAURI_INVOKE("planning_set_default_site", { siteId, expectedRevision })),
+	/**
+	 *  Remove a site at its revision and the settings revision read with it.
+	 *  Removing the default makes the first remaining site by name the default;
+	 *  `expected_next_default_id` is the one the user confirmed.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown site; `Conflict` for a stale revision or a
+	 *  different next default; `InvalidInput` when a reminder names the site.
+	 */
+	planningRemoveSite: (siteId: string, expectedRevision: number, expectedSettingsRevision: number, expectedNextDefaultId: string | null) => typedError<SiteRemoved, ErrorResponse>(__TAURI_INVOKE("planning_remove_site", { siteId, expectedRevision, expectedSettingsRevision, expectedNextDefaultId })),
 	/**
 	 *  Home's stored criteria at their revision, for the criteria dialogs: none
 	 *  at revision 0 until the user sets them, because no criterion has a
@@ -1881,6 +2067,20 @@ export const commands = {
 	 *  Show mode (PLAN-FR-10).
 	 */
 	projectId?: string | null,
+	/**
+	 *  The filter bar's search (owner 2026-12-10): only rows whose
+	 *  designation, common name, alias or catalogue designation contains it,
+	 *  ignoring case, spaces and punctuation, before paging. Absent or blank:
+	 *  every row.
+	 */
+	text?: string | null,
+	/**
+	 *  Criteria the filter bar edited, never saved: the rows plan under them
+	 *  instead of the stored ones, and only rows with at least their minimum
+	 *  time (or unknown planning values) stay, before paging. Absent: the
+	 *  stored criteria and no time filter.
+	 */
+	criteria?: PlanCriteria | null,
 } | null) => typedError<TargetDetail_Serialize, ErrorResponse>(__TAURI_INVOKE("targets_get", { targetId, context })),
 	/**
 	 *  One Targets list page: My targets or Browse catalogues with tonight's
@@ -2587,6 +2787,12 @@ export type ApplyPreview_Deserialize = {
 	/**  Each light session's dark settings key: darks match within one key. */
 	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
+	/**
+	 *  "N corrected values" (J23 S10; PREP-FR-03): each corrected value the
+	 *  new View's patched copies will carry, one per held session and
+	 *  field, worked out as Apply reports them. Absent when there are none.
+	 */
+	corrected?: CorrectedValue_Deserialize[],
 };
 
 /**  The Apply sheet's backend part, read-only. */
@@ -2619,6 +2825,12 @@ export type ApplyPreview_Serialize = {
 	/**  Each light session's dark settings key: darks match within one key. */
 	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
+	/**
+	 *  "N corrected values" (J23 S10; PREP-FR-03): each corrected value the
+	 *  new View's patched copies will carry, one per held session and
+	 *  field, worked out as Apply reports them. Absent when there are none.
+	 */
+	corrected?: CorrectedValue_Serialize[],
 };
 
 /**  Where an unsettled Apply stands, as its journal records it. */
@@ -2666,6 +2878,11 @@ export type ApplyReport_Deserialize = {
 	 */
 	correctedValues: number,
 	/**
+	 *  Those corrected values, each with its session, field, header value
+	 *  and corrected value; absent unless Applied with corrections.
+	 */
+	corrected?: CorrectedValue_Deserialize[],
+	/**
 	 *  The isolated patched copies the installed View holds, one per held
 	 *  frame with a recorded correction; 0 unless Applied. Each was re-read
 	 *  to differ from its original only by its corrected header.
@@ -2711,6 +2928,11 @@ export type ApplyReport_Serialize = {
 	 *  them: per-tool delivery evidence is open (D-W123, J23 G10).
 	 */
 	correctedValues: number,
+	/**
+	 *  Those corrected values, each with its session, field, header value
+	 *  and corrected value; absent unless Applied with corrections.
+	 */
+	corrected?: CorrectedValue_Serialize[],
 	/**
 	 *  The isolated patched copies the installed View holds, one per held
 	 *  frame with a recorded correction; 0 unless Applied. Each was re-read
@@ -3524,6 +3746,26 @@ export type CalibrationNeed =
 /**  The pin stays, but its file changed or went missing. */
 { need: "pin_drift"; kind: InputKind; health: PinHealth };
 
+/**  One raw calibration session's process. */
+export type CalibrationProcess = {
+	id: string,
+	revision: number,
+	sessionId: string,
+	kind: InputKind,
+	/**  The stacking application Stack handed the raws to. */
+	profileId: string | null,
+	/**  The absolute folder the application writes the master into. */
+	outputFolder: NativePathWire | null,
+	detected: DetectedMaster | null,
+	/**  Where Import stored the master, absolute. */
+	stored: NativePathWire | null,
+	masterId: string | null,
+	raws: RawsOutcome | null,
+	steps: ProcessSteps,
+	createdAt: string,
+	updatedAt: string,
+};
+
 /**  The Settings › Calibration values that are not matching thresholds. */
 export type CalibrationSettings = {
 	/**
@@ -3976,6 +4218,47 @@ export type CopyBasis_Serialize = {
 	fingerprint: ObservationFingerprint_Serialize,
 };
 
+/**
+ *  One corrected value a View's patched copies carry (PREP-FR-03): a held
+ *  session's field, as its frames' header holds it and as the catalog
+ *  corrected it. One per session and field.
+ */
+export type CorrectedValue = CorrectedValue_Serialize | CorrectedValue_Deserialize;
+
+/**
+ *  One corrected value a View's patched copies carry (PREP-FR-03): a held
+ *  session's field, as its frames' header holds it and as the catalog
+ *  corrected it. One per session and field.
+ */
+export type CorrectedValue_Deserialize = {
+	/**  The held session; `None` when the frame is no session's light. */
+	sessionId: string | null,
+	night?: string | null,
+	/**  The capture field as the catalog names it, such as `object`. */
+	field: string,
+	/**  The value the source header holds; `None` when it holds none. */
+	header: string | null,
+	/**  The corrected catalog value; `None` when the correction clears it. */
+	corrected: string | null,
+};
+
+/**
+ *  One corrected value a View's patched copies carry (PREP-FR-03): a held
+ *  session's field, as its frames' header holds it and as the catalog
+ *  corrected it. One per session and field.
+ */
+export type CorrectedValue_Serialize = {
+	/**  The held session; `None` when the frame is no session's light. */
+	sessionId: string | null,
+	night: string | null,
+	/**  The capture field as the catalog names it, such as `object`. */
+	field: string,
+	/**  The value the source header holds; `None` when it holds none. */
+	header: string | null,
+	/**  The corrected catalog value; `None` when the correction clears it. */
+	corrected: string | null,
+};
+
 export type CorrectionInput = {
 	assetId: string,
 	field: string,
@@ -4209,6 +4492,14 @@ export type DetectedApplication = {
 	executable: NativePathWire,
 };
 
+/**  The master Detect found in the output folder. */
+export type DetectedMaster = {
+	/**  Absolute path of the master file. */
+	path: NativePathWire,
+	/**  NCOMBINE: the number of frames the tool stacked. */
+	stackCount: number | null,
+};
+
 export type DigestEvidence = DigestEvidence_Serialize | DigestEvidence_Deserialize;
 
 export type DigestEvidence_Deserialize = {
@@ -4232,6 +4523,17 @@ export type DisplayName = {
 	path: NativePathWire,
 	/**  Every naming token that took its fallback, in template order. */
 	fallbacks: NamingFallback[],
+	/**
+	 *  Naming tokens left out of `name` for having no value, in template
+	 *  order (STO-IMP-FR-07).
+	 */
+	omitted?: string[],
+	/**
+	 *  The template named nothing for this frame (every token in it had no
+	 *  value), so `name` is the file name instead. Display only: a
+	 *  destination refuses such a frame.
+	 */
+	unnamed?: boolean,
 };
 
 /**  Whether an imported value's asset still matches its import basis. */
@@ -4499,6 +4801,26 @@ export type FieldPath = string;
 export type FileIdentity = {
 	volume: VolumeIdentity,
 	fileId: string | null,
+};
+
+/**
+ *  A filter: its name, the FITS FILTER values it matches and the bands it
+ *  passes. A rig's list shows it as a [`RigFilter`].
+ */
+export type FilterRecord = {
+	id: string,
+	name: string,
+	matchValues: string[],
+	bands: Band[],
+	revision: number,
+};
+
+/**  Editable fields for one filter record create or update. */
+export type FilterRecordSaveInput = {
+	id: string | null,
+	name: string,
+	matchValues: string[],
+	bands: Band[],
 };
 
 /**
@@ -5314,6 +5636,11 @@ export type ImportItem = {
 	destinationPath: NativePathWire | null,
 	/**  Template tokens that resolved to their fallback. */
 	fallbacks: NamingFallback[],
+	/**
+	 *  Template tokens left out of `destination_path` for having no value, in
+	 *  template order (STO-IMP-FR-07). Empty on records written before it.
+	 */
+	omitted?: string[],
 	rig: ImportRig | null,
 	unknownFilter: UnknownFilter | null,
 	phase: ImportItemPhase,
@@ -6293,6 +6620,11 @@ export type MasterProvenance_Deserialize = {
 	source: ReviewedSource_Deserialize,
 	origin: MasterOrigin,
 	adoptedAt: string,
+	/**
+	 *  A calibration process's master: the stacking application's output
+	 *  file it was copied from (J36 S11), apart from the installed copy.
+	 */
+	toolOutput?: ToolOutput_Deserialize | null,
 };
 
 export type MasterProvenance_Serialize = {
@@ -6300,6 +6632,11 @@ export type MasterProvenance_Serialize = {
 	source: ReviewedSource_Serialize,
 	origin: MasterOrigin,
 	adoptedAt: string,
+	/**
+	 *  A calibration process's master: the stacking application's output
+	 *  file it was copied from (J36 S11), apart from the installed copy.
+	 */
+	toolOutput?: ToolOutput_Serialize | null,
 };
 
 /**  Why an offered input is not pinned automatically. */
@@ -6511,12 +6848,22 @@ export type NamingMetadata = {
 
 /**
  *  A template resolved against metadata: the forward-slash relative folder and
- *  every fallback used, in template order.
+ *  every token left out for having no value, in template order.
  */
 export type NamingResolution = {
 	template: string,
 	relativePath: string,
+	/**
+	 *  Always empty since the 2026-12-10 ruling: a missing token is left out,
+	 *  never written as its fallback. Kept for the Import and Review rows that
+	 *  carry it.
+	 */
 	fallbacks: NamingFallback[],
+	/**
+	 *  Tokens that had no value, so they and one adjacent separator were
+	 *  dropped (STO-IMP-FR-07).
+	 */
+	omitted: string[],
 };
 
 /**  One frame type's effective template beside its built-in default. */
@@ -6782,6 +7129,11 @@ export type ObservingSite = {
 	longitudeDeg: number | null,
 	elevationM: number | null,
 	timeZone: string,
+	/**
+	 *  The site's obstruction floor in degrees, as stored; 0 for a site
+	 *  saved before the floor existed.
+	 */
+	obstructionFloorDeg: number | null,
 	revision: number,
 	createdAt: string,
 	updatedAt: string,
@@ -6830,16 +7182,37 @@ export type ObservingWindow_Serialize = {
 	peakAltitudeDeg: number | null,
 };
 
+/**
+ *  One running, waiting or failed process for Home's Open work (PRJ-FR-17
+ *  §3), with the Projects whose sessions are pinned to its raw session.
+ */
+export type OpenCalibrationProcess = {
+	processId: string,
+	sessionId: string,
+	kind: InputKind,
+	status: ProcessStatus,
+	/**  The first step that is neither Done nor Skipped. */
+	current: ProcessStep | null,
+	failure: ProcessFailure | null,
+	/**  Steps Done or Skipped, of 5. */
+	stepsDone: number,
+	stepsTotal: number,
+	projectIds: string[],
+};
+
 export type OperationStatus = "running" | "paused" | "succeeded" | "partial" | "failed" | "canceled" | "interrupted";
 
 /**
- *  What makes two rig versions one optical setup: camera, focal length and
- *  reducer. Focal length is canonical decimal text, compared exactly.
+ *  What makes two rig versions one optical setup: camera, telescope, focal
+ *  length and reducer (PRJ-FR-31, D-W155). The telescope and reducer are
+ *  records named by id; focal length is the telescope's as the version was
+ *  saved, canonical decimal text compared exactly.
  */
 export type OpticsSignature = {
 	cameraId: string | null,
+	telescopeId: string | null,
 	focalLengthMm: string | null,
-	reducer: string | null,
+	reducerId: string | null,
 };
 
 /**  One corner of a [`PanelOutline`], in ICRS degrees. */
@@ -7557,6 +7930,67 @@ export type PreviousItem_Serialize = {
 	review: PreviousItemReview,
 };
 
+/**  A step that failed and why. */
+export type ProcessFailure = {
+	step: ProcessStep,
+	reason: ProcessReason | null,
+};
+
+/**  Why a step is To do again or Failed. A code, worded by the client. */
+export type ProcessReason = 
+/**  Stack: the user canceled the stack (J36 S7). */
+"canceled" | 
+/**  Detect: Detect now found no master in the output folder (J36 S6). */
+"tool_output_not_found" | 
+/**  Import: the master's storage path holds another file (J36 S4). */
+"name_taken" | 
+/**  Import: the copy into storage failed; `detail` names why. */
+"import_failed" | 
+/**  Register: the master could not be registered; `detail` names why. */
+"register_failed";
+
+/**  A process as the list and Home's Open work read it. */
+export type ProcessStatus = 
+/**  Stack is the current step: waiting for the user. */
+"awaiting_stack" | 
+/**  Detect is watching the output folder. */
+"stacking" | 
+/**  Import or Register is the current step. */
+"importing" | 
+/**  Raws is the current step: the outcome for the raws is being recorded. */
+"recording_raws" | "failed" | "done";
+
+/**  The five steps, in order. */
+export type ProcessStep = "stack" | "detect" | "import" | "register" | "raws";
+
+/**  The five step records of a process. */
+export type ProcessSteps = {
+	stack: StepRecord,
+	detect: StepRecord,
+	import: StepRecord,
+	register: StepRecord,
+	raws: StepRecord,
+};
+
+/**
+ *  One row of the Output step's generated-master list (J26 S8-S9c, RES-FR-11,
+ *  CAL-FR-06, CAL-FR-15): an offer with the age of the master it names. The age
+ *  comes from the master's capture DATE-OBS, never from when it was offered; a
+ *  flat, or a master whose header names no capture date, has none.
+ */
+export type ProcessingMasterListing = {
+	offer: ProcessingMasterOffer,
+	/**  The offer was declined with Hide; Restore offers it again. */
+	hidden: boolean,
+	/**
+	 *  Whole days from the capture date to today; `None` for a flat or an
+	 *  unreadable or missing capture date.
+	 */
+	ageDays: number | null,
+	/**  `age_days` exceeds the Old threshold of Settings. */
+	old: boolean,
+};
+
 /**
  *  CAL's once-only offer of a generated master found in `Processing/`
  *  (RES-FR-11, CAL-FR-06): one per Project and digest, with its own
@@ -7572,6 +8006,13 @@ export type ProcessingMasterOffer = {
 	state: MasterOfferState,
 	offeredAt: string,
 	decidedAt: string | null,
+	/**
+	 *  The master's capture date (`YYYY-MM-DD`, UTC) read from the header of
+	 *  the bytes with `sha256` when they were offered (CAL-FR-15); `None`
+	 *  when that header named none, or for an offer recorded before dates
+	 *  were kept.
+	 */
+	capturedOn: string | null,
 };
 
 export type Profile = {
@@ -8165,6 +8606,19 @@ export type QuitWork = {
 };
 
 /**
+ *  What the Raws step did with the raw frames. Both leave every raw frame
+ *  in place.
+ */
+export type RawsOutcome = 
+/**  Left in place: Keep raw calibration frames was on (J36 S8). */
+"kept" | 
+/**
+ *  Left in place, pending the user's review: the detection evidence
+ *  (stack count, kind, criteria) is shown, and nothing moves them.
+ */
+"pending_review";
+
+/**
  *  A session an open Project suggests and doesn't hold (PRJ-FR-09,
  *  PRJ-FR-19), with what keeps it out for now, such as calibration that
  *  isn't settled ("Choose its flats first").
@@ -8211,6 +8665,24 @@ export type RecoveryAction =
 "settings" | 
 /**  Repeat activation with the shown values. */
 "retry";
+
+/**
+ *  A reducer or flattener: its name and the factor it scales a telescope's
+ *  focal length by (D-W155).
+ */
+export type Reducer = {
+	id: string,
+	name: string,
+	factor: number,
+	revision: number,
+};
+
+/**  Editable fields for one reducer create or update. */
+export type ReducerSaveInput = {
+	id: string | null,
+	name: string,
+	factor: number,
+};
 
 /**
  *  One View entry placing a library copy: the copy and the entry's path
@@ -8755,12 +9227,28 @@ export type RigFilter = {
 	bands: Band[],
 };
 
-/**  One filter on a saved list. `id` is absent for a filter new to the list. */
+/**  An edit of a listed filter's record, saved with the list: the fields the user changed (`null` keeps the saved one), at the record revision read. */
+export type RigFilterEditInput = {
+	id: string,
+	revision: number,
+	name: string | null,
+	matchValues: string[] | null,
+	bands: Band[] | null,
+};
+
+/**  One filter on a saved list. `id` is absent for a filter new to the list, which carries `createId`: the id its record takes, chosen when the user added it and sent again on every retry, so a retry of a save that committed selects that record instead of creating a second one. */
 export type RigFilterInput = {
 	id: string | null,
+	createId: string | null,
 	name: string,
 	matchValues: string[],
 	bands: Band[],
+};
+
+/**  A listed filter the user took off the list, at the record revision read. */
+export type RigFilterRemovalInput = {
+	id: string,
+	revision: number,
 };
 
 /**  One FILTER value observed on live frames of sessions confirmed to a rig. */
@@ -8805,6 +9293,35 @@ export type RigHiddenFilter = {
  *  from Settings > Equipment, or "this Project's rigs" in a Project's context.
  */
 export type RigSelection = { kind: "none" } | { kind: "rig"; equipmentId: string } | { kind: "project"; projectId: string };
+
+/**  One immutable dated version of a rig. */
+export type RigVersion = RigVersion_Serialize | RigVersion_Deserialize;
+
+/**  One immutable dated version of a rig. */
+export type RigVersion_Deserialize = {
+	id: string,
+	/**  The rig: a saved equipment record. */
+	rigId: string,
+	validFrom: string,
+	optics: OpticsSignature,
+	rotator: RotatorPresence,
+};
+
+/**  One immutable dated version of a rig. */
+export type RigVersion_Serialize = {
+	id: string,
+	/**  The rig: a saved equipment record. */
+	rigId: string,
+	validFrom: string,
+	optics: OpticsSignature,
+	rotator: RotatorPresence,
+};
+
+/**
+ *  Whether a rig version has a rotator. Without one, a missing rotation
+ *  angle is no blocker; with one, or not knowing, it reads unknown.
+ */
+export type RotatorPresence = "present" | "absent" | "unknown";
 
 /**  A row's match state. */
 export type RowMatch = "matched_path" | "matched_name" | "ambiguous" | "unmatched" | "unparsed" | "resolved";
@@ -9375,6 +9892,8 @@ export type SiteBasis = {
 	latitudeDeg: number | null,
 	longitudeDeg: number | null,
 	elevationM: number | null,
+	/**  The obstruction floor the basis was computed under. */
+	obstructionFloorDeg: number | null,
 };
 
 /**
@@ -9383,11 +9902,28 @@ export type SiteBasis = {
  */
 export type SiteInput = {
 	name: string,
-	latitudeDeg: number | null,
+	latitudeDeg: number,
 	/**  East-positive. */
-	longitudeDeg: number | null,
+	longitudeDeg: number,
 	elevationM?: number | null,
 	timeZone: string,
+	/**
+	 *  Degrees above the horizon a Target must clear to count as visible or
+	 *  rising (contract `plan-criteria-ipc.md` v3). Absent keeps the stored
+	 *  floor on an edit and saves 0 for a new site.
+	 */
+	obstructionFloorDeg?: number | null,
+};
+
+/**
+ *  A committed site removal: the planning settings after it (the default moves
+ *  to the first remaining site by name when the default was removed) and the
+ *  Targets whose subscriptions it moved to `needs_reconfirmation`.
+ */
+export type SiteRemoved = {
+	siteId: string,
+	settings: PlanningSettings,
+	needsReconfirmation: string[],
 };
 
 /**
@@ -9511,6 +10047,22 @@ export type StarState = "fitted" | "failed" | "not_fitted";
 
 /**  Fit warnings (R8). */
 export type StarWarning = "saturated" | "masked_samples_excluded" | "near_edge" | "blended" | "saturation_unknown";
+
+/**  One step's state, when it last read Done, and why it is not Done. */
+export type StepRecord = {
+	state: StepState,
+	at: string | null,
+	reason: ProcessReason | null,
+	/**  An English diagnostic for a failure, never product copy. */
+	detail?: string | null,
+};
+
+export type StepState = "todo" | 
+/**
+ *  Detect: the watch on the output folder; any other step: work in
+ *  flight when the app stopped, resumed on relaunch.
+ */
+"running" | "done" | "failed" | "skipped";
 
 /**  What one storage operation does with each of its items. */
 export type StorageOperationKind = 
@@ -9901,6 +10453,12 @@ export type TargetsPage_Deserialize = {
 	/**  Rows before paging. */
 	total: number,
 	rows: TargetRow_Deserialize[],
+	/**
+	 *  The criteria the list plans under without the query's `criteria`:
+	 *  the Project's basis with `projectId`, else Home's stored ones. Absent
+	 *  while none are stored. The filter bar starts from these.
+	 */
+	storedCriteria: PlanCriteria | null,
 	/**  The selected rigs, in selector order; empty with no rig. */
 	rigs: TargetsRig[],
 	/**
@@ -9928,6 +10486,12 @@ export type TargetsPage_Serialize = {
 	/**  Rows before paging. */
 	total: number,
 	rows: TargetRow_Serialize[],
+	/**
+	 *  The criteria the list plans under without the query's `criteria`:
+	 *  the Project's basis with `projectId`, else Home's stored ones. Absent
+	 *  while none are stored. The filter bar starts from these.
+	 */
+	storedCriteria: PlanCriteria | null,
 	/**  The selected rigs, in selector order; empty with no rig. */
 	rigs: TargetsRig[],
 	/**
@@ -9949,8 +10513,9 @@ export type TargetsPresets = {
  *  evening date (absent: tonight), the sort (absent: the preset's sort, else
  *  Designation ascending), the row filters and an optional page. The filters
  *  apply before the page, so a long list filters whole (PLAN-TGT-FR-15). The
- *  criteria are Home's stored ones, the one source every planning read
- *  shares. The default is the list request with every field absent.
+ *  criteria are the query's edited ones, else the stored ones every
+ *  planning read shares. The default is the list request with every field
+ *  absent.
  */
 export type TargetsQuery = TargetsQuery_Serialize | TargetsQuery_Deserialize;
 
@@ -9960,8 +10525,9 @@ export type TargetsQuery = TargetsQuery_Serialize | TargetsQuery_Deserialize;
  *  evening date (absent: tonight), the sort (absent: the preset's sort, else
  *  Designation ascending), the row filters and an optional page. The filters
  *  apply before the page, so a long list filters whole (PLAN-TGT-FR-15). The
- *  criteria are Home's stored ones, the one source every planning read
- *  shares. The default is the list request with every field absent.
+ *  criteria are the query's edited ones, else the stored ones every
+ *  planning read shares. The default is the list request with every field
+ *  absent.
  */
 export type TargetsQuery_Deserialize = {
 	show?: TargetsShow,
@@ -9988,6 +10554,20 @@ export type TargetsQuery_Deserialize = {
 	 *  Show mode (PLAN-FR-10).
 	 */
 	projectId?: string | null,
+	/**
+	 *  The filter bar's search (owner 2026-12-10): only rows whose
+	 *  designation, common name, alias or catalogue designation contains it,
+	 *  ignoring case, spaces and punctuation, before paging. Absent or blank:
+	 *  every row.
+	 */
+	text?: string | null,
+	/**
+	 *  Criteria the filter bar edited, never saved: the rows plan under them
+	 *  instead of the stored ones, and only rows with at least their minimum
+	 *  time (or unknown planning values) stay, before paging. Absent: the
+	 *  stored criteria and no time filter.
+	 */
+	criteria?: PlanCriteria | null,
 };
 
 /**
@@ -9996,8 +10576,9 @@ export type TargetsQuery_Deserialize = {
  *  evening date (absent: tonight), the sort (absent: the preset's sort, else
  *  Designation ascending), the row filters and an optional page. The filters
  *  apply before the page, so a long list filters whole (PLAN-TGT-FR-15). The
- *  criteria are Home's stored ones, the one source every planning read
- *  shares. The default is the list request with every field absent.
+ *  criteria are the query's edited ones, else the stored ones every
+ *  planning read shares. The default is the list request with every field
+ *  absent.
  */
 export type TargetsQuery_Serialize = {
 	show: TargetsShow,
@@ -10024,6 +10605,20 @@ export type TargetsQuery_Serialize = {
 	 *  Show mode (PLAN-FR-10).
 	 */
 	projectId: string | null,
+	/**
+	 *  The filter bar's search (owner 2026-12-10): only rows whose
+	 *  designation, common name, alias or catalogue designation contains it,
+	 *  ignoring case, spaces and punctuation, before paging. Absent or blank:
+	 *  every row.
+	 */
+	text: string | null,
+	/**
+	 *  Criteria the filter bar edited, never saved: the rows plan under them
+	 *  instead of the stored ones, and only rows with at least their minimum
+	 *  time (or unknown planning values) stay, before paging. Absent: the
+	 *  stored criteria and no time filter.
+	 */
+	criteria: PlanCriteria | null,
 };
 
 /**  A selected rig as the Targets page plans for it. */
@@ -10083,6 +10678,21 @@ export type TargetsShow = "my_targets" | "browse";
 export type TargetsSort = {
 	column: TargetsColumn,
 	descending?: boolean,
+};
+
+/**  A telescope: its name and focal length, `None` while unknown. */
+export type Telescope = {
+	id: string,
+	name: string,
+	focalLengthMm: number | null,
+	revision: number,
+};
+
+/**  Editable fields for one telescope create or update. */
+export type TelescopeSaveInput = {
+	id: string | null,
+	name: string,
+	focalLengthMm: number | null,
 };
 
 /**
@@ -10282,6 +10892,46 @@ export type Tonight_Serialize = {
 	darkness: DarknessWindow_Serialize | null,
 	method: string,
 	unavailableReason: HomePlanningUnavailable | null,
+};
+
+/**
+ *  The stacking application's output a process master was copied from,
+ *  as Detect read it and Register re-read it.
+ */
+export type ToolOutput = ToolOutput_Serialize | ToolOutput_Deserialize;
+
+/**
+ *  The stacking application's output a process master was copied from,
+ *  as Detect read it and Register re-read it.
+ */
+export type ToolOutput_Deserialize = {
+	/**  Absolute path of the application's output file. */
+	path: NativePathWire,
+	fingerprint: ObservationFingerprint_Deserialize,
+	sha256: string,
+	/**
+	 *  The calibration process that registered this master (review 8,
+	 *  blocker 2). A resumed Register reuses a master only when it is this
+	 *  process's own receipt.
+	 */
+	processId?: string | null,
+};
+
+/**
+ *  The stacking application's output a process master was copied from,
+ *  as Detect read it and Register re-read it.
+ */
+export type ToolOutput_Serialize = {
+	/**  Absolute path of the application's output file. */
+	path: NativePathWire,
+	fingerprint: ObservationFingerprint_Serialize,
+	sha256: string,
+	/**
+	 *  The calibration process that registered this master (review 8,
+	 *  blocker 2). A resumed Register reuses a master only when it is this
+	 *  process's own receipt.
+	 */
+	processId?: string | null,
 };
 
 /**  One item a Trash row moves under its approval. */

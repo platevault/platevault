@@ -519,6 +519,7 @@ mod tests {
             longitude_deg: 5.12,
             elevation_m: None,
             time_zone: "Europe/Amsterdam".into(),
+            obstruction_floor_deg: None,
         };
         let site = catalog.save_site(None, None, &site).await.unwrap().site;
         catalog.set_default_site(Some(site.id), 0).await.unwrap();
@@ -528,7 +529,10 @@ mod tests {
             moon: MoonCriterion::None,
             min_duration_minutes: 30,
         };
-        catalog.save_home_criteria(0, &criteria).await.unwrap();
+        catalog
+            .save_home_criteria(catalog.home_criteria().await.unwrap().revision, &criteria)
+            .await
+            .unwrap();
         let candidate = user_target(&UserTargetInput {
             designation: "Subject".into(),
             aliases: Vec::new(),

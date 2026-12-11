@@ -241,7 +241,7 @@ async fn world(no_darks: bool) -> World {
             id: Uuid::new_v4(),
             rig_id: rig.id,
             valid_from: date!(2026 - 01 - 01),
-            optics: OpticsSignature::new(Some(camera.id), Some(250.0), None).unwrap(),
+            optics: OpticsSignature::new(Some(camera.id), None, Some(250.0), None).unwrap(),
             rotator: RotatorPresence::Present,
         })
         .await
@@ -660,6 +660,7 @@ async fn a_processing_master_offer_hidden_once_stays_a_candidate() {
             &NativePath::from_path(Path::new("WBPP/master/masterFlat_Ha.xisf")),
             &"ab".repeat(32),
             &classification,
+            None,
         )
         .await
         .unwrap()

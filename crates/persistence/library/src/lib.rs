@@ -77,6 +77,7 @@ const SCHEMA: &str = schema_modules![
     "targets_list.sql",
     "profiles.sql",
     "workflow_settings.sql",
+    "plan_criteria.sql",
     "lookup_provider.sql",
     "setup.sql",
     "project_inputs.sql",
@@ -115,14 +116,32 @@ const SCHEMA: &str = schema_modules![
 /// a version 27 catalog lacks the column and is refused.
 /// Version 29 gives each goal its own quality bars
 /// (`project_goals.quality_bars`, `project_hidden_goals.quality_bars`) and
-/// drops the per-subject `quality_bar` goal kind (PRJ-FR-03, D-W90). Version
-/// 30 stores each night's plan (`night_plans`, `night_plan_targets`, D-W151)
-/// and drops the per-Target `target_plans` mark, which names no night. An
-/// older catalog is refused, not upgraded, its marks not carried over (D-W115).
+/// drops the per-subject `quality_bar` goal kind (PRJ-FR-03, D-W90); a version
+/// 28 catalog is refused, not upgraded (D-W115).
+/// Version 30 adds telescope, reducer and filter records (`telescopes`,
+/// `reducers`, `filters`): `rig_filters` selects filter records instead of
+/// holding per-rig filters, and a rig version names its telescope and
+/// reducer by id (`OpticsSignature` JSON, D-W155) where version 29 stored the
+/// reducer as text. A version 29 catalog is refused, with no migration
+/// (D-W115).
+/// Version 31 adds the library and Project override planning criteria
+/// (`library_plan_criteria`, `project_plan_criteria_override`, D-W175) and
+/// `observing_sites.obstruction_floor_deg`, and retires `home_criteria`; the
+/// library row is seeded on creation. A version 30 catalog is upgraded to it
+/// (`plan_criteria::upgrade_from_30`), the one exception to D-W115, by the
+/// owner's ruling of 2026-12-10 (contract `plan-criteria-ipc.md` v3,
+/// Migration); a version 29 catalog is refused, as version 30 rules.
+/// Version 32 stores each night's plan (`night_plans`, `night_plan_targets`,
+/// D-W151) and drops the per-Target `target_plans` mark, which names no
+/// night: a version 31 catalog is upgraded to it
+/// (`planning::upgrade_from_31`), its marks not carried into any night's
+/// plan. Every schema change takes the next version, and an older
+/// catalog is upgraded one version at a time ([`upgrade_step`]); a version
+/// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 30;
+pub const SCHEMA_VERSION: i64 = 32;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -159,6 +178,26 @@ macro_rules! write_txn {
         txn.commit().await?;
         drop(writer);
         value
+    }};
+}
+
+/// [`write_txn!`] for a submitted write: a `submission` already recorded
+/// returns its recorded result and writes nothing; a new one is recorded
+/// with the body's result in the same transaction (`submissions`). `None`
+/// writes as [`write_txn!`] does.
+macro_rules! submitted_txn {
+    ($catalog:expr, $submission:expr, |$conn:ident| $body:expr) => {{
+        let submission: Option<&$crate::submissions::Submission> = $submission;
+        write_txn!($catalog, |$conn| {
+            match $crate::submissions::replayed(&mut *$conn, submission).await? {
+                Some(recorded) => recorded,
+                None => {
+                    let value = $body;
+                    $crate::submissions::record(&mut *$conn, submission, &value).await?;
+                    value
+                }
+            }
+        })
     }};
 }
 
@@ -204,17 +243,19 @@ mod naming;
 mod planning;
 mod rigs;
 mod snapshot;
+mod submissions;
 pub use planning::{
     night_plan_id, CalendarInputs, CalendarPlanning, DeliveryClaim, DeliveryOutcome,
     SubscriptionWrite, HOME_CRITERIA_ID, PLANNING_SETTINGS_ID, REMINDER_LEAD_TIME_ID,
 };
 pub use snapshot::ReadSnapshot;
+pub use submissions::Submission;
 mod calibration;
 use calibration::pinned_calibration_kinds;
 
 pub use calibration::{
     CalibrationInputDetail, CalibrationInputSummary, HeldLight, InputCopy, InputGroup, InputMember,
-    InputQuery, ProjectDarkBasis,
+    InputQuery, ProjectDarkBasis, StoredMaster,
 };
 #[cfg(all(test, unix))]
 extern crate self as persistence_library;
@@ -278,6 +319,8 @@ pub use project_inputs::{NewGroup, SessionAdd};
 // The F4 workflow settings: read by intake and matching, saved by Settings.
 mod lookup_provider;
 pub use lookup_provider::LOOKUP_PROVIDER_ID;
+mod plan_criteria;
+pub use plan_criteria::{LIBRARY_CRITERIA_ID, UPGRADE_FROM};
 mod workflow_settings;
 pub use workflow_settings::WORKFLOW_SETTINGS_ID;
 // First-run setup: not started, finished or deferred (setup.sql).
@@ -1930,22 +1973,38 @@ impl Catalog {
         self.confirm_association(expected, AssociationKind::Target, target_id).await
     }
 
-    /// Save explicit camera/optical-train equipment; `None` creates, `Some` updates.
+    /// [`Self::save_equipment_as`] with no submission.
     ///
     /// # Errors
-    /// `Conflict`/`NotFound`/`InvalidInput` as for [`Self::save_target`].
+    /// As for [`Self::save_equipment_as`].
     pub async fn save_equipment(
         &self,
         equipment: &Equipment,
         expected_revision: Option<Revision>,
     ) -> Result<Equipment> {
+        self.save_equipment_as(equipment, expected_revision, None).await
+    }
+
+    /// Save explicit camera/optical-train equipment; `None` creates, `Some` updates.
+    ///
+    /// # Errors
+    /// `Conflict`/`NotFound`/`InvalidInput` as for [`Self::save_target`].
+    pub async fn save_equipment_as(
+        &self,
+        equipment: &Equipment,
+        expected_revision: Option<Revision>,
+        submission: Option<&crate::Submission>,
+    ) -> Result<Equipment> {
         validate_equipment(equipment)?;
-        let saved = write_txn!(self, |conn| {
+        let saved = submitted_txn!(self, submission, |conn| {
             let current: Option<i64> =
                 sqlx::query_scalar("SELECT decision_revision FROM equipment WHERE id = ?1")
                     .bind(equipment.id.to_string())
                     .fetch_optional(&mut *conn)
                     .await?;
+            if current.is_none() {
+                rigs::refuse_deleted(conn, equipment.id).await?;
+            }
             let revision = next_revision(equipment.id, current, expected_revision, "equipment")?;
             upsert_equipment(conn, equipment, revision).await?;
             load_equipment(conn, equipment.id).await?
@@ -2735,7 +2794,8 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
     // An older catalog is refused before any DDL of this version touches it,
     // and so is a nonempty one with no recorded version: it is damaged, and
     // this version's DDL would stamp it current without its columns.
-    if !tables.is_empty() {
+    let fresh = tables.is_empty();
+    if !fresh {
         let recorded: Option<i64> =
             sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
                 .fetch_optional(&mut *txn)
@@ -2743,6 +2803,13 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
         match recorded {
             None => {
                 return Err(LibraryError::InvalidInput("catalog has no schema version".into()));
+            }
+            Some(version) if (UPGRADE_FROM..SCHEMA_VERSION).contains(&version) => {
+                // One version at a time, before this version's DDL: each step
+                // brings its own DDL and records the version it reached.
+                for from in version..SCHEMA_VERSION {
+                    upgrade_step(&mut txn, from).await?;
+                }
             }
             Some(version) if version != SCHEMA_VERSION => {
                 return Err(LibraryError::InvalidInput(format!(
@@ -2753,6 +2820,9 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
         }
     }
     sqlx::raw_sql(SCHEMA).execute(&mut *txn).await?;
+    if fresh {
+        plan_criteria::seed_library(&mut txn, None).await?;
+    }
     let version: i64 =
         sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
             .fetch_one(&mut *txn)
@@ -2763,6 +2833,26 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
         )));
     }
     txn.commit().await?;
+    Ok(())
+}
+
+/// Upgrade a catalog at schema version `from` to `from + 1`, in the schema
+/// transaction, and record the new version. Each version has exactly one
+/// step; a version with none is refused, never skipped.
+async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
+    match from {
+        30 => plan_criteria::upgrade_from_30(conn).await?,
+        31 => planning::upgrade_from_31(conn).await?,
+        _ => {
+            return Err(LibraryError::InvalidInput(format!(
+                "unsupported catalog schema version {from}"
+            )));
+        }
+    }
+    sqlx::query("UPDATE catalog_meta SET value = ?1 WHERE key = 'schema_version'")
+        .bind(from + 1)
+        .execute(&mut *conn)
+        .await?;
     Ok(())
 }
 

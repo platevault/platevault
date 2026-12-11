@@ -623,6 +623,7 @@ async fn adopted_master() -> (World, std::path::PathBuf, ProcessingMasterOffer) 
                     detector: "test".into(),
                 }),
             },
+            None,
         )
         .await
         .unwrap()
@@ -790,6 +791,7 @@ async fn trash_keeps_every_copy_of_an_offered_master() {
                 &NativePath::from_path(Path::new(relative)),
                 &digest,
                 &classification,
+                None,
             )
             .await
             .unwrap();
@@ -1002,10 +1004,11 @@ async fn archive_target_folder_uses_confirmed_target_not_object() {
     );
 }
 
-/// D-W129: a session without a confirmed Target archives under Unclassified,
-/// even when its OBJECT label names a Target.
+/// D-W129: a session without a confirmed Target archives with `{target}` left
+/// out (STO-IMP-FR-07, ruling 2026-12-10), even when its OBJECT label names a
+/// Target.
 #[tokio::test]
-async fn archive_unclassified_target_uses_unclassified_folder_not_object() {
+async fn archive_unclassified_target_leaves_target_out_not_object() {
     let world = world(ViewMode::Copies).await;
     world.correct(OIII[0], &[("object", serde_json::json!("M31"))]).await;
     let session = world.session_of(&world.captures, OIII[0]).await;
@@ -1031,8 +1034,8 @@ async fn archive_unclassified_target_uses_unclassified_folder_not_object() {
         file.to
             .to_path_buf()
             .unwrap()
-            .ends_with(Path::new("unclassified").join("OIII/2026-10-13/light/Light_001.fits")),
-        "an Unclassified session uses the import fallback, not its M31 OBJECT label: {}",
+            .ends_with(Path::new("Archive-T7").join("OIII/2026-10-13/light/Light_001.fits")),
+        "an Unclassified session leaves {{target}} out, never its M31 OBJECT label: {}",
         file.to.display()
     );
 }
@@ -1631,4 +1634,88 @@ async fn a_repointed_link_is_checked_against_the_archive_record_not_the_apply_di
         .await;
     world.library.open_view(world.project, &launches).await.unwrap();
     assert_eq!(*launches.0.lock().unwrap(), 2, "the record's digest, not Apply's, decides");
+}
+
+/// A group the last installed View recorded still refers to its camera,
+/// telescope and reducer after Clean up retired that View and the Project
+/// removed the group: Close freezes that View's basis, so deleting any of the
+/// records is refused, Close still succeeds, and every id its snapshot froze
+/// resolves.
+#[tokio::test]
+async fn close_freezes_records_a_retired_view_named_so_their_delete_is_refused() {
+    let world = world(ViewMode::Copies).await;
+    let catalog = world.catalog();
+    let camera = Camera {
+        id: Uuid::new_v4(),
+        model: "ASI183MM".into(),
+        alias: None,
+        no_darks: false,
+        no_bias: false,
+        revision: 0,
+    };
+    let camera = catalog.save_cameras(&[camera]).await.unwrap().remove(0);
+    let telescope = Telescope {
+        id: Uuid::new_v4(),
+        name: "Esprit 100".into(),
+        focal_length_mm: Some(550.0),
+        revision: 0,
+    };
+    let telescope = catalog.save_telescope(&telescope).await.unwrap();
+    let reducer = Reducer { id: Uuid::new_v4(), name: "0.8x".into(), factor: 0.8, revision: 0 };
+    let reducer = catalog.save_reducer(&reducer).await.unwrap();
+    let group = persistence_library::NewGroup {
+        id: Uuid::new_v4(),
+        rig_id: world.rig,
+        name: GroupName::new("Esprit nights").unwrap(),
+        origin: GroupOrigin::User,
+        optics: OpticsSignature::new(
+            Some(camera.id),
+            Some(telescope.id),
+            Some(550.0),
+            Some(reducer.id),
+        )
+        .unwrap(),
+        framing: None,
+    };
+    catalog.create_project_group(world.project, revision(&world).await, &group, &[]).await.unwrap();
+    world.apply().await;
+
+    // Clean up removes the whole View, which retires its manifest.
+    let trash = bin(&world);
+    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let request = CleanUpRequest {
+        project_id: world.project,
+        desired_revision: review.desired_revision,
+        generation: review.generation,
+        selected: review.entries.iter().map(|entry| entry.path.clone()).collect(),
+    };
+    assert!(world.library.clean_up(&request, trash.dyn_trash()).await.unwrap().view_removed);
+    catalog.remove_project_group(world.project, revision(&world).await, group.id).await.unwrap();
+
+    let error = catalog.delete_telescope(telescope.id, telescope.revision).await.unwrap_err();
+    assert_eq!(kind(&error), "invalid_input", "{error:?}");
+    assert!(error.to_string().contains("telescope Esprit 100 is used by 1 Project(s)"), "{error}");
+    let error = catalog.delete_reducer(reducer.id, reducer.revision).await.unwrap_err();
+    assert_eq!(kind(&error), "invalid_input", "{error:?}");
+    assert!(error.to_string().contains("reducer 0.8x is used by 1 Project(s)"), "{error}");
+    let error = catalog.delete_camera(camera.id, camera.revision).await.unwrap_err();
+    assert_eq!(kind(&error), "invalid_input", "{error:?}");
+    assert!(error.to_string().contains("camera ASI183MM is used by 1 Project(s)"), "{error}");
+
+    let review = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+    let request =
+        TrashRequest { project_id: world.project, digest: review.digest, ticked: Vec::new() };
+    world.library.wrap_up_trash(&request, trash.dyn_trash()).await.unwrap();
+    let request = CloseRequest {
+        project_id: world.project,
+        desired_revision: revision(&world).await,
+        archive: None,
+    };
+    let report =
+        world.library.close_project(&request, trash.dyn_trash(), &Unattended).await.unwrap();
+    let frozen = report.snapshot.basis.groups.iter().find(|held| held.id == group.id).unwrap();
+    assert_eq!(frozen.optics, group.optics, "Close froze the retired View's group");
+    catalog.camera(camera.id).await.unwrap();
+    assert!(catalog.telescopes().await.unwrap().iter().any(|t| t.id == telescope.id));
+    assert!(catalog.reducers().await.unwrap().iter().any(|r| r.id == reducer.id));
 }

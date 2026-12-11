@@ -39,13 +39,13 @@ const SECOND_SITE: (f64, f64) = (37.98, 23.73);
 const NIGHTS: [(&str, (f64, f64)); 3] =
     [("2026-09-18", BACKYARD), ("2026-09-19", BACKYARD), ("2026-09-20", SECOND_SITE)];
 const FILTERS: [&str; 2] = ["Ha", "OIII"];
-/// Planning tables, children first.
-const PLANNING_TABLES: [&str; 7] = [
+/// Planning tables a planning write can add rows to, children first. The
+/// library criteria hold one seeded row from creation and are never added to.
+const PLANNING_TABLES: [&str; 6] = [
     "reminder_deliveries",
     "reminder_subscriptions",
     "night_plan_targets",
     "night_plans",
-    "home_criteria",
     "planning_settings",
     "observing_sites",
 ];
@@ -203,6 +203,7 @@ fn backyard_input() -> SiteInput {
         longitude_deg: BACKYARD.1,
         elevation_m: Some(5.0),
         time_zone: "Europe/Amsterdam".into(),
+        obstruction_floor_deg: None,
     }
 }
 
@@ -213,6 +214,7 @@ fn athens_input() -> SiteInput {
         longitude_deg: SECOND_SITE.1,
         elevation_m: Some(100.0),
         time_zone: "Europe/Athens".into(),
+        obstruction_floor_deg: None,
     }
 }
 

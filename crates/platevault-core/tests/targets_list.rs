@@ -132,6 +132,7 @@ async fn site(library: &Library, name: &str, (lat, lon): (f64, f64), zone: &str)
         longitude_deg: lon,
         elevation_m: None,
         time_zone: zone.into(),
+        obstruction_floor_deg: None,
     };
     library.save_site(None, None, &input).await.unwrap().site.id
 }
@@ -146,9 +147,12 @@ fn criteria(moon: MoonCriterion) -> PlanCriteria {
 }
 
 /// Store `criteria` as Home's criteria, the one source the Targets list reads.
+/// Home stores no flat Moon rule (the library's band curves grade the Moon),
+/// so a flat rule here is dropped before the save, which refuses one.
 async fn store_criteria(library: &Library, criteria: PlanCriteria) {
     let current = library.home_criteria().await.unwrap().revision;
-    library.save_home_criteria(current, &criteria).await.unwrap();
+    let home = PlanCriteria { moon: MoonCriterion::None, ..criteria };
+    library.save_home_criteria(current, &home).await.unwrap();
 }
 
 fn query(show: TargetsShow, site: Option<Uuid>, night: Date) -> TargetsQuery {
@@ -374,6 +378,82 @@ async fn favourite_and_project_filters_apply_before_the_page() {
     let search = library.targets_search("M31").await.unwrap();
     let result = search.results.iter().find(|result| result.target.id == m31.id).unwrap();
     assert!(!result.favourite && result.in_my_targets, "a Project subject, not a favourite");
+}
+
+/// The filter bar (astro_plan-1pnd5): the search and, in My targets, the
+/// chosen catalogues narrow every row before the page, so a match past the
+/// first page is found and counted.
+#[tokio::test]
+async fn filter_bar_search_and_catalogues_apply_before_the_page() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let m33 = seed(&library, "M 33").await;
+    library.catalog().record_seed_target(&m33).await.unwrap();
+    library.set_favourite(m33.id, true).await.unwrap();
+    let comet = mine(&library, "My comet", None).await;
+
+    let mut browse = query(TargetsShow::Browse, None, date!(2026 - 10 - 10));
+    browse.catalogues = vec![Catalogue::Messier];
+    browse.limit = Some(1);
+    assert_ne!(
+        library.target_rows(&browse).await.unwrap().rows[0].target.id,
+        m33.id,
+        "M 33 is past the first page"
+    );
+    browse.text = Some("m33".into());
+    let page = library.target_rows(&browse).await.unwrap();
+    assert_eq!((page.total, page.rows[0].target.id), (1, m33.id), "found past the first page");
+    browse.text = Some("Triangulum".into());
+    assert_eq!(library.target_rows(&browse).await.unwrap().total, 1, "by common name");
+
+    let mut mine_query = query(TargetsShow::MyTargets, None, date!(2026 - 10 - 10));
+    assert_eq!(library.target_rows(&mine_query).await.unwrap().total, 2);
+    mine_query.catalogues = vec![Catalogue::Messier];
+    let page = library.target_rows(&mine_query).await.unwrap();
+    assert_eq!(designations(&page), [m33.designation.as_str()]);
+    mine_query.catalogues = Vec::new();
+    mine_query.text = Some("comet".into());
+    let page = library.target_rows(&mine_query).await.unwrap();
+    assert_eq!((page.total, page.rows[0].target.id), (1, comet.candidate.id));
+}
+
+/// The filter bar's edited criteria (astro_plan-1pnd5): the rows plan under
+/// them, at the chosen darkness level, and only rows with their minimum time
+/// stay; nothing is saved and the stored criteria come back unchanged.
+#[tokio::test]
+async fn edited_criteria_plan_at_the_chosen_darkness_without_saving() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let stored = criteria(MoonCriterion::None);
+    store_criteria(&library, stored).await;
+    let m31 = seed(&library, "M 31").await;
+    library.catalog().record_seed_target(&m31).await.unwrap();
+    library.set_favourite(m31.id, true).await.unwrap();
+
+    let mut request = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 10));
+    let civil = PlanCriteria { darkness: Darkness::Civil, min_duration_minutes: 1, ..stored };
+    request.criteria = Some(civil);
+    let page = library.target_rows(&request).await.unwrap();
+    assert_eq!(page.basis.as_ref().unwrap().criteria, civil, "planned under the edited criteria");
+    assert_eq!(page.stored_criteria, Some(stored));
+    let civil_minutes = row(&page, m31.id).img_time_minutes.unwrap();
+
+    let astronomical = PlanCriteria { darkness: Darkness::Astronomical, ..civil };
+    request.criteria = Some(astronomical);
+    let page = library.target_rows(&request).await.unwrap();
+    let dark_minutes = row(&page, m31.id).img_time_minutes.unwrap();
+    assert!(dark_minutes < civil_minutes, "astronomical {dark_minutes} < civil {civil_minutes}");
+
+    request.criteria = Some(PlanCriteria { min_duration_minutes: civil_minutes, ..astronomical });
+    assert_eq!(
+        library.target_rows(&request).await.unwrap().total,
+        0,
+        "short of the minimum at astronomical"
+    );
+    request.criteria = Some(PlanCriteria { min_duration_minutes: civil_minutes, ..civil });
+    assert_eq!(library.target_rows(&request).await.unwrap().total, 1, "enough at civil");
+    assert_eq!(library.home_criteria().await.unwrap().criteria, Some(stored), "nothing saved");
 }
 
 /// PLAN-TGT-FR-15: Suitable filters keep the rows where a chosen band is good
@@ -744,6 +824,8 @@ async fn img_time_zero_names_altitude_moon_or_darkness() {
         (tromso, date!(2026 - 12 - 01), full),
     ] {
         store_criteria(&library, criteria).await;
+        // The library criteria keep no flat Moon rule: Home reads none.
+        let criteria = PlanCriteria { moon: MoonCriterion::None, ..criteria };
         let page =
             library.target_rows(&query(TargetsShow::MyTargets, Some(site), night)).await.unwrap();
         assert_eq!(page.basis.as_ref().unwrap().criteria, criteria, "the stored criteria");
@@ -939,12 +1021,12 @@ async fn the_page_carries_the_darkness_window_of_its_night_and_site() {
     assert!(page.basis.is_some() && page.darkness.is_none());
 }
 
-/// PLAN-TGT-FR-01: the Targets list reads Home's stored criteria, which have
-/// no defaults. Without them My targets still lists, every planning value is
-/// unavailable with the reason, and the page computes no night; the site is
-/// named first when both are missing.
+/// PLAN-TGT-FR-01: the Targets list reads Home's criteria, the library
+/// criteria seeded on creation (contract `plan-criteria-ipc.md` v3). Without
+/// a site, My targets still lists with planning unavailable naming the site;
+/// with one, the seed computes and a saved change is what the page reads.
 #[tokio::test]
-async fn without_stored_criteria_rows_list_with_planning_unavailable() {
+async fn without_a_site_rows_list_with_planning_unavailable() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
     let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
@@ -955,14 +1037,9 @@ async fn without_stored_criteria_rows_list_with_planning_unavailable() {
     let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
     let request = query(TargetsShow::MyTargets, Some(backyard), night);
     let page = library.target_rows(&request).await.unwrap();
-    assert_eq!(page.planning_unavailable, Some(PlanningUnknownReason::NoCriteria));
-    assert!(page.basis.is_none() && page.moon.is_none() && page.darkness.is_none());
+    assert_eq!(page.planning_unavailable, None, "the seeded library criteria apply");
     assert_eq!((page.total, designations(&page)), (1, vec!["Andromeda"]));
-    let listed = row(&page, andromeda);
-    assert_eq!(listed.unknown_reason, Some(PlanningUnknownReason::NoCriteria));
-    assert!(listed.max_altitude_deg.is_none() && listed.img_time_minutes.is_none());
-    assert!(listed.bands.is_empty() && listed.altitude_samples_deg.is_empty());
-    assert!(listed.favourite);
+    assert!(row(&page, andromeda).favourite);
 
     store_criteria(&library, criteria(MoonCriterion::None)).await;
     let page = library.target_rows(&request).await.unwrap();

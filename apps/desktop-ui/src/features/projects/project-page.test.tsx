@@ -38,7 +38,7 @@ const INPUTS: ProjectInputs_Serialize = {
     revision: 4,
     lifecycle: "open",
     settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
-    groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, focalLengthMm: null, reducer: null }, framing: null, position: 0 }],
+    groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
     sessions: [{ sessionId: S1, groupId: G1, placement: "framing", targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z" }],
     captures: [],
   },
@@ -349,12 +349,10 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
     const user = userEvent.setup()
     const { sent } = host({ project_wrap_up_status: () => status({ records: [recorded("clean_up"), recorded("trash")], current: "archive" }) })
     renderAt(`/projects/${P}`)
-    await openWrapUp(user)
-    await user.click(await screen.findByRole("menuitem", { name: `${m.wrapup_archive_title()}…` }))
-    const dialog = await screen.findByRole("dialog", { name: m.wrapup_archive_title() })
+    const dialog = await openWrapUp(user)
     await waitFor(() => expect(sent("library_list_locations").length).toBeGreaterThan(0))
-    const archive = within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
-    await waitFor(() => expect(archive).toHaveAccessibleDescription(`${m.actions_blocked({ action: m.wrapup_archive_title() })} · ${m.wrapup_no_archive_location()}`))
+    const archive = within(dialog).getByRole("button", { name: m.projects_wrap_up_archive_and_close() })
+    await waitFor(() => expect(archive).toHaveAccessibleDescription(`${m.actions_blocked({ action: m.projects_wrap_up_archive_and_close() })} · ${m.wrapup_no_archive_location()}`))
     expect(archive).toHaveAttribute("aria-disabled", "true")
     await user.click(archive)
     expect(sent("project_close")).toHaveLength(0)

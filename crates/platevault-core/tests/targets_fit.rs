@@ -246,6 +246,7 @@ async fn union_of_bands_across_project_rigs() {
                 longitude_deg: BACKYARD.1,
                 elevation_m: None,
                 time_zone: "Europe/Amsterdam".into(),
+                obstruction_floor_deg: None,
             },
         )
         .await
@@ -261,7 +262,10 @@ async fn union_of_bands_across_project_rigs() {
         moon: MoonCriterion::None,
         min_duration_minutes: 30,
     };
-    library.save_home_criteria(0, &criteria).await.unwrap();
+    library
+        .save_home_criteria(library.home_criteria().await.unwrap().revision, &criteria)
+        .await
+        .unwrap();
     let my_targets = |rigs| TargetsQuery {
         show: TargetsShow::MyTargets,
         catalogues: Vec::new(),

@@ -12,14 +12,12 @@
 //! are sanitized and lengths are capped. Only overridden types are stored.
 
 use patterns::{
-    default_pattern, resolve_pattern_str, validate_pattern_str, FrameTypeClass, MetadataBundle,
-    V1_REGISTRY,
+    default_pattern, resolve_pattern_str, resolve_token_value, validate_pattern_str,
+    FrameTypeClass, MetadataBundle,
 };
 
 use crate::library::Library;
-use crate::{
-    LibraryError, NamingFallback, NamingFrameType, NamingMetadata, NamingResolution, NamingTemplate,
-};
+use crate::{LibraryError, NamingFrameType, NamingMetadata, NamingResolution, NamingTemplate};
 
 /// Longest template accepted, matching the resolver's relative path cap.
 const MAX_TEMPLATE_CHARS: usize = 200;
@@ -69,8 +67,13 @@ impl Library {
     }
 
     /// Live preview: validate an unsaved template and resolve it against
-    /// `sample`, or the frame type's built-in sample, naming every fallback
-    /// token used. Stores nothing.
+    /// `sample`, or the frame type's built-in sample, naming every token left
+    /// out for having no value. Stores nothing.
+    ///
+    /// A valid template that names no folder for this sample (every token in
+    /// it is missing) is `Ok` with an empty `relative_path` and the tokens in
+    /// `omitted`: the sample has no name, the template is still savable. Only
+    /// a destination refuses an empty name.
     ///
     /// # Errors
     /// `InvalidInput` naming the problem, as for [`Self::save_naming_template`].
@@ -82,7 +85,40 @@ impl Library {
         let template = template.trim();
         check_template(frame_type, template)?;
         let sample = sample.unwrap_or_else(|| sample_metadata(frame_type));
-        resolve_template(frame_type, template, &sample)
+        Ok(match render_template(frame_type, template, &sample)? {
+            Rendered::Named(resolution) => resolution,
+            Rendered::Empty { omitted } => NamingResolution {
+                template: template.to_owned(),
+                relative_path: String::new(),
+                fallbacks: Vec::new(),
+                omitted,
+            },
+        })
+    }
+
+    /// Frame Review's token name for one frame: as [`Self::preview_naming`],
+    /// except that a frame whose every token is missing (so the template names
+    /// no folder for it) is `Ok(None)` with the tokens left out, not an error.
+    /// Frame Review then shows that row under its file name; only a
+    /// destination refuses an empty name.
+    ///
+    /// # Errors
+    /// `InvalidInput` for an invalid template or an unsafe metadata value.
+    pub(crate) fn display_naming(
+        frame_type: NamingFrameType,
+        template: &str,
+        metadata: &NamingMetadata,
+    ) -> Result<(Option<NamingResolution>, Vec<String>), LibraryError> {
+        let template = template.trim();
+        check_template(frame_type, template)?;
+        let rendered = render_template(frame_type, template, metadata)?;
+        Ok(match rendered {
+            Rendered::Named(resolution) => {
+                let omitted = resolution.omitted.clone();
+                (Some(resolution), omitted)
+            }
+            Rendered::Empty { omitted } => (None, omitted),
+        })
     }
 
     /// Resolve a frame's relative destination folder from its type's effective
@@ -97,11 +133,34 @@ impl Library {
         frame_type: NamingFrameType,
         metadata: &NamingMetadata,
     ) -> Result<NamingResolution, LibraryError> {
-        let overrides = self.catalog().naming_overrides().await?;
-        let template = template_of(frame_type, &overrides).template;
-        check_template(frame_type, &template)?;
-        resolve_template(frame_type, &template, metadata)
+        match self.destination_naming(frame_type, metadata).await? {
+            Rendered::Named(resolution) => Ok(resolution),
+            Rendered::Empty { omitted } => {
+                Err(LibraryError::InvalidInput(names_no_folder(frame_type, &omitted)))
+            }
+        }
     }
+
+    /// As [`Self::resolve_naming`], but a destination that names no folder is
+    /// [`Rendered::Empty`] with the tokens left out, so Import can keep their
+    /// names on the held row.
+    pub(crate) async fn destination_naming(
+        &self,
+        frame_type: NamingFrameType,
+        metadata: &NamingMetadata,
+    ) -> Result<Rendered, LibraryError> {
+        let overrides = self.catalog().naming_overrides().await?;
+        resolve_with(frame_type, &overrides, metadata)
+    }
+}
+
+/// Why a destination whose every token is missing is refused, naming them.
+pub(crate) fn names_no_folder(frame_type: NamingFrameType, omitted: &[String]) -> String {
+    format!(
+        "naming template for {}: no value for {}, so the template names no folder",
+        frame_type.as_str(),
+        omitted.join(", ")
+    )
 }
 
 const fn class_of(frame_type: NamingFrameType) -> FrameTypeClass {
@@ -118,6 +177,22 @@ const fn class_of(frame_type: NamingFrameType) -> FrameTypeClass {
 
 fn default_template(frame_type: NamingFrameType) -> &'static str {
     default_pattern(class_of(frame_type))
+}
+
+/// Render a frame's destination folder from its type's effective template
+/// among `overrides` already read, validating the template again first. A
+/// template whose every token has no value is [`Rendered::Empty`].
+///
+/// # Errors
+/// `InvalidInput` when the template or a metadata value is refused.
+pub(crate) fn resolve_with(
+    frame_type: NamingFrameType,
+    overrides: &[(NamingFrameType, String)],
+    metadata: &NamingMetadata,
+) -> Result<Rendered, LibraryError> {
+    let template = template_of(frame_type, overrides).template;
+    check_template(frame_type, &template)?;
+    render_template(frame_type, &template, metadata)
 }
 
 fn template_of(
@@ -139,10 +214,12 @@ fn invalid(frame_type: NamingFrameType, problem: impl std::fmt::Display) -> Libr
 }
 
 /// Structural checks on the template alone: non-empty, within the length cap,
-/// registered tokens only, and every literal segment renderable with all
-/// tokens at their fallbacks (which refuses `.`/`..` and reserved names).
+/// registered tokens only, every literal segment renderable with all tokens at
+/// their fallbacks (which refuses `.`/`..` and reserved names), and naming at
+/// least one folder then: `/`, `//`, `-` or `_` never can, while `{filter}` can for a
+/// frame that has a filter.
 fn check_template(frame_type: NamingFrameType, template: &str) -> Result<(), LibraryError> {
-    if template.is_empty() {
+    if template.trim().is_empty() {
         return Err(invalid(frame_type, "template is empty"));
     }
     let chars = template.chars().count();
@@ -153,32 +230,121 @@ fn check_template(frame_type: NamingFrameType, template: &str) -> Result<(), Lib
         ));
     }
     validate_pattern_str(template).map_err(|error| invalid(frame_type, error))?;
-    resolve_pattern_str(template, &MetadataBundle::new())
+    let structural = resolve_pattern_str(template, &MetadataBundle::new())
         .map_err(|error| invalid(frame_type, error))?;
+    // A folder made only of separators (`-`, `_`, spaces) names nothing.
+    if structural
+        .relative_path
+        .split('/')
+        .all(|segment| segment.chars().all(|c| is_separator(c) || c.is_whitespace()))
+    {
+        return Err(invalid(frame_type, "template names no folder"));
+    }
     Ok(())
 }
 
-fn resolve_template(
+/// A template rendered for one frame: a name, or nothing because every token
+/// in it had no value. Each caller decides what nothing means: the Settings
+/// preview shows it, Frame Review shows the file name, and the Import and
+/// Archive destinations refuse it with the token names.
+pub(crate) enum Rendered {
+    Named(NamingResolution),
+    Empty { omitted: Vec<String> },
+}
+
+/// The one naming renderer: Settings preview, Frame Review token names and the
+/// Import and Archive destinations all come through here (STO-IMP-FR-07).
+///
+/// A token with no value, as the shared resolver decides it (absent, empty or
+/// emptied by sanitization), drops together with one adjacent separator inside
+/// its own path component: the one before it, or else the one after it (owner
+/// ruling 2026-12-10). Literal text stays. A component left empty, or holding
+/// only spaces, by a dropped token drops. An unsafe value stays an error. No
+/// fallback is written.
+fn render_template(
     frame_type: NamingFrameType,
     template: &str,
     metadata: &NamingMetadata,
-) -> Result<NamingResolution, LibraryError> {
-    let resolved = resolve_pattern_str(template, &bundle(metadata))
-        .map_err(|error| invalid(frame_type, error))?;
-    let mut fallbacks: Vec<NamingFallback> = Vec::with_capacity(resolved.missing_tokens.len());
-    for token in resolved.missing_tokens {
-        if fallbacks.iter().any(|used| used.token == token) {
+) -> Result<Rendered, LibraryError> {
+    let bundle = bundle(metadata);
+    let mut omitted: Vec<String> = Vec::new();
+    let mut components: Vec<String> = Vec::new();
+    for component in template.split('/') {
+        let kept = leave_out_missing(component, &bundle, &mut omitted)
+            .map_err(|error| invalid(frame_type, error))?;
+        // Only a dropped token shortens a component. One it left as edge
+        // spaces only names nothing; a literal blank component stays, for the
+        // resolver to refuse.
+        let dropped_token = kept.len() < component.len();
+        if kept.is_empty() || (dropped_token && kept.trim().is_empty()) {
             continue;
         }
-        let value = V1_REGISTRY.get(&token).map(|definition| definition.fallback.to_owned());
-        let value = value.ok_or_else(|| invalid(frame_type, format!("unknown token: {token}")))?;
-        fallbacks.push(NamingFallback { token, value });
+        components.push(kept);
     }
-    Ok(NamingResolution {
+    if components.is_empty() {
+        return Ok(Rendered::Empty { omitted });
+    }
+    let resolved = resolve_pattern_str(&components.join("/"), &bundle)
+        .map_err(|error| invalid(frame_type, error))?;
+    Ok(Rendered::Named(NamingResolution {
         template: template.to_owned(),
         relative_path: resolved.relative_path,
-        fallbacks,
-    })
+        // Every token left in has a value, so no fallback is ever used.
+        fallbacks: Vec::new(),
+        omitted,
+    }))
+}
+
+const fn is_separator(c: char) -> bool {
+    matches!(c, '-' | '_' | ' ')
+}
+
+/// Rewrite one path component without each token that has no value and one
+/// adjacent separator: the one before it, or the one after it when none comes
+/// before. Tokens that have a value are kept as `{token}` for the resolver.
+/// Dropped token names are appended to `omitted` once each, in template order.
+fn leave_out_missing(
+    component: &str,
+    bundle: &MetadataBundle,
+    omitted: &mut Vec<String>,
+) -> Result<String, patterns::ResolveError> {
+    let mut kept = String::with_capacity(component.len());
+    // Set after a token dropped with no separator before it.
+    let mut drop_next_separator = false;
+    let push_literal = |kept: &mut String, literal: &str, drop_next: &mut bool| {
+        let mut literal = literal;
+        if *drop_next && !literal.is_empty() {
+            if literal.starts_with(is_separator) {
+                literal = &literal[1..];
+            }
+            *drop_next = false;
+        }
+        kept.push_str(literal);
+    };
+    let mut rest = component;
+    while let Some(open) = rest.find('{') {
+        let Some(close) = rest[open..].find('}').map(|close| open + close) else {
+            break;
+        };
+        push_literal(&mut kept, &rest[..open], &mut drop_next_separator);
+        let token = &rest[open + 1..close];
+        if resolve_token_value(token, bundle)?.is_some() {
+            kept.push_str(&rest[open..=close]);
+            drop_next_separator = false;
+        } else {
+            if !omitted.iter().any(|name| name == token) {
+                omitted.push(token.to_owned());
+            }
+            if kept.ends_with(is_separator) {
+                kept.pop();
+            } else {
+                drop_next_separator = true;
+            }
+        }
+        rest = &rest[close + 1..];
+    }
+    push_literal(&mut kept, rest, &mut drop_next_separator);
+    Ok(kept)
 }
 
 fn bundle(metadata: &NamingMetadata) -> MetadataBundle {

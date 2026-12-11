@@ -82,6 +82,15 @@ export function isConflict(result: ActionResult<unknown>): boolean {
 }
 
 /**
+ * True for a failed write that may have committed: its reply was lost (an
+ * IPC failure) or the library could not tell (`persistence_failure`). Any
+ * other refusal wrote nothing.
+ */
+export function mayHaveCommitted(result: ActionResult<unknown>): boolean {
+  return !result.ok && (result.failure.source === "ipc" || result.failure.error.code === "persistence_failure")
+}
+
+/**
  * Run one settings write and refresh the reads once it settles with success
  * or `conflict`. The result passes through unchanged, so an Action's runner
  * or a dialog reports success only for `{ ok: true }` and keeps the draft

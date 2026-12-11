@@ -87,6 +87,62 @@ export const commands = {
 	 */
 	sessionsMerge: (ids: string[]) => typedError<AcquisitionSession_Serialize, ContractError_Serialize>(__TAURI_INVOKE("sessions_merge", { ids })),
 	/**
+	 *  `panel_group.query`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`uc::panel_group_query`].
+	 */
+	panelGroupQuery: (request: PanelGroupQueryRequest_Deserialize) => typedError<PanelGroupQueryResponse_Serialize, ContractError_Serialize>(__TAURI_INVOKE("panel_group_query", { request })),
+	/**
+	 *  `panel_group.list`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`uc::panel_group_list`].
+	 */
+	panelGroupList: (request: PanelListRequest_Deserialize) => typedError<PanelGroupListPage_Serialize, ContractError_Serialize>(__TAURI_INVOKE("panel_group_list", { request })),
+	/**
+	 *  `panel_group.membership.list`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`uc::panel_group_membership_list`].
+	 */
+	panelGroupMembershipList: (request: PanelGroupRevisionPageRequest_Deserialize) => typedError<PanelGroupMembershipListPage_Serialize, ContractError_Serialize>(__TAURI_INVOKE("panel_group_membership_list", { request })),
+	/**
+	 *  `mosaic.query`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`uc::mosaic_query`].
+	 */
+	mosaicQuery: (request: MosaicQueryRequest_Deserialize) => typedError<MosaicQueryResponse_Serialize, ContractError_Serialize>(__TAURI_INVOKE("mosaic_query", { request })),
+	/**
+	 *  `mosaic.edge.list`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`uc::mosaic_edge_list`].
+	 */
+	mosaicEdgeList: (request: MosaicRevisionPageRequest_Deserialize) => typedError<MosaicEdgeListPage_Serialize, ContractError_Serialize>(__TAURI_INVOKE("mosaic_edge_list", { request })),
+	/**
+	 *  `mosaic.panel.list`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`uc::mosaic_panel_list`].
+	 */
+	mosaicPanelList: (request: MosaicRevisionPageRequest_Deserialize) => typedError<MosaicPanelListPage_Serialize, ContractError_Serialize>(__TAURI_INVOKE("mosaic_panel_list", { request })),
+	/**
+	 *  `mosaic.object_evidence.list`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`uc::mosaic_object_evidence_list`].
+	 */
+	mosaicObjectEvidenceList: (request: MosaicRevisionPageRequest_Deserialize) => typedError<MosaicObjectEvidenceListPage_Serialize, ContractError_Serialize>(__TAURI_INVOKE("mosaic_object_evidence_list", { request })),
+	/**
 	 *  `calibration.masters.list` — returns all calibration masters from real DB rows.
 	 * 
 	 *  Backed by `calibration_master_view` (migration 0033) which joins
@@ -2820,6 +2876,8 @@ export type BatchSessionResultDto_Serialize = {
 /**  Overall batch operation status. */
 export type BatchStatus = "success" | "partial" | "failure";
 
+export type BoundedList<T> = T[];
+
 /**  One broken/missing/stale item in a verified view. */
 export type BrokenItem = {
 	inventoryItemId: string,
@@ -3264,6 +3322,8 @@ export type Camera = {
 	sensorHeightPx?: number | null,
 };
 
+export type CanonicalId = string;
+
 /**  Channel drift state embedded in project.get (FR-010). */
 export type ChannelDriftDto = {
 	hasNewSources: boolean,
@@ -3526,6 +3586,16 @@ export type ConeSearchSuggestion_Serialize = {
 /**  Confidence level for inferred or reviewed metadata. */
 export type ConfidenceLevel = "unknown" | "low" | "medium" | "high" | "confirmed" | "rejected";
 
+/**
+ *  A panel revision or session that contains a mosaic object, as
+ *  `mosaic.object_evidence.list` returns it. Unlike [`EntityRef`], the ID may
+ *  be the v4 ID the Inbox writes for sessions and panel revisions.
+ */
+export type ContainmentRef = {
+	entityType: SafeText,
+	entityId: LegacyCanonicalId,
+};
+
 /**  A single request/response pair captured by the recording proxy (spec 021, US2). */
 export type ContractCall = ContractCall_Serialize | ContractCall_Deserialize;
 
@@ -3654,6 +3724,15 @@ export type ContractMeta_Serialize = {
 	mismatch?: boolean | null,
 };
 
+export type ContractRange<T> = {
+	min: T,
+	max: T,
+	minInclusive: boolean,
+	maxInclusive: boolean,
+};
+
+export type CoverageState = "full" | "partial";
+
 export type CreateCamera = {
 	name: string,
 	aliases: string[],
@@ -3683,6 +3762,8 @@ export type CreateTelescope = {
 	aliases: string[],
 	focalLengthMm: number | null,
 };
+
+export type Cursor = string;
 
 export type DataSourceState = "active" | "missing" | "disabled" | "reconnect_required";
 
@@ -4108,6 +4189,51 @@ export type ErrorCode = "validation.request_envelope_invalid" | "dev_mode.disabl
  *  (contracts/onboarding-commands.md `invalid_state`).
  */
 "onboarding.invalid_state" | 
+/**
+ *  A panel group ID is unknown
+ *  (062 contracts/sessions-groups-proposals.md `panel_group.not_found`).
+ */
+"panel_group.not_found" | 
+/**
+ *  A panel revision ID is unknown for the group
+ *  (062 contracts/sessions-groups-proposals.md `panel_group.revision_not_found`).
+ */
+"panel_group.revision_not_found" | 
+/**
+ *  A mosaic ID is unknown
+ *  (062 contracts/sessions-groups-proposals.md `mosaic.not_found`).
+ */
+"mosaic.not_found" | 
+/**
+ *  A mosaic revision ID is unknown for the mosaic
+ *  (062 contracts/sessions-groups-proposals.md `mosaic.revision_not_found`).
+ */
+"mosaic.revision_not_found" | 
+/**
+ *  A cursor does not match the query or cannot be decoded
+ *  (062 contracts/README.md `pagination.cursor_invalid`).
+ */
+"pagination.cursor_invalid" | 
+/**
+ *  A cursor's read watermark can no longer be rebuilt
+ *  (062 contracts/sessions-groups-proposals.md `pagination.snapshot_unavailable`).
+ */
+"pagination.snapshot_unavailable" | 
+/**
+ *  A single list item cannot fit the 4 MiB response budget
+ *  (062 contracts/README.md `validation.payload_too_large`).
+ */
+"validation.payload_too_large" | 
+/**
+ *  A request argument is missing, malformed or out of range
+ *  (062 contracts/README.md `validation.request_invalid`).
+ */
+"validation.request_invalid" | 
+/**
+ *  A protected resource is nonexistent or not authorized, with no detail
+ *  (062 contracts/README.md `resource.unavailable`).
+ */
+"resource.unavailable" | 
 /**  Used when a legacy `String` error is wrapped into `ContractError`. */
 "internal.error";
 
@@ -4201,6 +4327,8 @@ export type Filter = {
 };
 
 export type FilterCategory = "narrowband" | "broadband" | "dual_band" | "other" | "custom";
+
+export type FiniteDecimal = number | null;
 
 /**  Response payload for `firstrun.complete`. */
 export type FirstRunCompleteResponse = {
@@ -6586,6 +6714,8 @@ export type LedgerRowDto = {
 	updatedAt: string | null,
 };
 
+export type LegacyCanonicalId = string;
+
 /**  A registered library root directory. */
 export type LibraryRoot = LibraryRoot_Serialize | LibraryRoot_Deserialize;
 
@@ -7127,6 +7257,211 @@ export type MoonOppositionTargetInput = {
 	decDeg: number | null,
 };
 
+/**  Item of `mosaic.edge.list`. */
+export type MosaicEdgeItem = MosaicEdgeItem_Serialize | MosaicEdgeItem_Deserialize;
+
+/**  Item of `mosaic.edge.list`. */
+export type MosaicEdgeItem_Deserialize = {
+	edge: MosaicEdgeRecord_Deserialize,
+	ordinal: number,
+};
+
+/**  Item of `mosaic.edge.list`. */
+export type MosaicEdgeItem_Serialize = {
+	edge: MosaicEdgeRecord_Serialize,
+	ordinal: number,
+};
+
+/**  Page of `mosaic.edge.list`. */
+export type MosaicEdgeListPage = MosaicEdgeListPage_Serialize | MosaicEdgeListPage_Deserialize;
+
+/**  Page of `mosaic.edge.list`. */
+export type MosaicEdgeListPage_Deserialize = Page_Deserialize<MosaicEdgeItem_Deserialize>;
+
+/**  Page of `mosaic.edge.list`. */
+export type MosaicEdgeListPage_Serialize = Page_Serialize<MosaicEdgeItem_Serialize>;
+
+/**
+ *  A stored mosaic edge as `mosaic.edge.list` returns it. The panel revision
+ *  IDs may be the v4 IDs the Inbox writes; the edge ID stays strict v7.
+ */
+export type MosaicEdgeRecord = MosaicEdgeRecord_Serialize | MosaicEdgeRecord_Deserialize;
+
+/**
+ *  A stored mosaic edge as `mosaic.edge.list` returns it. The panel revision
+ *  IDs may be the v4 IDs the Inbox writes; the edge ID stays strict v7.
+ */
+export type MosaicEdgeRecord_Deserialize = {
+	edgeId: CanonicalId,
+	leftPanelRevisionId: LegacyCanonicalId,
+	rightPanelRevisionId: LegacyCanonicalId,
+	overlapPercent: FiniteDecimal,
+	residualSkyRotationDeg: FiniteDecimal,
+	/**  Absent while `mosaic_edge_evidence` stores no allowed interval. */
+	allowedResidualRotationRangesDeg: BoundedList<ContractRange<FiniteDecimal>> | null,
+	parityMatch: boolean,
+	/**
+	 *  Absent while `mosaic_edge_evidence` stores no acquisition-geometry
+	 *  result; absence is unknown, never compatible.
+	 */
+	acquisitionGeometryCompatible: boolean | null,
+	/**  Absent while no `relation_evidence` envelope is stored for the edge. */
+	evidenceId: CanonicalId | null,
+	stale: boolean,
+	invalidationReasonCode: SafeText | null,
+	appliedReclassificationPlanRevisionId: CanonicalId | null,
+};
+
+/**
+ *  A stored mosaic edge as `mosaic.edge.list` returns it. The panel revision
+ *  IDs may be the v4 IDs the Inbox writes; the edge ID stays strict v7.
+ */
+export type MosaicEdgeRecord_Serialize = {
+	edgeId: CanonicalId,
+	leftPanelRevisionId: LegacyCanonicalId,
+	rightPanelRevisionId: LegacyCanonicalId,
+	overlapPercent: FiniteDecimal,
+	residualSkyRotationDeg: FiniteDecimal,
+	/**  Absent while `mosaic_edge_evidence` stores no allowed interval. */
+	allowedResidualRotationRangesDeg?: BoundedList<ContractRange<FiniteDecimal>> | null,
+	parityMatch: boolean,
+	/**
+	 *  Absent while `mosaic_edge_evidence` stores no acquisition-geometry
+	 *  result; absence is unknown, never compatible.
+	 */
+	acquisitionGeometryCompatible?: boolean | null,
+	/**  Absent while no `relation_evidence` envelope is stored for the edge. */
+	evidenceId?: CanonicalId | null,
+	stale: boolean,
+	invalidationReasonCode?: SafeText | null,
+	appliedReclassificationPlanRevisionId?: CanonicalId | null,
+};
+
+export type MosaicObjectEvidenceItem = {
+	canonicalObjectId: CanonicalId,
+	panelContainmentRefs: BoundedList<ContainmentRef>,
+	sessionContainmentRefs: BoundedList<ContainmentRef>,
+	coverageState: CoverageState,
+};
+
+/**  Page of `mosaic.object_evidence.list`. */
+export type MosaicObjectEvidenceListPage = MosaicObjectEvidenceListPage_Serialize | MosaicObjectEvidenceListPage_Deserialize;
+
+/**  Page of `mosaic.object_evidence.list`. */
+export type MosaicObjectEvidenceListPage_Deserialize = Page_Deserialize<MosaicObjectEvidenceItem>;
+
+/**  Page of `mosaic.object_evidence.list`. */
+export type MosaicObjectEvidenceListPage_Serialize = Page_Serialize<MosaicObjectEvidenceItem>;
+
+/**  Item of `mosaic.panel.list`. */
+export type MosaicPanelItem = {
+	panelGroupId: LegacyCanonicalId,
+	panelRevisionId: LegacyCanonicalId,
+	ordinal: number,
+};
+
+/**  Page of `mosaic.panel.list`. */
+export type MosaicPanelListPage = MosaicPanelListPage_Serialize | MosaicPanelListPage_Deserialize;
+
+/**  Page of `mosaic.panel.list`. */
+export type MosaicPanelListPage_Deserialize = Page_Deserialize<MosaicPanelItem>;
+
+/**  Page of `mosaic.panel.list`. */
+export type MosaicPanelListPage_Serialize = Page_Serialize<MosaicPanelItem>;
+
+export type MosaicQueryRequest = MosaicQueryRequest_Serialize | MosaicQueryRequest_Deserialize;
+
+export type MosaicQueryRequest_Deserialize = {
+	mosaicId: CanonicalId,
+	revisionId: CanonicalId | null,
+};
+
+export type MosaicQueryRequest_Serialize = {
+	mosaicId: CanonicalId,
+	revisionId?: CanonicalId | null,
+};
+
+/**  Response of `mosaic.query`. */
+export type MosaicQueryResponse = MosaicQueryResponse_Serialize | MosaicQueryResponse_Deserialize;
+
+/**  Response of `mosaic.query`. */
+export type MosaicQueryResponse_Deserialize = {
+	acceptedHead: MosaicRevision_Deserialize,
+	requestedRevision: MosaicRevision_Deserialize | null,
+};
+
+/**  Response of `mosaic.query`. */
+export type MosaicQueryResponse_Serialize = {
+	acceptedHead: MosaicRevision_Serialize,
+	requestedRevision?: MosaicRevision_Serialize | null,
+};
+
+export type MosaicRevision = MosaicRevision_Serialize | MosaicRevision_Deserialize;
+
+export type MosaicRevisionPageRequest = MosaicRevisionPageRequest_Serialize | MosaicRevisionPageRequest_Deserialize;
+
+export type MosaicRevisionPageRequest_Deserialize = {
+	mosaicId: CanonicalId,
+	revisionId: CanonicalId,
+	page: PageRequest_Deserialize,
+};
+
+export type MosaicRevisionPageRequest_Serialize = {
+	mosaicId: CanonicalId,
+	revisionId: CanonicalId,
+	page: PageRequest_Serialize,
+};
+
+export type MosaicRevision_Deserialize = {
+	mosaicId: CanonicalId,
+	revisionId: CanonicalId,
+	revisionNumber: number,
+	parentRevisionId: CanonicalId | null,
+	acceptedHead: boolean,
+	retired: boolean,
+	intendedTargetId: CanonicalId | null,
+	crossTargetAssociationId: CanonicalId | null,
+	panelCount: number,
+	edgeCount: number,
+	/**  Absent on a revision written without an evidence envelope. */
+	capturedUnionEvidenceId: CanonicalId | null,
+	/**
+	 *  Absent while the revision stores no `matching_settings_revision` link;
+	 *  see `PanelGroupRevision::matching_settings_revision`.
+	 */
+	matchingSettingsRevision: number | null,
+	acceptedAt: Rfc3339Timestamp,
+	acceptedBy: CanonicalId,
+	decisionReason: SafeText | null,
+	predecessorMosaicCount: number,
+	successorMosaicCount: number,
+};
+
+export type MosaicRevision_Serialize = {
+	mosaicId: CanonicalId,
+	revisionId: CanonicalId,
+	revisionNumber: number,
+	parentRevisionId?: CanonicalId | null,
+	acceptedHead: boolean,
+	retired: boolean,
+	intendedTargetId?: CanonicalId | null,
+	crossTargetAssociationId?: CanonicalId | null,
+	panelCount: number,
+	edgeCount: number,
+	/**  Absent on a revision written without an evidence envelope. */
+	capturedUnionEvidenceId?: CanonicalId | null,
+	/**
+	 *  Absent while the revision stores no `matching_settings_revision` link;
+	 *  see `PanelGroupRevision::matching_settings_revision`.
+	 */
+	matchingSettingsRevision?: number | null,
+	acceptedAt: Rfc3339Timestamp,
+	acceptedBy: CanonicalId,
+	decisionReason?: SafeText | null,
+	predecessorMosaicCount: number,
+	successorMosaicCount: number,
+};
+
 /**  The visible text of every native menu entry, in one locale. */
 export type NativeMenuLabels = {
 	about: string,
@@ -7443,6 +7778,188 @@ export type OpticalTrain = {
  *  DB CHECK constraint and the IPC camelCase surface.
  */
 export type OrganizationState = "organized" | "unorganized";
+
+export type Page<T> = Page_Serialize<T> | Page_Deserialize<T>;
+
+export type PageRequest = PageRequest_Serialize | PageRequest_Deserialize;
+
+export type PageRequest_Deserialize = {
+	cursor: Cursor | null,
+	limit: number,
+};
+
+export type PageRequest_Serialize = {
+	cursor?: Cursor | null,
+	limit: number,
+};
+
+export type Page_Deserialize<T> = {
+	items: BoundedList<T>,
+	snapshotId: CanonicalId | null,
+	watermark: SafeText | null,
+	nextCursor: Cursor | null,
+};
+
+export type Page_Serialize<T> = {
+	items: BoundedList<T>,
+	snapshotId?: CanonicalId | null,
+	watermark?: SafeText | null,
+	nextCursor?: Cursor | null,
+};
+
+/**  Page of `panel_group.list`. */
+export type PanelGroupListPage = PanelGroupListPage_Serialize | PanelGroupListPage_Deserialize;
+
+/**  Page of `panel_group.list`. */
+export type PanelGroupListPage_Deserialize = Page_Deserialize<PanelGroupRevision_Deserialize>;
+
+/**  Page of `panel_group.list`. */
+export type PanelGroupListPage_Serialize = Page_Serialize<PanelGroupRevision_Serialize>;
+
+/**  Page of `panel_group.membership.list`. */
+export type PanelGroupMembershipListPage = PanelGroupMembershipListPage_Serialize | PanelGroupMembershipListPage_Deserialize;
+
+/**  Page of `panel_group.membership.list`. */
+export type PanelGroupMembershipListPage_Deserialize = Page_Deserialize<PanelMembershipItem>;
+
+/**  Page of `panel_group.membership.list`. */
+export type PanelGroupMembershipListPage_Serialize = Page_Serialize<PanelMembershipItem>;
+
+export type PanelGroupQueryRequest = PanelGroupQueryRequest_Serialize | PanelGroupQueryRequest_Deserialize;
+
+export type PanelGroupQueryRequest_Deserialize = {
+	panelGroupId: LegacyCanonicalId,
+	revisionId: LegacyCanonicalId | null,
+};
+
+export type PanelGroupQueryRequest_Serialize = {
+	panelGroupId: LegacyCanonicalId,
+	revisionId?: LegacyCanonicalId | null,
+};
+
+/**
+ *  Response of `panel_group.query`: the accepted head plus the requested
+ *  revision when the request named one.
+ */
+export type PanelGroupQueryResponse = PanelGroupQueryResponse_Serialize | PanelGroupQueryResponse_Deserialize;
+
+/**
+ *  Response of `panel_group.query`: the accepted head plus the requested
+ *  revision when the request named one.
+ */
+export type PanelGroupQueryResponse_Deserialize = {
+	acceptedHead: PanelGroupRevision_Deserialize,
+	requestedRevision: PanelGroupRevision_Deserialize | null,
+};
+
+/**
+ *  Response of `panel_group.query`: the accepted head plus the requested
+ *  revision when the request named one.
+ */
+export type PanelGroupQueryResponse_Serialize = {
+	acceptedHead: PanelGroupRevision_Serialize,
+	requestedRevision?: PanelGroupRevision_Serialize | null,
+};
+
+export type PanelGroupRevision = PanelGroupRevision_Serialize | PanelGroupRevision_Deserialize;
+
+export type PanelGroupRevisionPageRequest = PanelGroupRevisionPageRequest_Serialize | PanelGroupRevisionPageRequest_Deserialize;
+
+export type PanelGroupRevisionPageRequest_Deserialize = {
+	panelGroupId: LegacyCanonicalId,
+	revisionId: LegacyCanonicalId,
+	page: PageRequest_Deserialize,
+};
+
+export type PanelGroupRevisionPageRequest_Serialize = {
+	panelGroupId: LegacyCanonicalId,
+	revisionId: LegacyCanonicalId,
+	page: PageRequest_Serialize,
+};
+
+export type PanelGroupRevision_Deserialize = {
+	panelGroupId: LegacyCanonicalId,
+	revisionId: LegacyCanonicalId,
+	revisionNumber: number,
+	parentRevisionId: LegacyCanonicalId | null,
+	acceptedHead: boolean,
+	retired: boolean,
+	canonicalTargetId: CanonicalId | null,
+	crossTargetAssociationId: CanonicalId | null,
+	sessionCount: number,
+	representativeSessionId: LegacyCanonicalId,
+	/**
+	 *  Absent on a revision written without an evidence envelope, which
+	 *  `crates/app/inbox/src/session_materialization/apply.rs` does for every
+	 *  ingestion-created singleton panel group.
+	 */
+	representativeEvidenceId: CanonicalId | null,
+	/**
+	 *  Absent while the revision stores no `matching_settings_revision` link:
+	 *  migration 0001 keeps only the configuration version, which is a
+	 *  different number (data-model.md, "Settings revision against
+	 *  configuration version") and never stands in for it.
+	 */
+	matchingSettingsRevision: number | null,
+	acceptedAt: Rfc3339Timestamp,
+	acceptedBy: CanonicalId,
+	decisionReason: SafeText | null,
+	predecessorGroupCount: number,
+	successorGroupCount: number,
+};
+
+export type PanelGroupRevision_Serialize = {
+	panelGroupId: LegacyCanonicalId,
+	revisionId: LegacyCanonicalId,
+	revisionNumber: number,
+	parentRevisionId?: LegacyCanonicalId | null,
+	acceptedHead: boolean,
+	retired: boolean,
+	canonicalTargetId?: CanonicalId | null,
+	crossTargetAssociationId?: CanonicalId | null,
+	sessionCount: number,
+	representativeSessionId: LegacyCanonicalId,
+	/**
+	 *  Absent on a revision written without an evidence envelope, which
+	 *  `crates/app/inbox/src/session_materialization/apply.rs` does for every
+	 *  ingestion-created singleton panel group.
+	 */
+	representativeEvidenceId?: CanonicalId | null,
+	/**
+	 *  Absent while the revision stores no `matching_settings_revision` link:
+	 *  migration 0001 keeps only the configuration version, which is a
+	 *  different number (data-model.md, "Settings revision against
+	 *  configuration version") and never stands in for it.
+	 */
+	matchingSettingsRevision?: number | null,
+	acceptedAt: Rfc3339Timestamp,
+	acceptedBy: CanonicalId,
+	decisionReason?: SafeText | null,
+	predecessorGroupCount: number,
+	successorGroupCount: number,
+};
+
+export type PanelListRequest = PanelListRequest_Serialize | PanelListRequest_Deserialize;
+
+export type PanelListRequest_Deserialize = {
+	targetId: CanonicalId | null,
+	sessionId: LegacyCanonicalId | null,
+	activeOnly?: boolean,
+	page: PageRequest_Deserialize,
+};
+
+export type PanelListRequest_Serialize = {
+	targetId?: CanonicalId | null,
+	sessionId?: LegacyCanonicalId | null,
+	activeOnly: boolean,
+	page: PageRequest_Serialize,
+};
+
+/**  Item of `panel_group.membership.list`. */
+export type PanelMembershipItem = {
+	sessionId: LegacyCanonicalId,
+	ordinal: number,
+};
 
 /**
  *  Request for `pattern.path_preview` — preview a per-type destination
@@ -9422,6 +9939,8 @@ export type ReviewItem_Serialize = {
 	suggestedFilter?: string | null,
 };
 
+export type Rfc3339Timestamp = string;
+
 /**  Category of a library root directory. */
 export type RootCategory = "raw" | "calibration" | "project" | "inbox";
 
@@ -9481,6 +10000,8 @@ export type RootInventoryConfig = {
 export type RootWatcherRequest = {
 	rootId: string,
 };
+
+export type SafeText = string;
 
 /**
  *  Scan depth strategy for a registered source.

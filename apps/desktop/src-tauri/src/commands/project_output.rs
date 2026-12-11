@@ -17,7 +17,9 @@ use std::sync::Arc;
 
 use platevault_core::library::Library;
 use platevault_core::project_output::OutputWatch;
-use platevault_core::{NativePath, OutputKindArg, OutputObservation, ProcessingMasterOffer};
+use platevault_core::{
+    NativePath, OutputKindArg, OutputObservation, ProcessingMasterListing, ProcessingMasterOffer,
+};
 use tauri::State;
 use uuid::Uuid;
 
@@ -97,6 +99,23 @@ pub async fn project_output_set_details(
         .set_output_details(project_id, &path, kind, channel)
         .await
         .map_err(fail(Some(project_id)))
+}
+
+/// List the generated calibration masters the Project's `Processing/` offered
+/// (J26 S8-S9c, RES-FR-11, CAL-FR-06, CAL-FR-15): hidden offers included and
+/// marked hidden, each dark or bias with its age from the capture DATE-OBS and
+/// whether it is old; a flat is exempt. Reads the catalog and the masters'
+/// headers; nothing is written.
+///
+/// # Errors
+/// `NotFound` for an unknown Project; catalog errors.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_processing_masters_list(
+    library: State<'_, Arc<Library>>,
+    project_id: Uuid,
+) -> Reply<Vec<ProcessingMasterListing>> {
+    library.project_processing_master_offers(project_id).await.map_err(fail(Some(project_id)))
 }
 
 /// Hide, on a generated calibration master offer in the Output step

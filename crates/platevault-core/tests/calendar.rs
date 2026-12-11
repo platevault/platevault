@@ -53,6 +53,7 @@ fn snapshot() -> CalendarSnapshot {
             latitude_deg: 52.09,
             longitude_deg: 5.12,
             elevation_m: Some(5.0),
+            obstruction_floor_deg: 0.0,
         },
         time_zone: "Europe/Amsterdam".into(),
         first_night: date!(2026 - 10 - 20),

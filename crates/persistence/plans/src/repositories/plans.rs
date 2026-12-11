@@ -508,6 +508,75 @@ pub async fn set_approved(
     Ok(())
 }
 
+/// One item's approval-time FS snapshot (R-FS-1).
+#[derive(Debug, Clone)]
+pub struct ItemSnapshot {
+    /// `plan_items.id`.
+    pub item_id: String,
+    /// ISO-8601 mtime, or `None` when it could not be read.
+    pub approved_mtime: Option<String>,
+    /// Size in bytes.
+    pub approved_size_bytes: Option<i64>,
+}
+
+/// [`set_approved`] plus every item snapshot in ONE transaction
+/// (astro_plan-h1bjk). Any failed write rolls back the approval, so a plan is
+/// never `approved` without the snapshots the caller computed. Every item's
+/// snapshot is cleared first, so items absent from `snapshots` end up NULL.
+///
+/// # Errors
+///
+/// Same as [`set_approved`]; a failed snapshot write returns
+/// [`persistence_core::DbError::Database`] and commits nothing.
+pub async fn set_approved_with_snapshots(
+    pool: &SqlitePool,
+    plan_id: &str,
+    approved_at: &str,
+    approval_token: &str,
+    snapshots: &[ItemSnapshot],
+) -> DbResult<()> {
+    let mut tx = pool.begin().await?;
+    let rows = sqlx::query(
+        "UPDATE plans SET state = 'approved', approved_at = ?, approval_token = ? \
+         WHERE id = ? AND state = 'ready_for_review'",
+    )
+    .bind(approved_at)
+    .bind(approval_token)
+    .bind(plan_id)
+    .execute(&mut *tx)
+    .await?;
+    if rows.rows_affected() == 0 {
+        drop(tx); // roll back before re-reading on the pool
+        return Err(state_cas_error(pool, plan_id, "'ready_for_review'").await?);
+    }
+    // Clear every item's snapshot first, so none from an earlier approval
+    // survives for an item the caller did not pass.
+    sqlx::query(
+        "UPDATE plan_items SET approved_mtime = NULL, approved_size_bytes = NULL \
+         WHERE plan_id = ?",
+    )
+    .bind(plan_id)
+    .execute(&mut *tx)
+    .await?;
+    for s in snapshots {
+        let written = sqlx::query(
+            "UPDATE plan_items SET approved_mtime = ?, approved_size_bytes = ? \
+             WHERE id = ? AND plan_id = ?",
+        )
+        .bind(s.approved_mtime.as_deref())
+        .bind(s.approved_size_bytes)
+        .bind(&s.item_id)
+        .bind(plan_id)
+        .execute(&mut *tx)
+        .await?;
+        if written.rows_affected() != 1 {
+            return Err(DbError::NotFound(format!("plan {plan_id} item {}", s.item_id)));
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// The error a lost state CAS on `plans` should return.
 ///
 /// A guarded `UPDATE` affecting zero rows does not say why. Re-reading the state
@@ -630,27 +699,6 @@ pub async fn soft_delete_plan(
     if rows.rows_affected() == 0 {
         return Err(DbError::NotFound(format!("plan {plan_id}")));
     }
-    Ok(())
-}
-
-/// Update per-item FS snapshot fields (R-FS-1).
-///
-/// # Errors
-///
-/// Returns [`persistence_core::DbError::Database`] on connection failure.
-pub async fn update_item_fs_snapshot(
-    pool: &SqlitePool,
-    item_id: &str,
-    approved_mtime: Option<&str>,
-    approved_size_bytes: Option<i64>,
-) -> DbResult<()> {
-    sqlx::query("UPDATE plan_items SET approved_mtime = ?, approved_size_bytes = ? WHERE id = ?")
-        .bind(approved_mtime)
-        .bind(approved_size_bytes)
-        .bind(item_id)
-        .execute(pool)
-        .await?;
-
     Ok(())
 }
 

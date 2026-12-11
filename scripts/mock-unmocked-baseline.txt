@@ -8,5 +8,7 @@
 # against the generated binding); regenerate with:
 #   node scripts/check-mock-baseline.mjs --generate
 dev_calls_push
+mosaic_query
+panel_group_query
 target_display_alias_clear
 target_display_alias_set

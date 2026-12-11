@@ -40,18 +40,18 @@ const criteria: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", m
 
 const SITES: PlanningSites = {
   sites: [
-    { id: "backyard", name: "Backyard", latitudeDeg: 52, longitudeDeg: 5, elevationM: null, timeZone: TZ, revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" },
-    { id: "remote", name: "Remote site", latitudeDeg: 38, longitudeDeg: -8, elevationM: null, timeZone: "Europe/Lisbon", revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" },
+    { id: "backyard", name: "Backyard", latitudeDeg: 52, longitudeDeg: 5, elevationM: null, obstructionFloorDeg: 0, timeZone: TZ, revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" },
+    { id: "remote", name: "Remote site", latitudeDeg: 38, longitudeDeg: -8, elevationM: null, obstructionFloorDeg: 0, timeZone: "Europe/Lisbon", revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" },
   ],
   defaultSiteId: null,
   settingsRevision: 1,
 }
 
-const site = (id: string) => ({ id, name: SITES.sites.find((s) => s.id === id)!.name, revision: 1, latitudeDeg: 52, longitudeDeg: 5, elevationM: null })
+const site = (id: string) => ({ id, name: SITES.sites.find((s) => s.id === id)!.name, revision: 1, latitudeDeg: 52, longitudeDeg: 5, elevationM: null, obstructionFloorDeg: 0 })
 
 /** `planning_target_rows` scoped to the Project: the night's basis, Moon and darkness at `siteId`, or `no_site` without one. */
 function nightPage(siteId: string | null): TargetsPage_Serialize {
-  const base = { needsCatalogueOrPreset: false, total: 0, rows: [], rigs: [], bands: [] }
+  const base = { needsCatalogueOrPreset: false, total: 0, rows: [], rigs: [], bands: [], storedCriteria: null }
   if (!siteId) return { ...base, basis: null, moon: null, darkness: null, planningUnavailable: "no_site" }
   return {
     ...base,

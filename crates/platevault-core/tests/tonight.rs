@@ -35,6 +35,7 @@ async fn site(library: &Library, name: &str) -> Uuid {
         longitude_deg: BACKYARD.1,
         elevation_m: None,
         time_zone: "Europe/Amsterdam".into(),
+        obstruction_floor_deg: None,
     };
     library.save_site(None, None, &input).await.unwrap().site.id
 }
@@ -44,7 +45,10 @@ async fn default_site(library: &Library, name: &str) -> Uuid {
     let id = site(library, name).await;
     let settings = library.catalog().list_sites().await.unwrap().settings_revision;
     library.set_default_site(Some(id), settings).await.unwrap();
-    library.save_home_criteria(0, &criteria()).await.unwrap();
+    library
+        .save_home_criteria(library.home_criteria().await.unwrap().revision, &criteria())
+        .await
+        .unwrap();
     id
 }
 
@@ -244,7 +248,7 @@ async fn subject_uses_target_position_once() {
         rig_id: project.rig_ids[0],
         name: GroupName::new("Panel 1").unwrap(),
         origin: GroupOrigin::User,
-        optics: OpticsSignature::new(None, Some(550.0), None).unwrap(),
+        optics: OpticsSignature::new(None, None, Some(550.0), None).unwrap(),
         framing: None,
     };
     let catalog = library.catalog();
@@ -293,10 +297,9 @@ async fn no_site_returns_reason() {
     assert_eq!(wire["windows"], serde_json::json!([]));
 }
 
-/// PLAN-FR-11: Tonight reads Home's stored criteria, the one source Home's
-/// Tonight and calendar share. With a default site but none stored, it
-/// computes nothing, names the site and `no_criteria`; once they are saved
-/// it computes under them.
+/// PLAN-FR-11: Tonight reads Home's criteria, the library criteria Home's
+/// Tonight and calendar share. With a default site and nothing saved it
+/// computes under the seed; once a change is saved it computes under it.
 #[tokio::test]
 async fn tonight_reads_stored_home_criteria() {
     let temp = tempfile::tempdir().unwrap();
@@ -307,17 +310,16 @@ async fn tonight_reads_stored_home_criteria() {
     let m31 = seed(&library, "M 31").await;
     library.catalog().set_favourite(m31.id, true).await.unwrap();
 
-    let unset = library.tonight(&query()).await.unwrap();
-    assert_eq!(unset.unavailable_reason, Some(HomePlanningUnavailable::NoCriteria));
-    assert_eq!(unset.site.as_ref().map(|site| site.name.as_str()), Some("Backyard"));
-    assert_eq!(unset.criteria, None);
-    assert_eq!((unset.night, &unset.moon, unset.next_good_night), (None, &None, None));
-    assert!(!unset.has_window(m31.id));
-    let wire = serde_json::to_value(&unset).unwrap();
-    assert_eq!(wire["unavailableReason"], "no_criteria");
+    let seeded = library.tonight(&query()).await.unwrap();
+    assert_eq!(seeded.unavailable_reason, None);
+    assert_eq!(seeded.site.as_ref().map(|site| site.name.as_str()), Some("Backyard"));
+    assert_eq!(seeded.criteria.map(|criteria| criteria.darkness), Some(Darkness::Astronomical));
 
     let nautical = PlanCriteria { darkness: Darkness::Nautical, ..criteria() };
-    library.save_home_criteria(0, &nautical).await.unwrap();
+    library
+        .save_home_criteria(library.home_criteria().await.unwrap().revision, &nautical)
+        .await
+        .unwrap();
     let set = library.tonight(&query()).await.unwrap();
     assert_eq!(set.unavailable_reason, None);
     assert_eq!(set.criteria, Some(nautical));

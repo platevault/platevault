@@ -5,7 +5,8 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilterInput, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import { filterKey, normalizeValues } from "./writer-model"
 
 export const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "below_horizon" }, minDurationMinutes: 60 }
 
@@ -58,7 +59,7 @@ const RIG: Rig = {
 
 const CAMERA: Camera = { id: "cam-1", model: "ASI2600MM", alias: null, noDarks: false, noBias: false, revision: 3 }
 
-const SITE: ObservingSite = { id: "site-1", name: "Backyard", latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, timeZone: "Europe/Amsterdam", revision: 2, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+const SITE: ObservingSite = { id: "site-1", name: "Backyard", latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0, timeZone: "Europe/Amsterdam", revision: 2, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
 
 const CURVE = { distanceDeg: 120, widthDays: 7 }
 
@@ -154,12 +155,26 @@ export function refusal(code: ErrorResponse["code"], retry: ErrorResponse["retry
   return { code, identity: null, scope: null, retry, currentRevision, successors: [], window: null, correction: null, field, drift: null }
 }
 
-/** The stateful host over `state`; a test installs `handler` with `mockIPC`. */
-export function settingsHost(state: Catalog = catalog()) {
+/**
+ * The stateful host over `state`; a test installs `handler` with `mockIPC`.
+ * `fold` plays a writer whose Unicode tables fold characters this runtime
+ * keeps apart (see `writer-model.ts`).
+ */
+export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<string, string> = new Map()) {
   const calls: { command: string; args: Record<string, unknown> }[] = []
   const failures = new Map<string, ErrorResponse>()
   let exitedElsewhere = false
   let next = 1
+  // Filter record revisions by id; a listed filter never saved here is at 1.
+  const filterRevisions = new Map<string, number>()
+  const submissions = new Map<string, { command: string; request: string; result: unknown }>()
+  // Records no rig selects any more. As in the library, taking a filter off
+  // its last rig keeps its record; only `library_delete_filter` deletes it.
+  const unlisted = new Map<string, RigFilter>()
+  // As the library's writer (rules checked against Rust's in rig-filter-text.test.ts):
+  // a value repeated in one filter keeps its first spelling.
+  const writerValues = (values: readonly string[]) => normalizeValues(values, fold)
+  const filterRecords = () => new Map([...unlisted, ...state.rigs.flatMap((r) => r.filters.filters).map((f) => [f.id, f] as const)])
   const handler = (command: string, args?: unknown): unknown => {
     const a = (args ?? {}) as Record<string, unknown>
     if (command === "plugin:event|listen") return a.handler
@@ -170,6 +185,23 @@ export function settingsHost(state: Catalog = catalog()) {
       failures.delete(command)
       throw failure
     }
+    // As in the library (PLAN-EQ-FR-06): a write sent with a submission id
+    // that already committed answers its recorded result and writes nothing;
+    // the id with another command or request is refused.
+    const submissionId = a.submissionId as string | undefined
+    if (submissionId === undefined) return answer(command, a)
+    const { submissionId: _, ...request } = a
+    const key = JSON.stringify(request)
+    const recorded = submissions.get(submissionId)
+    if (recorded !== undefined) {
+      if (recorded.command !== command || recorded.request !== key) throw refusal("invalid_input", "none")
+      return structuredClone(recorded.result)
+    }
+    const result = answer(command, a)
+    submissions.set(submissionId, { command, request: key, result: structuredClone(result) })
+    return result
+  }
+  const answer = (command: string, a: Record<string, unknown>): unknown => {
     switch (command) {
       case "library_issues":
         return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
@@ -281,10 +313,13 @@ export function settingsHost(state: Catalog = catalog()) {
       case "library_save_equipment": {
         const input = a.equipment as Rig["equipment"]
         const old = state.rigs.find((r) => r.equipment.id === input.id)
+        // As in the library: an edit of a rig deleted since it was read is a conflict, never a create.
+        if (!old && a.expectedRevision !== null) throw refusal("conflict", "review", 0)
+        // As in the library: a create takes the id the dialog chose, so a retry of one that committed meets its own rig as a conflict.
         if (old && a.expectedRevision !== old.equipment.decisionRevision) throw refusal("conflict", "review", old.equipment.decisionRevision)
         const saved: Rig = old
           ? { ...old, equipment: { ...old.equipment, ...input, id: old.equipment.id, decisionRevision: old.equipment.decisionRevision + 1 } }
-          : { ...structuredClone(RIG), equipment: { ...RIG.equipment, ...input, id: `rig-${next++}`, decisionRevision: 1 } }
+          : { ...structuredClone(RIG), equipment: { ...RIG.equipment, ...input, id: input.id ?? `rig-${next++}`, decisionRevision: 1 } }
         state.rigs = old ? state.rigs.map((r) => (r === old ? saved : r)) : [...state.rigs, saved]
         return saved.equipment
       }
@@ -292,11 +327,89 @@ export function settingsHost(state: Catalog = catalog()) {
         const old = state.rigs.find((r) => r.equipment.id === a.equipmentId)
         if (!old) throw refusal("not_found")
         if (a.expectedRevision !== old.filters.revision) throw refusal("conflict", "review", old.filters.revision)
-        const filters = (a.filters as RigFilterInput[]).map((f) => ({ ...f, id: f.id ?? `f-${next++}` }))
-        const bands = (["L", "R", "G", "B", "Ha", "SII", "OIII"] as Band[]).filter((band) => filters.some((f) => f.bands.includes(band)))
-        const saved: Rig = { ...old, filters: { equipmentId: old.equipment.id, revision: old.filters.revision + 1, filters }, bands }
-        state.rigs = state.rigs.map((r) => (r === old ? saved : r))
-        return saved
+        // Record edits and the list commit together: every check runs before anything is written.
+        const edits = (a.edits ?? []) as RigFilterEditInput[]
+        const records = filterRecords()
+        const revisions = new Map(filterRevisions)
+        // As in the library: each removal is checked at the record revision the
+        // caller read, so a rename saved since is a conflict and the rig keeps it.
+        for (const removal of (a.removed ?? []) as RigFilterRemovalInput[]) {
+          if ((a.filters as RigFilterInput[]).some((f) => f.id === removal.id)) throw refusal("invalid_input", "none")
+          if (!records.has(removal.id)) throw refusal("conflict", "review", 0)
+          const current = revisions.get(removal.id) ?? 1
+          if (removal.revision !== current) throw refusal("conflict", "review", current)
+        }
+        // As in the library: every filter taken off the rig must be a named removal. A direct call
+        // with no `removed` stands for a writer that read no records (the dialog always sends it).
+        const removedIds = new Set(((a.removed ?? []) as RigFilterRemovalInput[]).map((removal) => removal.id))
+        const kept = new Set((a.filters as RigFilterInput[]).map((f) => f.id))
+        if (a.removed !== undefined && old.filters.filters.some((f) => !kept.has(f.id) && !removedIds.has(f.id))) throw refusal("conflict", "review", old.filters.revision)
+        for (const edit of edits) {
+          const record = records.get(edit.id)
+          // A record deleted since it was read is a conflict at revision 0, as in the library.
+          if (!record) throw refusal("conflict", "review", 0)
+          const current = revisions.get(edit.id) ?? 1
+          if (edit.revision !== current) throw refusal("conflict", "review", current)
+          records.set(edit.id, { id: edit.id, name: edit.name ?? record.name, matchValues: writerValues(edit.matchValues ?? record.matchValues), bands: edit.bands ?? record.bands })
+          revisions.set(edit.id, current + 1)
+        }
+        // A listed filter keeps its record's fields; only a new one (no id) takes the input's. An id
+        // whose record is gone is a conflict: the library never creates a record again under it.
+        // A new filter's record takes its createId, as in the library: a
+        // retry of a save that committed selects the record it created.
+        const filters = (a.filters as RigFilterInput[]).map((f) => {
+          if (f.id === null) {
+            // A missing createId is refused too: the library's request has no default for it.
+            if (f.createId === null || f.createId === undefined) throw refusal("invalid_input", "none")
+            const { createId, ...fields } = f
+            return records.get(createId) ?? { ...fields, id: createId }
+          }
+          const record = records.get(f.id)
+          if (!record) throw refusal("conflict", "review", 0)
+          return record
+        })
+        const bandsOf = (list: RigFilter[]) => (["L", "R", "G", "B", "Ha", "SII", "OIII"] as Band[]).filter((band) => list.some((f) => f.bands.includes(band)))
+        const rigs = state.rigs.map((r) =>
+          r === old
+            ? { ...old, filters: { equipmentId: old.equipment.id, revision: old.filters.revision + 1, filters }, bands: bandsOf(filters) }
+            : { ...r, filters: { ...r.filters, filters: r.filters.filters.map((f) => records.get(f.id) ?? f) } },
+        )
+        for (const rig of rigs) {
+          const values = rig.filters.filters.flatMap((f) => f.matchValues.map((value) => filterKey(value, fold)))
+          if (new Set(values).size !== values.length) throw refusal("invalid_input", "none")
+        }
+        filterRevisions.clear()
+        for (const [id, revision] of revisions) filterRevisions.set(id, revision)
+        state.rigs = rigs
+        const selected = new Set(rigs.flatMap((r) => r.filters.filters.map((f) => f.id)))
+        unlisted.clear()
+        for (const [id, record] of records) if (!selected.has(id)) unlisted.set(id, record)
+        return rigs.find((r) => r.equipment.id === old.equipment.id)
+      }
+      case "library_normalize_filter_values":
+        return (a.values as string[][]).map(writerValues)
+      case "library_list_filters":
+        return [...filterRecords().values()].map((f) => ({ ...f, revision: filterRevisions.get(f.id) ?? 1 }))
+      case "library_delete_filter": {
+        const id = a.filterId as string
+        const record = filterRecords().get(id)
+        if (!record) throw refusal("not_found", "none")
+        const current = filterRevisions.get(id) ?? 1
+        if (a.expectedRevision !== current) throw refusal("conflict", "review", current)
+        if (state.rigs.some((r) => r.filters.filters.some((f) => f.id === id))) throw refusal("invalid_input", "none")
+        unlisted.delete(id)
+        filterRevisions.delete(id)
+        return null
+      }
+      case "library_save_filter": {
+        const input = a.input as RigFilterInput & { id: string }
+        const current = filterRevisions.get(input.id) ?? 1
+        if (a.expectedRevision !== current) throw refusal("conflict", "review", current)
+        filterRevisions.set(input.id, current + 1)
+        const saved = { id: input.id, name: input.name, matchValues: writerValues(input.matchValues), bands: input.bands }
+        if (unlisted.has(input.id)) unlisted.set(input.id, saved)
+        state.rigs = state.rigs.map((r) => ({ ...r, filters: { ...r.filters, filters: r.filters.filters.map((f) => (f.id === input.id ? saved : f)) } }))
+        return { ...saved, revision: current + 1 }
       }
       case "library_delete_equipment":
         state.rigs = state.rigs.filter((r) => r.equipment.id !== a.equipmentId)
@@ -310,7 +423,7 @@ export function settingsHost(state: Catalog = catalog()) {
         if (state.cameras.some((camera) => camera.id !== input.id && camera.model.toLowerCase() === input.model.toLowerCase() && camera.alias === input.alias)) {
           throw refusal("invalid_input", "none")
         }
-        const saved: Camera = { ...input, id: old?.id ?? `cam-${next++}`, revision: old ? old.revision + 1 : 1 }
+        const saved: Camera = { ...input, id: old?.id ?? input.id ?? `cam-${next++}`, revision: old ? old.revision + 1 : 1 }
         state.cameras = old ? state.cameras.map((camera) => (camera === old ? saved : camera)) : [...state.cameras, saved]
         return saved
       }
@@ -325,6 +438,17 @@ export function settingsHost(state: Catalog = catalog()) {
         return { settings: { defaultSiteId: state.defaultSiteId, revision: state.settingsRevision }, needsReconfirmation: [] }
       case "naming_get":
         return state.naming
+      case "naming_preview": {
+        const template = a.template as string
+        // An unknown token is an invalid template.
+        if (template.includes("{nope}")) throw refusal("invalid_input", "none")
+        // The library leaves out a token with no value; the sample has no
+        // filter, so `{filter}` alone names no folder for it.
+        if (template === "{filter}") return { template, relativePath: "", fallbacks: [], omitted: ["filter"] }
+        return { template, relativePath: "M31", fallbacks: [], omitted: ["filter"] }
+      }
+      case "naming_save":
+        return { frameType: a.frameType, template: a.template, defaultTemplate: "{target}", overridden: true }
       case "library_setup_state":
         return state.setup
       case "library_leave_setup": {
@@ -350,7 +474,14 @@ export function settingsHost(state: Catalog = catalog()) {
     handler,
     state,
     calls,
-    sent: (command: string) => calls.filter((c) => c.command === command).map((c) => c.args),
+    /** The requests sent for `command`, without their submission ids (see `submissionIds`). */
+    sent: (command: string) =>
+      calls.filter((c) => c.command === command).map((c) => {
+        const { submissionId: _, ...request } = c.args
+        return request
+      }),
+    /** The submission id each `command` call carried, in order. */
+    submissionIds: (command: string) => calls.filter((c) => c.command === command).map((c) => c.args.submissionId as string | undefined),
     /** The next `command` call is refused with `code`. */
     /** Another window leaves setup just before the next `library_leave_setup` write, after any read. */
     exitElsewhere: () => {

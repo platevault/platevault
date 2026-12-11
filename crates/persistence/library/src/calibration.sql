@@ -70,3 +70,15 @@ CREATE TABLE IF NOT EXISTS adoption_operations (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS adoption_operations_one_running
     ON adoption_operations (review_id) WHERE state = 'running';
+
+-- One calibration process per raw calibration session (J36 P-CAL3,
+-- astro-plan-1dhpb): Stack, Detect, Import, Register and Raws with each
+-- step's state, as model `CalibrationProcess` JSON. Written step by step, so
+-- a relaunch resumes at the first step that is not done.
+CREATE TABLE IF NOT EXISTS calibration_processes (
+    id TEXT PRIMARY KEY NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    session_id TEXT NOT NULL UNIQUE REFERENCES sessions (id),
+    process TEXT NOT NULL CHECK (json_valid(process)),
+    updated_at TEXT NOT NULL
+) STRICT;

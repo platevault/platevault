@@ -14,6 +14,14 @@
 
 // ── Shared primitives ──────────────────────────────────────────────────────────
 
+/** Mirrors Rust `ContractRange<T>` (`shared.rs`): both bounds carry an inclusive flag. */
+export interface ContractRange<T> {
+  min: T;
+  max: T;
+  minInclusive: boolean;
+  maxInclusive: boolean;
+}
+
 export type ValueState<T> =
   | { state: 'known'; value: T }
   | { state: 'absent' }
@@ -101,7 +109,8 @@ export interface PanelGroupRevision {
   sessionCount: number;
   representativeSessionId: string;
   representativeEvidenceId?: string;
-  matchingSettingsRevision: number;
+  /** Absent until a revision stores its matching-settings link. */
+  matchingSettingsRevision?: number;
   acceptedAt: string;
   acceptedBy: string;
   decisionReason?: string;
@@ -123,7 +132,8 @@ export interface MosaicRevision {
   panelCount: number;
   edgeCount: number;
   capturedUnionEvidenceId?: string;
-  matchingSettingsRevision: number;
+  /** Absent until a revision stores its matching-settings link. */
+  matchingSettingsRevision?: number;
   acceptedAt: string;
   acceptedBy: string;
   decisionReason?: string;
@@ -137,7 +147,8 @@ export interface MosaicEdge {
   rightPanelRevisionId: string;
   overlapPercent: number;
   residualSkyRotationDeg: number;
-  allowedResidualRotationRangesDeg: Array<{ min: number; max: number }>;
+  /** Required on input; only the read record (`MosaicEdgeRecord`) may omit it. */
+  allowedResidualRotationRangesDeg: Array<ContractRange<number>>;
   parityMatch: boolean;
   acquisitionGeometryCompatible: boolean;
   evidenceId: string;
@@ -146,10 +157,16 @@ export interface MosaicEdge {
   appliedReclassificationPlanRevisionId?: string;
 }
 
+/** Contract `EntityRef` (contracts/README.md). */
+export interface EntityRef {
+  entityType: string;
+  entityId: string;
+}
+
 export interface MosaicObjectEvidenceItem {
   canonicalObjectId: string;
-  panelContainmentRefs: string[];
-  sessionContainmentRefs: string[];
+  panelContainmentRefs: EntityRef[];
+  sessionContainmentRefs: EntityRef[];
   coverageState: 'full' | 'partial';
 }
 
@@ -188,7 +205,7 @@ export interface RelationEvidence {
   footprintCoveragePercent?: number;
   centerSeparationPercent?: number;
   residualSkyRotationDeg?: number;
-  allowedResidualRotationRangesDeg: Array<{ min: number; max: number }>;
+  allowedResidualRotationRangesDeg: Array<ContractRange<number>>;
   parity: 'match' | 'mismatch' | 'unknown';
   acquisitionGeometry: 'compatible' | 'incompatible' | 'unknown';
   equipment: 'compatible' | 'incompatible' | 'unknown';
@@ -239,10 +256,21 @@ export interface RelationProposal {
 
 // ── Pagination ─────────────────────────────────────────────────────────────────
 
+/** Contract `PageRequest`; `limit` defaults to 100 on the Rust side. */
+export interface PageRequest {
+  cursor?: string;
+  limit?: number;
+}
+
+/**
+ * Contract `Page<T>`. A page carries exactly one of `snapshotId` or
+ * `watermark`; the watermark is opaque text, never a number.
+ */
 export interface Page<T> {
   items: T[];
+  snapshotId?: string;
+  watermark?: string;
   nextCursor?: string;
-  readWatermark: number;
 }
 
 // ── Matching settings DTOs ─────────────────────────────────────────────────────

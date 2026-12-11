@@ -481,7 +481,7 @@ mod tests {
             name: GroupName::new("Group").unwrap(),
             panel: false,
             origin: GroupOrigin::Framing,
-            optics: OpticsSignature::new(None, None, None).unwrap(),
+            optics: OpticsSignature::new(None, None, None, None).unwrap(),
             framing: Some(framing),
             position: 0,
         };
@@ -570,7 +570,7 @@ mod tests {
             name: GroupName::new("Panel 1").unwrap(),
             panel,
             origin: GroupOrigin::User,
-            optics: OpticsSignature::new(None, None, None).unwrap(),
+            optics: OpticsSignature::new(None, None, None, None).unwrap(),
             framing: Some(FramingEvidence {
                 ra_deg: 313.0,
                 dec_deg: 44.0,
