@@ -529,7 +529,8 @@ async fn the_sheet_names_a_kept_file_gone_from_disk_and_moves_nothing() {
     let (gone, stays) = (format!("{HA_DIR}notes.txt"), format!("{HA_DIR}todo.txt"));
     keep(&world, &[(&gone, b"my notes"), (&stays, b"my todo")]).await;
     world.bump().await;
-    assert!(world.preview().await.kept_missing.is_empty(), "both kept files are on disk");
+    let intact = world.preview().await;
+    assert!(intact.kept_missing.is_empty(), "both kept files are on disk");
 
     fs::remove_file(world.previous().join(&gone)).unwrap();
     let before = World::tree(&world.folder());
@@ -538,6 +539,7 @@ async fn the_sheet_names_a_kept_file_gone_from_disk_and_moves_nothing() {
     let again = world.preview().await;
     assert_eq!(again.kept_missing, sheet.kept_missing);
     assert_eq!(again.basis_digest, sheet.basis_digest, "a gone file is not a plan change");
+    assert_eq!(intact.basis_digest, sheet.basis_digest, "losing a kept file changes no digest");
     // Opening the sheet moves no file (J25 S7e).
     assert_eq!(World::tree(&world.folder()), before);
     assert_eq!(fs::read(world.previous().join(&stays)).unwrap(), b"my todo");
