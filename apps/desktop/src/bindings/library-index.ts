@@ -1862,6 +1862,20 @@ export const commands = {
 	 *  Show mode (PLAN-FR-10).
 	 */
 	projectId?: string | null,
+	/**
+	 *  The filter bar's search (owner 2026-12-10): only rows whose
+	 *  designation, common name, alias or catalogue designation contains it,
+	 *  ignoring case, spaces and punctuation, before paging. Absent or blank:
+	 *  every row.
+	 */
+	text?: string | null,
+	/**
+	 *  Criteria the filter bar edited, never saved: the rows plan under them
+	 *  instead of the stored ones, and only rows with at least their minimum
+	 *  time (or unknown planning values) stay, before paging. Absent: the
+	 *  stored criteria and no time filter.
+	 */
+	criteria?: PlanCriteria | null,
 } | null) => typedError<TargetDetail_Serialize, ErrorResponse>(__TAURI_INVOKE("targets_get", { targetId, context })),
 	/**
 	 *  One Targets list page: My targets or Browse catalogues with tonight's
@@ -9852,6 +9866,12 @@ export type TargetsPage_Deserialize = {
 	/**  Rows before paging. */
 	total: number,
 	rows: TargetRow_Deserialize[],
+	/**
+	 *  The criteria the list plans under without the query's `criteria`:
+	 *  the Project's basis with `projectId`, else Home's stored ones. Absent
+	 *  while none are stored. The filter bar starts from these.
+	 */
+	storedCriteria: PlanCriteria | null,
 	/**  The selected rigs, in selector order; empty with no rig. */
 	rigs: TargetsRig[],
 	/**
@@ -9879,6 +9899,12 @@ export type TargetsPage_Serialize = {
 	/**  Rows before paging. */
 	total: number,
 	rows: TargetRow_Serialize[],
+	/**
+	 *  The criteria the list plans under without the query's `criteria`:
+	 *  the Project's basis with `projectId`, else Home's stored ones. Absent
+	 *  while none are stored. The filter bar starts from these.
+	 */
+	storedCriteria: PlanCriteria | null,
 	/**  The selected rigs, in selector order; empty with no rig. */
 	rigs: TargetsRig[],
 	/**
@@ -9900,8 +9926,9 @@ export type TargetsPresets = {
  *  evening date (absent: tonight), the sort (absent: the preset's sort, else
  *  Designation ascending), the row filters and an optional page. The filters
  *  apply before the page, so a long list filters whole (PLAN-TGT-FR-15). The
- *  criteria are Home's stored ones, the one source every planning read
- *  shares. The default is the list request with every field absent.
+ *  criteria are the query's edited ones, else the stored ones every
+ *  planning read shares. The default is the list request with every field
+ *  absent.
  */
 export type TargetsQuery = TargetsQuery_Serialize | TargetsQuery_Deserialize;
 
@@ -9911,8 +9938,9 @@ export type TargetsQuery = TargetsQuery_Serialize | TargetsQuery_Deserialize;
  *  evening date (absent: tonight), the sort (absent: the preset's sort, else
  *  Designation ascending), the row filters and an optional page. The filters
  *  apply before the page, so a long list filters whole (PLAN-TGT-FR-15). The
- *  criteria are Home's stored ones, the one source every planning read
- *  shares. The default is the list request with every field absent.
+ *  criteria are the query's edited ones, else the stored ones every
+ *  planning read shares. The default is the list request with every field
+ *  absent.
  */
 export type TargetsQuery_Deserialize = {
 	show?: TargetsShow,
@@ -9939,6 +9967,20 @@ export type TargetsQuery_Deserialize = {
 	 *  Show mode (PLAN-FR-10).
 	 */
 	projectId?: string | null,
+	/**
+	 *  The filter bar's search (owner 2026-12-10): only rows whose
+	 *  designation, common name, alias or catalogue designation contains it,
+	 *  ignoring case, spaces and punctuation, before paging. Absent or blank:
+	 *  every row.
+	 */
+	text?: string | null,
+	/**
+	 *  Criteria the filter bar edited, never saved: the rows plan under them
+	 *  instead of the stored ones, and only rows with at least their minimum
+	 *  time (or unknown planning values) stay, before paging. Absent: the
+	 *  stored criteria and no time filter.
+	 */
+	criteria?: PlanCriteria | null,
 };
 
 /**
@@ -9947,8 +9989,9 @@ export type TargetsQuery_Deserialize = {
  *  evening date (absent: tonight), the sort (absent: the preset's sort, else
  *  Designation ascending), the row filters and an optional page. The filters
  *  apply before the page, so a long list filters whole (PLAN-TGT-FR-15). The
- *  criteria are Home's stored ones, the one source every planning read
- *  shares. The default is the list request with every field absent.
+ *  criteria are the query's edited ones, else the stored ones every
+ *  planning read shares. The default is the list request with every field
+ *  absent.
  */
 export type TargetsQuery_Serialize = {
 	show: TargetsShow,
@@ -9975,6 +10018,20 @@ export type TargetsQuery_Serialize = {
 	 *  Show mode (PLAN-FR-10).
 	 */
 	projectId: string | null,
+	/**
+	 *  The filter bar's search (owner 2026-12-10): only rows whose
+	 *  designation, common name, alias or catalogue designation contains it,
+	 *  ignoring case, spaces and punctuation, before paging. Absent or blank:
+	 *  every row.
+	 */
+	text: string | null,
+	/**
+	 *  Criteria the filter bar edited, never saved: the rows plan under them
+	 *  instead of the stored ones, and only rows with at least their minimum
+	 *  time (or unknown planning values) stay, before paging. Absent: the
+	 *  stored criteria and no time filter.
+	 */
+	criteria: PlanCriteria | null,
 };
 
 /**  A selected rig as the Targets page plans for it. */

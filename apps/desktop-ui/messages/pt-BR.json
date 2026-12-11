@@ -8493,5 +8493,9 @@
         "countPlural=*": "{count} janelas de {targets} Alvos"
       }
     }
-  ]
+  ],
+  "targets_filter_criteria": "Critérios de planejamento",
+  "targets_filter_search_label": "Filtrar por nome ou ID de catálogo",
+  "targets_filter_search_placeholder": "Nome ou ID de catálogo",
+  "targets_filter_lookup": "Pesquisar online"
 }

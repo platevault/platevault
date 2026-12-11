@@ -59,6 +59,7 @@ export function targetsPage(rows: TargetRow_Serialize[], over: Partial<TargetsPa
     rows,
     rigs: [],
     bands: ["L", "R", "G", "B", "Ha", "SII", "OIII"],
+    storedCriteria: CRITERIA,
     ...over,
   }
 }
