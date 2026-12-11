@@ -65,4 +65,18 @@ describe("CalibrationDiagram", () => {
     await userEvent.setup().click(await screen.findByRole("button", { name: m.verb_retry() }))
     expect(onRetry).toHaveBeenCalledOnce()
   })
+
+  it("reads No flats for a night set to No flats (CAL-AC-28)", async () => {
+    const noBias = DIAGRAM_GROUPS[0]!.nights[0]!.lights[0]!.calibration.find((cell) => cell.kind === "bias")!
+    expect(noBias.choice.state).toBe("none")
+    const groups = DIAGRAM_ONE_GROUP.map((group) => ({
+      ...group,
+      nights: group.nights.map((night) => ({
+        ...night,
+        lights: night.lights.map((set) => ({ ...set, calibration: set.calibration.map((cell) => (cell.kind === "flat" ? { ...noBias, kind: "flat" as const } : cell)) })),
+      })),
+    }))
+    inRouter(<CalibrationDiagram groups={groups} />)
+    expect((await screen.findAllByText(say(m, NO_KIND_NAME.flat))).length).toBeGreaterThan(0)
+  })
 })
