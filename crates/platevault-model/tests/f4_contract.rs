@@ -448,6 +448,9 @@ fn each_band_has_its_own_moon_avoidance_curve() {
 fn group_keywords_are_wbpp_keyword_names_distinct_from_each_other_and_the_reserved_ones() {
     GroupKeywords::new("GROUP", "PANEL").unwrap();
     GroupKeywords::new("SET", "TILE").unwrap();
+    // STO-IMP-FR-09, STO-IMP-AC-12: a hyphen is a keyword character.
+    GroupKeywords::new("GROUP", "MOSAIC-PANEL").unwrap();
+    GroupKeywords::new("GROUP", "PANEL-2").unwrap();
     for (group, panel) in [
         ("GROUP", "group"),
         ("NIGHT", "PANEL"),
@@ -455,9 +458,22 @@ fn group_keywords_are_wbpp_keyword_names_distinct_from_each_other_and_the_reserv
         ("Offset", "PANEL"),
         ("GR OUP", "PANEL"),
         ("GROUP_A", "PANEL"),
+        ("GROUP", "MOSAIC_PANEL"),
+        ("GROUP", "2PANEL"),
+        ("GROUP", "-PANEL"),
         ("", "PANEL"),
     ] {
         assert!(GroupKeywords::new(group, panel).is_err(), "{group} / {panel}");
+    }
+    // WBPP would read another keyword inside these at the hyphen.
+    for (group, panel, read) in [
+        ("GROUP", "SET-GROUP", "GROUP"),
+        ("GROUP", "NIGHT-SET", "NIGHT"),
+        ("GROUP", "TILE-gain-2", "GAIN"),
+        ("MOSAIC-PANEL", "PANEL", "PANEL"),
+    ] {
+        let error = GroupKeywords::new(group, panel).unwrap_err().to_string();
+        assert!(error.contains(read) && error.contains("WBPP"), "{group} / {panel}: {error}");
     }
     let parsed: Result<GroupKeywords, _> =
         serde_json::from_str(r#"{"group":"NIGHT","panel":"PANEL"}"#);

@@ -44,10 +44,11 @@ pub enum ViewMode {
     Copies,
 }
 
-/// A WBPP grouping keyword name such as GROUP or PANEL (PRJ-FR-28): ASCII
-/// letters and digits, because WBPP reads `KEYWORD_value` folder names and an
-/// underscore ends the keyword. NIGHT, GAIN and OFFSET are the View's own
-/// keywords and never a group's.
+/// A WBPP grouping keyword name such as GROUP or PANEL (PRJ-FR-28,
+/// STO-IMP-FR-09): a letter, then ASCII letters, digits and `-`, because WBPP's
+/// keyword field keeps only those and an underscore ends the keyword in
+/// `KEYWORD_value` folder names. NIGHT, GAIN and OFFSET are the View's own
+/// keywords and never a group's, nor a hyphen-separated part of one.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -57,16 +58,23 @@ impl GroupKeyword {
     pub const RESERVED: [&'static str; 3] = ["NIGHT", "GAIN", "OFFSET"];
 
     /// # Errors
-    /// `InvalidInput` for an empty name, any character other than an ASCII
-    /// letter or digit, or a reserved keyword in any case.
+    /// `InvalidInput` for a name that does not start with an ASCII letter, has
+    /// any character other than an ASCII letter, digit or `-`, or reads a
+    /// reserved keyword (in any case) whole or at a hyphen.
     pub fn new(name: &str) -> Result<Self, LibraryError> {
-        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        let valid = name.bytes().next().is_some_and(|byte| byte.is_ascii_alphabetic())
+            && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+        if !valid {
             return Err(invalid(format!(
-                "keyword {name:?} must be ASCII letters and digits, with no underscore"
+                "keyword {name:?} must start with a letter and hold only ASCII letters, digits \
+                 and -, because WBPP keeps only those in a keyword"
             )));
         }
-        if Self::RESERVED.iter().any(|reserved| reserved.eq_ignore_ascii_case(name)) {
-            return Err(invalid(format!("keyword {name} is reserved for the View")));
+        if let Some(reserved) = Self::RESERVED.iter().find(|reserved| reads(name, reserved)) {
+            return Err(invalid(format!(
+                "keyword {name} reads {reserved}, which is reserved for the View: WBPP would \
+                 read {reserved} in it"
+            )));
         }
         Ok(Self(name.to_owned()))
     }
@@ -88,6 +96,13 @@ impl From<GroupKeyword> for String {
     fn from(keyword: GroupKeyword) -> Self {
         keyword.0
     }
+}
+
+/// Whether WBPP would read `keyword` in `name`: it matches a keyword
+/// literally after any non-alphanumeric character (STO-IMP-FR-09), so the
+/// whole name or any hyphen-separated part equal to it, in any case.
+fn reads(name: &str, keyword: &str) -> bool {
+    name.split('-').any(|part| part.eq_ignore_ascii_case(keyword))
 }
 
 /// The two group keyword names, distinct in any case.
@@ -127,8 +142,17 @@ impl GroupKeywords {
     }
 
     fn from_keywords(group: GroupKeyword, panel: GroupKeyword) -> Result<Self, LibraryError> {
-        if group.as_str().eq_ignore_ascii_case(panel.as_str()) {
-            return Err(invalid(format!("GROUP and PANEL keywords both read {}", group.as_str())));
+        let (group_name, panel_name) = (group.as_str(), panel.as_str());
+        if group_name.eq_ignore_ascii_case(panel_name) {
+            return Err(invalid(format!("GROUP and PANEL keywords both read {group_name}")));
+        }
+        for (name, other) in [(group_name, panel_name), (panel_name, group_name)] {
+            if reads(name, other) {
+                return Err(invalid(format!(
+                    "keyword {name} reads the other keyword {other}: WBPP would read {other} \
+                     in it at the hyphen"
+                )));
+            }
         }
         Ok(Self { group, panel })
     }
