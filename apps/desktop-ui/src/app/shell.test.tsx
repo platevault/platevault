@@ -639,13 +639,14 @@ describe("navigation", () => {
     const { history } = renderShell(["/", "/projects"], "/review", true)
     const display = await screen.findByRole("button", { name: m.review_display() })
     const rows = () => document.querySelectorAll("[data-workspace-list] tbody tr[data-row], [data-workspace-list] [data-frame-item]").length
-    await waitFor(() => expect(rows()).toBe(6))
+    // Review opens on Unreviewed: the 4 frames not yet marked.
+    await waitFor(() => expect(rows()).toBe(4))
     const status = () => screen.getByRole("group", { name: m.review_status_line() }).textContent ?? ""
     display.focus()
     await user.keyboard("g{Control>}a{/Control}")
-    await waitFor(() => expect(status()).toContain(m.status_bar_selected({ count: 6 })))
+    await waitFor(() => expect(status()).toContain(m.status_bar_selected({ count: 4 })))
     await user.keyboard("g{Escape}")
-    await waitFor(() => expect(status()).not.toContain(m.status_bar_selected({ count: 6 })))
+    await waitFor(() => expect(status()).not.toContain(m.status_bar_selected({ count: 4 })))
     await user.keyboard("g{Alt>}2{/Alt}")
     await waitFor(() => expect(rows()).toBe(2))
     expect(history.location.pathname).toBe("/review")
