@@ -430,8 +430,10 @@ impl Original {
                 now.kind == EntryKind::File && now.sha256.as_deref() == Some(self.expected_sha256())
             });
         }
-        files::snapshot(root, path, &self.entry.source_fingerprint, Some(&self.entry.source_sha256))
-            .is_ok()
+        // The fingerprint is the file Apply snapshotted, so the file itself
+        // must still be there, a pin's included.
+        let (fingerprint, sha256) = (&self.entry.source_fingerprint, &self.entry.source_sha256);
+        files::snapshot(root, path, fingerprint, Some(sha256), false).is_ok()
     }
 }
 
@@ -993,6 +995,7 @@ mod tests {
             kind: ProfileKind::Siril,
             executable: None,
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            correction_route: crate::CorrectionRoute::default(),
             capability_evidence: crate::CapabilityEvidence::default(),
             revision: 1,
             created_at: String::new(),

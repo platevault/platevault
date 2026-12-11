@@ -581,6 +581,9 @@ export interface TargetPickerProps extends Pick<FieldProps, "label" | "descripti
   groups: readonly TargetResultGroup[]
   /** The result's primary action: open it, add it, choose it. The input clears afterwards. */
   onPick: (option: TargetOption, source: TargetSource) => void
+  /** The current search failed: the list says so, with Retry, and shows no matches: the list says so. Loading wins while a retry runs. */
+  searchFailed?: boolean
+  onRetry?: () => void
   placeholder?: string
   disabled?: boolean
 }
@@ -598,13 +601,15 @@ function lookupLine(m: ReturnType<typeof useMessages>, status: NonNullable<Targe
 }
 
 /** Search across My targets, the catalogues and the online lookup; a result acts when chosen (click or Enter). */
-export function TargetPicker({ query, onQueryChange, groups, onPick, placeholder, disabled = false, label, description, ...chrome }: TargetPickerProps) {
+export function TargetPicker({ query, onQueryChange, groups, onPick, searchFailed = false, onRetry, placeholder, disabled = false, label, description, ...chrome }: TargetPickerProps) {
   const m = useMessages()
   const ordered = SOURCE_ORDER.flatMap((source) => groups.filter((g) => g.source === source))
   const items = ordered.filter((g) => g.items.length > 0).map((g) => ({ value: g.source, items: g.items.map((item): PickerItem => ({ ...item, source: g.source })) }))
   const lookups = ordered.filter((g): g is TargetResultGroup & { status: NonNullable<TargetResultGroup["status"]> } => g.status !== undefined)
   const searching = lookups.some((g) => g.status === "loading")
-  const noMatch = query.trim() !== "" && items.length === 0 && !searching
+  // A pending retry shows loading, not the previous failure.
+  const failed = searchFailed && !searching
+  const noMatch = query.trim() !== "" && items.length === 0 && !searching && !searchFailed
   const status = [...lookups.map((g) => lookupLine(m, g.status)), ...(noMatch ? [m.targets_no_match({ query: query.trim() })] : [])]
   return (
     <Field
@@ -641,7 +646,18 @@ export function TargetPicker({ query, onQueryChange, groups, onPick, placeholder
         >
           <ComboboxInput {...control} placeholder={placeholder ?? m.project_search_placeholder()} disabled={disabled} showTrigger={false} className="w-full" />
           <ComboboxContent>
-            <ComboboxEmpty>{searching ? lookupLine(m, "loading") : m.fields_no_match()}</ComboboxEmpty>
+            {failed ? (
+              <div role="alert" className="flex items-center gap-2 px-2 py-1.5 text-sm text-muted-foreground">
+                <span>{m.picker_search_failed()}</span>
+                {onRetry ? (
+                  <Button variant="outline" size="sm" onClick={onRetry}>
+                    {m.verb_retry()}
+                  </Button>
+                ) : null}
+              </div>
+            ) : (
+              <ComboboxEmpty>{searching ? lookupLine(m, "loading") : m.fields_no_match()}</ComboboxEmpty>
+            )}
             <ComboboxList>
               {(group: (typeof items)[number]) => (
                 <ComboboxGroup key={group.value} items={group.items}>

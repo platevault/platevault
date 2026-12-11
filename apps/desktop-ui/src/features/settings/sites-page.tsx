@@ -44,6 +44,7 @@ import { numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { Read } from "./parts"
 import { settingsWrite, sitesQuery } from "./queries"
+import { ReminderSettings } from "./reminder-settings"
 
 function coordinates(m: Messages, site: ObservingSite): string {
   const { latitudeDeg: lat, longitudeDeg: lon } = site
@@ -82,6 +83,13 @@ function removeSummary(m: Messages, data: PlanningSites, site: ObservingSite): s
   return m.settings_joined({ first: removed, second: next ? m.settings_default_named({ name: next.name }) : m.site_no_default() })
 }
 
+/** What Make default changes: the default, and the site the reminders move from (PLAN-FR-03: reminders follow the default site). */
+function makeDefaultSummary(m: Messages, data: PlanningSites, site: ObservingSite): string {
+  const named = m.settings_default_named({ name: site.name })
+  const from = data.sites.find((s) => s.id === data.defaultSiteId)
+  return from ? m.settings_joined({ first: named, second: m.site_reminders_change({ from: from.name, to: site.name }) }) : named
+}
+
 function criteriaItems(m: Messages, criteria: PlanCriteria) {
   const moon =
     criteria.moon.kind === "min_separation"
@@ -107,11 +115,13 @@ export function SitesPage() {
   const [editing, setEditing] = useState<string | null>(null)
   const editedSite = editing && editing !== "new" ? sites.data?.sites.find((s) => s.id === editing) : undefined
   const [settingCriteria, setSettingCriteria] = useState(false)
+  const [settingLead, setSettingLead] = useState(false)
   const rowActions = (data: PlanningSites) => (site: ObservingSite): MenuItem[] => [
     {
       id: "make-default",
       label: m.settings_make_default(),
       unavailable: site.id === data.defaultSiteId ? { action: m.settings_make_default(), reason: m.status_default_site(), blockers: [] } : undefined,
+      confirm: { title: m.site_make_default_title({ name: site.name }), summary: makeDefaultSummary(m, data, site), confirm: { label: m.settings_make_default() } },
       run: () => settingsWrite(client, () => library.planningSetDefaultSite(site.id, data.settingsRevision)),
     },
     { id: "edit-site", label: m.settings_edit(), opensDialog: true, run: () => setEditing(site.id) },
@@ -144,6 +154,7 @@ export function SitesPage() {
           {(record) => (record.criteria ? <KeyValueList items={criteriaItems(m, record.criteria)} /> : m.status_not_set())}
         </Read>
       </Section>
+      <ReminderSettings editing={settingLead} onEditing={setSettingLead} />
       {editing === "new" || editedSite ? <SiteDialog site={editedSite ?? null} open onOpenChange={(open) => !open && setEditing(null)} /> : null}
       {criteria.data ? (
         <PlanCriteriaDialog

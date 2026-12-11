@@ -35,6 +35,7 @@ const INPUTS: ProjectInputs_Serialize = {
   suggestions: [],
   panels: [],
   panelOffers: [],
+  heldFrames: [],
 }
 const recorded = (step: "clean_up" | "trash") => ({ step, outcome: "finished" as const, operationId: null, recordedAt: "2026-10-29T10:00:00Z" })
 let status: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [recorded("clean_up"), recorded("trash")], current: "archive" }
@@ -129,7 +130,7 @@ const cleanUpReview: CleanUpReview = {
       sizeBytes: 10,
       preselected: true,
       otherProjects: [],
-      retainedOriginal: { evidence: "missing" },
+      retainedOriginal: { evidence: "on_record", root: path("/A"), path: path("/A/a.fit"), sizeBytes: 10, sha256: "ab".repeat(32) },
     },
   ],
 }

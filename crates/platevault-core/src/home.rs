@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::goal_grades::HomePlanningUnavailable;
-use crate::library::Library;
+use crate::library::{InventoryProbe, Library};
 use crate::project_progress::progress_method;
 use crate::tonight::{Tonight, TonightQuery};
 use crate::ObservingSite;
@@ -166,7 +166,7 @@ impl Library {
         Fut: std::future::Future<Output = ()>,
     {
         let catalog = self.catalog();
-        let top_line = catalog.session_filter_counts().await?;
+        let top_line = catalog.session_filter_counts(InventoryProbe::default()).await?;
         let needs_target =
             self.home_sessions(SessionFilter::NeedsTarget, &[SessionAction::ChooseTarget]).await?;
         let not_in_project = self

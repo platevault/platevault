@@ -145,6 +145,7 @@ window.__censusResult = (() => {
             id: box.getAttribute("aria-labelledby")?.replace(/-title$/, "") ?? "box",
             top: px(r.top),
             left: px(r.left),
+            right: px(r.right),
             bottom: px(r.bottom),
             tableGaps,
             titleTop: px(box.querySelector("h2, h3, h4")?.getBoundingClientRect().top ?? r.top),

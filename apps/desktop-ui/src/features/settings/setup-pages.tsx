@@ -228,7 +228,7 @@ export function SetupPage() {
                     expand={failureDetail}
                     loading={rows === null && !error}
                     scroll="none"
-                    empty={required ? <StatusBadge kind="role" value="unset" label={m.setup_captures_needed()} /> : m.site_optional()}
+                    empty={required ? <StatusBadge kind="role" value="unset" label={m.setup_captures_needed()} /> : m.status_not_set()}
                   />
                 </Section>
               )

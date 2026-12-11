@@ -205,7 +205,7 @@ describe("Retire location review", () => {
       const second = within(dialog).getByText(/2026-09-28\/light_002\.fits/)
       expect(second.closest("li")?.textContent).not.toContain("NGC 7000 HOO")
       expect(second.closest("li")?.textContent).toContain(m.location_retire_pin_no_project())
-      expect(within(dialog).getByText(m.location_retire_view_entries_unchecked())).toBeInTheDocument()
+      expect(within(dialog).getByText("Not checked")).toBeInTheDocument()
     },
     TEST_MS,
   )
@@ -235,7 +235,7 @@ describe("Retire location review", () => {
         m.location_retire_view_entry({ path: "Extra/light_002.fits", project: "NGC 7000 HOO" }),
       ])
       expect(within(cell).queryByText(/2026-09-28\/light_002\.fits/)).toBeNull()
-      expect(within(dialog).queryByText(m.location_retire_view_entries_unchecked())).toBeNull()
+      expect(within(dialog).queryByText(m.status_not_checked())).toBeNull()
     },
     TEST_MS,
   )
@@ -271,7 +271,7 @@ describe("Retire location review", () => {
       const { dialog } = await open()
       await within(dialog).findByText("/Astro/NGC7000")
       expect(viewEntriesCell(dialog).textContent).toBe(m.location_retire_view_entries_none())
-      expect(within(dialog).queryByText(m.location_retire_view_entries_unchecked())).toBeNull()
+      expect(within(dialog).queryByText(m.status_not_checked())).toBeNull()
     },
     TEST_MS,
   )

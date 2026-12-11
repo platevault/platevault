@@ -56,7 +56,7 @@ use uuid::Uuid;
 use self::files::{Aside, Attempt, Ours, PlannedPatch, Rename};
 use self::plan::{Plan, PlanEntry, PlanInput};
 use crate::custody::trash::{self, OsTrash, Retirement};
-use crate::custody::{observe_entry, same_identity, transfer};
+use crate::custody::{observe_entry, observe_source, same_identity, transfer};
 use crate::inventory::{self, observe_folder_identity};
 use crate::layout::{
     self, VIEW_BUILDING_FOLDER, VIEW_FOLDER, VIEW_KEPT_FOLDER, VIEW_PREVIOUS_FOLDER,
@@ -996,6 +996,7 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
 /// so Apply refuses before it builds and the source value never reaches
 /// the tool (D-W123).
 fn patch_corrections(inputs: &ApplyInputs, plan: &mut Plan, blockers: &mut Vec<ApplyBlocker>) {
+    let route = correction_route(inputs);
     for entry in &mut plan.entries {
         let Some(corrected) = inputs.corrected.get(&entry.source_id) else { continue };
         let Some(source) = inputs.sources.get(&entry.source_id) else { continue };
@@ -1008,10 +1009,12 @@ fn patch_corrections(inputs: &ApplyInputs, plan: &mut Plan, blockers: &mut Vec<A
             .to_path_buf()
             .map_or(Ok(()), |path| patched_copy::check(&path, corrected.format, &changes));
         match checked {
-            Ok(()) => {
-                entry.placement = EntryPlacement::Copy;
-                entry.patch = Some(HeaderPatch { format: corrected.format, changes });
-            }
+            Ok(()) => match route {
+                crate::CorrectionRoute::PatchedCopies => {
+                    entry.placement = EntryPlacement::Copy;
+                    entry.patch = Some(HeaderPatch { format: corrected.format, changes });
+                }
+            },
             Err(refused) => blockers.push(ApplyBlocker::CorrectionUndeliverable {
                 session_id: corrected.session_id,
                 path: source.path.clone(),
@@ -1020,6 +1023,16 @@ fn patch_corrections(inputs: &ApplyInputs, plan: &mut Plan, blockers: &mut Vec<A
             }),
         }
     }
+}
+
+/// The route Apply delivers corrected values by: the Project's profile's
+/// `correction_route`, the same field the Applications page shows, or the
+/// default when the Project has no profile.
+fn correction_route(inputs: &ApplyInputs) -> crate::CorrectionRoute {
+    inputs
+        .profile
+        .as_ref()
+        .map_or_else(crate::CorrectionRoute::default, |profile| profile.correction_route)
 }
 
 /// The processing location as a real folder, and the Project folder in it.
@@ -1257,17 +1270,23 @@ fn pin_health(inputs: &ApplyInputs, online: &BTreeSet<Uuid>, blockers: &mut Vec<
                     });
                     continue;
                 }
-                let observed = source
-                    .path
-                    .to_path_buf()
-                    .ok()
-                    .and_then(|path| inventory::probe_fingerprint(&path).ok());
+                let root = inputs
+                    .locations
+                    .get(&source.location_id)
+                    .and_then(|location| location.path.to_path_buf().ok());
+                let observed = source.path.to_path_buf().ok().and_then(|path| {
+                    inventory::probe_fingerprint(&path).ok().map(|now| (path, now))
+                });
                 match observed {
                     None => {
                         health = PinHealth::Missing;
                         drift_path.get_or_insert_with(|| source.path.clone());
                     }
-                    Some(now) if !files::same_file(&now, &file.fingerprint) => {
+                    Some((path, now))
+                        if !platevault_model::pin_matches(file, &now, || {
+                            root.as_deref().and_then(|root| pinned_digest(root, &path, &now))
+                        }) =>
+                    {
                         if health == PinHealth::Intact {
                             health = PinHealth::Changed;
                         }
@@ -1287,6 +1306,19 @@ fn pin_health(inputs: &ApplyInputs, online: &BTreeSet<Uuid>, blockers: &mut Vec<
             }
         }
     }
+}
+
+/// The SHA-256 of the file at `path` below its location's `root` when the
+/// read that hashed it observed the same file as `now`, so
+/// [`platevault_model::pin_matches`] compares the bytes of the file Apply
+/// checked. The file is reached from the root one folder at a time without
+/// following a link, as the build's snapshot reaches it (STO-FR-07).
+fn pinned_digest(root: &Path, path: &Path, now: &crate::ObservationFingerprint) -> Option<String> {
+    let evidence = observe_source(root, path).ok()?;
+    if evidence.kind != crate::EntryKind::File || !files::same_file(&evidence.fingerprint, now) {
+        return None;
+    }
+    evidence.sha256
 }
 
 /// Make the Project folder if it is missing, remove an empty
@@ -1702,6 +1734,7 @@ impl Run<'_> {
         plan: &Plan,
     ) -> Result<Result<BTreeMap<Uuid, EntryEvidence>, Vec<(PathBuf, ItemReason)>>, LibraryError>
     {
+        type Job = (Uuid, PathBuf, PathBuf, crate::ObservationFingerprint, Option<String>, bool);
         let mut wanted: BTreeMap<Uuid, (PathBuf, PathBuf, &PlanEntry)> = BTreeMap::new();
         for entry in &plan.entries {
             if let Some((root, path)) =
@@ -1714,18 +1747,18 @@ impl Run<'_> {
                 wanted.entry(entry.source_id).or_insert((root, path, entry));
             }
         }
-        let jobs: Vec<(Uuid, PathBuf, PathBuf, crate::ObservationFingerprint, Option<String>)> =
-            wanted
-                .into_iter()
-                .map(|(id, (root, path, entry))| {
-                    (id, root, path, entry.basis.clone(), entry.sha256.clone())
-                })
-                .collect();
+        let jobs: Vec<Job> = wanted
+            .into_iter()
+            .map(|(id, (root, path, entry))| {
+                let pin = !matches!(entry.source, EntrySource::Light { .. });
+                (id, root, path, entry.basis.clone(), entry.sha256.clone(), pin)
+            })
+            .collect();
         blocking(move || {
             let mut snapshots = BTreeMap::new();
             let mut failures = Vec::new();
-            for (id, root, path, basis, sha256) in jobs {
-                match files::snapshot(&root, &path, &basis, sha256.as_deref()) {
+            for (id, root, path, basis, sha256, pin) in jobs {
+                match files::snapshot(&root, &path, &basis, sha256.as_deref(), pin) {
                     Ok(snapshot) => {
                         snapshots.insert(id, snapshot);
                     }
@@ -2446,6 +2479,76 @@ mod tests {
         ProjectBasis, ProjectLifecycle,
     };
 
+    /// PREP-FR-03 (D-W122): one patched copy carrying three corrected fields
+    /// reports three corrected values and one patched copy, so swapping the
+    /// two counts fails.
+    #[test]
+    fn one_copy_with_three_corrected_fields_lists_three_values() {
+        let basis = ProjectBasis {
+            mode: ViewMode::Copies,
+            keywords: GroupKeywords::default(),
+            groups: Vec::new(),
+        };
+        let field = |name: &str, header: &str, catalog: &str| CorrectedField {
+            field: name.into(),
+            keywords: Vec::new(),
+            header: Some(header.into()),
+            catalog: Some(catalog.into()),
+        };
+        let patch = [
+            field("object", "M 1", "NGC 7000"),
+            field("telescope", "A", "RedCat 51"),
+            field("filter", "Ha", "H-alpha"),
+        ];
+        let source = EntrySource::Light { capture_key: Uuid::nil(), asset_id: Uuid::nil() };
+        let entry = |seq: u32, header_patch: Vec<CorrectedField>| ManifestEntry {
+            seq,
+            path: NativePath::from_path(Path::new(&format!("frame-{seq}.fits"))),
+            group_id: None,
+            night: None,
+            source,
+            placement: EntryPlacement::Copy,
+            source_sha256: String::new(),
+            source_fingerprint: crate::ObservationFingerprint {
+                identity: FileIdentity {
+                    volume: crate::VolumeIdentity {
+                        filesystem: "apfs".into(),
+                        stable_id: None,
+                        file_ids_stable: true,
+                        case: crate::PathSensitivity::Sensitive,
+                        normalization: crate::PathSensitivity::Sensitive,
+                    },
+                    file_id: None,
+                },
+                size_bytes: 0,
+                modified_ns: 0,
+                content_sha256: None,
+            },
+            written: None,
+            header_patch,
+            patched_sha256: None,
+        };
+        let manifest = ViewManifest {
+            project_id: Uuid::nil(),
+            generation: 1,
+            state: crate::ManifestState::Installed,
+            operation_id: Uuid::nil(),
+            desired_revision: 1,
+            basis,
+            entries: vec![entry(1, patch.to_vec()), entry(2, Vec::new())],
+        };
+        let delivered = Delivered::of(&manifest);
+        assert_eq!(
+            (delivered.corrected_values, delivered.patched_copies),
+            (3, 1),
+            "{:#?}",
+            delivered.corrected
+        );
+        let fields: Vec<&str> =
+            delivered.corrected.iter().map(|value| value.field.as_str()).collect();
+        assert_eq!(fields, ["equipment", "filter", "object"]);
+    }
+
     #[allow(clippy::unnecessary_wraps)]
     fn developer_mode_off(_folder: &Path) -> std::io::Result<SymlinkCapability> {
         Ok(SymlinkCapability::DeveloperModeOff)
@@ -2478,6 +2581,7 @@ mod tests {
             kind: ProfileKind::Generic,
             executable: None,
             args: Vec::new(),
+            correction_route: crate::CorrectionRoute::default(),
             capability_evidence: CapabilityEvidence { input_behavior: behavior, proofs },
             revision: 1,
             created_at: String::new(),
@@ -2552,6 +2656,20 @@ mod tests {
     fn symlinks_mode_without_a_profile_meets_no_input_write_refusal() {
         let temp = tempfile::tempdir().unwrap();
         assert_eq!(blockers_with(temp.path(), ViewMode::Symlinks, None), Vec::new());
+    }
+
+    /// Apply delivers corrections by the Project's profile's
+    /// `correction_route`, the field the Applications page shows, and by
+    /// the default route only when the Project has no profile.
+    #[test]
+    fn apply_takes_the_correction_route_of_the_projects_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = profile(InputBehavior::ReadOnly, true);
+        let shown = profile.correction_route;
+        let with = ApplyInputs { profile: Some(profile), ..inputs(temp.path(), ViewMode::Copies) };
+        assert_eq!(correction_route(&with), shown);
+        let without = inputs(temp.path(), ViewMode::Copies);
+        assert_eq!(correction_route(&without), crate::CorrectionRoute::default());
     }
 
     fn inputs(parent: &Path, mode: ViewMode) -> ApplyInputs {

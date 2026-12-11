@@ -286,10 +286,55 @@ describe("Removable devices (STO-IMP-FR-10)", () => {
     const { user } = renderAt("/import")
     const row = (await screen.findByText("STICK")).closest("tr")!
     await user.click(within(row).getByRole("button", { name: m.import_use_source() }))
-    await user.click(screen.getByRole("button", { name: m.import_preview() }))
+    await user.click(screen.getByRole("button", { name: m.stepflow_proceed() }))
     await waitFor(() => expect(previewed).toHaveLength(1))
     expect(previewed[0]).toEqual({ kind: "folder", path: RAW_ROOT })
     expect((previewed[0] as { path: NativePathWire }).path.payload).toEqual([0x2f, 0x56, 0x6f, 0x6c, 0x2f, 0xff, 0xfe, 0x31])
+  })
+
+  it("adds an existing library folder as a Captures location, with no Copy or Move and no preview", async () => {
+    const calls: { command: string; args: unknown }[] = []
+    mockIPC((command, args) => {
+      calls.push({ command, args })
+      if (command === "import_devices_list") return []
+      if (command === "import_sources_list") return []
+      if (command === "library_pick_folder") return encode("/Volumes/T7/Archive-2025")
+      if (command === "library_register_location") return { id: "loc-9" }
+      if (command === "library_start_scan") return { id: "scan-1" }
+      return null
+    })
+    const { user } = renderAt("/import")
+    const section = (await screen.findByRole("heading", { name: "Add existing library folder" })).closest("section")!
+    expect(screen.queryByText(m.import_copy())).toBeNull()
+    await user.click(within(section).getByRole("button", { name: "Choose library folder…" }))
+    expect(await within(section).findByDisplayValue("Archive-2025")).toBeInTheDocument()
+    await user.click(within(section).getByRole("button", { name: "Add and index" }))
+    await waitFor(() => expect(calls.some((c) => c.command === "library_register_location")).toBe(true))
+    const register = calls.find((c) => c.command === "library_register_location")!
+    expect(register.args).toMatchObject({ displayName: "Archive-2025", role: "captures" })
+    expect(calls.some((c) => c.command === "import_preview")).toBe(false)
+    await waitFor(() => expect(calls.filter((c) => c.command === "library_start_scan").map((c) => c.args)).toEqual([{ locationId: "loc-9" }]))
+    expect(await within(section).findByRole("status")).toHaveTextContent("Archive-2025")
+  })
+
+  it("shows a refused scan start after registering, without offering to register again", async () => {
+    const calls: string[] = []
+    mockIPC((command) => {
+      calls.push(command)
+      if (command === "import_devices_list") return []
+      if (command === "import_sources_list") return []
+      if (command === "library_pick_folder") return encode("/Volumes/T7/Archive-2025")
+      if (command === "library_register_location") return { id: "loc-9" }
+      if (command === "library_start_scan") throw PERSISTENCE
+      return null
+    })
+    const { user } = renderAt("/import")
+    const section = (await screen.findByRole("heading", { name: "Add existing library folder" })).closest("section")!
+    await user.click(within(section).getByRole("button", { name: "Choose library folder…" }))
+    await user.click(await within(section).findByRole("button", { name: "Add and index" }))
+    expect(await within(section).findByRole("alert")).toBeInTheDocument()
+    expect(within(section).queryByRole("button", { name: "Add and index" })).toBeNull()
+    expect(calls.filter((c) => c === "library_register_location")).toHaveLength(1)
   })
 
   it("reads a saved source on a pulled card as Offline and blocks Preview, then Online again once it is back (STO-IMP-AC-15)", async () => {
@@ -303,7 +348,7 @@ describe("Removable devices (STO-IMP-FR-10)", () => {
     const { user } = renderAt("/import")
     const row = (await screen.findByText("Card-1 source")).closest("tr")!
     await user.click(within(row).getByRole("button", { name: m.import_use_source() }))
-    const preview = () => screen.getByRole("button", { name: m.import_preview() })
+    const preview = () => screen.getByRole("button", { name: m.stepflow_proceed() })
     await waitFor(() => expect(preview()).not.toHaveAttribute("aria-disabled", "true"))
     await waitFor(() => expect(host.listening("import_devices")).toBe(true))
     mounted = false
@@ -663,8 +708,9 @@ describe("Session intake", () => {
     expect(screen.queryByText(m.action_failure_persistence_failure())).toBeNull()
   })
 
-  it("hosts the injected review body on Review and opens the session once it reports Finish", async () => {
+  it("hosts the injected review body on Review and returns to Sessions once it reports Finish with nothing else queued", async () => {
     mockIPC((command) => {
+      if (command === "library_list_sessions") return []
       if (command === "library_session") return librarySession()
       if (command === "pix_session_intake") return admission({ targetConfirmed: true, rigId: "rig-1" })
       if (command === "rig_filters_get") return null
@@ -672,8 +718,7 @@ describe("Session intake", () => {
     })
     const { user, router } = renderAt(`/sessions/${SESSION_ID}?step=review`)
     await user.click(await screen.findByRole("button", { name: `stand-in review of ${SESSION_ID}` }))
-    await waitFor(() => expect(router.state.location.search).toEqual({}))
-    expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("12 Sep · Ha")
+    await waitFor(() => expect(router.state.location.pathname).toBe("/sessions"))
   })
 
   it("adds to a Project at the revisions read again after a conflict", async () => {
@@ -1311,5 +1356,127 @@ describe("Sessions grouping by night (J19 S8)", () => {
     await user.click(await screen.findByRole("menuitemradio", { name: m.sessions_group_none() }))
     await waitFor(() => expect(within(table).queryByText(m.sessions_group_night_count({ night: formatNight("2026-09-30", true), count: 2 }))).toBeNull())
     expect(dataRows()).toHaveLength(3)
+  })
+})
+
+describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
+  const listed = (id: string, night: string) => ({
+    session: { id, key: `night=${night}|filter=Ha|exposure_s=300`, groupingRevision: 1, decisionRevision: 1, assetIds: [], provisional: [], dateBasis: null },
+    locationIds: ["loc-1"],
+    assetCount: 10,
+    captureCount: 10,
+    availability: "available",
+    lastObservedAt: null,
+    provisional: false,
+    successors: [],
+  })
+  const SESSIONS = [listed("s-30", "2026-09-30"), listed("s-26", "2026-09-26"), listed("s-24", "2026-09-24")]
+  const readiness = (ready: Record<string, string>) => (command: string, args?: unknown) => {
+    if (command === "library_list_sessions") return SESSIONS
+    if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+    if (command === "pix_session_intake") {
+      const state = ready[String((args as { sessionId?: string } | undefined)?.sessionId)] ?? "ready"
+      const base = admission({ targetConfirmed: true })
+      return state === "ready" ? { ...base, blockers: [] } : { ...base, blockers: [{ blocker: "not_ready", readiness: state }] }
+    }
+    return null
+  }
+
+  it("lists only the sessions whose readiness is Needs review", async () => {
+    mockIPC(readiness({ "s-30": "needs_review", "s-24": "needs_review", "s-26": "needs_rig" }))
+    renderAt("/sessions?filter=needs-review")
+    const table = await screen.findByRole("table")
+    await waitFor(() => expect(within(table).getAllByRole("row").filter((r) => r.querySelector('th[scope="row"]'))).toHaveLength(2))
+  })
+
+  it("names an empty queue", async () => {
+    mockIPC(readiness({}))
+    renderAt("/sessions?filter=needs-review")
+    expect(await screen.findByText(m.sessions_empty_needs_review())).toBeInTheDocument()
+  })
+
+  it("Finish review opens the next queued session in Review", async () => {
+    mockIPC((command, args?: unknown) => (command === "library_session" ? librarySession() : readiness({ [SESSION_ID]: "needs_review", "s-26": "needs_review" })(command, args)))
+    const { user, router } = renderAt(`/sessions/${SESSION_ID}?step=review`)
+    await user.click(await screen.findByRole("button", { name: `stand-in review of ${SESSION_ID}` }))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/sessions/s-26"))
+    expect(router.state.location.search).toEqual({ step: "review" })
+  })
+
+  it("Finish review on an empty queue returns to the Sessions list", async () => {
+    mockIPC((command, args?: unknown) => (command === "library_session" ? librarySession() : readiness({})(command, args)))
+    const { user, router } = renderAt(`/sessions/${SESSION_ID}?step=review`)
+    await user.click(await screen.findByRole("button", { name: `stand-in review of ${SESSION_ID}` }))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/sessions"))
+  })
+
+  it("a settled import opens the first queued session in Review", async () => {
+    mockIPC((command, args?: unknown) => (command === "import_status" ? importOp({ state: "settled", mode: "copy", summary: { ...importOp().summary, ready: 0, imported: 2 } }) : readiness({ "s-26": "needs_review", "s-24": "needs_review" })(command, args)))
+    const { user, router } = renderAt("/import?import=imp-1&step=run")
+    await user.click(await screen.findByRole("button", { name: m.import_review_first() }))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/sessions/s-26"))
+  })
+
+  it("Finish review reads past the first 500 sessions to find the queued one", async () => {
+    const many = Array.from({ length: 501 }, (_, i) => listed(`s-${i}`, "2026-09-01"))
+    mockIPC((command, args?: unknown) => {
+      if (command === "library_list_sessions") {
+        const { offset, limit } = args as { offset: number; limit: number }
+        return many.slice(offset, offset + limit)
+      }
+      if (command === "library_session") return librarySession()
+      return readiness({ "s-500": "needs_review" })(command, args)
+    })
+    const { user, router } = renderAt(`/sessions/${SESSION_ID}?step=review`)
+    await user.click(await screen.findByRole("button", { name: `stand-in review of ${SESSION_ID}` }))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/sessions/s-500"))
+  })
+
+  it("the Needs review facet lists a queued session past the first 500", async () => {
+    const many = Array.from({ length: 501 }, (_, i) => listed(`s-${i}`, "2026-09-01"))
+    mockIPC((command, args?: unknown) => {
+      if (command === "library_list_sessions") {
+        const { offset, limit } = args as { offset: number; limit: number }
+        return many.slice(offset, offset + limit)
+      }
+      return readiness({ "s-500": "needs_review" })(command, args)
+    })
+    renderAt("/sessions?filter=needs-review")
+    const table = await screen.findByRole("table")
+    await waitFor(() => expect(within(table).getAllByRole("row").filter((r) => r.querySelector('th[scope="row"]'))).toHaveLength(1), { timeout: 5000 })
+  })
+
+  it("Finish review shows an error with a retry when an intake read fails", async () => {
+    mockIPC((command, args?: unknown) => {
+      if (command === "library_session") return librarySession()
+      if (command === "pix_session_intake" && (args as { sessionId?: string }).sessionId === "s-26") throw PERSISTENCE
+      return readiness({ "s-24": "needs_review" })(command, args)
+    })
+    const { user, router } = renderAt(`/sessions/${SESSION_ID}?step=review`)
+    await user.click(await screen.findByRole("button", { name: `stand-in review of ${SESSION_ID}` }))
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe(`/sessions/${SESSION_ID}`)
+  })
+
+  it("a settled import shows an error when an intake read fails, and does not navigate", async () => {
+    mockIPC((command, args?: unknown) => {
+      if (command === "import_status") return importOp({ state: "settled", mode: "copy", summary: { ...importOp().summary, ready: 0, imported: 2 } })
+      if (command === "pix_session_intake") throw PERSISTENCE
+      return readiness({})(command, args)
+    })
+    const { user, router } = renderAt("/import?import=imp-1&step=run")
+    await user.click(await screen.findByRole("button", { name: m.import_review_first() }))
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+    expect(router.state.location.pathname).not.toMatch(/^\/sessions/)
+  })
+
+  it("the Needs review facet shows an error, not an empty or loading list, when an intake read fails", async () => {
+    mockIPC((command, args?: unknown) => {
+      if (command === "pix_session_intake") throw PERSISTENCE
+      return readiness({})(command, args)
+    })
+    renderAt("/sessions?filter=needs-review")
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+    expect(screen.queryByText(m.sessions_empty_needs_review())).not.toBeInTheDocument()
   })
 })

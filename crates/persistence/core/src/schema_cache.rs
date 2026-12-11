@@ -3,9 +3,11 @@
 
 //! Embedded database migrations.
 //!
-//! Before 1.0 the schema is a single editable baseline. Make schema changes
-//! directly in `0001_initial_schema.sql` rather than adding a `0002+` migration;
-//! every such edit requires existing development databases to be recreated.
+//! `0001_initial_schema.sql` shipped in the public v0.7.0 release candidates,
+//! so it is frozen: editing it changes its checksum and stops every database
+//! that applied it from booting. Make each schema change as a new additive
+//! migration (`0002_*.sql` and later). See
+//! `docs/development/database-baseline-and-migrations.md`.
 
 /// The migration set consumed by [`crate::Database`].
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");

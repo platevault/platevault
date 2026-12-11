@@ -78,7 +78,7 @@ export function ImportDialog({ open, importId, location, step: asked, onClose, o
   // An import id is at least previewed; the strip reads Review until its status arrives.
   const current: ImportStep = loading ? "review" : op === null ? "source" : op.state === "previewed" ? "review" : "run"
 
-  const previewLabel = m.import_preview()
+  const previewLabel = m.stepflow_proceed()
   const preview: Action = {
     id: "preview",
     label: previewLabel,

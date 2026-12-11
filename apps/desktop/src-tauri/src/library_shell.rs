@@ -155,6 +155,7 @@ macro_rules! library_commands {
             ipc::library_location_footprints,
             ipc::library_unread_scopes,
             ipc::activity_list_operations,
+            ipc::activity_running_operations,
             ipc::activity_record,
             ipc::library_new_captures,
             // Shell data directory and Windows Developer Mode settings.
@@ -398,6 +399,7 @@ macro_rules! library_commands {
             crate::commands::library_dialogs::library_browse_folder,
             crate::commands::library_dialogs::library_pick_folder,
             crate::commands::library_dialogs::library_pick_file,
+            crate::commands::library_dialogs::library_pick_file_in,
             crate::commands::library_dialogs::library_reveal,
             crate::native_shell_surfaces::library_native_menu_set_labels,
             crate::native_shell_surfaces::library_native_quit_answer,

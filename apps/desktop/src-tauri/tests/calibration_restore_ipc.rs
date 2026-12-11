@@ -21,7 +21,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use apply_support::{calibration_frames, catalogued, lights, meta, scan, scan_files, World, HA};
-use platevault_core::library::Library;
+use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::{
     AdoptionDestination, AdoptionSource, BetterMatch, CaptureMetadata, ExpectedAsset,
     ExpectedSession, InputKind, InputRef, LocationRole, NativePath, PinState, ViewMode,
@@ -103,7 +103,13 @@ fn root(location: &platevault_core::Location) -> std::path::PathBuf {
 }
 
 async fn dark_of(world: &World, session: Uuid) -> PinState {
-    world.catalog().session_calibration(session).await.expect("calibration").calibration.dark
+    world
+        .catalog()
+        .session_calibration(session, InventoryProbe::default())
+        .await
+        .expect("calibration")
+        .calibration
+        .dark
 }
 
 /// Adopt the master dark from a Results location into the Calibration
@@ -164,7 +170,7 @@ fn restoring_a_hidden_master_over_ipc_matches_the_waiting_and_keeps_each_pin() {
         let ha = world.session_of(&world.captures, HA[0]).await.id;
         let generation = world
             .catalog()
-            .session_calibration(ha)
+            .session_calibration(ha, InventoryProbe::default())
             .await
             .expect("calibration")
             .calibration

@@ -24,7 +24,9 @@ use crate::{LibraryError, MeasurementMethod, ProjectProgress, ProjectWarning};
 impl Library {
     /// The goal progress of Project `id`, in goal order, and its warnings.
     /// Goal met reads "in project" only; a warning is never a goal and never
-    /// blocks Apply. Read-only.
+    /// blocks Apply. A Closed or Archived Project reads the goals frozen in
+    /// its Close snapshot, so later Library changes leave them alone
+    /// (PRJ-FR-25, PRJ-AC-34). Read-only.
     ///
     /// # Errors
     /// `NotFound` for an unknown Project; `PersistenceFailure` when the
@@ -32,10 +34,14 @@ impl Library {
     pub async fn project_progress(&self, id: Uuid) -> Result<ProjectProgress, LibraryError> {
         let basis = self.catalog().project_progress_basis(id, &progress_method()).await?;
         let darks = self.catalog().project_dark_basis(id, &Rules).await?;
+        let goals = match self.catalog().closed_snapshot(id).await? {
+            Some(snapshot) => snapshot.goals,
+            None => basis.goals,
+        };
         Ok(ProjectProgress {
             project_id: basis.project_id,
             revision: basis.revision,
-            goals: basis.goals,
+            goals,
             warnings: exposure_warnings(&darks),
         })
     }

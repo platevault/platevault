@@ -84,7 +84,7 @@ const TEMPLATES: GoalTemplate[] = [
   { id: "tpl-1", name: "My LRGB", builtin: false, revision: 2, goals: [{ kind: "frame_count", channel: "L", goalFrames: 120 }] },
 ]
 
-const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", executable: nativePath("/Applications/PixInsight.app"), args: ["{view}"], capabilityEvidence: {}, revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", executable: nativePath("/Applications/PixInsight.app"), args: ["{view}"], correctionRoute: "patched_copies", capabilityEvidence: {}, revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
 
 export interface Catalog {
   locations: LocationState[]
@@ -463,9 +463,17 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         return state.templates
       case "prepare_profiles":
         return state.profiles
+      case "prepare_profile_detect":
+        return []
       case "pix_list_measurement_runs":
       case "calibration_list_adoptions":
+      case "activity_list_operations":
+      case "activity_running_operations":
         return []
+      case "planning_reminder_lead_time":
+        return { leadMinutes: 720, revision: 0 }
+      case "planning_reminder_status":
+        return { schedulerRunning: false, permission: { state: "not_determined" }, appClosedDelivery: { available: false, reason: "no_installed_scheduler" }, subscriptions: [], upcoming: [], deliveries: [] }
       default:
         return null
     }

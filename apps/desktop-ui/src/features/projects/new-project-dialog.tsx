@@ -84,7 +84,7 @@ function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject
         <ChoiceListField
           label={m.project_rigs()}
           value={rigIds}
-          options={(rigs.data ?? []).map((rig) => ({ value: rig.id, label: rig.name }))}
+          options={(rigs.data ?? []).map((rig) => ({ value: rig.id, label: rig.colorKind ? `${rig.name} · ${rig.colorKind === "mono" ? m.equipment_mono() : m.equipment_osc()}` : rig.name }))}
           onChange={setRigIds}
           empty={rigs.isPending ? m.common_loading() : <NoSavedRigs />}
         />
