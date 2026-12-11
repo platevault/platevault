@@ -133,7 +133,14 @@ impl Library {
                 .get(&TrashGroup::ProcessingFiles)
                 .filter(|_| ticked.contains(&TrashGroup::ProcessingFiles))
                 .map_or(Some(Vec::new()), |offer| {
-                    offer.approved().map(|token| split_token(token).1).collect()
+                    offer
+                        .approved()
+                        .map(|token| {
+                            split_token(token)
+                                .1
+                                .and_then(|tag| tag.paths.first()?.relative_path().ok())
+                        })
+                        .collect()
                 })
         });
         let mut plan = self
@@ -156,15 +163,13 @@ impl Library {
             // Each approved item is checked on its own: a refused or
             // unoffered item, changed or gone, stales nothing.
             let mut current = BTreeMap::new();
-            let mut present = BTreeSet::new();
             for planned in plan.rows.remove(&group).unwrap_or_default() {
-                present.extend(planned.candidate.files.iter().filter_map(|f| f.to_path_buf().ok()));
                 current.insert(row_hash(group, &planned)?, planned);
             }
             for token in offer.approved() {
-                let (hash, relative) = split_token(token);
+                let (hash, tag) = split_token(token);
                 let Some(planned) = current.remove(hash) else {
-                    refused.push(refusal(plan.processing.as_deref(), &present, relative));
+                    refused.push(refusal(group, plan.processing.as_deref(), tag));
                     continue;
                 };
                 // A copy the rejected-frames row moves isn't moved again.
@@ -233,6 +238,7 @@ impl Library {
                 frames.entry(frame).or_default().push(item.seq);
             }
         }
+        // Only an approved item gone or changed refuses the batch; refused frames and rejected duplicates never block the approved moves.
         self.refuse_partial_frames(storage, &frames, trash).await?;
         let operation = self.run_storage_operation(storage, Arc::clone(trash)).await?;
         let mut trashed = Vec::new();
@@ -666,55 +672,63 @@ fn reached_as_itself(project: &Path, relative: &Path) -> bool {
     })
 }
 
-/// The refusal of one approved item that no longer matches its review.
-/// A `Processing/` file's token names it: gone when nothing now sits at its
-/// path, changed when something does. A library copy's token carries only
-/// a hash, so it is named by the Project folder.
-// shortcut: no per-copy path in the digest token; add one if the caller
-// must point at a refused library copy.
-fn refusal(
-    processing: Option<&Path>,
-    present: &BTreeSet<PathBuf>,
-    relative: Option<PathBuf>,
-) -> TrashRefusal {
-    let (path, code, detail) = match relative {
-        Some(relative) => {
-            let full = processing.map_or_else(|| relative.clone(), |root| root.join(&relative));
-            if present.contains(&full) {
-                (full, ReasonCode::SourceDrift, "changed since its review")
-            } else {
-                (full, ReasonCode::SourceUnavailable, "gone since its review")
+/// What a digest token names beside its hash: the reviewed item's id and
+/// its paths, relative to `Processing/` for a `Processing/` file, else
+/// every library copy the row moves.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TokenTag {
+    id: Option<Uuid>,
+    paths: Vec<NativePath>,
+}
+
+/// The refusal of one approved item that no longer matches its review,
+/// named by the id and path its token carries. Classified by stat: gone
+/// when nothing sits at a reviewed path, changed when the file is there
+/// but no longer matches (or is no longer eligible, such as protected
+/// bytes).
+fn refusal(group: TrashGroup, processing: Option<&Path>, tag: Option<TokenTag>) -> TrashRefusal {
+    let absent = |path: &Path| fs::symlink_metadata(path).is_err();
+    let id = tag.as_ref().and_then(|tag| tag.id);
+    let paths: Vec<PathBuf> = tag
+        .map(|tag| tag.paths)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|path| match (group, processing) {
+            (TrashGroup::ProcessingFiles, Some(root)) => {
+                path.relative_path().ok().map(|relative| root.join(relative))
             }
-        }
-        None => (
-            processing.and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default(),
-            ReasonCode::SourceDrift,
-            "changed or gone since its review",
-        ),
+            _ => path.to_path_buf().ok(),
+        })
+        .collect();
+    let (path, code, detail) = match paths.iter().find(|path| absent(path)) {
+        Some(gone) => (gone.clone(), ReasonCode::SourceUnavailable, "gone since its review"),
+        None => match paths.first() {
+            Some(first) => (first.clone(), ReasonCode::SourceDrift, "changed since its review"),
+            None => (
+                processing.and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default(),
+                ReasonCode::SourceDrift,
+                "changed or gone since its review",
+            ),
+        },
     };
     TrashRefusal {
-        id: None,
+        id,
         path: NativePath::from_path(&path),
         reason: ItemReason::new(code, detail.to_string()),
     }
 }
 
-/// A digest token: its item hash and, for a `Processing/` row, the file's
-/// path relative to `Processing/`; `None` when the token names none or its
-/// path doesn't decode.
-fn split_token(token: &str) -> (&str, Option<PathBuf>) {
+/// A digest token: its item hash and what it names ([`TokenTag`]); `None`
+/// when the token names nothing or doesn't decode.
+fn split_token(token: &str) -> (&str, Option<TokenTag>) {
     let Some((hash, encoded)) = token.split_once('~') else { return (token, None) };
-    let path = hex::decode(encoded)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<NativePath>(&bytes).ok())
-        .and_then(|path| path.relative_path().ok());
-    (hash, path)
+    let tag = hex::decode(encoded).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    (hash, tag)
 }
 
-/// The token for `hash`, carrying the `Processing/` path `relative` when given.
-fn token(hash: String, relative: Option<&Path>) -> Result<String, LibraryError> {
-    let Some(relative) = relative else { return Ok(hash) };
-    let encoded = serde_json::to_vec(&NativePath::from_path(relative))
+/// The token for `hash`, carrying the item's id and paths.
+fn token(hash: &str, tag: &TokenTag) -> Result<String, LibraryError> {
+    let encoded = serde_json::to_vec(tag)
         .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
     Ok(format!("{hash}~{}", hex::encode(encoded)))
 }
@@ -733,16 +747,19 @@ fn review(plan: &Plan, trash: &dyn OsTrash) -> Result<TrashReview, LibraryError>
         let mut offer = Offer { hashes: Vec::new(), mask: vec![0_u8; rows.len().div_ceil(8)] };
         let mut offered_rows = Vec::new();
         for (index, row) in rows.iter().enumerate() {
-            let relative = match (group, &plan.processing) {
+            let paths = match (group, &plan.processing) {
                 (TrashGroup::ProcessingFiles, Some(processing)) => row
                     .candidate
                     .files
                     .first()
                     .and_then(|file| file.to_path_buf().ok())
-                    .and_then(|file| file.strip_prefix(processing).ok().map(Path::to_path_buf)),
-                _ => None,
+                    .and_then(|file| file.strip_prefix(processing).ok().map(NativePath::from_path))
+                    .into_iter()
+                    .collect(),
+                _ => row.candidate.files.clone(),
             };
-            offer.hashes.push(token(row_hash(group, row)?, relative.as_deref())?);
+            let tag = TokenTag { id: row.candidate.id, paths };
+            offer.hashes.push(token(&row_hash(group, row)?, &tag)?);
             if let Some((path, reason)) = unsupported(row, trash) {
                 refused.push(TrashRefusal { id: row.candidate.id, path, reason });
             } else {

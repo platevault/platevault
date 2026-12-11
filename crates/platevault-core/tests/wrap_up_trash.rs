@@ -689,6 +689,97 @@ async fn every_approved_file_changed_or_gone_is_named_and_nothing_moves() {
     assert_eq!(trash.moved(), Vec::<PathBuf>::new());
 }
 
+/// A `Processing/` file still on disk but no longer eligible, rewritten to
+/// the bytes of an offered master, is refused as changed, never as gone.
+#[tokio::test]
+async fn an_approved_file_rewritten_to_protected_bytes_is_changed_not_gone() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    past_clean_up(&world).await;
+    let master = write(&world, "Processing/WBPP/master/masterFlat_Ha.fit", b"master bytes");
+    let file = write(&world, "Processing/WBPP/a.xisf", b"first run");
+    let classification = Classification {
+        kind: InputKind::Flat,
+        master: Some(MasterEvidence {
+            basis: MasterBasis::HeaderStackCount,
+            stack_count: Some(30),
+            detector: "test".into(),
+        }),
+    };
+    world
+        .catalog()
+        .offer_processing_master(
+            world.project,
+            &NativePath::from_path(Path::new("WBPP/master/masterFlat_Ha.fit")),
+            &apply_support::digest(&master),
+            &classification,
+            None,
+        )
+        .await
+        .unwrap();
+    let trash = bin(&world);
+    let review = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+    let native = NativePath::from_path(&file);
+    assert!(
+        group(&review, TrashGroup::ProcessingFiles).items.iter().any(|i| i.files.contains(&native)),
+        "{review:#?}"
+    );
+    fs::write(&file, b"master bytes").unwrap();
+
+    let request = TrashRequest {
+        project_id: world.project,
+        digest: review.digest,
+        ticked: vec![TrashGroup::ProcessingFiles],
+    };
+    let error = world.library.wrap_up_trash(&request, trash.dyn_trash()).await.unwrap_err();
+
+    let response = error.response(None, None);
+    let named: Vec<(NativePath, ReasonCode)> =
+        response.refused.iter().map(|item| (item.path.clone(), item.reason.code)).collect();
+    assert_eq!(named, [(native, ReasonCode::SourceDrift)], "{response:#?}");
+    assert_eq!(trash.moved(), Vec::<PathBuf>::new());
+}
+
+/// A duplicate copy whose plan changed since review is refused with its own
+/// id and path, not the Project folder.
+#[tokio::test]
+async fn a_changed_duplicate_is_refused_with_its_id_and_path() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let (location, root) = second_location(&world, &[OIII[0]]).await;
+    held_at_trash(&world).await;
+    let trash = bin(&world);
+    let review = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+    let keeper = world.asset_at(&world.captures, OIII[0]).await;
+    let extra = world.asset_at(&location, OIII[0]).await;
+    world
+        .sql(
+            "UPDATE assets SET fingerprint = json_set(fingerprint, '$.identity.fileId', \
+             'refreshed') WHERE id = ?1",
+            &[&keeper.id.to_string()],
+        )
+        .await;
+
+    let request = TrashRequest {
+        project_id: world.project,
+        digest: review.digest,
+        ticked: vec![TrashGroup::DuplicateCopies],
+    };
+    let error = world.library.wrap_up_trash(&request, trash.dyn_trash()).await.unwrap_err();
+
+    let response = error.response(None, None);
+    let named: Vec<(Option<Uuid>, NativePath, ReasonCode)> = response
+        .refused
+        .iter()
+        .map(|item| (item.id, item.path.clone(), item.reason.code))
+        .collect();
+    assert_eq!(
+        named,
+        [(Some(extra.id), NativePath::from_path(&root.join(OIII[0])), ReasonCode::SourceDrift)],
+        "{response:#?}"
+    );
+    assert_eq!(trash.moved(), Vec::<PathBuf>::new());
+}
+
 /// STO-FR-04/15: the consent covers only the ticked rows. A `Processing/`
 /// file rewritten in place, size and mtime kept, after the review stales
 /// nothing when only the rejected frames were ticked: they all move.

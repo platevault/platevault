@@ -27,7 +27,7 @@ export function conflictOf<T>(command: LibraryCommand, identity: string | null, 
     failure: {
       source: "library",
       command,
-      error: { code: "conflict", identity, scope: null, retry: "review", currentRevision, successors: [], window: null, correction: null, field: null, drift: null },
+      error: { code: "conflict", identity, scope: null, retry: "review", currentRevision, successors: [], window: null, correction: null, field: null, drift: null, refused: [] },
     },
   }
 }
