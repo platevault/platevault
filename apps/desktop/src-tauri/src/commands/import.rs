@@ -21,9 +21,9 @@ use platevault_core::custody::trash::{OsTrash, SystemTrash};
 use platevault_core::import::ImportCheck;
 use platevault_core::library::Library;
 use platevault_core::{
-    ImportCalibrationChoice, ImportListEntry, ImportListState, ImportMode, ImportOperation,
-    ImportSession, ImportSourceSpec, InputKind, LocationRole, NamingFrameType, NativePath,
-    SavedSource, SavedSourceView, SplitLimits,
+    ImportCalibrationChoice, ImportCalibrationInput, ImportListEntry, ImportListState, ImportMode,
+    ImportOperation, ImportSession, ImportSourceSpec, InputKind, LocationRole, NamingFrameType,
+    NativePath, SavedSource, SavedSourceView, SplitLimits,
 };
 use tauri::State;
 use uuid::Uuid;
@@ -236,9 +236,11 @@ pub async fn import_choose_target(
 
 /// Confirm, refuse or postpone the suggested `kind` calibration for the
 /// session holding item `seq` (LIB-FR-24); `null` leaves it to matching.
+/// Accept names in `shown` the input the review showed.
 ///
 /// # Errors
-/// `InvalidInput` for an item in no session; `Conflict` for a stale revision.
+/// `InvalidInput` for an item in no session or an Accept without `shown`;
+/// `Conflict` for a stale revision or a suggestion that is no longer `shown`.
 #[tauri::command]
 #[specta::specta]
 pub async fn import_choose_calibration(
@@ -248,9 +250,10 @@ pub async fn import_choose_calibration(
     seq: u32,
     kind: InputKind,
     choice: Option<ImportCalibrationChoice>,
+    shown: Option<ImportCalibrationInput>,
 ) -> Reply<ImportOperation> {
     library
-        .choose_import_calibration(id, expected_revision, seq, kind, choice)
+        .choose_import_calibration(id, expected_revision, seq, kind, choice, shown.as_ref())
         .await
         .map_err(fail(Some(id)))
 }

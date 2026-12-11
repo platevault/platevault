@@ -56,17 +56,17 @@ use crate::naming::{names_no_folder, Rendered};
 use crate::{
     AssociationKind, AssociationState, Availability, CalibrationRules, CaptureMetadata,
     CorrectionInput, EntryKind, EvidenceItem, ExpectedAsset, ExpectedSession, FileIdentity,
-    FramingMargins, ImageTypeEvidence, ImportBlock, ImportCalibrationChoice, ImportChoice,
-    ImportDestination, ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord,
-    ImportKindState, ImportListEntry, ImportListState, ImportMode, ImportOperation,
-    ImportReceiving, ImportRecord, ImportRepinOptIn, ImportRig, ImportSession, ImportSessionTarget,
-    ImportSourceSpec, ImportState, ImportSummary, ImportTargetChoice, InputKind, IssueKind,
-    ItemOutcome, ItemPhase, ItemReason, KeptCopy, LibraryError, Location, LocationLifecycle,
-    LocationRole, NamingFrameType, NamingMetadata, NativePath, ObservationFingerprint, Provenance,
-    ReasonCode, RigFilters, SavedSource, SavedSourceView, ScanOperation, ScanState,
-    SettleObservation, SplitLimits, StorageItem, StorageItemDraft, StorageOperation,
-    StorageOperationKind, StorageOperationState, StorageRef, TargetCandidate, TransferDestination,
-    UnknownFilter, Writability, FRAMING_LABEL_FIELD,
+    FramingMargins, ImageTypeEvidence, ImportBlock, ImportCalibrationChoice,
+    ImportCalibrationInput, ImportChoice, ImportDestination, ImportDraft, ImportDuplicate,
+    ImportItem, ImportItemPhase, ImportItemRecord, ImportKindState, ImportListEntry,
+    ImportListState, ImportMode, ImportOperation, ImportReceiving, ImportRecord, ImportRepinOptIn,
+    ImportRig, ImportSession, ImportSessionTarget, ImportSourceSpec, ImportState, ImportSummary,
+    ImportTargetChoice, InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason, KeptCopy,
+    LibraryError, Location, LocationLifecycle, LocationRole, NamingFrameType, NamingMetadata,
+    NativePath, ObservationFingerprint, Provenance, ReasonCode, RigFilters, SavedSource,
+    SavedSourceView, ScanOperation, ScanState, SettleObservation, SplitLimits, StorageItem,
+    StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState, StorageRef,
+    TargetCandidate, TransferDestination, UnknownFilter, Writability, FRAMING_LABEL_FIELD,
 };
 
 /// How far apart the two settle checks of a source file are, at least.
@@ -326,9 +326,14 @@ impl Library {
     /// answer back and leaves the kind to matching. Applied once the
     /// session's lights are indexed.
     ///
+    /// Accept names the input the review showed in `shown`: the suggestion is
+    /// read again now, because the import revision does not move when the
+    /// library does, and Accept pins only that input.
+    ///
     /// # Errors
-    /// `InvalidInput` for an item in no session; otherwise as
-    /// [`Self::set_import_type`].
+    /// `InvalidInput` for an item in no session, or an Accept without `shown`;
+    /// `Conflict` when the suggestion is no longer `shown`, so the review
+    /// reads the preview again; otherwise as [`Self::set_import_type`].
     pub async fn choose_import_calibration(
         &self,
         id: Uuid,
@@ -336,19 +341,34 @@ impl Library {
         seq: u32,
         kind: InputKind,
         choice: Option<ImportCalibrationChoice>,
+        shown: Option<&ImportCalibrationInput>,
     ) -> Result<ImportOperation, LibraryError> {
         let reviewed = if choice == Some(ImportCalibrationChoice::Accept) {
+            let shown = shown.ok_or_else(|| {
+                LibraryError::InvalidInput(format!(
+                    "Accept names the {} input the review showed",
+                    kind.as_str()
+                ))
+            })?;
             let current = self.import_operation(id).await?;
             let state = current
                 .sessions
                 .iter()
                 .find(|session| session.items.contains(&seq))
-                .and_then(|session| session.calibration.iter().find(|shown| shown.kind == kind))
-                .map(|shown| &shown.state);
+                .and_then(|session| session.calibration.iter().find(|review| review.kind == kind))
+                .map(|review| &review.state);
             match state {
                 Some(
                     ImportKindState::Suggested { input, .. } | ImportKindState::Pinned { input },
-                ) => Some(input.clone()),
+                ) if input == shown => Some(input.clone()),
+                Some(ImportKindState::Suggested { .. } | ImportKindState::Pinned { .. }) => {
+                    // The library changed under the review: show it again.
+                    return Err(LibraryError::Conflict {
+                        id,
+                        current: current.revision,
+                        successors: Vec::new(),
+                    });
+                }
                 _ => {
                     return Err(LibraryError::InvalidInput(format!(
                         "the session of item {seq} has no {} suggestion to accept",

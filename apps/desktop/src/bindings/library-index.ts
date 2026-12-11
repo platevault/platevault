@@ -1620,11 +1620,19 @@ export const commands = {
 	/**
 	 *  Confirm, refuse or postpone the suggested `kind` calibration for the
 	 *  session holding item `seq` (LIB-FR-24); `null` leaves it to matching.
+	 *  Accept names in `shown` the input the review showed.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for an item in no session; `Conflict` for a stale revision.
+	 *  `InvalidInput` for an item in no session or an Accept without `shown`;
+	 *  `Conflict` for a stale revision or a suggestion that is no longer `shown`.
 	 */
-	importChooseCalibration: (id: string, expectedRevision: number, seq: number, kind: InputKind, choice: "accept" | "no" | "later" | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_calibration", { id, expectedRevision, seq, kind, choice })),
+	importChooseCalibration: (id: string, expectedRevision: number, seq: number, kind: InputKind, choice: "accept" | "no" | "later" | null, shown: {
+	/**  The library input's id; `None` for a raw set of this import. */
+	inputId: string | null,
+	/**  The import's items forming it; empty for a library input. */
+	items: number[],
+	captured?: string | null,
+} | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_calibration", { id, expectedRevision, seq, kind, choice, shown })),
 	/**
 	 *  Tick or untick one library session to repin to the raw set that
 	 *  calibration item `seq` belongs to (LIB-FR-25, LIB-FR-29).

@@ -2270,6 +2270,7 @@ async fn start_accepts_only_the_suggestion_review_showed() {
             seq,
             InputKind::Flat,
             Some(ImportCalibrationChoice::Accept),
+            Some(input),
         )
         .await
         .unwrap();
@@ -2290,6 +2291,60 @@ async fn start_accepts_only_the_suggestion_review_showed() {
 }
 
 #[tokio::test]
+async fn accept_refuses_a_suggestion_that_changed_after_review() {
+    let fixture = Fixture::new().await;
+    flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
+    index_captures(&fixture).await;
+    let card = &fixture.card;
+    light(&card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let f1 = suggested_flat(&preview.sessions[0]);
+
+    // Better flats reach the library between review and Accept.
+    flat(&fixture.captures.join("flats/F2_001.fits"), "Ha", "2026-04-10T21:00:00");
+    index_captures(&fixture).await;
+    let accept = |revision, shown| {
+        fixture.library.choose_import_calibration(
+            preview.id,
+            revision,
+            seq,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::Accept),
+            shown,
+        )
+    };
+    let stale = accept(preview.revision, Some(&f1)).await;
+    assert!(
+        matches!(stale, Err(LibraryError::Conflict { .. })),
+        "F1 is no longer shown: {stale:?}"
+    );
+
+    // Review reads the preview again and shows F2; accepting it pins F2.
+    let again = fixture.library.import_operation(preview.id).await.unwrap();
+    let f2 = suggested_flat(&again.sessions[0]);
+    assert_ne!(f2, f1, "the premise: F2 replaced F1 as the suggestion");
+    let accepted = accept(again.revision, Some(&f2)).await.unwrap();
+    let trash = fixture.trash();
+    fixture.run(&accepted, ImportMode::Copy, &trash).await;
+    let (_, calibration) = session_flat(&fixture).await;
+    match &calibration.flat {
+        PinState::Pinned { target, origin: PinOrigin::Confirmed } => {
+            assert_eq!(Some(target.input.id()), f2.input_id, "the shown F2 is confirmed");
+        }
+        other => panic!("the shown F2 is confirmed: {other:?}"),
+    }
+}
+
+/// The flat input `session` suggests in review.
+fn suggested_flat(session: &ImportSession) -> ImportCalibrationInput {
+    match &kind_review(session, InputKind::Flat).state {
+        ImportKindState::Suggested { input, .. } => input.clone(),
+        other => panic!("a flat is suggested: {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn start_confirms_the_reviewed_suggestion() {
     let fixture = Fixture::new().await;
     flat(&fixture.captures.join("flats/F1_001.fits"), "Ha", "2026-04-09T21:00:00");
@@ -2305,6 +2360,7 @@ async fn start_confirms_the_reviewed_suggestion() {
             preview.sessions[0].items[0],
             InputKind::Flat,
             Some(ImportCalibrationChoice::Accept),
+            Some(&suggested_flat(&preview.sessions[0])),
         )
         .await
         .unwrap();
@@ -2415,6 +2471,7 @@ async fn a_no_chosen_in_review_is_recorded_on_the_imported_session() {
             seq,
             InputKind::Bias,
             Some(ImportCalibrationChoice::No),
+            None,
         )
         .await;
     assert!(matches!(stale, Err(LibraryError::Conflict { .. })), "{stale:?}");
@@ -2426,6 +2483,7 @@ async fn a_no_chosen_in_review_is_recorded_on_the_imported_session() {
             seq,
             InputKind::Bias,
             Some(ImportCalibrationChoice::No),
+            None,
         )
         .await
         .unwrap();
