@@ -51,6 +51,47 @@ function DialogOverlay({
   )
 }
 
+const TABBABLE = 'a[href],button,input,select,textarea,summary,[contenteditable="true"],[tabindex]'
+
+/**
+ * Keeps Tab and Shift+Tab inside the dialog (WCAG 2.4.3). Base UI's focus guards alone let focus
+ * fall through to the page behind in Chromium and the webview (J16 S6), so wrap at the ends here.
+ */
+function trapTab(event: KeyboardEvent, popup: HTMLElement) {
+  if (event.key !== "Tab") return
+  const stops = Array.from(popup.querySelectorAll<HTMLElement>(TABBABLE)).filter(
+    (el) => el.tabIndex >= 0 && !el.hasAttribute("disabled") && !el.closest("[inert],[hidden]")
+  )
+  const first = stops[0]
+  const last = stops[stops.length - 1]
+  const active = document.activeElement
+  if (!first || !last) {
+    event.preventDefault()
+    popup.focus()
+  } else if (event.shiftKey && (active === first || active === popup || !popup.contains(active))) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && (active === last || !popup.contains(active))) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
+/** A ref for the popup that installs `trapTab`; it also forwards the caller's ref. */
+function useTabTrap(forwarded: React.Ref<HTMLDivElement> | undefined) {
+  return React.useCallback(
+    (node: HTMLDivElement | null) => {
+      if (typeof forwarded === "function") forwarded(node)
+      else if (forwarded) (forwarded as React.RefObject<HTMLDivElement | null>).current = node
+      if (!node) return
+      const onKeyDown = (event: KeyboardEvent) => trapTab(event, node)
+      node.addEventListener("keydown", onKeyDown, true)
+      return () => node.removeEventListener("keydown", onKeyDown, true)
+    },
+    [forwarded]
+  )
+}
+
 function DialogContent({
   className,
   children,
@@ -63,6 +104,8 @@ function DialogContent({
   size?: DialogSize
 }) {
   const m = useMessages()
+  const { ref, ...rest } = props
+  const popupRef = useTabTrap(ref)
   return (
     <DialogPortal>
       <DialogOverlay />
@@ -77,7 +120,8 @@ function DialogContent({
           DIALOG_WIDTH[size],
           className
         )}
-        {...props}
+        {...rest}
+        ref={popupRef}
       >
         {children}
         {showCloseButton && (
