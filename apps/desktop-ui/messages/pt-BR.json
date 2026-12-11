@@ -4668,6 +4668,7 @@
   ],
   "session_confirms_target": "Confirma {name} como Alvo",
   "session_pointing_mismatch": "Apontamento divergente",
+  "session_pointing_mismatch_detail": "O apontamento da sessão está fora da área de {name}.",
   "review_bulk_mark_title": [
     {
       "declarations": [
