@@ -2114,6 +2114,28 @@ export const commands = {
 	 */
 	manifestRevealInOs: (request: ManifestRevealRequest) => typedError<null, string>(__TAURI_INVOKE("manifest_reveal_in_os", { request })),
 	/**
+	 *  `project.manifest.export_copy` — copy a manifest file into a folder.
+	 * 
+	 *  Every attempt records one `manifest.export.copy` audit event with
+	 *  `outcome` `success` or `failure` (FR-005). Never overwrites.
+	 * 
+	 *  # Errors
+	 *  `"manifest.not_found"`, `"manifest.export_exists"`,
+	 *  `"manifest.export_failed"` or `"internal"`.
+	 */
+	manifestExportCopy: (request: ManifestExportRequest) => typedError<ManifestExportResponse, ManifestOpError_Serialize>(__TAURI_INVOKE("manifest_export_copy", { request })),
+	/**
+	 *  `project.manifest.detect_existing` — list manifest files already in the
+	 *  folder a new project will use, as `notes/manifest-*.md` paths (FR-006).
+	 *  A matching file whose name is not valid UTF-8 is reported in `skipped`.
+	 * 
+	 *  # Errors
+	 *  `"path.invalid"` when the path cannot be anchored; `"internal"` when the
+	 *  folder lookup fails in the database; `"manifest.scan_failed"` when the
+	 *  `notes/` folder or a matching entry cannot be read.
+	 */
+	manifestDetectExisting: (request: ManifestDetectRequest) => typedError<ManifestDetectResponse, ManifestOpError_Serialize>(__TAURI_INVOKE("manifest_detect_existing", { request })),
+	/**
 	 *  `preparedview.list` — list all prepared source views for a project.
 	 * 
 	 *  # Errors
@@ -6925,6 +6947,20 @@ export type ManifestBodyDto_Serialize = {
 	notes?: string | null,
 };
 
+/**  Request for `project.manifest.detect_existing`. */
+export type ManifestDetectRequest = {
+	/**  The project path exactly as the wizard sends it to `projects.create`. */
+	path: string,
+};
+
+/**  Result of `project.manifest.detect_existing`. */
+export type ManifestDetectResponse = {
+	/**  `notes/manifest-*.md` paths, sorted by name. */
+	files: string[],
+	/**  Files that look like manifests but are not in `files`, and why. */
+	skipped: ManifestScanWarning[],
+};
+
 /**  Full manifest including structured body. */
 export type ManifestDto = ManifestDto_Serialize | ManifestDto_Deserialize;
 
@@ -6948,6 +6984,19 @@ export type ManifestDto_Serialize = {
 	path: string,
 	version: number,
 	body: ManifestBodyDto_Serialize,
+};
+
+/**  Request for `project.manifest.export_copy`. */
+export type ManifestExportRequest = {
+	manifestId: string,
+	/**  Absolute folder the copy is written into, keeping the manifest's name. */
+	destinationDir: string,
+};
+
+/**  Result of `project.manifest.export_copy`. */
+export type ManifestExportResponse = {
+	/**  Absolute path of the written copy. */
+	path: string,
 };
 
 /**  Thin request wrapper for `project.manifest.get`. */
@@ -7025,6 +7074,24 @@ export type ManifestRevealRequest = {
 	/**  Absolute path of the manifest file to reveal. */
 	path: string,
 };
+
+/**  A file the manifest scan left out of the list. */
+export type ManifestScanWarning = {
+	/**  Why the file was left out. */
+	code: ManifestScanWarningCode,
+	/**  The file name for display only; it may not match the name on disk. */
+	name: string,
+	/**
+	 *  Opaque stable key for the entry: the hex of its raw OS name. Two
+	 *  entries that display the same have different ids.
+	 */
+	id: string,
+};
+
+/**  Why the manifest scan left a file out. */
+export type ManifestScanWarningCode = 
+/**  The file name is not valid UTF-8, so it has no exact text name. */
+"name_not_utf8";
 
 /**  Lightweight summary for the manifest list drawer accordion. */
 export type ManifestSummaryDto = {
@@ -7297,12 +7364,12 @@ export type MosaicEdgeRecord_Deserialize = {
 	rightPanelRevisionId: LegacyCanonicalId,
 	overlapPercent: FiniteDecimal,
 	residualSkyRotationDeg: FiniteDecimal,
-	/**  Absent while `mosaic_edge_evidence` stores no allowed interval. */
+	/**  Absent while no `relation_evidence` envelope is stored for the edge. */
 	allowedResidualRotationRangesDeg: BoundedList<ContractRange<FiniteDecimal>> | null,
 	parityMatch: boolean,
 	/**
-	 *  Absent while `mosaic_edge_evidence` stores no acquisition-geometry
-	 *  result; absence is unknown, never compatible.
+	 *  Absent while no `relation_evidence` envelope is stored for the edge,
+	 *  or when its result is unknown; absence is never compatible.
 	 */
 	acquisitionGeometryCompatible: boolean | null,
 	/**  Absent while no `relation_evidence` envelope is stored for the edge. */
@@ -7322,12 +7389,12 @@ export type MosaicEdgeRecord_Serialize = {
 	rightPanelRevisionId: LegacyCanonicalId,
 	overlapPercent: FiniteDecimal,
 	residualSkyRotationDeg: FiniteDecimal,
-	/**  Absent while `mosaic_edge_evidence` stores no allowed interval. */
+	/**  Absent while no `relation_evidence` envelope is stored for the edge. */
 	allowedResidualRotationRangesDeg?: BoundedList<ContractRange<FiniteDecimal>> | null,
 	parityMatch: boolean,
 	/**
-	 *  Absent while `mosaic_edge_evidence` stores no acquisition-geometry
-	 *  result; absence is unknown, never compatible.
+	 *  Absent while no `relation_evidence` envelope is stored for the edge,
+	 *  or when its result is unknown; absence is never compatible.
 	 */
 	acquisitionGeometryCompatible?: boolean | null,
 	/**  Absent while no `relation_evidence` envelope is stored for the edge. */
@@ -7895,10 +7962,10 @@ export type PanelGroupRevision_Deserialize = {
 	 */
 	representativeEvidenceId: CanonicalId | null,
 	/**
-	 *  Absent while the revision stores no `matching_settings_revision` link:
-	 *  migration 0001 keeps only the configuration version, which is a
-	 *  different number (data-model.md, "Settings revision against
-	 *  configuration version") and never stands in for it.
+	 *  Absent while the revision stores no `matching_settings_revision` link
+	 *  (one written before migration 0002, or with no settings head). The
+	 *  configuration version is a different number (data-model.md, "Settings
+	 *  revision against configuration version") and never stands in for it.
 	 */
 	matchingSettingsRevision: number | null,
 	acceptedAt: Rfc3339Timestamp,
@@ -7926,10 +7993,10 @@ export type PanelGroupRevision_Serialize = {
 	 */
 	representativeEvidenceId?: CanonicalId | null,
 	/**
-	 *  Absent while the revision stores no `matching_settings_revision` link:
-	 *  migration 0001 keeps only the configuration version, which is a
-	 *  different number (data-model.md, "Settings revision against
-	 *  configuration version") and never stands in for it.
+	 *  Absent while the revision stores no `matching_settings_revision` link
+	 *  (one written before migration 0002, or with no settings head). The
+	 *  configuration version is a different number (data-model.md, "Settings
+	 *  revision against configuration version") and never stands in for it.
 	 */
 	matchingSettingsRevision?: number | null,
 	acceptedAt: Rfc3339Timestamp,
