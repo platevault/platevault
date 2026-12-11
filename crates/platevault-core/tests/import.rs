@@ -1911,6 +1911,91 @@ async fn the_catalog_start_refuses_a_saved_answer_whose_camera_was_deleted() {
     assert!(source.exists(), "the source stays");
 }
 
+/// Round 6 (1): a chosen camera whose model was edited away no longer
+/// answers. Recheck asks again offering only the camera of the model left,
+/// with none chosen, and Move refuses with nothing moved: the dark is never
+/// linked to a camera the user did not choose.
+#[tokio::test]
+async fn an_answer_whose_camera_model_was_edited_away_asks_again_and_start_refuses() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, b) = two_cameras(library).await;
+    let source = dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    let edited = Camera { model: "ZWO ASI294MM Pro".into(), ..a.clone() };
+    library.catalog().save_cameras(&[edited]).await.unwrap();
+
+    let rechecked = library.recheck_import(chosen.id, chosen.revision, CHECK).await.unwrap();
+    let asked = item(&rechecked, "darks/dark_1.fits").camera.clone().expect("asked again");
+    assert_eq!(asked.chosen, None, "an answer no longer of the model is no answer");
+    let offered: Vec<Uuid> = asked.choices.iter().map(|option| option.camera_id).collect();
+    assert_eq!(offered, vec![b.id]);
+    refused_camera(
+        &library.start_import(rechecked.id, rechecked.revision, ImportMode::Move).await,
+        "dark_1.fits",
+    );
+    let shown = library.import_operation(rechecked.id).await.unwrap();
+    assert_eq!(shown.state, ImportState::Previewed, "never started");
+    assert!(source.exists(), "the source stays");
+    assert!(raw_set_cameras(library).await.is_empty(), "nothing links to B");
+}
+
+/// Round 6 (2): with every camera of the model deleted, Recheck still asks
+/// the answered dark, with no choice left, and Start refuses it.
+#[tokio::test]
+async fn an_answer_with_no_camera_of_its_model_left_stays_asked_and_start_refuses() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, b) = two_cameras(library).await;
+    let source = dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    library.catalog().delete_camera(a.id, a.revision).await.unwrap();
+    library.catalog().delete_camera(b.id, b.revision).await.unwrap();
+
+    let rechecked = library.recheck_import(chosen.id, chosen.revision, CHECK).await.unwrap();
+    let asked = item(&rechecked, "darks/dark_1.fits").camera.clone().expect("still asked");
+    assert_eq!(asked.chosen, None);
+    assert!(asked.choices.is_empty(), "no matching camera: {asked:?}");
+    refused_camera(
+        &library.start_import(rechecked.id, rechecked.revision, ImportMode::Move).await,
+        "dark_1.fits",
+    );
+    assert!(source.exists(), "the source stays");
+}
+
+/// Round 6 (3): a frame retyped as a flat needs no camera, so the stale
+/// answer it kept from its dark days neither asks nor blocks Start.
+#[tokio::test]
+async fn a_frame_retyped_as_a_flat_ignores_its_stale_camera_answer() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, _) = two_cameras(library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    let flat = library
+        .set_import_type(chosen.id, chosen.revision, one[0], Some(NamingFrameType::Flat))
+        .await
+        .unwrap();
+    library.catalog().delete_camera(a.id, a.revision).await.unwrap();
+
+    let rechecked = library.recheck_import(flat.id, flat.revision, CHECK).await.unwrap();
+    let shown = item(&rechecked, "darks/dark_1.fits");
+    assert_eq!(shown.phase, ImportItemPhase::Ready, "{shown:?}");
+    assert_eq!(shown.camera, None, "a flat is never asked");
+    let started =
+        library.start_import(rechecked.id, rechecked.revision, ImportMode::Copy).await.unwrap();
+    assert_eq!(started.state, ImportState::Running);
+}
+
 /// Round 4 (B): neither an abandoned preview nor an excluded file of a
 /// started import holds the camera chosen for it.
 #[tokio::test]
@@ -1919,7 +2004,7 @@ async fn abandoned_and_excluded_choices_never_block_deleting_a_camera() {
     let library = &fixture.library;
     let (a, b) = two_cameras(library).await;
     dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
-    dark(&fixture.card.join("other/dark_2.fits"), "2026-10-15T12:00:00");
+    light(&fixture.card.join("other/light_1.fits"), Some("NGC7000"), "Ha", "2026-10-15T23:00:00");
     let abandoned = fixture.preview().await;
     let one = seqs(&abandoned, &["darks/dark_1.fits"]);
     library.choose_import_camera(abandoned.id, abandoned.revision, &one, b.id).await.unwrap();

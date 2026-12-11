@@ -15,9 +15,9 @@ use time::Date;
 use uuid::Uuid;
 
 use crate::{
-    Availability, CaptureKey, CaptureMetadata, EntryEvidence, FileIdentity, ItemReason,
-    LocationRole, NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, Revision,
-    SplitLimits,
+    Availability, Camera, CameraResolution, CaptureKey, CaptureMetadata, EntryEvidence,
+    FileIdentity, ItemReason, LocationRole, NamingFallback, NamingFrameType, NativePath,
+    ObservationFingerprint, Revision, SplitLimits,
 };
 
 /// A source folder saved under a name, for Import new.
@@ -277,7 +277,9 @@ pub enum ImportTargetChoice {
 pub struct ImportCameraQuestion {
     /// The camera model the header names.
     pub model: String,
-    /// The cameras of that model, in id order.
+    /// The cameras of that model, in id order. Empty when no camera of the
+    /// rigs matches any more: the user adds a matching camera and rechecks,
+    /// or excludes the file.
     pub choices: Vec<ImportCameraOption>,
     /// The camera the user chose, while it is still one of `choices`.
     pub chosen: Option<Uuid>,
@@ -291,6 +293,56 @@ pub struct ImportCameraOption {
     pub camera_id: Uuid,
     /// The camera's alias, else its model.
     pub name: String,
+}
+
+/// Whether a frame needs a camera answer, judged against the rigs' cameras
+/// now (LIB-FR-26, LIB-AC-28). Recheck, the import view and Start all read
+/// it from [`camera_choice_state`], so they never disagree.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CameraChoiceState {
+    /// Not a dark or bias, no header model, or one camera (or none) of its
+    /// model and no answer given: it matches by model and never blocks. A
+    /// stale answer is ignored.
+    NotNeeded,
+    /// The answer is one of the cameras its model names now.
+    Valid { camera_id: Uuid, candidates: Vec<Uuid> },
+    /// Several cameras of its model and no answer, or an answer that is no
+    /// longer one of them (deleted, or its model edited). `candidates` may be
+    /// empty. Start refuses it until answered or excluded.
+    NeedsAnswer { candidates: Vec<Uuid> },
+}
+
+/// The camera answer `record` needs against the current `cameras`: the
+/// candidates are recomputed from the header model each time, and a saved
+/// answer counts only while it is still one of them.
+#[must_use]
+pub fn camera_choice_state(record: &ImportItemRecord, cameras: &[Camera]) -> CameraChoiceState {
+    let asked = matches!(
+        record.item.frame_type(),
+        Some(
+            NamingFrameType::Dark
+                | NamingFrameType::Bias
+                | NamingFrameType::MasterDark
+                | NamingFrameType::MasterBias
+        )
+    );
+    let model = record.metadata.as_ref().and_then(|metadata| metadata.camera.as_deref());
+    let Some(model) = model.map(str::trim).filter(|model| asked && !model.is_empty()) else {
+        return CameraChoiceState::NotNeeded;
+    };
+    let candidates = match Camera::resolve_model(cameras, model) {
+        CameraResolution::Unknown => Vec::new(),
+        CameraResolution::Model { camera_id } => vec![camera_id],
+        CameraResolution::Choose { camera_ids } => camera_ids,
+    };
+    match record.item.camera_choice {
+        Some(camera_id) if candidates.contains(&camera_id) => {
+            CameraChoiceState::Valid { camera_id, candidates }
+        }
+        Some(_) => CameraChoiceState::NeedsAnswer { candidates },
+        None if candidates.len() > 1 => CameraChoiceState::NeedsAnswer { candidates },
+        None => CameraChoiceState::NotNeeded,
+    }
 }
 
 /// The last settle check of a source file.
