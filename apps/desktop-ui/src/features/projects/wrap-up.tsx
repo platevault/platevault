@@ -85,7 +85,7 @@ export interface WrapUpChrome {
 export function useWrapUp(header: ProjectHeader): WrapUpChrome {
   const m = useMessages()
   const read = useQuery(wrapUpStatusQuery(header.id))
-  const status: WrapUpStatus = read.data ?? { projectId: header.id, lifecycle: header.lifecycle, desiredRevision: header.revision, blocker: null, records: [], current: null }
+  const status: WrapUpStatus = read.data ?? { projectId: header.id, lifecycle: header.lifecycle, desiredRevision: header.revision, blocker: null, records: [], current: null, transitions: [] }
   const locked = isLocked(status.lifecycle)
   const viewLink: StepLink = { to: "/projects/$projectId", params: { projectId: header.id }, search: { stage: "view" } }
   const [open, setOpen] = useState(false)
