@@ -10,7 +10,7 @@
 import type { ActionResult, HomeCriteria, PlanCriteria } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
-import { type CriteriaDraft, type CriteriaField, criteriaErrors, criteriaOf, draftOf } from "@/components/domain/plan-criteria"
+import { type CriteriaDraft, type CriteriaField, criteriaErrors, criteriaOf, homeDraftOf } from "@/components/domain/plan-criteria"
 import { PlanCriteriaFields } from "@/components/domain/plan-criteria-fields"
 
 /** Maps PlanCriteria's stable refusal paths to the fields in its shared editor. */
@@ -30,7 +30,7 @@ export interface PlanCriteriaDialogProps {
 
 export function PlanCriteriaDialog({ record, open, onOpenChange, save }: PlanCriteriaDialogProps) {
   const m = useMessages()
-  const { values, set, shown, refusing } = useDialogForm<CriteriaDraft>(open, () => draftOf(record.criteria))
+  const { values, set, shown, refusing } = useDialogForm<CriteriaDraft>(open, () => homeDraftOf(record.criteria))
   const errors = criteriaErrors(m, values)
   const label = m.home_save_criteria()
   return (
@@ -50,7 +50,7 @@ export function PlanCriteriaDialog({ record, open, onOpenChange, save }: PlanCri
         },
       }}
     >
-      <PlanCriteriaFields values={values} set={set} errorOf={(field) => shown(errors, field)} />
+      <PlanCriteriaFields moon={false} values={values} set={set} errorOf={(field) => shown(errors, field)} />
     </FormDialog>
   )
 }
