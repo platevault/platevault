@@ -5235,6 +5235,7 @@ impl Inheritance<'_> {
     ) -> Option<Association> {
         let mut first: Option<&Association> = None;
         let mut shared = true;
+        let mut recorded_agrees = true;
         let mut user_decided = false;
         let mut values = BTreeSet::new();
         for asset in self.members {
@@ -5251,6 +5252,7 @@ impl Inheritance<'_> {
                     );
                     let first = *first.get_or_insert(association);
                     shared &= association.subject_id == first.subject_id;
+                    recorded_agrees &= association.recorded == first.recorded;
                 }
                 // A conflict still waiting for the user's review is carried
                 // forward with its values; it never dissolves into a fresh guess.
@@ -5278,6 +5280,9 @@ impl Inheritance<'_> {
                 session_id: self.session_id,
                 observation_basis,
                 decision_revision: 0,
+                // Predecessors that recorded different histories leave the
+                // merged session's history unknown.
+                recorded: if recorded_agrees { first.recorded.clone() } else { None },
                 ..first.clone()
             });
         }

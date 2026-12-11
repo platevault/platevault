@@ -1432,6 +1432,61 @@ async fn inherited_confirmation_conflicts_survive_automatic_rescans_and_regroups
     assert_eq!(tree(&fx.root), before, "headers unchanged");
 }
 
+/// Regroup keeps a shared confirmation but inherits the recorded snapshot only
+/// when every predecessor recorded the same one; otherwise history is unknown.
+#[tokio::test]
+async fn regroup_inherits_the_recorded_association_only_when_predecessors_agree() {
+    let fx = Fixture::new();
+    let names = ["Ha_001.fits", "Ha_002.fits", "OIII_001.fits"];
+    for name in names {
+        fx.write(name, name.as_bytes());
+    }
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    scan(&catalog, &fx, &location, &names).await;
+    let sessions = catalog.list_sessions(&SessionQuery::default()).await.unwrap();
+    let ha = sessions.iter().find(|s| s.session.asset_ids.len() == 2).unwrap().session.clone();
+    let oiii = sessions.iter().find(|s| s.session.asset_ids.len() == 1).unwrap().session.clone();
+    let ngc = catalog.save_target(&target("NGC 7000", "ngc 7000"), None).await.unwrap();
+    let ic = catalog.save_target(&target("IC 5070", "ic 5070"), None).await.unwrap();
+
+    // The Ha session had recorded IC 5070; the OIII session recorded nothing.
+    let assessed = assessment(&catalog, ha.id).await;
+    catalog
+        .record_suggestions(&[SuggestedAssociation {
+            session_id: ha.id,
+            grouping_revision: ha.grouping_revision,
+            kind: AssociationKind::Target,
+            subject_id: Some(ic.candidate.id),
+            state: AssociationState::Suggested,
+            evidence: vec![EvidenceItem::Alias { normalized: "ic 5070".into(), agrees: true }],
+            provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
+            expected_observations: assessed.observations.clone(),
+            expected_decisions: assessed.decisions.clone(),
+            expected_observation_revisions: assessed.sequences.clone(),
+        }])
+        .await
+        .unwrap();
+    let ha = catalog.session(ha.id).await.unwrap().summary.session;
+    catalog.associate_target(&[expected_session(&ha)], ngc.candidate.id).await.unwrap();
+    catalog.associate_target(&[expected_session(&oiii)], ngc.candidate.id).await.unwrap();
+
+    let assets = catalog.location_assets(location.id).await.unwrap();
+    let moved = by_name(&assets, "OIII_001.fits").clone();
+    let correction =
+        vec![CorrectionInput { asset_id: moved.id, field: "filter".into(), value: "Ha".into() }];
+    let outcome = catalog
+        .apply_correction_and_regroup(&[expected(&moved)], &correction, group)
+        .await
+        .unwrap();
+    let merged = catalog.session(outcome.sessions[0].id).await.unwrap();
+    let target_row =
+        merged.associations.iter().find(|a| a.kind == AssociationKind::Target).unwrap();
+    assert_eq!(target_row.state, AssociationState::Confirmed);
+    assert_eq!(target_row.subject_id, Some(ngc.candidate.id));
+    assert!(target_row.recorded.is_none(), "mixed history is not inherited: {target_row:?}");
+}
+
 fn registration_at(path: &Path) -> LocationRegistration {
     LocationRegistration {
         name: path.file_name().unwrap().to_string_lossy().into_owned(),

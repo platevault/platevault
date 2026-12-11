@@ -3337,7 +3337,9 @@ export type Association_Deserialize = {
 	 *  it: the automatic subject and state, or Unresolved with no subject when
 	 *  nothing was recorded. `None` while the row is still the automatic
 	 *  record, and for a confirmation made before this was kept. The first
-	 *  confirmation's snapshot stays through later ones.
+	 *  confirmation's snapshot stays through later ones. A regrouped session
+	 *  inherits it only when every predecessor recorded the same one; mixed
+	 *  history leaves it `None`.
 	 */
 	recorded?: RecordedAssociation | null,
 };
@@ -3356,7 +3358,9 @@ export type Association_Serialize = {
 	 *  it: the automatic subject and state, or Unresolved with no subject when
 	 *  nothing was recorded. `None` while the row is still the automatic
 	 *  record, and for a confirmation made before this was kept. The first
-	 *  confirmation's snapshot stays through later ones.
+	 *  confirmation's snapshot stays through later ones. A regrouped session
+	 *  inherits it only when every predecessor recorded the same one; mixed
+	 *  history leaves it `None`.
 	 */
 	recorded: RecordedAssociation | null,
 };
