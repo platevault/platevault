@@ -334,7 +334,12 @@ to for a given change, and how to run it on their operating system.
   those checks run tests depends on the files changed: `integration` runs when
   Rust, frontend, script or spec-contract files change (`ci.yml:287-289`), and
   otherwise `integration-idle` publishes the same checks without running tests
-  (`ci.yml:884-893`). Rust tests run only when Rust files change, and may run
+  (`ci.yml:884-893`). Rust tests run only when CI selects the Rust lane
+  (`scripts/ci/decide-lanes.sh:13`): a changed path matches the `rust` filter
+  (`crates/**`, `apps/desktop/src-tauri/**`, `tests/**`, `**/*.rs`,
+  `assets/seed/**`), `force_full_rust` (`**/Cargo.toml`, `Cargo.lock`) or
+  `force_full_shared` (`justfile`, `scripts/**`, `.github/workflows/ci.yml`)
+  in `ci.yml:143-174`, or matches no filter at all. They may run
   no tests (an empty scoped set) or the whole workspace (a Rust file outside
   every workspace member selects `ALL`, `scripts/ci-affected-crates.sh:79-84`;
   `ALL` or an empty selection runs the workspace, `ci.yml:617-654`). Frontend
