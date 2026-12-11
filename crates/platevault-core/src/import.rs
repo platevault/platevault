@@ -472,11 +472,12 @@ impl Library {
     /// Refuse Start unless each calibration session the Ready darks and bias
     /// join names one camera (LIB-FR-26, LIB-AC-28): the camera each file of
     /// a capture key settles on (its answer, or the one camera of its model)
-    /// and the confirmed camera of that key's library session must agree. A
-    /// file of one matching camera is never asked, but it may not join a
-    /// session confirmed on another. A file that still needs an answer is
-    /// refused by the catalog's Start, in its own transaction, from the same
-    /// [`camera_choice_state`].
+    /// and the camera that key's library session is linked to, by model or
+    /// by confirmation, must agree. An import never changes a session's
+    /// camera: a file of one matching camera is never asked, but it may not
+    /// join a session linked to another. A file that still needs an answer
+    /// is refused by the catalog's Start, in its own transaction, from the
+    /// same [`camera_choice_state`].
     async fn require_one_camera(&self, record: &ImportRecord) -> Result<(), LibraryError> {
         let cameras = self.catalog().cameras().await?;
         let mut groups: BTreeMap<String, Vec<(&ImportItem, Uuid, bool)>> = BTreeMap::new();
@@ -493,37 +494,40 @@ impl Library {
             groups.entry(key).or_default().push((item, camera_id, answered));
         }
         let named = |item: &ImportItem| item.relative_path.display();
+        let camera_name = |camera_id: &Uuid| {
+            cameras.iter().find(|camera| camera.id == *camera_id).map_or_else(
+                || "no camera".to_owned(),
+                |camera| camera.alias.clone().unwrap_or_else(|| camera.model.clone()),
+            )
+        };
         let refuse = |message: String| LibraryError::InvalidField {
             field: FieldPath::new("cameraChoice"),
             message,
         };
         for (key, items) in groups {
-            let existing = self.catalog().confirmed_cameras_of_key(&key).await?;
-            let mut answers: BTreeSet<Uuid> = existing.iter().flatten().copied().collect();
+            let existing = self.catalog().linked_cameras_of_key(&key).await?;
+            let held: BTreeSet<Uuid> = existing.iter().flatten().copied().collect();
+            let mut answers = held.clone();
             answers.extend(items.iter().map(|(_, camera_id, _)| *camera_id));
             if answers.len() > 1 {
                 let files: Vec<String> = items
                     .iter()
                     .map(|(item, camera_id, _)| {
-                        let camera = cameras.iter().find(|camera| camera.id == *camera_id);
-                        let camera = camera.map_or_else(
-                            || "no camera".to_owned(),
-                            |camera| camera.alias.clone().unwrap_or_else(|| camera.model.clone()),
-                        );
-                        format!("{} ({camera})", named(item))
+                        format!("{} ({})", named(item), camera_name(camera_id))
                     })
                     .collect();
-                let library = if existing.iter().flatten().next().is_some() {
-                    "; the session they join is confirmed on another camera"
+                let library = if held.is_empty() {
+                    String::new()
                 } else {
-                    ""
+                    let held: Vec<String> = held.iter().map(camera_name).collect();
+                    format!("; the session they join is on {}", held.join(", "))
                 };
                 return Err(refuse(format!(
                     "frames of one calibration session were given different cameras: {}{library}",
                     files.join(", ")
                 )));
             }
-            // Only a user's answer needs the session confirmed first; a file of
+            // Only a user's answer needs the session linked first; a file of
             // one matching camera joins by model, as before.
             if existing.iter().any(Option::is_none)
                 && items.iter().any(|(_, _, answered)| *answered)

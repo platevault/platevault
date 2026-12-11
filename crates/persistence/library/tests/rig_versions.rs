@@ -642,6 +642,10 @@ async fn a_second_camera_never_reinterprets_a_link() {
         "the earlier link keeps camera A"
     );
     assert_eq!(fx.catalog.session_camera(early.id).await.unwrap(), Some(saved[0].clone()));
+    // A link by model is never moved to another camera by a confirmation.
+    let moved = fx.catalog.confirm_session_camera(&[expected_session(&early)], b.id).await;
+    assert_eq!(kind(&moved.unwrap_err()), "conflict");
+    assert_eq!(fx.catalog.link_session_camera(early.id).await.unwrap(), Some(by_model));
     assert_eq!(
         fx.catalog.link_session_camera(late.id).await.unwrap(),
         None,
