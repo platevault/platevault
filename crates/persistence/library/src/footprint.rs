@@ -6,11 +6,35 @@
 //! admission recomputes containment against the current library Targets
 //! instead of trusting a stored inferred association.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 use platevault_model::{AngularSize, CaptureMetadata};
 use target_match::skymath::{self as sky, Angle, Equatorial};
+use uuid::Uuid;
 
 /// The only frame a stored Target position is read in.
 pub const ICRS_FRAME: &str = "icrs";
+
+/// The bundled seed's catalogued extents, by Target id.
+static SEED_EXTENTS: OnceLock<HashMap<Uuid, AngularSize>> = OnceLock::new();
+
+/// Register the bundled seed's extents, so admission reads a saved Target
+/// with no stored extent at the seed's, as the scan does. Core registers them
+/// when it opens a library; the first registration stands.
+/// shortcut: one process-wide seed, because the seed is bundled in the build;
+/// pass it through the catalog if a build ever carries more than one.
+pub fn register_seed_extents(extents: impl IntoIterator<Item = (Uuid, AngularSize)>) {
+    let _ = SEED_EXTENTS.set(extents.into_iter().collect());
+}
+
+/// A saved Target's footprint as the scan reads it: its stored extent, else
+/// the bundled seed's for the same id. A seed record nobody saved is never
+/// asked for: only saved Targets reach this.
+#[must_use]
+pub fn effective_size(id: Uuid, stored: Option<AngularSize>) -> Option<AngularSize> {
+    stored.or_else(|| SEED_EXTENTS.get()?.get(&id).copied())
+}
 
 /// A J2000 position from degrees; `None` when out of range.
 #[must_use]

@@ -6602,8 +6602,7 @@ async fn upsert_association(
          SET target_id = excluded.target_id, equipment_id = excluded.equipment_id, \
          state = excluded.state, evidence = excluded.evidence, provenance = excluded.provenance, \
          observation_basis = excluded.observation_basis, \
-         decision_revision = excluded.decision_revision, updated_at = excluded.updated_at, \
-         contained_generation = NULL",
+         decision_revision = excluded.decision_revision, updated_at = excluded.updated_at",
     )
     .bind(association.session_id.to_string())
     .bind(kind_text(association.kind))

@@ -296,10 +296,6 @@ CREATE TABLE IF NOT EXISTS associations (
     observation_basis TEXT NOT NULL,
     decision_revision INTEGER NOT NULL,
     updated_at TEXT NOT NULL,
-    -- The target_generation at which a membership insert last recomputed an
-    -- inferred Target as the sole container of the session's pointing
-    -- (version 33); the admit trigger trusts nothing older.
-    contained_generation INTEGER,
     PRIMARY KEY (session_id, kind),
     CHECK (kind = 'target' OR target_id IS NULL),
     CHECK (kind = 'equipment' OR equipment_id IS NULL)

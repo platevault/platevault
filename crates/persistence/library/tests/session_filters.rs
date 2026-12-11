@@ -330,11 +330,11 @@ async fn needs_target_lists_unconfirmed_incl_needs_review() {
     world.catalog.close().await.unwrap();
 }
 
-/// D-W124, LIB-FR-05, LIB-FR-17, LIB-FR-20, LIB-AC-18: a Target associated by
-/// agreeing evidence counts as confirmed. The session leaves "Needs a
-/// Target", is listed in "Not in any Project" until a Project holds it,
-/// prefills Create Project with that Target, and counts toward Ready. A
-/// Suggested Target without agreeing pointing still reads "Needs a Target".
+/// D-W124, LIB-FR-05, LIB-FR-17, LIB-FR-20, LIB-AC-18: the one current
+/// Target holding a session's pointing is its Target. The session leaves
+/// "Needs a Target", is listed in "Not in any Project" until a Project holds
+/// it, prefills Create Project with that Target, and counts toward Ready. A
+/// stored row naming another Target changes none of that.
 #[tokio::test]
 async fn a_target_associated_by_agreeing_evidence_counts_as_confirmed() {
     let world = world().await;
@@ -353,21 +353,18 @@ async fn a_target_associated_by_agreeing_evidence_counts_as_confirmed() {
     catalog.save_target(&m81, Some(world.m81.decision_revision)).await.unwrap();
     world.associate(RC_OIII, &world.m81).await;
     let oiii = world.id(RC_OIII).await;
-    let unconfirmed = world.ids(&[RC_HB, RC_R, RC_G]).await;
-    assert_eq!(world.listed(SessionFilter::NeedsTarget).await, unconfirmed);
-    let outside = world.ids(&[RC_HA, ES_HA, RC_L, RC_SII, RC_OIII]).await;
-    assert_eq!(world.listed(SessionFilter::NotInAnyProject).await, outside);
-    let counts = world.counts().await;
-    assert_eq!((counts.needs_target, counts.not_in_any_project), (3, 5));
-
+    // Every frame points inside M 81 now: pointing alone gives each session
+    // its Target, whatever its stored row says (alias only, Needs review, none).
     let alias_only = vec![EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true }];
     let ngc = Some(world.ngc7000.candidate.id);
     world.record(RC_HB, AssociationState::Suggested, ngc, alias_only).await;
-    assert_eq!(
-        world.listed(SessionFilter::NeedsTarget).await,
-        unconfirmed,
-        "an alias without agreeing pointing is no association"
-    );
+    assert!(world.listed(SessionFilter::NeedsTarget).await.is_empty(), "M 81 holds every pointing");
+    let outside = world.ids(&[RC_HA, ES_HA, RC_L, RC_SII, RC_OIII, RC_HB, RC_R, RC_G]).await;
+    assert_eq!(world.listed(SessionFilter::NotInAnyProject).await, outside);
+    let counts = world.counts().await;
+    assert_eq!((counts.needs_target, counts.not_in_any_project), (0, 8));
+    let hb = catalog.project_prefill(world.id(RC_HB).await).await.unwrap();
+    assert_eq!(hb.subjects[0].target_id, world.m81.candidate.id, "not the stored NGC 7000");
 
     let prefill = catalog.project_prefill(oiii).await.unwrap();
     let subjects: Vec<Uuid> = prefill.subjects.iter().map(|s| s.target_id).collect();

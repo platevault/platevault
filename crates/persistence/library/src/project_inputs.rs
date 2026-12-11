@@ -571,16 +571,14 @@ fn require_distinct(ids: impl Iterator<Item = Uuid>, what: &str) -> Result<()> {
 /// `OBJECT` alias and took qualified coordinates as geometry, so
 /// `project_inputs.sql` installs the footprint-only one in its place (D-W124,
 /// J28 S13); add the `targets` angular-size columns, empty, so a stored
-/// Target keeps its extent; and add `associations.contained_generation`,
-/// empty, which the new trigger reads. Existing Project members and
-/// confirmations stay.
+/// Target keeps its extent. Existing Project members and confirmations
+/// stay.
 pub async fn upgrade_from_32(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::query("DROP TRIGGER IF EXISTS project_sessions_admit_ready").execute(&mut *conn).await?;
     for statement in [
         "ALTER TABLE targets ADD COLUMN size_major_arcmin REAL",
         "ALTER TABLE targets ADD COLUMN size_minor_arcmin REAL",
         "ALTER TABLE targets ADD COLUMN size_pa_deg REAL",
-        "ALTER TABLE associations ADD COLUMN contained_generation INTEGER",
     ] {
         sqlx::query(statement).execute(&mut *conn).await?;
     }
@@ -891,7 +889,6 @@ pub async fn insert_member(
     target: Uuid,
     basis: &AdmissionBasis,
 ) -> Result<()> {
-    admission::stamp_target_containment(conn, session).await?;
     sqlx::query(
         "INSERT INTO project_sessions (project_id, session_id, group_id, placement, target_id, \
          grouping_revision, calibration_generation, added_at) \

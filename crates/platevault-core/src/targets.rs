@@ -558,6 +558,12 @@ impl TargetIndex {
         }
     }
 
+    /// Every seed record's catalogued extent, by id: what
+    /// [`Self::attach_catalogue_facts`] gives a saved Target that stores none.
+    pub fn seed_extents(&self) -> impl Iterator<Item = (Uuid, AngularSize)> + '_ {
+        self.records.iter().filter_map(|record| Some((record.id, record.angular_size?)))
+    }
+
     fn with_catalogue_facts(&self, candidate: &TargetCandidate) -> TargetCandidate {
         let mut candidate = candidate.clone();
         self.attach_catalogue_facts(&mut candidate);

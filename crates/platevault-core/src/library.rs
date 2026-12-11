@@ -214,6 +214,8 @@ impl Library {
     ) -> Result<Arc<Self>, LibraryError> {
         let catalog = Arc::new(Catalog::open(path).await?);
         let targets = blocking(TargetIndex::bundled).await?;
+        // Admission reads a saved Target's footprint as the scan does.
+        persistence_library::footprint::register_seed_extents(targets.seed_extents());
         let launch_endpoint = provider.is_some();
         let simbad = SimbadTargetResolver::simbad(&provider.cloned().unwrap_or_default())?;
         let sesame = SesameTargetResolver::sesame(sesame)?;

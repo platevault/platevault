@@ -5,9 +5,10 @@
 //! calibration", their counts, and a session row's Create Project and Add to
 //! Project (LIB-FR-17, PRJ-FR-08, PRJ-FR-19, D-W59). The filters are derived
 //! on read from current associations, the sessions Projects hold
-//! (`project_sessions`) and session calibration. A Target associated by
-//! agreeing evidence counts as confirmed here as in readiness (D-W124,
-//! [`counts_as_confirmed`]). Both row actions hold the session through the
+//! (`project_sessions`) and session calibration. A session has a Target here
+//! exactly when readiness says so: a user confirmation or the one current
+//! Target holding its pointing ([`current_target_association`], D-W124); an
+//! ambiguous pointing needs a Target. Both row actions hold the session through the
 //! membership add ([`project_inputs::add_members`]), which admits it and
 //! appends its Target and rig ([`append_target_and_rig`]): only a session
 //! whose calibration is settled joins, and a refusal writes nothing.
@@ -15,26 +16,22 @@
 use std::collections::HashSet;
 
 use platevault_model::{
-    counts_as_confirmed, AddedRig, AssociationState, EvidenceItem, ExpectedSession, LibraryError,
-    Project, ProjectAdded, ProjectAddition, ProjectInput, Revision, Session, SessionFilterCounts,
-    SubjectInput,
+    AddedRig, ExpectedSession, LibraryError, Project, ProjectAdded, ProjectAddition, ProjectInput,
+    Revision, Session, SessionFilterCounts, SubjectInput,
 };
 use sqlx::sqlite::SqliteConnection;
-use sqlx::{Connection, Row};
+use sqlx::Connection;
 use uuid::Uuid;
 
+#[cfg(doc)]
+use super::admission::current_target_association;
+use super::admission::{self, CurrentTargets};
 use super::project_inputs::{self, NewGroup, SessionAdd};
 use super::projects::{commit_revision, insert_project, load_project, require_project};
 use super::{
-    calibration, check_expected_sessions, from_json, from_text, lineage_successors,
-    listed_sessions, load_equipment, load_session_row, load_target, parse_uuid, Catalog, Members,
-    Result, SessionFilter,
+    calibration, check_expected_sessions, lineage_successors, listed_sessions, load_equipment,
+    load_session_row, load_target, parse_uuid, Catalog, Members, Result, SessionFilter,
 };
-
-/// Every session's Target row naming a Target; [`counts_as_confirmed`]
-/// decides which count as confirmed.
-const TARGET_ROWS: &str = "SELECT session_id, state, evidence FROM associations \
-     WHERE kind = 'target' AND target_id IS NOT NULL";
 
 /// Sessions a Project holds (PRJ-FR-19): a session is in no Project until
 /// one adds it, whatever its lifecycle; matching a Project's subjects and
@@ -60,12 +57,14 @@ impl Catalog {
     }
 
     /// Create Project's prefill from a session: named after its confirmed
-    /// Target, which is the one subject, with its confirmed rig when it has
+    /// Target or the one current Target holding its pointing, which is the
+    /// one subject, with its confirmed rig when it has
     /// one. Nothing is saved.
     ///
     /// # Errors
     /// `NotFound` for an unknown session; `Conflict` for a superseded one;
-    /// `InvalidInput` when it has no confirmed Target.
+    /// `InvalidInput` when it has no confirmed Target or its pointing is
+    /// ambiguous.
     pub async fn project_prefill(&self, session_id: Uuid) -> Result<ProjectInput> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
@@ -194,7 +193,7 @@ pub async fn retain(
         Some(filter @ (SessionFilter::NeedsTarget | SessionFilter::NotInAnyProject)) => filter,
         Some(SessionFilter::Trashed) | None => return Ok(listed),
     };
-    let standing = Standing::read(conn).await?;
+    let standing = Standing::read(conn, &listed).await?;
     listed.retain(|id| standing.holds(filter, *id));
     Ok(listed)
 }
@@ -206,7 +205,7 @@ pub async fn filter_counts(
     listed: &[Uuid],
     needs_calibration: u64,
 ) -> Result<SessionFilterCounts> {
-    let standing = Standing::read(conn).await?;
+    let standing = Standing::read(conn, listed).await?;
     let count = |filter| listed.iter().filter(|id| standing.holds(filter, **id)).count() as u64;
     Ok(SessionFilterCounts {
         needs_target: count(SessionFilter::NeedsTarget),
@@ -215,18 +214,22 @@ pub async fn filter_counts(
     })
 }
 
-/// Which sessions have a confirmed Target and which are in a Project.
+/// Which of the listed sessions have a Target and which are in a Project.
 struct Standing {
     confirmed: HashSet<Uuid>,
     in_project: HashSet<Uuid>,
 }
 
 impl Standing {
-    async fn read(conn: &mut SqliteConnection) -> Result<Self> {
-        Ok(Self {
-            confirmed: confirmed_targets(conn).await?,
-            in_project: session_ids(conn, IN_A_PROJECT).await?,
-        })
+    async fn read(conn: &mut SqliteConnection, listed: &[Uuid]) -> Result<Self> {
+        let targets = CurrentTargets::read(conn).await?;
+        let mut confirmed = HashSet::new();
+        for &id in listed {
+            if admission::session_target(conn, id, &targets).await?.target().is_some() {
+                confirmed.insert(id);
+            }
+        }
+        Ok(Self { confirmed, in_project: session_ids(conn, IN_A_PROJECT).await? })
     }
 
     fn holds(&self, filter: SessionFilter, id: Uuid) -> bool {
@@ -245,23 +248,8 @@ async fn session_ids(conn: &mut SqliteConnection, sql: &'static str) -> Result<H
     ids.iter().map(|id| parse_uuid(id)).collect()
 }
 
-/// Sessions whose Target counts as confirmed: confirmed by the user or
-/// associated by agreeing evidence (D-W124).
-async fn confirmed_targets(conn: &mut SqliteConnection) -> Result<HashSet<Uuid>> {
-    let rows = sqlx::query(TARGET_ROWS).fetch_all(&mut *conn).await?;
-    let mut confirmed = HashSet::new();
-    for row in &rows {
-        let state: AssociationState = from_text(&row.try_get::<String, _>("state")?)?;
-        let evidence: Vec<EvidenceItem> = from_json(&row.try_get::<String, _>("evidence")?)?;
-        if counts_as_confirmed(&state, &evidence) {
-            confirmed.insert(parse_uuid(&row.try_get::<String, _>("session_id")?)?);
-        }
-    }
-    Ok(confirmed)
-}
-
-/// A current session with its confirmed Target, which may be one associated
-/// by agreeing evidence (D-W124), and its confirmed rig.
+/// A current session with its Target, confirmed or the one current Target
+/// holding its pointing (D-W124), and its confirmed rig.
 struct SessionBasis {
     session: Session,
     target_id: Uuid,
@@ -278,36 +266,24 @@ impl SessionBasis {
                 successors: lineage_successors(conn, lineage).await?,
             });
         }
-        let rows = sqlx::query(
-            "SELECT kind, state, evidence, target_id, equipment_id FROM associations \
-             WHERE session_id = ?1",
+        let targets = CurrentTargets::read(conn).await?;
+        let target_id = admission::session_target(conn, session_id, &targets)
+            .await?
+            .target()
+            .ok_or_else(|| {
+                LibraryError::InvalidInput(format!("session {session_id} has no confirmed Target"))
+            })?;
+        let rig_id: Option<String> = sqlx::query_scalar(
+            "SELECT equipment_id FROM associations \
+             WHERE session_id = ?1 AND kind = 'equipment' AND state = 'confirmed'",
         )
         .bind(session_id.to_string())
-        .fetch_all(&mut *conn)
-        .await?;
-        let (mut target_id, mut rig_id) = (None, None);
-        for row in &rows {
-            let state: AssociationState = from_text(&row.try_get::<String, _>("state")?)?;
-            match row.try_get::<&str, _>("kind")? {
-                "target" => {
-                    let evidence: Vec<EvidenceItem> =
-                        from_json(&row.try_get::<String, _>("evidence")?)?;
-                    if counts_as_confirmed(&state, &evidence) {
-                        target_id = row.try_get::<Option<String>, _>("target_id")?;
-                    }
-                }
-                _ if state == AssociationState::Confirmed => {
-                    rig_id = row.try_get::<Option<String>, _>("equipment_id")?;
-                }
-                _ => {}
-            }
-        }
-        let target_id = target_id.ok_or_else(|| {
-            LibraryError::InvalidInput(format!("session {session_id} has no confirmed Target"))
-        })?;
+        .fetch_optional(&mut *conn)
+        .await?
+        .flatten();
         Ok(Self {
             session: row.session,
-            target_id: parse_uuid(&target_id)?,
+            target_id,
             rig_id: rig_id.as_deref().map(parse_uuid).transpose()?,
         })
     }
