@@ -151,6 +151,35 @@ const REGISTRY: &[RegistryEntry] = &[
     },
 ];
 
+// ── Mismatch detection (spec 021 FR-006 / T015) ─────────────────────────────
+
+/// SHA-256 (hex) of the canonical JSON of a contract's operation identity.
+///
+/// shortcut: only `name` and `direction` are compared — the two fields every
+/// schema's `operation` block and the Rust registry share; extend when the
+/// registry maps names to concrete request/response types.
+#[must_use]
+pub fn operation_digest(name: &str, direction: &str) -> String {
+    use sha2::{Digest, Sha256};
+    // serde_json maps are sorted by key, so this serialization is canonical.
+    let canonical = serde_json::json!({ "direction": direction, "name": name }).to_string();
+    Sha256::digest(canonical.as_bytes()).iter().fold(String::new(), |mut acc, b| {
+        use std::fmt::Write as _;
+        let _ = write!(acc, "{b:02x}");
+        acc
+    })
+}
+
+/// Record the TS-side schema's `(name, direction)` on `contract` and set
+/// `mismatch` when its digest differs from the Rust registry's. Leaves the
+/// contract untouched when no TS-side operation block was found.
+pub fn apply_ts_operation(contract: &mut ContractMeta, ts_operation: Option<(&str, &str)>) {
+    let Some((name, direction)) = ts_operation else { return };
+    let ts = operation_digest(name, direction);
+    contract.mismatch = contract.rust_hash.as_ref().map(|rust| *rust != ts);
+    contract.ts_hash = Some(ts);
+}
+
 // ── list_contracts ─────────────────────────────────────────────────────────
 
 fn dev_mode_disabled_err() -> ContractError {
@@ -187,7 +216,7 @@ pub fn list_contracts(
             replay_safe: e.replay_safe,
             sensitive_fields: e.sensitive_fields.iter().map(|s| (*s).to_owned()).collect(),
             ts_hash: None,
-            rust_hash: None,
+            rust_hash: Some(operation_digest(e.name, e.direction)),
             mismatch: None,
         })
         .collect();
@@ -241,7 +270,12 @@ pub fn list_calls(
 mod tests {
     use contracts_core::dev::{ContractCall, DevCallsListRequest, DevContractsListRequest};
 
-    use super::{clamp_limit, list_calls, list_contracts, ErrorCode, CALL_BUFFER_CAPACITY};
+    use contracts_core::dev::ContractMeta;
+
+    use super::{
+        apply_ts_operation, clamp_limit, list_calls, list_contracts, operation_digest, ErrorCode,
+        CALL_BUFFER_CAPACITY,
+    };
 
     fn make_call(id: &str, contract: &str) -> ContractCall {
         ContractCall {
@@ -337,5 +371,50 @@ mod tests {
         let buf: Vec<ContractCall> = (1..=150).map(|i| make_call(&i.to_string(), "x")).collect();
         let resp = list_calls(true, DevCallsListRequest::default(), buf).unwrap();
         assert_eq!(resp.calls.len(), CALL_BUFFER_CAPACITY);
+    }
+
+    // ── mismatch (FR-006) ──
+
+    fn meta(name: &str, direction: &str) -> ContractMeta {
+        let mut c = list_contracts(true, DevContractsListRequest::default())
+            .unwrap()
+            .contracts
+            .into_iter()
+            .find(|c| c.name == "settings.get")
+            .unwrap();
+        c.name = name.to_owned();
+        c.rust_hash = Some(operation_digest(name, direction));
+        c
+    }
+
+    #[test]
+    fn list_contracts_fills_rust_hash_only() {
+        for c in list_contracts(true, DevContractsListRequest::default()).unwrap().contracts {
+            assert_eq!(c.rust_hash.as_deref().map(str::len), Some(64));
+            assert!(c.ts_hash.is_none() && c.mismatch.is_none());
+        }
+    }
+
+    #[test]
+    fn matching_ts_schema_is_not_a_mismatch() {
+        let mut c = meta("settings.get", "ui-to-core");
+        apply_ts_operation(&mut c, Some(("settings.get", "ui-to-core")));
+        assert_eq!(c.mismatch, Some(false));
+        assert_eq!(c.ts_hash, c.rust_hash);
+    }
+
+    #[test]
+    fn drifted_ts_schema_sets_mismatch() {
+        let mut c = meta("settings.get", "ui-to-core");
+        apply_ts_operation(&mut c, Some(("settings.get", "core-to-ui")));
+        assert_eq!(c.mismatch, Some(true));
+        assert_ne!(c.ts_hash, c.rust_hash);
+    }
+
+    #[test]
+    fn missing_ts_operation_leaves_mismatch_unknown() {
+        let mut c = meta("settings.get", "ui-to-core");
+        apply_ts_operation(&mut c, None);
+        assert!(c.mismatch.is_none() && c.ts_hash.is_none());
     }
 }

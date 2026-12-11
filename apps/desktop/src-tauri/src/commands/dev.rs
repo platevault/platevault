@@ -133,13 +133,26 @@ fn repo_root() -> PathBuf {
     std::fs::canonicalize(&joined).unwrap_or(joined)
 }
 
+/// Read `(operation.name, operation.direction)` from a schema file, if present.
+fn read_operation(path: &std::path::Path) -> Option<(String, String)> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let op = v.get("operation")?;
+    Some((op.get("name")?.as_str()?.to_owned(), op.get("direction")?.as_str()?.to_owned()))
+}
+
 /// Fill in `schema_path` for contracts present in [`KNOWN_SCHEMA_PATHS`].
 fn attach_schema_paths(mut resp: DevContractsListResponse) -> DevContractsListResponse {
     let root = repo_root();
     for contract in &mut resp.contracts {
         for (name, rel) in KNOWN_SCHEMA_PATHS {
             if *name == contract.name {
-                contract.schema_path = root.join(rel).to_string_lossy().into_owned();
+                let path = root.join(rel);
+                contract.schema_path = path.to_string_lossy().into_owned();
+                let op = read_operation(&path);
+                app_core::dev_contracts::apply_ts_operation(
+                    contract,
+                    op.as_ref().map(|(n, d)| (n.as_str(), d.as_str())),
+                );
                 break;
             }
         }
