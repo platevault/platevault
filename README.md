@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="apps/desktop/public/brand/lockup.svg" alt="PlateVault" width="381">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="apps/desktop/public/brand/lockup.svg">
+    <img src="apps/desktop/public/brand/lockup-light.svg" alt="PlateVault" width="381">
+  </picture>
 </p>
 
 # PlateVault
