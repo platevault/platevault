@@ -366,6 +366,7 @@ async fn panel_sibling_appears_in_related_sessions() {
                 representative_session_row_id: session_a_row_id,
                 members: &[(session_a_row_id, 0), (session_b_row_id, 1)],
                 proposal_row_id,
+                evidence_row_id: None,
                 config_revision_row_id: cfg_id,
                 actor_row_id: actor_id,
                 reason_code: "sibling_added",
