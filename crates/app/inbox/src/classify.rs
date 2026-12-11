@@ -473,8 +473,10 @@ pub async fn classify(
     if let (Some(sg_id), Some(before)) = (item.source_group_id.as_deref(), &revision_before) {
         // A group with a plan-linked child is never rescanned, from any entry.
         let read = fence_group_items(conn, sg_id, before, &req.inbox_item_id).await?;
+        // A group not split yet takes the frame types saved on its legacy
+        // row, as the group command does.
+        children = Some(read.manual_sources().to_vec());
         masters = read.masters;
-        children = Some(read.children);
         if !item.group_key.is_empty() && !is_master_item && item.state == "plan_open" {
             return Err(has_open_plan(&item.id));
         }
@@ -543,9 +545,7 @@ pub async fn classify(
             override_snapshot
                 .iter()
                 .any(|o| o.relative_file_path == rel && o.manual_override.is_some())
-                || group_overrides.as_ref().is_some_and(|g| {
-                    g.child_manual.get(rel).is_some_and(|r| r.manual_override.is_some())
-                })
+                || group_overrides.as_ref().is_some_and(|g| g.keeps_file(rel))
         })
     };
     // Owned storage for the batch payloads built below.
@@ -1076,6 +1076,17 @@ struct GroupOverrides {
     child_manual: HashMap<String, repo::ManualOverrideRow>,
 }
 
+impl GroupOverrides {
+    /// Whether `rel` has a saved correction here: a child's manual type or
+    /// any group-keyed value. A master file with one stays on its child
+    /// ([`drop_stored_masters`]): the values belong to this folder's group,
+    /// so its own master item would not read them.
+    fn keeps_file(&self, rel: &str) -> bool {
+        self.child_manual.get(rel).is_some_and(|r| r.manual_override.is_some())
+            || self.paths.iter().any(|p| p == rel)
+    }
+}
+
 /// Read the group's durable overrides and, when given its `children` (as
 /// [`fence_group`] read them), their manual frame types, keyed by the files
 /// the scan read ([`file_for_stored_text`]).
@@ -1251,9 +1262,7 @@ async fn classify_group_conn(
     let overrides = read_group_overrides_conn(conn, group.source_group_id, current, Some(children))
         .await
         .map_err(|e| db_internal_ctx(e, "classify: read file overrides"))?;
-    let file_work = drop_stored_masters(file_work, group.masters, |rel| {
-        overrides.child_manual.get(rel).is_some_and(|r| r.manual_override.is_some())
-    });
+    let file_work = drop_stored_masters(file_work, group.masters, |rel| overrides.keeps_file(rel));
     let records = effective_records(&file_work, Some(&overrides), &[]);
     let identities: Vec<FileIdentity> = file_work.iter().map(|w| w.identity.clone()).collect();
     let plan = plan_sub_items(&identities, &records).with_previews(preview_ctx);
@@ -7157,7 +7166,15 @@ mod tests {
                     classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
                 } else {
                     let rows = inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap();
-                    let _ = classify(db.pool(), force(&rows[0].id, tmp.path())).await;
+                    // The correction regroups the file as bias, so the old dark
+                    // child is retired and the classify says so.
+                    let err = classify(db.pool(), force(&rows[0].id, tmp.path()))
+                        .await
+                        .expect_err("the old dark child is regrouped");
+                    assert_eq!(err.code, ErrorCode::InboxItemNotFound, "{err:?}");
+                    let saved: Vec<_> =
+                        group_evidence(&db, sg).await.into_iter().filter_map(|e| e.3).collect();
+                    assert_eq!(saved, ["bias"], "{sg}: the child classify kept the correction");
                     classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
                 }
 
@@ -7172,6 +7189,160 @@ mod tests {
                     [("master_dark.fits".to_owned(), Some("bias".to_owned()))],
                     "{sg}: the correction is never dropped"
                 );
+            }
+        }
+
+        /// astro_plan-bqtq3: a legacy item's saved frame type survives a
+        /// first split started by the item command, and the next group
+        /// command keeps both the child's key and its saved correction.
+        #[tokio::test]
+        async fn item_split_keeps_the_legacy_items_saved_type() {
+            let db = test_db().await;
+            let (sg, item) = ("sg-bqtq3-i", "item-bqtq3-i");
+            let tmp = tempfile::tempdir().unwrap();
+            write_fits_full(
+                tmp.path(),
+                "light_a.fits",
+                "Light Frame",
+                Some("M42"),
+                Some("Ha"),
+                Some(300.0),
+                None,
+            );
+            insert_source_group_with_item(&db, sg, item, "root-bqtq3-i", "").await;
+            // A legacy row with evidence and a saved type, not split yet.
+            inbox_repo::update_inbox_item_state(db.pool(), item, "plan_open").await.unwrap();
+            classify(db.pool(), force(item, tmp.path())).await.unwrap();
+            repo::set_overrides(db.pool(), item, "light_a.fits", Some("bias"), None, None, None)
+                .await
+                .unwrap();
+            inbox_repo::update_inbox_item_state(db.pool(), item, "pending_classification")
+                .await
+                .unwrap();
+
+            classify(db.pool(), force(item, tmp.path())).await.unwrap();
+            let after_item = group_evidence_with_keys(&db, sg).await;
+            assert_eq!(after_item.len(), 1, "{after_item:?}");
+            assert!(after_item[0].0.starts_with("type=bias"), "{after_item:?}");
+            assert_eq!(after_item[0].1.as_deref(), Some("bias"), "item: correction saved");
+
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+            let after_group = group_evidence_with_keys(&db, sg).await;
+            assert_eq!(after_group.len(), 1, "{after_group:?}");
+            assert!(after_group[0].0.starts_with("type=bias"), "{after_group:?}");
+            assert_eq!(after_group[0].1.as_deref(), Some("bias"), "group: correction saved");
+        }
+
+        /// (child group key, manual type) of every evidence row of the group.
+        async fn group_evidence_with_keys(
+            db: &Database,
+            sg: &str,
+        ) -> Vec<(String, Option<String>)> {
+            let mut out = Vec::new();
+            for child in inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap() {
+                for ev in inbox_repo::list_evidence(db.pool(), &child.id).await.unwrap() {
+                    out.push((child.group_key.clone(), ev.manual_override));
+                }
+            }
+            out
+        }
+
+        /// Review 2115-2, finding 2: a filter-only or exposure-only edit on
+        /// an old master child keeps the file on its child, from both entry
+        /// points, and the child still reads the saved value.
+        #[tokio::test]
+        async fn upgrade_keeps_a_value_edit_on_an_old_master_child() {
+            let tmp = tempfile::tempdir().unwrap();
+            write_fits_full(
+                tmp.path(),
+                "light_a.fits",
+                "Light Frame",
+                Some("M42"),
+                Some("Ha"),
+                Some(300.0),
+                None,
+            );
+            write_fits_with_imagetyp(tmp.path(), "master_dark.fits", "Master Dark");
+
+            for (sg, by_group, filter, exposure) in [
+                ("sg-val-gf", true, Some("Ha"), None),
+                ("sg-val-if", false, Some("Ha"), None),
+                ("sg-val-ge", true, None, Some(30.0)),
+                ("sg-val-ie", false, None, Some(30.0)),
+            ] {
+                let db = test_db().await;
+                let root = "root-val";
+                insert_source_group_with_item(&db, sg, "item-val", root, "").await;
+                let old = format!("{sg}-old-dark");
+                inbox_repo::upsert_inbox_sub_item(
+                    db.pool(),
+                    &inbox_repo::UpsertInboxSubItem {
+                        id: &old,
+                        root_id: root,
+                        relative_path: "",
+                        source_group_id: sg,
+                        group_key: "type=dark",
+                        group_label: "(root) · dark",
+                        frame_type: Some("dark"),
+                        content_signature: "old",
+                        file_count: 1,
+                        lane: "fits",
+                        needs_review: false,
+                    },
+                )
+                .await
+                .unwrap();
+                let mut conn = db.pool().acquire().await.unwrap();
+                repo::insert_evidence_batch(
+                    &mut conn,
+                    &[repo::InsertEvidence {
+                        id: &format!("{sg}-ev"),
+                        inbox_item_id: &old,
+                        relative_file_path: "master_dark.fits",
+                        frame_type: Some("dark"),
+                        evidence_source: "imagetyp_header",
+                        raw_value: Some("Master Dark"),
+                        unclassified: false,
+                        manual_override: None,
+                        is_master: true,
+                        master_detector: None,
+                    }],
+                )
+                .await
+                .unwrap();
+                drop(conn);
+                repo::set_overrides(
+                    db.pool(),
+                    &old,
+                    "master_dark.fits",
+                    None,
+                    filter,
+                    exposure,
+                    None,
+                )
+                .await
+                .unwrap();
+                store_scanned_masters(&db, root, tmp.path()).await;
+
+                if by_group {
+                    classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+                } else if let Err(err) = classify(db.pool(), force(&old, tmp.path())).await {
+                    // The value can regroup the file under a new key; the old
+                    // child is then retired, which is the only error allowed.
+                    assert_eq!(err.code, ErrorCode::InboxItemNotFound, "{sg}: {err:?}");
+                }
+
+                let mut owner = None;
+                for child in inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap() {
+                    for ev in inbox_repo::list_evidence(db.pool(), &child.id).await.unwrap() {
+                        if ev.relative_file_path == "master_dark.fits" {
+                            owner = Some(ev);
+                        }
+                    }
+                }
+                let ev = owner.unwrap_or_else(|| panic!("{sg}: a child still owns the file"));
+                assert_eq!(ev.override_filter.as_deref(), filter, "{sg}");
+                assert_eq!(ev.override_exposure_s, exposure, "{sg}");
             }
         }
 
