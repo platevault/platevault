@@ -131,7 +131,32 @@ pub(crate) fn observe_source(root: &Path, path: &Path) -> Result<EntryEvidence, 
     observe(path, Some(NativePath::from_path(root)))
 }
 
+/// [`observe_entry`], or [`observe_source`] with a `root`, that also keeps
+/// up to `limit` leading bytes of the file from the very read that hashed
+/// it, so whatever is parsed from them is of the hashed bytes. A link keeps
+/// none.
+pub(crate) fn observe_with_prefix(
+    root: Option<&Path>,
+    path: &Path,
+    limit: usize,
+) -> Result<(EntryEvidence, Vec<u8>), LibraryError> {
+    let mut prefix = Vec::new();
+    let evidence = observe_into(path, root.map(NativePath::from_path), |chunk| {
+        let take = limit.saturating_sub(prefix.len()).min(chunk.len());
+        prefix.extend_from_slice(&chunk[..take]);
+    })?;
+    Ok((evidence, prefix))
+}
+
 fn observe(path: &Path, root: Option<NativePath>) -> Result<EntryEvidence, LibraryError> {
+    observe_into(path, root, |_| {})
+}
+
+fn observe_into(
+    path: &Path,
+    root: Option<NativePath>,
+    mut sink: impl FnMut(&[u8]),
+) -> Result<EntryEvidence, LibraryError> {
     if !path.is_absolute() {
         return Err(LibraryError::InvalidInput("custody paths must be absolute".into()));
     }
@@ -152,7 +177,11 @@ fn observe(path: &Path, root: Option<NativePath>) -> Result<EntryEvidence, Libra
     }
     let fingerprint = inventory::probe_fingerprint(path)?;
     let expect = Expect { root: root.as_ref(), ..Expect::recorded(&fingerprint) };
-    let sha256 = read_unchanged(path, &expect, |_| Ok(())).map_err(conflict)?;
+    let sha256 = read_unchanged(path, &expect, |chunk| {
+        sink(chunk);
+        Ok(())
+    })
+    .map_err(conflict)?;
     Ok(EntryEvidence {
         path: NativePath::from_path(path),
         root,

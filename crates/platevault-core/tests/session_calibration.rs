@@ -660,6 +660,7 @@ async fn a_processing_master_offer_hidden_once_stays_a_candidate() {
             &NativePath::from_path(Path::new("WBPP/master/masterFlat_Ha.xisf")),
             &"ab".repeat(32),
             &classification,
+            None,
         )
         .await
         .unwrap()

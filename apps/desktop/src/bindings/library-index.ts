@@ -719,6 +719,17 @@ export const commands = {
 	 */
 	projectOutputSetDetails: (projectId: string, path: NativePathWire, kind: OutputKind | null, channel: string | null) => typedError<OutputObservation_Serialize, ErrorResponse>(__TAURI_INVOKE("project_output_set_details", { projectId, path, kind, channel })),
 	/**
+	 *  List the generated calibration masters the Project's `Processing/` offered
+	 *  (J26 S8-S9c, RES-FR-11, CAL-FR-06, CAL-FR-15): hidden offers included and
+	 *  marked hidden, each dark or bias with its age from the capture DATE-OBS and
+	 *  whether it is old; a flat is exempt. Reads the catalog and the masters'
+	 *  headers; nothing is written.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; catalog errors.
+	 */
+	projectProcessingMastersList: (projectId: string) => typedError<ProcessingMasterListing[], ErrorResponse>(__TAURI_INVOKE("project_processing_masters_list", { projectId })),
+	/**
 	 *  Hide, on a generated calibration master offer in the Output step
 	 *  (RES-FR-11, CAL-FR-06): decline the offer of the bytes with
 	 *  `expected_sha256`, the digest the step showed. The master stays a candidate
@@ -7512,6 +7523,25 @@ export type PreviousItem_Serialize = {
 };
 
 /**
+ *  One row of the Output step's generated-master list (J26 S8-S9c, RES-FR-11,
+ *  CAL-FR-06, CAL-FR-15): an offer with the age of the master it names. The age
+ *  comes from the master's capture DATE-OBS, never from when it was offered; a
+ *  flat, or a master whose header names no capture date, has none.
+ */
+export type ProcessingMasterListing = {
+	offer: ProcessingMasterOffer,
+	/**  The offer was declined with Hide; Restore offers it again. */
+	hidden: boolean,
+	/**
+	 *  Whole days from the capture date to today; `None` for a flat or an
+	 *  unreadable or missing capture date.
+	 */
+	ageDays: number | null,
+	/**  `age_days` exceeds the Old threshold of Settings. */
+	old: boolean,
+};
+
+/**
  *  CAL's once-only offer of a generated master found in `Processing/`
  *  (RES-FR-11, CAL-FR-06): one per Project and digest, with its own
  *  Processing path, never a Result.
@@ -7526,6 +7556,13 @@ export type ProcessingMasterOffer = {
 	state: MasterOfferState,
 	offeredAt: string,
 	decidedAt: string | null,
+	/**
+	 *  The master's capture date (`YYYY-MM-DD`, UTC) read from the header of
+	 *  the bytes with `sha256` when they were offered (CAL-FR-15); `None`
+	 *  when that header named none, or for an offer recorded before dates
+	 *  were kept.
+	 */
+	capturedOn: string | null,
 };
 
 export type Profile = {

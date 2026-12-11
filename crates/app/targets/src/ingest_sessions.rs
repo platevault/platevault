@@ -523,6 +523,10 @@ fn parse_date_obs(raw: Option<&str>) -> OffsetDateTime {
         return OffsetDateTime::now_utc();
     };
     if let Ok(dt) = OffsetDateTime::parse(raw, &Iso8601::DEFAULT) {
+        // `time` accepts offset hours through 25; a real zone stops at 23.
+        if dt.offset().whole_hours().abs() > 23 {
+            return OffsetDateTime::now_utc();
+        }
         return dt;
     }
     if let Ok(dt) = PrimitiveDateTime::parse(raw, &Iso8601::DEFAULT) {
@@ -785,6 +789,17 @@ mod tests {
         let dt = parse_date_obs(Some("2026-03-15T21:00:00"));
         assert_eq!(dt.offset(), UtcOffset::UTC);
         assert_eq!(dt.year(), 2026);
+    }
+
+    #[test]
+    fn date_obs_with_an_offset_past_23_hours_is_garbled() {
+        for raw in ["2026-03-15T21:00:00+25:00", "2026-03-15T21:00:00-24:00"] {
+            let dt = parse_date_obs(Some(raw));
+            assert_eq!(dt.offset(), UtcOffset::UTC, "{raw}");
+            assert_ne!(dt.date(), time::macros::date!(2026 - 03 - 15), "{raw}");
+        }
+        let dt = parse_date_obs(Some("2026-03-15T21:00:00+23:59"));
+        assert_eq!(dt.offset().whole_minutes(), 23 * 60 + 59);
     }
 
     #[test]

@@ -1066,9 +1066,20 @@ fn a_processing_master_is_offered_as_a_master_with_its_digest() {
         state: MasterOfferState::Offered,
         offered_at: "2026-10-16T08:00:00Z".into(),
         decided_at: None,
+        captured_on: Some("2026-09-01".into()),
     };
     offer.validate().unwrap();
     round_trip(&offer);
+    let undated: ProcessingMasterOffer = serde_json::from_value({
+        let mut json = serde_json::to_value(&offer).unwrap();
+        json.as_object_mut().unwrap().remove("capturedOn");
+        json
+    })
+    .unwrap();
+    assert_eq!(undated.captured_on, None, "an offer recorded before dates were kept reads");
+    let misdated =
+        ProcessingMasterOffer { captured_on: Some("2026-09-01T00:00".into()), ..offer.clone() };
+    assert!(misdated.validate().is_err(), "a capture date is a calendar date");
     let raw = ProcessingMasterOffer {
         classification: Classification { kind: InputKind::Flat, master: None },
         ..offer.clone()
