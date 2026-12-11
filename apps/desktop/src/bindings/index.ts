@@ -7318,12 +7318,12 @@ export type MosaicEdgeRecord_Deserialize = {
 	rightPanelRevisionId: LegacyCanonicalId,
 	overlapPercent: FiniteDecimal,
 	residualSkyRotationDeg: FiniteDecimal,
-	/**  Absent while `mosaic_edge_evidence` stores no allowed interval. */
+	/**  Absent while no `relation_evidence` envelope is stored for the edge. */
 	allowedResidualRotationRangesDeg: BoundedList<ContractRange<FiniteDecimal>> | null,
 	parityMatch: boolean,
 	/**
-	 *  Absent while `mosaic_edge_evidence` stores no acquisition-geometry
-	 *  result; absence is unknown, never compatible.
+	 *  Absent while no `relation_evidence` envelope is stored for the edge,
+	 *  or when its result is unknown; absence is never compatible.
 	 */
 	acquisitionGeometryCompatible: boolean | null,
 	/**  Absent while no `relation_evidence` envelope is stored for the edge. */
@@ -7343,12 +7343,12 @@ export type MosaicEdgeRecord_Serialize = {
 	rightPanelRevisionId: LegacyCanonicalId,
 	overlapPercent: FiniteDecimal,
 	residualSkyRotationDeg: FiniteDecimal,
-	/**  Absent while `mosaic_edge_evidence` stores no allowed interval. */
+	/**  Absent while no `relation_evidence` envelope is stored for the edge. */
 	allowedResidualRotationRangesDeg?: BoundedList<ContractRange<FiniteDecimal>> | null,
 	parityMatch: boolean,
 	/**
-	 *  Absent while `mosaic_edge_evidence` stores no acquisition-geometry
-	 *  result; absence is unknown, never compatible.
+	 *  Absent while no `relation_evidence` envelope is stored for the edge,
+	 *  or when its result is unknown; absence is never compatible.
 	 */
 	acquisitionGeometryCompatible?: boolean | null,
 	/**  Absent while no `relation_evidence` envelope is stored for the edge. */
@@ -7916,10 +7916,10 @@ export type PanelGroupRevision_Deserialize = {
 	 */
 	representativeEvidenceId: CanonicalId | null,
 	/**
-	 *  Absent while the revision stores no `matching_settings_revision` link:
-	 *  migration 0001 keeps only the configuration version, which is a
-	 *  different number (data-model.md, "Settings revision against
-	 *  configuration version") and never stands in for it.
+	 *  Absent while the revision stores no `matching_settings_revision` link
+	 *  (one written before migration 0002, or with no settings head). The
+	 *  configuration version is a different number (data-model.md, "Settings
+	 *  revision against configuration version") and never stands in for it.
 	 */
 	matchingSettingsRevision: number | null,
 	acceptedAt: Rfc3339Timestamp,
@@ -7947,10 +7947,10 @@ export type PanelGroupRevision_Serialize = {
 	 */
 	representativeEvidenceId?: CanonicalId | null,
 	/**
-	 *  Absent while the revision stores no `matching_settings_revision` link:
-	 *  migration 0001 keeps only the configuration version, which is a
-	 *  different number (data-model.md, "Settings revision against
-	 *  configuration version") and never stands in for it.
+	 *  Absent while the revision stores no `matching_settings_revision` link
+	 *  (one written before migration 0002, or with no settings head). The
+	 *  configuration version is a different number (data-model.md, "Settings
+	 *  revision against configuration version") and never stands in for it.
 	 */
 	matchingSettingsRevision?: number | null,
 	acceptedAt: Rfc3339Timestamp,

@@ -1620,6 +1620,7 @@
   "target_no_available_session": "No session is available: every copy is offline",
   "target_select_session": "Select a session",
   "target_sessions_partial": "Added: {added}. Not added: {remaining}.",
+  "target_subject_added": "Added to {project}",
   "target_add_sessions": [
     {
       "declarations": [
@@ -2053,7 +2054,6 @@
   "location_retire_pin_no_project": "In no Project",
   "location_retire_copy": "{path} · {projects}",
   "location_retire_view_entries": "View entries",
-  "location_retire_view_entries_unchecked": "Not checked. This review doesn't list View entries yet.",
   "location_retire_view_entries_none": "None",
   "location_retire_view_entry": "{path} · View of {project}",
   "location_retire_pinned": [
@@ -2734,10 +2734,11 @@
     }
   ],
   "review_mark_announcement": "{mark}: {what}. Library scope.",
+  "review_name": "Name",
   "review_name_file": "File name",
-  "review_name_filter_night": "Filter, night, number",
-  "review_name_target_filter": "Target, filter, exposure, number",
-  "review_name_night_camera": "Night, camera, gain, temperature, number",
+  "review_name_filter_night": "Filter, night",
+  "review_name_target_filter": "Target, filter, exposure",
+  "review_name_night_camera": "Night, camera, gain, temperature",
   "review_quality_unreviewed_changed": "Unreviewed · changed content",
   "review_quality_unreviewed_pending": "Unreviewed · verification pending",
   "review_member_included": "Included",
@@ -6222,7 +6223,9 @@
   "import_column_source": "Source",
   "import_column_new": "New",
   "import_use_source": "Use source",
-  "import_add_library_folder": "Add library folder",
+  "import_add_and_index": "Add and index",
+  "import_add_existing_library_folder": "Add existing library folder",
+  "import_choose_library_folder": "Choose library folder",
   "import_sources": "Sources",
   "import_review_sessions": "Review sessions",
   "calibration_open_master": "Open master",
@@ -7768,6 +7771,7 @@
   "targets_no_window_moon": "The Moon rules it out",
   "targets_no_window_short": "Shorter than the shortest window",
   "targets_no_window_no_overlap": "Darkness and altitude never overlap",
+  "targets_no_window_below_minimum": "Visible, but never above the minimum altitude",
   "targets_still_needed": "Still needed",
   "targets_no_open_goals": "No open Project has a goal for this Target",
   "targets_permission_granted": "Allowed",
