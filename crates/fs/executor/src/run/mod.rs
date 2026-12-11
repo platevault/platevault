@@ -365,10 +365,13 @@ impl SkipSet {
         if inner.started.contains(item_id) {
             return SkipReservation::Started;
         }
-        if !inner.skipped.insert(item_id.to_owned()) {
-            return SkipReservation::AlreadyReserved;
+        let reserved = inner.skipped.insert(item_id.to_owned());
+        drop(inner);
+        if reserved {
+            SkipReservation::Reserved
+        } else {
+            SkipReservation::AlreadyReserved
         }
-        SkipReservation::Reserved
     }
 
     /// Withdraw the caller's own reservation made by [`SkipSet::try_skip`].
