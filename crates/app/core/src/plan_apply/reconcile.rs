@@ -43,7 +43,7 @@ pub struct ReconcileReport {
     /// Items that never started and stay `pending` for resume.
     pub left_for_resume: usize,
     /// Ids of plans holding at least one item recovery marked interrupted.
-    /// Each needs the user to resume the plan and retry that item.
+    /// Each needs the user to inspect the affected files before acting.
     pub ambiguous_plan_ids: Vec<String>,
 }
 

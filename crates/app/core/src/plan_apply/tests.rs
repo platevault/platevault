@@ -2948,6 +2948,8 @@ async fn a_late_skip_then_a_success_flush_records_the_item_succeeded() {
         run_id.to_owned(),
         None,
     );
+    // The test owns the flush boundary: no auto-flush before the late Skip.
+    callbacks.hold_auto_flush();
 
     // The executor passed its Skip check and finished the move; the success
     // is buffered, not yet flushed.
@@ -2965,6 +2967,7 @@ async fn a_late_skip_then_a_success_flush_records_the_item_succeeded() {
             audit_reason: None,
         })
         .await;
+    assert_eq!(callbacks.buffered_len(), 1, "the success is still buffered");
     // The late Skip still finds the row `pending` and persists `skipped`.
     skip_plan_item(db.pool(), plan_id, item_id).await.expect("the late skip is accepted");
     callbacks.flush().await;

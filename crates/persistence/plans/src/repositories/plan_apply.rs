@@ -883,18 +883,19 @@ pub async fn append_event_conn(
 /// `failure_reason` prefix and event failure code of an item that was
 /// `applying` when the app stopped (astro_plan-x21gg). Such an item may or may
 /// not have reached the filesystem, so recovery records neither outcome: it is
-/// `failed` and recoverable. A failed item cannot be skipped (Skip takes only
-/// a `pending` item), so the user resumes the plan and retries the item while
-/// the resumed run is live, or, once the plan has finished, retries its failed
-/// items as a new plan. Either way the executor judges it with its own gates.
+/// `failed` and recoverable. The stored reason tells the user only what is
+/// true and safe after a restart: the outcome is unknown, so inspect the
+/// affected files before taking further action. It promises no Resume or
+/// Retry action, because the desktop overlay cannot offer them for a paused
+/// plan after a restart (follow-up bead). The backend still supports both
+/// paths, and the executor judges any retried item with its own gates.
 pub const INTERRUPTED_CODE: &str = "plan_apply.interrupted";
 
 /// Stored `failure_reason` and event message of an interrupted item. It names
-/// only what the app supports for a `failed` item.
+/// no action the desktop UI cannot offer.
 pub const INTERRUPTED_REASON: &str =
     "plan_apply.interrupted: the app stopped while this item was in progress, so it may or \
-     may not have been applied; resume the plan, then retry this item (or, once the plan has \
-     finished, retry its failed items)";
+     may not have been applied; inspect the affected files before taking any further action";
 
 /// Ids of the plans left `applying`: the candidates for boot recovery.
 ///

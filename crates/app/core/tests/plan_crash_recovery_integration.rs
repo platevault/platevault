@@ -524,12 +524,14 @@ async fn pending_items_stay_pending_and_resume_runs_them() {
 
 // ── The recovery message names a path that works ─────────────────────────────
 
-/// The stored reason of an interrupted item tells the user to resume and retry,
-/// never to skip it: Skip takes only a `pending` item. And the path it names
-/// works: after resume finishes the plan, a retry of its failed items carries
-/// the interrupted item.
+/// The stored reason of an interrupted item keeps the uncertainty warning and
+/// tells the user to inspect the affected files. It promises no Skip, Resume or
+/// Retry: Skip takes only a `pending` item, and the desktop overlay cannot
+/// offer Resume or live Retry for a paused plan after a restart. The backend
+/// path still works: after resume finishes the plan, a retry of its failed
+/// items carries the interrupted item.
 #[tokio::test]
-async fn interrupted_message_names_resume_and_retry_and_that_path_works() {
+async fn interrupted_message_warns_and_promises_no_unavailable_action() {
     let (db, _repo, bus) = support::setup().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let root = register_root(db.pool(), dir.path()).await;
@@ -557,8 +559,11 @@ async fn interrupted_message_names_resume_and_retry_and_that_path_works() {
     .expect("interrupted event");
     assert_eq!(message, apply_repo::INTERRUPTED_REASON);
     let lower = message.to_lowercase();
-    assert!(!lower.contains("skip"), "a failed item cannot be skipped: {message}");
-    assert!(lower.contains("resume") && lower.contains("retry"), "{message}");
+    assert!(lower.contains("may or may not have been applied"), "{message}");
+    assert!(lower.contains("inspect the affected files"), "{message}");
+    for unavailable in ["skip", "resume", "retry"] {
+        assert!(!lower.contains(unavailable), "promises {unavailable}: {message}");
+    }
 
     app_core::plan_apply::resume_plan(db.pool(), &bus, &plan, &run_id).await.expect("resume");
     support::wait_plan_terminal(db.pool(), &plan).await;

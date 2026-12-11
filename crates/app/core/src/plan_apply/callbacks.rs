@@ -118,6 +118,20 @@ impl PlanApplyCallbacks {
         Self { pool, bus, plan_id, run_id, op_emitter, buffer: Mutex::new(FlushBuffer::new()) }
     }
 
+    /// Test-only flush boundary: hold the 250 ms auto-flush for an hour, so
+    /// a test decides when buffered items reach the DB (an explicit `flush`).
+    #[cfg(test)]
+    pub(super) fn hold_auto_flush(&self) {
+        self.buffer.lock().expect("flush buffer poisoned").last_flush =
+            Instant::now() + Duration::from_secs(3600);
+    }
+
+    /// Number of items buffered and not yet flushed.
+    #[cfg(test)]
+    pub(super) fn buffered_len(&self) -> usize {
+        self.buffer.lock().expect("flush buffer poisoned").items.len()
+    }
+
     /// Drain all buffered items into a single DB transaction.
     ///
     /// Called at mandatory flush points (before returning any `ApplyOutcome`,
