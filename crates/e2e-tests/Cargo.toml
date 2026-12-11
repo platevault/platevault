@@ -37,3 +37,16 @@ uuid = { workspace = true }
 # load from every individual E2E app boot (bead astro-plan-v84u).
 targeting_resolver = { path = "../targeting/resolver" }
 simbad-resolver = "0.5.0"
+
+[target.'cfg(windows)'.dev-dependencies]
+# The driver's job object (`tests/common/helpers.rs`, `job`): created and
+# assigned while the driver is suspended, terminated to kill its tree, and
+# queried for active processes as the proof the tree is gone. The version
+# the workspace already locks.
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }

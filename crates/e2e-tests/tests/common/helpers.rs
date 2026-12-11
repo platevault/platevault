@@ -21,9 +21,19 @@ use super::boot::{check_status_path, BridgeRun, InstanceEnv};
 // Private helpers
 // ---------------------------------------------------------------------------
 
+/// A launch attempt's driver process. On Windows it also owns the job
+/// object the driver was put in while still suspended ([`spawn_logged`]),
+/// so the job holds the driver and every process it starts, however their
+/// parents exit. The job kills its members when its handle closes.
+pub(super) struct Driver {
+    pub(super) child: Child,
+    #[cfg(windows)]
+    job: job::Job,
+}
+
 /// Kill and reap the `tauri-webdriver` CLI child process and every process
 /// it started, all within `limit`. Returns whether the whole tree is known
-/// to be gone: the group kill was confirmed and the driver reaped. The kill
+/// to be gone: the tree kill was proven and the driver reaped. The kill
 /// command and the reap are polled, never waited on, so nothing here
 /// outlives `limit`.
 ///
@@ -33,18 +43,16 @@ use super::boot::{check_status_path, BridgeRun, InstanceEnv};
 /// The driver's app is the wrapper's child, so killing the driver's own
 /// process alone would leave it running. On Unix the driver leads its own
 /// process group ([`spawn_logged`]), and the whole group is killed: driver,
-/// wrapper and app. On Windows the tree under the driver is killed with
-/// `taskkill /T` while the driver still runs; `tauri-webdriver` also puts
-/// itself in a kill-on-close job object that ends the rest when it dies.
+/// wrapper and app. On Windows the driver's job object is terminated.
 ///
 /// Gone means positive proof, after the driver is reaped: on Unix
-/// `kill(-pgid, 0)` failing with ESRCH, on Windows a process-table query
-/// that lists no descendant of the driver. A failed or timed-out command,
-/// EPERM, or any other answer is a cleanup failure.
-pub(super) fn kill_driver_proc(child: &mut Child, limit: Duration) -> bool {
+/// `kill(-pgid, 0)` failing with ESRCH, on Windows the job reporting no
+/// active process. A failed or timed-out command, EPERM, a failed job query,
+/// or any other answer is a cleanup failure.
+pub(super) fn kill_driver_proc(driver: &mut Driver, limit: Duration) -> bool {
     let until = Instant::now() + limit;
-    let root = child.id();
-    signal_tree(child, until);
+    signal_tree(driver, until);
+    let child = &mut driver.child;
     let _ = child.kill();
     let reaped = loop {
         match child.try_wait() {
@@ -53,11 +61,11 @@ pub(super) fn kill_driver_proc(child: &mut Child, limit: Duration) -> bool {
             _ => break false,
         }
     };
-    // The reaped driver's orphans are reaped by init (or the job ends
-    // them) shortly after: poll for the proof until the limit.
+    // The reaped driver's orphans are reaped by init (or leave the job)
+    // shortly after: poll for the proof until the limit.
     reaped
         && loop {
-            match tree_probe(root, until) {
+            match driver_probe(driver, until) {
                 Probe::Empty => break true,
                 Probe::Alive if Instant::now() < until => {
                     std::thread::sleep(Duration::from_millis(10));
@@ -148,8 +156,14 @@ fn kill_command(sig: &str, group: &str) -> Command {
 /// Send SIGKILL to the driver's whole process group by `until`. Its outcome
 /// proves nothing; [`tree_probe`] does.
 #[cfg(unix)]
-fn signal_tree(child: &mut Child, until: Instant) {
-    let _ = run_until(kill_command("-KILL", &format!("-{}", child.id())), until);
+fn signal_tree(driver: &mut Driver, until: Instant) {
+    let _ = run_until(kill_command("-KILL", &format!("-{}", driver.child.id())), until);
+}
+
+/// Whether the driver's process group is empty.
+#[cfg(unix)]
+fn driver_probe(driver: &Driver, until: Instant) -> Probe {
+    tree_probe(driver.child.id(), until)
 }
 
 /// Whether process group `pgid` is empty, by `kill(-pgid, 0)`.
@@ -158,66 +172,162 @@ pub(super) fn tree_probe(pgid: u32, until: Instant) -> Probe {
     classify_group_signal(run_capturing(kill_command("-0", &format!("-{pgid}")), until))
 }
 
-/// Kill the tree under the driver with `taskkill /T` by `until`, while the
-/// driver still runs. Its outcome proves nothing; [`tree_probe`] does.
+/// Terminate the driver's job: the driver and every process it started.
+/// Its outcome proves nothing; [`driver_probe`] does.
 #[cfg(windows)]
-fn signal_tree(child: &mut Child, until: Instant) {
-    let mut cmd = Command::new("taskkill");
-    cmd.args(["/T", "/F", "/PID", &child.id().to_string()]);
-    let _ = run_until(cmd, until);
+fn signal_tree(driver: &mut Driver, _until: Instant) {
+    driver.job.terminate();
 }
 
-/// Whether the process table lists no descendant of `root`. Windows keeps a
-/// dead parent's id in its children's `ParentProcessId`, so the tree is
-/// still found after the driver is gone.
+/// Whether the driver's job has no active process. A failed query proves
+/// nothing.
 #[cfg(windows)]
-pub(super) fn tree_probe(root: u32, until: Instant) -> Probe {
-    let mut cmd = Command::new("powershell");
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId)\" }",
-    ]);
-    match run_capturing(cmd, until) {
-        Some((true, table, _)) => classify_process_table(root, &table),
-        _ => Probe::Unknown,
+fn driver_probe(driver: &Driver, _until: Instant) -> Probe {
+    match driver.job.active_processes() {
+        Ok(0) => Probe::Empty,
+        Ok(_) => Probe::Alive,
+        Err(_) => Probe::Unknown,
     }
 }
 
-/// Read a `<pid> <parent pid>` table: [`Probe::Alive`] when it lists a
-/// descendant of `root`, [`Probe::Unknown`] when it lists nothing at all.
-pub(super) fn classify_process_table(root: u32, table: &str) -> Probe {
-    let pairs: Vec<(u32, u32)> = table
-        .lines()
-        .filter_map(|line| {
-            let (pid, parent) = line.trim().split_once(' ')?;
-            Some((pid.parse().ok()?, parent.trim().parse().ok()?))
-        })
-        .collect();
-    if pairs.is_empty() {
-        return Probe::Unknown;
+/// The Win32 job object a driver runs in.
+#[cfg(windows)]
+mod job {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::process::Child;
+
+    use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+        TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+
+    /// A kill-on-close job object. Closing its handle (on drop) kills every
+    /// process still in it.
+    pub(super) struct Job(OwnedHandle);
+
+    /// The size of a Win32 struct, as the `u32` its API takes.
+    #[allow(clippy::cast_possible_truncation)] // a few dozen bytes
+    const fn size_u32<T>() -> u32 {
+        size_of::<T>() as u32
     }
-    let mut tree = vec![root];
-    let mut i = 0;
-    while let Some(&parent) = tree.get(i) {
-        for &(pid, ppid) in &pairs {
-            if ppid == parent && pid != parent && !tree.contains(&pid) {
-                tree.push(pid);
-            }
+
+    fn check(ok: windows_sys::core::BOOL) -> io::Result<()> {
+        if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
         }
-        i += 1;
     }
-    if tree.len() > 1 {
-        Probe::Alive
-    } else {
-        Probe::Empty
+
+    impl Job {
+        /// Put `child`, spawned with `CREATE_SUSPENDED`, in a new
+        /// kill-on-close job, then resume it: nothing it starts can run
+        /// outside the job.
+        pub(super) fn holding(child: &Child) -> io::Result<Self> {
+            // SAFETY: null attributes and name are allowed; the returned
+            // handle is checked and then owned.
+            let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: `raw` is a fresh, valid handle nothing else owns.
+            let job = Self(unsafe { OwnedHandle::from_raw_handle(raw) });
+            // SAFETY: an all-zero limit struct is valid.
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: the pointer and size describe `limits`.
+            check(unsafe {
+                SetInformationJobObject(
+                    job.handle(),
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&limits).cast(),
+                    size_u32::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(),
+                )
+            })?;
+            // SAFETY: both handles are valid for this call.
+            check(unsafe { AssignProcessToJobObject(job.handle(), child.as_raw_handle()) })?;
+            resume(child.id())?;
+            Ok(job)
+        }
+
+        fn handle(&self) -> HANDLE {
+            self.0.as_raw_handle()
+        }
+
+        /// Kill every process in the job.
+        pub(super) fn terminate(&self) {
+            // SAFETY: the handle is valid; failure is read by the probe.
+            unsafe { TerminateJobObject(self.handle(), 1) };
+        }
+
+        /// How many processes in the job still run.
+        pub(super) fn active_processes(&self) -> io::Result<u32> {
+            // SAFETY: an all-zero accounting struct is valid.
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: the pointer and size describe `info`.
+            check(unsafe {
+                QueryInformationJobObject(
+                    self.handle(),
+                    JobObjectBasicAccountingInformation,
+                    std::ptr::from_mut(&mut info).cast(),
+                    size_u32::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>(),
+                    std::ptr::null_mut(),
+                )
+            })?;
+            Ok(info.ActiveProcesses)
+        }
+    }
+
+    /// Resume the threads of suspended process `pid`: its one initial
+    /// thread. std gives no handle to it, so it is found by snapshot.
+    fn resume(pid: u32) -> io::Result<()> {
+        // SAFETY: a thread snapshot takes no process id; checked below.
+        let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if raw == INVALID_HANDLE_VALUE || raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `raw` is a fresh, valid handle nothing else owns.
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut entry = THREADENTRY32 { dwSize: size_u32::<THREADENTRY32>(), ..Default::default() };
+        let mut resumed = 0;
+        // SAFETY: `entry` is a valid THREADENTRY32 with its size set.
+        let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &raw mut entry) } != 0;
+        while more {
+            if entry.th32OwnerProcessID == pid {
+                // SAFETY: the returned handle is checked and then owned.
+                let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+                if thread.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                // SAFETY: `thread` is a fresh, valid handle nothing else owns.
+                let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+                // SAFETY: the handle has THREAD_SUSPEND_RESUME access.
+                if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+                    return Err(io::Error::last_os_error());
+                }
+                resumed += 1;
+            }
+            // SAFETY: as for `Thread32First`.
+            more = unsafe { Thread32Next(snapshot.as_raw_handle(), &raw mut entry) } != 0;
+        }
+        if resumed == 0 {
+            return Err(io::Error::other(format!("no thread of process {pid} to resume")));
+        }
+        Ok(())
     }
 }
 
 /// The total time one cleanup request may take, connect to last byte, and,
 /// separately, the total time the tree kill, reap and proof may take. Longer
-/// on Windows, where the proof is a PowerShell process-table query.
+/// on Windows, where a terminated WebView2 tree can take seconds to exit.
 pub const CLEANUP_LIMIT: Duration =
     if cfg!(windows) { Duration::from_secs(10) } else { Duration::from_secs(2) };
 
@@ -231,11 +341,11 @@ pub const CLEANUP_LIMIT: Duration =
 /// known to be gone ([`kill_driver_proc`]).
 ///
 /// Call it only from the attempt's `Drop` (`app.rs`, `Attempt`).
-pub(super) fn end_driver(child: &mut Child, proxy_port: u16, verified: bool) -> bool {
-    if verified && matches!(child.try_wait(), Ok(None)) {
+pub(super) fn end_driver(driver: &mut Driver, proxy_port: u16, verified: bool) -> bool {
+    if verified && matches!(driver.child.try_wait(), Ok(None)) {
         blocking_session_delete(proxy_port, CLEANUP_LIMIT);
     }
-    kill_driver_proc(child, CLEANUP_LIMIT)
+    kill_driver_proc(driver, CLEANUP_LIMIT)
 }
 
 /// Whether a listener on loopback `port` belongs to `child`'s tree: the
@@ -530,7 +640,7 @@ pub(super) fn spawn_tauri_webdriver(
     bridge: &BridgeRun,
     proxy_port: u16,
     native_port: u16,
-) -> Result<(Child, ProcLog)> {
+) -> Result<(Driver, ProcLog)> {
     spawn_logged(webdriver_command(env, bridge, proxy_port, native_port))
 }
 
@@ -541,7 +651,7 @@ pub(super) fn spawn_launcher(
     bridge: &BridgeRun,
     proxy_port: u16,
     native_port: u16,
-) -> Result<(Child, ProcLog)> {
+) -> Result<(Driver, ProcLog)> {
     spawn_logged(launcher_command(launcher, env, bridge, proxy_port, native_port))
 }
 
@@ -680,16 +790,32 @@ pub(super) fn launcher_command(
 
 /// Spawn [`webdriver_command`]'s launcher, draining its output into a
 /// [`ProcLog`].
-fn spawn_logged(mut cmd: Command) -> Result<(Child, ProcLog)> {
+fn spawn_logged(mut cmd: Command) -> Result<(Driver, ProcLog)> {
     // Its own process group, so [`kill_driver_proc`] reaches its grandchildren.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    // Suspended until it is in its job, so nothing it starts escapes it.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        &mut cmd,
+        windows_sys::Win32::System::Threading::CREATE_SUSPENDED,
+    );
     let mut child = cmd.spawn().map_err(|e| {
         anyhow!(
             "failed to spawn tauri-webdriver: {e} \
              (install with `cargo install tauri-webdriver --locked`)"
         )
     })?;
+    #[cfg(windows)]
+    let job = match job::Job::holding(&child) {
+        Ok(job) => job,
+        Err(e) => {
+            // Still suspended: nothing it would start has run.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(anyhow!("failed to put tauri-webdriver in a job object: {e}"));
+        }
+    };
 
     let stdout_buf = Arc::new(Mutex::new(VecDeque::new()));
     let stderr_buf = Arc::new(Mutex::new(VecDeque::new()));
@@ -700,7 +826,12 @@ fn spawn_logged(mut cmd: Command) -> Result<(Child, ProcLog)> {
         drain_into(stderr, stderr_buf.clone());
     }
 
-    Ok((child, ProcLog { stdout: stdout_buf, stderr: stderr_buf }))
+    let driver = Driver {
+        child,
+        #[cfg(windows)]
+        job,
+    };
+    Ok((driver, ProcLog { stdout: stdout_buf, stderr: stderr_buf }))
 }
 
 /// Reset the application database so each test starts from a clean state.
@@ -1281,7 +1412,7 @@ mod launcher_tests {
 mod tree_proof_tests {
     use std::time::{Duration, Instant};
 
-    use super::{classify_group_signal, classify_process_table, Probe};
+    use super::{classify_group_signal, Probe};
 
     fn failed(stderr: &str) -> Option<(bool, String, String)> {
         Some((false, String::new(), stderr.to_owned()))
@@ -1301,13 +1432,26 @@ mod tree_proof_tests {
         assert_eq!(classify_group_signal(Some((true, String::new(), String::new()))), Probe::Alive);
     }
 
-    /// A process table proves a tree empty only when it lists processes and
-    /// none descends from the root.
+    /// Driver -> middle -> leaf, and the middle exits first: the job still
+    /// holds the leaf, so the tree is not empty until the job is killed.
+    #[cfg(windows)]
     #[test]
-    fn a_process_table_proves_only_what_it_lists() {
-        assert_eq!(classify_process_table(10, "11 10\n12 11\n20 1\n"), Probe::Alive);
-        assert_eq!(classify_process_table(10, "12 11\n20 1\n"), Probe::Empty);
-        assert_eq!(classify_process_table(10, ""), Probe::Unknown);
+    fn a_job_holds_a_leaf_whose_parent_exited() {
+        use std::os::windows::process::CommandExt as _;
+        use std::process::{Command, Stdio};
+
+        use super::{driver_probe, kill_driver_proc, spawn_logged};
+        let until = || Instant::now() + Duration::from_secs(2);
+        let mut cmd = Command::new("cmd");
+        cmd.raw_arg("/c cmd /c start \"\" /b ping -n 60 127.0.0.1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let (mut driver, _log) = spawn_logged(cmd).expect("spawn the driver");
+        driver.child.wait().expect("reap the driver");
+        assert_eq!(driver_probe(&driver, until()), Probe::Alive);
+        assert!(kill_driver_proc(&mut driver, Duration::from_secs(10)));
+        assert_eq!(driver_probe(&driver, until()), Probe::Empty);
     }
 
     /// The real probe proves a reaped child's group empty.

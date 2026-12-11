@@ -376,7 +376,10 @@ impl Profiles {
 
     /// The current profile; a fresh one nothing ran on when there is none.
     pub(super) fn current(&self) -> Result<Arc<InstanceEnv>> {
-        let mut state = self.lock();
+        Self::current_in(&mut self.lock())
+    }
+
+    fn current_in(state: &mut ProfilesState) -> Result<Arc<InstanceEnv>> {
         if let Some(env) = &state.current {
             return Ok(env.clone());
         }
@@ -387,11 +390,14 @@ impl Profiles {
     }
 
     /// The current profile, to copy state from: refused while an app that ran
-    /// on it was not confirmed gone.
+    /// on it was not confirmed gone. The profile and its flag are read under
+    /// one guard, so a launch in between cannot lend its flag to another
+    /// profile.
     pub(super) fn restorable(&self) -> Result<Arc<InstanceEnv>> {
-        let env = self.current()?;
+        let mut state = self.lock();
+        let env = Self::current_in(&mut state)?;
         anyhow::ensure!(
-            self.lock().confirmed,
+            state.confirmed,
             "cannot restart preserving state: the previous app's teardown was not confirmed, \
              so its profile {} may still be in use; it is retired, not copied",
             env._root.path().display()
@@ -557,3 +563,44 @@ pub const SCRIPT_TIMEOUT: Duration = Duration::from_secs(90);
 /// [`E2eApp::wait_bridge_ready`] poll, so this only needs to bound the raw
 /// navigation itself.
 pub const SCRIPT_TIMEOUT_PAGE_LOAD: Duration = Duration::from_secs(60);
+
+#[cfg(test)]
+mod profiles_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::Profiles;
+
+    /// A restart reads the current profile and its confirmation together:
+    /// while unconfirmed A is switched for B and B is confirmed, a restart
+    /// never gets A to copy. Reading them under two locks let B's flag
+    /// approve A.
+    #[test]
+    fn a_switched_profile_never_lends_its_confirmation() {
+        let chain: &'static Profiles = Box::leak(Box::new(Profiles::new()));
+        let a = Profiles::fresh(|_| Ok(())).expect("profile a");
+        let b = Profiles::fresh(|_| Ok(())).expect("profile b");
+        let stop = Arc::new(AtomicBool::new(false));
+        let switcher = {
+            let (a, b, stop) = (a.clone(), b.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    chain.launched(&a);
+                    chain.launched(&b);
+                    chain.ended(&b, true);
+                }
+            })
+        };
+        let until = Instant::now() + Duration::from_secs(2);
+        let mut copied_a = 0;
+        while Instant::now() < until {
+            if chain.restorable().is_ok_and(|env| Arc::ptr_eq(&env, &a)) {
+                copied_a += 1;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        switcher.join().expect("switcher");
+        assert_eq!(copied_a, 0, "restorable returned unconfirmed profile A");
+    }
+}

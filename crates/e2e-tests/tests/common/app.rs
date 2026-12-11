@@ -28,7 +28,7 @@ use super::guard::{Guard, GuardedClient};
 use super::helpers::{
     app_binary_path, clean_shutdown_marker, copy_webview_storage, copy_window_state, drain_into,
     end_driver, group_owns_listener, port_accepts, preflight, spawn_launcher, window_state_path,
-    wrapper_path, AppExited, AppSpawnFailed, ProcLog, CLEANUP_LIMIT,
+    wrapper_path, AppExited, AppSpawnFailed, Driver, ProcLog, CLEANUP_LIMIT,
 };
 #[cfg(target_os = "windows")]
 use super::helpers::{describe_stores, local_storage_dirs, local_storage_on_disk_contains};
@@ -2323,7 +2323,7 @@ impl fmt::Display for ShutdownReport {
 /// were fixed at 4444/4445 instead of allocated per process
 /// ([`InstanceEnv`]).
 struct Attempt {
-    child: Option<std::process::Child>,
+    child: Option<Driver>,
     proxy_port: u16,
     guard: Arc<Guard>,
     /// Set by `Drop`: the tree is known to be gone.
@@ -2334,7 +2334,7 @@ struct Attempt {
 }
 
 impl Attempt {
-    fn new(child: std::process::Child, proxy_port: u16) -> Self {
+    fn new(child: Driver, proxy_port: u16) -> Self {
         Self {
             child: Some(child),
             proxy_port,
@@ -2345,7 +2345,7 @@ impl Attempt {
     }
 
     fn child(&mut self) -> &mut std::process::Child {
-        self.child.as_mut().expect("an attempt owns its driver until it drops")
+        &mut self.child.as_mut().expect("an attempt owns its driver until it drops").child
     }
 
     /// Drop the attempt, and say whether its tree is known to be gone.
@@ -2358,8 +2358,8 @@ impl Attempt {
 
 impl Drop for Attempt {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let confirmed = end_driver(&mut child, self.proxy_port, self.guard.verified());
+        if let Some(mut driver) = self.child.take() {
+            let confirmed = end_driver(&mut driver, self.proxy_port, self.guard.verified());
             self.confirmed.store(confirmed, Ordering::SeqCst);
             if let Some((chain, env)) = self.settle.take() {
                 chain.ended(&env, confirmed);
