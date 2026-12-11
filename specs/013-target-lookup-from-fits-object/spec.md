@@ -1,5 +1,7 @@
 # Feature Specification: Target Lookup From FITS OBJECT
 
+> **Status: Superseded** by spec 035 (2026-12-11). See specs/035-simbad-target-resolution/spec.md.
+
 > **⚠ PARTIALLY SUPERSEDED (2026-06-18) by [Spec 035 — SIMBAD Target Resolution](../035-simbad-target-resolution/spec.md).**
 > The offline-only resolution approach and the research-R4 deferral of online providers
 > (Sesame/SIMBAD) are reversed: spec 035 makes **online SIMBAD resolution the primary path**, seeded by

@@ -1,5 +1,7 @@
 # Feature Specification: Typography Rework — Crisp, Consistent, Scalable Text
 
+> **Status: Partly superseded** by ADR-0009 (FR-001 bundled Inter); the other FRs stand (2026-12-11). See docs/adr/ (ADR-0009).
+
 **Feature Branch**: `055-typography-rework`
 
 **Created**: 2026-07-17

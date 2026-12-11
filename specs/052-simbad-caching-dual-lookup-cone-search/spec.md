@@ -1,5 +1,7 @@
 # Feature Specification: SIMBAD Resolver Caching, Dual-Lookup, and Cone-Search
 
+> **Status: Partly superseded** by spec 072 PLAN-TGT-FR-03 (US2 FR-008, FR-009) and spec 063 D-W33 and D-W124 (US3 FR-012..FR-017); US1 stands (2026-12-11). See specs/072-observing-plans/spec.md and specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 **Feature Branch**: `052-simbad-caching-dual-lookup-cone-search`
 
 **Created**: 2026-07-12

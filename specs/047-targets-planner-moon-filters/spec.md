@@ -1,5 +1,7 @@
 # Feature Specification: Targets Planner — Track A (Moon-Aware, Filter-Aware Planning)
 
+> **Status: Partly superseded** by D-W88 (FR-011, FR-013); the other FRs stand (2026-12-11). See specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 **Feature Branch**: `047-targets-planner-moon-filters`
 
 **Created**: 2026-07-04
