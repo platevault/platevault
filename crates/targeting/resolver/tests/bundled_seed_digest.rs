@@ -23,7 +23,7 @@ const SEED_JSON: &[u8] =
 const SEED_E2E_JSON: &[u8] =
     include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets/seed/seed-e2e.json"));
 
-const SEED_JSON_SHA256: &str = "a6bf2dd89a2e51acc5e27e0376a63e167794f83a04dcbff6d61b50e7117c83b4";
+const SEED_JSON_SHA256: &str = "4dfb7d44437ef076a146892304bba5237b752e610d2bcf26acd9924570c9c198";
 
 const SEED_E2E_JSON_SHA256: &str =
     "ec41a79461c76693dbfa67b7526f7178d059f62b931696a0317b0829ab545c9f";
