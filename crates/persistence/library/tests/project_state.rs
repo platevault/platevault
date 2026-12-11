@@ -492,31 +492,39 @@ fn held_copies(held: &[platevault_model::HeldFrame]) -> BTreeSet<Uuid> {
 }
 
 /// astro_plan-d3t9w: the held copies and `desired.captures` come from one
-/// snapshot. A second connection removes the session and commits between the
-/// two reads; the snapshot still names the same copies on both sides, where a
-/// fresh snapshot (as two separate reads would take) disagrees.
+/// snapshot. The production read is held after its first read while a second
+/// connection removes the session and commits; the read still names the same
+/// copies on both sides, where two snapshots would disagree.
 #[tokio::test]
+#[cfg_attr(
+    not(feature = "test-counters"),
+    ignore = "needs the read pause: run with --features test-counters"
+)]
 async fn held_frames_and_desired_read_one_snapshot() {
     let world = world().await;
     let catalog = &world.catalog;
     let (project, session) = held(&world).await;
-    let mut conn = raw(&world).await;
 
-    let mut snapshot = conn.begin().await.unwrap();
-    let desired = persistence_library::read_desired(&mut snapshot, project).await.unwrap();
-    assert!(!desired_copies(&desired).is_empty(), "{desired:#?}");
-    catalog.remove_project_sessions(project, desired.revision, &[session]).await.unwrap();
-    let held = persistence_library::read_held_frames(&mut snapshot, project).await.unwrap();
-    assert_eq!(held_copies(&held), desired_copies(&desired), "one snapshot agrees");
-    snapshot.rollback().await.unwrap();
+    #[cfg(feature = "test-counters")]
+    {
+        let before = revision(catalog, project).await;
+        let (reached, resume) = Catalog::pause_held_frames_read_for_test(project);
+        let remove = async {
+            reached.await.expect("the read reaches its pause");
+            // The catalog's writer, a second connection, commits the removal.
+            catalog.remove_project_sessions(project, before, &[session]).await.unwrap();
+            resume.send(()).unwrap();
+        };
+        let (read, ()) = tokio::join!(catalog.project_desired_and_held_frames(project), remove);
+        let (desired, held) = read.unwrap();
+        assert!(!desired_copies(&desired).is_empty(), "{desired:#?}");
+        assert_eq!(held_copies(&held), desired_copies(&desired), "one snapshot agrees");
+    }
 
-    // Control: a fresh snapshot sees the removal, so two reads would disagree.
-    let mut fresh = conn.begin().await.unwrap();
-    let after = persistence_library::read_held_frames(&mut fresh, project).await.unwrap();
-    assert!(after.is_empty(), "{after:?}");
-    fresh.rollback().await.unwrap();
-    conn.close().await.unwrap();
+    #[cfg(not(feature = "test-counters"))]
+    let _ = session;
 
+    // Control: a fresh read sees the removal on both sides.
     let (desired, held) = catalog.project_desired_and_held_frames(project).await.unwrap();
     assert_eq!(held_copies(&held), desired_copies(&desired));
     assert!(held.is_empty(), "{held:?}");

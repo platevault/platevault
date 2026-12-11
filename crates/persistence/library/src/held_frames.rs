@@ -27,9 +27,61 @@ impl Catalog {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         let desired = read_desired(&mut snapshot, id).await?;
+        #[cfg(feature = "test-counters")]
+        pause::between_reads(id).await;
         let held = read_held_frames(&mut snapshot, id).await?;
         snapshot.rollback().await?;
         Ok((desired, held))
+    }
+}
+
+/// Test hook: hold one Project's `project_desired_and_held_frames` between its
+/// two reads, so a test can commit a write inside that window.
+#[cfg(feature = "test-counters")]
+mod pause {
+    use std::sync::Mutex;
+    use tokio::sync::oneshot;
+    use uuid::Uuid;
+
+    type Pause = (Uuid, oneshot::Sender<()>, oneshot::Receiver<()>);
+    static PAUSE: Mutex<Option<Pause>> = Mutex::new(None);
+
+    pub(super) fn arm(project: Uuid) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (reached, reached_rx) = oneshot::channel();
+        let (resume, resume_rx) = oneshot::channel();
+        *PAUSE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((project, reached, resume_rx));
+        (reached_rx, resume)
+    }
+
+    pub(super) async fn between_reads(project: Uuid) {
+        let armed = {
+            let mut slot = PAUSE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match slot.take() {
+                Some((id, reached, resume)) if id == project => Some((reached, resume)),
+                other => {
+                    *slot = other;
+                    None
+                }
+            }
+        };
+        if let Some((reached, resume)) = armed {
+            let _ = reached.send(());
+            let _ = resume.await;
+        }
+    }
+}
+
+#[cfg(feature = "test-counters")]
+impl Catalog {
+    /// Arm the pause for Project `id`'s next desired-and-held read. The first
+    /// receiver fires once its first read is done; the read resumes when the
+    /// sender is used or dropped.
+    #[must_use]
+    pub fn pause_held_frames_read_for_test(
+        id: Uuid,
+    ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        pause::arm(id)
     }
 }
 
