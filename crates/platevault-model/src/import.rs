@@ -215,6 +215,16 @@ pub struct ImportItem {
     /// `{target}` from it; `None` is Unclassified. Never OBJECT.
     #[serde(default)]
     pub target_id: Option<Uuid>,
+    /// The camera the user chose for a dark or bias whose header model names
+    /// several cameras of the rigs (LIB-FR-26, D-W104). Indexing confirms it
+    /// on the session the frame forms.
+    #[serde(default)]
+    pub camera_choice: Option<Uuid>,
+    /// The "which camera?" question import review asks for such a frame;
+    /// `None` when its model names one camera, none, or it isn't a dark or
+    /// bias.
+    #[serde(default)]
+    pub camera: Option<ImportCameraQuestion>,
     pub excluded: bool,
     pub role: Option<LocationRole>,
     pub destination_location_id: Option<Uuid>,
@@ -256,6 +266,31 @@ impl ImportItem {
 pub enum ImportTargetChoice {
     Unclassified,
     Target { target_id: Uuid },
+}
+
+/// Which of several cameras of one model a dark or bias was taken with
+/// (LIB-AC-28). Nothing is preselected; unanswered, the frames match by
+/// model, which several cameras of it leave ambiguous.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportCameraQuestion {
+    /// The camera model the header names.
+    pub model: String,
+    /// The cameras of that model, in id order.
+    pub choices: Vec<ImportCameraOption>,
+    /// The camera the user chose, while it is still one of `choices`.
+    pub chosen: Option<Uuid>,
+}
+
+/// A camera import review offers, named by its alias.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportCameraOption {
+    pub camera_id: Uuid,
+    /// The camera's alias, else its model.
+    pub name: String,
 }
 
 /// The last settle check of a source file.

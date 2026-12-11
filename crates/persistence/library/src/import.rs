@@ -12,11 +12,12 @@
 use std::collections::HashMap;
 
 use platevault_model::{
-    CaptureMetadata, EntryEvidence, ExpectedSession, FileIdentity, ImportBlock, ImportChoice,
-    ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportMode,
-    ImportRecord, ImportRig, ImportState, ImportTargetChoice, IssueKind, ItemReason, LibraryError,
-    LocationRole, NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, ReasonCode,
-    Revision, SavedSource, SettleObservation, SplitLimits, StorageRef, UnknownFilter,
+    CaptureMetadata, EntryEvidence, ExpectedSession, FileIdentity, ImportBlock,
+    ImportCameraQuestion, ImportChoice, ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase,
+    ImportItemRecord, ImportMode, ImportRecord, ImportRig, ImportState, ImportTargetChoice,
+    IssueKind, ItemReason, LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
+    ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SplitLimits,
+    StorageRef, UnknownFilter,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -42,6 +43,10 @@ struct StoredDetail {
     target_choice: Option<ImportTargetChoice>,
     #[serde(default)]
     target_id: Option<Uuid>,
+    #[serde(default)]
+    camera_choice: Option<Uuid>,
+    #[serde(default)]
+    camera: Option<ImportCameraQuestion>,
     role: Option<LocationRole>,
     fallbacks: Vec<NamingFallback>,
     #[serde(default)]
@@ -598,6 +603,8 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         framing_label: item.framing_label.clone(),
         target_choice: item.target_choice,
         target_id: item.target_id,
+        camera_choice: item.camera_choice,
+        camera: item.camera.clone(),
         role: item.role,
         fallbacks: item.fallbacks.clone(),
         omitted: item.omitted.clone(),
@@ -792,6 +799,8 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
             framing_label: detail.framing_label,
             target_choice: detail.target_choice,
             target_id: detail.target_id,
+            camera_choice: detail.camera_choice,
+            camera: detail.camera,
             role: detail.role,
             destination_location_id: row
                 .try_get::<Option<String>, _>("destination_location_id")?

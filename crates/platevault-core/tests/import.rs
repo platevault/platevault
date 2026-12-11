@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::{Mutex, MutexGuard};
-use persistence_library::SessionQuery;
+use persistence_library::{InputQuery, SessionQuery};
 use platevault_core::custody::trash::OsTrash;
 use platevault_core::import::ImportCheck;
 use platevault_core::library::Library;
@@ -1582,6 +1582,96 @@ async fn choosing_a_target_files_that_session_under_it() {
     let mut confirmed = confirmed_targets(&fixture).await;
     confirmed.sort_by_key(|(count, _)| *count);
     assert_eq!(confirmed, [(1, None), (2, Some(target.id))]);
+}
+
+fn camera(model: &str, alias: Option<&str>) -> Camera {
+    Camera {
+        id: Uuid::new_v4(),
+        model: model.into(),
+        alias: alias.map(str::to_owned),
+        no_darks: false,
+        no_bias: false,
+        revision: 0,
+    }
+}
+
+/// LIB-AC-28: with two cameras of the darks' model, import review asks which
+/// one they were taken with; the alias chosen is confirmed on the session the
+/// darks form, so matching needs no unique model.
+#[tokio::test]
+async fn darks_of_a_model_two_cameras_share_ask_which_and_the_choice_links_their_session() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let model = "ZWO ASI2600MM Pro";
+    let cameras = library
+        .catalog()
+        .save_cameras(&[camera(model, Some("2600 A")), camera(model, Some("2600 B"))])
+        .await
+        .unwrap();
+    let first = cameras.iter().find(|c| c.alias.as_deref() == Some("2600 A")).unwrap().clone();
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    dark(&fixture.card.join("darks/dark_2.fits"), "2026-10-14T12:10:00");
+    light(&fixture.card.join("light_1.fits"), Some("NGC7000"), "Ha", "2026-10-14T23:00:00");
+    let preview = fixture.preview().await;
+
+    let question = item(&preview, "darks/dark_1.fits").camera.clone().expect("asks which camera");
+    assert_eq!(question.model, model);
+    let mut names: Vec<_> = question.choices.iter().map(|c| c.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["2600 A", "2600 B"]);
+    assert_eq!(question.chosen, None, "nothing is preselected");
+    assert_eq!(item(&preview, "light_1.fits").camera, None, "a light is never asked");
+
+    let darks = [item(&preview, "darks/dark_1.fits").seq, item(&preview, "darks/dark_2.fits").seq];
+    let light_seq = [item(&preview, "light_1.fits").seq];
+    let other =
+        library.choose_import_camera(preview.id, preview.revision, &darks, Uuid::new_v4()).await;
+    assert!(matches!(other, Err(LibraryError::InvalidInput(_))), "{other:?}");
+    let unasked =
+        library.choose_import_camera(preview.id, preview.revision, &light_seq, first.id).await;
+    assert!(matches!(unasked, Err(LibraryError::InvalidInput(_))), "{unasked:?}");
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &darks, first.id).await.unwrap();
+    for name in ["darks/dark_1.fits", "darks/dark_2.fits"] {
+        assert_eq!(item(&chosen, name).camera.as_ref().unwrap().chosen, Some(first.id), "{name}");
+    }
+    let reread = library.import_operation(chosen.id).await.unwrap();
+    assert_eq!(item(&reread, "darks/dark_1.fits").camera.as_ref().unwrap().chosen, Some(first.id));
+
+    let done = fixture.run(&chosen, ImportMode::Copy, &fixture.trash()).await;
+    let raw_sets: Vec<Uuid> = library
+        .calibration_inputs(&InputQuery::default())
+        .await
+        .unwrap()
+        .iter()
+        .filter_map(|input| match input.input.input() {
+            Some(InputRef::RawSet { session_id, .. }) => Some(session_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(raw_sets.len(), 1, "the two darks form one raw set");
+    let mut cameras = Vec::new();
+    for session_id in raw_sets {
+        if let Some(camera) = library.catalog().session_camera(session_id).await.unwrap() {
+            cameras.push(camera.id);
+        }
+    }
+    assert_eq!(
+        cameras,
+        [first.id],
+        "the darks' raw set is confirmed on the chosen alias: {:?}",
+        done.summary
+    );
+}
+
+/// With one camera of the darks' model, they match by model: nothing asks.
+#[tokio::test]
+async fn darks_of_a_model_one_camera_has_are_not_asked() {
+    let fixture = Fixture::new().await;
+    fixture.library.catalog().save_cameras(&[camera("ZWO ASI2600MM Pro", None)]).await.unwrap();
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let preview = fixture.preview().await;
+    assert_eq!(item(&preview, "darks/dark_1.fits").camera, None);
 }
 
 // ── Import review: the centre and rotation limits (CF2, owner 2026-10-20) ────
