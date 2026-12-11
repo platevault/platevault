@@ -488,6 +488,36 @@ describe('PlanReviewOverlay (spec 017 WP-E)', () => {
     expect(screen.queryByText('no.items.to.retry')).not.toBeInTheDocument();
   });
 
+  it('offers Resume on a paused run after a restart and resumes the loaded run id', async () => {
+    mockPlansGet.mockResolvedValue(ok(plan({ state: 'paused' })));
+    mockPlansApplyStatus.mockResolvedValue(
+      ok({
+        planId: 'plan-1',
+        runId: 'run-9',
+        planState: 'paused',
+        itemsTotal: 2,
+        itemsApplied: 1,
+        itemsFailed: 0,
+        itemsSkipped: 0,
+        itemsCancelled: 0,
+        itemsPending: 1,
+        pauseReason: 'item.stale',
+      }),
+    );
+    mockPlansResume.mockResolvedValue(
+      ok({
+        planId: 'plan-1',
+        runId: 'run-9',
+        resumedAt: '2026-07-09T00:00:00Z',
+      }),
+    );
+    renderOverlay();
+    fireEvent.click(await screen.findByTestId('plan-review-resume'));
+    await waitFor(() =>
+      expect(mockPlansResume).toHaveBeenCalledWith('plan-1', 'run-9'),
+    );
+  });
+
   it('shows a paused badge and Resume affordance on a pause condition, and calls plan.resume (R-Pause-1, T048-T050)', async () => {
     mockProtectionCheck.mockResolvedValue(
       ok(protectionCheck({ hasProtectedItems: false, protectedItems: [] })),

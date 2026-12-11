@@ -561,9 +561,9 @@ async fn interrupted_message_warns_and_promises_no_unavailable_action() {
     let lower = message.to_lowercase();
     assert!(lower.contains("may or may not have been applied"), "{message}");
     assert!(lower.contains("inspect the affected files"), "{message}");
-    for unavailable in ["skip", "resume", "retry"] {
-        assert!(!lower.contains(unavailable), "promises {unavailable}: {message}");
-    }
+    assert!(lower.contains("resume"), "{message}");
+    assert!(lower.contains("generate retry plan"), "{message}");
+    assert!(!lower.contains("skip"), "promises skip: {message}");
 
     app_core::plan_apply::resume_plan(db.pool(), &bus, &plan, &run_id).await.expect("resume");
     support::wait_plan_terminal(db.pool(), &plan).await;

@@ -206,6 +206,7 @@ export function PlanReviewOverlay({
     progress,
     run: runApply,
     resume: resumeApply,
+    loadPaused,
     cancel: cancelApply,
     reset: resetApply,
   } = usePlanApplyProgress();
@@ -238,6 +239,12 @@ export function PlanReviewOverlay({
     effectiveState === 'failed' ||
     effectiveState === 'partially_applied' ||
     effectiveState === 'cancelled';
+
+  // After a restart a paused plan has no run in this session: load its run id.
+  const planState = plan?.state ?? null;
+  useEffect(() => {
+    if (planId !== null && planState === 'paused') void loadPaused(planId);
+  }, [planId, planState, loadPaused]);
 
   const invalidatePlan = useCallback(() => {
     if (planId !== null) {

@@ -885,17 +885,14 @@ pub async fn append_event_conn(
 /// not have reached the filesystem, so recovery records neither outcome: it is
 /// `failed` and recoverable. The stored reason tells the user only what is
 /// true and safe after a restart: the outcome is unknown, so inspect the
-/// affected files before taking further action. It promises no Resume or
-/// Retry action, because the desktop overlay cannot offer them for a paused
-/// plan after a restart (follow-up bead). The backend still supports both
-/// paths, and the executor judges any retried item with its own gates.
+/// affected files first. It names Resume (a paused plan) and Generate retry
+/// plan (a finished one), the two actions the desktop overlay offers.
 pub const INTERRUPTED_CODE: &str = "plan_apply.interrupted";
 
-/// Stored `failure_reason` and event message of an interrupted item. It names
-/// no action the desktop UI cannot offer.
+/// Stored `failure_reason` and event message of an interrupted item.
 pub const INTERRUPTED_REASON: &str =
     "plan_apply.interrupted: the app stopped while this item was in progress, so it may or \
-     may not have been applied; inspect the affected files before taking any further action";
+     may not have been applied; inspect the affected files, then use Resume or Generate retry plan";
 
 /// Ids of the plans left `applying`: the candidates for boot recovery.
 ///
