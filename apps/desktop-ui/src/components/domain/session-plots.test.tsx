@@ -37,3 +37,20 @@ describe("SessionPlots hover", () => {
     expect(screen.queryByText(/Light_a/)).toBeNull()
   })
 })
+
+describe("SessionPlots threshold", () => {
+  const second: PlotSeries = { ...series([point("a", 0, 0.4), point("b", 1, 0.5)]), id: "ecc", label: "Eccentricity" }
+  it("offers Select by threshold on each measured plot and names the plot's metric", () => {
+    const onThreshold = vi.fn()
+    render(<SessionPlots {...props} onThreshold={onThreshold} series={[series([point("a", 0, 3)]), second]} />)
+    fireEvent.click(screen.getByRole("button", { name: m.review_plot_threshold_label({ metric: "Eccentricity" }) }))
+    expect(onThreshold).toHaveBeenCalledExactlyOnceWith("ecc")
+  })
+
+  it("offers nothing on a plot with no measured value, nor without a host to act on it", () => {
+    const { rerender } = render(<SessionPlots {...props} onThreshold={vi.fn()} series={[series([point("a", 0, 3)]), { ...second, points: [] }]} />)
+    expect(screen.queryByRole("button", { name: m.review_plot_threshold_label({ metric: "Eccentricity" }) })).toBeNull()
+    rerender(<SessionPlots {...props} series={[series([point("a", 0, 3)])]} />)
+    expect(screen.queryByRole("button")).toBeNull()
+  })
+})

@@ -46,7 +46,7 @@ use super::{
 /// - a relative path is joined onto the registered project folder;
 /// - a relative path with no registered project folder is rejected
 ///   (`path.invalid`) — there is no unambiguous location to anchor to.
-async fn anchor_project_path(pool: &SqlitePool, raw: &str) -> Result<String, ContractError> {
+pub async fn anchor_project_path(pool: &SqlitePool, raw: &str) -> Result<String, ContractError> {
     let trimmed = raw.trim();
     let candidate = std::path::Path::new(trimmed);
 

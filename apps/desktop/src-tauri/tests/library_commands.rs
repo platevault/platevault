@@ -339,6 +339,16 @@ fn project_inputs_family_takes_its_arguments() {
         NOT_FOUND,
         project,
     );
+    let key = Uuid::new_v4();
+    for (keys, field) in [(json!([]), "captureKeys"), (json!([key, key]), "captureKeys.1")] {
+        let refused = shell.refusal(
+            "project_set_frames",
+            &edit(json!({ "captureKeys": keys, "choice": "exclude" })),
+            LibraryErrorCode::InvalidInput,
+            project,
+        );
+        assert_eq!(refused["field"], json!(field), "{refused}");
+    }
 }
 
 #[test]
@@ -653,12 +663,11 @@ fn project_group_removal_and_view_settings_take_their_arguments() {
         })
     };
     shell.refuses("project_set_view_settings", &settings("GROUP", "PANEL"), NOT_FOUND, project);
-    // Keywords arrive through their validating constructor: two that read the
-    // same never reach the handler.
-    let same = shell
-        .invoke("project_set_view_settings", &settings("PANEL", "panel"))
-        .expect_err("same keywords");
-    assert!(same.is_string(), "Tauri refuses the keywords itself: {same}");
+    // Keywords decode as any string (STO-IMP-FR-09): two that read the same
+    // reach the handler, which checks them on save, after it finds the
+    // Project. The WBPP refusal is tested against the stored Project in
+    // `persistence-library`'s `workflow_settings` tests.
+    shell.refuses("project_set_view_settings", &settings("PANEL", "panel"), NOT_FOUND, project);
 }
 
 #[test]
@@ -954,6 +963,13 @@ fn setup_state_moves_forward_on_each_exit_and_survives_a_restart() {
         json!("deferred"),
         "deferred survives"
     );
+    let refused = shell
+        .invoke("library_leave_setup", &json!({"exit": "finish"}))
+        .expect_err("finishing without a Captures location is refused");
+    assert_eq!(refused["code"], json!("invalid_input"), "{refused}");
+    assert_eq!(shell.call("library_setup_state", &json!({})), json!("deferred"));
+    let captures = tempfile::tempdir().expect("temp dir");
+    shell.destination(captures.path());
     assert_eq!(
         shell.call("library_leave_setup", &json!({"exit": "finish"})),
         json!({"state": "finished", "firstExit": false})
