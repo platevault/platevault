@@ -383,5 +383,7 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     expect(await screen.findByText("/A/r2.fit")).toBeInTheDocument()
     expect(screen.getByText(m.project_reason_write_failed())).toBeInTheDocument()
+    expect(screen.getByText("/A/r1.fit")).toBeInTheDocument()
+    expect(screen.getByRole("table", { name: m.wrapup_moved_to_trash({ count: 1 }) })).toBeInTheDocument()
   })
 })
