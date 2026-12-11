@@ -1585,7 +1585,7 @@
   "targets_preset_mosaic": "Mosaic candidates",
   "targets_preset_mosaic_definition": "Panels ≥ 2 · Rig selected",
   "targets_preset_fits": "Fits nicely",
-  "targets_preset_fits_definition": "Field coverage 25%–90% · Rig selected",
+  "targets_preset_fits_definition": "Field coverage 25% to 90% · Rig selected",
   "targets_preset_needs_rig": "No rig chosen",
   "targets_preset_needs_narrowband": "Rig has no Ha, SII or OIII",
   "targets_result_gone": "Result gone",
