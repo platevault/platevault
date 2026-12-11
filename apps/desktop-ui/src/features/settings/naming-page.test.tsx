@@ -14,6 +14,8 @@ import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { settingsHost } from "./__fixtures__/settings-host"
 
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
 const TEST_MS = 30_000
 
 function renderNaming() {
@@ -44,7 +46,7 @@ afterEach(() => {
   act(() => setLocale(DEFAULT_LOCALE))
 })
 
-const named = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}…?$`)
+const named = (text: string) => new RegExp(`^${escapeRegExp(text)}…?$`)
 
 /** The row of the field named `name`: the nearest ancestor of its textbox that holds one Save button. */
 async function rowOf(name: string) {
@@ -64,9 +66,9 @@ describe("Settings › Naming", () => {
       const flats = await rowOf(m.naming_type_flats())
       // The paths come from the engine's sample for each type: the light sample has a target and no filter, the flat the reverse.
       // Neither string is in the static token table, so a static preview cannot produce them.
-      await waitFor(() => expect(lights.field).toHaveAccessibleDescription(new RegExp(`${m.fields_template_preview()}: M31`)))
-      expect(lights.field).toHaveAccessibleDescription(new RegExp(`${m.import_phase_excluded()}: filter`))
-      await waitFor(() => expect(flats.field).toHaveAccessibleDescription(new RegExp(`${m.fields_template_preview()}: flats/Ha/2026-04-13`)))
+      await waitFor(() => expect(lights.field).toHaveAccessibleDescription(new RegExp(`${escapeRegExp(m.fields_template_preview())}: M31`)))
+      expect(lights.field).toHaveAccessibleDescription(new RegExp(`${escapeRegExp(m.import_phase_excluded())}: filter`))
+      await waitFor(() => expect(flats.field).toHaveAccessibleDescription(new RegExp(`${escapeRegExp(m.fields_template_preview())}: flats/Ha/2026-04-13`)))
       expect(flats.field).not.toHaveAccessibleDescription(/M31/)
       expect(lights.field).not.toHaveAccessibleDescription(/flats/)
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
@@ -81,14 +83,14 @@ describe("Settings › Naming", () => {
       const { field, save } = await rowOf(m.naming_type_lights())
       await user.clear(field)
       await user.type(field, "{{nope}")
-      await waitFor(() => expect(field).toHaveAccessibleDescription(new RegExp(m.naming_template_error_unknown_token())))
-      expect(field).not.toHaveAccessibleDescription(new RegExp(m.action_failure_invalid_input()))
+      await waitFor(() => expect(field).toHaveAccessibleDescription(new RegExp(escapeRegExp(m.naming_template_error_unknown_token()))))
+      expect(field).not.toHaveAccessibleDescription(new RegExp(escapeRegExp(m.action_failure_invalid_input())))
       await waitFor(() => expect(save()).toHaveAttribute("aria-disabled", "true"))
 
       await user.clear(field)
       await user.type(field, "../{{target}")
-      await waitFor(() => expect(field).toHaveAccessibleDescription(new RegExp(m.naming_template_error_path_traversal().replace(/[().]/g, "\\$&"))))
-      expect(field).not.toHaveAccessibleDescription(new RegExp(m.naming_template_error_unknown_token()))
+      await waitFor(() => expect(field).toHaveAccessibleDescription(new RegExp(escapeRegExp(m.naming_template_error_path_traversal()))))
+      expect(field).not.toHaveAccessibleDescription(new RegExp(escapeRegExp(m.naming_template_error_unknown_token())))
     },
     TEST_MS,
   )
@@ -100,8 +102,8 @@ describe("Settings › Naming", () => {
       const { field, row, save } = await rowOf(m.naming_type_lights())
       await user.clear(field)
       await user.type(field, "{{filter}")
-      await waitFor(() => expect(field).toHaveAccessibleDescription(new RegExp(m.naming_sample_no_folder())))
-      expect(field).toHaveAccessibleDescription(new RegExp(`${m.import_phase_excluded()}: filter`))
+      await waitFor(() => expect(field).toHaveAccessibleDescription(new RegExp(escapeRegExp(m.naming_sample_no_folder()))))
+      expect(field).toHaveAccessibleDescription(new RegExp(`${escapeRegExp(m.import_phase_excluded())}: filter`))
       await waitFor(() => expect(save()).not.toHaveAttribute("aria-disabled", "true"))
       await user.click(save())
       await waitFor(() => expect(host.sent("naming_save").map((args) => [args.frameType, args.template])).toEqual([["light", "{filter}"]]))
@@ -115,7 +117,7 @@ describe("Settings › Naming", () => {
     async () => {
       const { host, user } = renderNaming()
       const table = await screen.findByRole("table", { name: m.settings_label_group_keywords() })
-      const row = within(table).getByRole("row", { name: new RegExp(m.targets_panel()) })
+      const row = within(table).getByRole("row", { name: new RegExp(escapeRegExp(m.targets_panel())) })
       await user.click(within(row).getAllByRole("button").at(-1)!)
       await user.click(await screen.findByRole("menuitem", { name: named(m.settings_edit()) }))
       const dialog = await screen.findByRole("dialog")
@@ -135,7 +137,7 @@ describe("Settings › Naming", () => {
     async () => {
       const { host, user } = renderNaming()
       const table = await screen.findByRole("table", { name: m.settings_label_group_keywords() })
-      const row = within(table).getByRole("row", { name: new RegExp(m.naming_keyword_group()) })
+      const row = within(table).getByRole("row", { name: new RegExp(escapeRegExp(m.naming_keyword_group())) })
       await user.click(within(row).getAllByRole("button").at(-1)!)
       await user.click(await screen.findByRole("menuitem", { name: named(m.settings_edit()) }))
       const dialog = await screen.findByRole("dialog")
@@ -148,7 +150,7 @@ describe("Settings › Naming", () => {
       expect(host.sent("workflow_settings_save").map((args) => args.expectedRevision)).toEqual([5])
       await waitFor(() => expect(host.sent("workflow_settings_get").length).toBeGreaterThan(1))
       expect(within(dialog).getByRole("textbox", { name: m.naming_keyword_group() })).toHaveValue("SET")
-      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${escapeRegExp(m.settings_save())}|${escapeRegExp(m.verb_retry())})$`) }))
       await waitFor(() => expect(host.sent("workflow_settings_save").map((args) => args.expectedRevision)).toEqual([5, 9]))
       expect(host.state.workflow.settings.keywords.group).toBe("SET")
     },
