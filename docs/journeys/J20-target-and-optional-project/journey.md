@@ -1,7 +1,7 @@
 ---
 id: J20
 title: Open a Target and set up its Project with rigs and goals
-version: 6
+version: 7
 status: draft
 last_reviewed: 2026-10-03
 actors: [primary-user]

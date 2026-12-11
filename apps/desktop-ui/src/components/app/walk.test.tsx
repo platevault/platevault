@@ -54,6 +54,25 @@ describe("CoachWalk", () => {
     await waitFor(() => expect(start).toHaveFocus())
   })
 
+  it("at a raised stop the scrim takes clicks and a click behind the card keeps focus in the card", async () => {
+    anchor("one")
+    render(<CoachWalk steps={[{ id: "one", title: "One", body: "First", anchors: ['[data-anchor="one"]'], raised: true }]} onEnd={() => undefined} waitFrames={2} />)
+    const root = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-coach-walk]")
+      if (!found) throw new Error("no walk")
+      return found
+    })
+    expect(root.className).not.toContain("pointer-events-none")
+    const next = await screen.findByRole("button", { name: m.walk_done() })
+    await waitFor(() => expect(next).toHaveFocus())
+    const mouseDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true })
+    document.querySelector("[data-coach-scrim]")?.dispatchEvent(mouseDown)
+    expect(mouseDown.defaultPrevented).toBe(true)
+    const inside = new MouseEvent("mousedown", { bubbles: true, cancelable: true })
+    next.dispatchEvent(inside)
+    expect(inside.defaultPrevented).toBe(false)
+  })
+
   it("ends as skipped on Escape", async () => {
     const user = userEvent.setup()
     anchor("one")
