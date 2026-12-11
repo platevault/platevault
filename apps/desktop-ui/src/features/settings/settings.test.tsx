@@ -413,6 +413,68 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
     TEST_MS,
   )
 
+  it(
+    "taking off a filter renamed elsewhere is a conflict even after the page reads the rename",
+    async () => {
+      const host = serveTwoRigs()
+      const { user, client } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha 7nm", matchValues: ["Ha"], bands: ["Ha"] }, expectedRevision: 1 })
+      await act(async () => {
+        await client.invalidateQueries()
+      })
+      await waitFor(() => expect(host.sent("library_list_filters").length).toBeGreaterThan(1))
+      await user.click(pick(dialog, "Ha"))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(host.sent("rig_filters_save").map((a) => a.removed)).toEqual([[{ id: "f-ha", revision: 1 }]])
+      expect(listOf(host)).toEqual(["f-ha"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a filter another writer creates and adds to the rig after the dialog read stays on it through the Retry",
+    async () => {
+      const host = serveTwoRigs()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      await user.click(pick(dialog, "OIII 3nm"))
+      host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [{ id: "f-ha", createId: null, name: "Ha", matchValues: ["Ha"], bands: ["Ha"] }, { id: null, createId: "f-sii", name: "SII", matchValues: ["SII"], bands: ["SII"] }], expectedRevision: 2, edits: [], removed: [] })
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(pick(dialog, "SII")).toBeChecked()
+      await user.click(within(dialog).getByRole("button", { name: retryOrSave() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(listOf(host)).toEqual(["f-ha", "f-sii", "f-oiii"])
+      expect(host.sent("rig_filters_save").at(-1)?.removed).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a picked filter deleted elsewhere blocks Save until the user clears it, and nothing silently drops it",
+    async () => {
+      const host = serveTwoRigs()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await openRigFilters(user)
+      await user.click(pick(dialog, "OIII 3nm"))
+      // Elsewhere: OIII 3nm leaves the other rig and its record is deleted.
+      host.handler("rig_filters_save", { equipmentId: "rig-2", filters: [], expectedRevision: 1, edits: [], removed: [{ id: "f-oiii", revision: 1 }] })
+      host.handler("library_delete_filter", { filterId: "f-oiii", expectedRevision: 1 })
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      const save = within(dialog).getByRole("button", { name: retryOrSave() })
+      await waitFor(() => expect(save).toHaveAttribute("aria-disabled", "true"))
+      expect(within(dialog).getByText(m.equipment_error_filter_gone({ names: "OIII 3nm" }))).toBeInTheDocument()
+      expect(pick(dialog, "OIII 3nm")).toBeChecked()
+      await user.click(pick(dialog, "OIII 3nm"))
+      expect(within(dialog).getByRole("button", { name: retryOrSave() })).not.toHaveAttribute("aria-disabled", "true")
+      expect(listOf(host)).toEqual(["f-ha"])
+    },
+    TEST_MS,
+  )
+
   /** The first save by `command` commits and its reply is lost; `between` runs as another writer before the user's Retry. */
   function loseFirstReply(command: string, between: (host: ReturnType<typeof serve>) => void) {
     const host = serve()

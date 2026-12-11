@@ -8,7 +8,7 @@
  *   (rig-dialog.tsx) and shows the field of view the library returns, or
  *   Unknown (PLAN-EQ-FR-05), and its dated versions (rig-history.tsx).
  * - Edit filters… picks the rig's filters from the filter records
- *   (`rig_filters_save` selecting each record by id; rig-dialog.tsx); a
+ *   (`rig_filters_save` selecting each record by id; rig-filter-picker.tsx); a
  *   filter's own fields are edited only on the filter (PLAN-EQ-FR-01).
  * - Add camera… and Edit… save a camera over its revision
  *   (`library_save_camera`); telescopes, reducers and filter records the
@@ -38,7 +38,8 @@ import { UnknownFilters } from "./equipment-unknown-filters"
 import { useHeldSave } from "./held-save"
 import { DeletedElsewhere, readError } from "./parts"
 import { camerasQuery, rigsQuery, settingsWrite } from "./queries"
-import { RigDialog, RigFilterPicker } from "./rig-dialog"
+import { RigDialog } from "./rig-dialog"
+import { RigFilterPicker } from "./rig-filter-picker"
 import { type Components, currentVersion, usedBy, VersionsCell } from "./rig-history"
 
 function colorText(m: Messages, kind: ColorKind | null): string {
@@ -152,7 +153,7 @@ export function EquipmentPage() {
   const openRigId = search.rigId && rigs.data?.some((r) => r.equipment.id === search.rigId) ? search.rigId : null
   useEffect(() => {
     if (!openRigId) return
-    document.querySelector<HTMLElement>('#main tr[aria-current] button, #main tr[aria-current] [tabindex="0"]')?.focus()
+    document.querySelector<HTMLElement>('#main tr[aria-current="true"] [data-row-actions]')?.focus()
   }, [openRigId])
   const add = {
     rig: { id: "add-rig", label: m.settings_add_rig(), icon: Plus, opensDialog: true, run: () => setEditing("new") },

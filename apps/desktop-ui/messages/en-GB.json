@@ -6285,6 +6285,7 @@
   "equipment_no_reducers": "No reducers",
   "equipment_error_date": "A date, YYYY-MM-DD",
   "equipment_error_version_date": "This rig already has a version from this date",
+  "equipment_error_filter_gone": "Deleted elsewhere: {names}. Clear it to save.",
   "equipment_fov_value": "{width} × {height}",
   "equipment_used_by_rigs": [
     {

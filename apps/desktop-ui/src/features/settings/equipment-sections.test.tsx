@@ -27,13 +27,14 @@ const TEST_MS = 30_000
  * keeps a command's answers until `release()`. `extraRigs` adds rigs after
  * RedCat 51.
  */
-function serve(opts: { fail?: string; failOnce?: string; hold?: string; fieldOfView?: Rig["fieldOfView"]; extraRigs?: Rig[] } = {}) {
+function serve(opts: { fail?: string; failOnce?: string; refuseOnce?: string; loseOnce?: string; hold?: string; fieldOfView?: Rig["fieldOfView"]; extraRigs?: Rig[] } = {}) {
   const base = catalog()
   const rig = base.rigs[0] as Rig
   base.rigs = [{ ...rig, fieldOfView: opts.fieldOfView ?? null }, ...(opts.extraRigs ?? [])]
   const host = settingsHost(base)
   const saved: { telescopes: TelescopeSaveInput[]; versions: RigVersion_Deserialize[] } = { telescopes: [], versions: [] }
   let failedOnce = false
+  let lostOnce = false
   let release = () => {}
   const held = new Promise<void>((resolve) => {
     release = resolve
@@ -44,6 +45,10 @@ function serve(opts: { fail?: string; failOnce?: string; hold?: string; fieldOfV
       failedOnce = true
       throw refusal("persistence_failure")
     }
+    if (command === opts.refuseOnce && !failedOnce) {
+      failedOnce = true
+      throw refusal("invalid_input", "none")
+    }
     if (command === opts.hold) await held
     const a = (args ?? {}) as { input?: TelescopeSaveInput; version?: RigVersion_Deserialize }
     if (command === "library_save_telescope" && a.input) {
@@ -51,8 +56,21 @@ function serve(opts: { fail?: string; failOnce?: string; hold?: string; fieldOfV
       return { id: a.input.id ?? "tel-new", name: a.input.name, focalLengthMm: a.input.focalLengthMm, revision: 1 } satisfies Telescope
     }
     if (command === "library_add_rig_version" && a.version) {
-      saved.versions.push(a.version)
-      return a.version
+      const version = a.version
+      // As in the library: the same id again is the same version; a date the rig has already is refused.
+      const again = saved.versions.find((v) => v.id === version.id)
+      if (again && JSON.stringify(again) !== JSON.stringify(version)) throw refusal("invalid_input", "none")
+      if (!again && saved.versions.some((v) => v.rigId === version.rigId && v.validFrom === version.validFrom)) throw refusal("invalid_input", "none")
+      if (!again) saved.versions.push(version)
+      if (command === opts.loseOnce && !lostOnce) {
+        lostOnce = true
+        throw refusal("persistence_failure")
+      }
+      return version
+    }
+    if (command === "library_list_rig_versions") {
+      const listed = host.handler(command, args) as RigVersion_Deserialize[]
+      return [...listed, ...saved.versions.filter((v) => v.rigId === (args as { rigId: string }).rigId)]
     }
     return host.handler(command, args)
   })
@@ -247,7 +265,32 @@ describe.each(LOCALES)("Settings › Equipment sections in %s", (locale) => {
   it(
     "after a refused version, a Save with a changed draft saves the rig again before the version",
     async () => {
-      const { saved, host } = serve({ failOnce: "library_add_rig_version" })
+      const { saved, host } = serve({ refuseOnce: "library_add_rig_version" })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await editRig(user)
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
+      await user.click(await screen.findByRole("option", { name: "Esprit 100" }))
+      const from = within(dialog).getByRole("textbox", { name: m.equipment_version_from() })
+      await user.clear(from)
+      await user.type(from, "2026-11-02")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_invalid_input())).toBeInTheDocument()
+      expect(host.sent("library_save_equipment")).toHaveLength(1)
+      const name = within(dialog).getByRole("textbox", { name: m.equipment_rig_name() })
+      await user.clear(name)
+      await user.type(name, "RedCat B")
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(saved.versions).toHaveLength(1))
+      expect(host.sent("library_save_equipment")).toHaveLength(2)
+      expect(host.state.rigs[0]?.equipment).toMatchObject({ name: "RedCat B", telescope: "Esprit 100" })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a version whose reply was lost is sent again unchanged before a changed draft is saved, and that change waits for the next Save",
+    async () => {
+      const { saved, host } = serve({ loseOnce: "library_add_rig_version" })
       const { user } = renderAt("/settings/equipment")
       const dialog = await editRig(user)
       await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
@@ -257,14 +300,48 @@ describe.each(LOCALES)("Settings › Equipment sections in %s", (locale) => {
       await user.type(from, "2026-11-02")
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
       expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
-      expect(host.sent("library_save_equipment")).toHaveLength(1)
-      const name = within(dialog).getByRole("textbox", { name: m.equipment_rig_name() })
-      await user.clear(name)
-      await user.type(name, "RedCat B")
+      const focal = within(dialog).getByRole("spinbutton", { name: m.equipment_native_focal_length() })
+      await user.clear(focal)
+      await user.type(focal, "600")
       await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
-      await waitFor(() => expect(saved.versions).toHaveLength(1))
-      expect(host.sent("library_save_equipment")).toHaveLength(2)
-      expect(host.state.rigs[0]?.equipment).toMatchObject({ name: "RedCat B", telescope: "Esprit 100" })
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      // The lost version is the one saved, once; the rig was not written again with the new focal length.
+      expect(saved.versions).toHaveLength(1)
+      expect(saved.versions[0]?.optics).toMatchObject({ telescopeId: "tel-esprit", focalLengthMm: "550" })
+      expect(host.sent("library_save_equipment")).toHaveLength(1)
+      expect(host.state.rigs[0]?.equipment.focalLengthMm).toBe(550)
+      // The next Save saves the change, from a date the rig has no version from.
+      expect(within(dialog).getByRole("spinbutton", { name: m.equipment_native_focal_length() })).toHaveValue(600)
+      expect(await within(dialog).findByText(m.equipment_error_version_date())).toBeInTheDocument()
+      await user.clear(from)
+      await user.type(from, "2026-11-03")
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.equipment.focalLengthMm).toBe(600)
+      expect(saved.versions.map((v) => [v.validFrom, v.optics.focalLengthMm])).toEqual([
+        ["2026-11-02", "550"],
+        ["2026-11-03", "600"],
+      ])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a stale rig revision merges over the rig as saved elsewhere and keeps the picks the user made",
+    async () => {
+      const { host } = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await editRig(user)
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
+      await user.click(await screen.findByRole("option", { name: "Esprit 100" }))
+      // Another writer saves the rig since this dialog read it.
+      const [rig] = host.state.rigs
+      if (rig) host.state.rigs = [{ ...rig, equipment: { ...rig.equipment, name: "RedCat elsewhere", decisionRevision: 7 } }]
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(within(dialog).getByRole("textbox", { name: m.equipment_rig_name() })).toHaveValue("RedCat elsewhere")
+      expect(within(dialog).getByRole("combobox", { name: m.equipment_telescope() })).toHaveTextContent("Esprit 100")
+      expect(within(dialog).getByRole("combobox", { name: m.equipment_camera() })).toHaveTextContent("ASI2600MM")
     },
     TEST_MS,
   )
@@ -333,6 +410,9 @@ describe.each(LOCALES)("Settings › Equipment sections in %s", (locale) => {
       await user.hover(await within(ha).findByRole("link", { name: m.equipment_used_by_rigs({ count: 2 }) }))
       await user.click(await screen.findByRole("link", { name: "Esprit rig" }))
       await waitFor(() => expect(current()).toEqual(["Esprit rig"]))
+      // Focus lands on the row's own actions, not on a control inside a cell.
+      const marked = screen.getAllByRole("row").find((r) => r.getAttribute("aria-current") === "true") as HTMLElement
+      await waitFor(() => expect(document.activeElement).toBe(marked.querySelector("[data-row-actions]")))
       cleanup()
 
       serve({ extraRigs: [second] })

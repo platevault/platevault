@@ -14,27 +14,24 @@
  * written, so that refusal never leaves the rig changed. A refusal of
  * either write keeps the dialog and the draft; once the rig is saved, Save
  * sends only the version, unless the draft changed since, when it saves the
- * rig again first.
+ * rig again first. A version whose reply was lost is sent again unchanged
+ * before any other write; if the draft changed meanwhile, that Save ends as a
+ * conflict, and the next one saves the change over the versions read again.
  *
  * A new rig needs a focal length (J15 S3); a saved rig read without one
- * keeps it blank, as Unknown.
- *
- * `RigFilterPicker` is the rig's Edit filters…: it picks which filter
- * records the rig selects (`rig_filters_save`, each by id, so a record keeps
- * its saved fields). A filter's own fields are edited only on the filter
- * (PLAN-EQ-FR-01).
+ * keeps it blank, as Unknown. Edit filters… is rig-filter-picker.tsx.
  */
 import { useQueryClient } from "@tanstack/react-query"
 import { useRef } from "react"
-import { type ActionResult, type ColorKind, type Equipment, type EquipmentInput, type FilterRecord, library, type Rig, type RigFilter, type RigVersion_Serialize } from "@/api/ipc"
+import { type ActionResult, type ColorKind, type Equipment, type EquipmentInput, library, type Rig, type RigVersion_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
-import { ChoiceListField, NumberField, SelectField, TextField } from "@/components/app/fields"
+import { NumberField, SelectField, TextField } from "@/components/app/fields"
 import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { formatNight } from "@/lib/format"
 import { type RecordAt, sameValue } from "./equipment-sections"
-import { useHeldSave } from "./held-save"
+import { conflictOf, useHeldSave } from "./held-save"
 import { DeletedElsewhere } from "./parts"
-import { settingsWrite } from "./queries"
+import { mayHaveCommitted, settingsWrite } from "./queries"
 import { type Components, currentVersion, isDate, opticsOf, sameOptics, today } from "./rig-history"
 
 type ColorChoice = ColorKind | "unknown"
@@ -132,8 +129,8 @@ export function RigDialog({
   const current = currentVersion(versions)
   const { values, set, shown, refusing } = useDialogForm<RigDraft>(open, () => draftOf(rig, current, components))
   const save = useHeldSave<RigDraft, RecordAt, Equipment>(() => ({ draft: values, at: { id: rig?.equipment.id ?? values.createId, revision: rig ? rig.equipment.decisionRevision : null } }))
-  // The version this Save adds, its id kept until it is saved; and the rig as last saved by this dialog, with the draft it sent.
-  const pending = useRef<{ id: string; rigSaved: { id: string; draft: RigDraft } | null } | null>(null)
+  // The version this Save adds, its id kept until it is saved; the rig as last saved by this dialog, with the draft it sent; and the version sent, once its reply was lost.
+  const pending = useRef<{ id: string; rigSaved: { id: string; draft: RigDraft } | null; unsettled?: RigVersion_Serialize } | null>(null)
   const optics = opticsOf(idOf(values.cameraId), idOf(values.telescopeId), values.focalLengthMm, idOf(values.reducerId))
   const picked = optics.cameraId !== null || optics.telescopeId !== null || optics.reducerId !== null
   const addsVersion = current ? !sameOptics(optics, current.optics) : picked
@@ -169,9 +166,20 @@ export function RigDialog({
   }
 
   async function saveRig(): Promise<ActionResult<unknown>> {
+    // A version whose reply was lost may be saved: it is sent again as it was, before any other write, so a changed draft never meets it.
+    const unsettled = pending.current?.unsettled
+    if (unsettled) {
+      const again = await settingsWrite(client, () => library.libraryAddRigVersion(unsettled))
+      if (!again.ok) return again
+      const sentDraft = pending.current?.rigSaved?.draft
+      pending.current = null
+      // The draft changed since: it is saved by the next Save, over the versions as read now.
+      return sentDraft && !RIG_FIELDS.every((field) => sameValue(field, sentDraft, values)) ? conflictOf("libraryAddRigVersion", null, null) : again
+    }
     const saved = pending.current?.rigSaved ?? null
     // The rig saved already, from this same draft: only the version is left to send.
     let rigId = saved && RIG_FIELDS.every((field) => sameValue(field, saved.draft, values)) ? saved.id : null
+    let sentPicks: Partial<RigDraft> = {}
     if (rigId === null) {
       const result = await settingsWrite(client, () =>
         save(values, {
@@ -180,6 +188,7 @@ export function RigDialog({
           same: sameValue,
           send: (draft, at) => {
             const input = inputOf(at.id, draft, rig, components)
+            sentPicks = { cameraId: draft.cameraId, telescopeId: draft.telescopeId, reducerId: draft.reducerId }
             return (id) => library.librarySaveEquipment(input, at.revision, id)
           },
           read: async (at, reply) => {
@@ -187,8 +196,8 @@ export function RigDialog({
             const read = await library.libraryListRigFilters()
             if (!read.ok) return read
             const saved = read.data.find((r) => r.equipment.id === id)
-            // The version this Save adds is not saved yet: the picks stay as sent, not as the old version reads them.
-            const picks = addsVersion ? { cameraId: values.cameraId, telescopeId: values.telescopeId, reducerId: values.reducerId } : {}
+            // Once the rig is saved, the version it awaits is not: the picks read as sent, not as the old version names them. After a conflict they read as saved.
+            const picks = addsVersion && reply ? sentPicks : {}
             return { ok: true, data: saved ? { draft: { ...draftOf(saved, current, components), ...picks, createId: null, validFrom: values.validFrom }, at: { id: saved.equipment.id, revision: saved.equipment.decisionRevision } } : null }
           },
           set,
@@ -205,6 +214,7 @@ export function RigDialog({
     const version = { id: pending.current.id, rigId, validFrom: values.validFrom, optics, rotator: current?.rotator ?? "unknown" }
     const added = await settingsWrite(client, () => library.libraryAddRigVersion(version))
     if (added.ok) pending.current = null
+    else if (mayHaveCommitted(added)) pending.current = { ...pending.current, unsettled: version }
     return added
   }
 
@@ -235,88 +245,6 @@ export function RigDialog({
           error={shown(errors, "validFrom")}
         />
       ) : null}
-    </FormDialog>
-  )
-}
-
-/** Whether the rig selects each filter record, by record id. */
-type FilterPick = Record<string, boolean>
-
-/** The rig's filter list as read: its id, revision and the filters it selects. */
-interface ListAt {
-  id: string
-  revision: number
-  listed: readonly RigFilter[]
-}
-
-/** Every record id the page or the rig knows, records' order first. */
-function pickIds(listed: readonly RigFilter[], records: readonly FilterRecord[]): string[] {
-  const ids = records.map((r) => r.id)
-  return [...ids, ...listed.map((f) => f.id).filter((id) => !ids.includes(id))]
-}
-
-function pickOf(rig: Rig, records: readonly FilterRecord[]): { draft: FilterPick; at: ListAt } {
-  const listed = rig.filters.filters
-  const draft = Object.fromEntries(pickIds(listed, records).map((id) => [id, listed.some((f) => f.id === id)]))
-  return { draft, at: { id: rig.equipment.id, revision: rig.filters.revision, listed } }
-}
-
-/**
- * Edit filters…: which filter records the rig selects. Each pick is sent by
- * id, so the record keeps its saved name, match values and bands; a record
- * taken off is named as removed at the revision read. Each record merges on
- * its own after a conflict, so a filter another writer added or took off
- * stays as they left it unless the user changed that one too.
- */
-export function RigFilterPicker({ rig, gone, open, onOpenChange, records }: { rig: Rig; gone: boolean; open: boolean; onOpenChange: (open: boolean) => void; records: readonly FilterRecord[] }) {
-  const m = useMessages()
-  const client = useQueryClient()
-  const { values, set, refusing } = useDialogForm<FilterPick>(open, () => pickOf(rig, records).draft)
-  const held = useHeldSave<FilterPick, ListAt, Rig>(() => pickOf(rig, records))
-  const label = m.settings_save()
-  const ids = [...new Set([...pickIds(rig.filters.filters, records), ...Object.keys(values)])]
-  const save = () =>
-    settingsWrite(client, () =>
-      held(values, {
-        command: "rigFiltersSave",
-        fields: ids,
-        same: (field, a, b) => (a[field] ?? false) === (b[field] ?? false),
-        send: (draft, at) => {
-          const known = new Map<string, { name: string; matchValues: string[]; bands: RigFilter["bands"]; revision: number }>()
-          for (const f of at.listed) known.set(f.id, { ...f, revision: 1 })
-          for (const r of records) known.set(r.id, r)
-          const filters = ids.flatMap((id) => {
-            const record = known.get(id)
-            return draft[id] && record ? [{ id, createId: null, name: record.name, matchValues: record.matchValues, bands: record.bands }] : []
-          })
-          const removed = at.listed.filter((f) => !draft[f.id]).map((f) => ({ id: f.id, revision: known.get(f.id)?.revision ?? 1 }))
-          return (submissionId) => library.rigFiltersSave(at.id, filters, at.revision, [], removed, submissionId)
-        },
-        read: async (at) => {
-          const read = await library.libraryListRigFilters()
-          if (!read.ok) return read
-          const now = read.data.find((r) => r.equipment.id === at.id)
-          return { ok: true, data: now ? pickOf(now, records) : null }
-        },
-        set,
-      }),
-    )
-  const names = new Map([...rig.filters.filters.map((f) => [f.id, f.name] as const), ...records.map((r) => [r.id, r.name] as const)])
-  return (
-    <FormDialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title={m.equipment_filters_title({ name: rig.equipment.name })}
-      confirm={{ id: "save-rig-filters", label, kind: "primary", run: () => refusing(save(), {}) }}
-    >
-      {gone ? <DeletedElsewhere name={rig.equipment.name} /> : null}
-      <ChoiceListField<string>
-        label={m.equipment_filters()}
-        value={ids.filter((id) => values[id])}
-        options={ids.map((id) => ({ value: id, label: names.get(id) ?? id }))}
-        empty={m.tonight_no_filters()}
-        onChange={(picked) => set(Object.fromEntries(ids.map((id) => [id, picked.includes(id)])))}
-      />
     </FormDialog>
   )
 }
