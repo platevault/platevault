@@ -13,6 +13,7 @@ import type { TargetSearchHit, TargetsSearchResult } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { formatDegrees } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { parseDec, parseRa } from "./coordinate-parse"
 
 /** The most hits one cone read returns. */
 export const CONE_LIMIT = 20
@@ -36,8 +37,8 @@ function parse(text: string): number | null {
 
 /** The cone the fields name, or the first field that does not hold one. */
 export function readCone(m: Messages, input: Record<ConeField, string>): { cone: Cone } | { errors: Partial<Record<ConeField, string>> } {
-  const ra = parse(input.ra)
-  const dec = parse(input.dec)
+  const ra = parseRa(input.ra)
+  const dec = parseDec(input.dec)
   const radius = parse(input.radius)
   const errors: Partial<Record<ConeField, string>> = {}
   if (ra === null || ra < 0 || ra >= 360) errors.ra = m.targets_coordinates_ra_range()
@@ -76,8 +77,8 @@ export function CoordinateSearchBar({ onSearch, onClose }: { onSearch: (cone: Co
           </>
         }
       >
-        <TextField label={m.targets_coordinates_ra()} value={input.ra} onChange={set("ra")} inputMode="decimal" autoFocus error={shown.ra} />
-        <TextField label={m.targets_coordinates_dec()} value={input.dec} onChange={set("dec")} inputMode="decimal" error={shown.dec} />
+        <TextField label={m.targets_coordinates_ra()} value={input.ra} onChange={set("ra")} autoFocus error={shown.ra} />
+        <TextField label={m.targets_coordinates_dec()} value={input.dec} onChange={set("dec")} error={shown.dec} />
         <TextField label={m.targets_coordinates_radius()} value={input.radius} onChange={set("radius")} inputMode="decimal" error={shown.radius} />
       </FieldGroup>
     </form>

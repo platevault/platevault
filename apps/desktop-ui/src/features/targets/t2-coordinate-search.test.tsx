@@ -87,6 +87,26 @@ describe("Targets coordinate search", () => {
   )
 
   it(
+    "reads sexagesimal RA and Dec and sends one cone near the decimal point",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({ library_search_targets: () => [] })
+      renderAt("/targets")
+      await openCoordinates(user)
+      await user.type(await screen.findByRole("textbox", { name: m.targets_coordinates_ra() }), "00:42:44")
+      await user.type(screen.getByRole("textbox", { name: m.targets_coordinates_dec() }), "+41:16:09")
+      await user.click(screen.getByRole("button", { name: m.targets_coordinates_search() }))
+      await waitFor(() => expect(lib.sent("library_search_targets")).toHaveLength(1))
+      const cone = (lib.sent("library_search_targets")[0]?.args as { cone: { raDeg: number; decDeg: number } }).cone
+      expect(cone.raDeg).toBeCloseTo(10.683333, 4)
+      expect(cone.decDeg).toBeCloseTo(41.269167, 4)
+      expect(screen.queryByText(m.targets_coordinates_ra_range())).toBeNull()
+      expect(screen.queryByText(m.targets_coordinates_dec_range())).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
     "refuses a cone out of range without reading, and says when no Target lies within the radius",
     async () => {
       const user = userEvent.setup()
