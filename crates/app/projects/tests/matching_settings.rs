@@ -653,3 +653,66 @@ fn a_mutation_context_with_only_a_command_id_decodes() {
         serde_json::from_value(serde_json::json!({ "commandId": uid7() })).unwrap();
     assert_eq!((ctx.reason, ctx.approval_digest), (None, None));
 }
+
+fn moderate(v: f64) -> MatchingSettingsPatch {
+    serde_json::from_value(serde_json::json!({
+        "darkThermal": { "moderateDeg": v, "severeDeg": 2.0 }
+    }))
+    .unwrap()
+}
+
+/// Round 4, blocker 1: the raw request value is checked against the bounds
+/// before rounding. 0.0999 rounds to 0.1 but is out of bounds.
+#[tokio::test]
+async fn a_value_below_the_bound_is_refused_before_rounding() {
+    let db = support::setup_db().await;
+    let v = validate_base0(db.pool(), moderate(0.0999)).await;
+    assert!(!v.valid);
+    assert_eq!(codes(&v), vec!["settings.out_of_bounds".to_owned()]);
+    let req = update(0, moderate(0.0999), &[]);
+    let err = matching_settings_update(db.pool(), &actor(), &req).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::MatchingSettingsOutOfBounds);
+    let rows = refusal_audits(db.pool(), req.mutation_context.command_id.as_str()).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "matching_settings.out_of_bounds");
+    assert_eq!(head_revision(db.pool()).await, 0);
+}
+
+/// Round 4, blocker 1: the bound itself is accepted.
+#[tokio::test]
+async fn a_value_on_the_bound_is_accepted() {
+    let db = support::setup_db().await;
+    let v = validate_base0(db.pool(), moderate(0.1)).await;
+    assert!(v.valid && v.issues.is_empty(), "{:?}", codes(&v));
+    let res = matching_settings_update(db.pool(), &actor(), &update(0, moderate(0.1), &[]))
+        .await
+        .unwrap();
+    assert_eq!(res.settings.revision, 1);
+    assert!((res.settings.dark_thermal.moderate_deg.get() - 0.1).abs() < 1e-9);
+}
+
+/// Round 4, blocker 1: 1.0001 rounds to 1 but is above the warning boundary.
+#[tokio::test]
+async fn a_value_past_the_warning_boundary_warns_before_rounding() {
+    let db = support::setup_db().await;
+    let v = validate_base0(db.pool(), moderate(1.0001)).await;
+    assert!(v.valid);
+    assert_eq!(codes(&v), vec!["settings.warning.risky_value".to_owned()]);
+    let req = update(0, moderate(1.0001), &[]);
+    let err = matching_settings_update(db.pool(), &actor(), &req).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::MatchingSettingsWarningUnacknowledged);
+    let rows = refusal_audits(db.pool(), req.mutation_context.command_id.as_str()).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "matching_settings.warning_unacknowledged");
+    assert_eq!(head_revision(db.pool()).await, 0);
+    let ok = matching_settings_update(
+        db.pool(),
+        &actor(),
+        &update(0, moderate(1.0001), &["settings.warning.risky_value"]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok.settings.revision, 1);
+    assert_eq!(ok.warnings.len(), 1);
+    assert!((ok.settings.dark_thermal.moderate_deg.get() - 1.0).abs() < 1e-9);
+}

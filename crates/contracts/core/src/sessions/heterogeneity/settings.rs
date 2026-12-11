@@ -297,10 +297,10 @@ impl MatchingSettings {
     #[must_use]
     pub fn validate(&self) -> SettingsValidation {
         /// (`field_path`, value index, min, max, optional warning boundary + direction).
-        /// The bounds are inclusive on the given decimal. `matching_settings`
-        /// validates values already rounded to their stored unit, and a
-        /// rounded value equals each bound exactly when the stored integer
-        /// does, so these match the `matching_settings_revision` SQL checks.
+        /// The bounds are inclusive on the given decimal and are checked on
+        /// the value as decoded, before any rounding. The cross-field checks
+        /// below run on the stored integer units, matching the
+        /// `matching_settings_revision` SQL checks.
         const RANGE_CHECKS: &[(&str, usize, f64, f64, Option<(f64, bool)>)] = &[
             ("sameSession.coverageMinPercent", 0, 90.0, 99.5, Some((93.0, false))),
             ("sameSession.centerSeparationMaxPercent", 1, 0.5, 5.0, Some((3.0, true))),

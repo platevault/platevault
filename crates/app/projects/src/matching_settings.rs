@@ -315,12 +315,20 @@ fn as_stored(s: &MatchingSettings) -> Result<MatchingSettings, ContractError> {
 }
 
 /// The one check `validate` and `update` share: the base with the patch
-/// applied, rounded to storage units, with every issue in field-path order.
+/// applied, with every issue in field-path order. Hard bounds and warning
+/// thresholds are checked on the decoded decimals, so rounding can never
+/// pull an invalid value into range or hide a warning; the cross-field
+/// checks run on the stored integer units. Only a valid result is rounded
+/// to storage units, and that rounded form is the `effective` settings.
 fn check(
     base: &MatchingSettings,
     patch: &MatchingSettingsPatch,
 ) -> Result<SettingsValidation, ContractError> {
-    let mut result = as_stored(&base.apply_patch(patch))?.validate();
+    let raw = base.apply_patch(patch);
+    let mut result = raw.validate();
+    if result.valid {
+        result.effective = as_stored(&raw)?;
+    }
     let mut issues = result.issues.clone().into_inner();
     issues.sort_by(|a, b| first_path(a).cmp(first_path(b)));
     if let Ok(sorted) = BoundedList::try_new(issues) {
