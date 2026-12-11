@@ -8,7 +8,7 @@ import { describe, expect, expectTypeOf, it } from "vitest"
 import { INTAKE_STEPS } from "@/features/library/session-intake"
 import { PROJECT_TABS } from "@/features/projects/project-page"
 import { BUILTIN_PRESETS } from "@/features/targets/targets-model"
-import { INTAKE_STEP_VALUES, overlaySearch, PROJECT_STAGE_VALUES, ROUTE_SEARCH, type RouteSearch, routeLink, routeSearch, searchValidator, stringSearch } from "./route-contract"
+import { IMPORT_STEP_VALUES, INTAKE_STEP_VALUES, overlaySearch, PROJECT_STAGE_VALUES, ROUTE_SEARCH, type RouteSearch, routeLink, routeSearch, searchValidator, stringSearch } from "./route-contract"
 
 describe("route search validators", () => {
   it("drops a key the route does not declare and keeps a typed key", () => {
@@ -19,6 +19,30 @@ describe("route search validators", () => {
     expect(routeSearch("/sessions/$sessionId")({ step: "bogus" })).toEqual({})
     expect(routeSearch("/targets")({ fav: "maybe", preset: "not_a_preset", view: "planned" })).toEqual({ view: "planned" })
     expect(routeSearch("/sessions")({ issues: "some", q: "" })).toEqual({})
+  })
+
+  it("keeps only a real calendar night (review 2181 #1)", () => {
+    const night = (value: string) => routeSearch("/targets/$targetId")({ night: value, site: "s1" })
+    expect(night("2028-02-29")).toEqual({ night: "2028-02-29", site: "s1" })
+    for (const bad of ["not-a-date", "2027-02-29", "2026-13-01", "2026-12-1", "2026-12-11T00:00"]) expect(night(bad), bad).toEqual({ site: "s1" })
+  })
+
+  it("drops a bad Targets sort, catalogue or band and keeps the valid siblings (review 2181 #3)", () => {
+    expect(routeSearch("/targets")({ sort: "bogus", cat: "nope", good: "X", q: "m31" })).toEqual({ q: "m31" })
+    expect(routeSearch("/targets")({ sort: "-img_time", cat: "ngc,nope,messier", good: "Ha,X" })).toEqual({ sort: "-img_time", cat: "messier,ngc", good: "Ha" })
+  })
+
+  it("drops an unknown Import step under both of its names (review 2181 #3)", () => {
+    expect(overlaySearch({ sheet: "import", importStep: "bogus" })).toEqual({ sheet: "import" })
+    expect(routeSearch("/import")({ step: "bogus", import: "i1" })).toEqual({ import: "i1" })
+    for (const step of IMPORT_STEP_VALUES) expect(overlaySearch({ importStep: step })).toEqual({ importStep: step })
+  })
+
+  it("keeps the Add location and pending links (review 2181 #2, #4)", () => {
+    expect(routeSearch("/settings/locations")({ add: "captures" })).toEqual({ add: "captures" })
+    expect(routeSearch("/settings/locations")({ add: "elsewhere" })).toEqual({})
+    expect(routeSearch("/sessions")({ pending: "1" })).toEqual({ pending: "1" })
+    expect(routeSearch("/sessions")({ pending: "yes" })).toEqual({})
   })
 
   it("reads a number or boolean the router parsed as its text, and drops objects", () => {
@@ -59,7 +83,7 @@ describe("typed links", () => {
 
   it("types each route's keys", () => {
     expectTypeOf<RouteSearch<"/sessions/$sessionId">>().toEqualTypeOf<{ step?: "target" | "rig" | "review" }>()
-    expectTypeOf<RouteSearch<"/settings/locations">>().toEqualTypeOf<{ locationId?: string; issues?: "with-issues" | "dismissed" }>()
+    expectTypeOf<RouteSearch<"/settings/locations">>().toEqualTypeOf<{ locationId?: string; issues?: "with-issues" | "dismissed"; add?: "captures" }>()
     // @ts-expect-error an unknown key does not compile
     routeLink("/activity", { search: { q: "x" } })
     // @ts-expect-error a value outside the allow-list does not compile
@@ -86,6 +110,12 @@ function sampleValue(path: string, key: string): string {
     filter: "needs-target",
     stage: "view",
     step: path === "/import" ? "run" : "review",
+    cat: "messier",
+    good: "Ha",
+    sort: "-img_time",
+    night: "2026-12-11",
+    add: "captures",
+    pending: "1",
   }
   return enums[key] ?? `${key}-value`
 }

@@ -22,6 +22,7 @@ const URLS: readonly [href: string, route: string, search: Record<string, string
   ["/design-system?review=s1&reviewStep=target", "/app/design-system", { review: "s1", reviewStep: "target" }],
   ["/sessions?filter=needs-target", "/app/sessions", { filter: "needs-target" }],
   ["/sessions?filter=needs-review&issues=with-issues&q=m42&group=night", "/app/sessions", { filter: "needs-review", issues: "with-issues", q: "m42", group: "night" }],
+  ["/sessions?pending=1", "/app/sessions", { pending: "1" }],
   ["/sessions/s1?step=target", "/app/sessions/$sessionId", { step: "target" }],
   ["/sessions/s1?step=rig", "/app/sessions/$sessionId", { step: "rig" }],
   ["/sessions/s1?step=review", "/app/sessions/$sessionId", { step: "review" }],
@@ -40,6 +41,7 @@ const URLS: readonly [href: string, route: string, search: Record<string, string
   ["/activity?issues=with-issues", "/app/activity", { issues: "with-issues" }],
   ["/settings/locations?locationId=l1", "/app/settings/locations", { locationId: "l1" }],
   ["/settings/locations?issues=with-issues", "/app/settings/locations", { issues: "with-issues" }],
+  ["/settings/locations?add=captures", "/app/settings/locations", { add: "captures" }],
   ...["appearance", "help", "equipment", "matching", "naming", "sites", "targets", "goal-templates", "applications", "about"].map(
     (section): [string, string, Record<string, string>] => [`/settings/${section}`, `/app/settings/${section}`, {}],
   ),
@@ -72,6 +74,11 @@ describe("each route drops what it does not declare", () => {
     expect((await open("/sessions/s1?step=bogus")).search).toEqual({})
     expect((await open("/targets?fav=maybe&preset=nope&q=m31")).search).toEqual({ q: "m31" })
     expect((await open("/projects/p1?stage=elsewhere&apply=yes")).search).toEqual({})
+    expect((await open("/targets?night=not-a-date&sort=bogus&cat=nope&good=X&q=m31")).search).toEqual({ q: "m31" })
+    expect((await open("/targets/t1?night=2027-02-29&site=s1")).search).toEqual({ site: "s1" })
+    expect((await open("/targets/t1?night=2028-02-29")).search).toEqual({ night: "2028-02-29" })
+    expect((await open("/settings/locations?sheet=import&importStep=bogus")).search).toEqual({ sheet: "import" })
+    expect(await open("/import?step=bogus&import=i1")).toMatchObject({ pathname: "/", search: { sheet: "import", importId: "i1" } })
   })
 
   it("keeps the Import sheet's keys over any page, Setup's included", async () => {

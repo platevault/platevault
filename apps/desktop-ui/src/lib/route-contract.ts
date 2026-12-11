@@ -15,6 +15,7 @@
  * destination route at compile time.
  */
 import type { BuiltinPreset } from "@/api/ipc"
+import { BANDS, CATALOGUES, parseSort } from "@/features/targets/targets-model"
 
 /** Reads one search value: the typed value, or undefined to drop it. */
 type Parser<T> = (value: unknown) => T | undefined
@@ -32,6 +33,29 @@ function oneOf<const T extends string>(values: readonly T[]): Parser<T> {
     const read = text(value)
     return values.find((v) => v === read)
   }
+}
+
+/** A comma-separated list of `values`: keeps the known entries, drops the key when none is known. */
+function listOf(values: readonly string[]): Parser<string> {
+  return (value) => {
+    const picked = new Set((text(value) ?? "").split(","))
+    const kept = values.filter((v) => picked.has(v))
+    return kept.length ? kept.join(",") : undefined
+  }
+}
+
+/** A calendar date `YYYY-MM-DD` that exists (2028-02-29 does, 2027-02-29 does not). */
+const date: Parser<string> = (value) => {
+  const read = text(value)
+  if (!read || !/^\d{4}-\d{2}-\d{2}$/.test(read)) return undefined
+  const parsed = Date.parse(`${read}T00:00:00Z`)
+  return !Number.isNaN(parsed) && new Date(parsed).toISOString().slice(0, 10) === read ? read : undefined
+}
+
+/** A Targets sort (features/targets/targets-model.ts `parseSort`): a known column, `-` for descending. */
+const sort: Parser<string> = (value) => {
+  const read = text(value)
+  return parseSort(read) ? read : undefined
 }
 
 type Schema = Record<string, Parser<string>>
@@ -73,12 +97,14 @@ export const INTAKE_STEP_VALUES = ["target", "rig", "review"] as const
 export const PROJECT_STAGE_VALUES = ["sessions", "calibrate", "view", "output", "wrap-up"] as const
 /** The Sessions filters (features/library/sessions-page.tsx `FILTERS`), Needs review and All. */
 export const SESSION_FILTER_VALUES = ["all", "needs-review", "needs-target", "not-in-project", "needs-calibration", "trashed"] as const
+/** The Import sheet's steps (features/library/import-dialog.tsx `STEPS`). */
+export const IMPORT_STEP_VALUES = ["source", "review", "run"] as const
 
 /** The Import sheet's keys, on every route (the root's search). */
 export const OVERLAY_SEARCH = {
   sheet: oneOf(["import"]),
   importId: text,
-  importStep: text,
+  importStep: oneOf(IMPORT_STEP_VALUES),
   importLocation: text,
 } satisfies Schema
 
@@ -88,13 +114,13 @@ const TARGETS_SEARCH = {
   lookup: oneOf(["1"]),
   view: oneOf(["planned"]),
   mode: oneOf(["browse"]),
-  cat: text,
-  good: text,
+  cat: listOf(CATALOGUES),
+  good: listOf(BANDS),
   fav: oneOf(["yes", "no"]),
   preset: oneOf(BUILTIN_PRESETS),
-  sort: text,
+  sort,
   saved: text,
-  night: text,
+  night: date,
   site: text,
   project: text,
   rig: text,
@@ -104,9 +130,9 @@ const TARGETS_SEARCH = {
 export const ROUTE_SEARCH = {
   "/": {},
   "/design-system": { review: text, reviewStep: text },
-  "/sessions": { filter: oneOf(SESSION_FILTER_VALUES), issues, q: text, group: oneOf(["night"]) },
+  "/sessions": { filter: oneOf(SESSION_FILTER_VALUES), issues, q: text, group: oneOf(["night"]), pending: oneOf(["1"]) },
   "/sessions/$sessionId": { step: oneOf(INTAKE_STEP_VALUES) },
-  "/import": { import: text, step: text, location: text },
+  "/import": { import: text, step: oneOf(IMPORT_STEP_VALUES), location: text },
   "/projects": { issues, new: opened, target: text, targetName: text },
   "/projects/$projectId": { stage: oneOf(PROJECT_STAGE_VALUES), duplicate: opened, apply: opened, issues, site: text },
   "/targets": TARGETS_SEARCH,
@@ -115,7 +141,7 @@ export const ROUTE_SEARCH = {
   "/settings": {},
   "/settings/appearance": {},
   "/settings/help": {},
-  "/settings/locations": { locationId: text, issues },
+  "/settings/locations": { locationId: text, issues, add: oneOf(["captures"]) },
   "/settings/equipment": {},
   "/settings/matching": {},
   "/settings/naming": {},
