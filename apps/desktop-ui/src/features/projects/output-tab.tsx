@@ -86,13 +86,19 @@ export function outputName(name: string, like: NativePathWire): NativePathWire {
   return { encoding: "unix-bytes", payload: [...new TextEncoder().encode(name)], display: name }
 }
 
+/** A compact dropdown inside a table cell; the row's file names it for assistive tech. */
+function CellSelect<V extends string>({ label, value, options, onChange, disabled }: { label: string; value: V; options: { value: V; label: string }[]; onChange: (next: V) => void; disabled?: boolean }) {
+  return <SelectField label={label} hideLabel value={value} options={options} onChange={onChange} disabled={disabled} />
+}
+
 export function OutputTab({ header, chrome }: ProjectTabProps) {
   const m = useMessages()
   const client = useQueryClient()
   const locked = isLocked(header.lifecycle)
   const inputs = useQuery(inputsQuery(header.id))
   const hasLocation = inputs.data ? inputs.data.desired.settings.parent !== null : null
-  const output = useQuery({ ...libraryQuery("projectOutputList", header.id), enabled: !locked, refetchInterval: locked ? false : 1000 })
+  // A Closed or Archived Project's recorded listing is read once and never rescanned (RES-FR-07, J27 S14a).
+  const output = useQuery({ ...libraryQuery("projectOutputList", header.id), refetchInterval: locked ? false : 1000 })
   const [copying, setCopying] = useState(false)
   const groupName = (id: string | null) => (id ? (inputs.data?.desired.groups.find((g) => g.id === id)?.name ?? m.project_group_missing()) : "–")
   const copyLabel = m.project_copy_to_output()
@@ -111,30 +117,95 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
   const rescan: Action = { id: "rescan-output", label: m.output_rescan(), icon: RefreshCw, run: async () => { const result = await library.projectOutputRescan(header.id); if (result.ok) client.setQueryData(libraryKey("projectOutputList", header.id), result.data); return result } }
   const columns: Column<OutputObservation_Serialize>[] = [
     { id: "file", header: m.dialog_col_file(), cell: (f) => pathText(f.path), sortValue: (f) => pathText(f.path), rowHeader: true, truncate: true },
-    { id: "kind", header: m.output_kind_channel(), cell: (f) => [outputKindText(m, f.kind), f.channel].filter(Boolean).join(" · "), sortValue: (f) => outputKindText(m, f.kind) },
+    { id: "kind", header: m.project_col_kind(), cell: (f) => (locked ? outputKindText(m, f.kind) : kindCell(f)), sortValue: (f) => outputKindText(m, f.kind) },
+    { id: "channel", header: m.target_channel(), cell: (f) => (locked ? (f.channel ?? "–") : channelCell(f)), sortValue: (f) => f.channel ?? "" },
     { id: "panel", header: m.common_mosaic_panel(), cell: (f) => groupName(f.panelGroupId), sortValue: (f) => groupName(f.panelGroupId), hideable: true },
     { id: "state", header: m.dialog_col_status(), cell: (f) => stateText(m, f), sortValue: (f) => f.state },
     { id: "origin", header: m.output_origin(), cell: (f) => (f.origin === "copied" ? m.output_origin_copied() : m.output_origin_observed()), sortValue: (f) => f.origin },
     { id: "size", header: m.dialog_col_size(), cell: (f) => formatBytes(f.sizeBytes), sortValue: (f) => f.sizeBytes, align: "right" },
   ]
-  const [editing, setEditing] = useState<OutputObservation_Serialize | null>(null)
-  const editAction = (f: OutputObservation_Serialize): Action => ({ id: "kind-channel", label: m.output_kind_channel(), icon: Tags, opensDialog: true, run: () => setEditing(f) })
+  const [editing, setEditing] = useState<{ file: OutputObservation_Serialize; start: "kind" | "channel" | null } | null>(null)
+  // A row's two cells each write both values from the rendered row, so a second write before the
+  // first one's refetch would send the old value of the other cell and undo it: lock the row meanwhile.
+  const [saving, setSaving] = useState<ReadonlySet<string>>(new Set())
+  const save = async (f: OutputObservation_Serialize, kind: OutputKind | null, channel: string | null) => {
+    const key = pathKey(f.path)
+    setSaving((now) => new Set(now).add(key))
+    try {
+      const result = await projectWrite(client, () => library.projectOutputSetDetails(header.id, f.path, kind, channel))
+      if (!result.ok) toast({ message: failureMessage(m, result.failure) })
+    } finally {
+      setSaving((now) => {
+        const next = new Set(now)
+        next.delete(key)
+        return next
+      })
+    }
+  }
+  const kindCell = (file: OutputObservation_Serialize) => {
+    const name = pathText(file.path)
+    const options: { value: KindChoice; label: string }[] = [
+      { value: "none", label: m.status_not_set() },
+      { value: "final_image", label: m.domain_result_final_image() },
+      { value: "linear_integration", label: m.domain_result_linear_integration() },
+      { value: "channel_product", label: m.domain_result_channel_product() },
+      { value: "mosaic_panel", label: m.common_mosaic_panel() },
+      { value: "assembled_mosaic", label: m.domain_result_assembled_mosaic() },
+      ...(file.kind?.kind === "calibration_master" ? [{ value: "calibration_master" as const, label: outputKindText(m, file.kind) }] : []),
+      { value: "other", label: file.kind?.kind === "other" ? file.kind.label : m.domain_result_other() },
+    ]
+    return (
+      <CellSelect
+        label={m.output_label_kind({ name })}
+        value={file.kind?.kind ?? "none"}
+        options={options}
+        disabled={saving.has(pathKey(file.path))}
+        onChange={(next) => (next === "other" ? setEditing({ file, start: "kind" }) : void save(file, kindOf(next, "", file.kind), file.channel))}
+      />
+    )
+  }
+  const channelCell = (file: OutputObservation_Serialize) => {
+    const name = pathText(file.path)
+    const known = file.channel !== null && !BANDS.includes(file.channel) ? [file.channel] : []
+    const options: { value: ChannelChoice; label: string }[] = [
+      { value: "none", label: m.status_not_set() },
+      ...[...BANDS, ...known].map((band) => ({ value: `channel:${band}` as const, label: band })),
+      { value: "other", label: m.domain_result_other() },
+    ]
+    return (
+      <CellSelect
+        label={m.output_label_channel({ name })}
+        value={file.channel === null ? "none" : (`channel:${file.channel}` as ChannelChoice)}
+        options={options}
+        disabled={saving.has(pathKey(file.path))}
+        onChange={(next) => (next === "other" ? setEditing({ file, start: "channel" }) : void save(file, file.kind, next === "none" ? null : next.slice("channel:".length)))}
+      />
+    )
+  }
+  const editAction = (f: OutputObservation_Serialize): Action => ({ id: "kind-channel", label: m.output_kind_channel(), icon: Tags, opensDialog: true, run: () => setEditing({ file: f, start: null }) })
   let content
-  if (locked) content = <Notice tone="info" title={m.output_locked()} />
-  else if (hasLocation === false) content = <Notice tone="info" title={m.output_no_folder()} />
+  if (!locked && hasLocation === false) content = <Notice tone="info" title={m.output_no_folder()} />
   else if (output.error) {
     const failure = failureOf(output.error)
     content = <ActionError message={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void output.refetch()} />
   } else if (!output.data) content = <TableSkeleton rows={4} columns={5} label={m.common_loading()} />
-  else content = <BoxTable label={m.project_output_of({ name: header.name })} rows={output.data} columns={columns} getRowId={(f) => pathKey(f.path)} empty={m.project_output_empty()} rowLabel={(f) => pathText(f.path)} primaryRowAction={editAction} />
+  else content = <BoxTable label={m.project_output_of({ name: header.name })} rows={output.data} columns={columns} getRowId={(f) => pathKey(f.path)} empty={m.project_output_empty()} rowLabel={(f) => pathText(f.path)} primaryRowAction={locked ? undefined : editAction} />
+  if (locked)
+    content = (
+      <>
+        <Notice tone="info" title={m.output_locked()} />
+        {content}
+      </>
+    )
   const sections: DetailSection[] = [
-    { id: "output", title: m.project_tab_output(), count: output.data?.length, actions: [copy], more: locked ? [] : [rescan], flush: output.data !== undefined && !locked, content },
+    { id: "output", title: m.project_tab_output(), count: output.data?.length, actions: locked ? [] : [copy], more: locked ? [] : [rescan], flush: output.data !== undefined && !locked, content },
   ]
   return (
     <>
       <DetailPage {...chrome} title={header.name} sections={sections} />
       {copying ? (
         <CopyToOutputDialog
+          projectId={header.id}
           onClose={() => setCopying(false)}
           run={async (source, name) => {
             // The write refetched the list; a reply patched over it could undo a later rescan.
@@ -146,10 +217,14 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
       ) : null}
       {editing ? (
         <KindChannelDialog
-          file={editing}
+          file={editing.file}
+          // The row as listed now: a Kind or Channel the user did not change in the dialog is saved from it, not from the row the dialog opened on.
+          current={output.data?.find((f) => pathKey(f.path) === pathKey(editing.file.path)) ?? editing.file}
+          busy={saving.has(pathKey(editing.file.path))}
+          start={editing.start}
           onClose={() => setEditing(null)}
           // projectWrite refetches the list, which holds the saved row; a reply patched over it could undo a later rescan.
-          run={(kind, channel) => projectWrite(client, () => library.projectOutputSetDetails(header.id, editing.path, kind, channel))}
+          run={(kind, channel) => projectWrite(client, () => library.projectOutputSetDetails(header.id, editing.file.path, kind, channel))}
         />
       ) : null}
     </>
@@ -157,13 +232,14 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
 }
 
 /** Kind and channel of one Result: both dropdowns, each with a name for Other (RES-FR-01, J26 S5). */
-function KindChannelDialog({ file, onClose, run }: { file: OutputObservation_Serialize; onClose: () => void; run: (kind: OutputKind | null, channel: string | null) => ReturnType<Action["run"]> }) {
+function KindChannelDialog({ file, current, busy, start, onClose, run }: { file: OutputObservation_Serialize; current: OutputObservation_Serialize; busy: boolean; start: "kind" | "channel" | null; onClose: () => void; run: (kind: OutputKind | null, channel: string | null) => ReturnType<Action["run"]> }) {
   const m = useMessages()
   const name = pathText(file.path)
-  const [choice, setChoice] = useState<KindChoice>(file.kind?.kind ?? "none")
+  const [choice, setChoice] = useState<KindChoice>(start === "kind" ? "other" : (file.kind?.kind ?? "none"))
   const [label, setLabel] = useState(file.kind?.kind === "other" ? file.kind.label : "")
-  const [channelChoice, setChannelChoice] = useState<ChannelChoice>(file.channel === null ? "none" : `channel:${file.channel}`)
+  const [channelChoice, setChannelChoice] = useState<ChannelChoice>(start === "channel" ? "other" : file.channel === null ? "none" : `channel:${file.channel}`)
   const [channelName, setChannelName] = useState("")
+  const [touched, setTouched] = useState({ kind: start === "kind", channel: start === "channel" })
   const options: { value: KindChoice; label: string }[] = [
     { value: "none", label: m.status_not_set() },
     { value: "final_image", label: m.domain_result_final_image() },
@@ -181,34 +257,36 @@ function KindChannelDialog({ file, onClose, run }: { file: OutputObservation_Ser
     { value: "other", label: m.domain_result_other() },
   ]
   const channel = channelChoice === "none" ? null : channelChoice === "other" ? channelName.trim() : channelChoice.slice("channel:".length)
+  const kindToSave = touched.kind ? kindOf(choice, label, current.kind) : current.kind
+  const channelToSave = touched.channel ? channel : current.channel
   const save = m.settings_save()
   const blocked =
-    choice === "other" && label.trim() === "" ? m.output_refused_kind_name() : channel === "" ? m.output_refused_channel_name() : null
+    busy ? m.status_saving() : touched.kind && choice === "other" && label.trim() === "" ? m.output_refused_kind_name() : touched.channel && channel === "" ? m.output_refused_channel_name() : null
   const confirm: Action = {
     id: "kind-channel-save",
     label: save,
     kind: "primary",
     unavailable: blocked ? { action: m.actions_blocked({ action: save }), reason: blocked, blockers: [] } : undefined,
-    run: () => run(kindOf(choice, label, file.kind), channel),
+    run: () => run(kindToSave, channelToSave),
   }
   return (
     <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.output_kind_channel_title({ name })} size="md" confirm={confirm}>
-      <SelectField label={m.output_label_kind({ name })} value={choice} options={options} onChange={setChoice} />
+      <SelectField label={m.output_label_kind({ name })} value={choice} options={options} onChange={(next) => { setTouched((t) => ({ ...t, kind: true })); setChoice(next) }} />
       {choice === "other" ? <TextField label={m.output_kind_name()} value={label} onChange={setLabel} autoFocus /> : null}
-      <SelectField label={m.output_label_channel({ name })} value={channelChoice} options={channelOptions} onChange={setChannelChoice} />
+      <SelectField label={m.output_label_channel({ name })} value={channelChoice} options={channelOptions} onChange={(next) => { setTouched((t) => ({ ...t, channel: true })); setChannelChoice(next) }} />
       {channelChoice === "other" ? <TextField label={m.output_channel_name()} value={channelName} onChange={setChannelName} autoFocus /> : null}
     </FormDialog>
   )
 }
 
 /** Copy to Output…: the file to copy, and its name inside `Output/` (a sub-folder may come first). */
-function CopyToOutputDialog({ onClose, run }: { onClose: () => void; run: (source: NativePathWire, name: string) => ReturnType<Action["run"]> }) {
+function CopyToOutputDialog({ projectId, onClose, run }: { projectId: string; onClose: () => void; run: (source: NativePathWire, name: string) => ReturnType<Action["run"]> }) {
   const m = useMessages()
   const [source, setSource] = useState<NativePathWire | null>(null)
   const [name, setName] = useState("")
   const [pickFailed, setPickFailed] = useState<string | null>(null)
   const choose = async () => {
-    const picked = await library.libraryPickFile()
+    const picked = await library.libraryPickFileIn(projectId)
     if (!picked.ok) setPickFailed(failureMessage(m, picked.failure))
     else if (picked.data) {
       setPickFailed(null)

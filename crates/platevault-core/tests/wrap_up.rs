@@ -901,6 +901,65 @@ async fn close_locks_with_its_calibration_and_duplicate_takes_current_pins() {
     assert_eq!(frozen_flat(&snapshot.basis), before, "the original keeps its snapshot");
 }
 
+/// PRJ-FR-25, PRJ-AC-34: a Closed Project reads the goals recorded at Close.
+/// A later Library rejection or calibration reassignment changes neither its
+/// numbers nor its pending changes; an open Project stays live.
+#[tokio::test]
+async fn a_closed_project_reads_its_goals_frozen_at_close() {
+    let world = world(ViewMode::Symlinks).await;
+    let project = world.catalog().project(world.project).await.unwrap();
+    let goals = [GoalInput {
+        target_id: project.subjects[0].target_id,
+        group_id: None,
+        goal: GoalSpec::FrameCount {
+            channel: Some("Ha".into()),
+            goal_frames: 1_000,
+            quality_bars: Vec::new(),
+        },
+    }];
+    world.catalog().set_project_goals(project.id, project.revision, &goals).await.unwrap();
+    world.apply().await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let request = CloseRequest {
+        project_id: world.project,
+        desired_revision: revision(&world).await,
+        archive: None,
+    };
+    let report =
+        world.library.close_project(&request, trash.dyn_trash(), &Unattended).await.unwrap();
+    let frozen = report.snapshot.goals.clone();
+    assert!(frozen[0].in_project.frames > 0, "{frozen:#?}");
+
+    let ha = world.session_of(&world.captures, HA[0]).await;
+    world.mark(&ha, Quality::Unusable).await;
+    world.pin(ha.id, "flat", &world.raw_set(OIII_FLATS[0], "2026-10-13").await).await;
+
+    let progress = world.library.project_progress(world.project).await.unwrap();
+    assert_eq!(progress.goals, frozen, "a Closed Project keeps the goals of its Close");
+    let pending = world.library.catalog().project_pending_changes(world.project).await.unwrap();
+    assert_eq!(pending, Vec::<PendingChange>::new(), "Library changes never touch it");
+
+    let oiii = world.session_of(&world.captures, OIII[0]).await;
+    let open = world
+        .library
+        .duplicate_project(&DuplicateRequest {
+            project_id: world.project,
+            name: "NGC 7000 · 2".into(),
+            sessions: vec![ha.id, oiii.id],
+            goals: true,
+            notes: true,
+            settings: true,
+        })
+        .await
+        .unwrap();
+    let live = world.library.project_progress(open.id).await.unwrap();
+    assert!(
+        live.goals[0].in_project.frames < frozen[0].in_project.frames,
+        "an open Project counts live: {live:#?}"
+    );
+}
+
 /// STO-FR-06/13, D-W111, PRJ-AC-31: Close with Archive moves the sessions'
 /// files to the archive, repoints the kept View's links to the verified
 /// copies and records it beside the frozen manifest; the snapshot, sessions
@@ -1125,6 +1184,62 @@ async fn archive_refuses_a_session_another_open_project_holds() {
         .items
         .iter()
         .all(|item| item.destination.as_ref().is_some_and(|destination| destination.root == root)));
+}
+
+/// LIB-FR-18, LIB-AC-19 (astro_plan-efr8w): a frame trashed while a Closed or an
+/// Archived Project held it is still listed by that Project's own member row,
+/// marked Trashed; its sibling held frame is untouched. Both lifecycles close
+/// through `close_project`.
+#[tokio::test]
+async fn a_frozen_project_lists_its_trashed_frame_marked_trashed() {
+    for archive in [false, true] {
+        let world = world(ViewMode::Symlinks).await;
+        world.apply().await;
+        let trash = bin(&world);
+        skip_to_archive(&world, &trash).await;
+        let request = if archive {
+            let (location, _) = archive_location(&world).await;
+            let review =
+                world.library.wrap_up_archive_review(world.project, location.id).await.unwrap();
+            close_all(&world, &location, &review).await
+        } else {
+            CloseRequest {
+                project_id: world.project,
+                desired_revision: revision(&world).await,
+                archive: None,
+            }
+        };
+        let report = world.library.close_project(&request, trash.dyn_trash(), &Unattended).await;
+        let lifecycle = report.unwrap().lifecycle;
+        let expected = if archive { ProjectLifecycle::Archived } else { ProjectLifecycle::Closed };
+        assert_eq!(lifecycle, expected);
+
+        let catalog = world.catalog();
+        let (desired, before) =
+            catalog.project_desired_and_held_frames(world.project).await.unwrap();
+        let live: Vec<_> =
+            before.iter().filter(|frame| frame.state == HeldFrameState::Resolved).collect();
+        let [gone, kept, ..] = live.as_slice() else {
+            panic!("archive={archive}: needs two live held frames: {before:#?}");
+        };
+        let sha256 = catalog
+            .asset(gone.asset_id)
+            .await
+            .unwrap()
+            .fingerprint
+            .content_sha256
+            .expect("a hashed frame");
+        let frame = persistence_library::TrashedFrame { asset_id: gone.asset_id, sha256 };
+        catalog.record_trashed(Uuid::new_v4(), &[frame]).await.unwrap();
+
+        let (after_desired, after) =
+            catalog.project_desired_and_held_frames(world.project).await.unwrap();
+        assert_eq!(after_desired.captures, desired.captures, "archive={archive}: captures");
+        let state = |id: Uuid| after.iter().find(|frame| frame.asset_id == id).map(|f| f.state);
+        assert_eq!(state(gone.asset_id), Some(HeldFrameState::Trashed), "archive={archive}");
+        assert_eq!(state(kept.asset_id), Some(HeldFrameState::Resolved), "archive={archive}");
+        assert_eq!(after.len(), before.len(), "archive={archive}: still listed");
+    }
 }
 
 /// Put a new, empty folder at `root`'s path, the old one moved beside it:
