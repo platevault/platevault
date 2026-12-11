@@ -213,6 +213,48 @@ fn a_project_override_reads_saves_and_carries_per_field_sources() {
     assert_eq!(back["effective"]["sources"]["minAltitudeDeg"], json!("library"));
 }
 
+/// Contract v4.1, Override save: the save is a full replace, and a scalar left
+/// out inherits exactly as one sent `null` does.
+#[test]
+fn an_omitted_scalar_inherits_exactly_like_null() {
+    let shell = Shell::new();
+    let project = shell.open_project();
+    let full = json!({
+        "minAltitudeDeg": 45.0, "darkness": "nautical", "moon": {}, "minDurationMinutes": 90,
+    });
+    let mut revision = 0;
+    let mut save = |sent: &Value| {
+        let reply = shell.call(
+            "project_save_plan_criteria",
+            &json!({ "projectId": project, "override": sent, "expectedRevision": revision }),
+        );
+        revision += 1;
+        assert_eq!(reply["revision"], json!(revision), "{sent}: {reply}");
+        reply
+    };
+    for key in ["minAltitudeDeg", "darkness", "minDurationMinutes"] {
+        save(&full);
+        let mut omitted = full.clone();
+        omitted.as_object_mut().expect("an object").remove(key);
+        let by_omission = save(&omitted);
+        save(&full);
+        let mut nulled = full.clone();
+        nulled[key] = Value::Null;
+        let by_null = save(&nulled);
+
+        assert_eq!(by_omission["override"][key], Value::Null, "{key}: {by_omission}");
+        assert_eq!(by_omission["effective"]["sources"][key], json!("library"), "{key}");
+        assert_eq!(by_omission["override"], by_null["override"], "{key}");
+        assert_eq!(by_omission["effective"]["values"], by_null["effective"]["values"], "{key}");
+        assert_eq!(by_omission["effective"]["sources"], by_null["effective"]["sources"], "{key}");
+        for other in
+            ["minAltitudeDeg", "darkness", "minDurationMinutes"].into_iter().filter(|o| *o != key)
+        {
+            assert_eq!(by_omission["override"][other], full[other], "{key} left {other}");
+        }
+    }
+}
+
 /// Tauri decodes a typed argument before the handler runs, so a minute count
 /// `u32` cannot hold would fail there without a field. The saves decode it
 /// themselves: `InvalidInput` naming `minDurationMinutes`, nothing stored.
@@ -293,10 +335,12 @@ fn an_unknown_band_or_field_leaves_the_stored_override_and_revision() {
             json!({ "minAltitudeDeg": null, "darkness": null, "moon": {}, "minDurationMinutes": null, "minAlt": 40 }),
             "minAlt",
         ),
+        (json!({ "minAltitudeDeg": null, "darkness": null, "minDurationMinutes": null }), "moon"),
         (
-            json!({ "minAltitudeDeg": null, "darkness": null, "minDurationMinutes": null }),
-            "override",
+            json!({ "minAltitudeDeg": null, "darkness": null, "moon": { "OIII": { "distanceDeg": 32.0 } }, "minDurationMinutes": null }),
+            "moon.OIII.widthDays",
         ),
+        (json!(3), "override"),
     ];
     for (sent, field) in cases {
         let refused = shell.refusal(
@@ -320,6 +364,17 @@ fn an_unknown_band_or_field_leaves_the_stored_override_and_revision() {
         library_id(),
     );
     assert_eq!(refused["field"], json!("moon.Oiii"), "{refused}");
+    assert_eq!(shell.call("planning_library_criteria", &json!({})), library);
+
+    let mut criteria = library["criteria"].clone();
+    criteria["moon"]["OIII"].as_object_mut().expect("a curve").remove("widthDays");
+    let refused = shell.refusal(
+        "planning_save_library_criteria",
+        &json!({ "criteria": criteria, "expectedRevision": 1 }),
+        LibraryErrorCode::InvalidInput,
+        library_id(),
+    );
+    assert_eq!(refused["field"], json!("moon.OIII.widthDays"), "{refused}");
     assert_eq!(shell.call("planning_library_criteria", &json!({})), library);
 }
 

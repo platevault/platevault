@@ -94,14 +94,19 @@ pub async fn project_plan_criteria(
     read.map(Wired::new).map_err(fail(Some(project_id)))
 }
 
-/// Replace a Project's whole override over its `expected_revision`: a `null`
-/// field or a band left out of `moon` inherits the library value from then on.
-/// The override is decoded before anything is replaced, so an unknown band or
-/// field is refused and the stored override stays.
+/// Replace a Project's whole override over its `expected_revision`
+/// (contract v4.1, Override save). The save is a full replace, not a patch:
+/// `minAltitudeDeg`, `darkness` or `minDurationMinutes` sent as `null` or
+/// left out inherits the library value from then on, so a stored value is
+/// kept only by sending it again; a band left out of `moon` inherits too.
+/// `moon` itself is required. The override is decoded before anything is
+/// replaced, so an unknown band or field is refused and the stored override
+/// stays.
 ///
 /// # Errors
 /// `NotFound` for an unknown Project; `InvalidInput` naming the field
-/// (`moon.Ha.widthDays`, `moon.Oiii` for an unknown band), or `projectId` for a Closed or Archived Project;
+/// (`moon.Ha.widthDays`, `moon.Oiii` for an unknown band, `moon` when it is
+/// missing), or `projectId` for a Closed or Archived Project;
 /// `Conflict` for a stale override revision. Nothing is stored on failure.
 #[tauri::command]
 #[specta::specta]

@@ -58,14 +58,28 @@ impl<D, T: specta::Type> specta::Type for Raw<D, T> {
 impl<D: DeserializeOwned, T> Raw<D, T> {
     /// The argument decoded as `D`. A failure is `InvalidInput` naming the
     /// field it is at, as the validators name fields (`minDurationMinutes`,
-    /// `moon.OIII`); a failure of the whole value names `argument`.
+    /// `moon.OIII`); a missing key names its own path (`moon.OIII.widthDays`,
+    /// `moon`); a failure of the whole value names `argument`.
     pub fn decode(self, argument: &str) -> Result<D, LibraryError> {
         serde_path_to_error::deserialize(self.0).map_err(|error| {
             let path = error.path().to_string();
-            let field = if path == "." { argument.to_owned() } else { path };
-            LibraryError::invalid_field(&field, error.into_inner().to_string())
+            let detail = error.into_inner().to_string();
+            let parent = (path != ".").then_some(path);
+            let field = match (missing_key(&detail), parent) {
+                (Some(key), Some(parent)) => format!("{parent}.{key}"),
+                (Some(key), None) => key.to_owned(),
+                (None, Some(parent)) => parent,
+                (None, None) => argument.to_owned(),
+            };
+            LibraryError::invalid_field(&field, detail)
         })
     }
+}
+
+/// The key serde names in a "missing field `key`" error. serde reports the
+/// path of the map the key is missing from, not of the key itself.
+fn missing_key(detail: &str) -> Option<&str> {
+    detail.strip_prefix("missing field `")?.split('`').next()
 }
 
 /// A reply written as `D` and typed for TS as `T`.
@@ -520,7 +534,17 @@ mod tests {
         });
         assert_eq!(field(&raw::<Override>(sent).decode("override").unwrap_err()), "moon.OIII");
         let sent = serde_json::json!({ "minAltitudeDeg": null, "darkness": null, "minDurationMinutes": null });
-        assert_eq!(field(&raw::<Override>(sent).decode("override").unwrap_err()), "override");
+        assert_eq!(field(&raw::<Override>(sent).decode("override").unwrap_err()), "moon");
+        let sent = serde_json::json!({
+            "minAltitudeDeg": null, "darkness": null, "minDurationMinutes": null,
+            "moon": { "OIII": { "distanceDeg": 32.0 } },
+        });
+        let error = raw::<Override>(sent).decode("override").unwrap_err();
+        assert_eq!(field(&error), "moon.OIII.widthDays");
+        let mut values = serde_json::to_value(PlanCriteriaValues::SEED).unwrap();
+        values["moon"]["OIII"].as_object_mut().unwrap().remove("widthDays");
+        let error = raw::<Values>(values).decode("criteria").unwrap_err();
+        assert_eq!(field(&error), "moon.OIII.widthDays");
         assert_eq!(
             field(&raw::<Override>(serde_json::json!(3)).decode("override").unwrap_err()),
             "override"
