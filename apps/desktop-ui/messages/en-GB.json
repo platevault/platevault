@@ -5087,6 +5087,7 @@
   "picker_place_searching": "Searching",
   "picker_place_none": "No places found",
   "picker_place_submit": "Search",
+  "picker_search_failed": "Search failed",
   "picker_locate": "Use my location",
   "picker_locate_denied": "Location access denied",
   "picker_locate_unavailable": "Location unavailable",
