@@ -189,6 +189,25 @@ describe("Projects list", { timeout: TEST_MS }, () => {
   })
 })
 
+describe("Sessions groups", { timeout: TEST_MS }, () => {
+  it("marks a group as a panel at once, without a confirm, and Undo unmarks it at the new revision (063 FR-029)", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ project_set_group_panel: (args) => ({ ...INPUTS.desired, revision: (args.expectedRevision as number) + 1 }) })
+    renderAt(`/projects/${P}`)
+    await user.click(await screen.findByRole("button", { name: m.actions_for({ name: "Rig · Framing 1" }) }))
+    await user.click(await screen.findByRole("menuitem", { name: m.project_group_mark_panel() }))
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+    expect(await screen.findByText(m.project_group_marked_panel({ name: "Rig · Framing 1" }))).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.wrapup_undo() }))
+    await waitFor(() =>
+      expect(sent("project_set_group_panel").map((c) => [c.args.expectedRevision, c.args.panel])).toEqual([
+        [4, true],
+        [5, false],
+      ]),
+    )
+  })
+})
+
 describe("Apply", { timeout: TEST_MS }, () => {
   it("sends exactly the reviewed revision, digest and ticked foreign files, then reports Applied", async () => {
     const user = userEvent.setup()

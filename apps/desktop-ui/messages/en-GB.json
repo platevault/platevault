@@ -5753,6 +5753,7 @@
   "project_group_framing_n": "{rig} · Framing {n}",
   "project_group_kind_group": "Group",
   "project_group_mark_panel": "Mark as panel",
+  "project_group_marked_panel": "{name} marked as panel",
   "project_group_missing": "a group missing from the Project",
   "project_group_new": "New group",
   "project_group_remove": "Remove group",

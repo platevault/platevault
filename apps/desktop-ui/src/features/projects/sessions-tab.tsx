@@ -32,6 +32,7 @@ import { KeyValueList } from "@/components/app/data"
 import { ActionError, TableSkeleton } from "@/components/app/feedback"
 import { SelectField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
+import { reversible } from "@/components/app/reversible"
 import { failureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { failureOf } from "@/api/ipc"
@@ -142,7 +143,8 @@ interface Writes {
   createGroup: (rigId: string, name: string, sessions: string[]) => Promise<ActionResult<unknown>>
   splitGroup: (groupId: string, sessions: string[], name: string | null) => Promise<ActionResult<unknown>>
   renameGroup: (groupId: string, name: string) => Promise<ActionResult<unknown>>
-  setPanel: (groupId: string, panel: boolean) => Promise<ActionResult<unknown>>
+  /** `atRevision` writes at a revision newer than the page read: an Undo right after the write it reverts. */
+  setPanel: (groupId: string, panel: boolean, atRevision?: number) => Promise<ActionResult<ProjectDesired_Serialize>>
   removeGroup: (groupId: string) => Promise<ActionResult<unknown>>
   setFrames: (captureKeys: string[], choice: "exclude" | "include" | "follow_library") => Promise<ActionResult<unknown>>
 }
@@ -158,7 +160,7 @@ function useWrites(projectId: string, revision: number): Writes {
     createGroup: (rigId, name, sessions) => write(() => library.projectCreateGroup(projectId, revision, rigId, name, sessions)),
     splitGroup: (groupId, sessions, name) => write(() => library.projectSplitGroup(projectId, revision, groupId, sessions, name)),
     renameGroup: (groupId, name) => write(() => library.projectRenameGroup(projectId, revision, groupId, name)),
-    setPanel: (groupId, panel) => write(() => library.projectSetGroupPanel(projectId, revision, groupId, panel, null)),
+    setPanel: (groupId, panel, atRevision) => write(() => library.projectSetGroupPanel(projectId, atRevision ?? revision, groupId, panel, null)),
     removeGroup: (groupId) => write(() => library.projectRemoveGroup(projectId, revision, groupId)),
     setFrames: (captureKeys, choice) => write(() => library.projectSetFrames(projectId, revision, captureKeys, choice)),
   }
@@ -215,7 +217,10 @@ function groupsSection(ctx: SectionContext, inputs: ProjectInputs_Serialize): De
       { id: "rename", label: m.project_group_rename(), icon: Pencil, opensDialog: true, run: () => ctx.open({ kind: "rename", group: g }) },
       g.panel
         ? { id: "unmark-panel", label: m.project_group_unmark_panel(), icon: LayoutGrid, confirm: { title: m.project_group_unmark_title({ name: g.name }), summary: m.project_group_unmark_goals(), confirm: { label: m.project_group_unmark_panel() } }, run: () => ctx.writes.setPanel(g.id, false) }
-        : { id: "mark-panel", label: m.project_group_mark_panel(), icon: LayoutGrid, run: () => ctx.writes.setPanel(g.id, true) },
+        : reversible({ id: "mark-panel", label: m.project_group_mark_panel(), icon: LayoutGrid }, () => ctx.writes.setPanel(g.id, true), {
+            message: m.project_group_marked_panel({ name: g.name }),
+            run: (desired) => ctx.writes.setPanel(g.id, false, desired.revision),
+          }),
       {
         id: "remove-group",
         label: removeLabel,
