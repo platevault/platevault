@@ -2979,6 +2979,91 @@ async fn a_skip_committed_before_the_start_journal_keeps_the_item_off_the_disk()
     assert_eq!(plan_counters(&db, &plan_id).await, (0, 0, 1, 0));
 }
 
+/// Skip loses to an item the executor already claimed, even when the item
+/// ends in a refusal before any disk work (astro_plan-sg106). Two unconfirmed
+/// archive-to-trash items; the run parks at the second item, after the first
+/// one's refusal, and Skip is called on the first. Skip must be refused, and
+/// the saved state, event and counters must agree with that answer.
+#[tokio::test]
+async fn skip_is_refused_for_an_item_claimed_before_its_destructive_refusal() {
+    let _fake_trash = fs_executor::ops::trash_op::fake::FakeTrashGuard::new();
+    let (db, bus) = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let plan_id = Uuid::new_v4().to_string();
+    repo::insert_plan(
+        db.pool(),
+        &repo::InsertPlan {
+            id: &plan_id,
+            title: "Test",
+            origin: "cleanup",
+            origin_path: None,
+            plan_type: "cleanup",
+            destructive_destination: "trash",
+            parent_plan_id: None,
+            total_bytes_required: 0,
+        },
+    )
+    .await
+    .unwrap();
+    let mut items = Vec::new();
+    for i in 0..2 {
+        let file = dir.path().join(format!("file-{i}.fits"));
+        std::fs::write(&file, b"data").unwrap();
+        let item_id = format!("{plan_id}-item-{i}");
+        let name = format!("file-{i}.fits");
+        repo::insert_plan_item(
+            db.pool(),
+            &repo::InsertPlanItem {
+                id: &item_id,
+                plan_id: &plan_id,
+                item_index: i + 1,
+                name: &name,
+                action: "archive",
+                from_root_id: None,
+                from_relative_path: file.to_str().unwrap(),
+                to_root_id: None,
+                to_relative_path: "",
+                reason: "test",
+                protection: "normal",
+                linked_entity: None,
+                provenance_json: None,
+                archive_path: None,
+                source_id: None,
+                category: None,
+            },
+        )
+        .await
+        .unwrap();
+        items.push((item_id, file));
+    }
+    repo::update_plan_state(db.pool(), &plan_id, "ready_for_review").await.unwrap();
+    repo::set_approved(db.pool(), &plan_id, "2026-06-01T00:00:00Z", "test-token").await.unwrap();
+
+    let gate = fs_executor::run::pacing::ItemGate::install(&plan_id);
+    apply_plan(db.pool(), &bus, &plan_id, "test-token", None).await.unwrap();
+    gate.wait_for_arrival().await; // at the first item
+    gate.release(1);
+    gate.wait_for_arrival().await; // at the second: the first is refused
+
+    let first = &items[0].0;
+    let skip = skip_plan_item(db.pool(), &plan_id, first).await;
+    drop(gate);
+    wait_until_not_applying(&db, &plan_id).await;
+
+    let err = skip.expect_err("the executor claimed the item first; Skip must lose");
+    assert_eq!(err.code, ErrorCode::ItemNotPending, "{err:?}");
+    assert_eq!(item_state_and_reason(&db, first).await.0, "failed");
+    assert_eq!(
+        item_events(&db, first).await,
+        vec![("applying".to_owned(), "refused".to_owned())],
+        "one event: the refusal, from the claimed state"
+    );
+    assert_eq!(plan_counters(&db, &plan_id).await, (0, 2, 0, 0));
+    for (_, file) in &items {
+        assert_eq!(std::fs::read(file).unwrap(), b"data", "no source was touched");
+    }
+}
+
 /// A start journal that moves no row for any reason but a committed Skip is
 /// an error, so the executor does not run the item and pauses.
 #[tokio::test]

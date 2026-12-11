@@ -103,7 +103,7 @@ async fn drive_plan<C: ExecutorCallbacks>(
             continue;
         }
 
-        match process_single_item(item, callbacks, &mut counts, "pending", true).await {
+        match process_single_item(item, callbacks, &mut counts, true).await {
             ItemOutcome::Pause(reason) => return ApplyOutcome::Paused { reason, counts },
             ItemOutcome::Continue => {}
         }
@@ -241,7 +241,7 @@ async fn drain_retries<C: ExecutorCallbacks>(
         // applying` before queuing, so `on_item_start` (which would
         // double-decrement `items_pending`) must NOT run again, and the
         // gate/terminal events' prior_state is "applying", not "pending".
-        match process_single_item(retry_item, callbacks, counts, "applying", false).await {
+        match process_single_item(retry_item, callbacks, counts, false).await {
             ItemOutcome::Pause(reason) => {
                 retry_queue.orphan(remaining.cloned());
                 return DrainOutcome::Pause(reason);
@@ -422,23 +422,32 @@ async fn journal_start<C: ExecutorCallbacks>(
     }
 }
 
-/// Run one item through the destructive-confirm gate, path gate, CAS check,
-/// protection check, and (if all pass) the filesystem mutation itself,
-/// emitting progress events and updating `counts` throughout.
+/// Claim the item, then run it through the destructive-confirm gate, path
+/// gate, CAS check, protection check, and (if all pass) the filesystem
+/// mutation itself, emitting progress events and updating `counts` throughout.
 ///
-/// Shared by the main forward pass (`emit_start: true`, `gate_prior_state:
-/// "pending"`) and mid-run retry re-execution (`emit_start: false`,
-/// `gate_prior_state: "applying"` — the DB row is already `applying` via
-/// `retry_plan_item`, and calling `on_item_start` again would double-decrement
-/// `plans.items_pending`, which the retry path never re-incremented).
+/// The start claim (pending -> applying) comes before every refusal, so a Skip
+/// either wins the claim (one skip, no disk work) or is refused; every outcome
+/// after the claim is written from `applying`.
+///
+/// Shared by the main forward pass (`emit_start: true`) and mid-run retry
+/// re-execution (`emit_start: false` — the DB row is already `applying` via
+/// `retry_plan_item`, and calling `on_item_start` again would find no
+/// `pending` row and pause the run).
 #[allow(clippy::too_many_lines)]
 async fn process_single_item<C: ExecutorCallbacks>(
     item: &ExecutorItem,
     callbacks: &C,
     counts: &mut TerminalCounts,
-    gate_prior_state: &str,
     emit_start: bool,
 ) -> ItemOutcome {
+    // Claim the item before any refusal (astro_plan-sg106).
+    if emit_start {
+        if let Some(outcome) = journal_start(item, callbacks, counts).await {
+            return outcome;
+        }
+    }
+
     // Destructive-confirm gate (FR-003, D9, T020).
     // `requires_destructive_confirm` is derived from the action type (delete/trash),
     // independent of protection status. Replaces the old `confirm_required = is_protected`
@@ -455,7 +464,7 @@ async fn process_single_item<C: ExecutorCallbacks>(
         callbacks
             .on_item_progress(ItemProgressEvent::terminal(
                 item.id.clone(),
-                gate_prior_state,
+                "applying",
                 "refused",
                 Some(failure),
                 Some("destructive_unconfirmed".to_owned()),
@@ -463,13 +472,6 @@ async fn process_single_item<C: ExecutorCallbacks>(
             .await;
         counts.failed += 1;
         return ItemOutcome::Continue;
-    }
-
-    // Notify start.
-    if emit_start {
-        if let Some(outcome) = journal_start(item, callbacks, counts).await {
-            return outcome;
-        }
     }
 
     let resolved_paths = match resolve_item_paths(item) {
