@@ -866,3 +866,238 @@ async fn clearing_a_quality_mark_never_counts_against_the_pin() {
     assert_eq!(after.flat, pin.flat, "the pin stays");
     assert_eq!(after.flat.target().unwrap().files.len(), 2);
 }
+
+// ── Spec 068 regression tests (bead astro_plan-9rh9k, gap G7) ──────────────
+
+/// The light session holding the asset at `path`.
+async fn session_of(world: &World, path: &str) -> Session {
+    let asset = world.asset(false, path).await.id;
+    let summaries = world.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+    summaries.into_iter().map(|s| s.session).find(|s| s.asset_ids.contains(&asset)).unwrap()
+}
+
+/// `frames` with `change` applied to every frame's metadata.
+fn changed(
+    mut frames: Vec<(String, CaptureMetadata)>,
+    change: impl Fn(&mut CaptureMetadata),
+) -> Vec<(String, CaptureMetadata)> {
+    for (_, metadata) in &mut frames {
+        change(metadata);
+    }
+    frames
+}
+
+/// CAL-AC-03: confirming a flat whose optical-train criterion reads unknown
+/// (the rig is not confirmed) on session A changes neither the input's
+/// evidence nor session B, which the same flat is suggested to.
+#[tokio::test]
+async fn confirming_an_unknown_criterion_on_one_session_leaves_the_input_and_the_other_alone() {
+    const SHORT: [&str; 2] = ["2026-10-01/Ha_120_001.fits", "2026-10-01/Ha_120_002.fits"];
+    let world = world(false).await;
+    world.ingest(true, &frames(&FLATS, "FLAT", Some("Ha"), 2.0, "2026-10-01")).await;
+    let mut all = lights();
+    all.extend(frames(&SHORT, "LIGHT", Some("Ha"), 120.0, "2026-10-01"));
+    world.ingest(false, &all).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let a = session_of(&world, LIGHTS[0]).await.id;
+    let b = session_of(&world, SHORT[0]).await.id;
+    assert_ne!(a, b);
+    let flats = world.raw_set(FLATS[0]).await;
+    let catalog = world.catalog();
+    let seen = catalog.session_calibration(a).await.unwrap().calibration;
+    let other = catalog.session_calibration(b).await.unwrap();
+    assert_eq!(suggested(&seen.flat), Some(flats), "the optical train is unknown");
+    assert_eq!(suggested(&other.calibration.flat), Some(flats));
+    // The listing has no `PartialEq`; its debug form names every field.
+    let listing = || async {
+        format!("{:?}", world.library.calibration_inputs(&InputQuery::default()).await.unwrap())
+    };
+    let inputs = listing().await;
+
+    let confirmed = catalog.confirm_calibration(a, InputKind::Flat, seen.generation).await.unwrap();
+    assert_eq!(pinned(&confirmed.flat), Some((flats, PinOrigin::Confirmed)));
+    assert_eq!(listing().await, inputs, "the input's evidence is unchanged");
+    assert_eq!(catalog.session_calibration(b).await.unwrap(), other, "session B is unchanged");
+}
+
+/// CAL-AC-14: a flat shot on another optical train is not offered on the
+/// session path; the lights' own train's flat is still found beside it.
+#[tokio::test]
+async fn another_optical_trains_flat_is_not_offered() {
+    const OTHER: [&str; 2] =
+        ["flats/2026-09-30/Other_Ha_001.fits", "flats/2026-09-30/Other_Ha_002.fits"];
+    let world = world(false).await;
+    world.ingest(false, &lights()).await;
+    let other = changed(frames(&OTHER, "FLAT", Some("Ha"), 2.0, "2026-09-30"), |m| {
+        m.telescope = Some("Other 80".into());
+        m.focal_length_mm = Some(400.0);
+    });
+    world.ingest(true, &other).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    assert_eq!(
+        world.status().await.calibration.flat,
+        PinState::Unresolved,
+        "only the other train's flat exists"
+    );
+
+    let mut both = other;
+    both.extend(frames(&FLATS, "FLAT", Some("Ha"), 2.0, "2026-10-01"));
+    world.ingest(true, &both).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let own = world.raw_set(FLATS[0]).await;
+    assert_eq!(
+        pinned(&world.status().await.calibration.flat),
+        Some((own, PinOrigin::Automatic)),
+        "the lights' own train is pinned, never the other"
+    );
+}
+
+/// [`group_by_night`], each rotation its own session: the split a rotation
+/// change makes (the production intake splits by plate-solved framing, which
+/// these frames lack).
+fn group_by_angle(assets: &[Asset]) -> GroupingResult {
+    let mut by_angle: std::collections::BTreeMap<String, Vec<Asset>> =
+        std::collections::BTreeMap::new();
+    for asset in assets {
+        let angle = asset.effective.mechanical_rotation_deg.unwrap_or_default().to_string();
+        by_angle.entry(angle).or_default().push(asset.clone());
+    }
+    let mut sessions = Vec::new();
+    for (angle, assets) in by_angle {
+        for mut session in group_by_night(&assets).sessions {
+            session.key = CaptureKey(format!("{}|rot={angle}", session.key.0));
+            sessions.push(session);
+        }
+    }
+    GroupingResult { sessions }
+}
+
+/// CAL-AC-31: one night split at 10 and 95 degrees. Flats at 10 degrees pin
+/// on the first session and are not offered to the second. This checks the
+/// matching after the split, not the intake's splitting.
+#[tokio::test]
+async fn flats_at_ten_degrees_pin_on_the_first_split_and_are_not_offered_to_the_second() {
+    const AT_95: [&str; 2] = ["2026-10-01/Ha_95_001.fits", "2026-10-01/Ha_95_002.fits"];
+    let world = world(false).await;
+    let flats = frames(&FLATS, "FLAT", Some("Ha"), 2.0, "2026-10-01");
+    world.ingest_with(true, &flats, group_by_angle).await;
+    let mut all = lights();
+    all.extend(changed(frames(&AT_95, "LIGHT", Some("Ha"), 300.0, "2026-10-01"), |m| {
+        m.mechanical_rotation_deg = Some(95.0);
+    }));
+    world.ingest_with(false, &all, group_by_angle).await;
+    let first = session_of(&world, LIGHTS[0]).await;
+    let second = session_of(&world, AT_95[0]).await;
+    assert_ne!(first.id, second.id, "the night is split by rotation");
+    world
+        .catalog()
+        .confirm_equipment(&[expected_session(&first), expected_session(&second)], world.rig.id)
+        .await
+        .unwrap();
+    world.library.match_pending_calibration().await.unwrap();
+
+    let flats = world.raw_set(FLATS[0]).await;
+    let catalog = world.catalog();
+    let first = catalog.session_calibration(first.id).await.unwrap().calibration.flat;
+    let second = catalog.session_calibration(second.id).await.unwrap().calibration.flat;
+    assert_eq!(pinned(&first), Some((flats, PinOrigin::Automatic)));
+    assert_eq!(second, PinState::Unresolved, "95 degrees from the flats' 10");
+}
+
+/// Flats 14.5 degrees, 4.5 from the lights, ingested and matched with the
+/// rig confirmed: the flat's state.
+async fn flat_at_four_and_a_half_degrees(world: &World) -> PinState {
+    let flats = changed(frames(&FLATS, "FLAT", Some("Ha"), 2.0, "2026-10-01"), |m| {
+        m.mechanical_rotation_deg = Some(14.5);
+    });
+    world.ingest(true, &flats).await;
+    world.ingest(false, &lights()).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    world.status().await.calibration.flat
+}
+
+/// CAL-AC-32: a flat rotation limit of 4 degrees, saved in the workflow
+/// settings, is the one the next ingestion matches with: flats 4.5 degrees
+/// from the lights are offered under the 5 degree default, not under 4.
+#[tokio::test]
+async fn the_next_ingestion_uses_the_saved_flat_rotation_limit() {
+    let default = world(false).await;
+    let flats = flat_at_four_and_a_half_degrees(&default).await;
+    assert_eq!(
+        flats.target().map(|target| target.input),
+        Some(default.raw_set(FLATS[0]).await),
+        "4.5 degrees is offered under the 5 degree default: {flats:?}"
+    );
+
+    let saved = world(false).await;
+    let record = saved.library.workflow_settings().await.unwrap();
+    let mut settings = record.settings;
+    settings.flats.offered_within_deg = 4.0;
+    saved.library.save_workflow_settings(record.revision, &settings).await.unwrap();
+    assert_eq!(
+        flat_at_four_and_a_half_degrees(&saved).await,
+        PinState::Unresolved,
+        "over the saved 4 degrees"
+    );
+}
+
+/// CAL-FR-22: a reassignment replaces the No a camera's Don't use darks
+/// settled, and says so with its own origin.
+#[tokio::test]
+async fn reassign_replaces_a_camera_default_no() {
+    let world = world(true).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    let status = world.status().await.calibration;
+    assert_eq!(status.dark, PinState::Declined { origin: DeclineOrigin::CameraDefault });
+
+    let dark = world.raw_set(DARKS[0]).await;
+    let reassigned = world
+        .library
+        .reassign_calibration(world.light().await.id, InputKind::Dark, dark, status.generation)
+        .await
+        .unwrap();
+    assert_eq!(pinned(&reassigned.dark), Some((dark, PinOrigin::Reassigned)));
+}
+
+/// A rematch never overrides a reassigned pin, even when a closer input
+/// arrives afterwards. The bias stays unresolved, so the closer darks'
+/// arrival queues the light and the rematch really runs over it.
+#[tokio::test]
+async fn a_rematch_never_overrides_a_reassigned_pin() {
+    let world = world(false).await;
+    let mut all = frames(&FLATS, "FLAT", Some("Ha"), 2.0, "2026-10-01");
+    all.extend(frames(&DARKS, "DARK", None, 300.0, "2026-09-20"));
+    all.extend(frames(&FARTHER_DARKS, "DARK", None, 300.0, "2026-08-01"));
+    world.ingest(true, &all).await;
+    world.ingest(false, &lights()).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let farther = world.raw_set(FARTHER_DARKS[0]).await;
+    let status = world.status().await.calibration;
+    assert_eq!(status.bias, PinState::Unresolved, "no bias was imported");
+    let reassigned = world
+        .library
+        .reassign_calibration(light, InputKind::Dark, farther, status.generation)
+        .await
+        .unwrap();
+    assert_eq!(pinned(&reassigned.dark), Some((farther, PinOrigin::Reassigned)));
+
+    all.extend(frames(&CLOSER_DARKS, "DARK", None, 300.0, "2026-09-30"));
+    world.ingest(true, &all).await;
+    assert_eq!(
+        world.library.match_pending_calibration().await.unwrap(),
+        [light],
+        "the closer darks' arrival rematched the light"
+    );
+    assert_eq!(
+        pinned(&world.status().await.calibration.dark),
+        Some((farther, PinOrigin::Reassigned)),
+        "the user's choice stays"
+    );
+}

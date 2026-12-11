@@ -2230,3 +2230,106 @@ async fn a_started_apply_that_breaks_off_reads_stopped_with_its_error() {
     };
     assert_eq!(report.outcome, Some(ApplyOutcome::Failed), "{report:#?}");
 }
+
+/// CAL-AC-21 (bead astro_plan-9rh9k): a session switched from its master
+/// flat back to raw flats by Reassign gets the raw flats from the next Apply,
+/// and the master leaves the View. Unix only: master adoption refuses on any
+/// other platform.
+#[cfg(unix)]
+#[tokio::test]
+async fn reassigning_from_a_master_flat_to_raw_flats_places_the_raw_flats() {
+    const MASTER: &str = "masters/masterFlat_Ha.fit";
+    let world = world(ViewMode::Symlinks).await;
+    let session = world.session_of(&world.captures, HA[0]).await.id;
+    let raw = world.catalog().session_calibration(session).await.unwrap().calibration.flat;
+    let raw = raw.target().expect("the night's raw flats are pinned").input.id();
+
+    // A Siril master flat in a Results folder, adopted into the library.
+    let results = world.temp.path().join("Work/Siril");
+    let relative = "master_flat_Ha.fit";
+    let mut metadata = meta("FLAT", Some("Ha"), 2.0, 100.0, "2026-10-12");
+    metadata.stack_count = Some(30);
+    let bytes = frame(
+        relative,
+        true,
+        &["IMAGETYP= 'FLAT    '", "FILTER  = 'Ha      '", "STACKCNT=                   30"],
+    );
+    fs::create_dir_all(&results).unwrap();
+    fs::write(results.join(relative), &bytes).unwrap();
+    let results = fs::canonicalize(results).unwrap();
+    let location = world
+        .library
+        .register_location(NativePath::from_path(&results), "Siril".into(), LocationRole::Results)
+        .await
+        .unwrap();
+    apply_support::scan_files(
+        &world.library,
+        &location,
+        &results,
+        &[(relative.into(), metadata, bytes)],
+    )
+    .await;
+    let source = world.asset_at(&location, relative).await;
+    fs::create_dir_all(world.calibration.path.to_path_buf().unwrap().join("masters")).unwrap();
+    let review = world
+        .library
+        .calibration_review_adoption(
+            &AdoptionSource::Asset {
+                asset_id: source.id,
+                expected: ExpectedAsset {
+                    asset_id: source.id,
+                    decision_revision: source.decision_revision,
+                    fingerprint: source.fingerprint.clone(),
+                },
+            },
+            &AdoptionDestination {
+                location_id: world.calibration.id,
+                relative_path: native(MASTER),
+            },
+        )
+        .await
+        .unwrap();
+    let adopted = world.library.calibration_adopt(review.id, review.revision).await.unwrap();
+    let master = adopted.master.expect("the adoption completed").id;
+    // Each input at its current revision, as Calibration lists it.
+    let inputs = world
+        .library
+        .calibration_inputs(&persistence_library::InputQuery::default())
+        .await
+        .unwrap();
+    let current = |id: uuid::Uuid| {
+        inputs
+            .iter()
+            .filter_map(|row| row.input.input())
+            .find(|input| input.id() == id)
+            .expect("the input is listed")
+    };
+    let (master, raw) = (current(master), current(raw));
+
+    let reassign = |input: InputRef| {
+        let world = &world;
+        async move {
+            let calibration = world.catalog().session_calibration(session).await.unwrap();
+            let generation = calibration.calibration.generation;
+            world
+                .library
+                .reassign_calibration(session, InputKind::Flat, input, generation)
+                .await
+                .unwrap();
+            let report = world.apply().await;
+            assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+            World::tree(&world.view())
+        }
+    };
+    let flats = "NIGHT_2026-10-12/Flats/Ha/";
+    let with_master = reassign(master).await;
+    assert_eq!(names(&with_master, flats).len(), 1, "the master alone: {with_master:#?}");
+    assert!(!names(&with_master, flats).iter().any(|name| name.starts_with("Flat_Ha_")));
+
+    let with_raw = reassign(raw).await;
+    assert_eq!(
+        names(&with_raw, flats),
+        ["Flat_Ha_001.fits", "Flat_Ha_002.fits"],
+        "the raw flats, not the master: {with_raw:#?}"
+    );
+}
