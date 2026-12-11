@@ -113,15 +113,26 @@ export function framingFootprint(f: { raDeg: number | null; decDeg: number | nul
   return { ra: f.raDeg, dec: f.decDeg, widthDeg: f.field.widthDeg, heightDeg: f.field.heightDeg, angleDeg: f.skyAngleDeg }
 }
 
+/** The core's DATE-OBS grammar: date, `T` or space, hh:mm[:ss[.fraction]], then nothing, Z, or ±hh[:]mm. */
+const HEADER_TIME = /^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d)(?:\.(\d+))?)?(?:([Zz])|([+-])(\d\d):?(\d\d))?$/
+
 /**
  * A capture instant as the core reads DATE-OBS: an offsetless time is UTC, and a
- * date with no time is no instant. NaN when it doesn't parse.
+ * date with no time is no instant. NaN when it doesn't parse, or a field is out
+ * of range (hour 24, second 60, 30 Feb, a zone past 23 h).
  */
 export function captureInstant(raw: string | null | undefined): number {
-  // As the core's header reader: FITS quotes and spaces trimmed, `T` or a space before the time.
-  const v = raw?.trim().replace(/^'+|'+$/g, "").trim().replace(/^(\d{4}-\d\d-\d\d) (?=\d)/, "$1T")
-  if (!v || !/^\d{4}-\d\d-\d\dT\d/.test(v)) return Number.NaN
-  return Date.parse(/(Z|[+-]\d\d:?\d\d)$/i.test(v) ? v : `${v}Z`)
+  const v = raw?.trim().replace(/^'+|'+$/g, "").trim() ?? ""
+  const p = HEADER_TIME.exec(v)
+  if (!p) return Number.NaN
+  const [y, mo, d, h, mi, s] = [p[1], p[2], p[3], p[4], p[5], p[6] ?? "0"].map(Number) as [number, number, number, number, number, number]
+  const ms = p[7] ? Number(`0.${p[7]}`) * 1000 : 0
+  const zone = p[9] ? (p[9] === "-" ? -1 : 1) * (Number(p[10]) * 60 + Number(p[11])) : 0
+  const clock = new Date(0)
+  clock.setUTCFullYear(y, mo - 1, d)
+  clock.setUTCHours(h, mi, s, ms)
+  const valid = mo >= 1 && mo <= 12 && h <= 23 && mi <= 59 && s <= 59 && Math.abs(zone) < 24 * 60 && Number(p[11] ?? 0) <= 59 && clock.getUTCDate() === d
+  return valid ? clock.getTime() - zone * 60_000 : Number.NaN
 }
 
 /** The earliest capture instant that parses, as an ISO string; null when none does. */
