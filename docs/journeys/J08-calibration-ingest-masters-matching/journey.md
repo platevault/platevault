@@ -176,9 +176,10 @@ assigned through an explicit, confirmable action — never silently.
   (e.g. "Show in File Explorer" on Windows).
 
 ### S6 — Read a session's matches and why {#S6}
-- **Do:** Open a light session and read its Calibration region, then open **Why this match** for a pinned or suggested master. Open the session's Project and its Calibrate step.
+- **Do:** Open a light session and read its Calibration region, then look for **Why this match** for a pinned or suggested master (see the gap below). Open the session's Project and its Calibrate step.
 - **Expect:** Matching runs at session ingestion, once per kind (dark, flat, bias), and again for a session still waiting when masters are imported later. A match that passes every check inside its window is pinned; any other match stays a suggestion that needs confirmation. A kind with nothing yet reads **waiting**.
 - **Expect:** **Why this match** lists compatible, incompatible and unknown criteria for each pinned and suggested master, with the dates of both sides, and stays available after pinning. Absent context never fabricates a value (no "1x1" binning placeholder, no empty-string camera); absence renders as an explicit unresolved state.
+- **Gap:** Today the session Calibration section renders three values and a pending notice, with no control that opens the explanation (`apps/desktop-ui/src/features/library/session-page.tsx:117-122,135-142`). The Why this match requirement (`068 CAL-FR-03`) stays; the missing entry point is G5.
 - **Expect:** A Project's Calibrate step is read-only: it shows the calibration each group's nights get and offers no assignment. The Project never matches calibration itself.
 - **Expect:** Camera body identity is compared as its own dimension. Two frames whose headers carry different body serials never match each other — that is a hard exclusion, and forcing the assignment past it (S7) lists it among the violations. When neither side records a body the dimension is skipped and the score is unchanged. When exactly one side records one, the match stays at 0.1 below the confidence it would otherwise have, with a "metadata missing" entry against the camera dimension.
 - **Expect:** The suggestion status summarising a multi-kind request is reduced per kind, so a dark's confidence is never compared against a bias's.
@@ -250,6 +251,7 @@ assigned through an explicit, confirmable action — never silently.
   `crates/calibration/core/src/lib.rs:39-40` records that `DarkFlat` is
   reserved for forward compatibility and MUST NOT be matched, suggested, or
   assigned in v1, and `:299` returns no evaluation for it.
+- G5: The session page has no control that opens Why this match (S6); CAL-FR-03 is not yet reachable from the UI.
 - G4: The camera-body dimension (S6) is validatable only with fixtures whose
   headers carry a `CAMERAID` with a real serial segment — a vendor-dependent
   shape (Player One writes one, ZWO writes the bare model or an empty trailing
@@ -350,6 +352,6 @@ assigned through an explicit, confirmable action — never silently.
   `crates/calibration/core/src/rules/mod.rs:167` (`apply_age_rule`) · by:
   journey-scribe (intent-gated)
 
-- **Δ13** 2026-12-11 · S6, SC2 · behavior-change
-  Matching runs per session at ingestion and the Project's Calibrate step is read-only, so S6 reads a session's matches and Why this match instead of ranking candidate sessions for a master.
+- **Δ13** 2026-12-11 · S6, SC2, +G5 · behavior-change
+  Matching runs per session at ingestion and the Project's Calibrate step is read-only, so S6 reads a session's matches and Why this match instead of ranking candidate sessions for a master. The missing entry point to Why this match is recorded as a gap (G5).
   Evidence: specs/068-calibration-inputs CAL-FR-02,03,09,10; astro_plan-801zg · by: journey-scribe (intent-gated)

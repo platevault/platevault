@@ -107,16 +107,16 @@ configured) real per-site astronomy for tonight.
   `apps/desktop/src/features/targets/TargetList.tsx`.
 
 ### S2 — Add a target from a search result {#S2}
-- **Do:** On Targets, type a name or designation in the search box and click a result that is not in My targets.
-- **Expect:** Search covers My targets, the bundled catalogues and, only while online lookup is on, the provider chosen in Settings › Target lookup. Each result names its source. Clicking a result not in My targets adds it as a favourite: the Target is written once into the library and My targets, its source changes to My targets, and the search stays open. Re-adding the same Target never creates a second row. Clicking a result already in My targets opens it.
+- **Do:** On Targets, type a designation of at least two characters that is not in My targets, choose **Search catalogues and online**, then click a result. Typing alone only filters the current table.
+- **Expect:** Lookup mode (`?lookup=1`) runs targetsSearch and covers My targets, the bundled catalogues and, only while online lookup is on, the provider chosen in Settings › Target lookup. Each result names its source. Clicking a result not in My targets adds it as a favourite: the Target is written once into the library and My targets, its source changes to My targets, and the search stays open. Re-adding the same Target never creates a second row. Clicking a result already in My targets opens it.
 - **Expect:** Result rows carry no Add button, and there is no separate Add target dialog. A failed add shows the error with Retry. An unresolvable name shows no row and no fabricated Target.
 - **Expect (negative):** A damaged resolve cache never takes the app down and never loses anything the user authored: a cache file left truncated by an unclean shutdown or a torn write is deleted and recreated, because the cache is a reproducible projection of the bundled seed and the stored canonical targets. If the file cannot be recreated, the failure is reported as a resolve error rather than crashing.
-- **Trace:** `072 PLAN-TGT-FR-03` (`specs/072-observing-plans/spec.md:149`); `apps/desktop-ui/src/features/targets/targets.tsx:115-137`; `crates/targeting/resolver/src/simbad/cache.rs:35-52` (a redb file that aborts the open through a release-live `assert!` is deleted and reopened once), `:53-67` (`ResolveError::Network` when it cannot be removed or recreated); PR #1719.
+- **Trace:** `072 PLAN-TGT-FR-03` (`specs/072-observing-plans/spec.md:149`); `apps/desktop-ui/src/features/targets/targets.tsx:115-118,138,164,385,461,555-558`; `crates/targeting/resolver/src/simbad/cache.rs:35-52` (a redb file that aborts the open through a release-live `assert!` is deleted and reopened once), `:53-67` (`ResolveError::Network` when it cannot be removed or recreated); PR #1719.
 
 ### S3 — Read a target's catalogue record {#S3}
 - **Do:** Click a row in Targets to open the Target's detail page, and read its Identity section.
 - **Expect:** The detail page shows the catalogue record as values: designation, aliases, type, coordinates with their reference frame, and size. A missing value renders as an explicit unknown state, never omitted or fabricated. The page scrolls, so every section is reachable at any window width.
-- **Expect:** A linked Project in the Projects section shows its lifecycle state (for example "Archived") with the same status badge every other Project surface uses.
+- **Expect:** A linked Project in the Projects section is listed by name in one text list (`apps/desktop-ui/src/features/targets/target.tsx:204-210`). Lifecycle badges are not shown there yet (G4).
 - **Expect (negative):** The page has no alias editor, display-label editor or note field. Searching an alias still finds its Target.
 - **Trace:** `072 PLAN-TGT-FR-14` (`specs/072-observing-plans/spec.md:184`); `064 LIB-FR-13` (`specs/064-library-inventory/spec.md:102`); `apps/desktop-ui/src/features/targets/target.tsx:2-26,373-377`.
 
@@ -189,6 +189,7 @@ configured) real per-site astronomy for tonight.
 
 - G1: (dissolved 2026-07-15) — tracked as issue #877; Sessions column always renders as a dash.
 - G2: (dissolved 2026-07-15) — tracked as issues #757 and #758; unresolved coordinates crash the altitude graph.
+- G4: A linked Project in the Target's Projects section shows no lifecycle badge (S3); only the name.
 - G3: (dissolved 2026-07-15) — tracked as issue #817; dark-window fill implies imaging time at zero.
 
 ## Delta log
@@ -272,6 +273,6 @@ shipped for this surface — left out of current-truth steps.
   reported as a resolve error.
   Evidence: PR #1719 (54615f80e) · by: journey-scribe (intent-gated)
 
-- **Δ9** 2026-12-11 · S2, S3 · behavior-change
-  A Target is added by clicking a search result, with no Add target dialog. A Target's detail page shows the catalogue record as values, with no alias, label or note editors.
+- **Δ9** 2026-12-11 · S2, S3, +G4 · behavior-change
+  A Target is added by clicking a search result, with no Add target dialog. A Target's detail page shows the catalogue record as values, with no alias, label or note editors. Lookup mode is required for catalogue search; linked Projects show names only (G4).
   Evidence: specs/072-observing-plans PLAN-TGT-FR-03,14; astro_plan-801zg · by: journey-scribe (intent-gated)

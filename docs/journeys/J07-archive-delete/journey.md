@@ -43,10 +43,10 @@ actually been applied; and no permanent deletion exists.
 ## Steps
 
 ### S1 — Start wrapping up a Project {#S1}
-- **Do:** From the Project's menu choose **Wrap up…**. Press **Proceed** on Clean up, then on Move to Trash, until Finish opens.
+- **Do:** From the Project's menu choose **Wrap up…**. Press **Proceed** on Clean up, then on Move to Trash (S6 runs here, before any archive), until Finish opens. S2 and S3 follow on the same Project after Finish.
 - **Expect:** One Wrap up dialog runs Clean up, Move to Trash, then Finish, in that order. Each step lists the exact files its action moves, and **Back** reopens the step before. Finish offers **Archive and close** or **Close without archive**. Archive and close stays disabled until a destination is set and at least one session is checked.
-- **Expect (negative):** Opening or proceeding through the dialog never marks the Project Archived; an empty step records Skipped or Finished and moves nothing. Escape and Cancel change nothing.
-- **Trace:** `065 PRJ-FR-14` (the Wrap up… item, the step order); `apps/desktop-ui/src/features/projects/wrap-up.tsx:1-22`; `apps/desktop-ui/src/features/projects/wrap-up-flow.tsx:81,146`; `docs/journeys/REBUILD-MAPPING.json:36-38`; J34.
+- **Expect (negative):** Opening or proceeding through the dialog never marks the Project Archived; an empty step records Skipped or Finished and moves nothing. Escape and Cancel change nothing only on a step not yet confirmed: **Proceed** calls projectCleanUp or projectWrapUpTrash at once, and closing the dialog afterwards does not undo either call.
+- **Trace:** `065 PRJ-FR-14` (the Wrap up… item, the step order); `apps/desktop-ui/src/features/projects/wrap-up.tsx:1-22,23-28,126-130,259,346`; `apps/desktop-ui/src/features/projects/wrap-up-flow.tsx:81,146`; `docs/journeys/REBUILD-MAPPING.json:36-38`; J34.
 
 ### S2 — Review the generated archive plan {#S2}
 - **Do:** Review the plan's item list before approving.
@@ -103,18 +103,19 @@ actually been applied; and no permanent deletion exists.
 
 ### S5 — Read the archived Project and its Activity journal {#S5}
 - **Do:** Open the archived Project, then open Activity.
-- **Expect:** The Project header reads Archived and its menu has no Wrap up… and **Edit…** is unavailable, saying "Project closed · Duplicate ▸". Activity lists the archive transfer as its own entries, each with its per-item phases (copied, written, verified, references updated, retired).
+- **Expect:** The Project header reads Archived and its menu has no Wrap up… and **Edit…** is unavailable, saying "Project closed · Duplicate ▸". Storage custody requires Activity to list the archive transfer as its own entries, each with its per-item phases (copied, written, verified, references updated, retired).
 - **Expect (negative):** The Project page holds no transfer journal of its own, and Activity shows no entry for a transfer that never ran.
+- **Gap:** Today Activity builds rows from scans, measurements and adoptions only (`apps/desktop-ui/src/features/activity/activity-page.tsx:40-47,62-72`), so archive entries and per-file phases cannot be read there yet. See G7.
 - **Trace:** `065 PRJ-FR-25`; `071 STO-FR-06,07`; `apps/desktop-ui/src/features/projects/project-page.tsx:5-8`; `apps/desktop-ui/src/routes.tsx:153`; J28 S5, S6.
 
 ### S5a — A closed Project cannot be restored {#S5a}
 - **Do:** Open the archived Project's menu.
-- **Expect:** The menu offers **Duplicate…**; **Edit…** is unavailable. There is no Restore, no Reopen and no Wrap up…. Duplicate… copies the Project's sessions, groups, goals, notes and settings, and no files; it is how the user continues the work.
+- **Expect:** The menu offers **Duplicate…**; **Edit…** is unavailable. There is no Restore, no Reopen and no Wrap up…. Duplicate… copies only the parts the user leaves on (goals, notes and settings can each be turned off; `apps/desktop-ui/src/features/projects/duplicate-dialog.tsx:67-69`; `065 PRJ-FR-30`), and no files; it is how the user continues the work.
 - **Expect (negative):** No path returns archived files to their original location or reopens the Project.
 - **Trace:** `065 PRJ-FR-25,30`; `docs/journeys/J28-verified-archive-transfer/journey.md:23`; `apps/desktop-ui/src/features/projects/project-page.tsx:5-8`.
 
 ### S6 — Move files to the OS Trash before archiving {#S6}
-- **Do:** In Wrap up, on **Move to Trash**, tick the groups to move (rejected frames, Processing files, duplicate copies) and press **Proceed**.
+- **Do:** Run this from S1, before Finish and before S3: once S3 archives the Project, Wrap up… is gone from its menu. Otherwise start S6 on a second open Project that has eligible files. In Wrap up, on **Move to Trash**, tick the groups to move (rejected frames, Processing files, duplicate copies) and press **Proceed**.
 - **Expect:** The step lists each file it moves, and each refused file with its reason, such as "Linked by {project} ▸". Approved files go to the OS Trash once they pass the custody rules. The step shows per-item outcomes and an exact complete or partial summary,.
 - **Expect:** Trash comes before Archive. Proceeding with nothing selected records the step Skipped.
 - **Expect (negative):** A volume with no Trash refuses the item and offers Keep files or Reveal location. No file is deleted permanently.
@@ -152,6 +153,7 @@ actually been applied; and no permanent deletion exists.
 
 - G1: (dissolved 2026-07-15) — tracked as issue #885; Restore is a reviewable restore-plan generator, archive confirmed a real file move.
 - G2: (dissolved 2026-07-15) — tracked as issue #886; masters archivable tracked as #886; targets stay non-archivable (DB-only); session files archivable via session-scoped cleanup flow (J06 S5-S6).
+- G7: Activity does not yet list archive transfers or their per-file phases (S5).
 - G3: (dissolved 2026-07-15) — tracked as issue #874; reveal is a permanently disabled stub.
 
 ## Delta log
@@ -199,6 +201,6 @@ actually been applied; and no permanent deletion exists.
   Evidence: PR #1738 (de30f13c8), astro-plan-zboex · by: journey-scribe
   (intent-gated)
 
-- **Δ7** 2026-12-11 · S1, S4, S5, S5a, S6, S7, −P3, SC1, SC3, SC4, SC6, SC7, SC8, −G4, G5, G6 · behavior-change
-  Archive starts from Project › Wrap up… (Clean up, Move to Trash, Finish), not an Archive action on a completed Project. Archived Projects are found in Projects › State › Archived, and transfer history is in Activity. Trash comes before archive. There is no Restore and no permanent delete.
+- **Δ7** 2026-12-11 · S1, S4, S5, S5a, S6, S7, −P3, SC1, SC3, SC4, SC6, SC7, SC8, −G4, G5, G6, +G7 · behavior-change
+  Archive starts from Project › Wrap up… (Clean up, Move to Trash, Finish), not an Archive action on a completed Project. Archived Projects are found in Projects › State › Archived, and transfer history is in Activity. Trash comes before archive. There is no Restore and no permanent delete. S6 now runs from S1 before archive; Duplicate copies only the chosen parts; Activity archive entries are a recorded gap (G7).
   Evidence: specs/065-project-goals PRJ-FR-14,15,25,30; specs/071-storage-custody STO-FR-05,06; docs/journeys/REBUILD-MAPPING.json:36-38; astro_plan-801zg · by: journey-scribe (intent-gated)
