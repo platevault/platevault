@@ -17,6 +17,7 @@ import { CornerGrid, type RegionRect } from "@/components/domain/corner-grid"
 import { type FrameThumbnail, FrameThumbnails, type Thumbnail, THUMB_W } from "@/components/domain/frame-thumbnails"
 import { Histogram } from "@/components/domain/histogram"
 import { MosaicField, type MosaicFieldPanel, type MosaicPointing } from "@/components/domain/mosaic-field"
+import { PlateEvidence, PlateStack } from "@/components/domain/plate-evidence"
 import { Plate, type PlateImage, type PlateView, STRETCH_LABEL, STRETCHES, type Stretch, type ViewWindow, ZOOM_LABEL, ZOOMS, type Zoom } from "@/components/domain/plate"
 import { type PlotSeries, SessionPlots } from "@/components/domain/session-plots"
 import { AltitudeSpark, DarkLine, MoonLine } from "@/components/domain/sky-lines"
@@ -115,6 +116,46 @@ function Histograms() {
         <Specimen caption={m.catalogue_domain_histogram_readout()}>
           <div className="w-64">
             <Histogram data={data.clean} readout={data.clean.median * 1.6} />
+          </div>
+        </Specimen>
+      </div>
+    </ComponentSection>
+  )
+}
+
+/** The evidence under a plate: histogram with masked samples, no valid samples, and failed full-resolution tiles. */
+function PlateEvidences() {
+  const m = useMessages()
+  const data = useMemo(() => {
+    const field = starField("catalogue-evidence", FIELD_TRUTH, 800, 600, null)
+    return linearHistogram(field, { x0: 0, y0: 0, scale: 1, width: field.width, height: field.height })
+  }, [])
+  const masks = { saturated: 12, nan: 3, posInf: 0, negInf: 0, blank: 5 }
+  const none = { saturated: 0, nan: 1200, posInf: 0, negInf: 0, blank: 0 }
+  const settled = { total: 4, loaded: 4, failed: 0, onRetry: () => {} }
+  return (
+    <ComponentSection components={["PlateEvidence", "PlateStack"]} level={3}>
+      <div className="space-y-3">
+        <Specimen caption={m.catalogue_domain_histogram_flagged()}>
+          <div className="w-64">
+            <PlateStack evidence={<PlateEvidence histogram={data} basis={m.measure_basis_mono()} masks={masks} detail={settled} />}>
+              <div className="h-24 w-full bg-plate" />
+            </PlateStack>
+          </div>
+        </Specimen>
+        <Specimen caption={m.review_plate_no_valid()}>
+          <div className="w-64">
+            <PlateEvidence histogram={null} basis={null} masks={none} detail={settled} />
+          </div>
+        </Specimen>
+        <Specimen caption={m.status_pending()}>
+          <div className="w-64">
+            <PlateEvidence histogram={data} basis={null} masks={masks} detail={{ ...settled, loaded: 1 }} />
+          </div>
+        </Specimen>
+        <Specimen caption={m.review_plate_detail_failed({ failed: 2, total: 4 })}>
+          <div className="w-64">
+            <PlateEvidence histogram={data} basis={null} masks={masks} detail={{ ...settled, loaded: 2, failed: 2 }} />
           </div>
         </Specimen>
       </div>
@@ -385,6 +426,7 @@ export function DomainCatalogue() {
     <Section title={m.catalogue_domain_title()} description="components/domain/*">
       <Plates />
       <Histograms />
+      <PlateEvidences />
       <ReviewVisuals />
       <NightVisuals />
       <NightCalendars />
