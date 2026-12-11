@@ -30,10 +30,26 @@ impl Catalog {
     /// whether this was the first exit, both read in the write transaction.
     ///
     /// # Errors
+    /// `InvalidInput` when finishing with no active Captures location;
     /// `PersistenceFailure` when the catalog can't be read or written.
     pub async fn leave_setup(&self, exit: SetupExit) -> Result<SetupLeft> {
         let left = write_txn!(self, |conn| {
             let before = read_setup_state(conn).await?;
+            // LIB-FR-01: Finish needs a Captures location to read; Set up later
+            // never does. A finished setup stays finished (see `after`).
+            if exit == SetupExit::Finish && before != SetupState::Finished {
+                let captures: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM locations \
+                     WHERE role = 'captures' AND lifecycle = 'active'",
+                )
+                .fetch_one(&mut *conn)
+                .await?;
+                if captures == 0 {
+                    return Err(LibraryError::InvalidInput(
+                        "finishing setup needs an active Captures location".into(),
+                    ));
+                }
+            }
             let state = before.after(exit);
             let stored = match state {
                 SetupState::Finished => "finished",

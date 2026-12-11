@@ -276,6 +276,15 @@ pub struct ApplyPreview {
     /// The new View's footprint (PREP-FR-04): what the entries above take.
     /// The old View stays until the swap, so Copies needs room for both.
     pub footprint: ViewFootprint,
+    /// The installed View's footprint, zero before the first Apply. It stays
+    /// until the swap, so a Copies Apply needs room for both Views (J25 S5).
+    pub installed_footprint: ViewFootprint,
+    /// Free bytes on the processing location's volume; `None` when no
+    /// location is chosen or its volume can't be read.
+    pub free_bytes: Option<u64>,
+    /// A processing location is chosen but its free space could not be read;
+    /// the shortfall check is unknown, not passing.
+    pub free_unreadable: bool,
     pub foreign: Vec<ForeignFile>,
     /// Copies in the current View that differ from what `PlateVault`
     /// placed; they stay in `View (previous)/` (VSEL-AC-28).

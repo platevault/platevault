@@ -274,6 +274,8 @@ pub use measurements::{FrameRecordBasis, ImportReviewInput};
 mod review_lists;
 pub use review_lists::{CorrectionEntryAsset, ReviewAsset, ReviewBasis, ReviewCapture};
 mod activity_feed;
+#[doc(hidden)]
+pub use activity_feed::RUNNING_IDS_SQL;
 mod import;
 mod session_filters;
 mod sessions_browse;
@@ -319,6 +321,13 @@ pub use issues::SessionIssueSources;
 // A Project's inputs: whole-session membership through the admission rule,
 // groups, frame choices, View settings, pending changes and suggestions
 // (project_inputs.sql).
+mod held_frames;
+// Snapshot-level reads, exposed only so tests can interpose a second
+// connection between them (astro_plan-d3t9w).
+#[doc(hidden)]
+pub use held_frames::read_held_frames;
+#[doc(hidden)]
+pub use project_inputs::read_desired;
 mod project_inputs;
 pub use project_inputs::{NewGroup, SessionAdd};
 // The F4 workflow settings: read by intake and matching, saved by Settings.
@@ -2900,7 +2909,7 @@ async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
 fn valid_name(name: &str) -> Result<&str> {
     let name = name.trim();
     if name.is_empty() {
-        return Err(LibraryError::InvalidInput("display name is empty".into()));
+        return Err(LibraryError::invalid_field("displayName", "display name is empty"));
     }
     Ok(name)
 }

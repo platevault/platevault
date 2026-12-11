@@ -76,6 +76,7 @@ function installHost(review: ReviewHost, readiness: () => Readiness) {
     if (command === "pix_session_intake") return admission(readiness())
     if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
     if (command === "library_list_locations") return []
+    if (command === "library_list_sessions") return []
     if (command === "rig_filters_get") return null
     if (command.startsWith("pix_")) return review.handle(command, payload)
     return null
@@ -99,7 +100,7 @@ function press(key: string, init: { shift?: boolean; mod?: boolean } = {}) {
 }
 
 describe("session intake with the registered review", () => {
-  it("renders the real review workspace on Review and opens the session once Finish review succeeds", async () => {
+  it("renders the real review workspace on Review and returns to Sessions once Finish review succeeds with nothing else queued", async () => {
     const review = reviewHost({ marked: 6 })
     installHost(review, () => (commandsSent(review, "pix_finish_review").length > 0 ? "ready" : "needs_review"))
     const router = openReviewStep()
@@ -107,8 +108,8 @@ describe("session intake with the registered review", () => {
     await waitFor(() => expect(caption()).toContain(frameName(1)), { timeout: TEST_MS })
     press("Enter", { mod: true })
     await waitFor(() => expect(commandsSent(review, "pix_finish_review").map((c) => c.args)).toEqual([{ sessionId: SESSION_ID, expectedGroupingRevision: 4 }]), { timeout: TEST_MS })
-    await waitFor(() => expect(router.state.location.search).toEqual({}), { timeout: TEST_MS })
-    expect(await screen.findByRole("heading", { level: 1 }, { timeout: TEST_MS })).toHaveTextContent("12 Sep · Ha")
+    // No other session needs review, so Finish review returns to the Sessions list (PIX-FR-18).
+    await waitFor(() => expect(router.state.location.pathname).toBe("/sessions"), { timeout: TEST_MS })
   })
 
   // astro-plan-ocyuc.11: Review stays read-only until Target and rig are confirmed.

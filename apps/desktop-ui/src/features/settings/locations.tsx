@@ -71,6 +71,8 @@ export interface LocationRow {
   history?: ScanHistory
   /** The location's catalogued frames and their bytes (`library_location_footprints`); `undefined` before that read answers. */
   footprint?: LocationFootprint | null
+  /** That read was refused: Frames and Footprint say Not read, which is not the volume's unknown space. */
+  footprintFailed?: boolean
 }
 
 export function isScanning(row: LocationRow): boolean {
@@ -78,7 +80,7 @@ export function isScanning(row: LocationRow): boolean {
 }
 
 /** The registered locations with their newest scans; `null` until every read answered. */
-export function useLocationRows(): { rows: LocationRow[] | null; error: unknown; retry: () => void } {
+export function useLocationRows(): { rows: LocationRow[] | null; error: unknown; retry: () => void; footprintError: unknown; retryFootprints: () => void } {
   const locations = useQuery(locationsQuery())
   const footprints = useQuery(footprintsQuery())
   const states = locations.data ?? []
@@ -88,11 +90,13 @@ export function useLocationRows(): { rows: LocationRow[] | null; error: unknown;
     void footprints.refetch()
     for (const scan of scans) void scan.refetch()
   }
+  const retryFootprints = () => void footprints.refetch()
+  const footprintError = footprints.isError ? footprints.error : null
   const failed = locations.error ?? scans.find((scan) => scan.isError)?.error ?? null
-  if (!locations.data || scans.some((scan) => scan.data === undefined)) return { rows: null, error: failed, retry }
+  if (!locations.data || scans.some((scan) => scan.data === undefined)) return { rows: null, error: failed, retry, footprintError, retryFootprints }
   // A footprint read that has not answered or failed leaves its cells unknown; the rows still list.
   const footprint = (id: string) => (footprints.data ? (footprints.data.find((f) => f.locationId === id) ?? null) : undefined)
-  return { rows: states.map((state, index) => ({ state, scan: scans[index]?.data?.latest ?? null, history: scans[index]?.data, footprint: footprint(state.location.id) })), error: null, retry }
+  return { rows: states.map((state, index) => ({ state, scan: scans[index]?.data?.latest ?? null, history: scans[index]?.data, footprint: footprint(state.location.id), footprintFailed: footprintError !== null })), error: null, retry, footprintError, retryFootprints }
 }
 
 /** A location that needs attention: its access failed, or it is not available (the status bar's `?issues=with-issues`). */
@@ -318,8 +322,8 @@ export function locationColumns(m: Messages, { role, space = false, frames = fal
     ...(frames
       ? [
           // Unknown until the footprint read answers, never zero.
-          { id: "frames", className: TIGHT, header: m.location_col_frames(), align: "right" as const, sortValue: (r: LocationRow) => r.footprint?.frameCount ?? null, cell: (r: LocationRow) => (r.footprint ? formatCount(r.footprint.frameCount) : <UnknownValue />) },
-          { id: "footprint", className: TIGHT, header: m.location_col_footprint(), align: "right" as const, sortValue: (r: LocationRow) => r.footprint?.footprintBytes ?? null, cell: (r: LocationRow) => (r.footprint ? formatBytes(r.footprint.footprintBytes) : <UnknownValue />) },
+          { id: "frames", className: TIGHT, header: m.location_col_frames(), align: "right" as const, sortValue: (r: LocationRow) => r.footprint?.frameCount ?? null, cell: (r: LocationRow) => (r.footprintFailed ? <UnknownValue label={m.location_footprint_not_read()} /> : r.footprint ? formatCount(r.footprint.frameCount) : <UnknownValue />) },
+          { id: "footprint", className: TIGHT, header: m.location_col_footprint(), align: "right" as const, sortValue: (r: LocationRow) => r.footprint?.footprintBytes ?? null, cell: (r: LocationRow) => (r.footprintFailed ? <UnknownValue label={m.location_footprint_not_read()} /> : r.footprint ? formatBytes(r.footprint.footprintBytes) : <UnknownValue />) },
         ]
       : []),
     ...(space

@@ -31,6 +31,8 @@ function preview(over: Partial<ApplyPreview_Serialize> = {}): ApplyPreview_Seria
     mode: "symlinks",
     entries: [],
     footprint: { frames: 0, bytes: 0, cloned: 0 },
+    installedFootprint: { frames: 0, bytes: 0, cloned: 0 },
+    freeBytes: null, freeUnreadable: false,
     foreign: [],
     changedCopies: [],
     leftovers: [],
@@ -50,6 +52,7 @@ function inputsAt(revision: number): ProjectInputs_Serialize {
     suggestions: [],
     panels: [],
     panelOffers: [],
+    heldFrames: [],
   }
 }
 
