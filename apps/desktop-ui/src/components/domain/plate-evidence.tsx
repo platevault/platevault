@@ -25,6 +25,8 @@ export interface DetailState {
 export interface PlateEvidenceProps {
   /** The linear histogram, or null when the plane has no valid sample. */
   histogram: HistogramData | null
+  /** The plane the histogram and masks describe, in words; null when the frame reports no plane. */
+  basis: string | null
   /** Masked samples of the plane; null when the frame reports no plane. */
   masks: MaskCounts | null
   detail: DetailState
@@ -41,7 +43,7 @@ export function PlateStack({ children, evidence }: { children: ReactNode; eviden
 }
 
 /** Null when there is nothing to say: no plane and no failed tile. */
-export function PlateEvidence({ histogram, masks, detail }: PlateEvidenceProps) {
+export function PlateEvidence({ histogram, basis, masks, detail }: PlateEvidenceProps) {
   const m = useMessages()
   const label: Record<(typeof MASK_KINDS)[number], (count: string) => string> = {
     saturated: (count) => m.review_plate_mask_saturated({ count }),
@@ -57,6 +59,11 @@ export function PlateEvidence({ histogram, masks, detail }: PlateEvidenceProps) 
     <div className="flex shrink-0 items-start gap-4 border-t border-border px-2 py-1" data-plate-evidence>
       {masks ? (
         <div className="w-60 shrink-0">
+          {basis ? (
+            <p className="text-xs text-muted-foreground" data-plate-basis="">
+              {m.review_plate_plane({ basis })}
+            </p>
+          ) : null}
           {histogram ? (
             <Histogram data={histogram} />
           ) : (

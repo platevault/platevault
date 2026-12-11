@@ -20,7 +20,7 @@ import { CornerGrid, type CornerOverlay, type RegionRect } from "@/components/do
 import { PlateEvidence, PlateStack } from "@/components/domain/plate-evidence"
 import { Plate, type PlateLayer, type PlateView, type ViewWindow } from "@/components/domain/plate"
 import { availabilityWord } from "./columns"
-import { planeHistogram } from "./plate-evidence"
+import { integerSamples, planeBasisWord, planeHistogram } from "./plate-evidence"
 import { zoneStats } from "./pixels"
 import { useFramePixels, useFrameStars } from "./queries"
 import { drawStars, hitStar } from "./stars"
@@ -83,7 +83,7 @@ export function FramePlate({ frame, view, onView, corners, overlay, label, stars
     <Plate image={pixels.image} view={view} onView={onView} label={label} onWindow={setShown} layer={starsOn ? layer : undefined} />
   )
   const plane = pixels.preview?.planes[0] ?? null
-  const evidence = <PlateEvidence histogram={plane ? planeHistogram(plane, pixels.image) : null} masks={plane?.masks ?? null} detail={pixels.detail} />
+  const evidence = <PlateEvidence histogram={plane && pixels.preview ? planeHistogram(plane, pixels.image, integerSamples(pixels.preview)) : null} basis={plane ? planeBasisWord(m, plane.basis) : null} masks={plane?.masks ?? null} detail={pixels.detail} />
   return <PlateStack evidence={evidence}>{surface}</PlateStack>
 }
 

@@ -138,24 +138,24 @@ function PlateEvidences() {
       <div className="space-y-3">
         <Specimen caption={m.catalogue_domain_histogram_flagged()}>
           <div className="w-64">
-            <PlateStack evidence={<PlateEvidence histogram={data} masks={masks} detail={settled} />}>
+            <PlateStack evidence={<PlateEvidence histogram={data} basis={m.measure_basis_mono()} masks={masks} detail={settled} />}>
               <div className="h-24 w-full bg-plate" />
             </PlateStack>
           </div>
         </Specimen>
         <Specimen caption={m.review_plate_no_valid()}>
           <div className="w-64">
-            <PlateEvidence histogram={null} masks={none} detail={settled} />
+            <PlateEvidence histogram={null} basis={null} masks={none} detail={settled} />
           </div>
         </Specimen>
         <Specimen caption={m.status_pending()}>
           <div className="w-64">
-            <PlateEvidence histogram={data} masks={masks} detail={{ ...settled, loaded: 1 }} />
+            <PlateEvidence histogram={data} basis={null} masks={masks} detail={{ ...settled, loaded: 1 }} />
           </div>
         </Specimen>
         <Specimen caption={m.review_plate_detail_failed({ failed: 2, total: 4 })}>
           <div className="w-64">
-            <PlateEvidence histogram={data} masks={masks} detail={{ ...settled, loaded: 2, failed: 2 }} />
+            <PlateEvidence histogram={data} basis={null} masks={masks} detail={{ ...settled, loaded: 2, failed: 2 }} />
           </div>
         </Specimen>
       </div>
