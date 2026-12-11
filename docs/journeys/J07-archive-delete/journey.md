@@ -27,8 +27,6 @@ trace:
 
 ## Goal
 
-Deprecated 2026-12-11: this legacy journey describes the pre-rebuild app and is no longer validated. See J28 (verified archive transfer) and J34 (Archive on Wrap up Finish); permanent delete has no successor. The body below is kept for history.
-
 An astrophotographer who considers a project's imaging work finished moves
 that project's files out of the active library into a reviewable, audited
 archive location. Before archiving, reviewed files go to the OS Trash. "Done"

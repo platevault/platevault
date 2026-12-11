@@ -27,8 +27,6 @@ trace:
 ---
 
 ## Goal
-
-Deprecated 2026-12-11: this legacy journey describes the pre-rebuild app and is no longer validated. See J27 (Clean up of prepared entries), J34 (Wrap up of a Project), J39 (library-wide duplicate copies) and J44 (Unusable frames outside a Project). The body below is kept for history.
 An astrophotographer wants to reclaim disk space from processing outputs a
 project no longer needs (intermediates superseded by masters/finals) or from
 raw light/dark/flat/bias sub-frames a session no longer needs, without ever

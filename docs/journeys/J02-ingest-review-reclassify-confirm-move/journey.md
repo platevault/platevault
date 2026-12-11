@@ -46,8 +46,6 @@ trace:
 
 ## Goal
 
-Deprecated 2026-12-11: this legacy journey describes the pre-rebuild app and is no longer validated. See J31 (Import; not equivalent to the inbox move) and J37 (confirm and cull a new night). The body below is kept for history.
-
 The user has raw frame files sitting unorganized in an inbox drop folder and
 wants them safely relocated into the registered light-frames library, with
 any missing per-frame metadata resolved before anything moves. "Done" is:

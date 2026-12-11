@@ -28,8 +28,6 @@ trace:
 
 ## Goal
 
-Deprecated 2026-12-11: this legacy journey describes the pre-rebuild app and is no longer validated. See J19 (index captures in place). The body below is kept for history.
-
 The user has a light-frames (or similar) folder that is already organized
 exactly the way they want it, and wants PlateVault to know about those files
 — so they show up in Sessions, projects, and calibration matching — without
