@@ -530,9 +530,12 @@ pub async fn insert_singleton_panel_group(
         "INSERT INTO panel_group_revision
              (public_id, panel_group_row_id, revision_number, parent_revision_row_id,
               representative_session_row_id, representative_session_kind,
-              proposal_row_id, config_revision_row_id, actor_row_id,
+              proposal_row_id, matching_settings_revision_row_id,
+              config_revision_row_id, actor_row_id,
               reason_code, created_sequence, created_at)
-         VALUES (?, ?, 1, NULL, ?, 'light', NULL, ?, ?, 'singleton_created', ?, ?)",
+         VALUES (?, ?, 1, NULL, ?, 'light', NULL,
+                 (SELECT head_revision_row_id FROM matching_settings_head WHERE singleton = 1),
+                 ?, ?, 'singleton_created', ?, ?)",
     )
     .bind(input.revision_public_id)
     .bind(group_row_id)
@@ -604,6 +607,10 @@ pub struct AppendPanelRevision<'a> {
     pub members: &'a [(i64, i64)],
     pub representative_session_row_id: i64,
     pub proposal_row_id: i64,
+    /// The `relation_evidence` envelope measured for this output revision.
+    /// Each output of one proposal (two successors of a split) carries its
+    /// own envelope; `None` when the output has none (astro_plan-ucpii).
+    pub evidence_row_id: Option<i64>,
     pub config_revision_row_id: i64,
     pub actor_row_id: i64,
     pub reason_code: &'a str,
@@ -625,17 +632,16 @@ pub async fn append_panel_revision(
     let new_revision_number = input.current_revision_number + 1;
 
     sqlx::query(
-        // The revision records the envelope of the proposal it accepts, when
-        // the proposal has one, and the matching-settings head it was accepted
-        // under, when one exists (astro_plan-ucpii).
+        // The revision records its own evidence envelope, when the caller
+        // passes one, and the matching-settings head it was accepted under,
+        // when one exists (astro_plan-ucpii).
         "INSERT INTO panel_group_revision
              (public_id, panel_group_row_id, revision_number, parent_revision_row_id,
               representative_session_row_id, representative_session_kind,
               proposal_row_id, representative_evidence_row_id,
               matching_settings_revision_row_id, config_revision_row_id, actor_row_id,
               reason_code, created_sequence, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'light', ?6,
-                 (SELECT evidence_row_id FROM relation_proposal WHERE row_id = ?6),
+         VALUES (?1, ?2, ?3, ?4, ?5, 'light', ?6, ?12,
                  (SELECT head_revision_row_id FROM matching_settings_head WHERE singleton = 1),
                  ?7, ?8, ?9, ?10, ?11)",
     )
@@ -650,6 +656,7 @@ pub async fn append_panel_revision(
     .bind(input.reason_code)
     .bind(input.created_sequence)
     .bind(input.created_at)
+    .bind(input.evidence_row_id)
     .execute(&mut *conn)
     .await?;
 

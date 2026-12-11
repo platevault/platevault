@@ -368,6 +368,7 @@ async fn panel_group_list_second_page_reads_head_at_watermark_after_replacement(
             members: &[(older.session_row, 0)],
             representative_session_row_id: older.session_row,
             proposal_row_id: proposal,
+            evidence_row_id: None,
             config_revision_row_id: older.cfg,
             actor_row_id: older.actor,
             reason_code: "replace",
@@ -529,6 +530,7 @@ async fn seed_mosaic_ids(
             canonical_target_row_id: Some(left.target_row),
             cross_target_association_row_id: None,
             proposal_row_id: proposal,
+            evidence_row_id: None,
             config_revision_row_id: left.cfg,
             actor_row_id: left.actor,
             reason_code: "create",
@@ -1082,6 +1084,7 @@ async fn accepted_panel_revision_reads_its_envelope_and_settings_revision() {
             members: &[(s.session_row, 0)],
             representative_session_row_id: s.session_row,
             proposal_row_id: proposal,
+            evidence_row_id: Some(evidence),
             config_revision_row_id: s.cfg,
             actor_row_id: s.actor,
             reason_code: "replace",
@@ -1165,6 +1168,7 @@ async fn mosaic_and_edge_read_their_envelopes() {
             canonical_target_row_id: Some(left.target_row),
             cross_target_association_row_id: None,
             proposal_row_id: proposal,
+            evidence_row_id: Some(union_row),
             config_revision_row_id: left.cfg,
             actor_row_id: left.actor,
             reason_code: "create",
@@ -1210,4 +1214,161 @@ async fn mosaic_and_edge_read_their_envelopes() {
         .map(|r| (r.min.get(), r.max.get()))
         .collect();
     assert_eq!(ranges, vec![(-2.5, -0.5), (0.5, 2.5)]);
+}
+
+/// Append a successor revision to `s` for `proposal` with its own envelope.
+async fn append_with_envelope(db: &Database, s: &Seed, proposal: i64, seq: i64, evidence: i64) {
+    let mut conn = begin(db).await;
+    panels::append_panel_revision(
+        &mut conn,
+        &panels::AppendPanelRevision {
+            revision_public_id: &uid7(),
+            panel_group_row_id: s.group_row,
+            parent_revision_row_id: s.revision_row,
+            current_revision_number: 1,
+            members: &[(s.session_row, 0)],
+            representative_session_row_id: s.session_row,
+            proposal_row_id: proposal,
+            evidence_row_id: Some(evidence),
+            config_revision_row_id: s.cfg,
+            actor_row_id: s.actor,
+            reason_code: "split",
+            created_sequence: seq,
+            created_at: TS,
+            expected_head_generation: 0,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn head_evidence_id(db: &Database, s: &Seed) -> Option<String> {
+    let res = panel_group_query(
+        db.pool(),
+        &PanelGroupQueryRequest { panel_group_id: lid(&s.group_id), revision_id: None },
+    )
+    .await
+    .unwrap();
+    res.accepted_head.representative_evidence_id.map(|id| id.as_str().to_owned())
+}
+
+#[tokio::test]
+async fn one_proposal_stores_two_outputs_with_their_own_envelopes() {
+    let db = support::setup_db().await;
+    let a = seed_panel(&db, "2026-07-21T00:00:00.000000Z").await;
+    let b = seed_panel_in(&db, TS, Some((a.target_row, a.target_id.clone()))).await;
+    let seq = support::insert_sequence(db.pool()).await;
+    let settings = insert_settings_head(&db, &a, seq).await;
+    let (env_a, first_envelope_id) = insert_envelope(&db, settings, seq, "compatible", &[]).await;
+    let (env_b, second_envelope_id) = insert_envelope(&db, settings, seq, "compatible", &[]).await;
+    let proposal = insert_proposal_with_envelope(&db, "panel_split", a.cfg, seq, env_a).await;
+    append_with_envelope(&db, &a, proposal, seq, env_a).await;
+    append_with_envelope(&db, &b, proposal, seq, env_b).await;
+    assert_eq!(head_evidence_id(&db, &a).await, Some(first_envelope_id));
+    assert_eq!(head_evidence_id(&db, &b).await, Some(second_envelope_id));
+}
+
+#[tokio::test]
+async fn singleton_ingestion_links_the_current_settings_head() {
+    let db = support::setup_db().await;
+    let a = seed_panel(&db, "2026-07-21T00:00:00.000000Z").await;
+    let seq = support::insert_sequence(db.pool()).await;
+    insert_settings_head(&db, &a, seq).await;
+    // Ingested after the settings head exists.
+    let b = seed_panel_in(&db, TS, Some((a.target_row, a.target_id.clone()))).await;
+    let res = panel_group_query(
+        db.pool(),
+        &PanelGroupQueryRequest { panel_group_id: lid(&b.group_id), revision_id: None },
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.accepted_head.matching_settings_revision, Some(1));
+    assert_eq!(res.accepted_head.representative_evidence_id, None);
+}
+
+#[tokio::test]
+async fn an_earlier_edge_page_omits_rotation_ranges_written_later() {
+    let db = support::setup_db().await;
+    let a = seed_panel(&db, "2026-07-21T00:00:00.000000Z").await;
+    let b = seed_panel_in(&db, TS, Some((a.target_row, a.target_id.clone()))).await;
+    let (left, right) = if a.revision_row < b.revision_row { (a, b) } else { (b, a) };
+    let seq = support::insert_sequence(db.pool()).await;
+    let settings = insert_settings_head(&db, &left, seq).await;
+    let proposal =
+        support::insert_pending_proposal(db.pool(), &uid7(), "mosaic_create", left.cfg, seq).await;
+    let mut conn = begin(&db).await;
+    let mut edges = Vec::new();
+    let mut envelopes = Vec::new();
+    for i in 0..2 {
+        let (env, _) =
+            insert_envelope(&db, settings, seq, "compatible", &[(-1_000_000, 1_000_000)]).await;
+        envelopes.push(env);
+        let edge = mosaics::insert_edge_evidence(
+            &mut conn,
+            &InsertEdgeEvidence {
+                public_id: &uid7(),
+                left_panel_revision_row_id: left.revision_row,
+                right_panel_revision_row_id: right.revision_row,
+                overlap_ppm: 100_000,
+                centre_separation_udeg: 1_000,
+                residual_orientation_udeg: 500_000,
+                parity_match: true,
+                evidence_digest: &format!("digest-{i}"),
+                config_revision_row_id: left.cfg,
+                evidence_row_id: Some(env),
+                created_sequence: seq,
+                created_at: TS,
+            },
+        )
+        .await
+        .unwrap();
+        edges.push(edge);
+    }
+    let mosaic_id = uid7();
+    let revision_id = uid7();
+    let pinned: Vec<(i64, i64)> = edges.iter().copied().zip(0..).collect();
+    mosaics::upsert_mosaic_revision(
+        &mut conn,
+        &InsertMosaicRevision {
+            mosaic_public_id: &mosaic_id,
+            revision_public_id: &revision_id,
+            canonical_target_row_id: Some(left.target_row),
+            cross_target_association_row_id: None,
+            proposal_row_id: proposal,
+            evidence_row_id: None,
+            config_revision_row_id: left.cfg,
+            actor_row_id: left.actor,
+            reason_code: "create",
+            panels: &[
+                (left.revision_row, left.group_row, 0),
+                (right.revision_row, right.group_row, 1),
+            ],
+            edge_evidence_row_ids: &pinned,
+            created_sequence: seq,
+            created_at: TS,
+        },
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    drop(conn);
+    let m = MosaicSeed { mosaic_id, revision_id, edge_rows: edges, left, right };
+    let first = mosaic_edge_list(db.pool(), &edge_req(&m, page(1, None))).await.unwrap();
+    let cursor = first.next_cursor.clone().unwrap();
+    // A range written after the first page's watermark.
+    let later = support::insert_sequence(db.pool()).await;
+    sqlx::query(
+        "INSERT INTO relation_evidence_allowed_rotation VALUES (?, 1, 2000000, 3000000, ?)",
+    )
+    .bind(envelopes[1])
+    .bind(later)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let second = mosaic_edge_list(db.pool(), &edge_req(&m, page(1, Some(cursor)))).await.unwrap();
+    let ranges = second.items[0].edge.allowed_residual_rotation_ranges_deg.as_ref().unwrap();
+    assert_eq!(ranges.len(), 1);
 }

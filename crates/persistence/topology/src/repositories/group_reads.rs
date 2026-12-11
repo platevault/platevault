@@ -621,7 +621,9 @@ pub async fn list_mosaic_edges(
     let mut edges = Vec::with_capacity(rows.len());
     for r in rows {
         let allowed_rotation_udeg = match r.9 {
-            Some(evidence_row_id) => Some(allowed_rotation_ranges(conn, evidence_row_id).await?),
+            Some(evidence_row_id) => {
+                Some(allowed_rotation_ranges(conn, evidence_row_id, watermark).await?)
+            }
             None => None,
         };
         edges.push(MosaicEdgeView {
@@ -642,16 +644,20 @@ pub async fn list_mosaic_edges(
     Ok(edges)
 }
 
-/// An envelope's allowed residual rotation ranges in ordinal order.
+/// An envelope's allowed residual rotation ranges in ordinal order, as they
+/// stood at `watermark`: a range written after the page's watermark is not
+/// part of that page.
 async fn allowed_rotation_ranges(
     conn: &mut SqliteConnection,
     evidence_row_id: i64,
+    watermark: i64,
 ) -> DbResult<Vec<(i64, i64)>> {
     Ok(sqlx::query_as(
         "SELECT lower_udeg, upper_udeg FROM relation_evidence_allowed_rotation
-         WHERE evidence_row_id = ? ORDER BY ordinal",
+         WHERE evidence_row_id = ? AND created_sequence <= ? ORDER BY ordinal",
     )
     .bind(evidence_row_id)
+    .bind(watermark)
     .fetch_all(&mut *conn)
     .await?)
 }

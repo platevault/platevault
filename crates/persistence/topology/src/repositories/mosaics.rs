@@ -434,6 +434,9 @@ pub struct InsertMosaicRevision<'a> {
     pub canonical_target_row_id: Option<i64>,
     pub cross_target_association_row_id: Option<i64>,
     pub proposal_row_id: i64,
+    /// The `relation_evidence` envelope measured for this output revision;
+    /// see [`super::panels::AppendPanelRevision::evidence_row_id`].
+    pub evidence_row_id: Option<i64>,
     pub config_revision_row_id: i64,
     pub actor_row_id: i64,
     pub reason_code: &'a str,
@@ -487,15 +490,14 @@ pub async fn upsert_mosaic_revision(
     let new_rev_num = current_revision_number.map_or(1, |n| n + 1);
 
     sqlx::query(
-        // See `append_panel_revision`: the revision records its proposal's
+        // See `append_panel_revision`: the revision records its own
         // envelope and the matching-settings head (astro_plan-ucpii).
         "INSERT INTO mosaic_revision
              (public_id, mosaic_row_id, revision_number, parent_revision_row_id,
               proposal_row_id, captured_union_evidence_row_id,
               matching_settings_revision_row_id, config_revision_row_id, actor_row_id,
               reason_code, created_sequence, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5,
-                 (SELECT evidence_row_id FROM relation_proposal WHERE row_id = ?5),
+         VALUES (?1, ?2, ?3, ?4, ?5, ?11,
                  (SELECT head_revision_row_id FROM matching_settings_head WHERE singleton = 1),
                  ?6, ?7, ?8, ?9, ?10)",
     )
@@ -509,6 +511,7 @@ pub async fn upsert_mosaic_revision(
     .bind(input.reason_code)
     .bind(input.created_sequence)
     .bind(input.created_at)
+    .bind(input.evidence_row_id)
     .execute(&mut *conn)
     .await?;
 
