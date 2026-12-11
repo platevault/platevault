@@ -505,7 +505,7 @@ jobs:
       - name: Stub frontend dist for tauri-build
         if: steps.verify-app-cache.outputs.app_usable != 'true' || steps.verify-app-cache.outputs.archive_usable != 'true'
         shell: bash
-        run: mkdir -p apps/desktop/dist && touch apps/desktop/dist/index.html
+        run: mkdir -p apps/desktop/dist apps/desktop-ui/dist && touch apps/desktop/dist/index.html apps/desktop-ui/dist/index.html
 
       - name: Build desktop_shell with e2e feature
         if: steps.verify-app-cache.outputs.app_usable != 'true'
@@ -623,7 +623,7 @@ jobs:
       - name: Stub frontend dist for tauri-build
         if: steps.verify-app-cache.outputs.app_usable != 'true' || steps.verify-app-cache.outputs.archive_usable != 'true'
         shell: bash
-        run: mkdir -p apps/desktop/dist && touch apps/desktop/dist/index.html
+        run: mkdir -p apps/desktop/dist apps/desktop-ui/dist && touch apps/desktop/dist/index.html apps/desktop-ui/dist/index.html
 
       - name: Build desktop_shell with e2e feature
         if: steps.verify-app-cache.outputs.app_usable != 'true'
@@ -736,7 +736,7 @@ jobs:
       - name: Stub frontend dist for tauri-build
         if: steps.verify-app-cache.outputs.app_usable != 'true' || steps.verify-app-cache.outputs.archive_usable != 'true'
         shell: bash
-        run: mkdir -p apps/desktop/dist && touch apps/desktop/dist/index.html
+        run: mkdir -p apps/desktop/dist apps/desktop-ui/dist && touch apps/desktop/dist/index.html apps/desktop-ui/dist/index.html
 
       - name: Build desktop_shell with e2e feature
         if: steps.verify-app-cache.outputs.app_usable != 'true'

@@ -656,7 +656,7 @@ pub mod splash {
 
     use serde::Serialize;
     use tauri::webview::{PageLoadEvent, PageLoadPayload};
-    use tauri::{AppHandle, Emitter, Listener, Manager, Webview, Wry};
+    use tauri::{AppHandle, Emitter, Listener, Manager, Runtime, Webview, Wry};
 
     /// The splash window's label (`library/tauri.conf.json`).
     pub const SPLASH_WINDOW: &str = "library-splash";
@@ -729,7 +729,7 @@ pub mod splash {
 
     /// Manage the splash's state and listen for boot-ready and the splash's
     /// request for the current stage. Call before the event loop starts.
-    pub fn install(app: &tauri::App) {
+    pub fn install<R: Runtime>(app: &tauri::App<R>) {
         app.manage(Splash::default());
         let handle = app.handle().clone();
         app.listen_any(BOOT_READY_EVENT, move |_| {
@@ -747,13 +747,18 @@ pub mod splash {
     }
 
     /// The windows are open: report the stage and arm the fallback.
-    pub fn opened(handle: &AppHandle) {
+    pub fn opened<R: Runtime>(handle: &AppHandle<R>) {
         advance(handle, StartupStage::OpeningWindow);
         let wait = if cfg!(debug_assertions) {
             fallback_after(std::env::var_os(FALLBACK_ENV).as_deref())
         } else {
             FALLBACK
         };
+        arm_fallback(handle, wait);
+    }
+
+    /// Dismiss the splash after `wait` if boot-ready has not.
+    fn arm_fallback<R: Runtime>(handle: &AppHandle<R>, wait: Duration) {
         let handle = handle.clone();
         std::thread::spawn(move || {
             std::thread::sleep(wait);
@@ -775,7 +780,7 @@ pub mod splash {
         advance(webview.app_handle(), stage);
     }
 
-    fn advance(handle: &AppHandle, stage: StartupStage) {
+    fn advance<R: Runtime>(handle: &AppHandle<R>, stage: StartupStage) {
         let moved =
             handle.try_state::<Splash>().is_some_and(|splash| splash.with(|p| p.advance(stage)));
         if moved {
@@ -783,14 +788,14 @@ pub mod splash {
         }
     }
 
-    fn emit(handle: &AppHandle, stage: StartupStage) {
+    fn emit<R: Runtime>(handle: &AppHandle<R>, stage: StartupStage) {
         if let Err(error) = handle.emit_to(SPLASH_WINDOW, STARTUP_STATUS_EVENT, stage) {
             tracing::error!(%error, ?stage, "startup status not delivered to the splash");
         }
     }
 
     /// Show the library window and close the splash, once; true the first time.
-    fn dismiss(handle: &AppHandle) -> bool {
+    fn dismiss<R: Runtime>(handle: &AppHandle<R>) -> bool {
         let first =
             handle.try_state::<Splash>().is_some_and(|splash| splash.with(Progress::dismiss));
         if !first {
@@ -801,7 +806,7 @@ pub mod splash {
         true
     }
 
-    fn show_library(handle: &AppHandle) {
+    fn show_library<R: Runtime>(handle: &AppHandle<R>) {
         let Some(library) = handle.get_webview_window(LIBRARY_WINDOW) else {
             return;
         };
@@ -813,7 +818,7 @@ pub mod splash {
     }
 
     /// `destroy`, not `close`: a close request asks to quit the app.
-    fn close_splash(handle: &AppHandle) {
+    fn close_splash<R: Runtime>(handle: &AppHandle<R>) {
         if let Some(splash) = handle.get_webview_window(SPLASH_WINDOW) {
             if let Err(error) = splash.destroy() {
                 tracing::error!(%error, "the splash window could not be closed");
@@ -826,7 +831,65 @@ pub mod splash {
         use std::ffi::OsStr;
         use std::time::Duration;
 
-        use super::{fallback_after, Progress, StartupStage, FALLBACK};
+        use super::{
+            arm_fallback, fallback_after, install, Progress, StartupStage, BOOT_READY_EVENT,
+            FALLBACK, LIBRARY_WINDOW, SPLASH_WINDOW,
+        };
+        use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
+        use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+        /// A mock app with the visible splash and the hidden library window.
+        fn app_with_windows() -> tauri::App<MockRuntime> {
+            let app = mock_builder().build(mock_context(noop_assets())).expect("mock app");
+            install(&app);
+            for (label, visible) in [(SPLASH_WINDOW, true), (LIBRARY_WINDOW, false)] {
+                WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html".into()))
+                    .visible(visible)
+                    .build()
+                    .expect("window");
+            }
+            app
+        }
+
+        /// Wait up to two seconds for `done`; the mock runtime applies window
+        /// changes on its own thread.
+        fn eventually(mut done: impl FnMut() -> bool) -> bool {
+            for _ in 0..200 {
+                if done() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done()
+        }
+
+        /// The hand-over ran: the splash is marked dismissed, which is what
+        /// shows the library and closes the splash. The mock runtime's
+        /// `show` and `destroy` change nothing a test can read, so the
+        /// windows themselves are not observable here.
+        fn handed_over(app: &tauri::App<MockRuntime>) -> bool {
+            eventually(|| {
+                app.state::<super::Splash>().with(|progress| progress.dismissed)
+                    && app.get_webview_window(LIBRARY_WINDOW).is_some()
+            })
+        }
+
+        /// Boot-ready closes the splash and keeps the library window.
+        #[test]
+        fn boot_ready_closes_the_splash() {
+            let app = app_with_windows();
+            assert!(!app.state::<super::Splash>().with(|p| p.dismissed), "dismissed at start");
+            app.handle().emit(BOOT_READY_EVENT, ()).expect("emit");
+            assert!(handed_over(&app), "boot-ready did not hand over");
+        }
+
+        /// With no boot-ready the fallback does the same hand-over.
+        #[test]
+        fn the_fallback_hands_over_when_no_boot_ready_comes() {
+            let app = app_with_windows();
+            arm_fallback(app.handle(), Duration::from_millis(50));
+            assert!(handed_over(&app), "the fallback did not hand over");
+        }
 
         /// Stages only move forward, and none follows the dismissal.
         #[test]
@@ -1492,6 +1555,41 @@ mod window_grants {
         assert_eq!(splash.url.to_string(), "splash.html");
         let library = windows.iter().find(|w| w.label == LIBRARY_WINDOW).expect("a library window");
         assert!(library.create && !library.visible, "the library window opens hidden");
+    }
+
+    /// Both shell configs bundle desktop-ui's build, whose pages announce
+    /// `library_boot_ready`; the legacy bundle announces `app:boot-ready`,
+    /// which the library host never hears, so a bundled launch would wait out
+    /// the fallback.
+    #[test]
+    fn bundled_launches_load_the_desktop_ui_build() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for config in ["library/tauri.conf.json", "library-dev/tauri.conf.json"] {
+            let path = root.join(config);
+            let json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).expect("config"))
+                    .expect("json");
+            let dist = json["build"]["frontendDist"].as_str().expect("frontendDist");
+            let dir = path.parent().expect("config directory").join(dist);
+            assert!(
+                dir.ends_with("../../../desktop-ui/dist"),
+                "{config} bundles {dist}, not desktop-ui's build"
+            );
+            let splash = json["app"]["windows"][0]["url"].as_str().expect("splash url");
+            let page = root.join("../../desktop-ui").join(splash);
+            assert!(page.is_file(), "{config}: desktop-ui has no {splash}");
+        }
+    }
+
+    /// The automation host opens the library window alone, shown at once, so
+    /// no splash waits on a boot-ready the test frontend never sends.
+    #[cfg(feature = "e2e")]
+    #[test]
+    fn the_automation_host_opens_the_library_alone() {
+        let mut context = context();
+        super::test_host::configure(&mut context, None).expect("configure");
+        let labels: Vec<_> = context.config().app.windows.iter().map(|w| w.label.clone()).collect();
+        assert_eq!(labels, [LIBRARY_WINDOW]);
     }
 }
 
