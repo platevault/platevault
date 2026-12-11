@@ -8595,5 +8595,12 @@
   "held_status_evidence_footprint": "Área do céu",
   "held_status_evidence_header": "Cabeçalho do arquivo",
   "held_status_evidence_unknown": "Campo desconhecido",
-  "held_status_evidence_conflict": "Evidência conflitante"
+  "held_status_evidence_conflict": "Evidência conflitante",
+  "held_status_last_observed_undated": "Última observação: {live} de {total} quadros",
+  "held_status_target_changed_to": "Alvo alterado para {name}",
+  "held_status_target_suggested": "Sugerido, não confirmado",
+  "held_status_alias_agrees": "O nome corresponde a {name}",
+  "held_status_alias_disagrees": "O nome não corresponde a {name}",
+  "held_status_evidence_header_value": "Cabeçalho do arquivo {field}: {value}",
+  "held_status_evidence_conflict_values": "{field} em conflito: {values}"
 }

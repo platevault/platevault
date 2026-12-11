@@ -8045,5 +8045,12 @@
   "held_status_evidence_footprint": "Sky footprint",
   "held_status_evidence_header": "File header",
   "held_status_evidence_unknown": "Unknown field",
-  "held_status_evidence_conflict": "Conflicting evidence"
+  "held_status_evidence_conflict": "Conflicting evidence",
+  "held_status_last_observed_undated": "Last observed: {live} of {total} frames",
+  "held_status_target_changed_to": "Target changed to {name}",
+  "held_status_target_suggested": "Suggested, not confirmed",
+  "held_status_alias_agrees": "Name matches {name}",
+  "held_status_alias_disagrees": "Name does not match {name}",
+  "held_status_evidence_header_value": "File header {field}: {value}",
+  "held_status_evidence_conflict_values": "Conflicting {field}: {values}"
 }
