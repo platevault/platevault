@@ -330,7 +330,7 @@ mod lookup_provider;
 pub use lookup_provider::LOOKUP_PROVIDER_ID;
 // Settings edits, refused and failed saves, recorded for Activity.
 mod settings_activity;
-pub use settings_activity::{SettingsAttempt, SettingsOutcome, SETTINGS_SUBJECT};
+pub use settings_activity::{NamingChange, SettingsAttempt, SettingsOutcome, SETTINGS_SUBJECT};
 mod plan_criteria;
 pub use plan_criteria::{LIBRARY_CRITERIA_ID, UPGRADE_FROM};
 mod workflow_settings;

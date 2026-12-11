@@ -11,12 +11,15 @@
 
 use std::sync::Arc;
 
+use persistence_library::SettingsAttempt;
 use platevault_core::library::Library;
-use platevault_core::{NamingFrameType, NamingMetadata, NamingResolution, NamingTemplate};
+use platevault_core::{
+    ActivityRetry, NamingFrameType, NamingMetadata, NamingResolution, NamingTemplate,
+};
 use tauri::State;
 
 use super::library::{fail, Reply};
-use super::settings_activity::{record_settings, ActivityEvents, Settings};
+use super::settings_activity::{record_error, ActivityEvents};
 
 /// Every frame type's effective template beside its default.
 ///
@@ -41,17 +44,21 @@ pub async fn naming_save(
     frame_type: NamingFrameType,
     template: String,
 ) -> Reply<NamingTemplate> {
-    let before = library.naming_templates().await.ok().and_then(|all| {
-        all.into_iter()
-            .find(|saved| saved.frame_type == frame_type)
-            .map(|saved| template_value(&saved))
-    });
-    let result = library.save_naming_template(frame_type, &template).await;
     // No retry: the template is text the user typed, which Activity does not keep.
-    let settings =
-        Settings { action: "naming_save", subject_id: None, label: "Naming", retry_args: None };
-    record_settings(&library, &events, settings, before, &result, template_value).await;
-    result.map_err(fail(None))
+    let attempt = attempt("naming_save", None);
+    match library.save_naming_template_recorded(frame_type, &template, &attempt).await {
+        Ok((saved, row)) => {
+            // Announced after the commit that holds the row.
+            if let Some(row) = row {
+                events.announce(&row);
+            }
+            Ok(saved)
+        }
+        Err(error) => {
+            record_error(&library, &events, &attempt, &error).await;
+            Err(fail(None)(error))
+        }
+    }
 }
 
 /// Delete every override and return the per-type defaults.
@@ -64,25 +71,29 @@ pub async fn naming_restore_defaults(
     library: State<'_, Arc<Library>>,
     events: State<'_, ActivityEvents>,
 ) -> Reply<Vec<NamingTemplate>> {
-    let before = library.naming_templates().await.ok().map(|all| templates_value(&all));
-    let result = library.restore_naming_defaults().await;
-    let settings = Settings {
-        action: "naming_restore_defaults",
+    let attempt = attempt("naming_restore_defaults", Some(serde_json::json!({})));
+    match library.restore_naming_defaults_recorded(&attempt).await {
+        Ok((all, row)) => {
+            if let Some(row) = row {
+                events.announce(&row);
+            }
+            Ok(all)
+        }
+        Err(error) => {
+            record_error(&library, &events, &attempt, &error).await;
+            Err(fail(None)(error))
+        }
+    }
+}
+
+fn attempt(action: &str, retry_args: Option<serde_json::Value>) -> SettingsAttempt {
+    SettingsAttempt {
+        action: action.into(),
         subject_id: None,
-        label: "Naming",
-        retry_args: Some(serde_json::json!({})),
-    };
-    record_settings(&library, &events, settings, before, &result, |all| templates_value(all)).await;
-    result.map_err(fail(None))
-}
-
-/// A frame type's effective template, as a settings edit names it.
-fn template_value(saved: &NamingTemplate) -> serde_json::Value {
-    serde_json::json!({ "frameType": saved.frame_type, "template": saved.template })
-}
-
-fn templates_value(all: &[NamingTemplate]) -> serde_json::Value {
-    all.iter().map(template_value).collect()
+        label: "Naming".into(),
+        retry: retry_args
+            .map(|args| ActivityRetry { command: action.into(), payload: args.to_string() }),
+    }
 }
 
 /// Live preview of an unsaved template against `sample`, or the frame type's

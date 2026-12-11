@@ -8,9 +8,9 @@
 //! command's reply: a row that cannot be written is logged by its code only,
 //! so the log never repeats what the user typed.
 //!
-//! shortcut: the value before a save is read in its own transaction, so a
-//! save racing another window can name a stale `before`; record inside the
-//! save's transaction if two writers ever edit one setting.
+//! shortcut: only the naming saves record their edit in the save's own
+//! transaction; other settings read `before` in a transaction of its own, so
+//! two windows racing on them can name a stale `before`.
 
 use std::sync::Arc;
 
@@ -106,4 +106,19 @@ pub(crate) async fn record_refusal(
 
 fn warn_unrecorded(action: &str, error: &LibraryError) {
     tracing::warn!(action, code = error.code().as_str(), "could not record Activity");
+}
+
+/// Record `error`, a refused or failed save of `attempt`, and announce the row.
+pub(crate) async fn record_error(
+    library: &Library,
+    events: &ActivityEvents,
+    attempt: &SettingsAttempt,
+    error: &LibraryError,
+) {
+    match library.catalog().record_settings_outcome(attempt, SettingsOutcome::Refused(error)).await
+    {
+        Ok(Some(row)) => events.announce(&row),
+        Ok(None) => {}
+        Err(record_error) => warn_unrecorded(&attempt.action, &record_error),
+    }
 }

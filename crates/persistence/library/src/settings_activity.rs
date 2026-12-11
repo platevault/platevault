@@ -17,13 +17,14 @@
 
 use platevault_model::{
     ActivityChange, ActivityOperation, ActivityRecordInput, ActivityRecordKind, ActivityRetry,
-    ActivitySubject, LibraryError, LibraryErrorCode,
+    ActivitySubject, LibraryError, LibraryErrorCode, NamingFrameType,
 };
 use serde_json::Value;
 use sqlx::sqlite::SqliteConnection;
 use sqlx::Connection;
 use uuid::Uuid;
 
+use super::naming::{read_overrides, write_override};
 use super::{now, Catalog, Result};
 
 /// The subject kind every settings record carries.
@@ -119,23 +120,88 @@ impl Catalog {
         subject: ActivitySubject,
         change: ActivityChange,
     ) -> Result<ActivityOperation> {
-        let id = Uuid::new_v4();
-        let recorded_at = now()?;
-        write_txn!(self, |conn| {
-            sqlx::query(
-                "INSERT INTO settings_edits (id, action, subject_id, subject_label, \
-                 before_value, after_value, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            )
-            .bind(id.to_string())
-            .bind(action)
-            .bind(subject.id.map(|id| id.to_string()))
-            .bind(&subject.label)
-            .bind(&change.before)
-            .bind(&change.after)
-            .bind(&recorded_at)
-            .execute(&mut *conn)
-            .await?;
-        });
-        Ok(ActivityOperation::from_settings_edit(id, action.into(), subject, change, recorded_at))
+        let row =
+            write_txn!(self, |conn| insert_settings_edit(conn, action, subject, change).await?);
+        Ok(row)
     }
+
+    /// Change the naming overrides and record the edit in one writer
+    /// transaction: `frame_type` set to `template` (`None` deletes it), or
+    /// every override deleted when `frame_type` is `None`. `render` gives the
+    /// value Activity names from the overrides in force. The overrides are
+    /// read inside the transaction, so each of two racing saves records its
+    /// own before and after; an edit that cannot be recorded is not saved. A
+    /// save that leaves the value as it was records nothing.
+    ///
+    /// The caller announces the returned row after this commit.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the write or the record cannot commit;
+    /// nothing is stored then.
+    pub async fn save_naming_recorded(
+        &self,
+        change: NamingChange<'_>,
+        attempt: &SettingsAttempt,
+        render: impl Fn(&[(NamingFrameType, String)]) -> Value + Send,
+    ) -> Result<Option<ActivityOperation>> {
+        let subject = ActivitySubject {
+            kind: SETTINGS_SUBJECT.into(),
+            id: attempt.subject_id,
+            label: attempt.label.clone(),
+        };
+        let row = write_txn!(self, |conn| {
+            let before = read_overrides(conn).await?;
+            match change {
+                NamingChange::Set(frame_type, template) => {
+                    write_override(conn, frame_type, template).await?;
+                }
+                NamingChange::ClearAll => {
+                    sqlx::query("DELETE FROM naming_templates").execute(&mut *conn).await?;
+                }
+            }
+            let after = read_overrides(conn).await?;
+            let (before, after) = (render(&before), render(&after));
+            if before == after {
+                None
+            } else {
+                let change =
+                    ActivityChange { before: before.to_string(), after: after.to_string() };
+                Some(insert_settings_edit(conn, &attempt.action, subject, change).await?)
+            }
+        });
+        Ok(row)
+    }
+}
+
+/// A change to the naming overrides.
+#[derive(Clone, Copy, Debug)]
+pub enum NamingChange<'a> {
+    /// Store a frame type's override, or delete it with `None`.
+    Set(NamingFrameType, Option<&'a str>),
+    /// Delete every override.
+    ClearAll,
+}
+
+async fn insert_settings_edit(
+    conn: &mut SqliteConnection,
+    action: &str,
+    subject: ActivitySubject,
+    change: ActivityChange,
+) -> Result<ActivityOperation> {
+    let id = Uuid::new_v4();
+    let recorded_at = now()?;
+    sqlx::query(
+        "INSERT INTO settings_edits (id, action, subject_id, subject_label, \
+         before_value, after_value, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )
+    .bind(id.to_string())
+    .bind(action)
+    .bind(subject.id.map(|id| id.to_string()))
+    .bind(&subject.label)
+    .bind(&change.before)
+    .bind(&change.after)
+    .bind(&recorded_at)
+    .execute(&mut *conn)
+    .await?;
+    Ok(ActivityOperation::from_settings_edit(id, action.into(), subject, change, recorded_at))
 }
