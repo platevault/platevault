@@ -1,0 +1,65 @@
+/**
+ * The picker's summary of the selection (066 VSEL-FR-08/09, J21 S6/S8):
+ * included frames and integration by channel, by group and for the Project,
+ * each logical capture once. A frame is included when a copy is Available now
+ * and the Library has it Usable, as the build admits it; Unusable and
+ * Unreviewed stay counted beside it. A session with a frame that has no live
+ * copy is an unresolved input: its last-observed frames are named, never
+ * counted as verified.
+ */
+import { integrationS, type PickerRow } from "./session-picker-model"
+
+export interface Totals {
+  frames: number
+  /** Null when a counted session has no exposure. */
+  seconds: number | null
+}
+
+export interface Unresolved {
+  row: PickerRow
+  /** Logical captures with no live copy: last-observed only. */
+  lastObserved: number
+}
+
+export interface PickerSummary {
+  sessions: number
+  total: Totals
+  byChannel: { channel: string | null; totals: Totals }[]
+  byGroup: { group: string; totals: Totals }[]
+  unusable: number
+  unreviewed: number
+  unresolved: Unresolved[]
+}
+
+const add = (a: Totals, frames: number, seconds: number | null): Totals => ({ frames: a.frames + frames, seconds: a.seconds === null || seconds === null ? null : a.seconds + seconds })
+
+export function pickerSummary(rows: readonly PickerRow[]): PickerSummary {
+  let total: Totals = { frames: 0, seconds: 0 }
+  const channels = new Map<string | null, Totals>()
+  const groups = new Map<string, Totals>()
+  let unusable = 0
+  let unreviewed = 0
+  const unresolved: Unresolved[] = []
+  for (const row of rows) {
+    const live = row.captures.filter((c) => c.verified)
+    const frames = live.filter((c) => c.quality === "usable").length
+    const seconds = integrationS(row, frames)
+    total = add(total, frames, seconds)
+    channels.set(row.channel, add(channels.get(row.channel) ?? { frames: 0, seconds: 0 }, frames, seconds))
+    groups.set(row.groupName, add(groups.get(row.groupName) ?? { frames: 0, seconds: 0 }, frames, seconds))
+    unusable += live.filter((c) => c.quality === "unusable").length
+    unreviewed += live.filter((c) => c.quality !== "usable" && c.quality !== "unusable").length
+    const lastObserved = row.captures.length - live.length
+    if (lastObserved > 0) unresolved.push({ row, lastObserved })
+  }
+  const byName = (a: string | null, b: string | null) => (a ?? "").localeCompare(b ?? "")
+  return {
+    sessions: rows.length,
+    total,
+    byChannel: [...channels].map(([channel, totals]) => ({ channel, totals })).sort((a, b) => byName(a.channel, b.channel)),
+    byGroup: [...groups].map(([group, totals]) => ({ group, totals })).sort((a, b) => byName(a.group, b.group)),
+    unusable,
+    unreviewed,
+    unresolved,
+  }
+}

@@ -7538,6 +7538,57 @@
   "project_add_other": "Outro alvo ou setup",
   "project_add_sessions_title": "Adicionar sessões a {name}",
   "project_add_sessions": "Adicionar sessões",
+  "project_add_col_footprint": "Área no céu",
+  "project_add_col_start": "Início",
+  "project_add_confirm": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Adicionar {n} sessão",
+        "countPlural=*": "Adicionar {n} sessões"
+      }
+    }
+  ],
+  "project_add_focal_length": "Distância focal efetiva",
+  "project_add_fov_equipment": "Campo pelo equipamento confirmado",
+  "project_add_fov_header": "Campo pelos cabeçalhos",
+  "project_add_image_size": "Tamanho da imagem",
+  "project_add_last_observed": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} frame observado por último",
+        "countPlural=*": "{n} frames observados por último"
+      }
+    }
+  ],
+  "project_add_locate": "Localizar uma cópia",
+  "project_add_more_filters": "Mais filtros",
+  "project_add_no_unresolved": "Nenhuma entrada não resolvida",
+  "project_add_pointing_only": "Só apontamento",
+  "project_add_reconnect": "Reconectar",
+  "project_add_select_matching": "Selecionar correspondentes",
+  "project_add_select_none": "Nenhuma sessão selecionada",
+  "project_add_selected_outside": "Selecionadas fora dos filtros atuais: {n}",
+  "project_add_selection": "Seleção",
+  "project_add_sky": "Cobertura do céu",
+  "project_add_total": "Total",
+  "project_add_unresolved": "Entradas não resolvidas",
+  "project_add_with_object": "Com OBJECT",
   "project_add_waiting_review": [
     {
       "declarations": [

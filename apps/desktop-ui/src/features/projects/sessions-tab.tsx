@@ -40,6 +40,7 @@ import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, missingInputs, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
 import { GoalsDialog } from "./goals-dialog"
+import { SessionPicker } from "./session-picker"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
 
@@ -84,6 +85,9 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
     // One subject is unambiguous without the record.
     return header.subjects.length === 1 ? header.subjects[0]! : m.project_unknown_subject()
   }
+  const targetOf = (subjectId: string): string | null => (record.state === "ready" ? (record.project.subjects.find((s) => s.id === subjectId)?.targetId ?? null) : null)
+  // The group a new session of the rig joins: the rig's first group, else a new one named for the rig.
+  const groupFor = (rigId: string): string => [...groups].sort((a, b) => a.position - b.position).find((g) => g.rigId === rigId)?.name ?? rigName(rigId)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const writes = useWrites(header.id, desired?.revision ?? 0)
   const details = useQueries({ queries: members.map((s) => libraryQuery("librarySession", s.sessionId)) })
@@ -124,6 +128,19 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
         record.state === "ready" ? <SubjectsRigsDialog project={record.project} onClose={() => setDialog(null)} /> : null
       ) : dialog?.kind === "goals" ? (
         record.state === "ready" ? <GoalsDialog project={record.project} panels={desired.groups.filter((g) => g.panel).map((g) => ({ id: g.id, name: g.name }))} onClose={() => setDialog(null)} /> : null
+      ) : dialog?.kind === "picker" ? (
+        <SessionPicker
+          projectName={header.name}
+          suggestions={inputs.suggestions}
+          targetOf={targetOf}
+          subjectName={subjectName}
+          rigName={rigName}
+          sessionName={sessionName}
+          groupFor={groupFor}
+          unavailable={locked ? m.project_closed() : missingInputs(m, header)}
+          add={writes.addSessions}
+          onClose={() => setDialog(null)}
+        />
       ) : dialog ? (
         <SessionsDialog ctx={ctx} dialog={dialog} onClose={() => setDialog(null)} />
       ) : null}
@@ -164,7 +181,7 @@ function useWrites(projectId: string, revision: number): Writes {
   }
 }
 
-type Dialog = { kind: "rename"; group: ProjectGroup } | { kind: "new-group"; sessions: string[] } | { kind: "split"; group: ProjectGroup; sessions: string[] } | { kind: "subjects" } | { kind: "goals" }
+type Dialog = { kind: "rename"; group: ProjectGroup } | { kind: "new-group"; sessions: string[] } | { kind: "split"; group: ProjectGroup; sessions: string[] } | { kind: "subjects" } | { kind: "goals" } | { kind: "picker" }
 
 interface SectionContext {
   m: Messages
@@ -424,7 +441,7 @@ function suggestionsSection(ctx: SectionContext, suggestions: ProjectSuggestion[
     id: "suggestions",
     title: m.project_suggestions(),
     count: suggestions.length,
-    actions: [add],
+    actions: [{ id: "pick-sessions", label: m.project_add_sessions(), opensDialog: true, run: () => ctx.open({ kind: "picker" }) }, add],
     flush: true,
     content: <BoxTable label={m.project_suggestions_of({ name: ctx.header.name })} rows={suggestions} columns={columns} getRowId={(s) => s.sessionId} rowLabel={(s) => ctx.sessionName(s.sessionId)} rowActions={rowActions} empty={m.project_no_suggestions()} />,
   }
@@ -523,7 +540,7 @@ function subjectsSection(ctx: SectionContext): DetailSection {
 // Dialogs: rename, split, new group
 // ---------------------------------------------------------------------------
 
-function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" | "goals" }>; onClose: () => void }) {
+function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" | "goals" | "picker" }>; onClose: () => void }) {
   const { m } = ctx
   const initial = dialog.kind === "rename" ? dialog.group.name : ""
   const [name, setName] = useState(initial)
