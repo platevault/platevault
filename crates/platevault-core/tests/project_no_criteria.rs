@@ -42,9 +42,14 @@ async fn clear(world: &World, subjects: bool, rigs: bool) {
     }
 }
 
+/// The refusal's diagnostic; it names the empty list (063 FR-045).
 fn refusal(error: &LibraryError) -> &str {
     match error {
-        LibraryError::InvalidInput(message) => message,
+        LibraryError::InvalidField { field, message } => {
+            let list = if message.contains("no subject") { "subjects" } else { "rigIds" };
+            assert_eq!(field.as_str(), list, "{message}");
+            message
+        }
         other => panic!("expected InvalidInput, got {other:?}"),
     }
 }
