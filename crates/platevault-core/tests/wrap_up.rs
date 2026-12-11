@@ -1319,6 +1319,7 @@ async fn archive_refuses_a_session_another_open_project_holds() {
     let offer = |id: Uuid| review.sessions.iter().find(|offer| offer.session_id == id).unwrap();
     assert_eq!(offer(ha).kept_by, ["Sadr region".to_owned()], "{review:#?}");
     assert!(offer(oiii).kept_by.is_empty() && offer(oiii).hold.is_none(), "{review:#?}");
+    assert_eq!(review.empty_reason, None, "OIII can move");
     let close = |sessions: Vec<Uuid>, desired_revision: u64| CloseRequest {
         project_id: world.project,
         desired_revision,
@@ -1369,6 +1370,53 @@ async fn archive_refuses_a_session_another_open_project_holds() {
         .items
         .iter()
         .all(|item| item.destination.as_ref().is_some_and(|destination| destination.root == root)));
+}
+
+/// J12 S1/S2: Wrap up status names each lifecycle move and why Close can't
+/// happen yet, and an archive review with nothing to move says why.
+#[tokio::test]
+async fn wrap_up_names_why_close_waits_and_why_an_archive_review_is_empty() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let close = |status: &WrapUpStatus| {
+        status.transitions.iter().find(|edge| edge.to == ProjectLifecycle::Closed).cloned()
+    };
+    let status = world.library.wrap_up_status(world.project).await.unwrap();
+    assert_eq!(
+        close(&status).and_then(|edge| edge.refusal),
+        Some(TransitionRefusal::StepOutstanding { step: WrapUpStep::CleanUp }),
+        "{status:#?}"
+    );
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let status = world.library.wrap_up_status(world.project).await.unwrap();
+    let edge = close(&status).unwrap();
+    assert_eq!((edge.trigger, edge.refusal), (Some(TransitionTrigger::CloseProject), None));
+
+    let (archive, _) = archive_location(&world).await;
+    let ha = world.session_of(&world.captures, HA[0]).await.id;
+    let kept = world.library.sessions_archive_review(&[ha], archive.id).await.unwrap();
+    assert_eq!(
+        kept.empty_reason,
+        Some(ArchiveEmptyReason::NoneMovable { kept: 1, held: 0 }),
+        "{kept:#?}"
+    );
+
+    let catalog = world.catalog();
+    let target_id = catalog.project(world.project).await.unwrap().subjects[0].target_id;
+    let empty = catalog
+        .create_project(&ProjectInput {
+            name: "Empty".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id, name: None }],
+            rig_ids: vec![world.rig],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let review = world.library.wrap_up_archive_review(empty.id, archive.id).await.unwrap();
+    assert!(review.sessions.is_empty(), "{review:#?}");
+    assert_eq!(review.empty_reason, Some(ArchiveEmptyReason::NoSessions));
 }
 
 /// LIB-FR-18, LIB-AC-19 (astro_plan-efr8w): a frame trashed while a Closed or an

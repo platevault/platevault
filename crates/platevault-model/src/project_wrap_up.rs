@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    ClosedSnapshot, EntryPlacement, FileIdentity, ItemReason, Location, NativePath,
-    PreviousItemReason, ProjectLifecycle, ProjectOperationKind, Revision, TrashSupport,
-    VolumeIdentity, WrapUpRecord, WrapUpStep, Writability,
+    ClosedSnapshot, EntryPlacement, FileIdentity, ItemReason, LifecycleTransition, Location,
+    NativePath, PreviousItemReason, ProjectLifecycle, ProjectOperationKind, Revision,
+    TrashSupport, VolumeIdentity, WrapUpRecord, WrapUpStep, Writability,
 };
 
 /// Why Wrap up doesn't open, or one of its steps can't run now.
@@ -49,6 +49,10 @@ pub struct WrapUpStatus {
     pub records: Vec<WrapUpRecord>,
     /// The first step not recorded yet, while Wrap up is open.
     pub current: Option<WrapUpStep>,
+    /// Every lifecycle move from `lifecycle`, each with what triggers it and
+    /// why it can't happen now (J12 S1); see
+    /// [`ProjectLifecycle::transitions`].
+    pub transitions: Vec<LifecycleTransition>,
 }
 
 /// The durable state of a Project's Close/archive run.
@@ -396,6 +400,27 @@ pub struct ArchiveReview {
     pub destination_refusal: Option<ItemReason>,
     /// SHA-256 of the review; archiving refuses one that no longer matches.
     pub digest: String,
+    /// Why no session can be selected, when none can (J12 S2); `None` while
+    /// at least one can move. Derived from the fields above, so not part of
+    /// `digest`.
+    pub empty_reason: Option<ArchiveEmptyReason>,
+}
+
+/// Why an archive review offers nothing to archive (J12 S2), checked in this
+/// order.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ArchiveEmptyReason {
+    /// The Project, or the selection, holds no session.
+    NoSessions,
+    /// No reviewed session has a file recorded at a registered location.
+    NoFiles,
+    /// The destination refuses ([`ArchiveReview::destination_refusal`]).
+    DestinationRefused,
+    /// Every session with files stays: `kept` are held by another open
+    /// Project, `held` by their own [`ArchiveSessionOffer::hold`].
+    NoneMovable { kept: u32, held: u32 },
 }
 
 /// The archive destination's volume, free space and writability, read
